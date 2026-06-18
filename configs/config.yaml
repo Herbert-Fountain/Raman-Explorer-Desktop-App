@@ -1,0 +1,174 @@
+# Single Cell Area Scan Raman & Fluorescence Overlay Project
+# All parameters live here. Each has a one-line rationale.
+
+project:
+  random_seed: 42                       # reproducibility for any stochastic step (e.g., example-spectrum picks)
+
+paths:
+  # Raw data is left in place (not copied) to keep data/raw immutable AND avoid
+  # duplicating the 117 MB CSV. Paths below are interpreted relative to the project root.
+  raw_dir: "Single Cell Area Scan 5_26_26"
+  interim_dir: "data/interim"           # parsed/QC'd arrays per map_id
+  processed_dir: "data/processed"       # final preprocessed feature matrices (later stages)
+  reports_dir: "reports"                # figures + run logs
+
+# One entry per Raman map. Currently only one map for this dataset.
+maps:
+  - id: "huh7_singlecell_5_26_26"
+    relpath: "Raman Single Cell Area Scan Huh7.csv"   # under raw_dir
+    sample_type: "cells"                # vs "tissue" — cell prep is different from FFPE tissue
+    cell_line: "Huh7"                   # hepatocellular carcinoma line
+    session_date: "2026-05-25"          # acquisition start date (WITEC notes)
+    objective: "Zeiss EC Epiplan-Neofluar Dic 20x / 0.5"
+    laser_nm: 532                       # WITEC notes
+    notes: "5 accumulations x 1 s; 82x82 over 300x300 µm; ~11 h acquisition"
+
+ingest:
+  format: "witec_ascii"                 # the WITEC "Exported ASCII-File" layout
+  data_marker: "[Data]"                 # the line that ends the header block
+  delimiter: ","                        # comma separated despite the .csv extension
+  intensity_dtype: "float32"            # halves memory vs float64; well within Raman dynamic range
+  expected_size_graph: 1024             # WITEC notes: 1024 spectral channels (sanity check)
+  um_spacing_convention: "extent_over_size"  # dx = ScanWidth/SizeX, dy = ScanHeight/SizeY
+
+figures:
+  spatial_origin: "upper"               # WITEC convention: pixel (0,0) at the top-left of the map
+  dpi: 130                              # readable on a laptop screen without huge file sizes
+
+# Band centers used by the ingest-stage sanity figures.
+# These are well-established cellular Raman markers — not project-specific assignments.
+# Reference: Movasaghi et al. 2007 (Appl. Spectrosc. Rev.) + standard cell-Raman literature.
+sanity_bands:
+  - { name: "Phe ring-breath",  center: 1004, hw: 12 }   # phenylalanine — sharp, ubiquitous in proteins
+  - { name: "Nucleic acid",     center: 1093, hw: 15 }   # PO2- backbone (DNA/RNA), useful for nuclei
+  - { name: "Amide III / NA",   center: 1340, hw: 20 }   # protein/NA mix; tracks cell-vs-background
+  - { name: "Lipid CH2 bend",   center: 1440, hw: 15 }   # lipid-heavy regions (Huh7 known for LDs)
+  - { name: "Amide I",          center: 1660, hw: 20 }   # protein backbone, broad cell marker
+  - { name: "CH stretch",       center: 2900, hw: 80 }   # combined CH2/CH3 — strongest cellular band
+
+# Stage 3: Raman preprocessing — converts raw CCD cts → cleaned, baseline-removed,
+# normalized spectra so weak cellular bands become usable. Each step toggleable;
+# defaults are FIRST-PASS and flagged for visual review (see reports/figures/<id>/preprocess/).
+preprocess:
+  # --- 1) despike (Whitaker-Hayes; modified-z on differentiated spectrum) ----
+  despike_enabled: true
+  despike_threshold: 7.0   # |modified-z| cutoff; lower = more aggressive; 7 is the published default
+  despike_window: 4        # ± half-width of the local mean used to fill flagged points
+
+  # --- 2) crop (drop the Rayleigh / notch edge near 0 cm⁻¹) ------------------
+  crop_enabled: true
+  crop_range: [370.0, 3100.0]   # keeps the full Raman fingerprint + CH-stretch; drops the noisy edges
+
+  # --- 3) baseline (per-spectrum; arPLS handles fluorescence baselines well) -
+  baseline_enabled: true
+  baseline_method: "arpls"   # asymmetric reweighted penalized LS; FIRST-PASS choice — review the comparison figure
+  baseline_lam: 1.0e6        # smoothness penalty; 1e6 is a published Raman-on-glass default
+  baseline_poly_order: 5     # only used by imodpoly/modpoly
+  baseline_asls_p: 0.01      # only used by asls
+
+  # --- 4) denoise (Savitzky-Golay) -------------------------------------------
+  denoise_enabled: true
+  sg_window: 9               # must be odd; 9 points ≈ 36 cm⁻¹ at our step size
+  sg_polyorder: 3            # preserves peak shape better than quadratic
+
+  # --- 5) normalize ----------------------------------------------------------
+  normalize_enabled: true
+  norm_method: "l2"          # per-spectrum L2 vector norm; makes band-image contrast biology, not acquisition drift
+
+# Stage 2: landmark-based BF↔FL registration.
+# We register the Raman band image (default: CH stretch) directly to a FL image
+# (default: BF, since both modalities acquired BF of the same field). The
+# similarity transform is then applied to the Raman band image to warp it into
+# the FL frame.
+registration:
+  # FL session folder containing both the BF and DAPI TIFFs (relative to raw_dir).
+  fl_dir: "Fluorescence Counter Images/260526_081658_IMM Session/260526_092800_A1 20X PL FL"
+  fl_bf_name: "A1_-1_1_1_Bright Field_001.tif"        # registration channel (BF↔BF)
+  fl_dapi_name: "A1_-1_2_1_DAPI_001.tif"              # nuclei channel for the overlay figure
+  witec_bf: "Bright Field of Mapped Huh7 Cells Image.png"   # not used for fit yet; reserved
+  default_band: "CH stretch"                          # strongest cellular Raman channel
+
+# Stage 4a — single-cell extraction (run via `python src/cells.py`).
+cells:
+  # FL pixel size — from the Stage 2 registration scale.
+  # 3.66 µm/Raman-px / 10.37 FL-px/Raman-px ≈ 0.353 µm/FL-px. Override if registration is re-fit.
+  fl_um_per_px: 0.353
+
+  # DAPI segmentation
+  dapi_gaussian_sigma_px: 1.0       # blur before Otsu (suppresses hot pixels)
+  dapi_otsu_offset: 0.0             # additive offset on Otsu threshold (0 = no override)
+  dapi_min_nucleus_area_um2: 15.0   # drop markers smaller than this
+  dapi_erode_radius_px: 1           # break weakly-touching nuclei (legacy path only)
+  # Peak-on-distance-transform seeding: splits touching nuclei that share one
+  # Otsu mask. Two nuclei centers closer than this in µm get merged into one
+  # label. Set null to disable (legacy connected-components seeding). 2.5 µm
+  # ≈ 7 FL px at 0.353 µm/px — smaller than a typical Huh7 nuclear radius,
+  # so dense clusters split into separate seeds rather than collapsing into
+  # one blob. Was 4.0 before but that under-split tight clumps.
+  dapi_min_peak_distance_um: 2.5
+
+  # BF segmentation
+  bf_gaussian_sigma_px: 1.0
+  bf_otsu_offset: 0.0
+  bf_morph_close_radius_px: 3
+  # Opening pass after closing — breaks thin BF-mask bridges between
+  # adjacent cells. 2 px disk radius severs bridges narrower than ~4 px
+  # (~1.4 µm). Set to 0 to disable. Combined with the lower peak-distance
+  # above, this should reduce the "two separate cells merged through a
+  # narrow connection" failure mode.
+  bf_morph_open_radius_px: 2
+  bf_fill_holes: true
+
+  # BF failure handling — NO silent fallback. Pipeline exits non-zero on failure.
+  # To proceed without BF (nucleus-only labels), pass --allow-nucleus-only on the CLI.
+  bf_min_mask_fraction: 0.20        # mask must cover ≥ this fraction of the FL image
+  bf_max_mask_fraction: 0.95        # and ≤ this fraction (else: degenerate threshold)
+
+  # Cell-level filtering
+  min_cell_area_um2: 40.0           # debris cutoff
+  drop_border_cells: true           # drop cells touching the FL image border
+  coverage_full_pct: 90.0           # ≥ this means "fully scanned"
+  coverage_partial_pct: 10.0        # ≥ this AND < full means "partial"
+
+# Stage 4b — interactive cell explorer (run via `python src/cell_explorer.py`).
+cell_explorer:
+  default_band_center: 2900.0       # CH-stretch — strongest cellular band
+  default_band_hw: 80.0
+  default_cmap: "magma"
+  default_fl_channel: "bf"
+  scatter_default_band_b_center: 1440.0    # lipid CH2 bend
+  scatter_default_band_b_hw: 15.0
+  pca_default_k: 3
+  histogram_n_bins: 40
+
+# Stage 5 — Targeted Raman acquisition (driven by BF segmentation).
+# All parameters live here. See docs/superpowers/specs/2026-05-27-targeted-raman-acquisition-design.md
+targeting:
+  # --- ROI source: where on the BF are valid cell targets allowed? ---
+  # "polygon" (default): inside the quadrilateral defined by the 4 corners
+  #   you click in the Targeting Setup UI. Use when cells live INSIDE the
+  #   grid (intact sticker, drop-deposited cells).
+  # "auto_cutout": auto-detect a clean-glass window via local-variance
+  #   classification (cut_out_roi.py). Use for the scalpel-cut slide prep
+  #   where cells live in a small cleared region of the sticker.
+  roi_source: "polygon"
+
+  # --- Cut-out ROI auto-detection (only used when roi_source = "auto_cutout") ---
+  roi_downsample_factor: 8        # downsample BF before computing local-std; smaller = slower but more precise
+  roi_window_size_px: 32          # sliding-window size for local std (at downsampled scale)
+  roi_buffer_um: 100.0            # erode this much from the ragged scalpel-cut edge so wicked-edge cells are excluded
+  roi_min_component_frac: 0.05    # largest low-variance component must be ≥ this fraction of the image; else abort
+
+  # --- Landmark fit (landmark_fit.py) ---
+  landmark_min_count: 3                  # minimum number of landmark pairs (4 grid corners is normal)
+  landmark_max_rms_residual_um: 5.0      # abort the pipeline if fit RMS > this (calibration is too noisy)
+
+  # --- Cell + blank target list (targeting.py) ---
+  min_cell_area_um2: 40.0                # debris cutoff — drops cellpose labels smaller than this
+  blank_count: 10                        # number of blank-spot negative controls per session
+  blank_min_distance_um: 30.0            # blanks must be ≥ this far from any cell centroid
+  rng_seed: 42                           # reproducible blank positions
+  centroid_erosion_px: 2                 # erode each cell's mask by this many px before centroid;
+                                         # biases the target toward cell interior so dots visually
+                                         # align with cell body rather than (cluster-edge-shifted)
+                                         # raw mask centroid. 0 disables.

@@ -1,0 +1,48 @@
+# ============================================================
+# Raman Explorer Desktop App — .gitignore
+# Backup scope: SOURCE CODE ONLY. Raw scientific data, generated
+# outputs, and caches are intentionally excluded (backed up
+# separately — git is not suited to large binary/data files).
+# ============================================================
+
+# --- Raw scientific data (large; back up separately) ---
+Single Cell Area Scan */
+data/
+reports/
+output/
+
+# --- Logs & run reports (generated) ---
+*.log
+app_log.txt
+stitch_timing.log
+constitch_report.txt
+
+# --- Python bytecode & caches ---
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Virtual environments ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- OS / editor cruft ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# --- Build / packaging artifacts ---
+build/
+dist/
+*.egg-info/
+*.spec

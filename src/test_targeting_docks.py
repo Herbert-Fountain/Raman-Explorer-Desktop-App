@@ -1,0 +1,301 @@
+"""Headless regression tests for the Targeting Setup / Targeting QC panels.
+
+These lock in the behavior of the targeting mode:
+
+  * **Targeting Setup** is a *full-window* mode: activating it swaps napari's
+    central canvas out for its own (config + BF image) panel — so the colorful
+    cell-overlay canvas is hidden and the config strip sits at the window's
+    left edge. Leaving the mode restores the canvas.
+  * **Targeting QC** no longer exists as a separate tab — its "overlay a
+    previously-saved point_list.csv" capability was folded into Targeting Setup
+    as the "Load existing point list CSV" button.
+  * The active mode is marked with a ``●`` in the menubar (previously only
+    Setup / Analysis did this), and switching modes is mutually exclusive.
+
+What the tests check, through the real Qt object tree:
+  * the Setup / Analysis / Targeting Setup actions exist and Targeting QC is gone;
+  * Targeting Setup replaces the central widget with its config+image panel
+    (verified by finding the "1. Load Bright Field image" group box in it),
+    and switching away restores napari's original central widget;
+  * the Targeting Setup panel exposes the "Load existing point list CSV" button;
+  * the active action's label starts with ``●`` and the others don't.
+
+HOW TO RUN (on a machine with your normal napari env — not the dev sandbox):
+
+    cd "<project root>"
+    # macOS / Linux:
+    QT_QPA_PLATFORM=offscreen pytest src/test_targeting_docks.py -v
+    # Windows PowerShell:
+    $env:QT_QPA_PLATFORM = "offscreen"; pytest src\test_targeting_docks.py -v
+
+The tests build the explorer by calling ``napari_explorer.main()`` with the
+blocking ``napari.run()`` event loop stubbed out, then introspect the live
+viewer. They depend on the same config + data the app itself uses
+(``configs/config.yaml``); if those aren't present the module is skipped.
+
+Note: the offscreen platform means these validate *structure and behavior*
+(central-swap, docking, visibility, the ● indicator), not pixel-level
+appearance — for the latter, run the app and eyeball it.
+"""
+from __future__ import annotations
+
+import os
+
+# Must be set before any Qt/napari import so Qt picks the headless backend.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import sys
+from collections import namedtuple
+from pathlib import Path
+
+import pytest
+
+# Skip cleanly in environments without the GUI stack (e.g. CI without Qt).
+pytest.importorskip("qtpy", reason="qtpy not installed")
+pytest.importorskip("napari", reason="napari not installed")
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+CONFIG = ROOT / "configs" / "config.yaml"
+
+# Make sibling modules (napari_explorer, cell_data, ...) importable.
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+Ctx = namedtuple(
+    "Ctx",
+    ["viewer", "qt_window", "menubar", "napari_central", "startup_active_targeting"],
+)
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+def _norm(text: str) -> str:
+    """Action label with accelerator (&), active marker (●) and surrounding
+    whitespace stripped, for stable matching regardless of active state."""
+    return (text or "").replace("&", "").replace("●", "").strip()
+
+
+def _action(menubar, label: str):
+    """Find a top-level menubar action by its normalized label (exact match)."""
+    for act in menubar.actions():
+        if _norm(act.text()).lower() == label.lower():
+            return act
+    return None
+
+
+def _dock_by_title(qt_window, title: str):
+    """Find a QDockWidget by its (normalized) window title."""
+    from qtpy.QtWidgets import QDockWidget
+
+    for dw in qt_window.findChildren(QDockWidget):
+        if (dw.windowTitle() or "").strip().lower() == title.strip().lower():
+            return dw
+    return None
+
+
+def _has_groupbox(widget, title_prefix: str) -> bool:
+    """True if `widget` contains a QGroupBox whose title starts with prefix."""
+    from qtpy.QtWidgets import QGroupBox
+
+    if widget is None:
+        return False
+    return any(
+        (g.title() or "").strip().startswith(title_prefix)
+        for g in widget.findChildren(QGroupBox)
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Fixture: build the explorer once, headlessly
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def ctx():
+    if not CONFIG.exists():
+        pytest.skip(f"config not found, cannot build explorer: {CONFIG}")
+
+    import napari
+    import napari_explorer as ne
+
+    # Don't enter the blocking Qt event loop; build, then hand back the viewer.
+    orig_run = napari.run
+    orig_argv = sys.argv[:]
+    napari.run = lambda *a, **k: None
+    sys.argv = ["napari_explorer.py", "--config", str(CONFIG)]
+
+    v = None
+    try:
+        ne.main()
+        v = napari.current_viewer()
+        assert v is not None, "main() did not create a napari viewer"
+        qt_window = v.window._qt_window
+        menubar = qt_window.menuBar()
+        # main() now lands on Targeting Setup, so the startup central widget is
+        # the Targeting Setup panel (not napari's canvas). Record that, then
+        # switch to Setup to expose the real napari canvas for the swap tests.
+        startup_active_targeting = (
+            _action(menubar, "Targeting Setup").text().startswith("●")
+        )
+        _action(menubar, "Setup").trigger()
+        napari_central = qt_window.centralWidget()
+        yield Ctx(v, qt_window, menubar, napari_central, startup_active_targeting)
+    finally:
+        sys.argv = orig_argv
+        napari.run = orig_run
+        if v is not None:
+            try:
+                v.close()
+            except Exception:
+                pass
+
+
+# --------------------------------------------------------------------------- #
+# Tests
+# --------------------------------------------------------------------------- #
+def test_mode_actions(ctx):
+    for label in ("Setup", "Analysis", "Targeting Setup"):
+        assert _action(ctx.menubar, label) is not None, f"missing menubar action: {label!r}"
+    # Targeting QC was folded into Targeting Setup ("Load existing point list
+    # CSV") and removed as a separate tab.
+    assert _action(ctx.menubar, "Targeting QC") is None, (
+        "Targeting QC menubar action should have been removed"
+    )
+
+
+def test_startup_lands_on_targeting_setup(ctx):
+    assert ctx.startup_active_targeting, (
+        "the app should open on Targeting Setup (it wasn't the active mode at startup)"
+    )
+
+
+def test_targeting_setup_is_immediately_after_file(ctx):
+    labels = [_norm(a.text()) for a in ctx.menubar.actions()]
+    assert "File" in labels, labels
+    fi = labels.index("File")
+    assert fi + 1 < len(labels) and labels[fi + 1] == "Targeting Setup", (
+        f"Targeting Setup should sit immediately right of File; menubar = {labels}"
+    )
+
+
+def test_session_actions_live_in_file_menu(ctx):
+    file_menu = None
+    for a in ctx.menubar.actions():
+        if a.menu() and _norm(a.text()).lower() == "file":
+            file_menu = a.menu()
+            break
+    assert file_menu is not None, "could not find the File menu"
+    # Only our two session entries should be VISIBLE; napari's built-in File
+    # actions are hidden (still present in the menu, just not shown).
+    visible = [_norm(a.text()) for a in file_menu.actions()
+               if a.isVisible() and not a.isSeparator()]
+    assert any("Save Session" in t for t in visible), visible
+    assert any("Open Session" in t for t in visible), visible
+    assert all("Session" in t for t in visible), (
+        f"napari's built-in File entries should be hidden; visible = {visible}"
+    )
+
+
+def test_targeting_setup_takes_over_central_and_marks_active(ctx):
+    _action(ctx.menubar, "Targeting Setup").trigger()
+
+    central = ctx.qt_window.centralWidget()
+    assert central is not ctx.napari_central, (
+        "Targeting Setup did not replace the central canvas — the colorful "
+        "cell overlay would still be showing."
+    )
+    assert _has_groupbox(central, "1. Load Bright Field"), (
+        "central widget after switching to Targeting Setup is not the "
+        "config+image panel (missing the 'Load Bright Field image' group box)"
+    )
+
+    # ● appears on the active action, and only on it.
+    assert _action(ctx.menubar, "Targeting Setup").text().startswith("●")
+    assert not _action(ctx.menubar, "Analysis").text().startswith("●")
+    assert not _action(ctx.menubar, "Setup").text().startswith("●")
+
+
+def test_explore_mode_builds_and_swaps_central(ctx):
+    # Explore is a standalone full-window mode (like Targeting Setup). Triggering
+    # it should build its panel and swap it into the central area.
+    from qtpy.QtWidgets import QPushButton
+
+    act = _action(ctx.menubar, "Explore")
+    assert act is not None, "Explore action missing from the menubar"
+
+    act.trigger()
+    central = ctx.qt_window.centralWidget()
+    assert central is not ctx.napari_central, "Explore did not take over the central area"
+    button_texts = [(b.text() or "") for b in central.findChildren(QPushButton)]
+    assert any("Build" in t and "scan" in t.lower() for t in button_texts), (
+        f"Explore panel missing its 'Build … from current scan' button; "
+        f"buttons found: {button_texts}"
+    )
+    assert _action(ctx.menubar, "Explore").text().startswith("●")
+    # Leaving Explore for Setup restores the napari canvas.
+    _action(ctx.menubar, "Setup").trigger()
+    assert ctx.qt_window.centralWidget() is ctx.napari_central
+
+
+def test_results_is_immediately_after_explore(ctx):
+    labels = [_norm(a.text()) for a in ctx.menubar.actions()]
+    assert "Explore" in labels and "Results" in labels, labels
+    ei = labels.index("Explore")
+    assert ei + 1 < len(labels) and labels[ei + 1] == "Results", (
+        f"Results should sit immediately right of Explore; menubar = {labels}"
+    )
+
+
+def test_results_mode_builds_and_swaps_central(ctx):
+    # Results is a standalone full-window mode (like Explore) that mirrors the
+    # Analysis tab's [Clustering, Heatmap] tabs, fed by the Explore data.
+    from qtpy.QtWidgets import QTabWidget
+
+    act = _action(ctx.menubar, "Results")
+    assert act is not None, "Results action missing from the menubar"
+
+    act.trigger()
+    central = ctx.qt_window.centralWidget()
+    assert central is not ctx.napari_central, "Results did not take over the central area"
+
+    tab_titles = []
+    for tw in central.findChildren(QTabWidget):
+        for i in range(tw.count()):
+            tab_titles.append(tw.tabText(i))
+    assert "Clustering" in tab_titles and "Heatmap" in tab_titles, (
+        f"Results panel should mirror the Analysis [Clustering, Heatmap] tabs; "
+        f"found tabs: {tab_titles}"
+    )
+    assert _action(ctx.menubar, "Results").text().startswith("●")
+
+    # Leaving Results for Setup restores the napari canvas.
+    _action(ctx.menubar, "Setup").trigger()
+    assert ctx.qt_window.centralWidget() is ctx.napari_central
+
+
+def test_no_standalone_load_csv_button(ctx):
+    # The "Load existing point list CSV" button was removed — loading a saved
+    # session now covers re-displaying a point list.
+    from qtpy.QtWidgets import QPushButton
+
+    _action(ctx.menubar, "Targeting Setup").trigger()
+    central = ctx.qt_window.centralWidget()
+    button_texts = [(b.text() or "") for b in central.findChildren(QPushButton)]
+    assert not any("Load existing point list" in t for t in button_texts), (
+        f"the standalone Load-CSV button should have been removed; "
+        f"buttons found: {button_texts}"
+    )
+
+
+def test_switching_away_from_targeting_setup_restores_canvas(ctx):
+    # Enter Targeting Setup (central swapped out), then switch to Analysis.
+    _action(ctx.menubar, "Targeting Setup").trigger()
+    assert ctx.qt_window.centralWidget() is not ctx.napari_central
+
+    _action(ctx.menubar, "Analysis").trigger()
+    assert ctx.qt_window.centralWidget() is ctx.napari_central, (
+        "switching to Analysis did not restore napari's central canvas"
+    )
+    # Active marker moved to Analysis.
+    assert _action(ctx.menubar, "Analysis").text().startswith("●")
+    assert not _action(ctx.menubar, "Targeting Setup").text().startswith("●")

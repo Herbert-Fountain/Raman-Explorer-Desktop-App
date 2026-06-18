@@ -1,0 +1,103 @@
+"""Unit tests for targeting.py — build cell + blank target lists."""
+import numpy as np
+import pytest
+
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from targeting import TargetPoint, build_target_list
+from landmark_fit import fit_pixel_to_stage
+
+
+def _identity_calibration():
+    """A calibration whose pixel→stage transform is the identity (1 µm/px, no offset)."""
+    pixel = np.array([[0, 0], [100, 0], [0, 100], [100, 100]], dtype=float)
+    return fit_pixel_to_stage(pixel, pixel.copy())
+
+
+def _three_cell_labels(shape=(200, 200)):
+    """Synthetic labels: 3 round blobs centered at (50,50), (100,120), (160,60)."""
+    labels = np.zeros(shape, dtype=np.int32)
+    yy, xx = np.mgrid[0:shape[0], 0:shape[1]]
+    for lid, (cy, cx) in enumerate([(50, 50), (100, 120), (160, 60)], start=1):
+        mask = (yy - cy) ** 2 + (xx - cx) ** 2 < 8 ** 2  # radius 8 → area ~200 px
+        labels[mask] = lid
+    return labels
+
+
+def test_three_cells_all_in_roi():
+    labels = _three_cell_labels()
+    roi = np.ones_like(labels, dtype=bool)
+    cal = _identity_calibration()
+    targets = build_target_list(
+        labels, cal.transform, roi,
+        blank_count=0,  # skip blanks to focus on cell-targeting
+        min_cell_area_um2=0.0,
+        pixel_size_um=1.0,
+    )
+    cells = [t for t in targets if t.kind == "cell"]
+    assert len(cells) == 3
+    # Centroids in pixel coords: (50, 50), (100, 120), (160, 60) → (col, row) → (x, y)
+    expected_xy = {(50.0, 50.0), (120.0, 100.0), (60.0, 160.0)}
+    found_xy = {(round(c.x_um), round(c.y_um)) for c in cells}
+    assert found_xy == expected_xy
+
+
+def test_roi_filters_cells_outside():
+    labels = _three_cell_labels()
+    # ROI excludes the cell at (160, 60)
+    roi = np.zeros_like(labels, dtype=bool)
+    roi[:140, :] = True   # bottom-most cell at row 160 is excluded
+    cal = _identity_calibration()
+    targets = build_target_list(
+        labels, cal.transform, roi,
+        blank_count=0, min_cell_area_um2=0.0, pixel_size_um=1.0,
+    )
+    cells = [t for t in targets if t.kind == "cell"]
+    assert len(cells) == 2
+
+
+def test_min_area_filters_debris():
+    labels = _three_cell_labels()
+    roi = np.ones_like(labels, dtype=bool)
+    cal = _identity_calibration()
+    # Each cell is ~200 px area; at 1 µm/px that's ~200 µm². Set threshold above that.
+    targets = build_target_list(
+        labels, cal.transform, roi,
+        blank_count=0, min_cell_area_um2=500.0, pixel_size_um=1.0,
+    )
+    assert len([t for t in targets if t.kind == "cell"]) == 0
+
+
+def test_blanks_are_in_roi_and_away_from_cells():
+    labels = _three_cell_labels()
+    roi = np.ones_like(labels, dtype=bool)
+    cal = _identity_calibration()
+    targets = build_target_list(
+        labels, cal.transform, roi,
+        blank_count=5, blank_min_distance_um=20.0,
+        min_cell_area_um2=0.0, pixel_size_um=1.0,
+    )
+    blanks = [t for t in targets if t.kind == "blank"]
+    assert len(blanks) == 5
+    cells = [t for t in targets if t.kind == "cell"]
+    for b in blanks:
+        # Inside the 200x200 image (roi covers everything)
+        assert 0 <= b.x_um < 200 and 0 <= b.y_um < 200
+        # Far enough from each cell
+        for c in cells:
+            d = ((b.x_um - c.x_um) ** 2 + (b.y_um - c.y_um) ** 2) ** 0.5
+            assert d >= 20.0, f"Blank at ({b.x_um}, {b.y_um}) too close to cell at ({c.x_um}, {c.y_um})"
+
+
+def test_target_names_alphanumeric():
+    """WITec spec: names must be alphanumeric, no spaces / special chars."""
+    labels = _three_cell_labels()
+    roi = np.ones_like(labels, dtype=bool)
+    cal = _identity_calibration()
+    targets = build_target_list(
+        labels, cal.transform, roi,
+        blank_count=2, min_cell_area_um2=0.0, pixel_size_um=1.0,
+    )
+    import re
+    for t in targets:
+        assert re.fullmatch(r'[A-Za-z0-9_]+', t.name), f"Bad name: {t.name!r}"
