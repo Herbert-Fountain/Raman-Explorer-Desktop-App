@@ -38,3 +38,9 @@ def validate_fl_dims(stack, bf_hw):
             f"Fluorescence image is {h}x{w} but the brightfield is "
             f"{int(bf_hw[0])}x{int(bf_hw[1])} - they must be the same field of "
             f"view. (Use the rotate control if the FL is turned 90 degrees.)")
+
+
+def rotate_stack(stack, k):
+    """Rotate every channel plane by k*90 degrees CCW (k taken mod 4). Channel
+    axis 0 is preserved; spatial axes (1, 2) rotate together."""
+    return np.rot90(np.asarray(stack), k=int(k) % 4, axes=(1, 2))

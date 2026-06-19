@@ -50,3 +50,21 @@ def test_validate_fl_dims_mismatch():
     with pytest.raises(ValueError) as e:
         fl.validate_fl_dims(np.zeros((3, 15, 15)), (20, 20))
     assert "same field of view" in str(e.value)
+
+
+def test_rotate_stack_90_swaps_hw():
+    arr = np.zeros((2, 10, 12))
+    out = fl.rotate_stack(arr, 1)
+    assert out.shape == (2, 12, 10)      # 90 deg swaps H/W, channels preserved
+
+
+def test_rotate_stack_360_identity():
+    arr = np.arange(2 * 4 * 5).reshape(2, 4, 5)
+    assert np.array_equal(fl.rotate_stack(arr, 4), arr)
+
+
+def test_rotate_stack_per_plane_correct():
+    plane = np.array([[1, 2], [3, 4]])
+    arr = np.stack([plane, plane * 10])           # (2, 2, 2)
+    out = fl.rotate_stack(arr, 1)                  # CCW 90
+    assert np.array_equal(out[0], np.rot90(plane, 1))
