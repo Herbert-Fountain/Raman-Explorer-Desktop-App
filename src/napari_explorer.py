@@ -22,6 +22,25 @@ CLI:
 """
 from __future__ import annotations
 
+import os as _os
+import time as _time
+_T_START = _time.perf_counter()
+# Startup timing diagnostics are OFF by default (quiet logs). To re-profile the
+# startup phases, set the env var RAMAN_STARTUP_TIMING=1 before launching, e.g.
+#   set RAMAN_STARTUP_TIMING=1 && python src\napari_explorer.py --config ...
+# and the [timing] lines reappear in app_log.txt. See project memory / docs.
+_TIMING_ON = bool(_os.environ.get("RAMAN_STARTUP_TIMING"))
+
+
+def _t_mark(msg):
+    """Startup timing marker — prints '[timing] +<elapsed>s  <msg>' to stdout
+    (captured to app_log.txt), but ONLY when RAMAN_STARTUP_TIMING is set.
+    No-op otherwise, so normal launches stay quiet."""
+    if not _TIMING_ON:
+        return
+    print(f"[timing] +{_time.perf_counter() - _T_START:6.2f}s  {msg}", flush=True)
+
+
 import argparse
 import json
 import sys
@@ -35,6 +54,8 @@ from cell_data import load_cell_artifacts
 from cell_extraction import scan_polygon_in_fl
 from registration import Similarity
 from register_landmarks import resolve_paths, load_image
+
+_t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 
 
 def main():
@@ -50,6 +71,52 @@ def main():
     paths = resolve_paths(cfg, root)
     map_id = args.map_id or paths["map_id"]
 
+    # ---- Early loading splash ------------------------------------------------
+    # Show a "Loading…" window the INSTANT the app starts — before the heavy
+    # data load, `import napari`, and the ~2 s napari.Viewer() construction.
+    # Without it the user double-clicks and stares at a blank screen for ~3 s,
+    # which reads as "frozen". We create the QApplication here ourselves;
+    # napari.Viewer() below detects and REUSES this same instance (napari's
+    # get_app() returns the existing QApplication), so nothing is duplicated.
+    # The splash is closed right before napari.run() at the end of main().
+    _splash = None
+    try:
+        from qtpy.QtCore import Qt as _SQt
+        from qtpy.QtWidgets import QApplication as _SQApp, QLabel as _SQLabel
+        # napari sets AA_ShareOpenGLContexts BEFORE it creates the QApplication
+        # (vispy needs it for GL-context sharing). Since we're creating the app
+        # first to show this splash early, set the same attribute here so
+        # napari/vispy GL behaviour is identical to the napari-creates-app path.
+        try:
+            _SQApp.setAttribute(
+                _SQt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
+        except Exception:
+            pass
+        _sapp = _SQApp.instance() or _SQApp([])
+        _splash = _SQLabel(
+            "Raman Cell Explorer\n\nLoading… preparing viewer, please wait.")
+        _splash.setAlignment(_SQt.AlignmentFlag.AlignCenter)
+        _splash.setStyleSheet(
+            "background: #1e1e1e; color: #f0f0f0; font-size: 18px;"
+            " border: 1px solid #555;")
+        _splash.setWindowFlags(
+            _SQt.WindowType.SplashScreen
+            | _SQt.WindowType.FramelessWindowHint
+            | _SQt.WindowType.WindowStaysOnTopHint)
+        _splash.resize(560, 240)
+        try:
+            _scr = _SQApp.primaryScreen().availableGeometry()
+            _splash.move(_scr.center().x() - 280, _scr.center().y() - 120)
+        except Exception:
+            pass
+        _splash.show()
+        _sapp.processEvents()
+        _t_mark("early loading splash shown")
+    except Exception as _exc:
+        print(f"[splash] early splash skipped: {_exc}", flush=True)
+        _splash = None
+
+    _t_mark("config parsed; loading data artifacts")
     print(f"[napari_explorer] loading artifacts for {map_id}...")
     artifacts = load_cell_artifacts(root / cfg["paths"]["processed_dir"], map_id)
     fl_bf = load_image(paths["fl_bf"])
@@ -68,11 +135,13 @@ def main():
     # Import here so the rest of the file is testable without Qt installed.
     import napari   # noqa: E402
 
+    _t_mark("data loaded; napari imported; constructing Viewer")
     print(f"[napari_explorer] starting napari (PySide6 backend)...")
     # Create the viewer HIDDEN (show=False) so the user never sees napari's
     # blank canvas painting while main() builds all the panels. We show the
     # fully-built window (and drop the splash) right before napari.run().
     viewer = napari.Viewer(title=f"Raman Cell Explorer — {map_id}", show=False)
+    _t_mark("napari.Viewer() object constructed")
     # Light theme by default — switch with viewer.theme = "dark" in console
     # if you prefer the dark UI later.
     viewer.theme = "light"
@@ -118,36 +187,18 @@ def main():
     except Exception as _ic_e:
         print(f"[napari_explorer] app icon not set: {_ic_e}")
 
-    # Startup splash — a simple frameless "Loading…" cover shown over the window
-    # while main() builds all the panels (a second or two of synchronous work).
-    # Without it the user sees napari's blank canvas painting before the
-    # Targeting Setup panel is ready. Closed just before napari.run().
-    _splash = None
-    try:
-        from qtpy.QtCore import Qt as _SQt
-        from qtpy.QtWidgets import QLabel as _SQLabel, QApplication as _SQApp
-        _splash = _SQLabel(
-            "Raman Cell Explorer\n\nLoading… building panels, please wait.")
-        _splash.setAlignment(_SQt.AlignmentFlag.AlignCenter)
-        _splash.setStyleSheet(
-            "background: #1e1e1e; color: #f0f0f0; font-size: 18px;"
-            " border: 1px solid #555;")
-        _splash.setWindowFlags(
-            _SQt.WindowType.SplashScreen
-            | _SQt.WindowType.FramelessWindowHint
-            | _SQt.WindowType.WindowStaysOnTopHint)
-        _splash.resize(560, 240)
+    # Splash is now created EARLY (top of main(), before the heavy napari
+    # import + Viewer construction) so the user gets immediate feedback. Just
+    # refresh/raise it here so it repaints cleanly after the viewer work.
+    if _splash is not None:
         try:
-            _scr = _SQApp.primaryScreen().availableGeometry()
-            _splash.move(_scr.center().x() - 280, _scr.center().y() - 120)
+            from qtpy.QtWidgets import QApplication as _SQApp
+            _splash.raise_()
+            _SQApp.processEvents()
         except Exception:
             pass
-        _splash.show()
-        _SQApp.processEvents()
-    except Exception as _exc:
-        print(f"[splash] skipped: {_exc}", flush=True)
-        _splash = None
 
+    _t_mark("icon + splash refreshed")
     # Force a full repaint whenever the window is re-activated or its state
     # changes (e.g. after the monitor sleeps/wakes, or minimize→restore).
     # Windows can otherwise leave stale backing-store pixels behind, showing
@@ -205,6 +256,7 @@ def main():
         edge_width=3, opacity=0.85,
     )
 
+    _t_mark("base layers added (FL BF/DAPI, cell labels, scan polygon)")
     # ----- Phase 2: cell selection + polygon gating ------------------------
     # Selection state lives in a Python set (single source of truth). The
     # "Selected" overlay is a Labels layer rendering CONTOURS only (a bright
@@ -416,6 +468,7 @@ def main():
         viewer.status = (f"Gate added {len(new_ids)} cells; "
                          f"total selected = {len(selected_cell_ids)}")
 
+    _t_mark("selection + gates layers added (Phase 2)")
     # ----- Phase 3: docked pyqtgraph spectra panel -------------------------
     # pyqtgraph renders to a Qt OpenGL/raster canvas with a scene graph, so
     # the draggable band-window region (LinearRegionItem) updates at 60+ fps
@@ -641,6 +694,7 @@ def main():
     # when the user toggles its visibility or selects it in the layer list).
     cells_layer.visible = False
 
+    _t_mark("band-intensity image layer added (Phase 4a)")
     def _refresh_band_intensity():
         # 1. Per-cell mean intensity in the current band window.
         means = band_integral(
@@ -1432,6 +1486,7 @@ def main():
     group_b_layer.colormap = _build_solid_colormap((0.1, 1.0, 0.3, 1.0))
     group_b_layer.contour = 6
 
+    _t_mark("Group A/B overlay layers added (Phase 4e)")
     # Track plotted Group A/B artists separately so we can clear them without
     # touching the individual-selected-cell curves.
     group_curves: list = []
@@ -2199,6 +2254,7 @@ def main():
             pass   # layer not present; skip silently
 
     # Banner.
+    _t_mark("Viewer + base layers built ('viewer ready' banner)")
     print(f"[napari_explorer] viewer ready — "
           f"{artifacts.cells_df.shape[0]} cells, "
           f"{artifacts.spectra.shape[1]} wavenumbers per cell.")
@@ -6755,6 +6811,7 @@ def main():
     # Everything is built and Targeting Setup is showing — reveal the
     # fully-built window, then drop the splash. The window was created hidden
     # (show=False) so the user never saw the blank canvas during startup.
+    _t_mark("ALL panels/docks/analysis tabs built; revealing window")
     try:
         # Open maximized (fills the screen) rather than at the 1800x1050 restore
         # size. showMaximized() both shows and maximizes the hidden window.
@@ -6771,6 +6828,7 @@ def main():
         except Exception:
             pass
 
+    _t_mark("window shown; entering napari event loop (STARTUP DONE)")
     napari.run()
 
 
