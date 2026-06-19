@@ -46,8 +46,33 @@ def iter_core_blocks(W: int, H: int, block: int, margin: int):
             yield rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1
 
 
+def _cell_outline(lab, cid, sl, ox, oy, tol=1.0):
+    """Largest boundary polygon of label `cid` within slice `sl` of the block
+    label array `lab`, returned as [[x, y], ...] in GLOBAL pixels (offset by the
+    block origin ox, oy) and lightly simplified. None if skimage is unavailable
+    or no contour is found. Used to attach a per-cell outline for morphology and
+    display, without ever building a full-image label array."""
+    try:
+        from skimage import measure as _measure
+    except Exception:
+        return None
+    y0 = sl[0].start
+    x0 = sl[1].start
+    # Pad by 1 so a contour still closes when the cell touches the crop edge.
+    sub = np.pad(lab[sl] == cid, 1, mode="constant").astype(np.float32)
+    conts = _measure.find_contours(sub, 0.5)
+    if not conts:
+        return None
+    cont = max(conts, key=len)                      # largest = outer boundary
+    if tol and len(cont) > 6:
+        cont = _measure.approximate_polygon(cont, tolerance=tol)
+    # padded (row, col) -> global (x, y): undo the 1px pad, add crop + block origin.
+    return [[float((c - 1) + x0 + ox), float((r - 1) + y0 + oy)] for (r, c) in cont]
+
+
 def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
-                        block: int = 2048, margin: int = 128):
+                        block: int = 2048, margin: int = 128,
+                        outlines: bool = False):
     """Generator form of :func:`segment_mosaic`.
 
     Yields ``(done, total)`` after each block and **returns** the final cell
@@ -71,13 +96,21 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
             if ids:
                 coms = _ndi.center_of_mass(np.ones_like(lab, dtype=np.uint8),
                                            lab, ids)
+                slices = _ndi.find_objects(lab) if outlines else None
                 for cid, (ry, rx) in zip(ids, coms):
                     gx = rx0 + float(rx)
                     gy = ry0 + float(ry)
                     # Keep only cells whose centroid is in this block's core.
                     if cx0 <= gx < cx1 and cy0 <= gy < cy1:
-                        cells.append({"x": gx, "y": gy,
-                                      "area_px": int(areas[cid])})
+                        cell = {"x": gx, "y": gy, "area_px": int(areas[cid])}
+                        if slices is not None:
+                            sl = (slices[cid - 1]
+                                  if cid - 1 < len(slices) else None)
+                            if sl is not None:
+                                poly = _cell_outline(lab, cid, sl, rx0, ry0)
+                                if poly is not None:
+                                    cell["outline"] = poly
+                        cells.append(cell)
         yield bi + 1, n
     for i, c in enumerate(cells):
         c["id"] = i + 1
@@ -85,7 +118,8 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
 
 
 def segment_mosaic(read_block, W: int, H: int, run_seg,
-                   block: int = 2048, margin: int = 128, progress=None):
+                   block: int = 2048, margin: int = 128, progress=None,
+                   outlines: bool = False):
     """Segment a W x H mosaic block-by-block (synchronous wrapper).
 
     read_block(x0,y0,x1,y1) -> 2-D array for that region.
@@ -96,7 +130,8 @@ def segment_mosaic(read_block, W: int, H: int, run_seg,
     in full-resolution mosaic pixels. Delegates to :func:`segment_mosaic_iter`
     so the threaded and synchronous paths share identical logic.
     """
-    gen = segment_mosaic_iter(read_block, W, H, run_seg, block, margin)
+    gen = segment_mosaic_iter(read_block, W, H, run_seg, block, margin,
+                              outlines=outlines)
     try:
         while True:
             done, total = next(gen)
@@ -141,6 +176,25 @@ def make_tile_reader(plan, channel):
             crop[dy0 - y0:dy1 - y0, dx0 - x0:dx1 - x0] = \
                 img[dy0 - ty:dy1 - ty, dx0 - tx:dx1 - tx]
         return crop
+
+    return read_block
+
+
+def make_array_reader(arr):
+    """Build a read_block(x0,y0,x1,y1) that returns a crop straight from a single
+    already-stitched in-memory image (e.g. one loaded .tiff), instead of
+    compositing it from tiles. Mirrors make_tile_reader so the SAME
+    segment_mosaic engine runs on a single image with no stitch plan.
+
+    `arr` must be a 2-D image (H, W); reduce RGB to one channel before calling.
+    """
+    a = np.asarray(arr)
+    if a.ndim != 2:
+        raise ValueError(
+            f"make_array_reader expects a 2-D image, got shape {a.shape}")
+
+    def read_block(x0, y0, x1, y1):
+        return np.ascontiguousarray(a[int(y0):int(y1), int(x0):int(x1)])
 
     return read_block
 

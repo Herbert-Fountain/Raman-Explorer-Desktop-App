@@ -3670,6 +3670,29 @@ def main():
         )
         _mosaic_cells_item.setZValue(6)
         plot.addItem(_mosaic_cells_item)
+        # Yellow cell outlines (Cellpose boundaries), drawn BELOW the green dots
+        # so the centroids stay visible. One curve holds every cell polygon,
+        # NaN-separated (connect='finite' skips the gaps) for a single fast draw.
+        _mosaic_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen('y', width=1), connect='finite',
+        )
+        _mosaic_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_outlines_item)
+        # Excluded cells (artifacts the user clicked to remove) render PURPLE —
+        # dot + outline — so they're clearly marked and reversible; they are
+        # omitted from the WITec point list. Same z-levels as the included items.
+        _EXCL_PURPLE = (170, 40, 220)
+        _mosaic_excl_dots_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(*_EXCL_PURPLE, 210),
+            size=6, symbol='o', pxMode=True,
+        )
+        _mosaic_excl_dots_item.setZValue(6)
+        plot.addItem(_mosaic_excl_dots_item)
+        _mosaic_excl_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen(_EXCL_PURPLE, width=1), connect='finite',
+        )
+        _mosaic_excl_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_excl_outlines_item)
         # Polygon outline — connects the 4 corners (TL → TR → BR → BL → TL)
         # so the ROI boundary is visually unambiguous. Empty until 4 corners
         # are clicked. Wrapped in try/except so a pyqtgraph version quirk
@@ -3961,24 +3984,49 @@ def main():
         left_layout.addWidget(grp4)
 
         # ---- Full-mosaic segmentation (independent of calibration) -----------
-        from qtpy.QtWidgets import QHBoxLayout, QSpinBox
-        grp_seg = QGroupBox("Segment cells (full mosaic)")
+        from qtpy.QtWidgets import QHBoxLayout, QSpinBox, QCheckBox
+        grp_seg = QGroupBox("Segment cells")
         grp_seg_layout = QVBoxLayout(grp_seg)
         _seg_diam_row = QWidget()
         _seg_diam_h = QHBoxLayout(_seg_diam_row)
         _seg_diam_h.setContentsMargins(0, 0, 0, 0)
         _seg_diam_h.addWidget(QLabel("Cell diameter (px, 0=auto):"))
         seg_mosaic_diam = QSpinBox()
-        seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(43)
+        seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(0)  # 0 = auto
         seg_mosaic_diam.setKeyboardTracking(False)
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
-        btn_segment_mosaic = QPushButton("Segment full mosaic")
+        btn_segment_mosaic = QPushButton("Segment cells")
         btn_segment_mosaic.setToolTip(
-            "Run Cellpose over the full-resolution stitched mosaic (tiled, with "
-            "a progress bar). Does NOT need the stage calibration — do that "
-            "after, then export targets.")
+            "Run Cellpose over the loaded Bright Field image to detect cells "
+            "(tiled, with a progress bar). Does NOT need the stage calibration — "
+            "do that after, then export targets.")
         grp_seg_layout.addWidget(btn_segment_mosaic)
+        chk_show_outlines = QCheckBox("Show cell outlines")
+        chk_show_outlines.setChecked(True)
+        chk_show_outlines.setToolTip(
+            "Draw the yellow Cellpose cell boundaries over the image "
+            "(green dots mark the centroids).")
+        def _toggle_outlines(on):
+            _mosaic_outlines_item.setVisible(on)
+            _mosaic_excl_outlines_item.setVisible(on)
+        chk_show_outlines.toggled.connect(_toggle_outlines)
+        grp_seg_layout.addWidget(chk_show_outlines)
+        _toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
+        chk_exclude_mode = QCheckBox("Exclude cells (click to remove artifacts)")
+        chk_exclude_mode.setToolTip(
+            "When ON, clicking a cell marks it excluded (purple) so it is left "
+            "OUT of the WITec point list; click again to restore. When OFF, "
+            "clicks place the 4 grid corners as usual.")
+
+        def _toggle_exclude_mode(on):
+            _state["exclude_mode"] = bool(on)
+            if on:
+                _log("Exclude mode ON — click cells to remove artifacts "
+                     "(purple = excluded, left out of the point list). Turn it "
+                     "off to place grid corners.")
+        chk_exclude_mode.toggled.connect(_toggle_exclude_mode)
+        grp_seg_layout.addWidget(chk_exclude_mode)
         lbl_seg_count = QLabel("(not segmented yet)")
         lbl_seg_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_seg_count)
@@ -4247,6 +4295,12 @@ def main():
                 if _state["bf_img"] is None:
                     _log("Load a BF image first.")
                     return
+                # Exclude mode: a click toggles a cell's exclusion (artifact
+                # removal) instead of placing a grid corner.
+                if _state.get("exclude_mode"):
+                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+                    _toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
+                    return
                 if len(_state["corner_pixel_pts"]) >= 4:
                     _log("Already have 4 corners — click 'Reset corners' to start over.")
                     return
@@ -4286,32 +4340,136 @@ def main():
         btn_reset_corners.clicked.connect(_do_reset_corners)
 
         def _show_mosaic_cells():
-            """Overlay segmented centroids on the BF (overview coords). Subsample
-            the displayed dots if there are very many, to keep the view snappy."""
+            """Overlay segmented cells on the BF in overview coords: included =
+            green dots + yellow outlines; excluded (artifacts the user clicked) =
+            purple dots + purple outlines. Subsamples if there are very many
+            cells, to keep the view snappy."""
             cells = _state.get("mosaic_cells") or []
             st = _state.get("stitch") or {}
             fac = st.get("overview_factor", 1) or 1
             if not cells:
                 _mosaic_cells_item.setData([], [])
+                _mosaic_outlines_item.setData([], [])
+                _mosaic_excl_dots_item.setData([], [])
+                _mosaic_excl_outlines_item.setData([], [])
                 lbl_seg_count.setText("(not segmented yet)")
                 lbl_seg_count.setStyleSheet("color: gray;")
                 return
             step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
-            xs = [c["x"] / fac for c in cells[::step]]
-            ys = [c["y"] / fac for c in cells[::step]]
-            _mosaic_cells_item.setData(xs, ys)
-            lbl_seg_count.setText(f"{len(cells)} cells segmented")
+            shown = cells[::step]
+            inc = [c for c in shown if not c.get("excluded")]
+            exc = [c for c in shown if c.get("excluded")]
+
+            def _outline_xy(subset):
+                # Concatenate each cell polygon (closed) with a NaN break between
+                # cells so they render as separate loops in one curve.
+                ox, oy = [], []
+                for c in subset:
+                    poly = c.get("outline")
+                    if not poly:
+                        continue
+                    for px, py in poly:
+                        ox.append(px / fac); oy.append(py / fac)
+                    ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
+                    ox.append(float("nan")); oy.append(float("nan"))          # break
+                return _np.array(ox, dtype=float), _np.array(oy, dtype=float)
+
+            _mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                       [c["y"] / fac for c in inc])
+            _mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
+                                           [c["y"] / fac for c in exc])
+            _mosaic_outlines_item.setData(*_outline_xy(inc))
+            _mosaic_excl_outlines_item.setData(*_outline_xy(exc))
+            _n_exc = sum(1 for c in cells if c.get("excluded"))
+            lbl_seg_count.setText(
+                f"{len(cells)} cells segmented"
+                + (f" ({_n_exc} excluded)" if _n_exc else ""))
             lbl_seg_count.setStyleSheet("color: black;")
 
+        def _exclusions_log_path():
+            """exclusions_log.csv path, alongside the Output CSV directory."""
+            import os as _osx
+            outp = (out_csv_edit.text().strip()
+                    or out_csv_edit.placeholderText().strip()
+                    or "output/point_list.csv")
+            d = _osx.path.dirname(_osx.path.abspath(outp)) or "."
+            return _osx.path.join(d, "exclusions_log.csv")
+
+        def _append_exclusion_log(cell, action):
+            """Append one timestamped exclude/restore event to exclusions_log.csv
+            (created with a header on first write). Append-only audit trail."""
+            import os as _osx, csv as _csvx, datetime as _dtx
+            try:
+                path = _exclusions_log_path()
+                _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
+                _new = not _osx.path.exists(path)
+                with open(path, "a", newline="", encoding="utf-8") as _f:
+                    _w = _csvx.writer(_f)
+                    if _new:
+                        _w.writerow(["timestamp", "cell_id", "x_px", "y_px",
+                                     "area_px", "action"])
+                    _w.writerow([_dtx.datetime.now().isoformat(timespec="seconds"),
+                                 cell.get("id"), f"{cell['x']:.1f}",
+                                 f"{cell['y']:.1f}", cell.get("area_px", ""), action])
+            except Exception as _e:
+                _log(f"[exclusions] could not write log: {_e}", color="red")
+
+        def _toggle_cell_exclusion(x, y):
+            """Toggle the excluded flag of the cell at (x, y) in full-res px.
+            Prefers the cell whose outline polygon contains the click; falls back
+            to the nearest centroid within ~40 px."""
+            cells = _state.get("mosaic_cells") or []
+            if not cells:
+                return
+            from matplotlib.path import Path as _MplPath
+            hit = None
+            nearest = None
+            nearest_d2 = None
+            for c in cells:
+                dx = c["x"] - x; dy = c["y"] - y
+                d2 = dx * dx + dy * dy
+                if nearest_d2 is None or d2 < nearest_d2:
+                    nearest_d2 = d2; nearest = c
+                poly = c.get("outline")
+                if poly and len(poly) >= 3:
+                    _xs = [p[0] for p in poly]; _ys = [p[1] for p in poly]
+                    if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
+                            and _MplPath(poly).contains_point((x, y))):
+                        hit = c
+                        break
+            target = hit if hit is not None else (
+                nearest if (nearest_d2 is not None and nearest_d2 <= 40 * 40)
+                else None)
+            if target is None:
+                _log("Exclude: no cell at that spot.")
+                return
+            target["excluded"] = not target.get("excluded", False)
+            action = "excluded" if target["excluded"] else "restored"
+            _append_exclusion_log(target, action)
+            _show_mosaic_cells()
+            _n = sum(1 for c in cells if c.get("excluded"))
+            _log(f"Cell {target.get('id')} {action} — {_n} excluded "
+                 f"(purple; left out of the point list).")
+
         def _on_segment_mosaic():
+            _prev_exc = sum(1 for c in (_state.get("mosaic_cells") or [])
+                            if c.get("excluded"))
+            if _prev_exc:
+                _log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
+                     f"cells are renumbered. (The exclusions_log.csv history is "
+                     f"preserved.)", color="red")
             from qtpy.QtWidgets import (QProgressDialog as _QPD2,
                                         QApplication as _QApp3)
             from qtpy.QtCore import Qt as _Qt3
             import time as _t
+            # Source of the image to segment: either a restored stitched mosaic
+            # (composite blocks from its tiles via the plan) or — the normal case
+            # now — a single loaded Bright Field image (read blocks straight from
+            # the in-memory array). The block engine below is identical either way.
             st = _state.get("stitch")
-            if not st or not st.get("plan"):
-                _log("Segment: stitch a montage first (no mosaic loaded).",
-                     color="red")
+            _bf = _state.get("bf_img")
+            if (not st or not st.get("plan")) and _bf is None:
+                _log("Segment: load a Bright Field image first.", color="red")
                 return
             try:
                 import segment_mosaic as _seg
@@ -4319,13 +4477,19 @@ def main():
                 _log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
                      f"{exc}", color="red")
                 return
-            plan = st["plan"]
-            bfk = st.get("bf_channel") or plan["ref"]
-            W, H = plan["W"], plan["H"]
+            if st and st.get("plan"):
+                # Restored stitched-mosaic session: composite blocks from tiles.
+                plan = st["plan"]
+                bfk = st.get("bf_channel") or plan["ref"]
+                W, H = plan["W"], plan["H"]
+                read_block = _seg.make_tile_reader(plan, bfk)
+            else:
+                # Single pre-stitched BF image: read blocks from the loaded array.
+                H, W = int(_bf.shape[0]), int(_bf.shape[1])
+                read_block = _seg.make_array_reader(_bf)
             diam = float(seg_mosaic_diam.value())
             _log("Loading Cellpose model…"); _QApp3.processEvents()
             try:
-                read_block = _seg.make_tile_reader(plan, bfk)
                 run_seg, gpu = _seg.make_cellpose_runner(diam)
             except Exception as exc:
                 import traceback; traceback.print_exc()
@@ -4339,9 +4503,9 @@ def main():
             # the block count isn't known until the first progress update.
             _free_vram = _seg.gpu_free_bytes()
             margin = max(128, int(round(diam))) if diam else 128
-            _log(f"Segmenting full mosaic (Cellpose GPU={gpu}); auto-tuning "
+            _log(f"Segmenting cells (Cellpose GPU={gpu}); auto-tuning "
                  f"block size…")
-            dlg = _QPD2("Segmenting full mosaic — auto-tuning block size…",
+            dlg = _QPD2("Segmenting cells — auto-tuning block size…",
                         "Cancel", 0, 0, central)
             dlg.setMinimumDuration(0); dlg.setValue(0)
             t0 = _t.time()
@@ -4393,7 +4557,8 @@ def main():
                                                 start, margin=margin)
                     yield (-1, block)        # sentinel: chosen block size
                     gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
-                                                   block=block, margin=margin)
+                                                   block=block, margin=margin,
+                                                   outlines=True)
                     cells = yield from gen
                     return cells
 
@@ -4423,7 +4588,7 @@ def main():
                         vram = (f", free VRAM {_free_vram/1e9:.1f} GB"
                                 if _free_vram else "")
                         _log(f"  auto block size = {val}px (GPU={gpu}{vram})")
-                        dlg.setLabelText(f"Segmenting full mosaic "
+                        dlg.setLabelText(f"Segmenting cells "
                                          f"(block {val}px)…")
                         return
                     _upd(done, val)
@@ -4455,7 +4620,8 @@ def main():
 
             try:
                 cells = _seg.segment_mosaic(read_block, W, H, run_seg,
-                                            block=_blk, margin=margin, progress=_p)
+                                            block=_blk, margin=margin, progress=_p,
+                                            outlines=True)
             except _Cancel:
                 dlg.close(); _log("Segmentation cancelled.", color="red")
                 return
@@ -4595,7 +4761,14 @@ def main():
                 try:
                     from targeting import TargetPoint as _TP
                     from registration import apply_similarity as _apsim
-                    _cells = _state["mosaic_cells"]
+                    _all_cells = _state["mosaic_cells"]
+                    # Excluded cells (user-marked artifacts) never become targets.
+                    _cells = [c for c in _all_cells if not c.get("excluded")]
+                    _n_excl = len(_all_cells) - len(_cells)
+                    if not _cells:
+                        _log(f"All {len(_all_cells)} segmented cells are excluded "
+                             f"— no targets to export.", color="red")
+                        return
                     _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
                     _pix = _np.array([[c["x"] / _fac, c["y"] / _fac]
                                       for c in _cells], dtype=float)
@@ -4608,7 +4781,7 @@ def main():
                     write_point_list_csv(_targets, out_path)
                     _state["point_list_path"] = out_path
                     _log(f"[pointlist_export] wrote {len(_targets)} cell targets "
-                         f"(full mosaic) → {out_path}")
+                         f"(segmented; {_n_excl} excluded omitted) → {out_path}")
                 except Exception as exc:
                     import traceback; traceback.print_exc()
                     _log(f"ERROR exporting mosaic targets: {exc}", color="red")
@@ -5044,13 +5217,20 @@ def main():
                     # the heavy segmentation is a one-time cost.
                     _mc = _state.get("mosaic_cells")
                     if _mc:
-                        import csv as _csv_mc
+                        import csv as _csv_mc, json as _json_mc
                         _mcb = _io.StringIO()
                         _wm = _csv_mc.writer(_mcb)
-                        _wm.writerow(["id", "x_px", "y_px", "area_px"])
+                        _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
+                                      "excluded"])
                         for _c in _mc:
+                            _ol = _c.get("outline")
+                            _ol_s = _json_mc.dumps(
+                                [[round(float(px), 2), round(float(py), 2)]
+                                 for px, py in _ol]) if _ol else ""
                             _wm.writerow([_c.get("id"), f"{_c['x']:.1f}",
-                                          f"{_c['y']:.1f}", _c.get("area_px", "")])
+                                          f"{_c['y']:.1f}", _c.get("area_px", ""),
+                                          _ol_s,
+                                          "true" if _c.get("excluded") else "false"])
                         z.writestr("mosaic_cells.csv", _mcb.getvalue())
                     # Results-tab computed outputs, so they need not be
                     # recomputed on reload: (1) the UMAP/t-SNE embedding cache,
@@ -5227,14 +5407,29 @@ def main():
                     if "mosaic_cells.csv" in names:
                         try:
                             import csv as _csv_mc2
+                            import json as _json_mc2
                             _rows = list(_csv_mc2.DictReader(
                                 _io.StringIO(z.read("mosaic_cells.csv").decode())))
+
+                            def _row_to_cell(i, r):
+                                cell = {
+                                    "id": int(r["id"]) if r.get("id") else i + 1,
+                                    "x": float(r["x_px"]), "y": float(r["y_px"]),
+                                    "area_px": int(float(r["area_px"]))
+                                    if r.get("area_px") else 0,
+                                }
+                                _ostr = r.get("outline")
+                                if _ostr:
+                                    try:
+                                        cell["outline"] = _json_mc2.loads(_ostr)
+                                    except Exception:
+                                        pass
+                                if str(r.get("excluded", "")).strip().lower() in (
+                                        "true", "1", "yes"):
+                                    cell["excluded"] = True
+                                return cell
                             _state["mosaic_cells"] = [
-                                {"id": int(r["id"]) if r.get("id") else i + 1,
-                                 "x": float(r["x_px"]), "y": float(r["y_px"]),
-                                 "area_px": int(float(r["area_px"]))
-                                 if r.get("area_px") else 0}
-                                for i, r in enumerate(_rows)]
+                                _row_to_cell(i, r) for i, r in enumerate(_rows)]
                             try:
                                 _show_mosaic_cells()
                             except Exception:
