@@ -22,3 +22,21 @@ def test_load_fl_stack_single_plane(tmp_path):
     tifffile.imwrite(str(p), arr)
     out = fl.load_fl_stack(p)
     assert out.shape == (8, 8)
+
+
+def test_as_channel_stack_channels_first():
+    arr = np.zeros((3, 10, 12))
+    out = fl.as_channel_stack(arr, (10, 12))
+    assert out.shape == (3, 10, 12)
+
+
+def test_as_channel_stack_channels_last():
+    arr = np.zeros((10, 12, 3))          # channels-last
+    out = fl.as_channel_stack(arr, (10, 12))
+    assert out.shape == (3, 10, 12)
+
+
+def test_as_channel_stack_2d():
+    arr = np.zeros((10, 12))
+    out = fl.as_channel_stack(arr, (10, 12))
+    assert out.shape == (1, 10, 12)

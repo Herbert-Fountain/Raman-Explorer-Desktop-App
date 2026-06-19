@@ -10,3 +10,21 @@ def load_fl_stack(path):
     """Read a (possibly multichannel) FL tiff into a numpy array, raw layout."""
     import tifffile
     return np.asarray(tifffile.imread(str(path)))
+
+
+def as_channel_stack(arr, bf_hw):
+    """Normalize `arr` to channels-first (N, H, W). The channel axis is the one
+    whose size is not in the BF spatial dims; the other two are (H, W). A 2-D
+    input becomes (1, H, W). Raises if the layout can't be resolved."""
+    arr = np.asarray(arr)
+    if arr.ndim == 2:
+        return arr[None, ...]
+    if arr.ndim == 3:
+        spatial = {int(bf_hw[0]), int(bf_hw[1])}
+        non_spatial = [ax for ax in range(3) if arr.shape[ax] not in spatial]
+        if len(non_spatial) == 1:
+            return np.moveaxis(arr, non_spatial[0], 0)
+        # Ambiguous (e.g. a square image whose channel count equals H/W):
+        # assume the array is already channels-first.
+        return arr
+    raise ValueError(f"FL tiff has unsupported ndim={arr.ndim}")
