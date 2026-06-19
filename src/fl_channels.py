@@ -44,3 +44,33 @@ def rotate_stack(stack, k):
     """Rotate every channel plane by k*90 degrees CCW (k taken mod 4). Channel
     axis 0 is preserved; spatial axes (1, 2) rotate together."""
     return np.rot90(np.asarray(stack), k=int(k) % 4, axes=(1, 2))
+
+
+def cell_mean_intensity(outline, image):
+    """Mean of `image` over pixels whose centers fall inside the `outline`
+    polygon ([[x, y], ...] in image pixels). Rasterizes within the polygon bbox
+    for speed. Returns NaN if the bbox is empty."""
+    from matplotlib.path import Path as _Path
+    poly = np.asarray(outline, dtype=float)
+    h, w = image.shape[:2]
+    x0 = max(0, int(np.floor(poly[:, 0].min())))
+    x1 = min(w, int(np.ceil(poly[:, 0].max())) + 1)
+    y0 = max(0, int(np.floor(poly[:, 1].min())))
+    y1 = min(h, int(np.ceil(poly[:, 1].max())) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return float("nan")
+    xs, ys = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
+    pts = np.column_stack([xs.ravel(), ys.ravel()])
+    inside = _Path(poly).contains_points(pts).reshape(ys.shape)
+    vals = np.asarray(image)[y0:y1, x0:x1][inside]
+    return float(vals.mean()) if vals.size else float("nan")
+
+
+def compute_cell_readouts(cells, image):
+    """Return {cell_id: mean_intensity} for every cell that has an 'outline'."""
+    out = {}
+    for c in cells:
+        poly = c.get("outline")
+        if poly:
+            out[c.get("id")] = cell_mean_intensity(poly, image)
+    return out

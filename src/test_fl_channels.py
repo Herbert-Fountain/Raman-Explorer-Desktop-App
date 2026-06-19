@@ -68,3 +68,28 @@ def test_rotate_stack_per_plane_correct():
     arr = np.stack([plane, plane * 10])           # (2, 2, 2)
     out = fl.rotate_stack(arr, 1)                  # CCW 90
     assert np.array_equal(out[0], np.rot90(plane, 1))
+
+
+def test_cell_mean_intensity_uniform():
+    img = np.full((20, 20), 50.0)
+    outline = [[5, 5], [12, 5], [12, 12], [5, 12]]
+    assert fl.cell_mean_intensity(outline, img) == 50.0
+
+
+def test_cell_mean_intensity_picks_inside_pixels():
+    img = np.zeros((20, 20), dtype=float)
+    img[6:10, 6:10] = 100.0                      # a 4x4 block of 100
+    outline = [[5.5, 5.5], [9.5, 5.5], [9.5, 9.5], [5.5, 9.5]]  # encloses 6..9
+    m = fl.cell_mean_intensity(outline, img)
+    assert m == 100.0
+
+
+def test_compute_cell_readouts_maps_by_id():
+    img = np.full((20, 20), 7.0)
+    cells = [
+        {"id": 1, "outline": [[2, 2], [6, 2], [6, 6], [2, 6]]},
+        {"id": 2, "outline": [[10, 10], [14, 10], [14, 14], [10, 14]]},
+        {"id": 3},                                # no outline -> skipped
+    ]
+    out = fl.compute_cell_readouts(cells, img)
+    assert out == {1: 7.0, 2: 7.0}
