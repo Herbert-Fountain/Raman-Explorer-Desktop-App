@@ -28,3 +28,13 @@ def as_channel_stack(arr, bf_hw):
         # assume the array is already channels-first.
         return arr
     raise ValueError(f"FL tiff has unsupported ndim={arr.ndim}")
+
+
+def validate_fl_dims(stack, bf_hw):
+    """Raise ValueError if the FL (H, W) differs from the BF (H, W)."""
+    _, h, w = stack.shape
+    if (h, w) != (int(bf_hw[0]), int(bf_hw[1])):
+        raise ValueError(
+            f"Fluorescence image is {h}x{w} but the brightfield is "
+            f"{int(bf_hw[0])}x{int(bf_hw[1])} - they must be the same field of "
+            f"view. (Use the rotate control if the FL is turned 90 degrees.)")

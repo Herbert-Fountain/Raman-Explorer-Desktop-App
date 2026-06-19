@@ -40,3 +40,13 @@ def test_as_channel_stack_2d():
     arr = np.zeros((10, 12))
     out = fl.as_channel_stack(arr, (10, 12))
     assert out.shape == (1, 10, 12)
+
+
+def test_validate_fl_dims_ok():
+    fl.validate_fl_dims(np.zeros((3, 10, 12)), (10, 12))   # no raise
+
+
+def test_validate_fl_dims_mismatch():
+    with pytest.raises(ValueError) as e:
+        fl.validate_fl_dims(np.zeros((3, 15, 15)), (20, 20))
+    assert "same field of view" in str(e.value)
