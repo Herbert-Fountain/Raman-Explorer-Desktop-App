@@ -4032,6 +4032,146 @@ def main():
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
 
+        # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
+        from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
+        import fl_channels as _flc
+        _state.setdefault("fl", {"stack": None, "rot": 0, "channels": []})
+
+        grp_fl = QGroupBox("Fluorescence channels (optional)")
+        grp_fl_layout = QVBoxLayout(grp_fl)
+        btn_load_fl = QPushButton("Load multichannel FL tiff…")
+        btn_load_fl.setToolTip("Load one multichannel fluorescence tiff acquired "
+                               "at the SAME field of view as the brightfield. "
+                               "It must match the BF size.")
+        grp_fl_layout.addWidget(btn_load_fl)
+        btn_rotate_fl = QPushButton("Rotate FL 90°")
+        btn_rotate_fl.setEnabled(False)
+        grp_fl_layout.addWidget(btn_rotate_fl)
+        lbl_fl_status = QLabel("(no FL loaded)")
+        lbl_fl_status.setStyleSheet("color: gray;")
+        lbl_fl_status.setWordWrap(True)
+        grp_fl_layout.addWidget(lbl_fl_status)
+        # one row per channel: [name field] [mode combo]; rebuilt on load
+        _fl_rows_holder = QWidget()
+        _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
+        _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
+        grp_fl_layout.addWidget(_fl_rows_holder)
+        btn_compute_readouts = QPushButton("Compute per-cell readouts")
+        btn_compute_readouts.setEnabled(False)
+        btn_compute_readouts.setToolTip("For each intensity channel, compute each "
+                                        "cell's mean intensity inside its outline.")
+        grp_fl_layout.addWidget(btn_compute_readouts)
+        left_layout.addWidget(grp_fl)
+
+        def _rebuild_fl_rows():
+            while _fl_rows_layout.count():
+                _w = _fl_rows_layout.takeAt(0).widget()
+                if _w is not None:
+                    _w.setParent(None)
+            _state["fl"]["channels"] = []
+            stack = _state["fl"]["stack"]
+            if stack is None:
+                return
+            for _i in range(stack.shape[0]):
+                _row = QWidget()
+                _rl = QHBoxLayout(_row)
+                _rl.setContentsMargins(0, 0, 0, 0)
+                _rl.addWidget(QLabel(f"Ch {_i}:"))
+                _name = _QLE()
+                _name.setPlaceholderText(f"channel {_i} name")
+                _rl.addWidget(_name)
+                _mode = QComboBox()
+                _mode.addItems(["intensity", "object"])
+                _rl.addWidget(_mode)
+                _fl_rows_layout.addWidget(_row)
+                _state["fl"]["channels"].append({"index": _i, "name_w": _name,
+                                                  "mode_w": _mode})
+
+        def _refresh_fl_status():
+            stack = _state["fl"]["stack"]
+            if stack is None:
+                lbl_fl_status.setText("(no FL loaded)")
+                lbl_fl_status.setStyleSheet("color: gray;")
+                return
+            n, h, w = stack.shape
+            lbl_fl_status.setText(f"FL loaded: {n} channel(s), {h}×{w} "
+                                  f"(rot {_state['fl']['rot'] * 90}°)")
+            lbl_fl_status.setStyleSheet("color: black;")
+
+        def _on_load_fl():
+            from qtpy.QtWidgets import QFileDialog
+            if _state.get("bf_img") is None:
+                _log("Load a brightfield image first.", color="red")
+                return
+            path, _ = QFileDialog.getOpenFileName(
+                central, "Select multichannel FL tiff", "",
+                "Images (*.tif *.tiff);;All files (*)")
+            if not path:
+                return
+            bf_hw = _state["bf_img"].shape[:2]
+            try:
+                raw = _flc.load_fl_stack(path)
+                stack = _flc.as_channel_stack(raw, bf_hw)
+                stack = _flc.rotate_stack(stack, _state["fl"]["rot"])
+                _flc.validate_fl_dims(stack, bf_hw)
+            except Exception as exc:
+                _log(f"FL rejected: {exc}", color="red")
+                return
+            _state["fl"]["stack"] = stack
+            _state["fl"]["path"] = path
+            btn_rotate_fl.setEnabled(True)
+            btn_compute_readouts.setEnabled(True)
+            _rebuild_fl_rows()
+            _refresh_fl_status()
+            _log(f"Loaded FL: {stack.shape[0]} channel(s) at "
+                 f"{stack.shape[1]}×{stack.shape[2]}.")
+
+        def _on_rotate_fl():
+            stack = _state["fl"]["stack"]
+            if stack is None:
+                return
+            bf_hw = _state["bf_img"].shape[:2]
+            rotated = _flc.rotate_stack(stack, 1)
+            try:
+                _flc.validate_fl_dims(rotated, bf_hw)
+            except Exception as exc:
+                _log(f"Rotate rejected: {exc}", color="red")
+                return
+            _state["fl"]["stack"] = rotated
+            _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
+            _refresh_fl_status()
+            _log("Rotated FL 90°.")
+
+        def _on_compute_readouts():
+            cells = _state.get("mosaic_cells") or []
+            stack = _state["fl"]["stack"]
+            if not cells:
+                _log("Segment cells first.", color="red")
+                return
+            if stack is None:
+                _log("Load an FL tiff first.", color="red")
+                return
+            n_done = 0
+            for ch in _state["fl"]["channels"]:
+                if ch["mode_w"].currentText() != "intensity":
+                    continue
+                name = ch["name_w"].text().strip() or f"ch{ch['index']}"
+                img = stack[ch["index"]]
+                readouts = _flc.compute_cell_readouts(cells, img)
+                for c in cells:
+                    c.setdefault("fl", {})[name] = readouts.get(c.get("id"))
+                vals = [v for v in readouts.values() if v == v]  # drop NaN
+                if vals:
+                    _log(f"Channel '{name}': readout range "
+                         f"[{min(vals):.1f}, {max(vals):.1f}] over {len(vals)} cells.")
+                n_done += 1
+            if n_done == 0:
+                _log("No intensity channels configured.", color="red")
+
+        btn_load_fl.clicked.connect(_on_load_fl)
+        btn_rotate_fl.clicked.connect(_on_rotate_fl)
+        btn_compute_readouts.clicked.connect(_on_compute_readouts)
+
         # ---- Run button + status log ----------------------------------------
         btn_run = QPushButton("Run pipeline")
         btn_run.setStyleSheet("font-weight: bold; padding: 6px;")
