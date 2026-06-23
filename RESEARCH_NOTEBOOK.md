@@ -98,6 +98,12 @@ mask reconstruction). Two 3-perspective adversarial reviews; all real findings
 fixed (autobuild-after-readouts, stale-FL guards, single-active-gate, layer
 visibility vs BF toggle, stale FL on BF reload).
 
+**Same-day fix.** The Explore FL gate now persists across rebuilds / tab switches /
+session reloads: when the dot plot rebuilds (e.g. after excluding cells changes the
+count), `_position_threshold` restores the line value + the group name/exclude/
+target widgets from the saved gate config, instead of re-centering at the median.
+The gate only changes when the user moves it.
+
 ---
 
 ## 2026-06-23 — Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes

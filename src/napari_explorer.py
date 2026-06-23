@@ -7108,17 +7108,51 @@ def main():
                 _set_selection_outline(set())        # clear any single-cell outline
                 _redraw_bf_fills()                   # positives → red fill on BF
 
+        def _load_gate_into_ui():
+            """Restore the threshold line value + the group name/exclude/target
+            widgets for the current channel from the saved gate config, so a user's
+            gate is remembered across rebuilds / tab switches / session reloads.
+            Returns the saved threshold, or None if there is no saved gate."""
+            ch = _current_fl_channel()
+            if not ch:
+                return None
+            st = _targeting_shared.get("state") or {}
+            g = ((st.get("fl") or {}).get("gates") or {}).get(ch)
+            if not g or not g.get("thresholds"):
+                return None
+            groups = g.get("groups") or []
+            if len(groups) >= 2:
+                for _w, _txt in ((neg_name_w, groups[0].get("name", "negative")),
+                                 (pos_name_w, groups[1].get("name", "positive"))):
+                    _w.blockSignals(True); _w.setText(_txt); _w.blockSignals(False)
+                for _w, _v in ((neg_excl_w, groups[0].get("exclude")),
+                               (neg_tgt_w, groups[0].get("target")),
+                               (pos_excl_w, groups[1].get("exclude")),
+                               (pos_tgt_w, groups[1].get("target"))):
+                    _w.blockSignals(True); _w.setChecked(bool(_v))
+                    _w.blockSignals(False)
+            try:
+                return float(g["thresholds"][0])
+            except (TypeError, ValueError, IndexError):
+                return None
+
         def _position_threshold():
-            """Show the line at the median FL value and apply once (full)."""
+            """Place the line at the user's saved gate threshold if one exists for
+            this channel, else at the median FL value; then apply once (full). This
+            is what makes a set gate persist across rebuilds and tab switches."""
             if _axis_state["y"] != "fluor":
                 _thr_line.setVisible(False); return
             _, yv = _axis_values("fluor")
             if yv is None:
                 _thr_line.setVisible(False); return
-            finite = _np.asarray(yv, dtype=float)
-            finite = finite[_np.isfinite(finite)]
-            if finite.size:
-                _thr_line.setValue(float(_np.median(finite)))
+            saved = _load_gate_into_ui()
+            if saved is not None:
+                _thr_line.setValue(saved)
+            else:
+                finite = _np.asarray(yv, dtype=float)
+                finite = finite[_np.isfinite(finite)]
+                if finite.size:
+                    _thr_line.setValue(float(_np.median(finite)))
             _thr_line.setVisible(True)
             _apply_threshold(finalize=True)
 
