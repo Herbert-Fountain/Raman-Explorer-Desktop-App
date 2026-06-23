@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-06-23 — One-click WITec export from the Explore gate
+
+**Motivation.** Gating happens in the Explore tab, but the export button (Run
+pipeline) was in Targeting Setup, and the "target" checkbox didn't obviously mean
+"export this group" — the workflow was unclear.
+
+**What was implemented.** An **"Export WITec targets…"** button + a live summary in
+the Explore Fluorescence-gate box. Each group's **target** checkbox = "export that
+group as its own WITec point list"; **exclude** = "drop those cells." The summary
+updates as you drag/toggle: *"Will export: positive (75) — one WITec list per
+group."* Clicking the button writes the file(s) and reports the result in-place
+(e.g. *"Exported 75 → point_list_Live_Dead_positive.csv"*), or a clear message to
+set the corners/stage calibration in Targeting Setup first.
+
+**Design.** A focused `_export_gated_targets()` in Targeting Setup does the
+calibration (corner + stage landmark fit) and per-group export, reusing the exact
+same logic as Run pipeline (`resolve_gates`, `apply_similarity`, per-group filename
+`<out>_<channel>_<group>.csv`). It is exposed via the shared state dict so the
+Explore button can trigger it without switching tabs. Files land at the **Output
+CSV** path (relative → the project's `output/` folder under the launch directory).
+
+**Verification.** A 2-perspective adversarial review confirmed byte-for-byte parity
+with the Run-pipeline export (coordinates, filenames, exclusion order, counts); one
+finding (export-failure exceptions could escape the handler) fixed by catching them
+into a clean status message. 28 unit tests pass.
+
+---
+
 ## 2026-06-23 — FL-debris region exclusion (draw-polygon)
 
 **Motivation.** Bright debris in the fluorescence image carries strong signal that

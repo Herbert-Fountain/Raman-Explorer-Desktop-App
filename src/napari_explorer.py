@@ -6177,6 +6177,84 @@ def main():
         _targeting_session_ops["save"] = _save_session
         _targeting_session_ops["load"] = _load_session
 
+        def _export_gated_targets():
+            """Calibrate (corners + stage coords) and export the gated cells to
+            WITec point list(s): one file per group marked 'target', else all
+            gated-in cells to one file. Returns a human-readable summary; on a
+            problem returns a string starting with 'ERROR:'. Exposed (via
+            _targeting_shared) so the Explore Fluorescence-gate panel can trigger
+            the export directly without switching to Run pipeline."""
+            cells_all = _state.get("mosaic_cells") or []
+            if not cells_all:
+                return "ERROR: segment cells in Targeting Setup first."
+            if len(_state.get("corner_pixel_pts") or []) < 4:
+                return ("ERROR: click the 4 grid corners in Targeting Setup, "
+                        "then export.")
+            stage_pairs = _read_stage_pairs()
+            if stage_pairs is None:
+                return ("ERROR: fill in all 8 stage coordinates in Targeting "
+                        "Setup, then export.")
+            out_path = (out_csv_edit.text().strip()
+                        or out_csv_edit.placeholderText().strip())
+            if not out_path:
+                return "ERROR: set an Output CSV path in Targeting Setup."
+            try:
+                from landmark_fit import fit_pixel_to_stage as _fps
+                from registration import apply_similarity as _apsim
+                from targeting import TargetPoint as _TP
+                from pointlist_export import write_point_list_csv as _wplc
+                import fl_channels as _flcx
+                import os as _osx2, re as _rex2
+                tcfg = cfg.get("targeting", {})
+                cal2 = _fps(
+                    _np.array(_state["corner_pixel_pts"], dtype=float),
+                    _np.array(stage_pairs, dtype=float),
+                    min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                    source_size=_state["bf_img"].shape, auto_flip=True)
+            except Exception as exc:
+                return f"ERROR: calibration failed — {exc}"
+            _state["um_per_px"] = abs(cal2.transform.a)
+            cells = [c for c in cells_all if not c.get("excluded")]
+            gates = (_state.get("fl") or {}).get("gates") or {}
+            g_excl, g_targets = _flcx.resolve_gates(cells, gates)
+            cells = [c for c in cells if c.get("id") not in g_excl]
+            if not cells:
+                return "ERROR: all cells are excluded — nothing to export."
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+
+            def _exp(subset, path, prefix):
+                if not subset:
+                    return 0
+                pix = _np.array([[c["x"] / fac, c["y"] / fac] for c in subset],
+                                dtype=float)
+                stg = _apsim(cal2.transform, pix)
+                tgts = [_TP(name=f"{prefix}cell{int(c.get('id', i + 1))}",
+                            x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
+                            kind="cell", source_label=int(c.get("id", i + 1)))
+                        for i, c in enumerate(subset)]
+                _wplc(tgts, path)
+                return len(tgts)
+
+            if g_targets:
+                base, ext = _osx2.path.splitext(out_path)
+                by_id = {c.get("id"): c for c in cells}
+                parts = []
+                for label, ids in g_targets.items():
+                    subset = [by_id[i] for i in ids if i in by_id]
+                    safe = _rex2.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
+                    gpath = f"{base}_{safe}{ext}"
+                    n = _exp(subset, gpath, prefix=f"{safe}_")
+                    parts.append(f"{n} → {_osx2.path.basename(gpath)}")
+                _state["point_list_path"] = out_path
+                return ("Exported " + "; ".join(parts)
+                        + (f"  (dropped {len(g_excl)} gate-excluded)"
+                           if g_excl else ""))
+            n = _exp(cells, out_path, prefix="")
+            _state["point_list_path"] = out_path
+            return (f"No group marked 'target' — exported all {n} gated-in "
+                    f"cell(s) → {_osx2.path.basename(out_path)}.")
+        _targeting_shared["export_targets"] = _export_gated_targets
+
         # ---- Collection coverage (right panel) -----------------------------
         def _build_coverage_rgba(labels, measured, target, present):
             """RGBA overlay (H, W, 4) tinting each cell footprint by status:
@@ -6571,6 +6649,16 @@ def main():
         fl_box_l.addWidget(_row(QLabel("> line:"), pos_name_w, pos_excl_w, pos_tgt_w))
         fl_count_lbl = QLabel("—")
         fl_box_l.addWidget(fl_count_lbl)
+        lbl_export = QLabel("")
+        lbl_export.setWordWrap(True)
+        lbl_export.setStyleSheet("color: #555;")
+        fl_box_l.addWidget(lbl_export)
+        btn_export = QPushButton("Export WITec targets…")
+        btn_export.setToolTip(
+            "Write a WITec point list for each group marked 'target' (one file per "
+            "group), using the corner + stage calibration from Targeting Setup. "
+            "Tick 'target' on the group(s) you want to measure.")
+        fl_box_l.addWidget(btn_export)
         fl_box.setVisible(False)
         right_l.addWidget(fl_box)
 
@@ -7104,6 +7192,7 @@ def main():
                 f"{npos} {pos_name_w.text().strip() or 'positive'}   "
                 f"(line = {t:.1f})")
             _write_fl_gate_config(t)
+            _refresh_export_summary()
             if finalize:                             # expensive BF recolor
                 _set_selection_outline(set())        # clear any single-cell outline
                 _redraw_bf_fills()                   # positives → red fill on BF
@@ -7270,10 +7359,44 @@ def main():
         _thr_line.sigPositionChangeFinished.connect(lambda: _apply_threshold(True))
         fl_combo.currentTextChanged.connect(
             lambda _=None: (_recompute_scatter(), _position_threshold()))
+        def _refresh_export_summary():
+            import fl_channels as _flce
+            st = _targeting_shared.get("state") or {}
+            cells = [c for c in (st.get("mosaic_cells") or [])
+                     if not c.get("excluded")]
+            gates = (st.get("fl") or {}).get("gates") or {}
+            if not cells or not gates:
+                lbl_export.setText("")
+                return
+            _, targets = _flce.resolve_gates(cells, gates)
+            if targets:
+                parts = [f"{lbl.split(':')[-1]} ({len(ids)})"
+                         for lbl, ids in targets.items()]
+                lbl_export.setText("Will export: " + ", ".join(parts)
+                                   + " — one WITec list per group.")
+            else:
+                lbl_export.setText("No group marked 'target' — would export all "
+                                   f"{len(cells)} gated-in cell(s) to one list.")
+
+        def _on_export_targets():
+            fn = _targeting_shared.get("export_targets")
+            if not callable(fn):
+                lbl_status.setText("Export unavailable — open Targeting Setup once.")
+                lbl_status.setStyleSheet("color: #b00;"); return
+            try:
+                msg = fn()
+            except Exception as exc:                  # incl. file-write failures
+                msg = f"ERROR: export failed — {exc}"
+            lbl_status.setText(msg)
+            lbl_status.setStyleSheet("color: #b00;" if msg.startswith("ERROR")
+                                     else "color: black;")
+
         for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
-            _w.toggled.connect(lambda _=None: _write_fl_gate_config())
+            _w.toggled.connect(
+                lambda _=None: (_write_fl_gate_config(), _refresh_export_summary()))
         for _w in (neg_name_w, pos_name_w):
             _w.editingFinished.connect(lambda: _apply_threshold(True))
+        btn_export.clicked.connect(_on_export_targets)
 
         def _build():
             from preprocess import preprocessor_from_config
