@@ -13,6 +13,66 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-06-23 — Fit-accuracy readout, on-image reference circles, and per-corner re-clicking
+
+**Motivation.** The landmark calibration (4 grid corners ↔ 4 stage coordinates)
+silently produced a transform with no feedback on how good it was, and a single
+mistyped corner or coordinate forced a full **Reset corners** and re-click of all
+four. The user also wanted to *see*, on the brightfield, how far off targeting
+might land and how big the Raman laser spot is relative to a cell.
+
+**What was implemented.**
+- **Fit-accuracy readout** under the stage-coordinate box: as soon as all 4
+  corners and 8 coordinates are in, it shows the landmark fit's **RMS residual**
+  (µm and px, and as a fraction of a cell diameter) plus the **worst single
+  corner**, green when within `landmark_max_rms_residual_um`, red otherwise. The
+  tooltip lists the per-corner residual — so a bad corner/coordinate is caught
+  *before* running. This also publishes `µm/px` early to calibrate the Explore
+  Cell-Area axis.
+- **Error circle** (red, draggable, hidden behind a "Show error circle" button):
+  radius = the worst-corner residual in pixels. Drag it over a cell to judge the
+  positioning wobble against the cell size. Placed at the **current view centre**
+  (not the image centre) so it's visible when zoomed in.
+- **Laser-spot circle** (green, draggable, "Show laser spot" button): radius =
+  half the diffraction-limited spot diameter **d = 1.22·λ/NA** (λ = 532 nm from
+  config; NA editable, default 0.50 for the 20× Zeiss EC Epiplan-Neofluar). An
+  objective selector is in place but currently lists only the characterised 20×;
+  5×/60× can be added once their NA values are known. Live label shows
+  "… nm spot Ø … µm (… px)". The objective + NA sit on one compact spanning row
+  so the long objective label does not widen the form's shared label column and
+  push the stage-coordinate fields off the right edge of the panel (a regression
+  caught and fixed: panel min-width 508 px → 352 px, under the 420 px cap).
+- **Per-corner re-clicking.** The 4 corners are now stored as **four fixed slots**
+  (BL, TL, TR, BR) instead of a growing list. Each corner checkbox is clickable:
+  **untick one corner** to clear just that slot and arm it; the next image-click
+  re-places only that corner, leaving the other three untouched. An
+  `active_corner` pointer routes the next click to the chosen slot.
+- **Grid-outline fix.** The drawn 4-corner outline walked BL→TL→BR→TR (a
+  self-intersecting "bow-tie" that rendered as a red X across the image — a
+  stale leftover from a previous click order). It now walks BL→TL→TR→BR→BL, a
+  proper non-crossing rectangle. Cosmetic only; the fit/ROI math always used the
+  corners in the correct order.
+
+**Key decisions.**
+- *Airy-disk diameter (1.22·λ/NA)* chosen as the spot-size convention over FWHM
+  (≈0.51·λ/NA) or the Gaussian 1/e² waist: it's the standard, conservative
+  diffraction-limited spot and does not under-state the measurement footprint. NA
+  is the dominant unknown and is left **editable** so it can be corrected/updated
+  per objective; λ is fixed at the lab's 532 nm laser.
+- *Fixed-slot corner model* decouples click-order from corner identity: removing
+  slot 2 no longer renames slots 3–4. Both reference circles size in **pixels**
+  via the live `µm/px` from the fit, so they track recalibration automatically.
+- *Backward-compatible session format*: corners now save as a length-4 list with
+  `null` for empty slots; older dense saves still restore correctly by index.
+
+**Verification.** `py_compile` clean; the 29 `test_fl_channels` unit tests still
+pass; and a standalone reproduction of the corner-slot algorithm exercised five
+scenarios — sequential fill, re-click of the last corner, re-click of a middle
+corner with the others provably unchanged, simultaneous double-unselect ordering,
+and dense BL/TL/TR/BR ordering preserved for the fit.
+
+---
+
 ## 2026-06-23 — Background/blank Raman targets (hand-pick + auto, exported & saved)
 
 **Motivation.** Every Raman run needs cell-free **background/blank** points for

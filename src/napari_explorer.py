@@ -3583,7 +3583,14 @@ def main():
         _state = {
             "bf_img": None,          # (H, W) float grayscale numpy array
             "bf_path": None,         # str path
-            "corner_pixel_pts": [],  # list of [x, y] pixel coords, up to 4
+            # Four fixed slots in BL, TL, TR, BR order; None = that corner is
+            # unset. A fixed-slot list (rather than a growing one) lets the user
+            # unselect ONE corner and re-click only it, leaving the others put.
+            "corner_pixel_pts": [None, None, None, None],
+            # Slot index the next image-click should fill. None → fill the first
+            # empty slot (normal sequential clicking). Set to a specific slot
+            # when the user unselects that corner to re-place just it.
+            "active_corner": None,
         }
         # Publish the live state dict so the Explore panel can read the
         # currently loaded BF / labels / scan.
@@ -3768,6 +3775,35 @@ def main():
             brush=_pg_setup.mkBrush(255, 140, 0), size=11, symbol='s', pxMode=True)
         _ts_blanks.setZValue(7)
         plot.addItem(_ts_blanks)
+        # Draggable error circle (radius = worst-case targeting error in px),
+        # hidden until 'Show error circle'. Drag it over a cell to compare the
+        # positioning wobble to the cell size.
+        _err_circle = _pg_setup.CircleROI(
+            [0, 0], [10, 10], movable=True,
+            pen=_pg_setup.mkPen((255, 70, 70), width=2))
+        try:
+            while _err_circle.handles:           # make it move-only (no resize)
+                _err_circle.removeHandle(0)
+        except Exception:
+            pass
+        _err_circle.setZValue(9)
+        _err_circle.setVisible(False)
+        plot.addItem(_err_circle)
+        # Draggable laser-spot circle: diameter = diffraction-limited Airy disk
+        # (1.22·λ/NA) for the chosen objective. Green to read as the 532 nm
+        # laser; hidden until 'Show laser spot'. Drag it over a cell to compare
+        # the Raman measurement footprint to the cell size.
+        _laser_circle = _pg_setup.CircleROI(
+            [0, 0], [10, 10], movable=True,
+            pen=_pg_setup.mkPen((30, 200, 30), width=2))
+        try:
+            while _laser_circle.handles:         # make it move-only (no resize)
+                _laser_circle.removeHandle(0)
+        except Exception:
+            pass
+        _laser_circle.setZValue(9)
+        _laser_circle.setVisible(False)
+        plot.addItem(_laser_circle)
         viewer_widget = plot
 
         # ---- RIGHT PANEL: collection coverage ------------------------------
@@ -3997,8 +4033,13 @@ def main():
         chk_corners = []
         for corner_name in _CORNER_LABELS:
             chk = QCheckBox(corner_name)
-            chk.setEnabled(False)
+            # Enabled so the user can untick a single corner to re-place just
+            # that one (without resetting all 4). Ticking an empty box only
+            # arms it; the actual position still comes from a click on the image.
+            chk.setEnabled(True)
             chk.setCheckable(True)
+            chk.setToolTip("Untick to re-place this corner, then click the "
+                           "image. Other corners stay put.")
             grp2_layout.addWidget(chk)
             chk_corners.append(chk)
 
@@ -4062,9 +4103,65 @@ def main():
                 for xs, ys in _stage_spins:
                     xs.clear()
                     ys.clear()
+            _refresh_fit_accuracy()
 
         chk_test_defaults.toggled.connect(_on_toggle_test_defaults)
         grp3_layout.addRow(chk_test_defaults)
+        lbl_fit_accuracy = QLabel("Fit accuracy: pick 4 corners + fill stage "
+                                  "coords.")
+        lbl_fit_accuracy.setWordWrap(True)
+        lbl_fit_accuracy.setStyleSheet("color: gray;")
+        grp3_layout.addRow(lbl_fit_accuracy)
+        btn_err_circle = QPushButton("Show error circle")
+        btn_err_circle.setCheckable(True)
+        btn_err_circle.setToolTip(
+            "Draw a draggable red circle whose radius is the worst-case targeting "
+            "error (px). Drag it over a cell to compare the wobble to the cell.")
+        grp3_layout.addRow(btn_err_circle)
+
+        # --- Laser-spot footprint (diffraction-limited Airy disk = 1.22·λ/NA) -
+        from qtpy.QtWidgets import QComboBox as _QComboLS, QLineEdit as _QLineLS
+        from qtpy.QtGui import QDoubleValidator as _QDVLS
+        _laser_nm = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+        laser_obj_combo = _QComboLS()
+        laser_obj_combo.setToolTip(f"Raman laser: {_laser_nm:.0f} nm")
+        # (label, NA). Only the 20× is characterised so far; add the 5× / 60×
+        # here once their NA values are known — the math + circle work unchanged.
+        for _oname, _ona in [("20× (NA 0.50)", 0.50)]:
+            laser_obj_combo.addItem(_oname, _ona)
+        # Let the combo shrink to a few characters so its longest item does NOT
+        # force the right panel wider than its scroll area (which clipped the
+        # stage-coordinate fields).
+        laser_obj_combo.setSizeAdjustPolicy(
+            _QComboLS.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        laser_obj_combo.setMinimumContentsLength(6)
+        na_edit = _QLineLS("0.50")
+        na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
+        na_edit.setMaximumWidth(64)
+        na_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+        na_edit.setToolTip("Objective numerical aperture. Spot Ø = 1.22 × λ / NA.")
+        # Objective + NA on ONE spanning row (single-arg addRow): a two-arg
+        # addRow would put a long label in the form's shared label column and
+        # widen every row (including the stage coords), overflowing the panel.
+        _laser_row = QWidget()
+        _laser_row_l = QHBoxLayout(_laser_row)
+        _laser_row_l.setContentsMargins(0, 0, 0, 0)
+        _laser_row_l.addWidget(QLabel("Obj:"))
+        _laser_row_l.addWidget(laser_obj_combo, 1)
+        _laser_row_l.addWidget(QLabel("NA:"))
+        _laser_row_l.addWidget(na_edit)
+        grp3_layout.addRow(_laser_row)
+        lbl_laser_spot = QLabel("Spot: enter NA")
+        lbl_laser_spot.setWordWrap(True)
+        lbl_laser_spot.setStyleSheet("color: gray;")
+        grp3_layout.addRow(lbl_laser_spot)
+        btn_laser_spot = QPushButton("Show laser spot")
+        btn_laser_spot.setCheckable(True)
+        btn_laser_spot.setToolTip(
+            "Draw a draggable green circle the size of the diffraction-limited "
+            "laser spot (1.22·λ/NA). Drag it over a cell to compare the Raman "
+            "footprint to the cell.")
+        grp3_layout.addRow(btn_laser_spot)
 
         def _read_stage_pairs():
             """Return [[x, y], …] for the 4 corners, or None if any field is
@@ -4079,6 +4176,171 @@ def main():
                 except ValueError:
                     return None
             return pairs
+
+        def _refresh_fit_accuracy():
+            """Show the landmark-fit accuracy (RMS residual) under the stage coords
+            once the 4 corners + 8 coordinates are in — helps catch a mistyped
+            corner/coordinate before running. Also publishes µm/px early so the
+            Explore Cell Area axis is calibrated."""
+            corners = _corner_pts()
+            stage = _read_stage_pairs()
+            bf = _state.get("bf_img")
+            if len(corners) < 4 or stage is None or bf is None:
+                lbl_fit_accuracy.setText("Fit accuracy: pick 4 corners + fill "
+                                         "stage coords.")
+                lbl_fit_accuracy.setStyleSheet("color: gray;")
+                lbl_fit_accuracy.setToolTip("")
+                return
+            try:
+                from landmark_fit import fit_pixel_to_stage as _fps
+                _tc = cfg.get("targeting", {})
+                cal = _fps(_np.array(corners, dtype=float),
+                           _np.array(stage, dtype=float),
+                           min_landmarks=int(_tc.get("landmark_min_count", 3)),
+                           source_size=bf.shape, auto_flip=True)
+            except Exception as exc:
+                lbl_fit_accuracy.setText(f"Fit accuracy: could not fit — {exc}")
+                lbl_fit_accuracy.setStyleSheet("color: #b00;")
+                return
+            umpp = abs(cal.transform.a)
+            if umpp:
+                _state["um_per_px"] = umpp        # calibrate early (Explore axis)
+            rms_um = float(cal.rms_residual_um)
+            rms_px = rms_um / umpp if umpp else float("nan")
+            _res = list(cal.residuals_um) or [rms_um]
+            worst_um = float(max(abs(r) for r in _res))
+            worst_px = worst_um / umpp if umpp else float("nan")
+            _state["_fit_worst_px"] = worst_px    # error-circle radius
+            adp = _state.get("avg_cell_diam_px")
+            _pct = (f" ≈ {100.0 * rms_px / adp:.0f}% of a cell"
+                    if adp and adp > 0 else "")
+            _max = float(_tc.get("landmark_max_rms_residual_um", 5.0))
+            ok = rms_um <= _max
+            lbl_fit_accuracy.setText(
+                f"Fit RMS: {rms_um:.2f} µm  ({rms_px:.1f} px{_pct}); "
+                f"worst corner {worst_um:.2f} µm"
+                + ("" if ok else "  — high, recheck a corner/coord"))
+            lbl_fit_accuracy.setStyleSheet(
+                "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;")
+            try:
+                _pc = "   ".join(f"{lbl}: {r:.2f} µm" for lbl, r in
+                                 zip(_CORNER_LABELS, cal.residuals_um))
+                lbl_fit_accuracy.setToolTip(
+                    f"Per-corner residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
+            except Exception:
+                pass
+            _update_err_circle()
+            try:                                  # laser spot shares the µm/px
+                _refresh_laser_label(); _update_laser_circle()
+            except Exception:
+                pass
+
+        for _xsf, _ysf in _stage_spins:
+            _xsf.editingFinished.connect(_refresh_fit_accuracy)
+            _ysf.editingFinished.connect(_refresh_fit_accuracy)
+
+        def _update_err_circle():
+            r = _state.get("_fit_worst_px")
+            if not _err_circle.isVisible() or not r or r <= 0:
+                return
+            p = _err_circle.pos(); s = _err_circle.size()
+            cx = p.x() + s.x() / 2.0; cy = p.y() + s.y() / 2.0
+            _err_circle.setSize([2 * r, 2 * r], update=False)
+            _err_circle.setPos([cx - r, cy - r])
+
+        def _toggle_err_circle(on):
+            r = _state.get("_fit_worst_px")
+            if on and (not r or r <= 0):
+                _log("Pick the 4 corners + stage coords first (no fit yet).",
+                     color="orange")
+                btn_err_circle.blockSignals(True)
+                btn_err_circle.setChecked(False)
+                btn_err_circle.blockSignals(False)
+                return
+            if on:
+                vr = plot.getViewBox().viewRange()   # centre in the CURRENT view
+                cx = (vr[0][0] + vr[0][1]) / 2.0
+                cy = (vr[1][0] + vr[1][1]) / 2.0
+                _err_circle.setSize([2 * r, 2 * r], update=False)
+                _err_circle.setPos([cx - r, cy - r])
+            _err_circle.setVisible(bool(on))
+            btn_err_circle.setText("Hide error circle" if on
+                                   else "Show error circle")
+        btn_err_circle.toggled.connect(_toggle_err_circle)
+
+        # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
+        def _laser_na():
+            try:
+                v = float(na_edit.text())
+                return v if v > 0 else None
+            except (ValueError, TypeError):
+                return None
+
+        def _laser_spot_diam_um():
+            """Diffraction-limited spot diameter (µm), or None if NA invalid."""
+            na = _laser_na()
+            return (1.22 * (_laser_nm / 1000.0) / na) if na else None
+
+        def _laser_spot_radius_px():
+            """Spot radius in BF pixels, or None if no calibration / NA yet."""
+            d = _laser_spot_diam_um()
+            umpp = _state.get("um_per_px")
+            if not d or not umpp or umpp <= 0:
+                return None
+            return (d / 2.0) / umpp
+
+        def _refresh_laser_label():
+            d = _laser_spot_diam_um()
+            if not d:
+                lbl_laser_spot.setText("Spot: enter NA")
+                lbl_laser_spot.setStyleSheet("color: gray;")
+                return
+            r = _laser_spot_radius_px()
+            px = f"  ({2 * r:.1f} px)" if r else "  (run fit for px)"
+            lbl_laser_spot.setText(f"{_laser_nm:.0f} nm spot Ø {d:.2f} µm{px}")
+            lbl_laser_spot.setStyleSheet("color: #0a6a0a;")
+
+        def _update_laser_circle():
+            r = _laser_spot_radius_px()
+            if not _laser_circle.isVisible() or not r or r <= 0:
+                return
+            p = _laser_circle.pos(); s = _laser_circle.size()
+            cx = p.x() + s.x() / 2.0; cy = p.y() + s.y() / 2.0
+            _laser_circle.setSize([2 * r, 2 * r], update=False)
+            _laser_circle.setPos([cx - r, cy - r])
+
+        def _toggle_laser_circle(on):
+            r = _laser_spot_radius_px()
+            if on and (not r or r <= 0):
+                _log("Pick 4 corners + stage coords first (need µm/px to size "
+                     "the laser spot).", color="orange")
+                btn_laser_spot.blockSignals(True)
+                btn_laser_spot.setChecked(False)
+                btn_laser_spot.blockSignals(False)
+                return
+            if on:
+                vr = plot.getViewBox().viewRange()   # centre in the CURRENT view
+                cx = (vr[0][0] + vr[0][1]) / 2.0
+                cy = (vr[1][0] + vr[1][1]) / 2.0
+                _laser_circle.setSize([2 * r, 2 * r], update=False)
+                _laser_circle.setPos([cx - r, cy - r])
+            _laser_circle.setVisible(bool(on))
+            btn_laser_spot.setText("Hide laser spot" if on else "Show laser spot")
+
+        def _on_laser_obj_changed():
+            na = laser_obj_combo.currentData()
+            if na is not None:
+                na_edit.blockSignals(True)
+                na_edit.setText(f"{float(na):.2f}")
+                na_edit.blockSignals(False)
+            _refresh_laser_label(); _update_laser_circle()
+
+        laser_obj_combo.currentIndexChanged.connect(
+            lambda *_: _on_laser_obj_changed())
+        na_edit.editingFinished.connect(
+            lambda: (_refresh_laser_label(), _update_laser_circle()))
+        btn_laser_spot.toggled.connect(_toggle_laser_circle)
+        _refresh_laser_label()
 
         cov_layout.insertWidget(1, grp3)
 
@@ -4602,16 +4864,46 @@ def main():
             sb = status_box.verticalScrollBar()
             sb.setValue(sb.maximum())
 
+        # ---- Corner-slot helpers --------------------------------------------
+        # corner_pixel_pts is 4 fixed slots (BL, TL, TR, BR); a slot is None
+        # until that corner is clicked. These helpers hide the None-handling so
+        # the fit/draw/export sites can keep working with a dense [[x, y], ...].
+        def _corner_pts():
+            """Set corners as a dense [[x, y], ...] in BL, TL, TR, BR order
+            (unset slots omitted). Has exactly 4 entries once all are clicked."""
+            return [p for p in _state["corner_pixel_pts"] if p is not None]
+
+        def _corner_count():
+            """How many of the 4 corner slots are filled."""
+            return sum(1 for p in _state["corner_pixel_pts"] if p is not None)
+
+        def _next_corner_slot():
+            """Slot index the next image-click will fill: the explicitly chosen
+            `active_corner` (set when a corner is unselected for re-click) if it
+            is still empty, otherwise the first empty slot. None if all filled."""
+            ac = _state.get("active_corner")
+            pts = _state["corner_pixel_pts"]
+            if ac is not None and 0 <= ac < 4 and pts[ac] is None:
+                return ac
+            for i in range(4):
+                if pts[i] is None:
+                    return i
+            return None
+
         def _update_corner_ui():
-            n = len(_state["corner_pixel_pts"])
+            pts = _state["corner_pixel_pts"]
             for i, chk in enumerate(chk_corners):
-                chk.setChecked(i < n)
-            if n < 4:
-                lbl_next_corner.setText(f"Next: {_CORNER_LABELS[n]}")
+                chk.blockSignals(True)          # programmatic set ≠ user unselect
+                chk.setChecked(pts[i] is not None)
+                chk.blockSignals(False)
+            nxt = _next_corner_slot()
+            if nxt is not None:
+                lbl_next_corner.setText(f"Next: {_CORNER_LABELS[nxt]}")
                 lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
             else:
                 lbl_next_corner.setText("✓ 4 corners clicked")
                 lbl_next_corner.setStyleSheet("font-weight: bold; color: green;")
+            _refresh_fit_accuracy()
 
         def _load_bf(path):
             path = str(path)
@@ -4764,25 +5056,25 @@ def main():
         plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
 
         def _redraw_corners():
-            pts = _state["corner_pixel_pts"]
+            pts = _corner_pts()                      # dense; unset slots omitted
             if pts:
                 xs = [p[0] for p in pts]
                 ys = [p[1] for p in pts]
                 _corners_item.setData(xs, ys)
             else:
                 _corners_item.setData([], [])
-            # Draw polygon outline once all 4 corners are clicked.
-            # Walk TL → TR → BR → BL → TL (corner order in state is
-            # TL, TR, BL, BR — we reorder for a proper closed quad).
+            # Draw the grid outline once all 4 corners are clicked. Slot order
+            # is BL, TL, TR, BR (_CORNER_LABELS), so walking the slots in order
+            # BL → TL → TR → BR → BL traces the perimeter without crossing.
             if _polygon_item is not None:
                 try:
                     if len(pts) == 4:
                         outline_xs = _np.array(
-                            [pts[0][0], pts[1][0], pts[3][0], pts[2][0], pts[0][0]],
+                            [pts[0][0], pts[1][0], pts[2][0], pts[3][0], pts[0][0]],
                             dtype=float,
                         )
                         outline_ys = _np.array(
-                            [pts[0][1], pts[1][1], pts[3][1], pts[2][1], pts[0][1]],
+                            [pts[0][1], pts[1][1], pts[2][1], pts[3][1], pts[0][1]],
                             dtype=float,
                         )
                         _polygon_item.setData(outline_xs, outline_ys)
@@ -4795,16 +5087,46 @@ def main():
                     pass  # cosmetic — don't break the click handler
 
         def _do_reset_corners():
-            _state["corner_pixel_pts"].clear()
+            _state["corner_pixel_pts"] = [None, None, None, None]
+            _state["active_corner"] = None
             _redraw_corners()
             for chk in chk_corners:
+                chk.blockSignals(True)
                 chk.setChecked(False)
+                chk.blockSignals(False)
             if _state["bf_img"] is not None:
                 lbl_next_corner.setText(f"Next: {_CORNER_LABELS[0]}")
                 lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
             else:
                 lbl_next_corner.setText("Next: (load BF first)")
                 lbl_next_corner.setStyleSheet("font-weight: bold;")
+
+        def _on_corner_chk_clicked(i, checked):
+            """User clicked corner checkbox `i`. Unticking a SET corner clears
+            just that slot and arms it so the next image-click re-places only it
+            (the other corners stay put). Ticking an EMPTY box can't set a
+            position, so it just arms the slot and reverts the tick."""
+            pts = _state["corner_pixel_pts"]
+            if checked and pts[i] is None:
+                chk_corners[i].blockSignals(True)
+                chk_corners[i].setChecked(False)
+                chk_corners[i].blockSignals(False)
+                _state["active_corner"] = i
+                _update_corner_ui()
+                _log(f"Click the image to place {_CORNER_LABELS[i]}.",
+                     color="#aa4400")
+                return
+            if not checked and pts[i] is not None:
+                pts[i] = None
+                _state["active_corner"] = i
+                _redraw_corners()
+                _update_corner_ui()
+                _log(f"Unselected {_CORNER_LABELS[i]} — click the image to "
+                     f"re-place it (other corners unchanged).", color="#aa4400")
+
+        for _ci, _chk in enumerate(chk_corners):
+            _chk.clicked.connect(
+                lambda checked, i=_ci: _on_corner_chk_clicked(i, checked))
 
         def _on_plot_mouse_clicked(event):
             """Left-click: in region-polygon mode adds a vertex (double-click
@@ -4839,8 +5161,10 @@ def main():
                     _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
                     _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
                     return
-                if len(_state["corner_pixel_pts"]) >= 4:
-                    _log("Already have 4 corners — click 'Reset corners' to start over.")
+                slot = _next_corner_slot()
+                if slot is None:
+                    _log("Already have 4 corners — untick a corner to re-place "
+                         "it, or click 'Reset corners' to start over.")
                     return
                 # Scene pos → image data coords (in pixels of the BF)
                 view_pos = plot.plotItem.vb.mapSceneToView(event.scenePos())
@@ -4850,14 +5174,12 @@ def main():
                 if not (0 <= x_pix < W and 0 <= y_pix < H):
                     _log("Click outside image bounds; ignored.")
                     return
-                _state["corner_pixel_pts"].append([x_pix, y_pix])
+                _state["corner_pixel_pts"][slot] = [x_pix, y_pix]
+                _state["active_corner"] = None    # consumed; resume first-empty order
                 _redraw_corners()
                 _update_corner_ui()
-                n = len(_state["corner_pixel_pts"])
-                if n < 4:
-                    _log(f"Corner {n} ({_CORNER_LABELS[n-1]}): pixel ({x_pix:.1f}, {y_pix:.1f})")
-                else:
-                    _log(f"Corner 4 (BOT-RIGHT): pixel ({x_pix:.1f}, {y_pix:.1f})")
+                _log(f"{_CORNER_LABELS[slot]}: pixel ({x_pix:.1f}, {y_pix:.1f})")
+                if _corner_count() == 4:
                     _log("✓ All 4 corners clicked — fill stage coords and run.")
             except Exception as _exc:
                 _log(f"ERROR in click handler: {_exc}", color="red")
@@ -5276,8 +5598,8 @@ def main():
             errors = []
             if _state["bf_img"] is None:
                 errors.append("No BF image loaded.")
-            if len(_state["corner_pixel_pts"]) < 4:
-                errors.append(f"Need 4 corners; have {len(_state['corner_pixel_pts'])}.")
+            if _corner_count() < 4:
+                errors.append(f"Need 4 corners; have {_corner_count()}.")
             # Force-commit any spin-box text that the user typed but hasn't
             # tabbed-out of (handled inside _read_stage_pairs via interpretText).
             pxsz_spin.interpretText()
@@ -5307,7 +5629,7 @@ def main():
                 return
 
             bf = _state["bf_img"]
-            pixel_pts = _np.array(_state["corner_pixel_pts"], dtype=float)  # (4, 2) (x, y)
+            pixel_pts = _np.array(_corner_pts(), dtype=float)  # (4, 2) (x, y)
             stage_pts = _np.array(stage_pairs, dtype=float)                  # (4, 2) (x, y)
             pixel_size_um = pxsz_spin.value()
             n_blanks = blank_spin.value()
@@ -5580,10 +5902,11 @@ def main():
                 # per-dot inside/outside count vs the actual polygon (not just
                 # bounding box — uses matplotlib Path).
                 if cell_xs:
-                    poly_x_min = min(p[0] for p in _state["corner_pixel_pts"])
-                    poly_x_max = max(p[0] for p in _state["corner_pixel_pts"])
-                    poly_y_min = min(p[1] for p in _state["corner_pixel_pts"])
-                    poly_y_max = max(p[1] for p in _state["corner_pixel_pts"])
+                    _cp = _corner_pts()
+                    poly_x_min = min(p[0] for p in _cp)
+                    poly_x_max = max(p[0] for p in _cp)
+                    poly_y_min = min(p[1] for p in _cp)
+                    poly_y_max = max(p[1] for p in _cp)
                     cells_x_min, cells_x_max = min(cell_xs), max(cell_xs)
                     cells_y_min, cells_y_max = min(cell_ys), max(cell_ys)
                     _log(
@@ -5599,10 +5922,7 @@ def main():
                     # Per-dot inside-polygon count (uses the real quad, not AABB)
                     from matplotlib.path import Path as _MplPath
                     poly_perim_xy = _np.array([
-                        _state["corner_pixel_pts"][0],
-                        _state["corner_pixel_pts"][1],
-                        _state["corner_pixel_pts"][2],
-                        _state["corner_pixel_pts"][3],
+                        _cp[0], _cp[1], _cp[2], _cp[3],
                     ], dtype=float)
                     _path = _MplPath(poly_perim_xy)
                     cell_pts_xy = _np.column_stack([cell_xs, cell_ys])
@@ -5650,9 +5970,9 @@ def main():
             if _state["bf_img"] is None:
                 _log("ERROR: load a Bright Field image first.", color="red")
                 return False
-            if len(_state["corner_pixel_pts"]) < 4:
+            if _corner_count() < 4:
                 _log(f"ERROR: click 4 corners first (have "
-                     f"{len(_state['corner_pixel_pts'])}).", color="red")
+                     f"{_corner_count()}).", color="red")
                 return False
             stage_pairs = _read_stage_pairs()
             if stage_pairs is None:
@@ -5661,7 +5981,7 @@ def main():
                 return False
 
             bf = _state["bf_img"]
-            pixel_pts = _np.array(_state["corner_pixel_pts"], dtype=float)
+            pixel_pts = _np.array(_corner_pts(), dtype=float)
             stage_pts = _np.array(stage_pairs, dtype=float)
             tcfg = cfg.get("targeting", {})
             try:
@@ -5823,8 +6143,9 @@ def main():
                     "sha256": _hashlib.sha256(bf_bytes).hexdigest(),
                     "shape": list(_state["bf_img"].shape),
                 },
-                "corner_pixel_pts": [[float(p[0]), float(p[1])]
-                                     for p in _state["corner_pixel_pts"]],
+                "corner_pixel_pts": [
+                    ([float(p[0]), float(p[1])] if p is not None else None)
+                    for p in _state["corner_pixel_pts"]],
                 "stage_coords_um": stage,
                 "pixel_size_um": float(pxsz_spin.value()),
                 "blanks": int(blank_spin.value()),
@@ -5998,10 +6319,16 @@ def main():
                     lbl_bf_filename.setText(_orig)
                     lbl_bf_filename.setStyleSheet("color: black;")
 
-                    # 2. Corners
-                    _state["corner_pixel_pts"].clear()
-                    for p in manifest.get("corner_pixel_pts", []):
-                        _state["corner_pixel_pts"].append([float(p[0]), float(p[1])])
+                    # 2. Corners — rebuild the 4 fixed slots (BL, TL, TR, BR).
+                    # New saves store a length-4 list with null for empty slots;
+                    # older saves stored a dense list in click order — both map
+                    # correctly by index here.
+                    _pts = [None, None, None, None]
+                    for _i, p in enumerate(manifest.get("corner_pixel_pts", [])):
+                        if _i < 4 and p is not None:
+                            _pts[_i] = [float(p[0]), float(p[1])]
+                    _state["corner_pixel_pts"] = _pts
+                    _state["active_corner"] = None
                     _redraw_corners()
                     _update_corner_ui()
 
@@ -6238,6 +6565,10 @@ def main():
             except Exception as exc:
                 _log(f"ERROR loading session: {exc}", color="red")
                 return
+            try:
+                _refresh_fit_accuracy()   # restored coords set via setText (no signal)
+            except Exception:
+                pass
             _res_note = " (incl. Results)" if "results.npz" in names else ""
             _log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
 
@@ -6272,7 +6603,7 @@ def main():
 
         def _blank_roi(shape):
             """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
-            pp = _state.get("corner_pixel_pts") or []
+            pp = _corner_pts()
             if len(pp) >= 4:
                 try:
                     from skimage.draw import polygon as _skpoly
@@ -6400,7 +6731,7 @@ def main():
             cells_all = _state.get("mosaic_cells") or []
             if not cells_all:
                 return "ERROR: segment cells in Targeting Setup first."
-            if len(_state.get("corner_pixel_pts") or []) < 4:
+            if _corner_count() < 4:
                 return ("ERROR: click the 4 grid corners in Targeting Setup, "
                         "then export.")
             stage_pairs = _read_stage_pairs()
@@ -6420,7 +6751,7 @@ def main():
                 import os as _osx2, re as _rex2
                 tcfg = cfg.get("targeting", {})
                 cal2 = _fps(
-                    _np.array(_state["corner_pixel_pts"], dtype=float),
+                    _np.array(_corner_pts(), dtype=float),
                     _np.array(stage_pairs, dtype=float),
                     min_landmarks=int(tcfg.get("landmark_min_count", 3)),
                     source_size=_state["bf_img"].shape, auto_flip=True)
