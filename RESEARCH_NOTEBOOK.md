@@ -13,6 +13,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-06-23 — FL-debris region exclusion (draw-polygon)
+
+**Motivation.** Bright debris in the fluorescence image carries strong signal that
+can bleed into nearby cells and inflate their per-cell intensity readouts. We need
+to remove those contaminated cells from analysis.
+
+**What was implemented.** A "Exclude region (draw polygon over FL debris)" mode in
+the Targeting Setup viewer: with it on, click to drop polygon vertices around the
+debris and double-click to close. Every cell whose outline is **inside or touching**
+the polygon is excluded and rendered **grey** — kept visually distinct from the
+existing purple manual artifact-clicks, but dropped from analysis through the same
+`excluded` flag (so the WITec export and the Explore gate need no change). The
+drawn polygons stay visible (you can add several over different debris) and a
+"Clear region polygons" button re-includes their cells.
+
+**Key decisions.**
+- *Inside-or-touching* hit test (`fl_channels.cells_in_polygon`, unit-tested): a
+  cell counts if any outline vertex is in the polygon, any polygon vertex is in the
+  cell, or (no outline) the centroid is in the polygon — with a bounding-box
+  prefilter. Generous-but-correct: a touched cell is always caught.
+- One exclusion flag (`excluded`) as the single source of truth for "dropped from
+  analysis"; a cosmetic `excl_reason` ("manual" / "region") only drives colour.
+  This keeps all three drop sites unchanged.
+- Polygons are captured in the same coordinate space as the existing corner/exclude
+  clicks, so no new coordinate handling.
+
+**Persistence.** The `excl_reason` per cell (new CSV column) and the exclusion
+polygons (`region_polys.json`) are saved in the session and restored, so the grey
+exclusions and the drawn regions survive a reload.
+
+**Verification.** 28 unit tests pass (3 new for `cells_in_polygon`). A
+3-perspective adversarial review (runtime, logic/coordinates, persistence) — only
+finding was that pyqtgraph fires a single-click before a double-click, which would
+add a stray vertex at the close point; fixed so double-click only closes.
+
+---
+
 ## 2026-06-23 — FL display layer, per-image brightness/contrast, self-contained sessions, in-Explore gate overlay
 
 **Summary:** Made the fluorescence image *viewable* (not just analysed) in the

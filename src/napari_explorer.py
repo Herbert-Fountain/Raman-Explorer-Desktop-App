@@ -3701,6 +3701,33 @@ def main():
         )
         _mosaic_excl_outlines_item.setZValue(5)
         plot.addItem(_mosaic_excl_outlines_item)
+        # Region-excluded cells (under a hand-drawn FL-debris polygon) render GREY
+        # — distinct from the purple manual artifact-clicks — at the same z-levels.
+        _REGION_GREY = (150, 150, 150)
+        _mosaic_region_dots_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(*_REGION_GREY, 220),
+            size=6, symbol='o', pxMode=True)
+        _mosaic_region_dots_item.setZValue(6)
+        plot.addItem(_mosaic_region_dots_item)
+        _mosaic_region_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen(_REGION_GREY, width=1), connect='finite')
+        _mosaic_region_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_region_outlines_item)
+        # FL-debris exclusion polygons: committed ones stay visible (red); the
+        # in-progress one being drawn (orange) with its vertex dots.
+        _region_polys_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((220, 50, 50), width=2), connect='finite')
+        _region_polys_item.setZValue(7)
+        plot.addItem(_region_polys_item)
+        _region_draw_line = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 140, 0), width=2))
+        _region_draw_line.setZValue(8)
+        plot.addItem(_region_draw_line)
+        _region_draw_dots = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(255, 140, 0), size=8, pxMode=True)
+        _region_draw_dots.setZValue(8)
+        plot.addItem(_region_draw_dots)
+        _region_inprog = {"verts": []}
         # Polygon outline — connects the 4 corners (TL → TR → BR → BL → TL)
         # so the ROI boundary is visually unambiguous. Empty until 4 corners
         # are clicked. Wrapped in try/except so a pyqtgraph version quirk
@@ -4112,6 +4139,7 @@ def main():
         def _toggle_outlines(on):
             _mosaic_outlines_item.setVisible(on)
             _mosaic_excl_outlines_item.setVisible(on)
+            _mosaic_region_outlines_item.setVisible(on)
         chk_show_outlines.toggled.connect(_toggle_outlines)
         grp_seg_layout.addWidget(chk_show_outlines)
         _toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
@@ -4124,11 +4152,35 @@ def main():
         def _toggle_exclude_mode(on):
             _state["exclude_mode"] = bool(on)
             if on:
+                chk_region_mode.setChecked(False)   # the two click modes conflict
                 _log("Exclude mode ON — click cells to remove artifacts "
                      "(purple = excluded, left out of the point list). Turn it "
                      "off to place grid corners.")
         chk_exclude_mode.toggled.connect(_toggle_exclude_mode)
         grp_seg_layout.addWidget(chk_exclude_mode)
+        chk_region_mode = QCheckBox("Exclude region (draw polygon over FL debris)")
+        chk_region_mode.setToolTip(
+            "When ON, click to drop polygon points around debris, double-click to "
+            "close. Cells inside or touching the polygon are excluded (grey) and "
+            "left out of analysis. Mutually exclusive with the artifact-click "
+            "mode above.")
+
+        def _toggle_region_mode(on):
+            _state["region_poly_mode"] = bool(on)
+            if on:
+                chk_exclude_mode.setChecked(False)   # the two click modes conflict
+                _log("Region-exclude ON — click to add polygon points, double-"
+                     "click to close. Cells inside/touching turn grey (excluded).")
+            else:
+                _region_inprog["verts"] = []
+                _redraw_region_inprog()
+        chk_region_mode.toggled.connect(_toggle_region_mode)
+        grp_seg_layout.addWidget(chk_region_mode)
+        btn_clear_regions = QPushButton("Clear region polygons")
+        btn_clear_regions.setToolTip(
+            "Remove all drawn FL-debris exclusion polygons and re-include the "
+            "cells they excluded (grey → green).")
+        grp_seg_layout.addWidget(btn_clear_regions)
         lbl_seg_count = QLabel("(not segmented yet)")
         lbl_seg_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_seg_count)
@@ -4716,14 +4768,26 @@ def main():
                 lbl_next_corner.setStyleSheet("font-weight: bold;")
 
         def _on_plot_mouse_clicked(event):
-            """Left-click on the plot adds a corner (up to 4); else ignored."""
+            """Left-click: in region-polygon mode adds a vertex (double-click
+            closes); in exclude mode toggles a cell; otherwise places a corner."""
             try:
                 if event.button() != Qt.LeftButton:
                     return
-                if event.double():
-                    return
                 if _state["bf_img"] is None:
                     _log("Load a BF image first.")
+                    return
+                # Region-exclude polygon: click adds a vertex, double-click closes
+                # it and excludes the cells inside/touching it (grey).
+                if _state.get("region_poly_mode"):
+                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+                    if event.double():
+                        _commit_region_polygon(float(_vp.x()), float(_vp.y()))
+                    else:
+                        _region_inprog["verts"].append(
+                            [float(_vp.x()), float(_vp.y())])
+                        _redraw_region_inprog()
+                    return
+                if event.double():
                     return
                 # Exclude mode: a click toggles a cell's exclusion (artifact
                 # removal) instead of placing a grid corner.
@@ -4782,13 +4846,18 @@ def main():
                 _mosaic_outlines_item.setData([], [])
                 _mosaic_excl_dots_item.setData([], [])
                 _mosaic_excl_outlines_item.setData([], [])
+                _mosaic_region_dots_item.setData([], [])
+                _mosaic_region_outlines_item.setData([], [])
                 lbl_seg_count.setText("(not segmented yet)")
                 lbl_seg_count.setStyleSheet("color: gray;")
                 return
             step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
             shown = cells[::step]
             inc = [c for c in shown if not c.get("excluded")]
-            exc = [c for c in shown if c.get("excluded")]
+            exc = [c for c in shown if c.get("excluded")
+                   and c.get("excl_reason") != "region"]
+            exr = [c for c in shown if c.get("excluded")
+                   and c.get("excl_reason") == "region"]
 
             def _outline_xy(subset):
                 # Concatenate each cell polygon (closed) with a NaN break between
@@ -4808,8 +4877,11 @@ def main():
                                        [c["y"] / fac for c in inc])
             _mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
                                            [c["y"] / fac for c in exc])
+            _mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
+                                             [c["y"] / fac for c in exr])
             _mosaic_outlines_item.setData(*_outline_xy(inc))
             _mosaic_excl_outlines_item.setData(*_outline_xy(exc))
+            _mosaic_region_outlines_item.setData(*_outline_xy(exr))
             _n_exc = sum(1 for c in cells if c.get("excluded"))
             lbl_seg_count.setText(
                 f"{len(cells)} cells segmented"
@@ -4874,12 +4946,85 @@ def main():
                 _log("Exclude: no cell at that spot.")
                 return
             target["excluded"] = not target.get("excluded", False)
+            if target["excluded"]:
+                target["excl_reason"] = "manual"
+            else:
+                target.pop("excl_reason", None)
             action = "excluded" if target["excluded"] else "restored"
             _append_exclusion_log(target, action)
             _show_mosaic_cells()
             _n = sum(1 for c in cells if c.get("excluded"))
             _log(f"Cell {target.get('id')} {action} — {_n} excluded "
                  f"(purple; left out of the point list).")
+
+        def _redraw_region_inprog():
+            st = _state.get("stitch") or {}
+            fac = st.get("overview_factor", 1) or 1
+            v = _region_inprog["verts"]
+            _region_draw_dots.setData([p[0] / fac for p in v],
+                                      [p[1] / fac for p in v])
+            _region_draw_line.setData([p[0] / fac for p in v],
+                                      [p[1] / fac for p in v])
+
+        def _redraw_region_polys():
+            st = _state.get("stitch") or {}
+            fac = st.get("overview_factor", 1) or 1
+            ox, oy = [], []
+            for poly in (_state.get("region_polys") or []):
+                if len(poly) < 3:
+                    continue
+                for px, py in poly:
+                    ox.append(px / fac); oy.append(py / fac)
+                ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
+                ox.append(float("nan")); oy.append(float("nan"))          # break
+            _region_polys_item.setData(_np.array(ox, dtype=float),
+                                       _np.array(oy, dtype=float))
+
+        def _commit_region_polygon(dx=None, dy=None):
+            verts = list(_region_inprog["verts"])
+            # pyqtgraph fires a single-click (which appended a vertex) immediately
+            # before the double-click; drop that auto-added vertex at the close
+            # point so a double-click only CLOSES — it doesn't place an extra point.
+            if dx is not None and verts:
+                _lx, _ly = verts[-1]
+                if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                    verts = verts[:-1]
+            _region_inprog["verts"] = []
+            _redraw_region_inprog()
+            if len(verts) < 3:
+                _log("Region polygon needs at least 3 points "
+                     "(then double-click to close).")
+                return
+            _state.setdefault("region_polys", []).append(verts)
+            import fl_channels as _flc2
+            cells = _state.get("mosaic_cells") or []
+            ids = _flc2.cells_in_polygon(cells, verts)
+            n = 0
+            for c in cells:
+                if c.get("id") in ids and not c.get("excluded"):
+                    c["excluded"] = True
+                    c["excl_reason"] = "region"
+                    n += 1
+            _redraw_region_polys()
+            _show_mosaic_cells()
+            _log(f"Region polygon excluded {n} cell(s) (grey). "
+                 f"{len(_state['region_polys'])} polygon(s) total.")
+
+        def _clear_region_polys():
+            _state["region_polys"] = []
+            n = 0
+            for c in (_state.get("mosaic_cells") or []):
+                if c.get("excl_reason") == "region":
+                    c["excluded"] = False
+                    c.pop("excl_reason", None)
+                    n += 1
+            _region_inprog["verts"] = []
+            _redraw_region_inprog()
+            _redraw_region_polys()
+            _show_mosaic_cells()
+            _log(f"Cleared region polygons; re-included {n} cell(s).")
+
+        btn_clear_regions.clicked.connect(_clear_region_polys)
 
         def _on_segment_mosaic():
             _prev_exc = sum(1 for c in (_state.get("mosaic_cells") or [])
@@ -5720,7 +5865,7 @@ def main():
                         _mcb = _io.StringIO()
                         _wm = _csv_mc.writer(_mcb)
                         _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                                      "excluded", "fl"])
+                                      "excluded", "excl_reason", "fl"])
                         for _c in _mc:
                             _ol = _c.get("outline")
                             _ol_s = _json_mc.dumps(
@@ -5731,12 +5876,18 @@ def main():
                                           f"{_c['y']:.1f}", _c.get("area_px", ""),
                                           _ol_s,
                                           "true" if _c.get("excluded") else "false",
+                                          _c.get("excl_reason", ""),
                                           _fl_s])
                         z.writestr("mosaic_cells.csv", _mcb.getvalue())
                     # Fluorescence gate configs (thresholds + group names/flags).
                     _flg = (_state.get("fl") or {}).get("gates")
                     if _flg:
                         z.writestr("fl_gates.json", _json.dumps(_flg, indent=2))
+                    # FL-debris exclusion polygons (grey region exclusions).
+                    _rpoly = _state.get("region_polys")
+                    if _rpoly:
+                        z.writestr("region_polys.json",
+                                   _json.dumps(_rpoly, indent=2))
                     # Results-tab computed outputs, so they need not be
                     # recomputed on reload: (1) the UMAP/t-SNE embedding cache,
                     # (2) a per-cell snapshot (metrics + PCA + K-means clusters)
@@ -5932,6 +6083,9 @@ def main():
                                 if str(r.get("excluded", "")).strip().lower() in (
                                         "true", "1", "yes"):
                                     cell["excluded"] = True
+                                _rr = (r.get("excl_reason") or "").strip()
+                                if _rr:
+                                    cell["excl_reason"] = _rr
                                 _flstr = r.get("fl")
                                 if _flstr:
                                     try:
@@ -5960,6 +6114,16 @@ def main():
                                  f"FL gate(s)")
                         except Exception as _ge:
                             print(f"[session] fl gates restore skipped: {_ge}")
+                    if "region_polys.json" in names:
+                        try:
+                            import json as _jrp
+                            _state["region_polys"] = _jrp.loads(
+                                z.read("region_polys.json").decode())
+                            _redraw_region_polys()
+                            _log(f"  restored {len(_state['region_polys'])} "
+                                 f"FL-exclusion polygon(s)")
+                        except Exception as _rpe:
+                            print(f"[session] region polys restore skipped: {_rpe}")
                     # FL image + display settings (self-contained session). Done
                     # AFTER cells so restored readouts survive (clear_readouts off).
                     _flm = manifest.get("fluorescence")

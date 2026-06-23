@@ -121,6 +121,42 @@ def outlines_to_labels(cells, shape):
     return labels
 
 
+def cells_in_polygon(cells, poly):
+    """Return the set of cell ids whose outline is INSIDE or TOUCHING the polygon
+    `poly` ([[x, y], ...] in image px). A cell counts if any of: an outline vertex
+    is inside poly, a poly vertex is inside the cell outline (a polygon drawn
+    entirely within a large cell), or (fallback when no outline) the centroid is
+    inside poly. A bounding-box test rejects far cells first. Used to exclude cells
+    under hand-drawn FL-debris regions."""
+    from matplotlib.path import Path as _Path
+    poly = np.asarray(poly, dtype=float)
+    if poly.shape[0] < 3:
+        return set()
+    ppath = _Path(poly)
+    px0, py0 = poly[:, 0].min(), poly[:, 1].min()
+    px1, py1 = poly[:, 0].max(), poly[:, 1].max()
+    out = set()
+    for c in cells:
+        cid = c.get("id")
+        if cid is None:
+            continue
+        outline = c.get("outline")
+        if outline:
+            o = np.asarray(outline, dtype=float)
+            if (o[:, 0].max() < px0 or o[:, 0].min() > px1
+                    or o[:, 1].max() < py0 or o[:, 1].min() > py1):
+                continue                                  # bboxes disjoint
+            if ppath.contains_points(o).any():
+                out.add(cid); continue
+            if _Path(o).contains_points(poly).any():
+                out.add(cid); continue
+        cx, cy = c.get("x"), c.get("y")
+        if cx is not None and cy is not None and \
+                ppath.contains_point((float(cx), float(cy))):
+            out.add(cid)
+    return out
+
+
 def assign_groups(readouts, thresholds):
     """Map {cell_id: readout} -> {cell_id: group_index|None}. The group index is
     the number of thresholds the readout is strictly greater than: one threshold

@@ -206,3 +206,29 @@ def test_outlines_to_labels_clips_to_shape():
     lab = fl.outlines_to_labels(cells, (8, 8))
     assert lab.shape == (8, 8)
     assert lab[1, 1] == 1
+
+
+def test_cells_in_polygon_inside_and_touching():
+    poly = [[0, 0], [10, 0], [10, 10], [0, 10]]                # square 0..10
+    cells = [
+        {"id": 1, "x": 5, "y": 5, "outline": [[4, 4], [6, 4], [6, 6], [4, 6]]},
+        {"id": 2, "x": 9, "y": 9, "outline": [[8, 8], [12, 8], [12, 12], [8, 12]]},
+        {"id": 3, "x": 50, "y": 50,
+         "outline": [[48, 48], [52, 48], [52, 52], [48, 52]]},   # far away
+        {"id": 4, "x": 5, "y": 5},                               # no outline
+    ]
+    got = fl.cells_in_polygon(cells, poly)
+    assert 1 in got and 2 in got and 4 in got
+    assert 3 not in got
+
+
+def test_cells_in_polygon_box_inside_big_cell():
+    # A small polygon drawn entirely inside a large cell still selects it.
+    poly = [[4, 4], [6, 4], [6, 6], [4, 6]]
+    cells = [{"id": 7, "x": 10, "y": 10,
+              "outline": [[0, 0], [20, 0], [20, 20], [0, 20]]}]
+    assert fl.cells_in_polygon(cells, poly) == {7}
+
+
+def test_cells_in_polygon_degenerate():
+    assert fl.cells_in_polygon([{"id": 1, "x": 1, "y": 1}], [[0, 0], [1, 1]]) == set()
