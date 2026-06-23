@@ -76,24 +76,30 @@ def compute_cell_readouts(cells, image):
     return out
 
 
-def assign_binary_groups(readouts, threshold):
-    """Map {cell_id: readout} -> {cell_id: 0|1|None}: 0 if readout <= threshold
-    (low), 1 if readout > threshold (high), None if the readout is missing/NaN."""
+def assign_groups(readouts, thresholds):
+    """Map {cell_id: readout} -> {cell_id: group_index|None}. The group index is
+    the number of thresholds the readout is strictly greater than: one threshold
+    -> 0/1; two thresholds -> 0/1/2 (a negative / uncertain / positive gray zone).
+    None if the readout is missing/NaN. Thresholds need not be pre-sorted. The
+    continuous readout value is never modified — this only derives a label."""
+    th = sorted(float(t) for t in thresholds)
     out = {}
     for cid, v in readouts.items():
         if v is None or v != v:          # None or NaN
             out[cid] = None
         else:
-            out[cid] = 1 if float(v) > float(threshold) else 0
+            out[cid] = sum(1 for t in th if float(v) > t)
     return out
 
 
 def resolve_gates(cells, gates):
-    """Apply binary gate configs to cells. `gates` maps channel name ->
-    {"threshold": float, "groups": [g0, g1]} where each g is
-    {"name", "exclude", "target"} (g0 = readout <= threshold, g1 = > threshold).
-    Returns (excluded_ids: set, targets: {f'{chan}:{group_name}': [cell_ids]}).
-    Excluded cells are removed from every target list."""
+    """Apply gate configs to cells. `gates` maps channel name ->
+    {"thresholds": [t, ...], "groups": [g0, g1, ...]} with
+    len(groups) == len(thresholds) + 1 and each g = {"name", "exclude", "target"}.
+    A cell's group index comes from its readout vs the (sorted) thresholds.
+    Returns (excluded_ids: set, targets: {f'{chan}:{group_name}': [cell_ids]});
+    excluded cells are removed from every target list. The continuous per-cell
+    readout itself is never touched — gating only derives labels/selection."""
     excluded = set()
     targets = {}
     for c in cells:
@@ -103,8 +109,12 @@ def resolve_gates(cells, gates):
             v = fl.get(chan)
             if v is None or v != v:
                 continue
-            gi = 1 if float(v) > float(g["threshold"]) else 0
-            grp = g["groups"][gi]
+            th = sorted(float(t) for t in g["thresholds"])
+            gi = sum(1 for t in th if float(v) > t)
+            groups = g["groups"]
+            if gi >= len(groups):                # safety clamp
+                gi = len(groups) - 1
+            grp = groups[gi]
             if grp.get("exclude"):
                 excluded.add(cid)
             if grp.get("target"):

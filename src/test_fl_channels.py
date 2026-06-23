@@ -95,38 +95,48 @@ def test_compute_cell_readouts_maps_by_id():
     assert out == {1: 7.0, 2: 7.0}
 
 
-def test_assign_binary_groups():
+def test_assign_groups_one_threshold():
     readouts = {1: 10.0, 2: 30.0, 3: 20.0, 4: None, 5: float("nan")}
-    out = fl.assign_binary_groups(readouts, threshold=20.0)
-    assert out[1] == 0          # 10 <= 20 -> low
-    assert out[2] == 1          # 30 > 20  -> high
-    assert out[3] == 0          # 20 <= 20 -> low (boundary goes low)
-    assert out[4] is None       # missing readout
-    assert out[5] is None       # NaN readout
+    out = fl.assign_groups(readouts, [20.0])
+    assert out[1] == 0          # 10 <= 20 -> group 0
+    assert out[2] == 1          # 30 > 20  -> group 1
+    assert out[3] == 0          # 20 <= 20 -> group 0 (boundary goes low)
+    assert out[4] is None and out[5] is None
 
 
-def test_resolve_gates_exclude_and_target():
+def test_assign_groups_two_thresholds_grayzone():
+    readouts = {1: 5.0, 2: 50.0, 3: 150.0}
+    out = fl.assign_groups(readouts, [20.0, 100.0])   # neg / uncertain / pos
+    assert out[1] == 0          # 5   -> negative
+    assert out[2] == 1          # 50  -> uncertain (between 20 and 100)
+    assert out[3] == 2          # 150 -> positive
+    # thresholds need not be pre-sorted
+    assert fl.assign_groups({9: 50.0}, [100.0, 20.0])[9] == 1
+
+
+def test_resolve_gates_grayzone_target_positive_only():
     cells = [
-        {"id": 1, "fl": {"viab": 10.0}},   # low  -> 'dead'
-        {"id": 2, "fl": {"viab": 30.0}},   # high -> 'alive'
-        {"id": 3, "fl": {"viab": 5.0}},    # low  -> 'dead'
-        {"id": 4, "fl": {}},               # no readout -> not grouped
+        {"id": 1, "fl": {"viab": 5.0}},    # negative -> 'alive'
+        {"id": 2, "fl": {"viab": 50.0}},   # uncertain
+        {"id": 3, "fl": {"viab": 150.0}},  # positive -> 'dead'
+        {"id": 4, "fl": {}},               # no readout
     ]
-    gates = {"viab": {"threshold": 20.0, "groups": [
-        {"name": "dead", "exclude": True, "target": False},
+    gates = {"viab": {"thresholds": [20.0, 100.0], "groups": [
         {"name": "alive", "exclude": False, "target": True},
+        {"name": "uncertain", "exclude": True, "target": False},
+        {"name": "dead", "exclude": False, "target": True},
     ]}}
     excluded, targets = fl.resolve_gates(cells, gates)
-    assert excluded == {1, 3}                  # dead cells excluded
-    assert targets == {"viab:alive": [2]}      # alive cells targeted
+    assert excluded == {2}                                # uncertain dropped
+    assert targets == {"viab:alive": [1], "viab:dead": [3]}
 
 
-def test_resolve_gates_target_both_groups():
+def test_resolve_gates_binary_still_works():
     cells = [{"id": 1, "fl": {"v": 1.0}}, {"id": 2, "fl": {"v": 9.0}}]
-    gates = {"v": {"threshold": 5.0, "groups": [
-        {"name": "lo", "exclude": False, "target": True},
+    gates = {"v": {"thresholds": [5.0], "groups": [
+        {"name": "lo", "exclude": True, "target": False},
         {"name": "hi", "exclude": False, "target": True},
     ]}}
     excluded, targets = fl.resolve_gates(cells, gates)
-    assert excluded == set()
-    assert targets == {"v:lo": [1], "v:hi": [2]}
+    assert excluded == {1}
+    assert targets == {"v:hi": [2]}
