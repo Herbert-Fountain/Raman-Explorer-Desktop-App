@@ -86,3 +86,29 @@ def assign_binary_groups(readouts, threshold):
         else:
             out[cid] = 1 if float(v) > float(threshold) else 0
     return out
+
+
+def resolve_gates(cells, gates):
+    """Apply binary gate configs to cells. `gates` maps channel name ->
+    {"threshold": float, "groups": [g0, g1]} where each g is
+    {"name", "exclude", "target"} (g0 = readout <= threshold, g1 = > threshold).
+    Returns (excluded_ids: set, targets: {f'{chan}:{group_name}': [cell_ids]}).
+    Excluded cells are removed from every target list."""
+    excluded = set()
+    targets = {}
+    for c in cells:
+        cid = c.get("id")
+        fl = c.get("fl") or {}
+        for chan, g in gates.items():
+            v = fl.get(chan)
+            if v is None or v != v:
+                continue
+            gi = 1 if float(v) > float(g["threshold"]) else 0
+            grp = g["groups"][gi]
+            if grp.get("exclude"):
+                excluded.add(cid)
+            if grp.get("target"):
+                targets.setdefault(f"{chan}:{grp['name']}", []).append(cid)
+    for label in list(targets):
+        targets[label] = [i for i in targets[label] if i not in excluded]
+    return excluded, targets
