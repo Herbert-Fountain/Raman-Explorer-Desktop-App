@@ -74,3 +74,15 @@ def compute_cell_readouts(cells, image):
         if poly:
             out[c.get("id")] = cell_mean_intensity(poly, image)
     return out
+
+
+def assign_binary_groups(readouts, threshold):
+    """Map {cell_id: readout} -> {cell_id: 0|1|None}: 0 if readout <= threshold
+    (low), 1 if readout > threshold (high), None if the readout is missing/NaN."""
+    out = {}
+    for cid, v in readouts.items():
+        if v is None or v != v:          # None or NaN
+            out[cid] = None
+        else:
+            out[cid] = 1 if float(v) > float(threshold) else 0
+    return out

@@ -93,3 +93,40 @@ def test_compute_cell_readouts_maps_by_id():
     ]
     out = fl.compute_cell_readouts(cells, img)
     assert out == {1: 7.0, 2: 7.0}
+
+
+def test_assign_binary_groups():
+    readouts = {1: 10.0, 2: 30.0, 3: 20.0, 4: None, 5: float("nan")}
+    out = fl.assign_binary_groups(readouts, threshold=20.0)
+    assert out[1] == 0          # 10 <= 20 -> low
+    assert out[2] == 1          # 30 > 20  -> high
+    assert out[3] == 0          # 20 <= 20 -> low (boundary goes low)
+    assert out[4] is None       # missing readout
+    assert out[5] is None       # NaN readout
+
+
+def test_resolve_gates_exclude_and_target():
+    cells = [
+        {"id": 1, "fl": {"viab": 10.0}},   # low  -> 'dead'
+        {"id": 2, "fl": {"viab": 30.0}},   # high -> 'alive'
+        {"id": 3, "fl": {"viab": 5.0}},    # low  -> 'dead'
+        {"id": 4, "fl": {}},               # no readout -> not grouped
+    ]
+    gates = {"viab": {"threshold": 20.0, "groups": [
+        {"name": "dead", "exclude": True, "target": False},
+        {"name": "alive", "exclude": False, "target": True},
+    ]}}
+    excluded, targets = fl.resolve_gates(cells, gates)
+    assert excluded == {1, 3}                  # dead cells excluded
+    assert targets == {"viab:alive": [2]}      # alive cells targeted
+
+
+def test_resolve_gates_target_both_groups():
+    cells = [{"id": 1, "fl": {"v": 1.0}}, {"id": 2, "fl": {"v": 9.0}}]
+    gates = {"v": {"threshold": 5.0, "groups": [
+        {"name": "lo", "exclude": False, "target": True},
+        {"name": "hi", "exclude": False, "target": True},
+    ]}}
+    excluded, targets = fl.resolve_gates(cells, gates)
+    assert excluded == set()
+    assert targets == {"v:lo": [1], "v:hi": [2]}
