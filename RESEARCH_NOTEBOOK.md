@@ -1,0 +1,125 @@
+# Research Notebook — Raman Cell Explorer
+
+A dated lab-notebook log of significant changes to the Raman Cell Explorer
+application: **what** changed, **why**, the **methodological decisions** behind it
+(especially anything that affects the scientific data), and how it was
+**verified**. Intended as a durable record to draw on when writing up methods.
+
+**Conventions**
+- One entry per working day or per major change. **Newest entries first.**
+- Each entry records: motivation, what was implemented, key decisions (call out
+  anything that touches the quantitative data), and verification.
+- Code lives in `src/`; pure analysis logic is unit-tested in `src/test_*.py`.
+
+---
+
+## 2026-06-23 — Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes
+
+**Summary:** Made the fluorescence (FL) workflow usable end-to-end for a single
+stain, added interactive per-cell intensity gating on a dot plot inside the
+Explore tab (works with brightfield + FL only, before any Raman is acquired),
+persisted the FL data into saved sessions, and fixed two targeting-UI details.
+
+### 1. Single-stain fluorescence collapsed to one intensity channel (max projection)
+
+**Motivation.** A single-stain FL image (e.g. Hoechst) was being exported by the
+microscope software as a 3-channel **RGB** TIFF. The app treated it as three
+separate channels (Ch 0/1/2), of which only the blue plane carried real signal
+(per-plane peaks ≈ `[8, 8, 255]`). This was confusing and not what the single
+nuclear stain represents.
+
+**Decision — collapse multi-plane single-stain TIFFs to one channel by per-pixel
+MAX across the planes (max projection).** Rationale, which matters because the
+result feeds a per-cell **mean intensity** used as machine-learning ground truth:
+
+- **Max** selects the signal plane's value at every pixel with no scaling and no
+  overflow, and is **color-agnostic** (blue Hoechst, green FITC, red — all
+  collapse identically). It preserves the true single-channel magnitude 1:1.
+- **Mean** across planes divides the real signal by the number of (mostly empty)
+  planes — an arbitrary attenuation that depends on how the file was exported.
+  Rejected.
+- **Perceptual luminance** (`0.299R + 0.587G + 0.114B`) is built to model human
+  brightness perception, not photon counts. It would weight a **blue** Hoechst
+  stain at 0.114 — crushing it to ~11% of its true value — and weight the same
+  biological signal differently if it were stained green. Color-dependent and
+  quantitatively wrong for fluorescence intensity. Rejected.
+
+**Data-fidelity recommendation (for methods/acquisition).** When the microscope
+software allows it, export the **raw single-channel 16-bit grayscale** image
+rather than an RGB composite. RGB is 8-bit and color-mapped, which quantizes and
+distorts intensities before we ever see them. Max projection of an RGB export is
+a correct fallback but inherits that 8-bit/LUT degradation.
+
+**Implementation.** `fl_channels.collapse_single_stain(stack)` →
+`stack.max(axis=0, keepdims=True)` preserving dtype and the `(1, H, W)` shape.
+Wired into the FL load handler after the channel-axis is normalized and before
+rotation/validation. On load the app logs the per-plane peaks, so a genuinely
+**multi-stain** image (more than one plane with high signal) is easy to spot —
+max would silently merge those, so they should be kept as separate channels.
+
+**Verification.** 6 new unit tests (RGB 3-plane, grayscale-saved-as-RGB with
+equal planes, already-single passthrough, dtype preservation, all-zero, 2-plane);
+full FL suite 23/23 passing.
+
+### 2. Per-cell FL intensity gating in the Explore tab (interactive dot plot)
+
+**Motivation.** Decide *which cells to target* for Raman acquisition by gating on
+fluorescence — using only brightfield + FL, before any Raman scan exists — and do
+it visually, the way flow-cytometry gating works.
+
+**Approach.** The Explore tab already had a per-cell scatter ("dot plot") with a
+selectable-axis menu (the "Cell Area" and "Fluorescence Intensity" axes were
+present but the fluorescence one was a stub) and group coloring. We finished and
+extended that rather than building a new view:
+
+- A scan-optional **"cell mode"**: when no Raman scan is loaded but cells are
+  segmented, the dot plot is built from segmentation + FL (per-cell area and
+  per-cell mean FL intensity), with no spectra.
+- Implemented the **fluorescence axis** (per-cell mean intensity inside each
+  cell's outline, by channel). Default axes: **X = Cell Area, Y = Fluorescence**.
+- A **draggable horizontal threshold line**: cells with intensity **> line** are
+  *positive*, **≤ line** are *negative* (binary). Dots and cell outlines recolor
+  live as the line is dragged.
+- A **Fluorescence-gate panel**: channel picker, and per-group (negative /
+  positive) editable name + *exclude* + *target* checkboxes.
+
+**Key decision — one source of truth for the gate.** The Explore threshold writes
+**exactly** the same gate configuration the existing Run-pipeline export already
+consumes (`thresholds = [t]`, two groups: `≤ t` then `> t`). So gating in Explore
+flows straight through to per-group WITec point-list export. Boundary and missing
+data semantics are identical to the existing logic: `value ≤ t` → negative,
+`value > t` → positive, and cells with no/NaN readout are excluded.
+
+**Performance.** The expensive cell-membrane outline redraw (a full-image
+operation over the ~8488×8629 label mask) is deferred to the moment the drag is
+released; only the lightweight dot recolor happens during the drag.
+
+**Verification.** A 3-perspective adversarial code review (runtime/closure,
+export-correctness, mode/state consistency). Export-correctness passed with no
+issues. Three real problems were found and fixed: (a) returning to Explore after
+computing readouts now rebuilds the plot (the build token now reflects FL
+availability, not just cell count); (b) a stale-FL crash guard when switching back
+to Raman mode; (c) only the actively-gated channel is persisted, so browsing
+channels can't leave stray gates.
+
+### 3. Fluorescence data persisted into saved sessions
+
+Per-cell FL readouts are written into the session's `mosaic_cells.csv` (a JSON
+`fl` column) and the gate configuration into `fl_gates.json` inside the session
+bundle; both are restored on open. This preserves the per-cell intensity values
+(the ML ground truth) and the gating across save/reload.
+
+### 4. Targeting-UI fixes
+
+- **FL panel moved** directly beneath the brightfield loader (it is an input,
+  so it belongs next to the other image input).
+- **Reference-corner click order** changed to **Bottom-Left → Top-Left →
+  Top-Right → Bottom-Right**. The click order, the stage-coordinate entry fields,
+  and the calibration test-defaults were all reordered together so each clicked
+  corner still pairs with the correct stage coordinate (the landmark fit pairs by
+  index).
+- The Targeting Setup per-channel **histogram "Gate…" dialog** (binary threshold)
+  remains as a secondary way to set the same gate config.
+
+**Files touched:** `src/fl_channels.py`, `src/test_fl_channels.py`,
+`src/napari_explorer.py`.

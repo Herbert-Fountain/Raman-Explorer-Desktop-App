@@ -13,6 +13,12 @@ generated outputs, reports, and logs are **not** tracked here (see
 To run the app, place the corresponding data directories (`data/`,
 `Single Cell Area Scan .../`) alongside the code locally.
 
+## Research notebook
+
+[`RESEARCH_NOTEBOOK.md`](RESEARCH_NOTEBOOK.md) is a dated log of significant
+changes — what changed, why, and the methodological decisions behind anything
+that touches the scientific data. Kept as a durable record for writing up methods.
+
 ## Layout
 
 | Path | Contents |
@@ -20,6 +26,7 @@ To run the app, place the corresponding data directories (`data/`,
 | `src/` | Application modules and tests |
 | `configs/` | Configuration files |
 | `docs/` | Documentation |
+| `RESEARCH_NOTEBOOK.md` | Dated change log / lab notebook |
 | `diag_seam.py` | Stitching/seam diagnostic script |
 | `Launch Raman Explorer.bat` / `.vbs` | App launchers (Windows) |
 | `Install Desktop Shortcut.bat` | Creates a desktop shortcut |

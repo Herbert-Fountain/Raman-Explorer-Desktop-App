@@ -3588,7 +3588,7 @@ def main():
         # Publish the live state dict so the Explore panel can read the
         # currently loaded BF / labels / scan.
         _targeting_shared["state"] = _state
-        _CORNER_LABELS = ["TOP-LEFT", "TOP-RIGHT", "BOT-LEFT", "BOT-RIGHT"]
+        _CORNER_LABELS = ["BOT-LEFT", "TOP-LEFT", "TOP-RIGHT", "BOT-RIGHT"]
 
         # ---- Helper: run cellpose -------------------------------------------
         def _run_cellpose_setup(bf):
@@ -3883,9 +3883,9 @@ def main():
         from qtpy.QtGui import QDoubleValidator
 
         _STAGE_TEST_DEFAULTS = [
+            (-531.7, -1506.4),   # BL
             (-531.6, 288.2),     # TL
             (1263.0, 287.9),     # TR
-            (-531.7, -1506.4),   # BL
             (1263.0, -1506.4),   # BR
         ]
 
@@ -3897,7 +3897,7 @@ def main():
             return le
 
         _stage_spins = []  # list of (x_field, y_field) per corner
-        for lbl_text in ["TL:", "TR:", "BL:", "BR:"]:
+        for lbl_text in ["BL:", "TL:", "TR:", "BR:"]:
             x_spin = _make_stage_field()
             y_spin = _make_stage_field()
 
@@ -4061,7 +4061,9 @@ def main():
         btn_compute_readouts.setToolTip("For each intensity channel, compute each "
                                         "cell's mean intensity inside its outline.")
         grp_fl_layout.addWidget(btn_compute_readouts)
-        left_layout.addWidget(grp_fl)
+        # Place the FL panel directly under the brightfield group (grp1), even
+        # though this code runs later in the build order.
+        left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
 
         def _rebuild_fl_rows():
             while _fl_rows_layout.count():
@@ -4083,9 +4085,16 @@ def main():
                 _mode = QComboBox()
                 _mode.addItems(["intensity", "object"])
                 _rl.addWidget(_mode)
+                _gate_btn = QPushButton("Gate…")
+                _gate_btn.setToolTip("Threshold this channel's per-cell readout "
+                                     "into two groups (compute readouts first).")
+                _rl.addWidget(_gate_btn)
                 _fl_rows_layout.addWidget(_row)
-                _state["fl"]["channels"].append({"index": _i, "name_w": _name,
-                                                  "mode_w": _mode})
+                _ch = {"index": _i, "name_w": _name, "mode_w": _mode}
+                _state["fl"]["channels"].append(_ch)
+                _gate_btn.clicked.connect(
+                    (lambda ch: lambda: _open_gate_dialog(
+                        ch["name_w"].text().strip() or f"ch{ch['index']}"))(_ch))
 
         def _refresh_fl_status():
             stack = _state["fl"]["stack"]
@@ -4112,6 +4121,15 @@ def main():
             try:
                 raw = _flc.load_fl_stack(path)
                 stack = _flc.as_channel_stack(raw, bf_hw)
+                # Single-stain workflow: a tiff with multiple color planes (e.g.
+                # an RGB export of one Hoechst stain) is collapsed to a single
+                # intensity channel by per-pixel max. Capture per-plane peaks
+                # first so a genuinely multi-stain image is easy to spot (more
+                # than one plane carrying high signal).
+                n_in = int(stack.shape[0])
+                plane_peaks = ([int(_np.asarray(stack[i]).max())
+                                for i in range(n_in)] if n_in > 1 else None)
+                stack = _flc.collapse_single_stain(stack)
                 stack = _flc.rotate_stack(stack, _state["fl"]["rot"])
                 _flc.validate_fl_dims(stack, bf_hw)
             except Exception as exc:
@@ -4123,6 +4141,12 @@ def main():
             btn_compute_readouts.setEnabled(True)
             _rebuild_fl_rows()
             _refresh_fl_status()
+            if plane_peaks is not None:
+                _log(f"FL tiff had {n_in} color planes (peak per plane: "
+                     f"{plane_peaks}); collapsed to 1 channel by max projection. "
+                     f"If more than one peak is high this image may be multi-"
+                     f"stain - tell me and I'll keep the channels separate.",
+                     color="gray")
             _log(f"Loaded FL: {stack.shape[0]} channel(s) at "
                  f"{stack.shape[1]}×{stack.shape[2]}.")
 
@@ -4167,6 +4191,94 @@ def main():
                 n_done += 1
             if n_done == 0:
                 _log("No intensity channels configured.", color="red")
+
+        def _open_gate_dialog(ch_name):
+            """Histogram + one draggable threshold splitting a channel's per-cell
+            readouts into two named groups (e.g. negative/positive), each with
+            exclude/target. Writes _state['fl']['gates'][ch_name] =
+            {'thresholds': [t], 'groups': [g0, g1]}. The continuous readout
+            cell['fl'][ch_name] is never modified — gating only derives labels."""
+            from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
+                                        QCheckBox as _QCB)
+            cells = _state.get("mosaic_cells") or []
+            vals = [c["fl"][ch_name] for c in cells
+                    if c.get("fl") and c["fl"].get(ch_name) is not None
+                    and c["fl"][ch_name] == c["fl"][ch_name]]   # drop NaN
+            if not vals:
+                _log(f"Compute readouts for '{ch_name}' first.", color="red")
+                return
+            varr = _np.asarray(vals, dtype=float)
+            prev = (_state["fl"].get("gates") or {}).get(ch_name)
+            dlg = QDialog(central)
+            dlg.setWindowTitle(f"Gate channel: {ch_name}")
+            dlg.resize(540, 460)
+            lay = QVBoxLayout(dlg)
+            pw = _pg_setup.PlotWidget()
+            counts, edges = _np.histogram(varr, bins=50)
+            centers = (edges[:-1] + edges[1:]) / 2.0
+            width = float(edges[1] - edges[0]) if len(edges) > 1 else 1.0
+            pw.addItem(_pg_setup.BarGraphItem(x=centers, height=counts,
+                                              width=width, brush=(120, 120, 210)))
+            line = _pg_setup.InfiniteLine(pos=float(_np.median(varr)), angle=90,
+                                          movable=True,
+                                          pen=_pg_setup.mkPen('r', width=2))
+            pw.addItem(line)
+            pw.setLabel('bottom', f"{ch_name} mean intensity (continuous, retained)")
+            pw.setLabel('left', "cells")
+            lay.addWidget(pw)
+            count_lbl = QLabel()
+            lay.addWidget(count_lbl)
+
+            def _grp_row(default_name):
+                row = QWidget(); h = QHBoxLayout(row)
+                h.setContentsMargins(0, 0, 0, 0)
+                nm = _QLE(); nm.setText(default_name)
+                h.addWidget(nm)
+                exc = _QCB("exclude"); tgt = _QCB("target")
+                h.addWidget(exc); h.addWidget(tgt)
+                lay.addWidget(row)
+                return {"name": nm, "exclude": exc, "target": tgt}
+
+            g0 = _grp_row("negative")
+            g1 = _grp_row("positive")
+
+            def _update_counts():
+                t = float(line.value())
+                lo = int((varr <= t).sum()); hi = int((varr > t).sum())
+                count_lbl.setText(f"threshold = {t:.1f}    "
+                                  f"{g0['name'].text() or 'low'}: {lo}    "
+                                  f"{g1['name'].text() or 'high'}: {hi}")
+            line.sigPositionChanged.connect(_update_counts)
+            for _w in (g0, g1):
+                _w["name"].textChanged.connect(lambda *_: _update_counts())
+            if prev:
+                _pths = sorted(float(t) for t in prev.get("thresholds", []))
+                if _pths:
+                    line.setValue(_pths[0])
+                for _w, gg in zip((g0, g1), prev.get("groups", [])):
+                    _w["name"].setText(gg.get("name", _w["name"].text()))
+                    _w["exclude"].setChecked(bool(gg.get("exclude")))
+                    _w["target"].setChecked(bool(gg.get("target")))
+            _update_counts()
+
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.accepted.connect(dlg.accept)
+            bb.rejected.connect(dlg.reject)
+            lay.addWidget(bb)
+            if dlg.exec_() != QDialog.Accepted:
+                return
+            groups = [{"name": g0["name"].text().strip() or "negative",
+                       "exclude": g0["exclude"].isChecked(),
+                       "target": g0["target"].isChecked()},
+                      {"name": g1["name"].text().strip() or "positive",
+                       "exclude": g1["exclude"].isChecked(),
+                       "target": g1["target"].isChecked()}]
+            _state["fl"].setdefault("gates", {})[ch_name] = {
+                "thresholds": [float(line.value())], "groups": groups}
+            _excl = [g["name"] for g in groups if g["exclude"]]
+            _tgt = [g["name"] for g in groups if g["target"]]
+            _log(f"Gate '{ch_name}': threshold {line.value():.1f}; "
+                 f"exclude={_excl or 'none'}, target={_tgt or 'none'}.")
 
         btn_load_fl.clicked.connect(_on_load_fl)
         btn_rotate_fl.clicked.connect(_on_rotate_fl)
@@ -4901,27 +5013,60 @@ def main():
                 try:
                     from targeting import TargetPoint as _TP
                     from registration import apply_similarity as _apsim
+                    import fl_channels as _flc
+                    import os as _osg, re as _reg
                     _all_cells = _state["mosaic_cells"]
-                    # Excluded cells (user-marked artifacts) never become targets.
+                    # Manual artifact exclusions never become targets.
                     _cells = [c for c in _all_cells if not c.get("excluded")]
-                    _n_excl = len(_all_cells) - len(_cells)
+                    _n_manual = len(_all_cells) - len(_cells)
+                    # Intensity gates: drop gate-excluded cells; collect per-target-
+                    # group cell-id lists (only if some group is marked 'target').
+                    _gates = (_state.get("fl") or {}).get("gates") or {}
+                    _g_excl, _g_targets = _flc.resolve_gates(_cells, _gates)
+                    if _g_excl:
+                        _cells = [c for c in _cells if c.get("id") not in _g_excl]
                     if not _cells:
-                        _log(f"All {len(_all_cells)} segmented cells are excluded "
-                             f"— no targets to export.", color="red")
+                        _log("All cells excluded — no targets to export.",
+                             color="red")
                         return
                     _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-                    _pix = _np.array([[c["x"] / _fac, c["y"] / _fac]
-                                      for c in _cells], dtype=float)
-                    _stg = _apsim(cal.transform, _pix)
-                    _targets = [
-                        _TP(name=f"cell{int(c.get('id', i + 1))}",
-                            x_um=float(_stg[i, 0]), y_um=float(_stg[i, 1]),
-                            kind="cell", source_label=int(c.get("id", i + 1)))
-                        for i, c in enumerate(_cells)]
-                    write_point_list_csv(_targets, out_path)
-                    _state["point_list_path"] = out_path
-                    _log(f"[pointlist_export] wrote {len(_targets)} cell targets "
-                         f"(segmented; {_n_excl} excluded omitted) → {out_path}")
+
+                    def _export_group(cells_subset, path, prefix):
+                        if not cells_subset:
+                            return 0
+                        pix = _np.array([[c["x"] / _fac, c["y"] / _fac]
+                                         for c in cells_subset], dtype=float)
+                        stg = _apsim(cal.transform, pix)
+                        tgts = [
+                            _TP(name=f"{prefix}cell{int(c.get('id', i + 1))}",
+                                x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
+                                kind="cell", source_label=int(c.get("id", i + 1)))
+                            for i, c in enumerate(cells_subset)]
+                        write_point_list_csv(tgts, path)
+                        return len(tgts)
+
+                    if _g_targets:
+                        # one WITec point list per target group (separate files).
+                        _base, _ext = _osg.path.splitext(out_path)
+                        _by_id = {c.get("id"): c for c in _cells}
+                        _total = 0
+                        for _label, _ids in _g_targets.items():
+                            _subset = [_by_id[i] for i in _ids if i in _by_id]
+                            _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _label).strip("_")
+                            _gpath = f"{_base}_{_safe}{_ext}"
+                            _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
+                            _total += _n
+                            _log(f"[pointlist_export] {_label}: {_n} cells → {_gpath}")
+                        _state["point_list_path"] = out_path
+                        _log(f"[pointlist_export] wrote {_total} targeted cell(s) "
+                             f"across {len(_g_targets)} group(s); dropped "
+                             f"{_n_manual} manual + {len(_g_excl)} gate-excluded.")
+                    else:
+                        _n = _export_group(_cells, out_path, prefix="")
+                        _state["point_list_path"] = out_path
+                        _log(f"[pointlist_export] wrote {_n} cell targets "
+                             f"(dropped {_n_manual} manual + {len(_g_excl)} "
+                             f"gate-excluded) → {out_path}")
                 except Exception as exc:
                     import traceback; traceback.print_exc()
                     _log(f"ERROR exporting mosaic targets: {exc}", color="red")
@@ -5361,17 +5506,23 @@ def main():
                         _mcb = _io.StringIO()
                         _wm = _csv_mc.writer(_mcb)
                         _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                                      "excluded"])
+                                      "excluded", "fl"])
                         for _c in _mc:
                             _ol = _c.get("outline")
                             _ol_s = _json_mc.dumps(
                                 [[round(float(px), 2), round(float(py), 2)]
                                  for px, py in _ol]) if _ol else ""
+                            _fl_s = _json_mc.dumps(_c.get("fl")) if _c.get("fl") else ""
                             _wm.writerow([_c.get("id"), f"{_c['x']:.1f}",
                                           f"{_c['y']:.1f}", _c.get("area_px", ""),
                                           _ol_s,
-                                          "true" if _c.get("excluded") else "false"])
+                                          "true" if _c.get("excluded") else "false",
+                                          _fl_s])
                         z.writestr("mosaic_cells.csv", _mcb.getvalue())
+                    # Fluorescence gate configs (thresholds + group names/flags).
+                    _flg = (_state.get("fl") or {}).get("gates")
+                    if _flg:
+                        z.writestr("fl_gates.json", _json.dumps(_flg, indent=2))
                     # Results-tab computed outputs, so they need not be
                     # recomputed on reload: (1) the UMAP/t-SNE embedding cache,
                     # (2) a per-cell snapshot (metrics + PCA + K-means clusters)
@@ -5567,6 +5718,12 @@ def main():
                                 if str(r.get("excluded", "")).strip().lower() in (
                                         "true", "1", "yes"):
                                     cell["excluded"] = True
+                                _flstr = r.get("fl")
+                                if _flstr:
+                                    try:
+                                        cell["fl"] = _json_mc2.loads(_flstr)
+                                    except Exception:
+                                        pass
                                 return cell
                             _state["mosaic_cells"] = [
                                 _row_to_cell(i, r) for i, r in enumerate(_rows)]
@@ -5578,6 +5735,17 @@ def main():
                                  f"segmented cells")
                         except Exception as _ce:
                             print(f"[session] cells restore skipped: {_ce}")
+                    if "fl_gates.json" in names:
+                        try:
+                            import json as _jg
+                            _state.setdefault("fl", {"stack": None, "rot": 0,
+                                                     "channels": []})
+                            _state["fl"]["gates"] = _jg.loads(
+                                z.read("fl_gates.json").decode())
+                            _log(f"  restored {len(_state['fl']['gates'])} "
+                                 f"FL gate(s)")
+                        except Exception as _ge:
+                            print(f"[session] fl gates restore skipped: {_ge}")
             except Exception as exc:
                 _log(f"ERROR loading session: {exc}", color="red")
                 return
@@ -5762,7 +5930,7 @@ def main():
         from qtpy.QtWidgets import (
             QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
             QSplitter, QSizePolicy, QDoubleSpinBox, QGroupBox, QScrollArea,
-            QComboBox,
+            QComboBox, QLineEdit, QCheckBox,
         )
         import pyqtgraph as _pg
         import numpy as _np
@@ -5890,7 +6058,8 @@ def main():
         _hdr_row_l.addWidget(cmap_combo)
         right_l.addWidget(_hdr_row)
 
-        right_l.addWidget(QLabel("Selected-Cell Spectra"))
+        spec_lbl = QLabel("Selected-Cell Spectra")
+        right_l.addWidget(spec_lbl)
         spec_plot = _pg.PlotWidget()
         spec_plot.setBackground('w')
         spec_plot.showGrid(x=True, y=True, alpha=0.3)
@@ -5918,7 +6087,8 @@ def main():
         bands_l.addWidget(_row(QLabel("Band B:  center"), sB_c, QLabel("±"), sB_w))
         right_l.addWidget(bands_box)
 
-        right_l.addWidget(QLabel("Two-Band Scatter"))
+        scat_lbl = QLabel("Two-Band Scatter")
+        right_l.addWidget(scat_lbl)
         scat_plot = _pg.PlotWidget()
         scat_plot.setBackground('w')
         scat_plot.showGrid(x=True, y=True, alpha=0.3)
@@ -5942,6 +6112,14 @@ def main():
             brush=_pg.mkBrush(255, 0, 0, 255))
         _scat_top.setZValue(20)
         scat_plot.addItem(_scat_top)
+        # Sliding FL threshold gate (cell mode): a draggable horizontal line that
+        # splits cells into negative (≤ line) / positive (> line) by the Y value.
+        _thr_line = _pg.InfiniteLine(
+            angle=0, movable=True, pen=_pg.mkPen('orange', width=2),
+            hoverPen=_pg.mkPen('red', width=3))
+        _thr_line.setZValue(30)
+        _thr_line.setVisible(False)
+        scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
 
         # Gating + grouping (NovoCyte-style polygon gate on the scatter).
@@ -5951,9 +6129,29 @@ def main():
         btn_grp_b = QPushButton("Set Group B"); btn_grp_b.setStyleSheet("background:#c0e8c8;")
         btn_reset_grp = QPushButton("Reset Groups")
         btn_clear_sel = QPushButton("Clear Selection")
-        right_l.addWidget(_row(btn_gate, btn_clear_gate))
-        right_l.addWidget(_row(btn_grp_a, btn_grp_b))
-        right_l.addWidget(_row(btn_reset_grp, btn_clear_sel))
+        row_gate = _row(btn_gate, btn_clear_gate)
+        row_grp = _row(btn_grp_a, btn_grp_b)
+        row_grp2 = _row(btn_reset_grp, btn_clear_sel)
+        right_l.addWidget(row_gate)
+        right_l.addWidget(row_grp)
+        right_l.addWidget(row_grp2)
+
+        # ---- FL gate (cell mode): slide the threshold to split neg / pos -----
+        fl_box = QGroupBox("Fluorescence gate")
+        fl_box_l = QVBoxLayout(fl_box)
+        fl_combo = QComboBox()
+        fl_box_l.addWidget(_row(QLabel("Channel:"), fl_combo))
+        neg_name_w = QLineEdit("negative"); neg_name_w.setMaximumWidth(120)
+        neg_excl_w = QCheckBox("exclude"); neg_tgt_w = QCheckBox("target")
+        pos_name_w = QLineEdit("positive"); pos_name_w.setMaximumWidth(120)
+        pos_excl_w = QCheckBox("exclude"); pos_tgt_w = QCheckBox("target")
+        pos_tgt_w.setChecked(True)
+        fl_box_l.addWidget(_row(QLabel("≤ line:"), neg_name_w, neg_excl_w, neg_tgt_w))
+        fl_box_l.addWidget(_row(QLabel("> line:"), pos_name_w, pos_excl_w, pos_tgt_w))
+        fl_count_lbl = QLabel("—")
+        fl_box_l.addWidget(fl_count_lbl)
+        fl_box.setVisible(False)
+        right_l.addWidget(fl_box)
 
         splitter.addWidget(bf_plot)
         splitter.addWidget(cbar_container)
@@ -6171,20 +6369,26 @@ def main():
             if key == "cell_area":
                 return (art.get("area_label", "Cell Area"), art.get("area"))
             if key == "fluor":
+                fl = art.get("fl") or {}
+                ch = _current_fl_channel()
+                if ch and ch in fl:
+                    return (f"Fluorescence: {ch}", fl[ch])
                 return ("Fluorescence Intensity", None)
             if key == "cell_count":
                 return ("Cell Count", None)
             return (key, None)
 
         def _set_axis(which, key):
-            if key == "fluor":
-                lbl_status.setText("Fluorescence Intensity axis — coming soon.")
-                return
             _axis_state[which] = key
             # Axis units changed → an existing gate / selection no longer maps.
             _clear_gate(); _gated.clear(); _sel["cid"] = None
             _set_selection_outline(set()); _spec_curve.setData([], [])
             _recompute_scatter()
+            # The sliding threshold gate only applies when Y is fluorescence.
+            if _axis_state["y"] == "fluor" and art.get("fl"):
+                _position_threshold()
+            else:
+                _thr_line.setVisible(False)
 
         def _show_axis_menu(which):
             from qtpy.QtWidgets import QMenu
@@ -6284,7 +6488,10 @@ def main():
             i = int(idx[0])
             _gated.clear()                 # single-click selection overrides a gate
             _sel["cid"] = int(cid)
-            _spec_curve.setData(art["wn"], art["spectra"][i])
+            if art.get("spectra") is not None:
+                _spec_curve.setData(art["wn"], art["spectra"][i])
+            else:
+                _spec_curve.setData([], [])    # cell mode: no Raman spectrum
             _set_selection_outline({int(cid)})
             _recompute_scatter()           # recolors the selected dot cyan
 
@@ -6401,6 +6608,171 @@ def main():
         def _reset_groups():
             _groups.clear(); _redraw_bf_fills(); _recompute_scatter()
 
+        # ---- FL threshold gating (cell mode: BF + FL, no Raman) ------------
+        def _as_float(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return float("nan")
+
+        def _sync_fl_combo(names):
+            fl_combo.blockSignals(True)
+            fl_combo.clear()
+            for n in names:
+                fl_combo.addItem(n)
+            fl_combo.blockSignals(False)
+
+        def _current_fl_channel():
+            return fl_combo.currentText().strip() if fl_combo.count() else None
+
+        def _write_fl_gate_config(t=None):
+            """Persist the slider into the SAME gate config the Run pipeline
+            reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
+            if _axis_state["y"] != "fluor":
+                return
+            ch = _current_fl_channel()
+            if not ch:
+                return
+            if t is None:
+                t = float(_thr_line.value())
+            st = _targeting_shared.get("state") or {}
+            fl_state = st.get("fl")
+            if not isinstance(fl_state, dict):
+                fl_state = {}
+                st["fl"] = fl_state
+            # Single-stain workflow: keep exactly ONE active FL gate, so merely
+            # browsing the channel dropdown can't leave stale per-channel gates
+            # that the Run pipeline would all apply. (Revisit for multi-channel.)
+            fl_state["gates"] = {ch: {"thresholds": [float(t)], "groups": [
+                {"name": neg_name_w.text().strip() or "negative",
+                 "exclude": neg_excl_w.isChecked(),
+                 "target": neg_tgt_w.isChecked()},
+                {"name": pos_name_w.text().strip() or "positive",
+                 "exclude": pos_excl_w.isChecked(),
+                 "target": pos_tgt_w.isChecked()},
+            ]}}
+
+        def _apply_threshold(finalize=False):
+            """Split cells by the draggable line: > line = positive (gated red).
+            During a drag only the dots recolor (cheap); the BF membrane outline
+            (an expensive full-image trace) catches up when the drag finishes."""
+            if not _thr_line.isVisible() or art.get("ids") is None:
+                return
+            _, yv = _axis_values(_axis_state["y"])
+            if yv is None:
+                return
+            t = float(_thr_line.value())
+            ids = _np.asarray(art["ids"])
+            yv = _np.asarray(yv, dtype=float)
+            finite = _np.isfinite(yv)
+            pos = (yv > t) & finite
+            _gated.clear()
+            _gated.update(int(c) for c in ids[pos])
+            _sel["cid"] = None
+            _recompute_scatter()                     # recolor dots (cheap)
+            npos = int(pos.sum()); nneg = int((finite & ~pos).sum())
+            fl_count_lbl.setText(
+                f"{nneg} {neg_name_w.text().strip() or 'negative'}  /  "
+                f"{npos} {pos_name_w.text().strip() or 'positive'}   "
+                f"(line = {t:.1f})")
+            _write_fl_gate_config(t)
+            if finalize:                             # expensive BF outline
+                _set_selection_outline(_gated if _gated else set())
+
+        def _position_threshold():
+            """Show the line at the median FL value and apply once (full)."""
+            if _axis_state["y"] != "fluor":
+                _thr_line.setVisible(False); return
+            _, yv = _axis_values("fluor")
+            if yv is None:
+                _thr_line.setVisible(False); return
+            finite = _np.asarray(yv, dtype=float)
+            finite = finite[_np.isfinite(finite)]
+            if finite.size:
+                _thr_line.setValue(float(_np.median(finite)))
+            _thr_line.setVisible(True)
+            _apply_threshold(finalize=True)
+
+        def _set_mode_raman():
+            _axis_state["x"] = "band_a"; _axis_state["y"] = "band_b"
+            art["fl"] = {}; _sync_fl_combo([])   # stale FL must not leak into Raman
+            hdr.setText("Explore — targeted Raman")
+            scat_lbl.setText("Two-Band Scatter")
+            for w in (spec_lbl, spec_plot, bands_box, btn_heatmap, cmap_combo,
+                      row_gate, row_grp, row_grp2):
+                w.setVisible(True)
+            fl_box.setVisible(False)
+            _thr_line.setVisible(False)
+
+        def _set_mode_cells():
+            hdr.setText("Explore — cells (BF + FL, no Raman yet)")
+            scat_lbl.setText("Cell dot plot  (area × fluorescence)")
+            for w in (spec_lbl, spec_plot, bands_box, btn_heatmap, cmap_combo,
+                      row_gate, row_grp, row_grp2):
+                w.setVisible(False)
+            fl_box.setVisible(True)
+
+        def _build_cells():
+            """Build the Explore dot plot from segmentation + FL only (no scan):
+            per-cell area + fluorescence, gated by the sliding threshold line."""
+            st = _targeting_shared.get("state") or {}
+            bf = st.get("bf_img"); labels = st.get("labels")
+            cells = [c for c in (st.get("mosaic_cells") or [])
+                     if not c.get("excluded")]
+            if bf is None or labels is None or not cells:
+                lbl_status.setText("Load a brightfield + segment cells in "
+                                   "Targeting Setup first.")
+                lbl_status.setStyleSheet("color: #b00;")
+                return
+            lo = float(_np.percentile(bf, 2)); hi = float(_np.percentile(bf, 98))
+            if hi <= lo:
+                hi = lo + 1.0
+            _ex_bf.setImage(bf, levels=(lo, hi))
+            H, W = bf.shape[0], bf.shape[1]
+            bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+
+            ids = _np.array([int(c["id"]) for c in cells], dtype=int)
+            xs = _np.array([_as_float(c.get("x")) for c in cells])
+            ys = _np.array([_as_float(c.get("y")) for c in cells])
+            area_px = _np.array([_as_float(c.get("area_px")) for c in cells])
+            umpp = st.get("um_per_px")
+            if umpp:
+                art["area"] = area_px * float(umpp) ** 2
+                art["area_label"] = "Cell Area (µm²)"
+            else:
+                art["area"] = area_px
+                art["area_label"] = "Cell Area (px²)"
+            ch_names = sorted({k for c in cells for k in (c.get("fl") or {})})
+            art["fl"] = {ch: _np.array([_as_float((c.get("fl") or {}).get(ch))
+                                        for c in cells]) for ch in ch_names}
+            art["ids"] = ids; art["xs"] = xs; art["ys"] = ys
+            art["spectra"] = None; art["wn"] = None
+            # Token includes the FL channel set so returning here AFTER computing
+            # readouts (cell count unchanged) still triggers a rebuild.
+            art["built_from"] = f"cells:{len(cells)}:{','.join(ch_names)}"
+            _sync_fl_combo(ch_names)
+            _axis_state["x"] = "cell_area"
+            _axis_state["y"] = "fluor"
+            _sel["cid"] = None
+            _groups.clear(); _gated.clear(); _clear_gate()
+            _set_mode_cells()
+            _set_selection_outline(set())
+            _spec_curve.setData([], [])
+            _redraw_bf_fills()
+            _recompute_scatter()
+            if not ch_names:
+                _thr_line.setVisible(False)
+                lbl_status.setText("No FL readouts yet — in Targeting Setup load "
+                                   "an FL tiff and click 'Compute per-cell "
+                                   "readouts', then return here.")
+                lbl_status.setStyleSheet("color: #b00;")
+            else:
+                _position_threshold()
+                lbl_status.setText(f"{ids.size} cells — drag the orange line to "
+                                   "split negative / positive, then Run pipeline "
+                                   "in Targeting Setup to export.")
+                lbl_status.setStyleSheet("color: black;")
+
         btn_gate.clicked.connect(_start_gate)
         btn_clear_gate.clicked.connect(lambda: (_clear_gate(), _clear_selection()))
         btn_grp_a.clicked.connect(lambda: _set_group("A"))
@@ -6408,11 +6780,26 @@ def main():
         btn_reset_grp.clicked.connect(_reset_groups)
         btn_clear_sel.clicked.connect(_clear_selection)
 
+        # FL threshold gate wiring (cell mode). Live recolor on drag; the heavy
+        # BF outline + a final config write happen when the drag finishes.
+        _thr_line.sigPositionChanged.connect(lambda: _apply_threshold(False))
+        _thr_line.sigPositionChangeFinished.connect(lambda: _apply_threshold(True))
+        fl_combo.currentTextChanged.connect(
+            lambda _=None: (_recompute_scatter(), _position_threshold()))
+        for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
+            _w.toggled.connect(lambda _=None: _write_fl_gate_config())
+        for _w in (neg_name_w, pos_name_w):
+            _w.editingFinished.connect(lambda: _apply_threshold(True))
+
         def _build():
             from preprocess import preprocessor_from_config
             import os as _os
             from scipy import ndimage as _ndi
             st = _targeting_shared.get("state") or {}
+            if not st.get("scan_path"):
+                _build_cells()            # no Raman scan → cell/FL dot plot
+                return
+            _set_mode_raman()
             bf = st.get("bf_img"); labels = st.get("labels"); scan = st.get("scan_path")
             if bf is None or labels is None or not scan:
                 lbl_status.setText("Need a session + scan loaded in Targeting "
@@ -6492,8 +6879,16 @@ def main():
             that same scan. Leaves the panel empty (with a hint) if no data."""
             st = _targeting_shared.get("state") or {}
             scan = st.get("scan_path")
-            if scan and scan != art.get("built_from"):
-                _build()
+            if scan:
+                if scan != art.get("built_from"):
+                    _build()
+            else:
+                cells = [c for c in (st.get("mosaic_cells") or [])
+                         if not c.get("excluded")]
+                ch = sorted({k for c in cells for k in (c.get("fl") or {})})
+                token = f"cells:{len(cells)}:{','.join(ch)}"
+                if cells and art.get("built_from") != token:
+                    _build_cells()
 
         _explore_ops["autobuild"] = _maybe_autobuild
         # Expose the live `art` dict (ids / preprocessed spectra / wn / area …)
