@@ -102,6 +102,12 @@ availability, not just cell count); (b) a stale-FL crash guard when switching ba
 to Raman mode; (c) only the actively-gated channel is persisted, so browsing
 channels can't leave stray gates.
 
+**Same-day fix.** Cell mode initially required the segmentation label *mask*, so a
+session saved without it (`labels.npz` absent) made the dot plot unreachable
+("segment cells first"). The plot needs only the per-cell data (id / area / FL);
+the mask is optional and only shades cells on the BF image. Relaxed the
+requirement to BF + cells, and noted in-app when shading is unavailable.
+
 ### 3. Fluorescence data persisted into saved sessions
 
 Per-cell FL readouts are written into the session's `mosaic_cells.csv` (a JSON

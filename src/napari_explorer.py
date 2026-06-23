@@ -6719,7 +6719,12 @@ def main():
             bf = st.get("bf_img"); labels = st.get("labels")
             cells = [c for c in (st.get("mosaic_cells") or [])
                      if not c.get("excluded")]
-            if bf is None or labels is None or not cells:
+            # The dot plot needs only per-cell data (id / area / FL from
+            # mosaic_cells). The label MASK is OPTIONAL here — it is used only to
+            # shade cells on the BF image; _redraw_bf_fills / _set_selection_outline
+            # already no-op without it. A session saved without labels.npz must
+            # still be gateable.
+            if bf is None or not cells:
                 lbl_status.setText("Load a brightfield + segment cells in "
                                    "Targeting Setup first.")
                 lbl_status.setStyleSheet("color: #b00;")
@@ -6768,9 +6773,12 @@ def main():
                 lbl_status.setStyleSheet("color: #b00;")
             else:
                 _position_threshold()
+                _note = ("" if labels is not None else "  (cell shading on the "
+                         "image needs the segmentation mask; re-save the session "
+                         "after segmenting to include it)")
                 lbl_status.setText(f"{ids.size} cells — drag the orange line to "
                                    "split negative / positive, then Run pipeline "
-                                   "in Targeting Setup to export.")
+                                   f"in Targeting Setup to export.{_note}")
                 lbl_status.setStyleSheet("color: black;")
 
         btn_gate.clicked.connect(_start_gate)
