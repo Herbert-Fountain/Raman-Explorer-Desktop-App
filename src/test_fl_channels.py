@@ -232,3 +232,22 @@ def test_cells_in_polygon_box_inside_big_cell():
 
 def test_cells_in_polygon_degenerate():
     assert fl.cells_in_polygon([{"id": 1, "x": 1, "y": 1}], [[0, 0], [1, 1]]) == set()
+
+
+def test_pick_blank_pixels_even_avoids_cells_and_edges():
+    from targeting import pick_blank_pixels
+    labels = np.zeros((100, 100), dtype=int)
+    labels[40:60, 40:60] = 1                           # a central cell block
+    roi = np.ones((100, 100), dtype=bool)
+    pts = pick_blank_pixels(labels, roi, 9, edge_margin_px=10)
+    assert len(pts) >= 4
+    for x, y in pts:
+        assert labels[int(y), int(x)] == 0            # never inside a cell
+        assert 10 <= x <= 89 and 10 <= y <= 89        # off the border (margin 10)
+    assert len(set(pts)) == len(pts)                  # distinct
+    xs = [x for x, y in pts]; ys = [y for x, y in pts]
+    assert (max(xs) - min(xs)) > 30 and (max(ys) - min(ys)) > 30   # spread, not clustered
+    assert pick_blank_pixels(labels, roi, 0) == []
+    # a fully cell-covered ROI yields no blanks
+    assert pick_blank_pixels(np.ones((20, 20), int),
+                             np.ones((20, 20), bool), 5) == []

@@ -3757,9 +3757,17 @@ def main():
         _blanks_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('black', width=1),
             brush=_pg_setup.mkBrush(255, 140, 0),  # orange
-            size=_TARGET_DOT_PX, symbol='o', pxMode=False,
+            size=_TARGET_DOT_PX, symbol='s', pxMode=False,   # square = blank
         )
         plot.addItem(_blanks_item)
+        # Blank/background spots from the mosaic export — orange squares in SCREEN
+        # pixels (pxMode) so they are always visible (unlike _blanks_item, whose
+        # size scales with zoom). Mirrors the Explore _ex_blanks item.
+        _ts_blanks = _pg_setup.ScatterPlotItem(
+            pen=_pg_setup.mkPen('black', width=1),
+            brush=_pg_setup.mkBrush(255, 140, 0), size=11, symbol='s', pxMode=True)
+        _ts_blanks.setZValue(7)
+        plot.addItem(_ts_blanks)
         viewer_widget = plot
 
         # ---- RIGHT PANEL: collection coverage ------------------------------
@@ -4152,7 +4160,8 @@ def main():
         def _toggle_exclude_mode(on):
             _state["exclude_mode"] = bool(on)
             if on:
-                chk_region_mode.setChecked(False)   # the two click modes conflict
+                chk_region_mode.setChecked(False)   # the click modes conflict
+                chk_blank_mode.setChecked(False)
                 _log("Exclude mode ON — click cells to remove artifacts "
                      "(purple = excluded, left out of the point list). Turn it "
                      "off to place grid corners.")
@@ -4168,7 +4177,8 @@ def main():
         def _toggle_region_mode(on):
             _state["region_poly_mode"] = bool(on)
             if on:
-                chk_exclude_mode.setChecked(False)   # the two click modes conflict
+                chk_exclude_mode.setChecked(False)   # the click modes conflict
+                chk_blank_mode.setChecked(False)
                 _log("Region-exclude ON — click to add polygon points, double-"
                      "click to close. Cells inside/touching turn grey (excluded).")
             else:
@@ -4181,6 +4191,35 @@ def main():
             "Remove all drawn FL-debris exclusion polygons and re-include the "
             "cells they excluded (grey → green).")
         grp_seg_layout.addWidget(btn_clear_regions)
+        chk_blank_mode = QCheckBox("Place blank points (click empty spots)")
+        chk_blank_mode.setToolTip(
+            "When ON, click empty (cell-free) spots to place background/blank "
+            "Raman targets (orange squares); clicking on a cell is rejected. Click "
+            "a square to remove it. Stops at the Blanks count. Or use 'Auto-pick'.")
+
+        def _toggle_blank_mode(on):
+            _state["blank_pick_mode"] = bool(on)
+            if on:
+                chk_exclude_mode.setChecked(False)
+                chk_region_mode.setChecked(False)
+                _log("Place-blank ON — click empty spots to drop background "
+                     "points (orange squares); click a square to remove it.")
+        chk_blank_mode.toggled.connect(_toggle_blank_mode)
+        grp_seg_layout.addWidget(chk_blank_mode)
+        _blank_btn_row = QWidget()
+        _blank_btn_h = QHBoxLayout(_blank_btn_row)
+        _blank_btn_h.setContentsMargins(0, 0, 0, 0)
+        btn_auto_blanks = QPushButton("Auto-pick blanks")
+        btn_auto_blanks.setToolTip(
+            "Place the Blanks count of background points automatically in the most "
+            "cell-free, evenly-spread spots (replaces the current ones).")
+        btn_clear_blanks = QPushButton("Clear blanks")
+        _blank_btn_h.addWidget(btn_auto_blanks)
+        _blank_btn_h.addWidget(btn_clear_blanks)
+        grp_seg_layout.addWidget(_blank_btn_row)
+        lbl_blank_count = QLabel("blanks: 0 / 10")
+        lbl_blank_count.setStyleSheet("color: gray;")
+        grp_seg_layout.addWidget(lbl_blank_count)
         lbl_seg_count = QLabel("(not segmented yet)")
         lbl_seg_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_seg_count)
@@ -4795,6 +4834,11 @@ def main():
                     _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
                     _toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
                     return
+                # Place-blank mode: click empty spots to drop background points.
+                if _state.get("blank_pick_mode"):
+                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+                    _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
+                    return
                 if len(_state["corner_pixel_pts"]) >= 4:
                     _log("Already have 4 corners — click 'Reset corners' to start over.")
                     return
@@ -5355,6 +5399,9 @@ def main():
                         return
                     _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
 
+                    from targeting import _interleave_cells_and_blanks as _intl_r
+                    _blanks_run = _build_blank_targets(cal.transform)
+
                     def _export_group(cells_subset, path, prefix):
                         if not cells_subset:
                             return 0
@@ -5366,7 +5413,7 @@ def main():
                                 x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
                                 kind="cell", source_label=int(c.get("id", i + 1)))
                             for i, c in enumerate(cells_subset)]
-                        write_point_list_csv(tgts, path)
+                        write_point_list_csv(_intl_r(tgts, _blanks_run), path)
                         return len(tgts)
 
                     if _g_targets:
@@ -5422,9 +5469,9 @@ def main():
                     # ordering for a closed quad). Use skimage polygon-fill.
                     from skimage.draw import polygon as _skimage_polygon
                     _log("[ROI] using polygon from the 4 clicked corners.")
-                    # corner_pixel_pts is in [TL, TR, BL, BR] order; reorder to
-                    # walk the polygon perimeter without crossing diagonals.
-                    perim = [pixel_pts[0], pixel_pts[1], pixel_pts[3], pixel_pts[2]]
+                    # corner_pixel_pts is clicked BL->TL->TR->BR — already a
+                    # non-crossing perimeter, so use it in order.
+                    perim = [pixel_pts[0], pixel_pts[1], pixel_pts[2], pixel_pts[3]]
                     ys = [float(p[1]) for p in perim]
                     xs = [float(p[0]) for p in perim]
                     roi = _np.zeros(bf.shape, dtype=bool)
@@ -5554,8 +5601,8 @@ def main():
                     poly_perim_xy = _np.array([
                         _state["corner_pixel_pts"][0],
                         _state["corner_pixel_pts"][1],
-                        _state["corner_pixel_pts"][3],
                         _state["corner_pixel_pts"][2],
+                        _state["corner_pixel_pts"][3],
                     ], dtype=float)
                     _path = _MplPath(poly_perim_xy)
                     cell_pts_xy = _np.column_stack([cell_xs, cell_ys])
@@ -5888,6 +5935,11 @@ def main():
                     if _rpoly:
                         z.writestr("region_polys.json",
                                    _json.dumps(_rpoly, indent=2))
+                    # Blank/background target positions (px) from the last export.
+                    _bpx = _state.get("blank_px")
+                    if _bpx:
+                        z.writestr("blank_px.json", _json.dumps(
+                            [[float(x), float(y)] for x, y in _bpx]))
                     # Results-tab computed outputs, so they need not be
                     # recomputed on reload: (1) the UMAP/t-SNE embedding cache,
                     # (2) a per-cell snapshot (metrics + PCA + K-means clusters)
@@ -5976,12 +6028,18 @@ def main():
                         with _io.BytesIO(z.read("labels.npz")) as _buf:
                             _state["labels"] = _np.load(_buf)["labels"]
 
-                    # 6. Point list overlay (optional; needs corners+coords above)
+                    # 6. Point list (optional): keep the path for Collection
+                    # coverage, but do NOT re-overlay the stale yellow/orange
+                    # point-list dots — the gate-export workflow draws its own
+                    # cells (green) + blanks (orange squares), so the old overlay
+                    # was just confusing noise on load.
                     if "point_list.csv" in names:
                         _tmpc = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
                         _tmpc.write(z.read("point_list.csv"))
                         _tmpc.close()
-                        _overlay_pointlist_from_path(_tmpc.name)
+                        _state["point_list_path"] = _tmpc.name
+                    _cells_item.setData([], [])      # clear any stale overlay
+                    _blanks_item.setData([], [])
 
                     _update_dot_sizes()
 
@@ -6124,6 +6182,16 @@ def main():
                                  f"FL-exclusion polygon(s)")
                         except Exception as _rpe:
                             print(f"[session] region polys restore skipped: {_rpe}")
+                    if "blank_px.json" in names:
+                        try:
+                            import json as _jbp
+                            _state["blank_px"] = [
+                                (float(p[0]), float(p[1])) for p in
+                                _jbp.loads(z.read("blank_px.json").decode())]
+                            _refresh_blank_overlay()
+                            _log(f"  restored {len(_state['blank_px'])} blank spot(s)")
+                        except Exception as _bpe:
+                            print(f"[session] blank_px restore skipped: {_bpe}")
                     # FL image + display settings (self-contained session). Done
                     # AFTER cells so restored readouts survive (clear_readouts off).
                     _flm = manifest.get("fluorescence")
@@ -6177,6 +6245,151 @@ def main():
         _targeting_session_ops["save"] = _save_session
         _targeting_session_ops["load"] = _load_session
 
+        def _refresh_blank_overlay():
+            """Draw the stored blank pixel positions on the Targeting Setup BF as
+            orange squares (_ts_blanks; pxMode so they're always visible)."""
+            bpx = _state.get("blank_px") or []
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _ts_blanks.setData([x / fac for x, y in bpx],
+                               [y / fac for x, y in bpx])
+
+        def _ensure_blank_labels():
+            """Return the label mask, reconstructing it from the cell outlines (and
+            caching it) when the single-tiff segmentation left _state['labels']
+            unset. Used by auto-pick + the place-blank cell-safety check."""
+            labels = _state.get("labels")
+            if (labels is None and _state.get("mosaic_cells")
+                    and _state.get("bf_img") is not None):
+                try:
+                    from fl_channels import outlines_to_labels as _o2l
+                    labels = _o2l(_state["mosaic_cells"],
+                                  _state["bf_img"].shape[:2])
+                    _state["labels"] = labels
+                except Exception as _le:
+                    print(f"[blanks] mask reconstruction failed: {_le}", flush=True)
+                    labels = None
+            return labels
+
+        def _blank_roi(shape):
+            """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
+            pp = _state.get("corner_pixel_pts") or []
+            if len(pp) >= 4:
+                try:
+                    from skimage.draw import polygon as _skpoly
+                    ppa = _np.array(pp, dtype=float)
+                    roi = _np.zeros(shape, dtype=bool)
+                    rr, cc = _skpoly([float(p[1]) for p in ppa],
+                                     [float(p[0]) for p in ppa], shape=shape)
+                    roi[rr, cc] = True
+                    return roi
+                except Exception:
+                    pass
+            return _np.ones(shape, dtype=bool)
+
+        def _point_on_cell(x, y):
+            """True if (x, y) full-res px falls inside any cell outline."""
+            from matplotlib.path import Path as _MplPath
+            for c in (_state.get("mosaic_cells") or []):
+                poly = c.get("outline")
+                if poly and len(poly) >= 3:
+                    _xs = [p[0] for p in poly]; _ys = [p[1] for p in poly]
+                    if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
+                            and _MplPath(poly).contains_point((x, y))):
+                        return True
+            return False
+
+        def _update_blank_count_label():
+            try:
+                n = int(blank_spin.value())
+            except Exception:
+                n = 0
+            lbl_blank_count.setText(
+                f"blanks: {len(_state.get('blank_px') or [])} / {n}")
+
+        def _place_or_remove_blank(x, y):
+            """Click an empty spot -> place a blank (rejected on a cell, capped at
+            the Blanks count); click near an existing blank -> remove it."""
+            bpx = _state.setdefault("blank_px", [])
+            try:
+                vps = float(plot.plotItem.vb.viewPixelSize()[0])
+            except Exception:
+                vps = 1.0
+            thr = max(8.0, 12.0 * vps)               # zoom-aware click tolerance
+            for i, (bx, by) in enumerate(bpx):
+                if (bx - x) ** 2 + (by - y) ** 2 <= thr * thr:
+                    bpx.pop(i)
+                    _refresh_blank_overlay(); _update_blank_count_label()
+                    _log(f"Blank removed ({len(bpx)} left).")
+                    return
+            if _point_on_cell(x, y):
+                _log("That spot is on a cell — pick an empty background area.",
+                     color="orange")
+                return
+            try:
+                n_target = int(blank_spin.value())
+            except Exception:
+                n_target = 0
+            if n_target and len(bpx) >= n_target:
+                _log(f"Already placed {n_target} blanks (the Blanks count). "
+                     f"Remove one or raise Blanks to place more.", color="orange")
+                return
+            bpx.append((float(x), float(y)))
+            _refresh_blank_overlay(); _update_blank_count_label()
+            _log(f"Blank {len(bpx)}/{n_target} placed.")
+
+        def _auto_pick_blanks():
+            labels = _ensure_blank_labels()
+            if labels is None:
+                _log("Segment cells first, then auto-pick blanks.", color="red")
+                return
+            try:
+                n = int(blank_spin.value())
+            except Exception:
+                n = 0
+            if n <= 0:
+                _log("Set the Blanks count (> 0) first.", color="orange")
+                return
+            from targeting import pick_blank_pixels as _pbp
+            bpx = _pbp(labels, _blank_roi(labels.shape), n)
+            _state["blank_px"] = [(float(x), float(y)) for x, y in bpx]
+            _refresh_blank_overlay(); _update_blank_count_label()
+            _log(f"Auto-picked {len(bpx)} blank spot(s).")
+
+        def _clear_blanks():
+            _state["blank_px"] = []
+            _refresh_blank_overlay(); _update_blank_count_label()
+            _log("Cleared blank spots.")
+
+        btn_auto_blanks.clicked.connect(_auto_pick_blanks)
+        btn_clear_blanks.clicked.connect(_clear_blanks)
+        blank_spin.valueChanged.connect(lambda _=None: _update_blank_count_label())
+        _update_blank_count_label()
+
+        def _build_blank_targets(cal_transform):
+            """Convert the PLACED blank pixel positions (_state['blank_px'], hand-
+            picked or auto-picked in Targeting Setup) to stage-coordinate
+            TargetPoints for the export — no recompute. Sets _state['_blank_diag']."""
+            bpx = _state.get("blank_px") or []
+            if not bpx:
+                _state["_blank_diag"] = "no blanks placed"
+                return []
+            try:
+                from registration import apply_similarity as _apsimb
+                from targeting import TargetPoint as _TPb
+                fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+                bpix = _np.array([[bx / fac, by / fac] for bx, by in bpx],
+                                 dtype=float)
+                bstg = _apsimb(cal_transform, bpix)
+                _state["_blank_diag"] = f"{len(bpx)} blanks"
+                return [_TPb(name=f"blank_{i + 1:03d}",
+                             x_um=float(bstg[i, 0]), y_um=float(bstg[i, 1]),
+                             kind="blank", source_label=0)
+                        for i in range(len(bpx))]
+            except Exception as _be:
+                import traceback as _tb; _tb.print_exc()
+                _state["_blank_diag"] = f"blank error: {_be}"
+                return []
+
         def _export_gated_targets():
             """Calibrate (corners + stage coords) and export the gated cells to
             WITec point list(s): one file per group marked 'target', else all
@@ -6221,6 +6434,8 @@ def main():
             if not cells:
                 return "ERROR: all cells are excluded — nothing to export."
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            from targeting import _interleave_cells_and_blanks as _interleave
+            _blanks = _build_blank_targets(cal2.transform)
 
             def _exp(subset, path, prefix):
                 if not subset:
@@ -6232,7 +6447,7 @@ def main():
                             x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
                             kind="cell", source_label=int(c.get("id", i + 1)))
                         for i, c in enumerate(subset)]
-                _wplc(tgts, path)
+                _wplc(_interleave(tgts, _blanks), path)   # interleave blanks
                 return len(tgts)
 
             if g_targets:
@@ -6246,13 +6461,18 @@ def main():
                     n = _exp(subset, gpath, prefix=f"{safe}_")
                     parts.append(f"{n} → {_osx2.path.basename(gpath)}")
                 _state["point_list_path"] = out_path
+                _bn = _state.get("_blank_diag")
                 return ("Exported " + "; ".join(parts)
+                        + (f"; {_bn}" if _bn else "")
                         + (f"  (dropped {len(g_excl)} gate-excluded)"
                            if g_excl else ""))
             n = _exp(cells, out_path, prefix="")
             _state["point_list_path"] = out_path
+            _bn = _state.get("_blank_diag")
             return (f"No group marked 'target' — exported all {n} gated-in "
-                    f"cell(s) → {_osx2.path.basename(out_path)}.")
+                    f"cell(s)"
+                    + (f"; {_bn}" if _bn else "")
+                    + f" → {_osx2.path.basename(out_path)}.")
         _targeting_shared["export_targets"] = _export_gated_targets
 
         # ---- Collection coverage (right panel) -----------------------------
@@ -6483,6 +6703,13 @@ def main():
         _ex_sel_cov = _pg.ImageItem(axisOrder='row-major')
         _ex_sel_cov.setZValue(8)
         bf_plot.addItem(_ex_sel_cov)
+        # Blank/background target spots (orange squares), shown after an export so
+        # the user can see where the cell-free background points landed.
+        _ex_blanks = _pg.ScatterPlotItem(
+            pen=_pg.mkPen('black', width=1), brush=_pg.mkBrush(255, 140, 0),
+            size=11, symbol='s', pxMode=True)
+        _ex_blanks.setZValue(9)
+        bf_plot.addItem(_ex_blanks)
 
         # ---- COLORBAR (pyqtgraph ColorBarItem), shown only in heatmap mode --
         cbar_widget = _pg.GraphicsLayoutWidget()
@@ -7327,6 +7554,8 @@ def main():
             _groups.clear(); _gated.clear(); _clear_gate()
             _set_mode_cells()
             _set_selection_outline(set())
+            _exb = (st.get("blank_px") or [])   # show last/restored blank spots
+            _ex_blanks.setData([x for x, y in _exb], [y for x, y in _exb])
             _spec_curve.setData([], [])
             _redraw_bf_fills()
             _recompute_scatter()
@@ -7390,6 +7619,9 @@ def main():
             lbl_status.setText(msg)
             lbl_status.setStyleSheet("color: #b00;" if msg.startswith("ERROR")
                                      else "color: black;")
+            # Show the placed blank spots on the Explore BF as orange squares.
+            _bpx = (_targeting_shared.get("state") or {}).get("blank_px") or []
+            _ex_blanks.setData([x for x, y in _bpx], [y for x, y in _bpx])
 
         for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
             _w.toggled.connect(

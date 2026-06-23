@@ -5,8 +5,10 @@ cellpose segmentation, an ROI mask, and a pixel→stage µm calibration.
 Outputs `list[TargetPoint]` ready to be written by pointlist_export.py.
 Cells outside the ROI are discarded (likely cells that wicked under the
 scalpel-cut edge of the grid sticker and now sit on adhesive, not glass).
-Blank spots (negative controls) are sampled from in-ROI positions that are
->= blank_min_distance_um from any kept cell centroid.
+Blank spots (negative controls) are placed at in-ROI positions clear of cells:
+build_target_list() samples positions >= blank_min_distance_um from any cell
+(single-image path); pick_blank_pixels() instead chooses the spots FARTHEST from
+any cell, spread out, with no fixed distance (mosaic/gated export path).
 
 Coordinate convention
 ---------------------
@@ -203,3 +205,53 @@ def _interleave_cells_and_blanks(
     # Append any blanks not yet consumed
     out.extend(blank_iter)
     return out
+
+
+def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None):
+    """Pick up to `blank_count` blank/background pixel positions, spread EVENLY
+    across the ROI and kept clear of cells and the image/ROI border. The ROI is
+    diced into a grid of ~blank_count cells and the most cell-free spot in each
+    cell is taken, so the points cover the field of view instead of clustering in
+    the few largest gaps (which tend to be the corners/edges). Hard constraints: a
+    blank is never inside a cell (labels > 0) and is at least `edge_margin_px` from
+    the ROI edge and the image border. Returns (x_px, y_px) = (col, row) tuples.
+    Deterministic. `edge_margin_px` defaults to ~1% of the smaller image dimension.
+
+    Used by the mosaic/gated export to add background points; factored out so it
+    can be unit-tested."""
+    if blank_count <= 0:
+        return []
+    labels = np.asarray(labels)
+    roi = np.asarray(roi_mask, dtype=bool)
+    h, w = labels.shape[0], labels.shape[1]
+    if edge_margin_px is None:
+        edge_margin_px = max(8, int(0.01 * min(h, w)))
+    m = int(edge_margin_px)
+    dist_cell = distance_transform_edt(labels <= 0)       # px to nearest cell
+    valid = roi & (labels <= 0)
+    if m > 0:
+        valid &= (distance_transform_edt(roi) >= m)       # inside the ROI margin
+        valid[:m] = False; valid[h - m:] = False          # off the image border
+        valid[:, :m] = False; valid[:, w - m:] = False
+    ys, xs = np.where(valid)
+    if ys.size == 0:                                      # margin too strict → relax
+        ys, xs = np.where(roi & (labels <= 0))
+        if ys.size == 0:
+            return []
+    y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+    aspect = max(1e-6, (x1 - x0 + 1) / (y1 - y0 + 1))
+    # Grid sized to ~blank_count cells (rounded, not ceiled) so each cell keeps a
+    # blank — over-provisioning then capping by clearance can empty a dense region.
+    ncol = max(1, int(round((blank_count * aspect) ** 0.5)))
+    nrow = max(1, int(round(blank_count / ncol)))
+    gy = np.minimum(((ys - y0) * nrow) // (y1 - y0 + 1), nrow - 1)
+    gx = np.minimum(((xs - x0) * ncol) // (x1 - x0 + 1), ncol - 1)
+    gid = gy * ncol + gx
+    cl = dist_cell[ys, xs]
+    order = np.lexsort((-cl, gid))                        # per cell, best clearance first
+    gid_s = gid[order]
+    keep = np.ones(gid_s.size, dtype=bool)
+    keep[1:] = gid_s[1:] != gid_s[:-1]                    # first (best) spot per grid cell
+    sel = order[keep]
+    sel = sel[np.argsort(-cl[sel])][:int(blank_count)]    # best-clearance cells, capped
+    return [(float(xs[i]), float(ys[i])) for i in sel]

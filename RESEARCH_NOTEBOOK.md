@@ -13,6 +13,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-06-23 — Background/blank Raman targets (hand-pick + auto, exported & saved)
+
+**Motivation.** Every Raman run needs cell-free **background/blank** points for
+background subtraction, but the mosaic/gated export wrote none (only the
+single-image path generated them).
+
+**What was implemented.**
+- Blanks are now part of the WITec export — **interleaved** with the gated cells
+  in each per-group point list — and drawn on the brightfield as **orange squares**
+  on both the Targeting Setup and Explore tabs.
+- **Default is hand-pick:** a "Place blank points (click empty spots)" click mode
+  in Targeting Setup (mutually exclusive with the artifact/region click modes).
+  Click background → drop a point; clicking a **cell is rejected**; click a square
+  to remove it; it stops at the **Blanks** count, with a live "blanks: X / N"
+  counter.
+- **"Auto-pick blanks"** button runs the algorithm; **"Clear blanks"** resets.
+- The export converts the placed pixel positions to stage µm via the corner+stage
+  calibration (the same similarity transform as the cells), so a blank pixel maps
+  to the stage position a cell there would.
+- Positions persist in the session (`blank_px.json`) and redraw on both tabs.
+- Stopped re-overlaying the **old saved point list** (stale yellow/orange dots) on
+  session load — confusing in the gate workflow, which draws its own markers.
+
+**Key decisions.**
+- *Hand-pick is the default* — placing background spots is safety-relevant
+  (a contaminated "background" corrupts subtraction), so the user picks them; the
+  algorithm is a convenience, not the default.
+- *Even, grid-based auto-placement* (`targeting.pick_blank_pixels`, unit-tested):
+  dice the ROI into ~N grid cells and take the most cell-free spot per cell, kept a
+  margin off the image/ROI border. This replaced an earlier "farthest-from-any-cell"
+  rule that clustered blanks at the corners/edges.
+- *Single source of truth* `_state["blank_px"]`: the export uses exactly what was
+  placed (hand or auto) — no recompute at export time.
+
+**Verification.** Unit tests (even spread / off-edge / never-on-cell / clamp);
+a numerical spread check on a synthetic dense field; and several 3-perspective
+adversarial reviews (coordinate/stage parity, click-mode routing, persistence) —
+all real findings fixed (e.g. a missing label mask that silently produced zero
+blanks; the corner-reorder ROI perimeter).
+
+---
+
 ## 2026-06-23 — One-click WITec export from the Explore gate
 
 **Motivation.** Gating happens in the Explore tab, but the export button (Run
