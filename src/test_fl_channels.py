@@ -140,3 +140,47 @@ def test_resolve_gates_binary_still_works():
     excluded, targets = fl.resolve_gates(cells, gates)
     assert excluded == {1}
     assert targets == {"v:hi": [2]}
+
+
+def test_collapse_single_stain_max_projection():
+    a = np.array([[[1, 9], [3, 4]],
+                  [[7, 2], [8, 0]]], dtype=np.uint16)   # (2, 2, 2)
+    out = fl.collapse_single_stain(a)
+    assert out.shape == (1, 2, 2)
+    assert np.array_equal(out[0], np.array([[7, 9], [8, 4]]))   # per-pixel max
+
+
+def test_collapse_single_stain_rgb_three_planes():
+    a = np.arange(3 * 4 * 5, dtype=np.uint16).reshape(3, 4, 5)
+    out = fl.collapse_single_stain(a)
+    assert out.shape == (1, 4, 5)
+    assert np.array_equal(out[0], a.max(axis=0))
+
+
+def test_collapse_single_stain_grayscale_as_rgb_equal_planes():
+    plane = np.array([[5, 10], [15, 20]], dtype=np.uint16)
+    a = np.stack([plane, plane, plane])           # R == G == B
+    out = fl.collapse_single_stain(a)
+    assert out.shape == (1, 2, 2)
+    assert np.array_equal(out[0], plane)          # result equals that plane
+
+
+def test_collapse_single_stain_already_single_passthrough():
+    a = np.array([[[3, 4], [5, 6]]], dtype=np.uint16)   # (1, 2, 2)
+    out = fl.collapse_single_stain(a)
+    assert out.shape == (1, 2, 2)
+    assert np.array_equal(out, a)                 # unchanged in value
+
+
+def test_collapse_single_stain_preserves_dtype():
+    for dt in (np.uint8, np.uint16, np.float32):
+        a = (np.arange(2 * 3 * 3).reshape(2, 3, 3)).astype(dt)
+        out = fl.collapse_single_stain(a)
+        assert out.dtype == dt
+
+
+def test_collapse_single_stain_all_zero():
+    a = np.zeros((3, 6, 6), dtype=np.uint16)
+    out = fl.collapse_single_stain(a)
+    assert out.shape == (1, 6, 6)
+    assert np.array_equal(out, np.zeros((1, 6, 6), dtype=np.uint16))

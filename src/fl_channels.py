@@ -30,6 +30,23 @@ def as_channel_stack(arr, bf_hw):
     raise ValueError(f"FL tiff has unsupported ndim={arr.ndim}")
 
 
+def collapse_single_stain(stack):
+    """Collapse a channels-first single-stain FL stack (N, H, W) to (1, H, W) by
+    a per-pixel MAX projection across the N planes. An already-single (1, H, W)
+    stack passes through unchanged in value; dtype is preserved.
+
+    Use for a single fluorescence stain that arrives as a multi-plane / RGB tiff
+    (only one plane carries signal). Max selects the signal plane's value at every
+    pixel with no scaling or overflow, color-agnostically (blue Hoechst, green
+    FITC, etc.). It is NOT for genuinely multi-stain composites - those should
+    keep their channels separate."""
+    arr = np.asarray(stack)
+    if arr.ndim != 3:
+        raise ValueError(
+            f"expected a channels-first (N, H, W) stack, got ndim={arr.ndim}")
+    return arr.max(axis=0, keepdims=True).astype(arr.dtype, copy=False)
+
+
 def validate_fl_dims(stack, bf_hw):
     """Raise ValueError if the FL (H, W) differs from the BF (H, W)."""
     _, h, w = stack.shape
