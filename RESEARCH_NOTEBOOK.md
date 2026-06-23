@@ -13,6 +13,56 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-06-23 — FL display layer, per-image brightness/contrast, self-contained sessions, in-Explore gate overlay
+
+**Summary:** Made the fluorescence image *viewable* (not just analysed) in the
+Targeting Setup viewer, with independent brightness/contrast per image; made saved
+sessions store both images so they are self-contained and auditable; and made the
+Explore-tab FL gate color the cells on the brightfield even when no segmentation
+mask is present.
+
+### 1. Fluorescence display layer + per-image brightness/contrast
+The FL image is now drawn as a colorized overlay on the brightfield (a colour+alpha
+LUT: dark → transparent so the BF shows through, bright → the chosen colour;
+**default blue**, since the typical stain here is Hoechst/DAPI). The "Display" panel
+gained **Bright Field / Fluorescence** visibility toggles (both on = overlay), an
+**FL opacity** slider, an **FL colour** picker, and a single Brightness/Contrast
+pair with a **BF / Fluorescence selector** — each image keeps its own B/C values
+(stored per image, never cross-applied). The FL load path was refactored so the
+same loader serves the file dialog and session restore.
+
+### 2. FL filename + readouts-computed indicator
+The FL status shows the source filename; a green **"✓ readouts computed (N cells)"**
+indicator (derived from the data, `any(cell["fl"])`) makes it explicit when the
+per-cell intensities exist, and resets when the FL image or the segmentation
+changes.
+
+### 3. Self-contained, auditable sessions (schema v3)
+Sessions now bundle the **original FL tiff** (filename + SHA-256 in the manifest;
+the analysed channel is the reproducible max-projection of it) alongside the
+brightfield, plus the display settings (layer visibility, FL colour/opacity, and
+per-image B/C). A loaded session reproduces the full visual + analysis state. A
+new/different brightfield clears a stale FL overlay (different field of view).
+
+### 4. Targeting-UI layout
+The landmark boxes (corner picking + stage coordinates) moved to the right panel,
+shortening the left panel.
+
+### 5. Explore gate colours the brightfield (cell mode)
+The in-Explore FL threshold gate now colours the cells on the brightfield —
+**positive cells red, negative green** — updating when the threshold line is
+released, mirroring the Raman-mode group coloring. For a session that has cell
+outlines but no segmentation mask, a label mask is reconstructed from the outlines
+(`fl_channels.outlines_to_labels`, unit-tested) so the overlay works and a re-save
+then includes the mask.
+
+**Verification.** 25 unit tests pass (`src/test_fl_channels.py`, incl. the new
+mask reconstruction). Two 3-perspective adversarial reviews; all real findings
+fixed (autobuild-after-readouts, stale-FL guards, single-active-gate, layer
+visibility vs BF toggle, stale FL on BF reload).
+
+---
+
 ## 2026-06-23 — Single-stain FL collapse, in-Explore intensity gating, FL persistence, UI fixes
 
 **Summary:** Made the fluorescence (FL) workflow usable end-to-end for a single

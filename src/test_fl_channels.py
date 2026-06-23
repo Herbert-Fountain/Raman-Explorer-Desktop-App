@@ -184,3 +184,25 @@ def test_collapse_single_stain_all_zero():
     out = fl.collapse_single_stain(a)
     assert out.shape == (1, 6, 6)
     assert np.array_equal(out, np.zeros((1, 6, 6), dtype=np.uint16))
+
+
+def test_outlines_to_labels_basic():
+    cells = [
+        {"id": 5, "outline": [[2, 2], [6, 2], [6, 6], [2, 6]]},
+        {"id": 9, "outline": [[10, 10], [14, 10], [14, 14], [10, 14]]},
+        {"id": 3},                                   # no outline -> skipped
+    ]
+    lab = fl.outlines_to_labels(cells, (20, 20))
+    assert lab.shape == (20, 20)
+    assert lab[4, 4] == 5          # inside cell 5
+    assert lab[12, 12] == 9        # inside cell 9
+    assert lab[0, 0] == 0          # background
+    assert (lab == 3).sum() == 0   # cell with no outline never drawn
+
+
+def test_outlines_to_labels_clips_to_shape():
+    # A polygon partly outside the image must not raise and must clip.
+    cells = [{"id": 1, "outline": [[-3, -3], [4, -3], [4, 4], [-3, 4]]}]
+    lab = fl.outlines_to_labels(cells, (8, 8))
+    assert lab.shape == (8, 8)
+    assert lab[1, 1] == 1

@@ -93,6 +93,34 @@ def compute_cell_readouts(cells, image):
     return out
 
 
+def outlines_to_labels(cells, shape):
+    """Rasterize each cell's 'outline' polygon into an integer label mask of the
+    given (H, W) shape, using the cell 'id' as the label value. Cells without an
+    outline (or id) are skipped; later cells overwrite earlier ones on overlap.
+    Lets the BF overlay work for a session that has cells but no segmentation
+    mask (e.g. one saved before masks were bundled)."""
+    from matplotlib.path import Path as _Path
+    h, w = int(shape[0]), int(shape[1])
+    labels = np.zeros((h, w), dtype=np.int32)
+    for c in cells:
+        poly = c.get("outline")
+        cid = c.get("id")
+        if not poly or cid is None:
+            continue
+        poly = np.asarray(poly, dtype=float)
+        x0 = max(0, int(np.floor(poly[:, 0].min())))
+        x1 = min(w, int(np.ceil(poly[:, 0].max())) + 1)
+        y0 = max(0, int(np.floor(poly[:, 1].min())))
+        y1 = min(h, int(np.ceil(poly[:, 1].max())) + 1)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        xs, ys = np.meshgrid(np.arange(x0, x1), np.arange(y0, y1))
+        pts = np.column_stack([xs.ravel(), ys.ravel()])
+        inside = _Path(poly).contains_points(pts).reshape(ys.shape)
+        labels[y0:y1, x0:x1][inside] = int(cid)
+    return labels
+
+
 def assign_groups(readouts, thresholds):
     """Map {cell_id: readout} -> {cell_id: group_index|None}. The group index is
     the number of thresholds the readout is strictly greater than: one threshold

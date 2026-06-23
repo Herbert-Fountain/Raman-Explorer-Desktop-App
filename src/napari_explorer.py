@@ -3650,6 +3650,14 @@ def main():
         _bf_detail = _pg_setup.ImageItem(axisOrder='row-major')
         _bf_detail.setZValue(1)
         plot.addItem(_bf_detail)
+        # Fluorescence overlay: the single collapsed FL channel, colorized via a
+        # colour+alpha LUT (dark = transparent so the BF shows through; bright =
+        # the chosen colour) at an adjustable opacity. Sits above the BF, below
+        # the coverage / cell-marker overlays.
+        _fl_item = _pg_setup.ImageItem(axisOrder='row-major')
+        _fl_item.setZValue(2)
+        _fl_item.setVisible(False)
+        plot.addItem(_fl_item)
         # Collection-coverage overlay: an RGBA image (same size as the BF) that
         # tints each cell's footprint by status (measured / remaining / not
         # targeted). Sits above the BF but below the corner/target markers.
@@ -3734,7 +3742,7 @@ def main():
         cov_scroll = QScrollArea()
         cov_scroll.setWidgetResizable(True)
         cov_scroll.setMinimumWidth(240)
-        cov_scroll.setMaximumWidth(360)
+        cov_scroll.setMaximumWidth(420)
         cov_widget = QWidget()
         cov_layout = QVBoxLayout(cov_widget)
         cov_layout.setContentsMargins(10, 10, 10, 10)
@@ -3784,7 +3792,7 @@ def main():
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([360, 1900, 300])
+        splitter.setSizes([340, 1900, 380])
 
         # ---- Section 1: Load BF -------------------------------------------
         grp1 = QGroupBox("1. Load Bright Field image")
@@ -3801,10 +3809,55 @@ def main():
         left_layout.addWidget(grp1)
 
         # ---- Display: brightness / contrast (non-destructive view controls) --
-        from qtpy.QtWidgets import QSlider as _QSlider
+        from qtpy.QtWidgets import QSlider as _QSlider, QComboBox as _QCombo
         from qtpy.QtCore import Qt as _QtBC
-        grp_bc = QGroupBox("Display: brightness / contrast")
+
+        def _hrow(*ws):
+            _w = QWidget(); _h = QHBoxLayout(_w)
+            _h.setContentsMargins(0, 0, 0, 0)
+            for _x in ws:
+                _h.addWidget(_x)
+            return _w
+
+        # Colorized fluorescence LUTs: dark → transparent (BF shows through),
+        # bright → the chosen colour. Default blue (Hoechst is usually blue).
+        _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
+                      "magenta": (230, 0, 230), "cyan": (0, 210, 210),
+                      "red": (255, 40, 40), "gray": (235, 235, 235)}
+
+        def _fl_lut(color_name):
+            r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
+            lut = _np.zeros((256, 4), dtype=_np.ubyte)
+            lut[:, 0] = r; lut[:, 1] = g; lut[:, 2] = b
+            lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
+            return lut
+
+        grp_bc = QGroupBox("Display")
         grp_bc_layout = QVBoxLayout(grp_bc)
+
+        # Layer visibility toggles: Bright Field / Fluorescence (both on = overlay).
+        tgl_bf = QPushButton("Bright Field"); tgl_bf.setCheckable(True)
+        tgl_bf.setChecked(True)
+        tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
+        tgl_fl.setEnabled(False)
+        grp_bc_layout.addWidget(_hrow(tgl_bf, tgl_fl))
+
+        # FL colour + overlay opacity (meaningful once an FL image is loaded).
+        fl_color_combo = _QCombo()
+        for _cn in _FL_COLORS:
+            fl_color_combo.addItem(_cn)
+        sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
+        sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
+        grp_bc_layout.addWidget(_hrow(QLabel("FL colour"), fl_color_combo))
+        grp_bc_layout.addWidget(QLabel("FL opacity"))
+        grp_bc_layout.addWidget(sld_fl_opacity)
+
+        # Brightness / contrast, applied to whichever image is selected here. Each
+        # image keeps its own values (stored in _bc_vals, persisted per session).
+        bc_target_combo = _QCombo()
+        bc_target_combo.addItem("Bright Field", "bf")
+        bc_target_combo.addItem("Fluorescence", "fl")
+        grp_bc_layout.addWidget(_hrow(QLabel("Adjusting"), bc_target_combo))
         sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
         sld_bright.setRange(-100, 100); sld_bright.setValue(0)
         sld_contrast = _QSlider(_QtBC.Orientation.Horizontal)
@@ -3817,39 +3870,86 @@ def main():
         grp_bc_layout.addWidget(_btn_bc_reset)
         left_layout.addWidget(grp_bc)
 
-        def _apply_bc():
-            """Adjust the displayed contrast window from the percentile base
-            levels (non-destructive — the underlying pixels are unchanged).
-            Applies to both the overview and the full-detail zoom overlay."""
-            base = _state.get("bf_base_levels")
+        # Per-image brightness/contrast slider values (persisted per session).
+        _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
+
+        def _bc_target():
+            return bc_target_combo.currentData() or "bf"
+
+        def _levels_for(which):
+            base = _state.get("bf_base_levels" if which == "bf"
+                              else "fl_base_levels")
             if not base:
-                return
+                return None
             lo0, hi0 = base
-            mid = 0.5 * (lo0 + hi0)
-            width = max(1e-6, hi0 - lo0)
-            b = sld_bright.value() / 100.0
-            c = sld_contrast.value() / 100.0
+            mid = 0.5 * (lo0 + hi0); width = max(1e-6, hi0 - lo0)
+            b = _bc_vals[which][0] / 100.0
+            c = _bc_vals[which][1] / 100.0
             w = width * (1.0 - 0.85 * c) if c >= 0 else width * (1.0 - 2.0 * c)
-            m = mid - b * 0.5 * width          # +brightness lifts (lowers window center)
-            lo = m - 0.5 * w
-            hi = m + 0.5 * w
+            m = mid - b * 0.5 * width          # +brightness lifts the window
+            lo = m - 0.5 * w; hi = m + 0.5 * w
             if hi <= lo:
                 hi = lo + 1.0
+            return (lo, hi)
+
+        def _apply_levels(which):
+            lv = _levels_for(which)
+            if lv is None:
+                return
             try:
-                _bf_item.setLevels((lo, hi))
-                if getattr(_bf_detail, "image", None) is not None:
-                    _bf_detail.setLevels((lo, hi))
+                if which == "bf":
+                    _bf_item.setLevels(lv)
+                    if getattr(_bf_detail, "image", None) is not None:
+                        _bf_detail.setLevels(lv)
+                elif getattr(_fl_item, "image", None) is not None:
+                    _fl_item.setLevels(lv)
             except Exception:
                 pass
 
+        def _on_bc_slider(_=None):
+            which = _bc_target()
+            _bc_vals[which] = [sld_bright.value(), sld_contrast.value()]
+            _apply_levels(which)
+
+        def _on_bc_target_changed(_=None):
+            which = _bc_target()
+            for _s, _v in ((sld_bright, _bc_vals[which][0]),
+                           (sld_contrast, _bc_vals[which][1])):
+                _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+
         def _reset_bc():
+            which = _bc_target()
+            _bc_vals[which] = [0, 0]
             for _s in (sld_bright, sld_contrast):
                 _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            _apply_bc()
+            _apply_levels(which)
 
-        sld_bright.valueChanged.connect(_apply_bc)
-        sld_contrast.valueChanged.connect(_apply_bc)
+        def _apply_bc():
+            """Re-apply both images' stored B/C (after a load / session restore)."""
+            _apply_levels("bf"); _apply_levels("fl")
+
+        def _on_toggle_layers(_=None):
+            _bf_item.setVisible(tgl_bf.isChecked())
+            _bf_detail.setVisible(tgl_bf.isChecked())
+            _fl_item.setVisible(tgl_fl.isChecked()
+                                and getattr(_fl_item, "image", None) is not None)
+
+        def _on_fl_color(_=None):
+            _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
+
+        def _on_fl_opacity(_=None):
+            _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
+
+        sld_bright.valueChanged.connect(_on_bc_slider)
+        sld_contrast.valueChanged.connect(_on_bc_slider)
+        bc_target_combo.currentIndexChanged.connect(_on_bc_target_changed)
         _btn_bc_reset.clicked.connect(_reset_bc)
+        tgl_bf.toggled.connect(_on_toggle_layers)
+        tgl_fl.toggled.connect(_on_toggle_layers)
+        fl_color_combo.currentTextChanged.connect(_on_fl_color)
+        sld_fl_opacity.valueChanged.connect(_on_fl_opacity)
+        _fl_item.setLookupTable(_fl_lut("blue"))
+        _fl_item.setOpacity(0.70)
 
         # ---- Section 2: Click corners --------------------------------------
         grp2 = QGroupBox("2. Click 4 outer grid corners")
@@ -3869,7 +3969,9 @@ def main():
 
         btn_reset_corners = QPushButton("Reset corners")
         grp2_layout.addWidget(btn_reset_corners)
-        left_layout.addWidget(grp2)
+        # Landmark boxes live in the RIGHT panel (above collection coverage) to
+        # keep the left panel short. grp2 at index 0, grp3 at index 1.
+        cov_layout.insertWidget(0, grp2)
 
         # ---- Section 3: Stage coordinates ----------------------------------
         grp3 = QGroupBox("3. Stage coordinates (µm)")
@@ -3943,7 +4045,7 @@ def main():
                     return None
             return pairs
 
-        left_layout.addWidget(grp3)
+        cov_layout.insertWidget(1, grp3)
 
         # ---- Section 4: Pipeline parameters --------------------------------
         grp4 = QGroupBox("4. Pipeline parameters")
@@ -4061,6 +4163,9 @@ def main():
         btn_compute_readouts.setToolTip("For each intensity channel, compute each "
                                         "cell's mean intensity inside its outline.")
         grp_fl_layout.addWidget(btn_compute_readouts)
+        lbl_readouts = QLabel("readouts not computed yet")
+        lbl_readouts.setStyleSheet("color: gray;")
+        grp_fl_layout.addWidget(lbl_readouts)
         # Place the FL panel directly under the brightfield group (grp1), even
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
@@ -4103,20 +4208,38 @@ def main():
                 lbl_fl_status.setStyleSheet("color: gray;")
                 return
             n, h, w = stack.shape
-            lbl_fl_status.setText(f"FL loaded: {n} channel(s), {h}×{w} "
+            import os as _osfl
+            _fl_name = (_state["fl"].get("orig_name")
+                        or _osfl.path.basename(_state["fl"].get("path") or ""))
+            _fl_pfx = f"{_fl_name} — " if _fl_name else ""
+            lbl_fl_status.setText(f"FL loaded: {_fl_pfx}{n} channel(s), {h}×{w} "
                                   f"(rot {_state['fl']['rot'] * 90}°)")
             lbl_fl_status.setStyleSheet("color: black;")
 
-        def _on_load_fl():
-            from qtpy.QtWidgets import QFileDialog
+        def _show_fl_image():
+            """(Re)display the current FL channel as the colorized overlay layer,
+            recomputing its percentile base levels and re-applying its B/C."""
+            stack = _state["fl"].get("stack")
+            if stack is None:
+                return
+            img = _np.asarray(stack[0])
+            lo = float(_np.percentile(img, 2.0))
+            hi = float(_np.percentile(img, 98.0))
+            if hi <= lo:
+                hi = lo + 1.0
+            _state["fl_base_levels"] = (lo, hi)
+            _fl_item.setImage(img)
+            _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
+            _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
+            _apply_levels("fl")
+
+        def _load_fl_from_path(path, announce=True, clear_readouts=True):
+            """Load + collapse an FL tiff from `path`, store it, and display it as
+            the overlay layer. Shared by the file dialog and session restore.
+            Returns True on success."""
             if _state.get("bf_img") is None:
                 _log("Load a brightfield image first.", color="red")
-                return
-            path, _ = QFileDialog.getOpenFileName(
-                central, "Select multichannel FL tiff", "",
-                "Images (*.tif *.tiff);;All files (*)")
-            if not path:
-                return
+                return False
             bf_hw = _state["bf_img"].shape[:2]
             try:
                 raw = _flc.load_fl_stack(path)
@@ -4134,21 +4257,49 @@ def main():
                 _flc.validate_fl_dims(stack, bf_hw)
             except Exception as exc:
                 _log(f"FL rejected: {exc}", color="red")
-                return
+                return False
+            if clear_readouts:
+                for _c in (_state.get("mosaic_cells") or []):
+                    _c.pop("fl", None)        # old readouts are stale for a new FL
             _state["fl"]["stack"] = stack
             _state["fl"]["path"] = path
+            _state["fl"]["orig_name"] = None   # restore overrides with the real name
+            _bc_vals["fl"] = [0, 0]
+            if _bc_target() == "fl":
+                for _s in (sld_bright, sld_contrast):
+                    _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+            _show_fl_image()
+            tgl_fl.setEnabled(True)
+            tgl_fl.blockSignals(True); tgl_fl.setChecked(True)
+            tgl_fl.blockSignals(False)
+            _on_toggle_layers()
             btn_rotate_fl.setEnabled(True)
             btn_compute_readouts.setEnabled(True)
             _rebuild_fl_rows()
             _refresh_fl_status()
-            if plane_peaks is not None:
-                _log(f"FL tiff had {n_in} color planes (peak per plane: "
-                     f"{plane_peaks}); collapsed to 1 channel by max projection. "
-                     f"If more than one peak is high this image may be multi-"
-                     f"stain - tell me and I'll keep the channels separate.",
-                     color="gray")
-            _log(f"Loaded FL: {stack.shape[0]} channel(s) at "
-                 f"{stack.shape[1]}×{stack.shape[2]}.")
+            _refresh_readouts_indicator()
+            if announce:
+                if plane_peaks is not None:
+                    _log(f"FL tiff had {n_in} color planes (peak per plane: "
+                         f"{plane_peaks}); collapsed to 1 channel by max "
+                         f"projection. If more than one peak is high this image "
+                         f"may be multi-stain - tell me and I'll keep the "
+                         f"channels separate.", color="gray")
+                _log(f"Loaded FL: {stack.shape[0]} channel(s) at "
+                     f"{stack.shape[1]}×{stack.shape[2]}.")
+            return True
+
+        def _on_load_fl():
+            from qtpy.QtWidgets import QFileDialog
+            if _state.get("bf_img") is None:
+                _log("Load a brightfield image first.", color="red")
+                return
+            path, _ = QFileDialog.getOpenFileName(
+                central, "Select multichannel FL tiff", "",
+                "Images (*.tif *.tiff);;All files (*)")
+            if not path:
+                return
+            _load_fl_from_path(path)
 
         def _on_rotate_fl():
             stack = _state["fl"]["stack"]
@@ -4163,8 +4314,19 @@ def main():
                 return
             _state["fl"]["stack"] = rotated
             _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
+            _show_fl_image()
             _refresh_fl_status()
             _log("Rotated FL 90°.")
+
+        def _refresh_readouts_indicator():
+            cells = _state.get("mosaic_cells") or []
+            n = sum(1 for c in cells if c.get("fl"))
+            if n:
+                lbl_readouts.setText(f"✓ readouts computed ({n} cells)")
+                lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
+            else:
+                lbl_readouts.setText("readouts not computed yet")
+                lbl_readouts.setStyleSheet("color: gray;")
 
         def _on_compute_readouts():
             cells = _state.get("mosaic_cells") or []
@@ -4191,6 +4353,7 @@ def main():
                 n_done += 1
             if n_done == 0:
                 _log("No intensity channels configured.", color="red")
+            _refresh_readouts_indicator()
 
         def _open_gate_dialog(ch_name):
             """Histogram + one draggable threshold splitting a channel's per-cell
@@ -4384,8 +4547,10 @@ def main():
             _bf_item.setImage(img, levels=(lo, hi))
             # Remember the percentile base levels + reset B/C sliders to neutral.
             _state["bf_base_levels"] = (lo, hi)
-            for _s in (sld_bright, sld_contrast):
-                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+            _bc_vals["bf"] = [0, 0]
+            if _bc_target() == "bf":
+                for _s in (sld_bright, sld_contrast):
+                    _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
             # Fit the whole BF into the view so it fills the panel (aspect-
             # locked, so it letterboxes rather than distorting). Setting the
             # range explicitly to the image extent is more reliable than
@@ -4406,6 +4571,18 @@ def main():
             # the stitch handler re-sets _state["stitch"] AFTER calling _load_bf.
             _state["stitch"] = None
             _bf_detail.clear()
+            # A new/different BF invalidates any loaded FL overlay (different FOV)
+            # and its per-cell readouts; force a fresh FL load + recompute.
+            _fl = _state.get("fl")
+            if _fl is not None:
+                _fl["stack"] = None; _fl["path"] = None; _fl["orig_name"] = None
+            _fl_item.clear()
+            tgl_fl.blockSignals(True); tgl_fl.setChecked(False)
+            tgl_fl.setEnabled(False); tgl_fl.blockSignals(False)
+            for _c in (_state.get("mosaic_cells") or []):
+                _c.pop("fl", None)
+            _refresh_fl_status()
+            _refresh_readouts_indicator()
 
             # Clear corners
             _do_reset_corners()
@@ -4487,6 +4664,7 @@ def main():
                     _bf_detail.setImage(crop)
                 _bf_detail.setRect(_QRectF_lod(fx0i / fac, fy0i / fac,
                                                cw / fac, ch / fac))
+                _bf_detail.setVisible(tgl_bf.isChecked())   # respect BF toggle
             except Exception as _exc:
                 print(f"[LOD] detail load skipped: {_exc}", flush=True)
                 _bf_detail.clear()
@@ -4784,6 +4962,7 @@ def main():
             def _finish_ok(cells):
                 _state["mosaic_cells"] = cells
                 _show_mosaic_cells()
+                _refresh_readouts_indicator()   # new cells → readouts now stale
                 _log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                      f" Now pick the 4 corners + enter stage coords, then Run "
                      f"pipeline to export targets.")
@@ -5359,7 +5538,7 @@ def main():
         # coords, params, calibration metadata) + the BF image + the cellpose
         # label mask (labels.npz) + point_list.csv. Folder-of-native-artifacts
         # style (mirrors data/interim/<map_id>/), zipped for easy sharing.
-        _SESSION_SCHEMA_VERSION = 2   # v2 adds the optional Raman scan file
+        _SESSION_SCHEMA_VERSION = 3   # v3 adds the FL image + display settings
 
         def _sessions_dir():
             """Dedicated folder where session bundles are saved / opened from.
@@ -5411,6 +5590,37 @@ def main():
             bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
             bf_stored = "bright_field" + bf_ext
 
+            # Fluorescence image (original tiff bytes) — stored so the session is
+            # self-contained / auditable. The analysed channel is the max-
+            # projection of these planes, reproduced on load.
+            _fl_path = (_state.get("fl") or {}).get("path")
+            fl_bytes = None; fl_stored = None; fl_manifest = None
+            if _fl_path and _os.path.exists(_fl_path):
+                with open(_fl_path, "rb") as _ff:
+                    fl_bytes = _ff.read()
+                _fl_ext = _os.path.splitext(_fl_path)[1].lower() or ".tif"
+                fl_stored = "fluorescence" + _fl_ext
+                _fl_stack = _state["fl"].get("stack")
+                fl_manifest = {
+                    "filename": _os.path.basename(_fl_path),
+                    "stored_as": fl_stored,
+                    "sha256": _hashlib.sha256(fl_bytes).hexdigest(),
+                    "rot": int(_state["fl"].get("rot", 0)),
+                    "channel_names": [ch["name_w"].text().strip()
+                                      for ch in _state["fl"].get("channels", [])],
+                    "shape": (list(_fl_stack.shape)
+                              if _fl_stack is not None else None),
+                }
+
+            # Display settings: layer visibility, FL colour/opacity, per-image B/C.
+            display_manifest = {
+                "bf_visible": bool(tgl_bf.isChecked()),
+                "fl_visible": bool(tgl_fl.isChecked()),
+                "fl_color": fl_color_combo.currentText(),
+                "fl_opacity": int(sld_fl_opacity.value()),
+                "bc": {"bf": list(_bc_vals["bf"]), "fl": list(_bc_vals["fl"])},
+            }
+
             manifest = {
                 "schema_version": _SESSION_SCHEMA_VERSION,
                 "app": "raman_cell_explorer.targeting_setup",
@@ -5437,12 +5647,16 @@ def main():
                     if (_state.get("scan_path") and _os.path.exists(_state["scan_path"]))
                     else None
                 ),
+                "fluorescence": fl_manifest,
+                "display": display_manifest,
             }
 
             try:
                 with _zip.ZipFile(path, "w", _zip.ZIP_DEFLATED) as z:
                     z.writestr("manifest.json", _json.dumps(manifest, indent=2))
                     z.writestr(bf_stored, bf_bytes)
+                    if fl_bytes is not None and fl_stored:
+                        z.writestr(fl_stored, fl_bytes)
                     if _state.get("labels") is not None:
                         _buf = _io.BytesIO()
                         _np.savez_compressed(_buf, labels=_state["labels"])
@@ -5746,6 +5960,49 @@ def main():
                                  f"FL gate(s)")
                         except Exception as _ge:
                             print(f"[session] fl gates restore skipped: {_ge}")
+                    # FL image + display settings (self-contained session). Done
+                    # AFTER cells so restored readouts survive (clear_readouts off).
+                    _flm = manifest.get("fluorescence")
+                    if _flm and _flm.get("stored_as") in names:
+                        try:
+                            _state.setdefault("fl", {"stack": None, "rot": 0,
+                                                     "channels": []})
+                            _state["fl"]["rot"] = int(_flm.get("rot", 0))
+                            _fls = _flm["stored_as"]
+                            _sfx = _os.path.splitext(_fls)[1] or ".tif"
+                            _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx)
+                            _tmpf.write(z.read(_fls)); _tmpf.close()
+                            if _load_fl_from_path(_tmpf.name, announce=False,
+                                                  clear_readouts=False):
+                                for _ch, _nm in zip(
+                                        _state["fl"].get("channels", []),
+                                        _flm.get("channel_names") or []):
+                                    _ch["name_w"].setText(_nm)
+                                _state["fl"]["orig_name"] = _flm.get("filename")
+                                _refresh_fl_status()
+                                _log("  restored fluorescence image")
+                        except Exception as _fe:
+                            print(f"[session] FL image restore skipped: {_fe}")
+                    _disp = manifest.get("display") or {}
+                    if _disp:
+                        try:
+                            _bcv = _disp.get("bc") or {}
+                            _bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
+                            _bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
+                            _cix = fl_color_combo.findText(
+                                _disp.get("fl_color", "blue"))
+                            if _cix >= 0:
+                                fl_color_combo.setCurrentIndex(_cix)
+                            sld_fl_opacity.setValue(int(_disp.get("fl_opacity", 70)))
+                            tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
+                            if tgl_fl.isEnabled():
+                                tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
+                            _on_bc_target_changed()   # sync sliders to active image
+                            _apply_bc()               # re-apply both images' B/C
+                            _on_toggle_layers()
+                        except Exception as _de:
+                            print(f"[session] display restore skipped: {_de}")
+                    _refresh_readouts_indicator()
             except Exception as exc:
                 _log(f"ERROR loading session: {exc}", color="red")
                 return
@@ -6312,6 +6569,13 @@ def main():
                 ci = int(cid)
                 if 0 < ci <= maxL:
                     status[ci] = 2 if g == "A" else 3   # A red / B blue
+            # Cell mode (no Raman): color the FL-gate split — positives (gated) red,
+            # the rest stay green — so the BF overlay tracks the threshold line.
+            if art.get("spectra") is None:
+                for ci in _gated:
+                    ci = int(ci)
+                    if 0 < ci <= maxL:
+                        status[ci] = 2          # positive → red
             status[0] = 0
             colors = _np.array([
                 [0, 0, 0, 0],        # 0 background
@@ -6676,8 +6940,9 @@ def main():
                 f"{npos} {pos_name_w.text().strip() or 'positive'}   "
                 f"(line = {t:.1f})")
             _write_fl_gate_config(t)
-            if finalize:                             # expensive BF outline
-                _set_selection_outline(_gated if _gated else set())
+            if finalize:                             # expensive BF recolor
+                _set_selection_outline(set())        # clear any single-cell outline
+                _redraw_bf_fills()                   # positives → red fill on BF
 
         def _position_threshold():
             """Show the line at the median FL value and apply once (full)."""
@@ -6729,6 +6994,19 @@ def main():
                                    "Targeting Setup first.")
                 lbl_status.setStyleSheet("color: #b00;")
                 return
+            # Reconstruct a label mask from the cell outlines if the session has
+            # none, so the BF gate overlay works (and a re-save includes it). Done
+            # once; a real segmentation mask always takes precedence.
+            if labels is None:
+                try:
+                    import fl_channels as _flc_e
+                    labels = _flc_e.outlines_to_labels(cells, bf.shape[:2])
+                    st["labels"] = labels
+                    print("[Explore] reconstructed cell mask from outlines for "
+                          "the BF overlay.", flush=True)
+                except Exception as _re:
+                    print(f"[Explore] mask reconstruction skipped: {_re}",
+                          flush=True)
             lo = float(_np.percentile(bf, 2)); hi = float(_np.percentile(bf, 98))
             if hi <= lo:
                 hi = lo + 1.0
