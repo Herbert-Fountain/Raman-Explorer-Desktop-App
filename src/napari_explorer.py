@@ -46,6 +46,23 @@ import json
 import sys
 from pathlib import Path
 
+
+def _force_utf8_stdio():
+    """Make stdout/stderr UTF-8 so debug prints containing non-ASCII (e.g. the
+    '→' / 'µ' / '×' that pepper our log strings) can't crash on Windows, whose
+    default console/file codec is cp1252 ('charmap') and raises
+    UnicodeEncodeError on those characters mid-callback. `errors="replace"` is a
+    belt-and-suspenders fallback. Guarded: a no-op when a stream is absent
+    (pythonw) or doesn't support reconfigure (e.g. pytest's capture object)."""
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+_force_utf8_stdio()
+
 import numpy as np
 import yaml
 
