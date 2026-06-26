@@ -3664,11 +3664,11 @@ def main():
         plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         # The image, the corner-click scatter, and the result scatters
         # all live in this single plot.
-        # autoDownsample: render at ~view resolution instead of building a
-        # full-resolution QImage. Essential for big pre-stitched mosaics (e.g. a
-        # ~800 Mpx Keyence 10x10 stitch), whose full-res ARGB buffer would be
-        # multiple GB and exceed Qt's QImage size limits. Display only — the
-        # full-res array in _state["bf_img"] still drives segmentation/analysis.
+        # Big mosaics are shown as a small precomputed overview (see _load_bf),
+        # mapped onto the full-res coordinate box, with full-res detail composited
+        # on zoom-in (_lod_update_single). autoDownsample here is only a safe
+        # default before the first load. Display only — the full-res array in
+        # _state["bf_img"] still drives segmentation/analysis.
         _bf_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
         plot.addItem(_bf_item)
         # Whole-slide detail overlay: when a stitched mosaic is loaded, the base
@@ -4591,6 +4591,16 @@ def main():
                                   f"(rot {_state['fl']['rot'] * 90}°)")
             lbl_fl_status.setStyleSheet("color: black;")
 
+        def _make_overview(arr, max_side=5000):
+            """A strided, display-only downsample of a big mosaic so the viewer
+            blits a small fixed image instead of re-downsampling hundreds of Mpx
+            on every zoom/pan frame. Returns (overview, downsample_factor, H, W).
+            The full-resolution array is untouched and still drives analysis."""
+            H, W = int(arr.shape[0]), int(arr.shape[1])
+            ds = max(1, int(_np.ceil(max(H, W) / float(max_side))))
+            ov = _np.ascontiguousarray(arr[::ds, ::ds]) if ds > 1 else arr
+            return ov, ds, H, W
+
         def _show_fl_image():
             """(Re)display the current FL channel as the colorized overlay layer,
             recomputing its percentile base levels and re-applying its B/C."""
@@ -4598,12 +4608,20 @@ def main():
             if stack is None:
                 return
             img = _np.asarray(stack[0])
-            lo = float(_np.percentile(img, 2.0))
-            hi = float(_np.percentile(img, 98.0))
+            from qtpy.QtCore import QRectF as _QRectF
+            ov, ds, H_full, W_full = _make_overview(img)
+            lo = float(_np.percentile(ov, 2.0))
+            hi = float(_np.percentile(ov, 98.0))
             if hi <= lo:
                 hi = lo + 1.0
             _state["fl_base_levels"] = (lo, hi)
-            _fl_item.setImage(img)
+            # Show the FL as a fixed overview mapped onto the full-res box (same
+            # as the BF), so zoom/pan blits a small image instead of re-rendering
+            # the whole mosaic each frame.
+            _fl_item.setOpts(autoDownsample=False)
+            _fl_item.setImage(ov, autoLevels=False)
+            if ds > 1:
+                _fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
             _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
             _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
             _apply_levels("fl")
@@ -4948,11 +4966,21 @@ def main():
             # Load into the pyqtgraph ImageItem with percentile-stretched
             # contrast so BF mosaics with a few bright outliers still look
             # right at default levels.
-            lo = float(_np.percentile(img, 2.0))
-            hi = float(_np.percentile(img, 98.0))
+            # Show a small overview (mapped onto the full-res coordinate box via
+            # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
+            # fixed small QImage rather than re-downsampling the mosaic every
+            # frame. Full-res detail is composited on zoom-in (_lod_update_single).
+            from qtpy.QtCore import QRectF as _QRectF
+            ov, ds, H_full, W_full = _make_overview(img)
+            _state["bf_overview_ds"] = ds
+            lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
+            hi = float(_np.percentile(ov, 98.0))
             if hi <= lo:
                 hi = lo + 1.0
-            _bf_item.setImage(img, levels=(lo, hi))
+            _bf_item.setOpts(autoDownsample=False)
+            _bf_item.setImage(ov, levels=(lo, hi), autoLevels=False)
+            if ds > 1:
+                _bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
             # Remember the percentile base levels + reset B/C sliders to neutral.
             _state["bf_base_levels"] = (lo, hi)
             _bc_vals["bf"] = [0, 0]
@@ -5014,6 +5042,41 @@ def main():
         _lod_timer.setSingleShot(True)
         _lod_timer.setInterval(150)
 
+        def _lod_update_single():
+            """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
+            in past a threshold, crop the visible region from the full-res array
+            (_state["bf_img"]) onto _bf_detail so native pixels show through the
+            downsampled overview; clear it when zoomed out. No-op until a big BF
+            (overview downsample factor > 1) is loaded."""
+            full = _state.get("bf_img")
+            ds = _state.get("bf_overview_ds", 1)
+            if full is None or ds <= 1:
+                _bf_detail.clear()
+                return
+            try:
+                H, W = int(full.shape[0]), int(full.shape[1])
+                (vx0, vx1), (vy0, vy1) = plot.getViewBox().viewRange()
+                x0 = max(0, int(vx0)); y0 = max(0, int(vy0))
+                x1 = min(W, int(_np.ceil(vx1))); y1 = min(H, int(_np.ceil(vy1)))
+                vw = x1 - x0; vh = y1 - y0
+                DETAIL_MAX = 4000     # only crop once the view is small/cheap enough
+                if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
+                    _bf_detail.clear()
+                    return
+                crop = full[y0:y1, x0:x1]
+                lv = getattr(_bf_item, "levels", None)
+                if lv is not None:
+                    _bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])),
+                                        autoLevels=False)
+                else:
+                    _bf_detail.setImage(crop, autoLevels=False)
+                _bf_detail.setRect(_QRectF_lod(float(x0), float(y0),
+                                               float(vw), float(vh)))
+                _bf_detail.setVisible(tgl_bf.isChecked())
+            except Exception as _exc:
+                print(f"[LOD-single] detail skipped: {_exc}", flush=True)
+                _bf_detail.clear()
+
         def _lod_update():
             """When a stitched mosaic is loaded and the user zooms in past a
             threshold, composite full-resolution pixels for the visible region
@@ -5021,7 +5084,7 @@ def main():
             (overview only) when zoomed out or no mosaic is loaded."""
             st = _state.get("stitch")
             if not st or not st.get("plan"):
-                _bf_detail.clear()
+                _lod_update_single()      # single pre-stitched TIFF detail path
                 return
             try:
                 import tifffile as _tff3
