@@ -6584,287 +6584,369 @@ def main():
             import threading
             threading.Thread(target=_work, daemon=True, name="session-save").start()
 
-        def _load_session():
+        def _read_session(path):
+            """Qt-free half of a session open: read the zip, DECODE the BF/FL
+            images (via the same _read_*_arrays used by interactive loads), and
+            parse every sub-dataset into a plain bundle. Heavy I/O + decode;
+            safe on a worker thread (no Qt, no _state mutation)."""
             import json as _json, os as _os, io as _io
             import zipfile as _zip, tempfile as _tf
+            bundle = {"path": path}
+            with _zip.ZipFile(path, "r") as z:
+                names = set(z.namelist())
+                bundle["names"] = names
+                manifest = _json.loads(z.read("manifest.json"))
+                bundle["manifest"] = manifest
 
-            # Open the dedicated sessions folder so the user can pick a bundle.
+                # BF (required): extract → temp → decode arrays.
+                bf_stored = manifest["bright_field"]["stored_as"]
+                _suffix = _os.path.splitext(bf_stored)[1] or ".png"
+                _tmp = _tf.NamedTemporaryFile(delete=False, suffix=_suffix)
+                _tmp.write(z.read(bf_stored)); _tmp.close()
+                bundle["bf"] = _read_bf_arrays(_tmp.name)
+                bf_hw = (int(bundle["bf"]["img"].shape[0]),
+                         int(bundle["bf"]["img"].shape[1]))
+
+                # Labels (optional).
+                bundle["labels"] = None
+                if "labels.npz" in names:
+                    try:
+                        with _io.BytesIO(z.read("labels.npz")) as _buf:
+                            bundle["labels"] = _np.load(_buf)["labels"]
+                    except Exception as _e:
+                        print(f"[session] labels read skipped: {_e}", flush=True)
+
+                # Point list + scan: extract to temp files (read on disk later).
+                bundle["point_list_path"] = None
+                if "point_list.csv" in names:
+                    _tmpc = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
+                    _tmpc.write(z.read("point_list.csv")); _tmpc.close()
+                    bundle["point_list_path"] = _tmpc.name
+                bundle["scan_path"] = None
+                if "scan.csv" in names:
+                    _tmps = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
+                    _tmps.write(z.read("scan.csv")); _tmps.close()
+                    bundle["scan_path"] = _tmps.name
+
+                # Results embedding cache → write straight to disk (no apply).
+                if "results_embeddings.npz" in names:
+                    try:
+                        _rcp = _results_embcache_path()
+                        _rcp.parent.mkdir(parents=True, exist_ok=True)
+                        with open(_rcp, "wb") as _rf:
+                            _rf.write(z.read("results_embeddings.npz"))
+                    except Exception as _re:
+                        print(f"[session] results cache restore skipped: {_re}",
+                              flush=True)
+
+                # Stitched montage (legacy/optional): extract tiles + build plan.
+                bundle["stitch"] = None; bundle["stitch_ntiles"] = 0
+                if "stitch.json" in names:
+                    try:
+                        import stitch_montage as _sm2
+                        _sj = _json.loads(z.read("stitch.json"))
+                        _tdir = _os.path.join(
+                            _os.path.dirname(path),
+                            _os.path.splitext(_os.path.basename(path))[0] + "_tiles")
+                        _os.makedirs(_tdir, exist_ok=True)
+                        _tnames = [n for n in names if n.startswith("tiles/")]
+                        for _n in _tnames:
+                            _dst = _os.path.join(_tdir, _os.path.basename(_n))
+                            if not _os.path.exists(_dst):
+                                with open(_dst, "wb") as _of:
+                                    _of.write(z.read(_n))
+                        _plan2 = _sm2.build_plan(_tdir)
+                        if _sj.get("positions"):
+                            try:
+                                _sm2.apply_positions(_plan2, {
+                                    int(_k): tuple(_v)
+                                    for _k, _v in _sj["positions"].items()})
+                            except Exception as _pe:
+                                print(f"[session] refined positions skip: {_pe}",
+                                      flush=True)
+                        bundle["stitch"] = {
+                            "out_dir": _tdir,
+                            "overview_factor": (_sj.get("overview_factor")
+                                                or _sm2.overview_factor(_plan2)),
+                            "um_per_px_full": _sj.get("um_per_px"),
+                            "bf_fullres": None, "dapi_fullres": None,
+                            "channels": _plan2["channels"],
+                            "plan": _plan2,
+                            "bf_channel": _sj.get("bf_channel") or _plan2["ref"],
+                        }
+                        bundle["stitch_ntiles"] = len(_tnames)
+                    except Exception as _se:
+                        print(f"[session] stitch restore skipped: {_se}", flush=True)
+
+                # Full-mosaic segmentation cells (optional).
+                bundle["cells"] = None
+                if "mosaic_cells.csv" in names:
+                    try:
+                        import csv as _csv_mc2
+                        import json as _json_mc2
+                        _rows = list(_csv_mc2.DictReader(
+                            _io.StringIO(z.read("mosaic_cells.csv").decode())))
+
+                        def _row_to_cell(i, r):
+                            cell = {
+                                "id": int(r["id"]) if r.get("id") else i + 1,
+                                "x": float(r["x_px"]), "y": float(r["y_px"]),
+                                "area_px": int(float(r["area_px"]))
+                                if r.get("area_px") else 0,
+                            }
+                            _ostr = r.get("outline")
+                            if _ostr:
+                                try:
+                                    cell["outline"] = _json_mc2.loads(_ostr)
+                                except Exception:
+                                    pass
+                            if str(r.get("excluded", "")).strip().lower() in (
+                                    "true", "1", "yes"):
+                                cell["excluded"] = True
+                            _rr = (r.get("excl_reason") or "").strip()
+                            if _rr:
+                                cell["excl_reason"] = _rr
+                            _flstr = r.get("fl")
+                            if _flstr:
+                                try:
+                                    cell["fl"] = _json_mc2.loads(_flstr)
+                                except Exception:
+                                    pass
+                            return cell
+                        bundle["cells"] = [_row_to_cell(i, r)
+                                           for i, r in enumerate(_rows)]
+                    except Exception as _ce:
+                        print(f"[session] cells parse skipped: {_ce}", flush=True)
+
+                # Gates / region polys / blank spots (small JSON).
+                bundle["gates"] = None
+                if "fl_gates.json" in names:
+                    try:
+                        bundle["gates"] = _json.loads(z.read("fl_gates.json").decode())
+                    except Exception as _ge:
+                        print(f"[session] fl gates parse skipped: {_ge}", flush=True)
+                bundle["region_polys"] = None
+                if "region_polys.json" in names:
+                    try:
+                        bundle["region_polys"] = _json.loads(
+                            z.read("region_polys.json").decode())
+                    except Exception as _rpe:
+                        print(f"[session] region polys parse skipped: {_rpe}",
+                              flush=True)
+                bundle["blank_px"] = None
+                if "blank_px.json" in names:
+                    try:
+                        bundle["blank_px"] = [
+                            (float(p[0]), float(p[1])) for p in
+                            _json.loads(z.read("blank_px.json").decode())]
+                    except Exception as _bpe:
+                        print(f"[session] blank_px parse skipped: {_bpe}", flush=True)
+
+                # FL image (optional): extract → temp → decode arrays.
+                bundle["fl"] = None
+                _flm = manifest.get("fluorescence")
+                if _flm and _flm.get("stored_as") in names:
+                    try:
+                        _fls = _flm["stored_as"]
+                        _sfx = _os.path.splitext(_fls)[1] or ".tif"
+                        _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx)
+                        _tmpf.write(z.read(_fls)); _tmpf.close()
+                        _rot = int(_flm.get("rot", 0))
+                        bundle["fl"] = _read_fl_arrays(_tmpf.name, bf_hw, _rot)
+                        bundle["fl_rot"] = _rot
+                        bundle["fl_channel_names"] = _flm.get("channel_names") or []
+                        bundle["fl_orig_name"] = _flm.get("filename")
+                    except Exception as _fe:
+                        print(f"[session] FL image read skipped: {_fe}", flush=True)
+                        bundle["fl"] = None
+            return bundle
+
+        def _apply_session(bundle):
+            """Main-thread half of a session open: push the decoded bundle into
+            the viewer + widgets + state, mirroring the original restore order.
+            MUST run on the GUI thread."""
+            import os as _os
+            manifest = bundle["manifest"]; names = bundle["names"]
+            path = bundle["path"]
+
+            # 1. BF (resets corners + view + invalidates FL, like a fresh load).
+            _apply_bf_loaded(bundle["bf"])
+            _bf_stored = manifest["bright_field"]["stored_as"]
+            _orig = manifest["bright_field"].get("filename", _bf_stored)
+            _state["bf_orig_name"] = _orig
+            lbl_bf_filename.setText(_orig)
+            lbl_bf_filename.setStyleSheet("color: black;")
+
+            # 2. Corners (4 fixed slots; nulls for empty).
+            _pts = [None, None, None, None]
+            for _i, p in enumerate(manifest.get("corner_pixel_pts", [])):
+                if _i < 4 and p is not None:
+                    _pts[_i] = [float(p[0]), float(p[1])]
+            _state["corner_pixel_pts"] = _pts
+            _state["active_corner"] = None
+            _redraw_corners()
+            _update_corner_ui()
+
+            # 3. Stage coords
+            for (xs, ys), pair in zip(_stage_spins,
+                                      manifest.get("stage_coords_um", [])):
+                xv = pair[0] if len(pair) > 0 else None
+                yv = pair[1] if len(pair) > 1 else None
+                xs.setText("" if xv is None else f"{xv}")
+                ys.setText("" if yv is None else f"{yv}")
+
+            # 4. Params
+            if manifest.get("pixel_size_um") is not None:
+                pxsz_spin.setValue(float(manifest["pixel_size_um"]))
+            if manifest.get("blanks") is not None:
+                blank_spin.setValue(int(manifest["blanks"]))
+            if manifest.get("output_csv"):
+                out_csv_edit.setText(manifest["output_csv"])
+            if manifest.get("avg_cell_diam_px"):
+                _state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
+
+            # 5. Labels
+            if bundle.get("labels") is not None:
+                _state["labels"] = bundle["labels"]
+
+            # 6. Point list (path only; no stale overlay — gate workflow draws its own)
+            if bundle.get("point_list_path"):
+                _state["point_list_path"] = bundle["point_list_path"]
+            _cells_item.setData([], [])
+            _blanks_item.setData([], [])
+            _update_dot_sizes()
+
+            # 7. Raman scan (re-applies the coverage overlay).
+            if bundle.get("scan_path"):
+                try:
+                    _apply_scan_from_path(bundle["scan_path"])
+                except Exception as _sce:
+                    print(f"[session] scan apply skipped: {_sce}", flush=True)
+
+            # 9. Stitched montage → re-enable level-of-detail.
+            if bundle.get("stitch"):
+                _state["stitch"] = bundle["stitch"]
+                try:
+                    _lod_update()
+                except Exception:
+                    pass
+                _log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
+                     f"tiles) → full-detail zoom enabled")
+
+            # 10. Segmentation cells
+            if bundle.get("cells") is not None:
+                _state["mosaic_cells"] = bundle["cells"]
+                try:
+                    _show_mosaic_cells()
+                except Exception:
+                    pass
+                _log(f"  restored {len(bundle['cells'])} segmented cells")
+
+            # 11/12/13. Gates / region polys / blanks
+            if bundle.get("gates") is not None:
+                _state.setdefault("fl", {"stack": None, "rot": 0, "channels": []})
+                _state["fl"]["gates"] = bundle["gates"]
+                _log(f"  restored {len(bundle['gates'])} FL gate(s)")
+            if bundle.get("region_polys") is not None:
+                _state["region_polys"] = bundle["region_polys"]
+                _redraw_region_polys()
+                _log(f"  restored {len(bundle['region_polys'])} "
+                     f"FL-exclusion polygon(s)")
+            if bundle.get("blank_px") is not None:
+                _state["blank_px"] = bundle["blank_px"]
+                _refresh_blank_overlay()
+                _log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
+
+            # 14. FL image (after cells so restored readouts survive).
+            if bundle.get("fl") is not None:
+                try:
+                    _state.setdefault("fl", {"stack": None, "rot": 0,
+                                             "channels": []})
+                    _state["fl"]["rot"] = int(bundle.get("fl_rot", 0))
+                    if _apply_fl_loaded(bundle["fl"], announce=False,
+                                        clear_readouts=False):
+                        for _ch, _nm in zip(
+                                _state["fl"].get("channels", []),
+                                bundle.get("fl_channel_names") or []):
+                            _ch["name_w"].setText(_nm)
+                        _state["fl"]["orig_name"] = bundle.get("fl_orig_name")
+                        _refresh_fl_status()
+                        _log("  restored fluorescence image")
+                except Exception as _fe:
+                    print(f"[session] FL image apply skipped: {_fe}", flush=True)
+
+            # 15. Display settings
+            _disp = manifest.get("display") or {}
+            if _disp:
+                try:
+                    _bcv = _disp.get("bc") or {}
+                    _bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
+                    _bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
+                    _cix = fl_color_combo.findText(_disp.get("fl_color", "blue"))
+                    if _cix >= 0:
+                        fl_color_combo.setCurrentIndex(_cix)
+                    sld_fl_opacity.setValue(int(_disp.get("fl_opacity", 70)))
+                    tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
+                    if tgl_fl.isEnabled():
+                        tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
+                    _on_bc_target_changed()
+                    _apply_bc()
+                    _on_toggle_layers()
+                except Exception as _de:
+                    print(f"[session] display restore skipped: {_de}", flush=True)
+
+            _refresh_readouts_indicator()
+            try:
+                _refresh_fit_accuracy()   # coords set via setText (no signal)
+            except Exception:
+                pass
+            _res_note = " (incl. Results)" if "results.npz" in names else ""
+            _log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
+
+        def _load_session():
+            """Interactive session open: read + decode on a worker thread behind
+            the busy dialog, then apply on the main thread when ready."""
+            import os as _os, threading
             path, _ = QFileDialog.getOpenFileName(
                 central, "Open session", _sessions_dir(),
                 "Session bundle (*.zip);;All files (*)"
             )
             if not path:
                 return
-            try:
-                with _zip.ZipFile(path, "r") as z:
-                    names = set(z.namelist())
-                    manifest = _json.loads(z.read("manifest.json"))
-
-                    # 1. BF → temp file → _load_bf (which resets corners + view)
-                    bf_stored = manifest["bright_field"]["stored_as"]
-                    suffix = _os.path.splitext(bf_stored)[1] or ".png"
-                    _tmp = _tf.NamedTemporaryFile(delete=False, suffix=suffix)
-                    _tmp.write(z.read(bf_stored))
-                    _tmp.close()
-                    _load_bf(_tmp.name)
-                    # Restore the friendly original name in state + label.
-                    _orig = manifest["bright_field"].get("filename", bf_stored)
-                    _state["bf_orig_name"] = _orig
-                    lbl_bf_filename.setText(_orig)
-                    lbl_bf_filename.setStyleSheet("color: black;")
-
-                    # 2. Corners — rebuild the 4 fixed slots (BL, TL, TR, BR).
-                    # New saves store a length-4 list with null for empty slots;
-                    # older saves stored a dense list in click order — both map
-                    # correctly by index here.
-                    _pts = [None, None, None, None]
-                    for _i, p in enumerate(manifest.get("corner_pixel_pts", [])):
-                        if _i < 4 and p is not None:
-                            _pts[_i] = [float(p[0]), float(p[1])]
-                    _state["corner_pixel_pts"] = _pts
-                    _state["active_corner"] = None
-                    _redraw_corners()
-                    _update_corner_ui()
-
-                    # 3. Stage coords
-                    for (xs, ys), pair in zip(_stage_spins,
-                                              manifest.get("stage_coords_um", [])):
-                        xv = pair[0] if len(pair) > 0 else None
-                        yv = pair[1] if len(pair) > 1 else None
-                        xs.setText("" if xv is None else f"{xv}")
-                        ys.setText("" if yv is None else f"{yv}")
-
-                    # 4. Params
-                    if manifest.get("pixel_size_um") is not None:
-                        pxsz_spin.setValue(float(manifest["pixel_size_um"]))
-                    if manifest.get("blanks") is not None:
-                        blank_spin.setValue(int(manifest["blanks"]))
-                    if manifest.get("output_csv"):
-                        out_csv_edit.setText(manifest["output_csv"])
-                    if manifest.get("avg_cell_diam_px"):
-                        _state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
-
-                    # 5. Labels (optional)
-                    if "labels.npz" in names:
-                        with _io.BytesIO(z.read("labels.npz")) as _buf:
-                            _state["labels"] = _np.load(_buf)["labels"]
-
-                    # 6. Point list (optional): keep the path for Collection
-                    # coverage, but do NOT re-overlay the stale yellow/orange
-                    # point-list dots — the gate-export workflow draws its own
-                    # cells (green) + blanks (orange squares), so the old overlay
-                    # was just confusing noise on load.
-                    if "point_list.csv" in names:
-                        _tmpc = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
-                        _tmpc.write(z.read("point_list.csv"))
-                        _tmpc.close()
-                        _state["point_list_path"] = _tmpc.name
-                    _cells_item.setData([], [])      # clear any stale overlay
-                    _blanks_item.setData([], [])
-
-                    _update_dot_sizes()
-
-                    # 7. Raman scan (optional) — full spectra export; re-applies
-                    # the coverage overlay. Extracted to a temp file so the saved
-                    # spectra remain available on disk after load.
-                    if "scan.csv" in names:
-                        _scan_name = "scan.csv"
-                        _tmps = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
-                        _tmps.write(z.read(_scan_name))
-                        _tmps.close()
-                        _apply_scan_from_path(_tmps.name)
-
-                    # 8. Results embedding cache (optional) — restore so the
-                    # Results tab loads UMAP/t-SNE from cache instead of
-                    # recomputing. results.npz / results.csv are saved records
-                    # for the user and don't need to be read back into the UI.
-                    if "results_embeddings.npz" in names:
-                        try:
-                            _rcp = _results_embcache_path()
-                            _rcp.parent.mkdir(parents=True, exist_ok=True)
-                            with open(_rcp, "wb") as _rf:
-                                _rf.write(z.read("results_embeddings.npz"))
-                        except Exception as _re:
-                            print(f"[session] results cache restore skipped: {_re}")
-
-                    # 9. Stitched montage (optional) — extract the bundled raw
-                    # tiles next to the session and rebuild the stitch plan so
-                    # full-detail zoom (and future re-segmentation) work. The
-                    # overview was already loaded as the BF in step 1; here we
-                    # just re-enable the level-of-detail machinery.
-                    if "stitch.json" in names:
-                        try:
-                            import stitch_montage as _sm2
-                            _sj = _json.loads(z.read("stitch.json"))
-                            _tdir = _os.path.join(
-                                _os.path.dirname(path),
-                                _os.path.splitext(_os.path.basename(path))[0]
-                                + "_tiles")
-                            _os.makedirs(_tdir, exist_ok=True)
-                            _tnames = [n for n in names if n.startswith("tiles/")]
-                            for _i, _n in enumerate(_tnames):
-                                _dst = _os.path.join(_tdir, _os.path.basename(_n))
-                                if not _os.path.exists(_dst):   # skip if already extracted
-                                    with open(_dst, "wb") as _of:
-                                        _of.write(z.read(_n))
-                                if _i % 100 == 0:
-                                    _log(f"  extracting tiles {_i + 1}/{len(_tnames)}…")
-                            _plan2 = _sm2.build_plan(_tdir)
-                            # Re-apply the refined (cross-correlation) positions
-                            # so the reloaded mosaic stays seam-corrected.
-                            if _sj.get("positions"):
-                                try:
-                                    _sm2.apply_positions(_plan2, {
-                                        int(_k): tuple(_v)
-                                        for _k, _v in _sj["positions"].items()})
-                                except Exception as _pe:
-                                    print(f"[session] refined positions skip: {_pe}")
-                            _state["stitch"] = {
-                                "out_dir": _tdir,
-                                "overview_factor": (_sj.get("overview_factor")
-                                                    or _sm2.overview_factor(_plan2)),
-                                "um_per_px_full": _sj.get("um_per_px"),
-                                "bf_fullres": None, "dapi_fullres": None,
-                                "channels": _plan2["channels"],
-                                "plan": _plan2,
-                                "bf_channel": _sj.get("bf_channel") or _plan2["ref"],
-                            }
-                            try:
-                                _lod_update()
-                            except Exception:
-                                pass
-                            _log(f"  restored stitched mosaic ({len(_tnames)} tiles) "
-                                 f"→ full-detail zoom enabled")
-                        except Exception as _se:
-                            print(f"[session] stitch restore skipped: {_se}")
-
-                    # 10. Full-mosaic segmentation cells (optional).
-                    if "mosaic_cells.csv" in names:
-                        try:
-                            import csv as _csv_mc2
-                            import json as _json_mc2
-                            _rows = list(_csv_mc2.DictReader(
-                                _io.StringIO(z.read("mosaic_cells.csv").decode())))
-
-                            def _row_to_cell(i, r):
-                                cell = {
-                                    "id": int(r["id"]) if r.get("id") else i + 1,
-                                    "x": float(r["x_px"]), "y": float(r["y_px"]),
-                                    "area_px": int(float(r["area_px"]))
-                                    if r.get("area_px") else 0,
-                                }
-                                _ostr = r.get("outline")
-                                if _ostr:
-                                    try:
-                                        cell["outline"] = _json_mc2.loads(_ostr)
-                                    except Exception:
-                                        pass
-                                if str(r.get("excluded", "")).strip().lower() in (
-                                        "true", "1", "yes"):
-                                    cell["excluded"] = True
-                                _rr = (r.get("excl_reason") or "").strip()
-                                if _rr:
-                                    cell["excl_reason"] = _rr
-                                _flstr = r.get("fl")
-                                if _flstr:
-                                    try:
-                                        cell["fl"] = _json_mc2.loads(_flstr)
-                                    except Exception:
-                                        pass
-                                return cell
-                            _state["mosaic_cells"] = [
-                                _row_to_cell(i, r) for i, r in enumerate(_rows)]
-                            try:
-                                _show_mosaic_cells()
-                            except Exception:
-                                pass
-                            _log(f"  restored {len(_state['mosaic_cells'])} "
-                                 f"segmented cells")
-                        except Exception as _ce:
-                            print(f"[session] cells restore skipped: {_ce}")
-                    if "fl_gates.json" in names:
-                        try:
-                            import json as _jg
-                            _state.setdefault("fl", {"stack": None, "rot": 0,
-                                                     "channels": []})
-                            _state["fl"]["gates"] = _jg.loads(
-                                z.read("fl_gates.json").decode())
-                            _log(f"  restored {len(_state['fl']['gates'])} "
-                                 f"FL gate(s)")
-                        except Exception as _ge:
-                            print(f"[session] fl gates restore skipped: {_ge}")
-                    if "region_polys.json" in names:
-                        try:
-                            import json as _jrp
-                            _state["region_polys"] = _jrp.loads(
-                                z.read("region_polys.json").decode())
-                            _redraw_region_polys()
-                            _log(f"  restored {len(_state['region_polys'])} "
-                                 f"FL-exclusion polygon(s)")
-                        except Exception as _rpe:
-                            print(f"[session] region polys restore skipped: {_rpe}")
-                    if "blank_px.json" in names:
-                        try:
-                            import json as _jbp
-                            _state["blank_px"] = [
-                                (float(p[0]), float(p[1])) for p in
-                                _jbp.loads(z.read("blank_px.json").decode())]
-                            _refresh_blank_overlay()
-                            _log(f"  restored {len(_state['blank_px'])} blank spot(s)")
-                        except Exception as _bpe:
-                            print(f"[session] blank_px restore skipped: {_bpe}")
-                    # FL image + display settings (self-contained session). Done
-                    # AFTER cells so restored readouts survive (clear_readouts off).
-                    _flm = manifest.get("fluorescence")
-                    if _flm and _flm.get("stored_as") in names:
-                        try:
-                            _state.setdefault("fl", {"stack": None, "rot": 0,
-                                                     "channels": []})
-                            _state["fl"]["rot"] = int(_flm.get("rot", 0))
-                            _fls = _flm["stored_as"]
-                            _sfx = _os.path.splitext(_fls)[1] or ".tif"
-                            _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx)
-                            _tmpf.write(z.read(_fls)); _tmpf.close()
-                            if _load_fl_from_path(_tmpf.name, announce=False,
-                                                  clear_readouts=False):
-                                for _ch, _nm in zip(
-                                        _state["fl"].get("channels", []),
-                                        _flm.get("channel_names") or []):
-                                    _ch["name_w"].setText(_nm)
-                                _state["fl"]["orig_name"] = _flm.get("filename")
-                                _refresh_fl_status()
-                                _log("  restored fluorescence image")
-                        except Exception as _fe:
-                            print(f"[session] FL image restore skipped: {_fe}")
-                    _disp = manifest.get("display") or {}
-                    if _disp:
-                        try:
-                            _bcv = _disp.get("bc") or {}
-                            _bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
-                            _bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
-                            _cix = fl_color_combo.findText(
-                                _disp.get("fl_color", "blue"))
-                            if _cix >= 0:
-                                fl_color_combo.setCurrentIndex(_cix)
-                            sld_fl_opacity.setValue(int(_disp.get("fl_opacity", 70)))
-                            tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
-                            if tgl_fl.isEnabled():
-                                tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
-                            _on_bc_target_changed()   # sync sliders to active image
-                            _apply_bc()               # re-apply both images' B/C
-                            _on_toggle_layers()
-                        except Exception as _de:
-                            print(f"[session] display restore skipped: {_de}")
-                    _refresh_readouts_indicator()
-            except Exception as exc:
-                _log(f"ERROR loading session: {exc}", color="red")
+            if _state.get("_restoring"):
+                _log("A session is already loading — please wait.", color="orange")
                 return
+            _state["_restoring"] = True
+            _show_loading(f"Opening {_os.path.basename(path)} …")
+            sig = _BfLoadSignals()
+            _state["_restore_sig"] = sig
+
+            def _on_done(res):
+                _state["_restoring"] = False
+                _hide_loading()
+                if isinstance(res, Exception):
+                    _log(f"ERROR loading session: {res}", color="red")
+                    return
+                try:
+                    _apply_session(res)
+                except Exception as exc:
+                    import traceback
+                    traceback.print_exc()
+                    _log(f"ERROR applying session: {exc}", color="red")
+
             try:
-                _refresh_fit_accuracy()   # restored coords set via setText (no signal)
+                sig.done.connect(_on_done, Qt.QueuedConnection)
             except Exception:
-                pass
-            _res_note = " (incl. Results)" if "results.npz" in names else ""
-            _log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
+                sig.done.connect(_on_done)
+
+            def _work():
+                try:
+                    r = _read_session(path)
+                except Exception as e:
+                    r = e
+                sig.done.emit(r)
+
+            threading.Thread(target=_work, daemon=True, name="session-load").start()
 
         # Expose to the File-menu wrappers defined in main() scope.
         _targeting_session_ops["save"] = _save_session
