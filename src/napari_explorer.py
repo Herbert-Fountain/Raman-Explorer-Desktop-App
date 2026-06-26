@@ -3664,7 +3664,12 @@ def main():
         plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         # The image, the corner-click scatter, and the result scatters
         # all live in this single plot.
-        _bf_item = _pg_setup.ImageItem(axisOrder='row-major')
+        # autoDownsample: render at ~view resolution instead of building a
+        # full-resolution QImage. Essential for big pre-stitched mosaics (e.g. a
+        # ~800 Mpx Keyence 10x10 stitch), whose full-res ARGB buffer would be
+        # multiple GB and exceed Qt's QImage size limits. Display only — the
+        # full-res array in _state["bf_img"] still drives segmentation/analysis.
+        _bf_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
         plot.addItem(_bf_item)
         # Whole-slide detail overlay: when a stitched mosaic is loaded, the base
         # _bf_item shows the downsampled overview; this item shows full-resolution
@@ -3678,14 +3683,14 @@ def main():
         # colour+alpha LUT (dark = transparent so the BF shows through; bright =
         # the chosen colour) at an adjustable opacity. Sits above the BF, below
         # the coverage / cell-marker overlays.
-        _fl_item = _pg_setup.ImageItem(axisOrder='row-major')
+        _fl_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
         _fl_item.setZValue(2)
         _fl_item.setVisible(False)
         plot.addItem(_fl_item)
         # Collection-coverage overlay: an RGBA image (same size as the BF) that
         # tints each cell's footprint by status (measured / remaining / not
         # targeted). Sits above the BF but below the corner/target markers.
-        _coverage_item = _pg_setup.ImageItem(axisOrder='row-major')
+        _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
         _coverage_item.setZValue(5)
         plot.addItem(_coverage_item)
         _corners_item = _pg_setup.ScatterPlotItem(
@@ -4927,7 +4932,10 @@ def main():
             try:
                 img = _imread(path)
                 if img.ndim == 3:
-                    img = img.mean(axis=-1).astype(_np.float32)
+                    # Accumulate the channel mean directly in float32 (not the
+                    # numpy-default float64) — on an ~800 Mpx RGB mosaic that
+                    # halves a multi-GB transient with no meaningful precision loss.
+                    img = img.mean(axis=-1, dtype=_np.float32)
                 else:
                     img = img.astype(_np.float32)
             except Exception as exc:
