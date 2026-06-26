@@ -4626,31 +4626,32 @@ def main():
             _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
             _apply_levels("fl")
 
-        def _load_fl_from_path(path, announce=True, clear_readouts=True):
-            """Load + collapse an FL tiff from `path`, store it, and display it as
-            the overlay layer. Shared by the file dialog and session restore.
-            Returns True on success."""
-            if _state.get("bf_img") is None:
-                _log("Load a brightfield image first.", color="red")
-                return False
-            bf_hw = _state["bf_img"].shape[:2]
-            try:
-                raw = _flc.load_fl_stack(path)
-                stack = _flc.as_channel_stack(raw, bf_hw)
-                # Single-stain workflow: a tiff with multiple color planes (e.g.
-                # an RGB export of one Hoechst stain) is collapsed to a single
-                # intensity channel by per-pixel max. Capture per-plane peaks
-                # first so a genuinely multi-stain image is easy to spot (more
-                # than one plane carrying high signal).
-                n_in = int(stack.shape[0])
-                plane_peaks = ([int(_np.asarray(stack[i]).max())
-                                for i in range(n_in)] if n_in > 1 else None)
-                stack = _flc.collapse_single_stain(stack)
-                stack = _flc.rotate_stack(stack, _state["fl"]["rot"])
-                _flc.validate_fl_dims(stack, bf_hw)
-            except Exception as exc:
-                _log(f"FL rejected: {exc}", color="red")
-                return False
+        def _read_fl_arrays(path, bf_hw, rot):
+            """Qt-free half of an FL load: read the tiff, collapse the single
+            stain (per-pixel max over planes), rotate, and validate dimensions.
+            Returns a dict; raises on a bad/mismatched FL. Safe on a worker
+            thread (no Qt, no _state mutation)."""
+            raw = _flc.load_fl_stack(path)
+            stack = _flc.as_channel_stack(raw, bf_hw)
+            # Single-stain workflow: a tiff with multiple color planes (e.g. an
+            # RGB export of one Hoechst stain) is collapsed to a single intensity
+            # channel by per-pixel max. Capture per-plane peaks first so a
+            # genuinely multi-stain image is easy to spot (more than one plane
+            # carrying high signal).
+            n_in = int(stack.shape[0])
+            plane_peaks = ([int(_np.asarray(stack[i]).max())
+                            for i in range(n_in)] if n_in > 1 else None)
+            stack = _flc.collapse_single_stain(stack)
+            stack = _flc.rotate_stack(stack, rot)
+            _flc.validate_fl_dims(stack, bf_hw)
+            return {"path": path, "stack": stack,
+                    "n_in": n_in, "plane_peaks": plane_peaks}
+
+        def _apply_fl_loaded(res, announce=True, clear_readouts=True):
+            """Main-thread half of an FL load: store the collapsed stack and
+            refresh the overlay + dependent UI. MUST run on the GUI thread."""
+            path = res["path"]; stack = res["stack"]
+            n_in = res["n_in"]; plane_peaks = res["plane_peaks"]
             if clear_readouts:
                 for _c in (_state.get("mosaic_cells") or []):
                     _c.pop("fl", None)        # old readouts are stale for a new FL
@@ -4682,6 +4683,65 @@ def main():
                      f"{stack.shape[1]}×{stack.shape[2]}.")
             return True
 
+        def _load_fl_from_path(path, announce=True, clear_readouts=True):
+            """Synchronous FL load — used by session restore. Returns True on
+            success. (Interactive loads use _load_fl_async.)"""
+            if _state.get("bf_img") is None:
+                _log("Load a brightfield image first.", color="red")
+                return False
+            bf_hw = _state["bf_img"].shape[:2]
+            try:
+                res = _read_fl_arrays(path, bf_hw, _state["fl"]["rot"])
+            except Exception as exc:
+                _log(f"FL rejected: {exc}", color="red")
+                return False
+            return _apply_fl_loaded(res, announce=announce,
+                                    clear_readouts=clear_readouts)
+
+        def _load_fl_async(path):
+            """Interactive FL load: read the (possibly multi-GB) tiff on a worker
+            thread behind the busy dialog so the window stays responsive, then
+            apply it on the main thread when ready."""
+            if _state.get("bf_img") is None:
+                _log("Load a brightfield image first.", color="red")
+                return
+            if _state.get("_fl_loading"):
+                _log("Still loading the previous image — please wait.",
+                     color="orange")
+                return
+            import os as _os, threading
+            bf_hw = _state["bf_img"].shape[:2]
+            rot = _state["fl"]["rot"]
+            _state["_fl_loading"] = True
+            _show_loading(f"Loading {_os.path.basename(str(path))} …")
+            sig = _BfLoadSignals()           # generic Signal(object) carrier
+            _state["_fl_load_sig"] = sig     # keep a ref so it isn't GC'd mid-load
+
+            def _on_done(res):
+                _state["_fl_loading"] = False
+                _hide_loading()
+                if isinstance(res, Exception):
+                    _log(f"FL rejected: {res}", color="red")
+                    return
+                try:
+                    _apply_fl_loaded(res)
+                except Exception as exc:
+                    _log(f"ERROR displaying FL: {exc}", color="red")
+
+            try:
+                sig.done.connect(_on_done, Qt.QueuedConnection)
+            except Exception:
+                sig.done.connect(_on_done)
+
+            def _work():
+                try:
+                    r = _read_fl_arrays(str(path), bf_hw, rot)
+                except Exception as e:
+                    r = e
+                sig.done.emit(r)
+
+            threading.Thread(target=_work, daemon=True, name="fl-load").start()
+
         def _on_load_fl():
             from qtpy.QtWidgets import QFileDialog
             if _state.get("bf_img") is None:
@@ -4692,7 +4752,7 @@ def main():
                 "Images (*.tif *.tiff);;All files (*)")
             if not path:
                 return
-            _load_fl_from_path(path)
+            _load_fl_async(path)
 
         def _on_rotate_fl():
             stack = _state["fl"]["stack"]
