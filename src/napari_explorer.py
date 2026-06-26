@@ -4945,38 +4945,76 @@ def main():
                 lbl_next_corner.setStyleSheet("font-weight: bold; color: green;")
             _refresh_fit_accuracy()
 
-        def _load_bf(path):
-            path = str(path)
+        # ---- Loading indicator (busy dialog) --------------------------------
+        def _show_loading(msg):
+            """Show a small modal busy dialog so a long load reads as 'working',
+            not 'frozen'. Best-effort: if the dialog can't be created, the load
+            still proceeds (just without the indicator)."""
             try:
-                img = _imread(path)
-                if img.ndim == 3:
-                    # Accumulate the channel mean directly in float32 (not the
-                    # numpy-default float64) — on an ~800 Mpx RGB mosaic that
-                    # halves a multi-GB transient with no meaningful precision loss.
-                    img = img.mean(axis=-1, dtype=_np.float32)
-                else:
-                    img = img.astype(_np.float32)
-            except Exception as exc:
-                _log(f"ERROR loading BF: {exc}", color="red")
-                return
+                from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
+                dlg = _state.get("_load_dlg")
+                if dlg is None:
+                    dlg = QProgressDialog(msg, None, 0, 0, central)   # 0,0 = busy
+                    dlg.setWindowTitle("Loading")
+                    dlg.setCancelButton(None)
+                    dlg.setMinimumDuration(0)
+                    dlg.setAutoClose(False)
+                    dlg.setAutoReset(False)
+                    try:
+                        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+                    except Exception:
+                        pass
+                    _state["_load_dlg"] = dlg
+                dlg.setLabelText(msg)
+                dlg.show(); dlg.raise_()
+                _QApp.processEvents()        # paint it before the worker starts
+            except Exception as _e:
+                print(f"[loading] indicator skipped: {_e}", flush=True)
 
-            _state["bf_img"] = img
-            _state["bf_path"] = path
+        def _hide_loading():
+            try:
+                dlg = _state.get("_load_dlg")
+                if dlg is not None:
+                    dlg.hide()
+            except Exception:
+                pass
 
-            # Load into the pyqtgraph ImageItem with percentile-stretched
-            # contrast so BF mosaics with a few bright outliers still look
-            # right at default levels.
-            # Show a small overview (mapped onto the full-res coordinate box via
-            # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
-            # fixed small QImage rather than re-downsampling the mosaic every
-            # frame. Full-res detail is composited on zoom-in (_lod_update_single).
-            from qtpy.QtCore import QRectF as _QRectF
+        # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
+        def _read_bf_arrays(path):
+            """Heavy, Qt-free half of a BF load: read the file, make a float32
+            grayscale, build the display overview, and compute percentile
+            contrast. Returns a dict. Safe to run on a worker thread."""
+            path = str(path)
+            img = _imread(path)
+            if img.ndim == 3:
+                # Accumulate the channel mean directly in float32 (not numpy's
+                # default float64) — on an ~800 Mpx RGB mosaic that halves a
+                # multi-GB transient with no meaningful precision loss.
+                img = img.mean(axis=-1, dtype=_np.float32)
+            else:
+                img = img.astype(_np.float32)
             ov, ds, H_full, W_full = _make_overview(img)
-            _state["bf_overview_ds"] = ds
             lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
             hi = float(_np.percentile(ov, 98.0))
             if hi <= lo:
                 hi = lo + 1.0
+            return {"path": path, "img": img, "ov": ov, "ds": ds,
+                    "lo": lo, "hi": hi, "H": H_full, "W": W_full}
+
+        def _apply_bf_loaded(res):
+            """Main-thread half of a BF load: push the arrays into the viewer and
+            reset all dependent UI/state. MUST run on the GUI thread."""
+            from qtpy.QtCore import QRectF as _QRectF
+            path = res["path"]; img = res["img"]
+            _state["bf_img"] = img
+            _state["bf_path"] = path
+            # Show a small overview mapped onto the full-res coordinate box (via
+            # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
+            # fixed small QImage rather than re-downsampling the mosaic every
+            # frame. Full-res detail is composited on zoom-in (_lod_update_single).
+            ov = res["ov"]; ds = res["ds"]; lo = res["lo"]; hi = res["hi"]
+            W_full = res["W"]; H_full = res["H"]
+            _state["bf_overview_ds"] = ds
             _bf_item.setOpts(autoDownsample=False)
             _bf_item.setImage(ov, levels=(lo, hi), autoLevels=False)
             if ds > 1:
@@ -4987,17 +5025,12 @@ def main():
             if _bc_target() == "bf":
                 for _s in (sld_bright, sld_contrast):
                     _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            # Fit the whole BF into the view so it fills the panel (aspect-
-            # locked, so it letterboxes rather than distorting). Setting the
-            # range explicitly to the image extent is more reliable than
-            # autoRange(), which could leave the image as a tiny thumbnail if
-            # the viewbox was sized before the panel reached full width.
+            # Fit the whole BF into the view so it fills the panel (aspect-locked).
             _h, _w = int(img.shape[0]), int(img.shape[1])
             plot.getViewBox().setRange(xRange=(0, _w), yRange=(0, _h), padding=0.02)
             _log(f"  BF shape: {img.shape}")
 
-            # New BF → any prior coverage overlay is stale; restore the plain
-            # target dots (a previous scan load may have hidden them).
+            # New BF → any prior coverage overlay is stale; restore the plain dots.
             _coverage_item.clear()
             _state["measured_ids"] = None
             _state["scan_path"] = None
@@ -5033,8 +5066,63 @@ def main():
             lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
             _log(f"Loaded BF: {short}")
 
-        # Patch drop handler now that _load_bf is defined
-        central._on_drop = _load_bf
+        def _load_bf(path):
+            """Synchronous BF load — used by session restore / programmatic
+            callers that must have the image in place before continuing."""
+            try:
+                res = _read_bf_arrays(path)
+            except Exception as exc:
+                _log(f"ERROR loading BF: {exc}", color="red")
+                return
+            _apply_bf_loaded(res)
+
+        from qtpy.QtCore import QObject as _QObject, Signal as _Signal
+
+        class _BfLoadSignals(_QObject):
+            done = _Signal(object)        # carries the result dict, or an Exception
+
+        def _load_bf_async(path):
+            """Interactive BF load: read the (possibly multi-GB) file on a worker
+            thread behind a busy dialog so the window stays responsive, then apply
+            it on the main thread when ready."""
+            path = str(path)
+            if _state.get("_bf_loading"):
+                _log("Still loading the previous image — please wait.",
+                     color="orange")
+                return
+            import os as _os, threading
+            _state["_bf_loading"] = True
+            _show_loading(f"Loading {_os.path.basename(path)} …")
+            sig = _BfLoadSignals()
+            _state["_bf_load_sig"] = sig    # keep a ref so it isn't GC'd mid-load
+
+            def _on_done(res):
+                _state["_bf_loading"] = False
+                _hide_loading()
+                if isinstance(res, Exception):
+                    _log(f"ERROR loading BF: {res}", color="red")
+                    return
+                try:
+                    _apply_bf_loaded(res)
+                except Exception as exc:
+                    _log(f"ERROR displaying BF: {exc}", color="red")
+
+            try:                            # force main-thread (queued) delivery
+                sig.done.connect(_on_done, Qt.QueuedConnection)
+            except Exception:
+                sig.done.connect(_on_done)
+
+            def _work():
+                try:
+                    r = _read_bf_arrays(path)
+                except Exception as e:
+                    r = e
+                sig.done.emit(r)
+
+            threading.Thread(target=_work, daemon=True, name="bf-load").start()
+
+        # Patch drop handler now that the loaders are defined
+        central._on_drop = _load_bf_async
 
         # ---- Whole-slide level-of-detail (full-res zoom for stitched mosaics) -
         from qtpy.QtCore import QTimer as _QTimer_lod, QRectF as _QRectF_lod
@@ -5281,7 +5369,7 @@ def main():
                 "Images (*.tif *.tiff *.png *.bmp);;All files (*)"
             )
             if path:
-                _load_bf(path)
+                _load_bf_async(path)
 
         btn_open_bf.clicked.connect(_on_open_bf)
 
