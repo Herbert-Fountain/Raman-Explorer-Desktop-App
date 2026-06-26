@@ -6296,9 +6296,100 @@ def main():
             _os.makedirs(d, exist_ok=True)
             return d
 
-        def _save_session():
+        def _write_session_zip(data):
+            """Heavy, Qt-free half of a session save: read the big original
+            files, fill their SHA-256s into the manifest, and write the whole
+            zip bundle. Safe to run on a worker thread (no Qt, no _log)."""
             import json as _json, os as _os, io as _io
-            import zipfile as _zip, hashlib as _hashlib, datetime as _dt
+            import zipfile as _zip, hashlib as _hashlib
+            manifest = data["manifest"]
+            with open(data["bf_path"], "rb") as _f:
+                bf_bytes = _f.read()
+            manifest["bright_field"]["sha256"] = _hashlib.sha256(bf_bytes).hexdigest()
+            fl_bytes = None
+            if data.get("fl_path"):
+                with open(data["fl_path"], "rb") as _ff:
+                    fl_bytes = _ff.read()
+                if manifest.get("fluorescence"):
+                    manifest["fluorescence"]["sha256"] = \
+                        _hashlib.sha256(fl_bytes).hexdigest()
+            with _zip.ZipFile(data["zip_path"], "w", _zip.ZIP_DEFLATED,
+                              allowZip64=True) as z:
+                z.writestr("manifest.json", _json.dumps(manifest, indent=2))
+                z.writestr(data["bf_stored"], bf_bytes)
+                if fl_bytes is not None and data.get("fl_stored"):
+                    z.writestr(data["fl_stored"], fl_bytes)
+                if data.get("labels") is not None:
+                    _buf = _io.BytesIO()
+                    _np.savez_compressed(_buf, labels=data["labels"])
+                    z.writestr("labels.npz", _buf.getvalue())
+                if data.get("point_list_path"):
+                    z.write(data["point_list_path"], "point_list.csv")
+                if data.get("scan_path"):
+                    z.write(data["scan_path"], "scan.csv")
+                # Stitched-montage provenance (legacy tile path): bundle the
+                # ORIGINAL raw tiles + a per-tile SHA-256 manifest.
+                st = data.get("stitch_plan")
+                if st and st.get("plan"):
+                    _plan = st["plan"]; _tile_manifest = []; _seen = set()
+                    for _ch, _d in _plan["tiles"].items():
+                        for _idx, _tp in _d.items():
+                            _nm = _os.path.basename(_tp)
+                            if _nm in _seen or not _os.path.exists(_tp):
+                                continue
+                            _seen.add(_nm)
+                            with open(_tp, "rb") as _tf2:
+                                _b = _tf2.read()
+                            z.writestr("tiles/" + _nm, _b)
+                            _tile_manifest.append({
+                                "name": _nm, "channel": _ch, "idx": int(_idx),
+                                "sha256": _hashlib.sha256(_b).hexdigest(),
+                                "bytes": len(_b)})
+                    z.writestr("stitch.json", _json.dumps({
+                        "source_folder": st.get("out_dir"),
+                        "channels": _plan["channels"],
+                        "um_per_px": _plan["um_per_px"],
+                        "overview_factor": st.get("overview_factor"),
+                        "bf_channel": st.get("bf_channel"),
+                        "tw": _plan["tw"], "th": _plan["th"],
+                        "W": _plan["W"], "H": _plan["H"],
+                        "positions": {str(_i): [int(_p[0]), int(_p[1])]
+                                      for _i, _p in _plan["pos"].items()},
+                        "n_tiles": len(_tile_manifest),
+                        "tiles": _tile_manifest,
+                    }, indent=2))
+                if data.get("mosaic_cells_csv"):
+                    z.writestr("mosaic_cells.csv", data["mosaic_cells_csv"])
+                if data.get("gates"):
+                    z.writestr("fl_gates.json", _json.dumps(data["gates"], indent=2))
+                if data.get("region_polys"):
+                    z.writestr("region_polys.json",
+                               _json.dumps(data["region_polys"], indent=2))
+                if data.get("blank_px"):
+                    z.writestr("blank_px.json", _json.dumps(data["blank_px"]))
+                if data.get("results_emb_path"):
+                    try:
+                        z.write(data["results_emb_path"], "results_embeddings.npz")
+                    except Exception as _re:
+                        print(f"[session] results embedding cache skipped: {_re}",
+                              flush=True)
+                if data.get("results_snapshot"):
+                    try:
+                        _snap = data["results_snapshot"]
+                        _num = {k: _np.asarray(v) for k, v in _snap.items()
+                                if k in ("ids", "band_a", "band_b", "area",
+                                         "pca", "pca_var", "cluster_kmeans3")}
+                        _rbuf = _io.BytesIO()
+                        _np.savez_compressed(_rbuf, **_num)
+                        z.writestr("results.npz", _rbuf.getvalue())
+                        if data.get("results_csv"):
+                            z.writestr("results.csv", data["results_csv"])
+                    except Exception as _re:
+                        print(f"[session] results snapshot skipped: {_re}",
+                              flush=True)
+
+        def _save_session():
+            import json as _json, os as _os, io as _io, datetime as _dt
 
             if _state["bf_img"] is None or not _state.get("bf_path"):
                 _log("ERROR: load a Bright Field image before saving a session.",
@@ -6308,6 +6399,10 @@ def main():
             if not _os.path.exists(bf_path):
                 _log(f"ERROR: BF source file no longer exists: {bf_path}",
                      color="red")
+                return
+            if _state.get("_saving"):
+                _log("A session save is already in progress — please wait.",
+                     color="orange")
                 return
 
             # Default the save dialog into the dedicated sessions folder, with a
@@ -6324,6 +6419,10 @@ def main():
             if not path.lower().endswith(".zip"):
                 path += ".zip"
 
+            # ---- Gather everything on the MAIN thread (widgets + state) -------
+            # The big original-file reads + zip compression run on a worker, so
+            # the SHA-256s (which require reading the ~1 GB originals) are filled
+            # in there; we leave them None here.
             def _parse_or_none(t):
                 t = t.strip()
                 try:
@@ -6333,34 +6432,28 @@ def main():
             stage = [[_parse_or_none(xs.text()), _parse_or_none(ys.text())]
                      for xs, ys in _stage_spins]
 
-            with open(bf_path, "rb") as _f:
-                bf_bytes = _f.read()
             bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
             bf_stored = "bright_field" + bf_ext
 
-            # Fluorescence image (original tiff bytes) — stored so the session is
-            # self-contained / auditable. The analysed channel is the max-
-            # projection of these planes, reproduced on load.
             _fl_path = (_state.get("fl") or {}).get("path")
-            fl_bytes = None; fl_stored = None; fl_manifest = None
+            fl_stored = None; fl_manifest = None
             if _fl_path and _os.path.exists(_fl_path):
-                with open(_fl_path, "rb") as _ff:
-                    fl_bytes = _ff.read()
                 _fl_ext = _os.path.splitext(_fl_path)[1].lower() or ".tif"
                 fl_stored = "fluorescence" + _fl_ext
                 _fl_stack = _state["fl"].get("stack")
                 fl_manifest = {
                     "filename": _os.path.basename(_fl_path),
                     "stored_as": fl_stored,
-                    "sha256": _hashlib.sha256(fl_bytes).hexdigest(),
+                    "sha256": None,                 # filled by the worker
                     "rot": int(_state["fl"].get("rot", 0)),
                     "channel_names": [ch["name_w"].text().strip()
                                       for ch in _state["fl"].get("channels", [])],
                     "shape": (list(_fl_stack.shape)
                               if _fl_stack is not None else None),
                 }
+            else:
+                _fl_path = None
 
-            # Display settings: layer visibility, FL colour/opacity, per-image B/C.
             display_manifest = {
                 "bf_visible": bool(tgl_bf.isChecked()),
                 "fl_visible": bool(tgl_fl.isChecked()),
@@ -6376,7 +6469,7 @@ def main():
                 "bright_field": {
                     "filename": _state.get("bf_orig_name") or _os.path.basename(bf_path),
                     "stored_as": bf_stored,
-                    "sha256": _hashlib.sha256(bf_bytes).hexdigest(),
+                    "sha256": None,                 # filled by the worker
                     "shape": list(_state["bf_img"].shape),
                 },
                 "corner_pixel_pts": [
@@ -6389,7 +6482,6 @@ def main():
                               or out_csv_edit.placeholderText().strip(),
                 "avg_cell_diam_px": _state.get("avg_cell_diam_px"),
                 "roi_source": str(cfg.get("targeting", {}).get("roi_source", "polygon")),
-                # The Raman scan export (full per-cell spectra), if one is loaded.
                 "scan": (
                     {"filename": _os.path.basename(_state["scan_path"]),
                      "stored_as": "scan.csv"}
@@ -6400,131 +6492,97 @@ def main():
                 "display": display_manifest,
             }
 
+            # Per-cell table → CSV string (fast, pure data; done on main thread).
+            mosaic_cells_csv = None
+            _mc = _state.get("mosaic_cells")
+            if _mc:
+                import csv as _csv_mc, json as _json_mc
+                _mcb = _io.StringIO()
+                _wm = _csv_mc.writer(_mcb)
+                _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
+                              "excluded", "excl_reason", "fl"])
+                for _c in _mc:
+                    _ol = _c.get("outline")
+                    _ol_s = _json_mc.dumps(
+                        [[round(float(px), 2), round(float(py), 2)]
+                         for px, py in _ol]) if _ol else ""
+                    _fl_s = _json_mc.dumps(_c.get("fl")) if _c.get("fl") else ""
+                    _wm.writerow([_c.get("id"), f"{_c['x']:.1f}",
+                                  f"{_c['y']:.1f}", _c.get("area_px", ""),
+                                  _ol_s,
+                                  "true" if _c.get("excluded") else "false",
+                                  _c.get("excl_reason", ""),
+                                  _fl_s])
+                mosaic_cells_csv = _mcb.getvalue()
+
+            # Results snapshot (small arrays; computed on the main thread).
+            results_snapshot = None; results_csv = None
             try:
-                with _zip.ZipFile(path, "w", _zip.ZIP_DEFLATED) as z:
-                    z.writestr("manifest.json", _json.dumps(manifest, indent=2))
-                    z.writestr(bf_stored, bf_bytes)
-                    if fl_bytes is not None and fl_stored:
-                        z.writestr(fl_stored, fl_bytes)
-                    if _state.get("labels") is not None:
-                        _buf = _io.BytesIO()
-                        _np.savez_compressed(_buf, labels=_state["labels"])
-                        z.writestr("labels.npz", _buf.getvalue())
-                    plp = _state.get("point_list_path")
-                    if plp and _os.path.exists(plp):
-                        with open(plp, "rb") as _pl:
-                            z.writestr("point_list.csv", _pl.read())
-                    # Full Raman spectra export — preserves all per-cell results.
-                    _sp = _state.get("scan_path")
-                    if _sp and _os.path.exists(_sp):
-                        with open(_sp, "rb") as _sc:
-                            z.writestr("scan.csv", _sc.read())
-                    # Stitched-montage provenance: bundle the ORIGINAL raw tiles
-                    # (deflate-compressed) plus a per-tile SHA-256 manifest, so the
-                    # session is a self-contained, auditable archive. The overview,
-                    # full-res mosaic and zoom are all derived from these tiles on
-                    # load — no pixel data is stored twice.
-                    _st = _state.get("stitch")
-                    if _st and _st.get("plan"):
-                        import hashlib as _hl
-                        _plan = _st["plan"]
-                        _tile_manifest = []
-                        _seen = set()
-                        _tcount = sum(len(d) for d in _plan["tiles"].values())
-                        _done = 0
-                        for _ch, _d in _plan["tiles"].items():
-                            for _idx, _tp in _d.items():
-                                _done += 1
-                                _nm = _os.path.basename(_tp)
-                                if _nm in _seen or not _os.path.exists(_tp):
-                                    continue
-                                _seen.add(_nm)
-                                with open(_tp, "rb") as _tf2:
-                                    _b = _tf2.read()
-                                z.writestr("tiles/" + _nm, _b)
-                                _tile_manifest.append({
-                                    "name": _nm, "channel": _ch, "idx": int(_idx),
-                                    "sha256": _hl.sha256(_b).hexdigest(),
-                                    "bytes": len(_b)})
-                                if _done % 100 == 0:
-                                    _log(f"  bundling tiles {_done}/{_tcount}…")
-                        z.writestr("stitch.json", _json.dumps({
-                            "source_folder": _st.get("out_dir"),
-                            "channels": _plan["channels"],
-                            "um_per_px": _plan["um_per_px"],
-                            "overview_factor": _st.get("overview_factor"),
-                            "bf_channel": _st.get("bf_channel"),
-                            "tw": _plan["tw"], "th": _plan["th"],
-                            "W": _plan["W"], "H": _plan["H"],
-                            "positions": {str(_i): [int(_p[0]), int(_p[1])]
-                                          for _i, _p in _plan["pos"].items()},
-                            "n_tiles": len(_tile_manifest),
-                            "tiles": _tile_manifest,
-                        }, indent=2))
-                    # Full-mosaic segmentation result (cell centroids) — saved so
-                    # the heavy segmentation is a one-time cost.
-                    _mc = _state.get("mosaic_cells")
-                    if _mc:
-                        import csv as _csv_mc, json as _json_mc
-                        _mcb = _io.StringIO()
-                        _wm = _csv_mc.writer(_mcb)
-                        _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                                      "excluded", "excl_reason", "fl"])
-                        for _c in _mc:
-                            _ol = _c.get("outline")
-                            _ol_s = _json_mc.dumps(
-                                [[round(float(px), 2), round(float(py), 2)]
-                                 for px, py in _ol]) if _ol else ""
-                            _fl_s = _json_mc.dumps(_c.get("fl")) if _c.get("fl") else ""
-                            _wm.writerow([_c.get("id"), f"{_c['x']:.1f}",
-                                          f"{_c['y']:.1f}", _c.get("area_px", ""),
-                                          _ol_s,
-                                          "true" if _c.get("excluded") else "false",
-                                          _c.get("excl_reason", ""),
-                                          _fl_s])
-                        z.writestr("mosaic_cells.csv", _mcb.getvalue())
-                    # Fluorescence gate configs (thresholds + group names/flags).
-                    _flg = (_state.get("fl") or {}).get("gates")
-                    if _flg:
-                        z.writestr("fl_gates.json", _json.dumps(_flg, indent=2))
-                    # FL-debris exclusion polygons (grey region exclusions).
-                    _rpoly = _state.get("region_polys")
-                    if _rpoly:
-                        z.writestr("region_polys.json",
-                                   _json.dumps(_rpoly, indent=2))
-                    # Blank/background target positions (px) from the last export.
-                    _bpx = _state.get("blank_px")
-                    if _bpx:
-                        z.writestr("blank_px.json", _json.dumps(
-                            [[float(x), float(y)] for x, y in _bpx]))
-                    # Results-tab computed outputs, so they need not be
-                    # recomputed on reload: (1) the UMAP/t-SNE embedding cache,
-                    # (2) a per-cell snapshot (metrics + PCA + K-means clusters)
-                    # as machine-readable .npz and human-readable .csv.
-                    try:
-                        _rc = _results_embcache_path()
-                        if _rc.exists():
-                            with open(_rc, "rb") as _rf:
-                                z.writestr("results_embeddings.npz", _rf.read())
-                    except Exception as _re:
-                        print(f"[session] results embedding cache skipped: {_re}")
-                    try:
-                        _snap = _compute_results_snapshot()
-                        if _snap:
-                            _num = {k: _np.asarray(v) for k, v in _snap.items()
-                                    if k in ("ids", "band_a", "band_b", "area",
-                                             "pca", "pca_var", "cluster_kmeans3")}
-                            _rbuf = _io.BytesIO()
-                            _np.savez_compressed(_rbuf, **_num)
-                            z.writestr("results.npz", _rbuf.getvalue())
-                            z.writestr("results.csv", _results_snapshot_csv(_snap))
-                    except Exception as _re:
-                        print(f"[session] results snapshot skipped: {_re}")
-            except Exception as exc:
-                _log(f"ERROR saving session: {exc}", color="red")
-                return
-            _scan_note = " (incl. Raman scan)" if _state.get("scan_path") else ""
-            _log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
+                results_snapshot = _compute_results_snapshot()
+                if results_snapshot:
+                    results_csv = _results_snapshot_csv(results_snapshot)
+            except Exception as _re:
+                print(f"[session] results snapshot skipped: {_re}", flush=True)
+                results_snapshot = None
+            try:
+                _rc = _results_embcache_path()
+                results_emb_path = str(_rc) if _rc.exists() else None
+            except Exception:
+                results_emb_path = None
+
+            _plp = _state.get("point_list_path")
+            _sp = _state.get("scan_path")
+            _bpx = _state.get("blank_px")
+            data = {
+                "zip_path": path,
+                "manifest": manifest,
+                "bf_path": bf_path, "bf_stored": bf_stored,
+                "fl_path": _fl_path, "fl_stored": fl_stored,
+                "labels": _state.get("labels"),
+                "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
+                "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
+                "stitch_plan": (_state.get("stitch")
+                                if (_state.get("stitch")
+                                    and _state["stitch"].get("plan")) else None),
+                "mosaic_cells_csv": mosaic_cells_csv,
+                "gates": (_state.get("fl") or {}).get("gates") or None,
+                "region_polys": _state.get("region_polys") or None,
+                "blank_px": ([[float(x), float(y)] for x, y in _bpx] if _bpx else None),
+                "results_emb_path": results_emb_path,
+                "results_snapshot": results_snapshot,
+                "results_csv": results_csv,
+            }
+
+            # ---- Write the zip on a worker thread behind the busy dialog ------
+            _state["_saving"] = True
+            _show_loading(f"Saving {_os.path.basename(path)} …")
+            sig = _BfLoadSignals()           # generic Signal(object) carrier
+            _state["_save_sig"] = sig        # keep a ref so it isn't GC'd mid-save
+
+            def _on_done(res):
+                _state["_saving"] = False
+                _hide_loading()
+                if isinstance(res, Exception):
+                    _log(f"ERROR saving session: {res}", color="red")
+                    return
+                _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
+                _log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
+
+            try:
+                sig.done.connect(_on_done, Qt.QueuedConnection)
+            except Exception:
+                sig.done.connect(_on_done)
+
+            def _work():
+                try:
+                    _write_session_zip(data)
+                    r = None
+                except Exception as e:
+                    r = e
+                sig.done.emit(r)
+
+            import threading
+            threading.Thread(target=_work, daemon=True, name="session-save").start()
 
         def _load_session():
             import json as _json, os as _os, io as _io
