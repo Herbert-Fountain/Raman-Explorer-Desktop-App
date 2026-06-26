@@ -4758,18 +4758,45 @@ def main():
             stack = _state["fl"]["stack"]
             if stack is None:
                 return
-            bf_hw = _state["bf_img"].shape[:2]
-            rotated = _flc.rotate_stack(stack, 1)
-            try:
-                _flc.validate_fl_dims(rotated, bf_hw)
-            except Exception as exc:
-                _log(f"Rotate rejected: {exc}", color="red")
+            if _state.get("_fl_rotating"):
+                _log("Still rotating — please wait.", color="orange")
                 return
-            _state["fl"]["stack"] = rotated
-            _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
-            _show_fl_image()
-            _refresh_fl_status()
-            _log("Rotated FL 90°.")
+            bf_hw = _state["bf_img"].shape[:2]
+            # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
+            # worker thread behind the busy dialog so the window stays responsive.
+            _state["_fl_rotating"] = True
+            _show_loading("Rotating fluorescence 90° …")
+            sig = _BfLoadSignals()
+            _state["_fl_rot_sig"] = sig
+
+            def _on_done(res):
+                _state["_fl_rotating"] = False
+                _hide_loading()
+                if isinstance(res, Exception):
+                    _log(f"Rotate rejected: {res}", color="red")
+                    return
+                _state["fl"]["stack"] = res
+                _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
+                _show_fl_image()
+                _refresh_fl_status()
+                _log("Rotated FL 90°.")
+
+            try:
+                sig.done.connect(_on_done, Qt.QueuedConnection)
+            except Exception:
+                sig.done.connect(_on_done)
+
+            def _work():
+                try:
+                    rotated = _flc.rotate_stack(stack, 1)
+                    _flc.validate_fl_dims(rotated, bf_hw)
+                    r = rotated
+                except Exception as e:
+                    r = e
+                sig.done.emit(r)
+
+            import threading
+            threading.Thread(target=_work, daemon=True, name="fl-rotate").start()
 
         def _refresh_readouts_indicator():
             cells = _state.get("mosaic_cells") or []
@@ -5665,24 +5692,15 @@ def main():
                 H, W = int(_bf.shape[0]), int(_bf.shape[1])
                 read_block = _seg.make_array_reader(_bf)
             diam = float(seg_mosaic_diam.value())
-            _log("Loading Cellpose model…"); _QApp3.processEvents()
-            try:
-                run_seg, gpu = _seg.make_cellpose_runner(diam)
-            except Exception as exc:
-                import traceback; traceback.print_exc()
-                _log(f"ERROR loading Cellpose: {exc}", color="red")
-                return
-            # Block size is chosen dynamically (see segment_mosaic.choose_block_size
-            # + autotune_block): it scales with free VRAM / image size and is
-            # verified by a measured probe that backs off on GPU out-of-memory —
-            # so it adapts to any card and any image without hand-tuning. The
-            # probe runs inside the worker (below) to keep the UI responsive, so
-            # the block count isn't known until the first progress update.
-            _free_vram = _seg.gpu_free_bytes()
+            # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
+            # segmentation ALL run inside the worker below, so the UI never
+            # blocks — even the model load (a few seconds) is off the GUI thread.
+            # gpu / free-VRAM aren't known until the worker reports them via the
+            # sentinel yield. Block size is chosen dynamically and verified by a
+            # measured probe that backs off on GPU out-of-memory.
             margin = max(128, int(round(diam))) if diam else 128
-            _log(f"Segmenting cells (Cellpose GPU={gpu}); auto-tuning "
-                 f"block size…")
-            dlg = _QPD2("Segmenting cells — auto-tuning block size…",
+            _log("Segmenting cells — loading Cellpose model…")
+            dlg = _QPD2("Loading Cellpose model…",
                         "Cancel", 0, 0, central)
             dlg.setMinimumDuration(0); dlg.setValue(0)
             t0 = _t.time()
@@ -5730,10 +5748,13 @@ def main():
 
                 @_tw
                 def _job():
-                    start = _seg.choose_block_size(W, H, gpu, _free_vram)
+                    run_seg, gpu = _seg.make_cellpose_runner(diam)   # off-thread
+                    free_vram = _seg.gpu_free_bytes()
+                    start = _seg.choose_block_size(W, H, gpu, free_vram)
                     block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
                                                 start, margin=margin)
-                    yield (-1, block)        # sentinel: chosen block size
+                    # sentinel: chosen block size + gpu flag + free VRAM
+                    yield (-1, block, int(bool(gpu)), float(free_vram or 0))
                     gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
                                                    block=block, margin=margin,
                                                    outlines=True)
@@ -5761,15 +5782,15 @@ def main():
                     worker.quit()
 
                 def _on_yield(dt):
-                    done, val = int(dt[0]), int(dt[1])
-                    if done < 0:                  # sentinel: chosen block size
-                        vram = (f", free VRAM {_free_vram/1e9:.1f} GB"
-                                if _free_vram else "")
-                        _log(f"  auto block size = {val}px (GPU={gpu}{vram})")
-                        dlg.setLabelText(f"Segmenting cells "
-                                         f"(block {val}px)…")
+                    if int(dt[0]) < 0:            # sentinel: block, gpu, vram
+                        _blk = int(dt[1])
+                        _gpu = bool(dt[2]) if len(dt) > 2 else False
+                        _vr = float(dt[3]) if len(dt) > 3 else 0.0
+                        vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
+                        _log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
+                        dlg.setLabelText(f"Segmenting cells (block {_blk}px)…")
                         return
-                    _upd(done, val)
+                    _upd(int(dt[0]), int(dt[1]))
 
                 worker.yielded.connect(_on_yield)
                 worker.returned.connect(_on_return)
@@ -5782,6 +5803,14 @@ def main():
 
             # ---- synchronous fallback (no thread_worker available) ----
             dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
+            _QApp3.processEvents()
+            try:
+                run_seg, gpu = _seg.make_cellpose_runner(diam)
+            except Exception as exc:
+                dlg.close(); import traceback; traceback.print_exc()
+                _log(f"ERROR loading Cellpose: {exc}", color="red")
+                return
+            _free_vram = _seg.gpu_free_bytes()
             _blk = _seg.autotune_block(
                 read_block, run_seg, W, H, gpu,
                 _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
