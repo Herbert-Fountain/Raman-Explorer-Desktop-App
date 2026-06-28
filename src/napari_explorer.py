@@ -6627,14 +6627,49 @@ def main():
                 manifest = _json.loads(z.read("manifest.json"))
                 bundle["manifest"] = manifest
 
-                # BF (required): extract → temp → decode arrays.
+                # BF (required) + FL (optional): extract both from the zip, then
+                # DECODE them in PARALLEL on worker threads. numpy/tifffile release
+                # the GIL during decode, so the two overlap; the small sub-datasets
+                # below also parse while the decodes run. bf_hw is taken from the
+                # manifest so the FL decode needn't wait on the BF decode.
+                import threading as _threading
                 bf_stored = manifest["bright_field"]["stored_as"]
                 _suffix = _os.path.splitext(bf_stored)[1] or ".png"
                 _tmp = _tf.NamedTemporaryFile(delete=False, suffix=_suffix)
                 _tmp.write(z.read(bf_stored)); _tmp.close()
-                bundle["bf"] = _read_bf_arrays(_tmp.name)
-                bf_hw = (int(bundle["bf"]["img"].shape[0]),
-                         int(bundle["bf"]["img"].shape[1]))
+
+                _flm = manifest.get("fluorescence")
+                _fl_tmp = None; _fl_rot = 0
+                if _flm and _flm.get("stored_as") in names:
+                    _fls = _flm["stored_as"]
+                    _sfx = _os.path.splitext(_fls)[1] or ".tif"
+                    _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx)
+                    _tmpf.write(z.read(_fls)); _tmpf.close()
+                    _fl_tmp = _tmpf.name
+                    _fl_rot = int(_flm.get("rot", 0))
+
+                _bf_shape = manifest["bright_field"].get("shape")
+                _bf_hw_hint = ((int(_bf_shape[0]), int(_bf_shape[1]))
+                               if _bf_shape and len(_bf_shape) >= 2 else None)
+
+                _dec = {}
+                def _decode_bf():
+                    try:
+                        _dec["bf"] = _read_bf_arrays(_tmp.name)
+                    except Exception as _e:
+                        _dec["bf_err"] = _e
+                _t_bf = _threading.Thread(target=_decode_bf, name="sess-bf-decode")
+                _t_bf.start()
+
+                _t_fl = None
+                if _fl_tmp is not None and _bf_hw_hint is not None:
+                    def _decode_fl():
+                        try:
+                            _dec["fl"] = _read_fl_arrays(_fl_tmp, _bf_hw_hint, _fl_rot)
+                        except Exception as _e:
+                            _dec["fl_err"] = _e
+                    _t_fl = _threading.Thread(target=_decode_fl, name="sess-fl-decode")
+                    _t_fl.start()
 
                 # Labels (optional).
                 bundle["labels"] = None
@@ -6771,23 +6806,33 @@ def main():
                     except Exception as _bpe:
                         print(f"[session] blank_px parse skipped: {_bpe}", flush=True)
 
-                # FL image (optional): extract → temp → decode arrays.
+                # ---- Join the parallel image decodes + finalize the bundle ----
+                _t_bf.join()
+                if "bf_err" in _dec:
+                    raise _dec["bf_err"]          # BF is required → propagate
+                bundle["bf"] = _dec["bf"]
+
                 bundle["fl"] = None
-                _flm = manifest.get("fluorescence")
-                if _flm and _flm.get("stored_as") in names:
+                if _t_fl is not None:
+                    _t_fl.join()
+                    if "fl" in _dec:
+                        bundle["fl"] = _dec["fl"]
+                elif _fl_tmp is not None:
+                    # No manifest shape to seed bf_hw → decode FL now that BF is done.
                     try:
-                        _fls = _flm["stored_as"]
-                        _sfx = _os.path.splitext(_fls)[1] or ".tif"
-                        _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx)
-                        _tmpf.write(z.read(_fls)); _tmpf.close()
-                        _rot = int(_flm.get("rot", 0))
-                        bundle["fl"] = _read_fl_arrays(_tmpf.name, bf_hw, _rot)
-                        bundle["fl_rot"] = _rot
-                        bundle["fl_channel_names"] = _flm.get("channel_names") or []
-                        bundle["fl_orig_name"] = _flm.get("filename")
-                    except Exception as _fe:
-                        print(f"[session] FL image read skipped: {_fe}", flush=True)
-                        bundle["fl"] = None
+                        _hw = (int(bundle["bf"]["img"].shape[0]),
+                               int(bundle["bf"]["img"].shape[1]))
+                        _dec["fl"] = _read_fl_arrays(_fl_tmp, _hw, _fl_rot)
+                        bundle["fl"] = _dec["fl"]
+                    except Exception as _e:
+                        _dec["fl_err"] = _e
+                if bundle["fl"] is not None:
+                    bundle["fl_rot"] = _fl_rot
+                    bundle["fl_channel_names"] = _flm.get("channel_names") or []
+                    bundle["fl_orig_name"] = _flm.get("filename")
+                elif _fl_tmp is not None and "fl_err" in _dec:
+                    print(f"[session] FL image read skipped: {_dec['fl_err']}",
+                          flush=True)
             return bundle
 
         def _apply_session(bundle):
