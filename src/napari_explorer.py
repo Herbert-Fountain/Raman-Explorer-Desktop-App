@@ -7426,17 +7426,17 @@ def main():
         bf_plot.invertY(True)
         bf_plot.hideAxis('left'); bf_plot.hideAxis('bottom')
         bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        _ex_bf = _pg.ImageItem(axisOrder='row-major')
+        _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_ex_bf)
         # Measured cells are shown as FILLED footprints (RGBA built from the
         # label mask), like the Targeting Setup coverage view — not dots. Fills
         # scale naturally with zoom (they're an image).
-        _ex_cov = _pg.ImageItem(axisOrder='row-major')
+        _ex_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         _ex_cov.setZValue(5)
         bf_plot.addItem(_ex_cov)
         # Cyan MEMBRANE OUTLINE of the currently selected / gated cell(s) —
         # an RGBA overlay tracing each selected label's boundary (not a ring).
-        _ex_sel_cov = _pg.ImageItem(axisOrder='row-major')
+        _ex_sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         _ex_sel_cov.setZValue(8)
         bf_plot.addItem(_ex_sel_cov)
         # Blank/background target spots (orange squares), shown after an export so
@@ -8257,11 +8257,21 @@ def main():
                 except Exception as _re:
                     print(f"[Explore] mask reconstruction skipped: {_re}",
                           flush=True)
-            lo = float(_np.percentile(bf, 2)); hi = float(_np.percentile(bf, 98))
-            if hi <= lo:
-                hi = lo + 1.0
-            _ex_bf.setImage(bf, levels=(lo, hi))
-            H, W = bf.shape[0], bf.shape[1]
+            from qtpy.QtCore import QRectF as _QRectF
+            H, W = int(bf.shape[0]), int(bf.shape[1])
+            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
+            _lv = (_targeting_shared.get("state") or {}).get("bf_base_levels")
+            if _lv:
+                lo, hi = float(_lv[0]), float(_lv[1])
+            else:
+                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
+                if hi <= lo:
+                    hi = lo + 1.0
+            _ex_bf.setOpts(autoDownsample=False)
+            _ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
+            if _ds > 1:
+                _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
             bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
 
             ids = _np.array([int(c["id"]) for c in cells], dtype=int)
@@ -8385,11 +8395,21 @@ def main():
                 lbl_status.setText("Scan file no longer exists.")
                 lbl_status.setStyleSheet("color: #b00;")
                 return
-            lo = float(_np.percentile(bf, 2)); hi = float(_np.percentile(bf, 98))
-            if hi <= lo:
-                hi = lo + 1.0
-            _ex_bf.setImage(bf, levels=(lo, hi))
-            H, W = bf.shape[0], bf.shape[1]
+            from qtpy.QtCore import QRectF as _QRectF
+            H, W = int(bf.shape[0]), int(bf.shape[1])
+            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
+            _lv = (_targeting_shared.get("state") or {}).get("bf_base_levels")
+            if _lv:
+                lo, hi = float(_lv[0]), float(_lv[1])
+            else:
+                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
+                if hi <= lo:
+                    hi = lo + 1.0
+            _ex_bf.setOpts(autoDownsample=False)
+            _ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
+            if _ds > 1:
+                _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
             bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
 
             try:
@@ -8662,21 +8682,36 @@ def main():
         bf_plot.invertY(True)
         bf_plot.hideAxis('left'); bf_plot.hideAxis('bottom')
         bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        _bf_img = _pg.ImageItem(axisOrder='row-major')
+        _bf_img = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_bf_img)
-        _cov = _pg.ImageItem(axisOrder='row-major'); _cov.setZValue(5)
+        _cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True); _cov.setZValue(5)
         bf_plot.addItem(_cov)
-        _sel_cov = _pg.ImageItem(axisOrder='row-major'); _sel_cov.setZValue(8)
+        _sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True); _sel_cov.setZValue(8)
         bf_plot.addItem(_sel_cov)
 
         st = _targeting_shared.get("state") or {}
         bf = st.get("bf_img"); labels = st.get("labels")
         if bf is not None:
-            lo = float(_np.percentile(bf, 2)); hi = float(_np.percentile(bf, 98))
-            if hi <= lo:
-                hi = lo + 1.0
-            _bf_img.setImage(bf, levels=(lo, hi))
-            H, W = bf.shape[0], bf.shape[1]
+            # Display a small overview mapped onto the full-res coordinate box
+            # (like Targeting Setup) instead of building a full-res QImage of an
+            # ~800 Mpx mosaic every time Results is opened — that rebuild was the
+            # slow part. Reuse the contrast levels already computed at BF load;
+            # fall back to a fast strided percentile if they're absent.
+            from qtpy.QtCore import QRectF as _QRectF
+            H, W = int(bf.shape[0]), int(bf.shape[1])
+            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
+            _lv = st.get("bf_base_levels")
+            if _lv:
+                lo, hi = float(_lv[0]), float(_lv[1])
+            else:
+                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
+                if hi <= lo:
+                    hi = lo + 1.0
+            _bf_img.setOpts(autoDownsample=False)
+            _bf_img.setImage(_ov, levels=(lo, hi), autoLevels=False)
+            if _ds > 1:
+                _bf_img.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
             bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
 
         # ---- Results-owned selection state (drives the BF above) -----------
