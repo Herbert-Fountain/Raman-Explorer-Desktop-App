@@ -5059,10 +5059,20 @@ def main():
                 print(f"[loading] indicator skipped: {_e}", flush=True)
 
         def _hide_loading():
+            # Fully DISMISS and DESTROY the dialog rather than just hide()-ing it.
+            # A reused QProgressDialog that is only hidden keeps its internal
+            # force-show timer/state alive and can briefly re-appear when the
+            # window is re-activated (e.g. after the monitor sleeps or you switch
+            # back to the app) — the _RepaintOnWake filter's activate/show repaint
+            # is enough to make a stale hidden dialog flash. reset() is its proper
+            # dismissal; deleteLater() ensures no lingering hidden modal window.
             try:
                 dlg = _state.get("_load_dlg")
                 if dlg is not None:
-                    dlg.hide()
+                    _state["_load_dlg"] = None
+                    dlg.reset()
+                    dlg.close()
+                    dlg.deleteLater()
             except Exception:
                 pass
 

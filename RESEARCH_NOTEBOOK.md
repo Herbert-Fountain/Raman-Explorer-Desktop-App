@@ -43,6 +43,13 @@ None of it changes the scientific computation (see the methodological note).
 - **Robustness:** forced stdout/stderr to UTF-8 so debug prints containing
   non-ASCII characters (e.g. "→", "µ") can no longer crash on Windows' cp1252
   console — this had been aborting a cell click in the legacy Analysis panel.
+- **Busy-dialog lifecycle fix.** The shared "loading" dialog is now fully
+  dismissed (`reset()` + `close()` + `deleteLater()`) and recreated per
+  operation, instead of being reused and merely hidden. A reused, hidden
+  QProgressDialog kept its internal force-show timer alive and could briefly
+  re-appear when the window was re-activated after the app had been in the
+  background (the wake-repaint handler was enough to flash it); destroying it
+  after each use removes that stale window.
 
 **Methodological decisions (important — these do NOT affect the data).**
 - *Display downsampling is display-only.* The overview and any per-frame
