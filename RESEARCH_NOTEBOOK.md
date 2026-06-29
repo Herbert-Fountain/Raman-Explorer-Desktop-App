@@ -13,6 +13,63 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-06-28 — Large pre-stitched mosaic support and a fully non-blocking UI
+
+**Motivation.** The imaging workflow moved to large **pre-stitched Keyence
+mosaics** (e.g. a 10×10 stitch at 10× ≈ 28,700 × 28,860 px, ~830 megapixels, a
+~1 GB TIFF). At that scale the app was unusable: displaying the image tried to
+build a multi-GB display buffer, panning/zooming was sluggish, and every heavy
+file operation froze the whole window ("Not Responding") for many seconds. This
+entry covers the engineering changes that made the app handle data at this scale.
+None of it changes the scientific computation (see the methodological note).
+
+**What was implemented.**
+- **Overview-based display of big mosaics.** The bright-field and fluorescence
+  layers now show a small strided *overview* (max side ≈ 5000 px) mapped onto the
+  full-resolution coordinate box, and composite native full-resolution pixels for
+  the visible region only when the user zooms in. Pan/zoom is now a fast image
+  blit instead of re-rendering hundreds of megapixels per frame. The same overview
+  treatment was applied to the Bright-Field input (Targeting Setup), the Explore
+  tab, and the Results tab (whose left image had been rebuilt from the full-
+  resolution array on every entry — the cause of slow Results-tab loading).
+- **Every heavy operation moved off the GUI thread**, each behind a small busy
+  dialog so the window stays responsive: bright-field load, fluorescence load,
+  session save, session open/restore, the Cellpose model load, and the 90°
+  fluorescence rotate. Reads/decodes run on a worker thread and only the quick
+  Qt update happens on the main thread (delivered via a queued signal).
+- **Faster session open:** the bright-field and fluorescence images are now
+  decoded **in parallel** on two threads (they release the GIL during decode),
+  with the smaller sub-datasets parsed concurrently.
+- **Robustness:** forced stdout/stderr to UTF-8 so debug prints containing
+  non-ASCII characters (e.g. "→", "µ") can no longer crash on Windows' cp1252
+  console — this had been aborting a cell click in the legacy Analysis panel.
+
+**Methodological decisions (important — these do NOT affect the data).**
+- *Display downsampling is display-only.* The overview and any per-frame
+  downsampling affect **only what is drawn on screen**. The full-resolution image
+  array is retained in memory and is what continues to drive **cell segmentation,
+  per-cell fluorescence readouts, landmark (pixel→stage) calibration, and target
+  export**. No quantitative output is computed from a downsampled image.
+- Display contrast uses a 2nd/98th-percentile stretch computed on the overview;
+  this is purely cosmetic (it sets only the display levels), and the levels are
+  reused across tabs rather than recomputed.
+- The RGB→grayscale conversion of a colour bright-field accumulates the channel
+  mean directly in float32 (instead of numpy's default float64); for these data
+  the precision difference is negligible and it halves a multi-GB transient.
+
+**Verification.** `py_compile` clean and the 29 `test_fl_channels` unit tests
+pass throughout. Headless (offscreen-Qt) checks confirmed: the overview keeps a
+fixed small display buffer across zoom (blit, not rebuilt) and `setRect` maps it
+onto full-resolution coordinates so clicks/overlays stay aligned; cross-thread
+result signals are delivered on the main thread with payloads intact. The
+session-restore split into a worker-thread reader + main-thread applier passed a
+2-lens adversarial multi-agent review (behavioural parity vs. the original +
+thread-safety) with zero findings, and faithful stand-alone reproductions
+confirmed the session writer and the parallel reader round-trip a real
+bright-field + fluorescence session correctly.
+
+---
+
 ## 2026-06-23 — Fit-accuracy readout, on-image reference circles, and per-corner re-clicking
 
 **Motivation.** The landmark calibration (4 grid corners ↔ 4 stage coordinates)
