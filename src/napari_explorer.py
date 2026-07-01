@@ -7673,13 +7673,18 @@ def main():
         bf_plot.addItem(_ex_bf)
         # Measured cells are shown as FILLED footprints (RGBA built from the
         # label mask), like the Targeting Setup coverage view — not dots. Fills
-        # scale naturally with zoom (they're an image).
-        _ex_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
+        # scale naturally with zoom (they're an image). autoDownsample MUST stay
+        # False: these overlays are drawn at OVERVIEW resolution and mapped onto
+        # the full-res box via setRect (see _redraw_bf_fills), so pyqtgraph never
+        # re-downsamples a gigapixel RGBA on every zoom frame (which is what made
+        # the overlay sluggish once per-cell readouts populated the fills).
+        _ex_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False)
         _ex_cov.setZValue(5)
         bf_plot.addItem(_ex_cov)
         # Cyan MEMBRANE OUTLINE of the currently selected / gated cell(s) —
         # an RGBA overlay tracing each selected label's boundary (not a ring).
-        _ex_sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
+        # Also overview-resolution + setRect; autoDownsample stays False.
+        _ex_sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False)
         _ex_sel_cov.setZValue(8)
         bf_plot.addItem(_ex_sel_cov)
         # Blank/background target spots (orange squares), shown after an export so
@@ -7994,6 +7999,14 @@ def main():
             if labels is None or art["ids"] is None or art["ids"].size == 0:
                 return
             maxL = int(labels.max())
+            # Draw the fills at OVERVIEW resolution and map onto the full-res box
+            # (same ds the BF overview uses), so zooming never re-downsamples a
+            # gigapixel RGBA. Striding the label mask BEFORE the LUT lookup keeps
+            # every allocation overview-sized instead of full-resolution.
+            from qtpy.QtCore import QRectF as _QRectF
+            H, W = int(labels.shape[0]), int(labels.shape[1])
+            ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+            lab = labels[::ds, ::ds] if ds > 1 else labels
 
             if _heat["on"]:
                 a, _ = _band_means()
@@ -8014,7 +8027,8 @@ def main():
                             t = (v - vmin) / (vmax - vmin)
                             r, g, b, _al = cmap(float(_np.clip(t, 0.0, 1.0)))
                             lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
-                _ex_cov.setImage(lut[labels])
+                _ex_cov.setImage(lut[lab])
+                _ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
                 _update_colorbar()
                 return
 
@@ -8041,26 +8055,35 @@ def main():
                 [180, 30, 30, 160],  # 2 group A  — red
                 [30, 70, 190, 160],  # 3 group B  — blue
             ], dtype=_np.uint8)
-            _ex_cov.setImage(colors[status[labels]])
+            _ex_cov.setImage(colors[status[lab]])
+            _ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
 
         def _set_selection_outline(ids):
-            """Trace the membrane (label boundary) of the given cells in cyan
-            over the BF; clears the overlay when nothing is selected."""
+            """Trace the membrane (label boundary) of the given cells over the
+            BF; clears the overlay when nothing is selected. Built at OVERVIEW
+            resolution and mapped onto the full-res box (like the fills) so a
+            selection never forces a full-res re-downsample on every zoom."""
             labels = (_targeting_shared.get("state") or {}).get("labels")
             if labels is None or not ids:
                 _ex_sel_cov.clear(); return
             from scipy import ndimage as _ndi
-            sel = _np.isin(labels, [int(i) for i in ids])
+            from qtpy.QtCore import QRectF as _QRectF
+            H, W = int(labels.shape[0]), int(labels.shape[1])
+            ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+            lab = labels[::ds, ::ds] if ds > 1 else labels
+            sel = _np.isin(lab, [int(i) for i in ids])
             if not sel.any():
                 _ex_sel_cov.clear(); return
-            # Thick, mostly-OUTWARD band around the membrane (dilate 3 px out,
-            # erode 1 px in) so the cyan outline is clearly visible as a halo
-            # around the selected cell without hiding its interior.
-            border = (_ndi.binary_dilation(sel, iterations=3)
+            # Dilate/erode on the SMALL (overview) mask. One overview pixel spans
+            # `ds` full-res px, so a couple of iterations already give a bold
+            # outward halo; the outward bias keeps a thin membrane visible after
+            # striding, without hiding the cell interior.
+            border = (_ndi.binary_dilation(sel, iterations=2)
                       & ~_ndi.binary_erosion(sel, iterations=1))
-            rgba = _np.zeros(labels.shape + (4,), dtype=_np.uint8)
+            rgba = _np.zeros(sel.shape + (4,), dtype=_np.uint8)
             rgba[border] = (255, 0, 0, 255)        # red selection outline
             _ex_sel_cov.setImage(rgba)
+            _ex_sel_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
 
         def _apply_spins_to_regions():
             _sync["on"] = True

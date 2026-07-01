@@ -13,6 +13,54 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — Explore-tab overlay: render cell fills/selection at overview resolution (fast zoom on big mosaics)
+
+**Motivation.** On a large pre-stitched mosaic (~830 Mpx), zooming the Explore-tab
+overlay image became sluggish, but only *after* per-cell fluorescence had been
+computed. Before that the tab zoomed smoothly. The bright-field base layer had
+already been converted to a fast downsampled overview in the 2026-06-28 work, but
+two overlays that sit on top of it — the measured-cell colored **fills** and the
+selected-cell **membrane outline** — had been left as full-resolution images.
+
+**What was implemented.** The two overlay `ImageItem`s (`_ex_cov`, `_ex_sel_cov`)
+are now drawn at the same overview resolution as the bright-field layer: the
+Cellpose label mask is strided by the same downsample factor the BF overview uses
+(`ds = ceil(max(H, W) / 5000)`), the color LUT / status colors are applied to that
+small strided array, and the resulting small RGBA is mapped onto the full-
+resolution coordinate box with `setRect`. Both items now have
+`autoDownsample=False`. The selection outline is likewise built on the strided
+mask (dilate/erode on the small array) so it stays cheap and still shows a visible
+halo. On the 10×10 stitch this turns each overlay from an ~831 Mpx RGBA into an
+~23 Mpx one (ds = 6).
+
+**Why it was slow (root cause).** With `autoDownsample=True`, pyqtgraph (0.14.0)
+re-computes a downsampled copy of the *entire* source array on every view-scale
+change — `render()` runs `functions.downsample()` over the full image twice (x and
+y) per zoom step, with no cached intermediate. For a full-resolution RGBA overlay
+that is a multi-hundred-megapixel reduction on every wheel tick. The fills/outline
+are only populated once cells are measured, which is exactly why the slowdown
+appeared "after fluorescence was computed." Striding the label mask *before* the
+LUT lookup also avoids allocating any full-resolution RGBA intermediate.
+
+**Methodological note — this does NOT change any scientific data.** This is a
+display-only change. Per-cell fluorescence intensities, the area×FL scatter, the
+gating/threshold decisions, and every exported value are computed from the full-
+resolution data and are untouched. The only change is the on-screen resolution of
+the translucent cell-shading overlay and the selection highlight, which are now
+drawn at the overview grid (visibly blocky only at extreme zoom, like the BF
+overview already is). Cell identity, membership, and measured values are unchanged.
+
+**Verification.** `python -m py_compile` clean. The downsample factor is derived
+from the same formula and the same mask shape the BF overview uses, so the strided
+overlay maps 1:1 onto the BF box (checked numerically: the 831 Mpx mask reduces to
+a 4810×4800 ≈ 23 Mpx overlay at ds = 6; the small-image path keeps ds = 1 and a
+`setRect` identity, i.e. no behavioural change; and the strided selection mask
+still yields a non-empty outward halo with the cell interior left clear). An
+adversarial two-agent review confirmed the mechanism against both the app code and
+the installed pyqtgraph source before the change was made.
+
+---
+
 ## 2026-07-01 — Include-region ("keep only these areas") gate that composes with exclusions
 
 **Motivation.** Real coverslips are not uniformly good. A slide will often have a
