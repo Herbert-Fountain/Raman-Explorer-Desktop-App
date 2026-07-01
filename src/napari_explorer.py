@@ -5079,7 +5079,21 @@ def main():
                 from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
                 dlg = _state.get("_load_dlg")
                 if dlg is None:
-                    dlg = QProgressDialog(msg, None, 0, 0, central)   # 0,0 = busy
+                    # Parent to the MAIN WINDOW, not this tab's `central`. The
+                    # Targeting and Explore panels are swapped in/out of the main
+                    # window's central area (_show_central_override →
+                    # takeCentralWidget reparents the inactive one to None, i.e. a
+                    # hidden top-level with stale geometry). Parenting the busy
+                    # dialog to `central` made it appear in a different position
+                    # when saving from Explore (Targeting central hidden/detached)
+                    # vs from Targeting (central visible). The main window is
+                    # always visible, so the dialog now centers identically
+                    # regardless of which tab triggered the save/load.
+                    try:
+                        _dlg_parent = viewer.window._qt_window
+                    except Exception:
+                        _dlg_parent = central
+                    dlg = QProgressDialog(msg, None, 0, 0, _dlg_parent)  # 0,0 = busy
                     dlg.setWindowTitle("Loading")
                     dlg.setCancelButton(None)
                     dlg.setMinimumDuration(0)

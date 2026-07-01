@@ -13,6 +13,28 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — Save/load busy dialog: consistent placement regardless of active tab
+
+**Motivation.** The "Saving …" busy dialog appeared in a different position
+depending on whether the save was triggered from the Targeting Setup tab or the
+Explore tab. Non-scientific, but logged for consistency with the earlier busy-
+dialog fix.
+
+**What / why.** The Targeting Setup and Explore panels are swapped in and out of
+the main window's central area (`_show_central_override` → `takeCentralWidget`,
+which reparents the *inactive* panel to `None`, leaving it a hidden top-level
+widget with stale geometry). The busy `QProgressDialog` was parented to the
+Targeting Setup `central`, so when a save was launched from Explore that parent
+was hidden/detached and Qt centered the dialog over its stale geometry — a
+different place than when Targeting Setup was visible. The dialog is now parented
+to the always-visible main window (`viewer.window._qt_window`), so it centers
+identically no matter which tab triggered the save/load. Verified: `py_compile`
+clean, and a static scope check confirmed `viewer` resolves via closure in the
+`_show_loading` helper (so the main-window parent is used, not the fallback).
+Display-only; no data affected.
+
+---
+
 ## 2026-07-01 — Explore-tab overlay: render cell fills/selection at overview resolution (fast zoom on big mosaics)
 
 **Motivation.** On a large pre-stitched mosaic (~830 Mpx), zooming the Explore-tab
