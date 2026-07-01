@@ -13,6 +13,69 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — Include-region ("keep only these areas") gate that composes with exclusions
+
+**Motivation.** Real coverslips are not uniformly good. A slide will often have a
+few regions that imaged cleanly and many that did not (folds, debris, dried
+edges, out-of-focus patches). The app already let the user *subtract* bad areas —
+click individual cells to drop them, or draw exclusion polygons — but there was no
+way to say the inverse: "of the whole slide, **only these** patches are usable."
+Doing that by exclusion alone would mean drawing exclusion polygons around every
+bad region, which is impractical when the good area is the minority. The user
+asked for a whitelist, with two hard requirements: it must **compose** with the
+existing exclusion tools (you still need to drop debris *inside* a good region),
+and **every gate must be saved and auditable** for scientific record-keeping.
+
+**What was implemented.**
+- A new **Include region** draw mode in Targeting Setup (green polygons), mirroring
+  the existing exclude-region tool, plus a "Clear include polygons" button. Drawing
+  is mutually exclusive with the exclude/region/blank draw modes.
+- **Whitelist semantics:** as soon as one or more include polygons exist, only cells
+  inside them remain targetable; every cell outside is gated out
+  (`excl_reason = "outside_include"`). With no include polygon drawn, behaviour is
+  unchanged (nothing is whitelisted).
+- **Composition** is handled by a single `_recompute_spatial_gates()` that re-derives
+  each cell's `excluded` flag from three *independent* saved sources — manual
+  click-excludes, exclusion polygons, and include polygons — every time any gate
+  changes (and after re-segmentation and on session restore). Precedence: a
+  manually-excluded cell stays excluded; otherwise a cell inside any exclusion
+  polygon is excluded (`"region"`); otherwise, if include polygons exist, a cell
+  outside all of them is excluded (`"outside_include"`); else it is included. This
+  is what lets a user draw a big include region and *still* exclude debris within it.
+- **Auditability:** include polygons are persisted in the saved session bundle
+  (`include_polys.json`, alongside the existing `region_polys.json`), and every
+  polygon add/clear event — include *and* exclude — is appended to the timestamped
+  `exclusions_log.csv` audit trail already used for manual excludes.
+
+**Methodological decisions (this affects which cells enter the dataset).**
+- The three gate sources are stored separately rather than collapsed into one
+  per-cell flag, so the final inclusion decision is always *re-derived*, never
+  accumulated. This guarantees the gates compose correctly and that clearing one
+  gate (e.g. removing an exclusion polygon) cannot resurrect a cell that another
+  gate still removes. Cells gated out for any reason are dropped from the WITec
+  point-list export and from the Explore-tab lists, so they never reach the ML
+  dataset — the same filter (`not c.get("excluded")`) that already governed manual
+  and region excludes.
+- **Reset-on-load is the linchpin.** Gate polygons are image-specific, so a fresh
+  bright-field load (and therefore every session restore, which begins by applying
+  a BF image) now clears `region_polys`/`include_polys` before the restore
+  re-populates only what that session actually saved. Without this reset, opening a
+  session that has no include polygons *after* one that did would leave the previous
+  polygons in `_state`; because the recompute runs unconditionally, it would then
+  silently gate the new session's cells against the wrong (stale) polygons and drop
+  them from the export. This is a data-integrity fix, not a cosmetic one.
+
+**Verification.** `python -m py_compile` clean. A standalone composition test
+covered five scenarios (include-only; include + exclusion; + manual; clearing the
+exclusion keeps `outside_include` and manual cells excluded; clearing the include
+keeps manual excluded) — all pass. An adversarial multi-agent review of the diff
+surfaced exactly the stale-polygon leak described above; a focused reproduction
+confirmed a cell was wrongly excluded before the reset and correctly included
+after it. Confirmed that the export/Explore filters drop every `excluded` cell, so
+`outside_include` cells cannot leak into the target list.
+
+---
+
 ## 2026-06-28 — Large pre-stitched mosaic support and a fully non-blocking UI
 
 **Motivation.** The imaging workflow moved to large **pre-stitched Keyence
