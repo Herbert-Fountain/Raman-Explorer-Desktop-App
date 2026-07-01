@@ -7827,8 +7827,15 @@ def main():
             size=8, pxMode=True, pen=_pg.mkPen((60, 60, 60), width=0.5),
             brush=_pg.mkBrush(90, 90, 90, 170))
         scat_plot.addItem(_scat)
-        _hist = _pg.BarGraphItem(x=[], height=[], width=0)   # for Cell Count mode
+        _hist = _pg.BarGraphItem(x=[], height=[], width=0)   # vertical: count on Y
         scat_plot.addItem(_hist)
+        # Horizontal bars for x = Cell Count (count on X, metric kept on Y). A
+        # SEPARATE item because BarGraphItem is finicky switching orientation via
+        # setOpts; we just toggle which one is visible (mirrors the napari-canvas
+        # scatter's bars_v / bars_h pair).
+        _hist_h = _pg.BarGraphItem(x0=[], x1=[], y=[], height=0)
+        scat_plot.addItem(_hist_h)
+        _hist.setVisible(False); _hist_h.setVisible(False)
         # Top layer: the selected / gated point(s), drawn above all others so a
         # selected cell's dot is never hidden behind the cloud.
         _scat_top = _pg.ScatterPlotItem(
@@ -8143,6 +8150,15 @@ def main():
             _clear_gate(); _gated.clear(); _sel["cid"] = None
             _set_selection_outline(set()); _spec_curve.setData([], [])
             _recompute_scatter()
+            # The metric / orientation changed, so the previous view range no
+            # longer fits (e.g. a scatter's large area X-range vs a horizontal
+            # histogram's small cell-count X-range) — refit once so the new plot is
+            # actually visible. One-shot (not enableAutoRange) so it won't keep
+            # re-ranging while the user later drags the threshold line.
+            try:
+                scat_plot.getViewBox().autoRange()
+            except Exception:
+                pass
             # The sliding threshold gate only applies when Y is fluorescence.
             if _axis_state["y"] == "fluor" and art.get("fl"):
                 _position_threshold()
@@ -8175,8 +8191,8 @@ def main():
             y_count = (yk == "cell_count")
 
             if x_count and y_count:                     # degenerate
-                _scat.setData([], []); _hist.setOpts(x=[], height=[], width=0)
-                _scat_top.setData([], [])
+                _scat.setData([], []); _scat_top.setData([], [])
+                _hist.setVisible(False); _hist_h.setVisible(False)
                 scat_plot.setLabel('bottom', "Cell Count")
                 scat_plot.setLabel('left', "Cell Count")
                 return
@@ -8185,20 +8201,40 @@ def main():
                 metric_label, vals = (yl, yv) if x_count else (xl, xv)
                 _scat.setData([], []); _scat_top.setData([], [])
                 v = vals[_np.isfinite(vals)] if vals is not None else _np.array([])
+                counts = centers = None
                 if v.size:
                     counts, edges = _np.histogram(v, bins=20)
                     centers = (edges[:-1] + edges[1:]) / 2.0
-                    w = float(edges[1] - edges[0]) * 0.9
-                    _hist.setOpts(x=centers, height=counts.astype(float),
-                                  width=w, brush=_pg.mkBrush(90, 90, 90, 200))
+                    span = float(edges[1] - edges[0]) * 0.9
+                if y_count:
+                    # Count on Y → VERTICAL bars: metric on X, count on Y.
+                    if counts is not None:
+                        _hist.setOpts(x=centers, height=counts.astype(float),
+                                      width=span, brush=_pg.mkBrush(90, 90, 90, 200))
+                    else:
+                        _hist.setOpts(x=[], height=[], width=0)
+                    _hist.setVisible(True); _hist_h.setVisible(False)
+                    scat_plot.setLabel('bottom', metric_label)
+                    scat_plot.setLabel('left', "Cell Count")
                 else:
-                    _hist.setOpts(x=[], height=[], width=0)
-                scat_plot.setLabel('bottom', metric_label)
-                scat_plot.setLabel('left', "Cell Count")
+                    # Count on X → HORIZONTAL bars: the metric STAYS on the Y axis
+                    # (what the user asked by keeping it there) and the bars grow
+                    # rightward in cell count. This also keeps the fluorescence gate
+                    # line — horizontal on the Y axis — correctly splitting the
+                    # histogram.
+                    if counts is not None:
+                        _hist_h.setOpts(x0=_np.zeros_like(counts, dtype=float),
+                                        x1=counts.astype(float), y=centers,
+                                        height=span, brush=_pg.mkBrush(90, 90, 90, 200))
+                    else:
+                        _hist_h.setOpts(x0=[], x1=[], y=[], height=0)
+                    _hist.setVisible(False); _hist_h.setVisible(True)
+                    scat_plot.setLabel('bottom', "Cell Count")
+                    scat_plot.setLabel('left', metric_label)
                 return
 
             # normal scatter
-            _hist.setOpts(x=[], height=[], width=0)
+            _hist.setVisible(False); _hist_h.setVisible(False)
             scat_plot.setLabel('bottom', xl)
             scat_plot.setLabel('left', yl)
             if xv is None or yv is None:

@@ -13,6 +13,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — Explore scatter: "Cell Count" on the X axis now works (horizontal histogram)
+
+**Motivation.** Setting the Explore dot-plot's X axis to *Cell Count* while
+keeping Y as *Fluorescence* misbehaved: the plot came out with fluorescence on the
+X axis and the count on Y — the opposite of what was selected — and the orange
+fluorescence gate line (a horizontal line at a fluorescence value) was left
+floating on what had become a "Cell Count" Y axis, so it was meaningless.
+
+**What / why.** A "Cell Count" axis turns the scatter into a histogram of the
+*other* axis's metric. The Explore tab had only a single, vertical
+`BarGraphItem`, so it could only ever draw the count upward on Y — forcing the
+metric onto X regardless of which axis the user assigned Cell Count to. (The
+napari-canvas scatter had already solved this with a dedicated horizontal bar
+item; the Explore tab simply hadn't adopted the same pattern.) Added a second,
+horizontal bar item and made `_recompute_scatter` pick the orientation from which
+axis holds Cell Count: **y = Cell Count → vertical** bars (metric on X, count on
+Y); **x = Cell Count → horizontal** bars (count on X, the metric *kept* on Y). The
+axis titles now follow suit. Because the horizontal case keeps fluorescence on the
+Y axis, the existing horizontal threshold line lands at the right place and still
+splits the histogram correctly. Also added a one-shot auto-range on axis change so
+the new plot (whose ranges differ wildly from the previous view — e.g. a small
+count axis vs a large area axis) is actually visible; it is deliberately one-shot,
+not continuous, so it doesn't re-range while the threshold line is dragged.
+
+**Methodological note.** Display/interaction only — the fluorescence gating math is
+unchanged. Positive/negative membership is still computed as `fluor > line`
+(`_apply_threshold`), independent of plot orientation, and polygon gating remains
+disabled whenever either axis is Cell Count. No exported value changes.
+
+**Verification.** `py_compile` clean. A numeric check confirmed the horizontal
+case places cell count on X and keeps fluorescence on Y (bar centers span the
+fluorescence range), the vertical case is the mirror image, and the median-seeded
+threshold value falls inside the histogram's fluorescence span (so the gate line
+is correctly positioned). Threshold-drag wiring was re-checked: a drag rebuilds the
+histogram with the same bars and does not auto-range, so the view does not jump.
+
+---
+
 ## 2026-07-01 — Results-tab overlay: same overview-resolution fix as Explore (fast zoom)
 
 **Motivation.** After the Explore-tab overlay was fixed to zoom smoothly on big
