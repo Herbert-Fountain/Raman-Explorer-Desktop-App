@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — Explore scatter: Cell Count histogram now scales its count axis to the data
+
+**Motivation.** With a Cell Count axis selected, the histogram's count axis was
+over-scaled — e.g. ~2.4k cells (tallest bar ≈ 700–900) but a count axis running to
+~20,000, so the bars were a thin strip at the bottom of the plot.
+
+**What / why.** On an axis change, the view was refit with pyqtgraph's generic
+`autoRange()`, but that call ran *before* the fluorescence threshold line was
+hidden. When switching into a histogram, the leftover horizontal threshold line
+still sat at a large fluorescence value, so autoRange stretched the count axis to
+include it. Two changes: (1) reorder `_set_axis` so the threshold line's
+visibility is updated *before* the view is refit; (2) replace the generic
+autoRange with an explicit fit for histograms — `_recompute_scatter` now records
+which axis holds the count and the tallest bar height, and the new
+`_fit_view_to_axes` scales the count axis to `1.08 × max_bar` (small headroom,
+based at 0) and the metric axis to the histogram's data span. Normal scatters
+still use generic autoRange. The fit is one-shot on axis change, so it doesn't
+fight the user while they later drag the threshold or zoom.
+
+**Methodological note.** View scaling only — no data, gating, or exported values
+change. Verified: `py_compile` clean; a numeric check on a 2,443-cell distribution
+put the count-axis max at ~780 for a tallest bar of 722 (was effectively ~20,000),
+i.e. the bars now fill the plot.
+
+---
+
 ## 2026-07-01 — Explore scatter: "Cell Count" on the X axis now works (horizontal histogram)
 
 **Motivation.** Setting the Explore dot-plot's X axis to *Cell Count* while

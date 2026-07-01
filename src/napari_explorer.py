@@ -7836,6 +7836,12 @@ def main():
         _hist_h = _pg.BarGraphItem(x0=[], x1=[], y=[], height=0)
         scat_plot.addItem(_hist_h)
         _hist.setVisible(False); _hist_h.setVisible(False)
+        # Remembers how to fit the view for the current plot: which axis holds the
+        # cell count and how tall the tallest bar is, so a Cell Count histogram
+        # scales the count axis to the data instead of over-scaling (2.4k cells
+        # shouldn't sit at the bottom of a 20k-tall axis). count_axis None → normal
+        # scatter (generic autoRange). Populated by _recompute_scatter.
+        _hist_fit = {"count_axis": None, "count_hi": 1.0, "m_lo": 0.0, "m_hi": 1.0}
         # Top layer: the selected / gated point(s), drawn above all others so a
         # selected cell's dot is never hidden behind the cloud.
         _scat_top = _pg.ScatterPlotItem(
@@ -8144,26 +8150,44 @@ def main():
                 return ("Cell Count", None)
             return (key, None)
 
+        def _fit_view_to_axes():
+            """Refit the scatter view for the current axes (one-shot). A Cell Count
+            histogram scales its COUNT axis tightly to the tallest bar (a little
+            headroom) so e.g. 2.4k cells don't sit at the bottom of a 20k-tall
+            axis; its metric axis is fit to the histogram's data span. A normal
+            scatter (no count axis) uses pyqtgraph's generic autoRange. Explicit
+            ranges are used for the histogram because generic autoRange can be
+            polluted by a leftover threshold line sitting at a large FL value."""
+            try:
+                ca = _hist_fit.get("count_axis")
+                if ca == "y":
+                    scat_plot.setXRange(_hist_fit["m_lo"], _hist_fit["m_hi"], padding=0.03)
+                    scat_plot.setYRange(0.0, _hist_fit["count_hi"], padding=0.0)
+                elif ca == "x":
+                    scat_plot.setXRange(0.0, _hist_fit["count_hi"], padding=0.0)
+                    scat_plot.setYRange(_hist_fit["m_lo"], _hist_fit["m_hi"], padding=0.03)
+                else:
+                    scat_plot.getViewBox().autoRange()
+            except Exception:
+                pass
+
         def _set_axis(which, key):
             _axis_state[which] = key
             # Axis units changed → an existing gate / selection no longer maps.
             _clear_gate(); _gated.clear(); _sel["cid"] = None
             _set_selection_outline(set()); _spec_curve.setData([], [])
             _recompute_scatter()
-            # The metric / orientation changed, so the previous view range no
-            # longer fits (e.g. a scatter's large area X-range vs a horizontal
-            # histogram's small cell-count X-range) — refit once so the new plot is
-            # actually visible. One-shot (not enableAutoRange) so it won't keep
-            # re-ranging while the user later drags the threshold line.
-            try:
-                scat_plot.getViewBox().autoRange()
-            except Exception:
-                pass
-            # The sliding threshold gate only applies when Y is fluorescence.
+            # Update the threshold gate FIRST so a leftover line (from the previous
+            # axes, e.g. still sitting at a large FL value) can't pollute the view
+            # fit below. The line only applies when Y is fluorescence.
             if _axis_state["y"] == "fluor" and art.get("fl"):
                 _position_threshold()
             else:
                 _thr_line.setVisible(False)
+            # Then refit: the metric / orientation changed, so the previous view
+            # range no longer fits (a scatter's large area range vs a histogram's
+            # small count range). One-shot so it won't fight later threshold drags.
+            _fit_view_to_axes()
 
         def _show_axis_menu(which):
             from qtpy.QtWidgets import QMenu
@@ -8193,6 +8217,7 @@ def main():
             if x_count and y_count:                     # degenerate
                 _scat.setData([], []); _scat_top.setData([], [])
                 _hist.setVisible(False); _hist_h.setVisible(False)
+                _hist_fit["count_axis"] = None
                 scat_plot.setLabel('bottom', "Cell Count")
                 scat_plot.setLabel('left', "Cell Count")
                 return
@@ -8202,10 +8227,15 @@ def main():
                 _scat.setData([], []); _scat_top.setData([], [])
                 v = vals[_np.isfinite(vals)] if vals is not None else _np.array([])
                 counts = centers = None
+                m_lo, m_hi, cnt_hi = 0.0, 1.0, 1.0
                 if v.size:
                     counts, edges = _np.histogram(v, bins=20)
                     centers = (edges[:-1] + edges[1:]) / 2.0
                     span = float(edges[1] - edges[0]) * 0.9
+                    m_lo, m_hi = float(edges[0]), float(edges[-1])
+                    cmax = float(counts.max())
+                    # A little headroom above the tallest bar; never 0-tall.
+                    cnt_hi = cmax * 1.08 if cmax > 0 else 1.0
                 if y_count:
                     # Count on Y → VERTICAL bars: metric on X, count on Y.
                     if counts is not None:
@@ -8214,6 +8244,8 @@ def main():
                     else:
                         _hist.setOpts(x=[], height=[], width=0)
                     _hist.setVisible(True); _hist_h.setVisible(False)
+                    _hist_fit.update(count_axis="y", count_hi=cnt_hi,
+                                     m_lo=m_lo, m_hi=m_hi)
                     scat_plot.setLabel('bottom', metric_label)
                     scat_plot.setLabel('left', "Cell Count")
                 else:
@@ -8229,12 +8261,15 @@ def main():
                     else:
                         _hist_h.setOpts(x0=[], x1=[], y=[], height=0)
                     _hist.setVisible(False); _hist_h.setVisible(True)
+                    _hist_fit.update(count_axis="x", count_hi=cnt_hi,
+                                     m_lo=m_lo, m_hi=m_hi)
                     scat_plot.setLabel('bottom', "Cell Count")
                     scat_plot.setLabel('left', metric_label)
                 return
 
             # normal scatter
             _hist.setVisible(False); _hist_h.setVisible(False)
+            _hist_fit["count_axis"] = None
             scat_plot.setLabel('bottom', xl)
             scat_plot.setLabel('left', yl)
             if xv is None or yv is None:
