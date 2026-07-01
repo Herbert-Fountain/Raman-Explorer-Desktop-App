@@ -8964,9 +8964,12 @@ def main():
         bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         _bf_img = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_bf_img)
-        _cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True); _cov.setZValue(5)
+        # Overview-resolution overlays (see _redraw_bf): autoDownsample MUST stay
+        # False so zooming a gigapixel mosaic never re-downsamples a full-res RGBA
+        # every frame (matches the Explore tab + the _bf_img base below).
+        _cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False); _cov.setZValue(5)
         bf_plot.addItem(_cov)
-        _sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=True); _sel_cov.setZValue(8)
+        _sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False); _sel_cov.setZValue(8)
         bf_plot.addItem(_sel_cov)
 
         st = _targeting_shared.get("state") or {}
@@ -9011,6 +9014,14 @@ def main():
             if labels is None or art is None or art.get("ids") is None:
                 return
             maxL = int(labels.max())
+            # Render the fills/outline at OVERVIEW resolution mapped onto the
+            # full-res box (same ds as _bf_img), so zooming never re-downsamples a
+            # gigapixel RGBA. Stride the label mask BEFORE the LUT lookup so every
+            # allocation stays overview-sized (matches the Explore tab).
+            from qtpy.QtCore import QRectF as _QRectF2
+            Hh, Ww = int(labels.shape[0]), int(labels.shape[1])
+            ds = max(1, int(_np.ceil(max(Hh, Ww) / 5000.0)))
+            lab = labels[::ds, ::ds] if ds > 1 else labels
             lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
             for cid in art["ids"]:
                 ci = int(cid)
@@ -9031,17 +9042,21 @@ def main():
                                    int(c[2] * 255), 200)
                     else:
                         lut[ci] = (0, 200, 255, 200)      # plain selection — cyan
-            _cov.setImage(lut[labels])
-            # Red membrane outline of selected cell(s).
+            _cov.setImage(lut[lab])
+            _cov.setRect(_QRectF2(0.0, 0.0, float(Ww), float(Hh)))
+            # Red membrane outline of selected cell(s), also built on the strided
+            # mask so it stays cheap; the outward dilation bias keeps a thin
+            # membrane visible after downsampling.
             if _sel:
                 from scipy import ndimage as _ndi
-                m = _np.isin(labels, [int(i) for i in _sel])
+                m = _np.isin(lab, [int(i) for i in _sel])
                 if m.any():
-                    border = (_ndi.binary_dilation(m, iterations=3)
+                    border = (_ndi.binary_dilation(m, iterations=2)
                               & ~_ndi.binary_erosion(m, iterations=1))
-                    rgba = _np.zeros(labels.shape + (4,), dtype=_np.uint8)
+                    rgba = _np.zeros(m.shape + (4,), dtype=_np.uint8)
                     rgba[border] = (255, 0, 0, 255)
                     _sel_cov.setImage(rgba)
+                    _sel_cov.setRect(_QRectF2(0.0, 0.0, float(Ww), float(Hh)))
                 else:
                     _sel_cov.clear()
             else:

@@ -13,6 +13,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — Results-tab overlay: same overview-resolution fix as Explore (fast zoom)
+
+**Motivation.** After the Explore-tab overlay was fixed to zoom smoothly on big
+mosaics, the Results-tab overlay image was found to have the identical problem.
+
+**What / why.** The Results tab (`_open_results_window`) builds its *own* spatial
+BF plot, separate from Explore's. Its bright-field base (`_bf_img`) had already
+been converted to a downsampled overview, but the two overlays on top — the
+cluster/selection-aware cell **fills** (`_cov`) and the selected-cell **membrane
+outline** (`_sel_cov`) — were still full-resolution `ImageItem`s with
+`autoDownsample=True`, so `_redraw_bf` pushed a full-res `lut[labels]` / outline
+RGBA and pyqtgraph re-downsampled the whole gigapixel array on every zoom frame
+(the same root cause documented in the Explore-overlay entry below). Both overlays
+now render at the same overview resolution as the base image: the label mask is
+strided by the same `ds = ceil(max(H, W) / 5000)`, the color LUT / selection
+outline is built on that small array, and the result is mapped onto the full-res
+box via `setRect` with `autoDownsample=False`. Cell-click hit-testing is unchanged
+— it reads the full-resolution label mask against the same full-res coordinate box
+the base image already used, so selections stay pixel-accurate.
+
+Display-only; no scientific data affected (per-cell values, clustering, groups,
+and exports are all computed from full-resolution data). Verified: `py_compile`
+clean; downsample factor and coordinate box match the base image's, so the strided
+overlay maps 1:1 onto it (same numerics as the Explore fix).
+
+---
+
 ## 2026-07-01 — Save/load busy dialog: consistent placement regardless of active tab
 
 **Motivation.** The "Saving …" busy dialog appeared in a different position
