@@ -203,3 +203,51 @@ def resolve_gates(cells, gates):
     for label in list(targets):
         targets[label] = [i for i in targets[label] if i not in excluded]
     return excluded, targets
+
+
+def cap_gate_targets(cells, gates, targets):
+    """Cap each targeted gate to its optional per-group ``limit`` ("top N"),
+    keeping the most extreme-fluorescence cells.
+
+    ``targets`` is :func:`resolve_gates`'s second return value —
+    ``{f'{chan}:{name}': [cell_ids]}``. Each group in ``gates[chan]['groups']``
+    may carry an integer ``limit`` (0 / absent = no cap). Ranking uses the
+    "extremes of fluorescence" rule: the LOWEST band (below the bottom threshold)
+    keeps its lowest-FL cells; every higher band keeps its highest-FL cells. In
+    the single-threshold workflow that means negatives keep their lowest-FL cells
+    (most confident negatives) and positives keep their highest-FL cells
+    (strongest positives). Cells missing the channel readout sort to the end, so
+    they are never preferentially kept.
+
+    Returns a new dict ``{label: [ids]}`` — capped and ordered by rank. The
+    continuous per-cell readouts are never modified; only which ids export is
+    affected."""
+    by_id = {c.get("id"): c for c in cells}
+    out = {}
+    for label, ids in targets.items():
+        chan, _, name = str(label).partition(":")
+        g = gates.get(chan) or {}
+        groups = g.get("groups") or []
+        gi = next((k for k, gg in enumerate(groups)
+                   if gg.get("name") == name), None)
+        cap = 0
+        if gi is not None:
+            try:
+                cap = int(groups[gi].get("limit") or 0)
+            except (TypeError, ValueError):
+                cap = 0
+        if cap <= 0 or len(ids) <= cap:
+            out[label] = list(ids)
+            continue
+        # Only the lowest band ranks ascending (keep dimmest); any higher band
+        # keeps its brightest. Unknown group → keep brightest (safe default).
+        descending = (gi is None) or (gi != 0)
+
+        def _key(i, _desc=descending, _chan=chan):
+            v = ((by_id.get(i) or {}).get("fl") or {}).get(_chan)
+            if v is None or v != v:                 # missing / NaN → sort last
+                return float("-inf") if _desc else float("inf")
+            return float(v)
+
+        out[label] = sorted(ids, key=_key, reverse=descending)[:cap]
+    return out

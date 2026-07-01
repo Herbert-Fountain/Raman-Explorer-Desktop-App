@@ -142,6 +142,65 @@ def test_resolve_gates_binary_still_works():
     assert targets == {"v:hi": [2]}
 
 
+# ---- cap_gate_targets (top-N per gate, "extremes of FL") -------------------
+
+def _cells_ch0(pairs):
+    """pairs: list of (id, fl_value|None) -> cell dicts on channel 'ch0'."""
+    return [{"id": i, "fl": ({"ch0": v} if v is not None else {})}
+            for i, v in pairs]
+
+
+def _gates_ch0(t, neg_limit=0, pos_limit=0):
+    return {"ch0": {"thresholds": [t], "groups": [
+        {"name": "negative", "exclude": False, "target": True, "limit": neg_limit},
+        {"name": "positive", "exclude": False, "target": True, "limit": pos_limit},
+    ]}}
+
+
+def test_cap_positive_keeps_highest_fl():
+    cells = _cells_ch0([(1, 100), (2, 90), (3, 80), (4, 5), (5, 4)])
+    gates = _gates_ch0(t=50, pos_limit=2)
+    _, targets = fl.resolve_gates(cells, gates)
+    capped = fl.cap_gate_targets(cells, gates, targets)
+    assert capped["ch0:positive"] == [1, 2]            # two highest-FL positives
+    assert set(capped["ch0:negative"]) == {4, 5}       # negatives uncapped
+
+
+def test_cap_negative_keeps_lowest_fl():
+    cells = _cells_ch0([(1, 100), (2, 90), (3, 10), (4, 20), (5, 30)])
+    gates = _gates_ch0(t=50, neg_limit=2)
+    _, targets = fl.resolve_gates(cells, gates)
+    capped = fl.cap_gate_targets(cells, gates, targets)
+    assert capped["ch0:negative"] == [3, 4]            # two lowest-FL negatives
+    assert set(capped["ch0:positive"]) == {1, 2}
+
+
+def test_cap_zero_or_absent_returns_all():
+    cells = _cells_ch0([(1, 100), (2, 90), (3, 10)])
+    gates = _gates_ch0(t=50, pos_limit=0)            # 0 = no cap
+    _, targets = fl.resolve_gates(cells, gates)
+    assert set(fl.cap_gate_targets(cells, gates, targets)["ch0:positive"]) == {1, 2}
+    for g in gates["ch0"]["groups"]:                 # a missing 'limit' key = no cap
+        g.pop("limit", None)
+    assert set(fl.cap_gate_targets(cells, gates, targets)["ch0:positive"]) == {1, 2}
+
+
+def test_cap_larger_than_group_returns_all():
+    cells = _cells_ch0([(1, 100), (2, 90)])
+    gates = _gates_ch0(t=50, pos_limit=10)
+    _, targets = fl.resolve_gates(cells, gates)
+    assert set(fl.cap_gate_targets(cells, gates, targets)["ch0:positive"]) == {1, 2}
+
+
+def test_cap_missing_fl_not_preferentially_kept():
+    # A NaN/missing-FL id must never be kept over a real high-FL id when capping.
+    cells = _cells_ch0([(1, 100), (2, 90), (3, None)])
+    gates = _gates_ch0(t=50, pos_limit=2)
+    targets = {"ch0:positive": [1, 2, 3]}            # id 3 forced in
+    capped = fl.cap_gate_targets(cells, gates, targets)
+    assert capped["ch0:positive"] == [1, 2]          # id 3 (no FL) dropped
+
+
 def test_collapse_single_stain_max_projection():
     a = np.array([[[1, 9], [3, 4]],
                   [[7, 2], [8, 0]]], dtype=np.uint16)   # (2, 2, 2)

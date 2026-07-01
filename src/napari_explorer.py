@@ -7443,11 +7443,49 @@ def main():
                 _wplc(_interleave(tgts, _blanks), path)   # interleave blanks
                 return len(tgts)
 
+            def _exp_combined(items, path):
+                """One file for MANY groups: `items` is a list of (prefix, cell).
+                Each point keeps its group prefix so both populations are labeled
+                in a single WITec list; blanks are interleaved once."""
+                if not items:
+                    return 0
+                pix = _np.array([[c["x"] / fac, c["y"] / fac] for _p, c in items],
+                                dtype=float)
+                stg = _apsim(cal2.transform, pix)
+                tgts = [_TP(name=f"{pfx}cell{int(c.get('id', i + 1))}",
+                            x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
+                            kind="cell", source_label=int(c.get("id", i + 1)))
+                        for i, (pfx, c) in enumerate(items)]
+                _wplc(_interleave(tgts, _blanks), path)
+                return len(tgts)
+
             if g_targets:
-                base, ext = _osx2.path.splitext(out_path)
                 by_id = {c.get("id"): c for c in cells}
+                # Cap each targeted group to its per-gate 'limit' (top-N by the
+                # extremes-of-FL rule) before writing anything.
+                g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
+                combine = bool((_state.get("fl") or {}).get("combine_export"))
+                if combine:
+                    # ONE labeled file: every targeted gate, each point prefixed
+                    # by its group so both populations are captured/labeled in one
+                    # run.
+                    items, parts = [], []
+                    for label, ids in g_capped.items():
+                        safe = _rex2.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
+                        subset = [by_id[i] for i in ids if i in by_id]
+                        items.extend((f"{safe}_", c) for c in subset)
+                        parts.append(f"{len(subset)} {label.split(':')[-1]}")
+                    _exp_combined(items, out_path)
+                    _state["point_list_path"] = out_path
+                    _bn = _state.get("_blank_diag")
+                    return ("Exported one file (" + ", ".join(parts) + ") → "
+                            + _osx2.path.basename(out_path)
+                            + (f"; {_bn}" if _bn else "")
+                            + (f"  (dropped {len(g_excl)} gate-excluded)"
+                               if g_excl else ""))
+                base, ext = _osx2.path.splitext(out_path)
                 parts = []
-                for label, ids in g_targets.items():
+                for label, ids in g_capped.items():
                     subset = [by_id[i] for i in ids if i in by_id]
                     safe = _rex2.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
                     gpath = f"{base}_{safe}{ext}"
@@ -7878,13 +7916,35 @@ def main():
         fl_box_l = QVBoxLayout(fl_box)
         fl_combo = QComboBox()
         fl_box_l.addWidget(_row(QLabel("Channel:"), fl_combo))
+        from qtpy.QtWidgets import QSpinBox as _QSpinBox
+
+        def _mk_limit(tip):
+            sb = _QSpinBox(); sb.setRange(0, 1000000); sb.setMaximumWidth(72)
+            sb.setSpecialValueText("all")      # value 0 shows as "all" (no cap)
+            sb.setToolTip(tip)
+            return sb
         neg_name_w = QLineEdit("negative"); neg_name_w.setMaximumWidth(120)
         neg_excl_w = QCheckBox("exclude"); neg_tgt_w = QCheckBox("target")
+        neg_limit_w = _mk_limit("Max cells to export from this gate (0 = all). "
+                                "Ranked by fluorescence — this gate keeps its "
+                                "LOWEST-FL cells (the most confident negatives).")
         pos_name_w = QLineEdit("positive"); pos_name_w.setMaximumWidth(120)
         pos_excl_w = QCheckBox("exclude"); pos_tgt_w = QCheckBox("target")
         pos_tgt_w.setChecked(True)
-        fl_box_l.addWidget(_row(QLabel("≤ line:"), neg_name_w, neg_excl_w, neg_tgt_w))
-        fl_box_l.addWidget(_row(QLabel("> line:"), pos_name_w, pos_excl_w, pos_tgt_w))
+        pos_limit_w = _mk_limit("Max cells to export from this gate (0 = all). "
+                                "Ranked by fluorescence — this gate keeps its "
+                                "HIGHEST-FL cells (the strongest positives).")
+        fl_box_l.addWidget(_row(QLabel("≤ line:"), neg_name_w, neg_excl_w,
+                                neg_tgt_w, QLabel("max"), neg_limit_w))
+        fl_box_l.addWidget(_row(QLabel("> line:"), pos_name_w, pos_excl_w,
+                                pos_tgt_w, QLabel("max"), pos_limit_w))
+        chk_combine = QCheckBox("Combine gates into one file (labeled)")
+        chk_combine.setToolTip(
+            "Write BOTH targeted gates into a SINGLE WITec point list — each point "
+            "name-prefixed by its group (e.g. ch0_positive_cell42) so you can "
+            "capture and label both populations in one run. Off = one file per "
+            "group.")
+        fl_box_l.addWidget(chk_combine)
         fl_count_lbl = QLabel("—")
         fl_box_l.addWidget(fl_count_lbl)
         lbl_export = QLabel("")
@@ -7893,9 +7953,10 @@ def main():
         fl_box_l.addWidget(lbl_export)
         btn_export = QPushButton("Export WITec targets…")
         btn_export.setToolTip(
-            "Write a WITec point list for each group marked 'target' (one file per "
-            "group), using the corner + stage calibration from Targeting Setup. "
-            "Tick 'target' on the group(s) you want to measure.")
+            "Write a WITec point list for the group(s) marked 'target', using the "
+            "corner + stage calibration from Targeting Setup. Set a per-gate 'max' "
+            "to export only the top-N by fluorescence; tick 'Combine' to put both "
+            "gates in one labeled file.")
         fl_box_l.addWidget(btn_export)
         fl_box.setVisible(False)
         right_l.addWidget(fl_box)
@@ -8476,10 +8537,12 @@ def main():
             fl_state["gates"] = {ch: {"thresholds": [float(t)], "groups": [
                 {"name": neg_name_w.text().strip() or "negative",
                  "exclude": neg_excl_w.isChecked(),
-                 "target": neg_tgt_w.isChecked()},
+                 "target": neg_tgt_w.isChecked(),
+                 "limit": int(neg_limit_w.value())},   # 0 = export all
                 {"name": pos_name_w.text().strip() or "positive",
                  "exclude": pos_excl_w.isChecked(),
-                 "target": pos_tgt_w.isChecked()},
+                 "target": pos_tgt_w.isChecked(),
+                 "limit": int(pos_limit_w.value())},
             ]}}
 
         def _apply_threshold(finalize=False):
@@ -8534,6 +8597,13 @@ def main():
                                (pos_tgt_w, groups[1].get("target"))):
                     _w.blockSignals(True); _w.setChecked(bool(_v))
                     _w.blockSignals(False)
+                for _w, _lim in ((neg_limit_w, groups[0].get("limit")),
+                                 (pos_limit_w, groups[1].get("limit"))):
+                    try:
+                        _lim = int(_lim or 0)
+                    except (TypeError, ValueError):
+                        _lim = 0
+                    _w.blockSignals(True); _w.setValue(_lim); _w.blockSignals(False)
             try:
                 return float(g["thresholds"][0])
             except (TypeError, ValueError, IndexError):
@@ -8696,10 +8766,17 @@ def main():
                 return
             _, targets = _flce.resolve_gates(cells, gates)
             if targets:
-                parts = [f"{lbl.split(':')[-1]} ({len(ids)})"
-                         for lbl, ids in targets.items()]
+                capped = _flce.cap_gate_targets(cells, gates, targets)
+                parts = []
+                for lbl, ids in targets.items():
+                    name = lbl.split(":")[-1]
+                    n_all = len(ids); n_cap = len(capped.get(lbl, ids))
+                    parts.append(f"{name} (top {n_cap} of {n_all})"
+                                 if n_cap < n_all else f"{name} ({n_all})")
+                where = ("one combined file" if chk_combine.isChecked()
+                         else "one WITec list per group")
                 lbl_export.setText("Will export: " + ", ".join(parts)
-                                   + " — one WITec list per group.")
+                                   + f" — {where}.")
             else:
                 lbl_export.setText("No group marked 'target' — would export all "
                                    f"{len(cells)} gated-in cell(s) to one list.")
@@ -8723,6 +8800,18 @@ def main():
         for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
             _w.toggled.connect(
                 lambda _=None: (_write_fl_gate_config(), _refresh_export_summary()))
+        for _w in (neg_limit_w, pos_limit_w):
+            _w.valueChanged.connect(
+                lambda _=None: (_write_fl_gate_config(), _refresh_export_summary()))
+
+        def _on_combine_toggled(checked):
+            # Export-time preference (not part of the gate math); stash on the
+            # shared state so the Targeting-side exporter can read it.
+            st = _targeting_shared.get("state")
+            if isinstance(st, dict):
+                st.setdefault("fl", {})["combine_export"] = bool(checked)
+            _refresh_export_summary()
+        chk_combine.toggled.connect(_on_combine_toggled)
         for _w in (neg_name_w, pos_name_w):
             _w.editingFinished.connect(lambda: _apply_threshold(True))
         btn_export.clicked.connect(_on_export_targets)

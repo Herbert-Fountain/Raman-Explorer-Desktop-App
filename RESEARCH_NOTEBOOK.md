@@ -13,6 +13,58 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-01 — FL-gate export: top-N per gate + single combined labeled file
+
+**Motivation.** For building the ML dataset, the user wants to set a fluorescence
+threshold and then export a *bounded, balanced* target list — e.g. the top 100
+positives and the top 150 negatives — in a single WITec file, so both populations
+are captured and labelled in one measurement run rather than as two separate
+exports.
+
+**What was implemented.**
+- A per-gate **"max"** field on each row of the Explore Fluorescence-gate panel
+  (`≤ line` / `> line`); 0 = export all (shown as "all"). A **"Combine gates into
+  one file (labeled)"** checkbox writes both targeted gates to a single WITec
+  point list, each point name-prefixed by its group (e.g. `ch0_positive_cell42`,
+  `ch0_negative_cell17`) so the two classes are distinguishable in one file;
+  unchecked keeps the previous one-file-per-group behaviour. Both modes honour the
+  caps.
+- A pure, unit-tested helper `fl_channels.cap_gate_targets(cells, gates, targets)`
+  does the ranking/capping, shared by the export and the on-screen "Will export…"
+  preview.
+- The per-gate caps are persisted in the gate config (`groups[i]["limit"]`)
+  alongside the existing name/exclude/target, so they survive rebuilds, tab
+  switches, and session reloads. (The Combine checkbox is an export-time
+  preference held on the shared state and is not persisted to the session.)
+
+**Methodological decision — this determines which cells enter the dataset.**
+"Top N" uses an **extremes-of-fluorescence** rule, ranking by the *gated* FL
+channel (the one the threshold splits on): the gate **above** the line keeps its
+**highest-FL** cells (the strongest positives) and the gate **below** the line
+keeps its **lowest-FL** cells (the most confident negatives). This maximises class
+separation for labelling. Ties are broken by the sort's stability; cells missing
+that channel's readout sort to the end and are never preferentially kept. Only
+*which* cells are exported changes — the continuous per-cell FL readouts, the
+threshold, and the gating math are untouched. Excluded cells (manual / region /
+include gates) are dropped before ranking, exactly as before. If a gate holds
+fewer cells than its cap, all of them are exported and the status line reports the
+real counts.
+
+**Scope.** This applies to the **Explore panel's** "Export WITec targets…" path.
+The separate "Run pipeline" export path is intentionally left unchanged (it does
+not cap); the two are therefore different by design for now, and mirroring the cap
+into Run pipeline is a possible follow-up.
+
+**Verification.** `py_compile` clean on both modules. Five new unit tests in
+`src/test_fl_channels.py` cover the ranking: positives keep the highest-FL cells,
+negatives keep the lowest-FL cells, `0`/absent limit exports all, a cap larger
+than the group exports all, and a missing-FL cell is never preferentially kept
+(34/34 pass). The design was agreed with the user before implementation
+(extremes-of-FL ranking; caps folded into the existing Export button; caps
+persisted in the gate config).
+
+---
+
 ## 2026-07-01 — Explore scatter: Cell Count histogram now scales its count axis to the data
 
 **Motivation.** With a Cell Count axis selected, the histogram's count axis was
