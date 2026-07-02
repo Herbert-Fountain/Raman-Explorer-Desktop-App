@@ -3679,6 +3679,10 @@ def main():
         _bf_detail = _pg_setup.ImageItem(axisOrder='row-major')
         _bf_detail.setZValue(1)
         plot.addItem(_bf_detail)
+        # Full-res region currently loaded into _bf_detail (x0,y0,x1,y1 in full-res
+        # px), or None. Lets the LOD updater skip a re-crop while the viewport is
+        # still inside the loaded native-pixel region — keeps short pans sharp.
+        _lod_detail_region = {"box": None}
         # Fluorescence overlay: the single collapsed FL channel, colorized via a
         # colour+alpha LUT (dark = transparent so the BF shows through; bright =
         # the chosen colour) at an adjustable opacity. Sits above the BF, below
@@ -5197,6 +5201,7 @@ def main():
             _redraw_region_polys()
             _redraw_include_polys()
             _bf_detail.clear()
+            _lod_detail_region["box"] = None   # stale crop must not be reused
             # A new/different BF invalidates any loaded FL overlay (different FOV)
             # and its per-cell readouts; force a fresh FL load + recompute.
             _fl = _state.get("fl")
@@ -5285,18 +5290,22 @@ def main():
         from qtpy.QtCore import QTimer as _QTimer_lod, QRectF as _QRectF_lod
         _lod_timer = _QTimer_lod()
         _lod_timer.setSingleShot(True)
-        _lod_timer.setInterval(150)
+        _lod_timer.setInterval(80)     # detail resolves sooner after you stop panning
 
         def _lod_update_single():
             """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
             in past a threshold, crop the visible region from the full-res array
             (_state["bf_img"]) onto _bf_detail so native pixels show through the
             downsampled overview; clear it when zoomed out. No-op until a big BF
-            (overview downsample factor > 1) is loaded."""
+            (overview downsample factor > 1) is loaded.
+
+            To keep panning sharp, the crop covers the viewport PLUS a margin, and
+            a re-crop is skipped entirely while the viewport stays inside the
+            already-loaded crop — so short drags never flash the blurry overview."""
             full = _state.get("bf_img")
             ds = _state.get("bf_overview_ds", 1)
             if full is None or ds <= 1:
-                _bf_detail.clear()
+                _bf_detail.clear(); _lod_detail_region["box"] = None
                 return
             try:
                 H, W = int(full.shape[0]), int(full.shape[1])
@@ -5306,21 +5315,40 @@ def main():
                 vw = x1 - x0; vh = y1 - y0
                 DETAIL_MAX = 4000     # only crop once the view is small/cheap enough
                 if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
-                    _bf_detail.clear()
+                    _bf_detail.clear(); _lod_detail_region["box"] = None
                     return
-                crop = full[y0:y1, x0:x1]
+                # Already-loaded native pixels cover the viewport → nothing to do.
+                # A crop stays valid for any sub-view of the region it covers, so
+                # small pans (and zoom-ins) reuse it instead of flashing the
+                # overview — this is what removes the blur on a short drag.
+                box = _lod_detail_region["box"]
+                if (box is not None and _bf_detail.isVisible()
+                        and box[0] <= x0 and box[1] <= y0
+                        and box[2] >= x1 and box[3] >= y1):
+                    return
+                # Load the viewport PLUS a margin so the next few small drags land
+                # inside the crop. Cap the crop side so the margin can't blow up
+                # memory near the DETAIL_MAX zoom.
+                MARGIN = 0.4; CROP_MAX = 6000
+                mx = int(vw * MARGIN); my = int(vh * MARGIN)
+                cx0 = max(0, x0 - mx); cy0 = max(0, y0 - my)
+                cx1 = min(W, x1 + mx); cy1 = min(H, y1 + my)
+                if (cx1 - cx0) > CROP_MAX or (cy1 - cy0) > CROP_MAX:
+                    cx0, cy0, cx1, cy1 = x0, y0, x1, y1     # margin too big → exact
+                crop = full[cy0:cy1, cx0:cx1]
                 lv = getattr(_bf_item, "levels", None)
                 if lv is not None:
                     _bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])),
                                         autoLevels=False)
                 else:
                     _bf_detail.setImage(crop, autoLevels=False)
-                _bf_detail.setRect(_QRectF_lod(float(x0), float(y0),
-                                               float(vw), float(vh)))
+                _bf_detail.setRect(_QRectF_lod(float(cx0), float(cy0),
+                                               float(cx1 - cx0), float(cy1 - cy0)))
                 _bf_detail.setVisible(tgl_bf.isChecked())
+                _lod_detail_region["box"] = (cx0, cy0, cx1, cy1)
             except Exception as _exc:
                 print(f"[LOD-single] detail skipped: {_exc}", flush=True)
-                _bf_detail.clear()
+                _bf_detail.clear(); _lod_detail_region["box"] = None
 
         def _lod_update():
             """When a stitched mosaic is loaded and the user zooms in past a

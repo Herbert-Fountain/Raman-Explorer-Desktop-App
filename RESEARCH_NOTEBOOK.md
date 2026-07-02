@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-02 — Targeting Setup pan: keep full-res detail sharp during short drags
+
+**Motivation.** In the Targeting Setup window, panning a large mosaic while zoomed
+in showed a blurry frame for a fraction of a second before the sharp
+full-resolution detail resolved. (The Explore/Results windows don't do this — they
+render a single fixed image with no full-res detail tier, so there's no
+transition.)
+
+**What / why.** Targeting Setup uses a two-tier level-of-detail renderer: an
+instant downsampled overview plus a debounced full-resolution crop of the visible
+area (`_lod_update_single`). Previously it cropped *exactly* the viewport after a
+150 ms debounce, so any drag immediately exposed overview pixels (blurry) until the
+new crop loaded. Two changes remove that for the common case: (1) the crop now
+covers the viewport **plus a 40% margin** (capped at 6000 px/side and clamped to
+the image), and (2) the updater **skips re-cropping while the viewport stays inside
+the already-loaded crop** — tracked in `_lod_detail_region`. So short pans and
+zoom-ins reuse the native pixels already on screen and never flash the overview;
+only a drag past the margin triggers a refresh, and the debounce was shortened
+(150 → 80 ms) so that refresh lands sooner. The crop is an in-memory array slice,
+so the margin is cheap. The tracked region is reset on every BF load so a new image
+can't reuse a stale crop.
+
+**Scope / data.** Display only — the single pre-stitched-TIFF detail path
+(`_lod_update_single`); the tile-based path and every other window are unchanged.
+No scientific value is affected. Verified: `py_compile` clean, and a headless
+simulation of the crop geometry over a pan sequence confirmed skip-inside-box,
+margin loading, the CROP_MAX fallback near the detail-zoom threshold, and
+edge-clamping all behave as intended.
+
+---
+
 ## 2026-07-01 — FL-gate export: top-N per gate + single combined labeled file
 
 **Motivation.** For building the ML dataset, the user wants to set a fluorescence
