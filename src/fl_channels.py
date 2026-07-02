@@ -262,3 +262,104 @@ def gate_rank_direction(gates, label):
     groups = (gates.get(chan) or {}).get("groups") or []
     gi = next((k for k, gg in enumerate(groups) if gg.get("name") == name), None)
     return "lowest" if gi == 0 else "highest"
+
+
+def estimate_flatfield(image, cell_mask=None, order=2, grid=24, stride=4,
+                       dark_pct=2.0):
+    """Estimate a smooth multiplicative illumination field from an image's own
+    background, for per-image flat-field correction of uneven excitation.
+
+    Robust + spatially stratified: the field is tiled into a ``grid`` x ``grid``
+    lattice, a MEDIAN of the clean background pixels is taken per tile (rejecting
+    faint cell/ECM/debris contamination), and a low-order 2-D polynomial (default
+    quadratic) is fit to those tile medians, weighted by each tile's clean-pixel
+    count. Cells (``cell_mask``), saturated pixels, and the darkest debris are
+    excluded from the background. ``stride`` subsamples the image for the fit
+    only (the field is smooth, so a strided estimate is accurate and fast).
+
+    Returns a small model dict ``{ok, coeffs, terms, offset, mean, order}`` in
+    normalized coordinates (x,y -> [-1,1]); ``ok`` is False when too little
+    background exists to fit (caller should then skip correction). The continuous
+    pixel data is never modified — this only produces the correction model."""
+    import numpy as np
+    img = np.asarray(image)
+    if img.ndim == 3:
+        img = img.max(axis=2)                 # single-stain: collapse like readouts
+    img = img[::stride, ::stride].astype(np.float32)
+    H, W = img.shape
+    finite = np.isfinite(img)
+    if not finite.any():
+        return {"ok": False, "offset": 0.0, "mean": 1.0}
+    vmax = float(np.nanmax(img[finite]))
+    offset = float(np.nanpercentile(img[finite], dark_pct))
+    usable = finite & (img < 0.98 * vmax) & (img > offset)   # drop saturation+debris
+    if cell_mask is not None:
+        cm = np.asarray(cell_mask)
+        cm = cm[::stride, ::stride] if cm.shape != img.shape else cm
+        usable &= ~cm.astype(bool)
+    ys = np.linspace(0, H, grid + 1).astype(int)
+    xs = np.linspace(0, W, grid + 1).astype(int)
+    px, py, pv, pw = [], [], [], []
+    for gy in range(grid):
+        for gx in range(grid):
+            ysl = slice(ys[gy], ys[gy + 1]); xsl = slice(xs[gx], xs[gx + 1])
+            tu = usable[ysl, xsl]
+            n = int(tu.sum())
+            if n < 50:
+                continue
+            px.append(0.5 * (xs[gx] + xs[gx + 1]))
+            py.append(0.5 * (ys[gy] + ys[gy + 1]))
+            pv.append(float(np.median(img[ysl, xsl][tu]))); pw.append(n)
+    terms = [(i, j) for i in range(order + 1) for j in range(order + 1 - i)]
+    if len(pv) < len(terms) + 2:
+        return {"ok": False, "offset": offset, "mean": 1.0}
+    px = np.array(px); py = np.array(py); pv = np.array(pv)
+    w = np.sqrt(np.array(pw, dtype=float))
+    nx = (px / max(W - 1, 1)) * 2 - 1; ny = (py / max(H - 1, 1)) * 2 - 1
+    A = np.column_stack([(nx ** i) * (ny ** j) for (i, j) in terms]) * w[:, None]
+    coeffs, *_ = np.linalg.lstsq(A, pv * w, rcond=None)
+    mean = float(np.average(pv, weights=w ** 2))
+    return {"ok": True, "coeffs": coeffs, "terms": terms,
+            "offset": offset, "mean": max(mean, 1e-6), "order": order}
+
+
+def flatfield_divisor(model, x, y, shape, floor=0.2):
+    """The normalized correction divisor at image point (x, y) for a model from
+    :func:`estimate_flatfield`. Clamped to ``floor`` so the dim corner can't blow
+    up noise. Returns 1.0 for a not-ok model (no correction)."""
+    if not model or not model.get("ok"):
+        return 1.0
+    H, W = int(shape[0]), int(shape[1])
+    nx = (float(x) / max(W - 1, 1)) * 2 - 1
+    ny = (float(y) / max(H - 1, 1)) * 2 - 1
+    f = 0.0
+    for (i, j), c in zip(model["terms"], model["coeffs"]):
+        f += c * (nx ** i) * (ny ** j)
+    d = f / model["mean"]
+    return d if d > floor else floor
+
+
+def correct_readouts(readouts, cells, model, shape, floor=0.2):
+    """Apply a flat-field ``model`` to per-cell mean readouts ({id: mean}). Each
+    cell is divided by the normalized illumination field at its centroid — the
+    field is ~constant across one cell, so a per-cell scalar equals the mean of
+    the per-pixel correction, with no full-image array to materialize.
+
+    The correction is purely MULTIPLICATIVE (divide only, no additive-offset
+    subtraction). A camera/dark offset cannot be separated from the multiplicative
+    gain using a single image without a dark reference — the dim-corner background
+    is confounded with the offset — so subtracting an image-estimated offset would
+    over-subtract and distort the result. The measured effect here is dominantly
+    multiplicative, so division by the field is the correct, non-degenerate
+    choice. Cells missing a centroid or readout pass through unchanged."""
+    if not model or not model.get("ok"):
+        return dict(readouts)
+    by_id = {c.get("id"): c for c in cells}
+    out = {}
+    for cid, v in readouts.items():
+        c = by_id.get(cid) or {}
+        x = c.get("x"); y = c.get("y")
+        if v is None or v != v or x is None or y is None:
+            out[cid] = v; continue
+        out[cid] = float(v) / flatfield_divisor(model, x, y, shape, floor)
+    return out

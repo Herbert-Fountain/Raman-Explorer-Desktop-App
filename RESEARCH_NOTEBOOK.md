@@ -13,6 +13,69 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-02 — Optional per-image flat-field correction of per-cell fluorescence
+
+**Motivation.** A LIVE/DEAD Fixable Blue experiment on fibroblasts wasn't
+separating live/dead cleanly on the fluorescence readout. Measuring the actual FL
+images (`HDF7_2D_26_*`) revealed a strong, smooth ~5–7× illumination gradient
+across the field (brightest top-left, dimmest bottom-right) that shifts the whole
+distribution by region, so a single gate threshold misclassifies cells depending
+on where they sit. The Keyence BZ-X does have a Shading Correction function, but
+it generally needs a blank-field reference the user can't currently produce — so
+we correct per-image instead.
+
+**Methodological decisions (this changes which cells are classified when enabled).**
+- **Multiplicative, not additive.** A direct test on the data was decisive:
+  *dividing* each region by its background flattened the bright/dead signal
+  (cross-field CV 27% → 23%) while *subtracting* a background made it worse (→
+  31%). The effect is an excitation/illumination gain field, so the correction
+  divides by a smooth field. We deliberately do **not** subtract an image-estimated
+  additive offset: the camera/dark offset is confounded with the dim-corner
+  background and cannot be separated from the multiplicative gain using a single
+  image without a dark reference — subtracting an estimated offset over-subtracts
+  and distorts the result (verified: it roughly tripled the residual on a synthetic
+  gradient). Pure division is the correct, non-degenerate choice here.
+- **Field estimation is robust + spatially stratified, not dense.** The field is a
+  low-order (quadratic, 6-coefficient) 2-D polynomial fit to the **median of clean
+  background pixels per tile** over a grid, weighted by each tile's clean-pixel
+  count. Cells (via the segmentation mask), saturated pixels, and the darkest
+  debris are excluded from the background. A per-tile median rejects faint
+  cell/ECM/debris contamination, and the grid guarantees corner-to-corner coverage.
+  This matters because the accuracy of a 6-parameter fit is limited by
+  contamination *bias* and model order — not sample count (coefficient variance
+  falls only as 1/√N) — so robust stratified sampling beats dense sampling. A
+  quadratic is intentionally too low-order to absorb real biology.
+- **Applied per cell as a scalar.** The field is ~constant across one cell, so each
+  cell's mean readout is divided by the normalized field value at its centroid —
+  identical to the mean of the per-pixel correction, but with no full-resolution
+  corrected image to materialize. The divisor is clamped to a floor (≥0.2× mean) so
+  the dim corner can't amplify noise.
+- **User-toggleable.** A "Flat-field correct (per image)" checkbox next to *Compute
+  per-cell readouts* turns it on/off (off = raw pixel means, the previous
+  behaviour); toggling recomputes. Because the corrected values are in different
+  units, a gate threshold set on raw values won't match corrected values — the
+  threshold must be re-set after toggling.
+
+**Scope / honest limits.** Per-image estimation removes the *within-image*
+gradient; it does not make absolute intensities comparable *across* coverslips
+(that still needs standardized acquisition or per-sample controls). It corrects
+only a smooth gradient, not non-smooth artifacts, and residual variation remains
+from uneven dead-cell density and saturation. Two data-quality issues surfaced and
+were flagged to the user: the brightest cells **saturate** at 65535 (lower
+exposure/gain), and the live-vs-background contrast is low (~1.2×), which caps
+separation regardless of correction.
+
+**Verification.** Pure logic lives in `fl_channels.py`
+(`estimate_flatfield` / `flatfield_divisor` / `correct_readouts`), unit-tested in
+`src/test_fl_channels.py` (38/38 pass): a synthetic multiplicative gradient with
+cells of one true intensity is flattened (per-cell CV 0.18 → 0.016), the per-tile
+median still recovers the field with cells left unmasked (robustness), and a
+not-fittable image passes readouts through unchanged. On the real Live/Dead image
+the correction halved the background variation (CV 32.6% → 15.6%) and reduced the
+bright/dead variation by ~29% (27.3% → 19.4%).
+
+---
+
 ## 2026-07-02 — Targeting Setup pan: keep full-res detail sharp during short drags
 
 **Motivation.** In the Targeting Setup window, panning a large mosaic while zoomed

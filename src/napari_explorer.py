@@ -4580,6 +4580,14 @@ def main():
         btn_compute_readouts.setToolTip("For each intensity channel, compute each "
                                         "cell's mean intensity inside its outline.")
         grp_fl_layout.addWidget(btn_compute_readouts)
+        chk_flatfield = QCheckBox("Flat-field correct (per image)")
+        chk_flatfield.setToolTip(
+            "Correct uneven excitation/illumination across the field before "
+            "computing per-cell intensity. Estimates a smooth background field "
+            "from THIS image (cells excluded) and divides it out, so the same "
+            "stain reads the same everywhere. Off = raw pixel means. Toggling "
+            "recomputes; a threshold set in raw units won't match corrected units.")
+        grp_fl_layout.addWidget(chk_flatfield)
         lbl_readouts = QLabel("readouts not computed yet")
         lbl_readouts.setStyleSheet("color: gray;")
         grp_fl_layout.addWidget(lbl_readouts)
@@ -4866,6 +4874,21 @@ def main():
                 name = ch["name_w"].text().strip() or f"ch{ch['index']}"
                 img = stack[ch["index"]]
                 readouts = _flc.compute_cell_readouts(cells, img)
+                if chk_flatfield.isChecked():
+                    # Per-image flat-field: estimate a smooth illumination field
+                    # from THIS channel's background (cells excluded via the
+                    # segmentation mask) and divide it out of each cell's readout.
+                    labels = _state.get("labels")
+                    cmask = (labels > 0) if labels is not None else None
+                    model = _flc.estimate_flatfield(img, cell_mask=cmask)
+                    if model.get("ok"):
+                        readouts = _flc.correct_readouts(
+                            readouts, cells, model, img.shape[:2])
+                        _log(f"Channel '{name}': flat-field corrected (per image).",
+                             color="gray")
+                    else:
+                        _log(f"Channel '{name}': flat-field skipped — too little "
+                             f"background to fit a field.", color="orange")
                 for c in cells:
                     c.setdefault("fl", {})[name] = readouts.get(c.get("id"))
                 vals = [v for v in readouts.values() if v == v]  # drop NaN
@@ -4968,6 +4991,12 @@ def main():
         btn_load_fl.clicked.connect(_on_load_fl)
         btn_rotate_fl.clicked.connect(_on_rotate_fl)
         btn_compute_readouts.clicked.connect(_on_compute_readouts)
+        # Toggling flat-field re-runs the readouts (units change), but only once
+        # cells + an FL stack are actually loaded — otherwise it's a no-op.
+        chk_flatfield.toggled.connect(
+            lambda _=None: _on_compute_readouts()
+            if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
+            else None)
 
         # ---- Run button + status log ----------------------------------------
         btn_run = QPushButton("Run pipeline")

@@ -208,6 +208,64 @@ def test_gate_rank_direction_matches_cap():
     assert fl.gate_rank_direction(gates, "ch0:missing") == "highest"   # safe default
 
 
+# ---- per-image flat-field correction --------------------------------------
+
+def _gradient_scene():
+    """Image with a multiplicative left->right gradient plus 6 'cells' of one
+    true intensity scattered across the field. Returns img, cell_mask, cells."""
+    H, W = 240, 360
+    yy, xx = np.mgrid[0:H, 0:W].astype(float)
+    g = 1.0 + 0.8 * (xx / (W - 1))          # gain field 1.0 (left) -> 1.8 (right)
+    off = 150.0
+    img = 1000.0 * g + off                  # background rides the gradient
+    cell_mask = np.zeros((H, W), bool); cells = []
+    for k, (cy, cx) in enumerate(
+            [(60, 40), (60, 180), (60, 320), (180, 40), (180, 180), (180, 320)], 1):
+        sl = (slice(cy - 12, cy + 12), slice(cx - 12, cx + 12))
+        img[sl] = 6000.0 * g[sl] + off      # same TRUE cell intensity everywhere
+        cell_mask[sl] = True
+        cells.append({"id": k, "x": float(cx), "y": float(cy),
+                      "outline": [[cx-12, cy-12], [cx+12, cy-12],
+                                  [cx+12, cy+12], [cx-12, cy+12]]})
+    return img, cell_mask, cells
+
+
+def _cv(d):
+    v = np.array([x for x in d.values()], dtype=float)
+    return float(v.std() / v.mean())
+
+
+def test_flatfield_flattens_cell_readouts():
+    img, mask, cells = _gradient_scene()
+    raw = fl.compute_cell_readouts(cells, img)
+    assert _cv(raw) > 0.15                                   # raw shows the gradient
+    model = fl.estimate_flatfield(img, cell_mask=mask, order=2, grid=12, stride=1)
+    assert model["ok"]
+    corr = fl.correct_readouts(raw, cells, model, img.shape[:2])
+    assert _cv(corr) < 0.03                                  # corrected ~uniform
+    assert _cv(corr) < _cv(raw) * 0.3                        # big improvement
+
+
+def test_flatfield_robust_without_cell_mask():
+    # Even without masking cells, per-tile MEDIAN rejects the cell minority, so
+    # the field is still recovered (this is why robust sampling > dense sampling).
+    img, _mask, cells = _gradient_scene()
+    raw = fl.compute_cell_readouts(cells, img)
+    model = fl.estimate_flatfield(img, cell_mask=None, order=2, grid=12, stride=1)
+    corr = fl.correct_readouts(raw, cells, model, img.shape[:2])
+    assert _cv(corr) < 0.06 < _cv(raw)
+
+
+def test_flatfield_not_ok_passes_through():
+    # No fittable background (all one value, tiny) -> model not ok -> readouts kept.
+    img = np.zeros((20, 20), np.float32)
+    cells = [{"id": 1, "x": 5, "y": 5, "outline": [[3, 3], [7, 3], [7, 7], [3, 7]]}]
+    raw = {1: 123.0}
+    model = fl.estimate_flatfield(img, order=2, grid=4, stride=1)
+    assert not model["ok"]
+    assert fl.correct_readouts(raw, cells, model, img.shape) == {1: 123.0}
+
+
 def test_collapse_single_stain_max_projection():
     a = np.array([[[1, 9], [3, 4]],
                   [[7, 2], [8, 0]]], dtype=np.uint16)   # (2, 2, 2)
