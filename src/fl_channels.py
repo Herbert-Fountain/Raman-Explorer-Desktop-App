@@ -251,3 +251,14 @@ def cap_gate_targets(cells, gates, targets):
 
         out[label] = sorted(ids, key=_key, reverse=descending)[:cap]
     return out
+
+
+def gate_rank_direction(gates, label):
+    """Return "highest" or "lowest": which end of the gated FL channel the top-N
+    cap keeps for target ``label`` (``f'{chan}:{name}'``). Mirrors
+    :func:`cap_gate_targets` — the lowest band keeps its lowest-FL cells; every
+    higher band (and an unknown group) keeps its highest-FL cells."""
+    chan, _, name = str(label).partition(":")
+    groups = (gates.get(chan) or {}).get("groups") or []
+    gi = next((k for k, gg in enumerate(groups) if gg.get("name") == name), None)
+    return "lowest" if gi == 0 else "highest"

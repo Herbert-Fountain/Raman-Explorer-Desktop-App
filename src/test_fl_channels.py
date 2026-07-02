@@ -201,6 +201,13 @@ def test_cap_missing_fl_not_preferentially_kept():
     assert capped["ch0:positive"] == [1, 2]          # id 3 (no FL) dropped
 
 
+def test_gate_rank_direction_matches_cap():
+    gates = _gates_ch0(t=50)
+    assert fl.gate_rank_direction(gates, "ch0:negative") == "lowest"   # below line
+    assert fl.gate_rank_direction(gates, "ch0:positive") == "highest"  # above line
+    assert fl.gate_rank_direction(gates, "ch0:missing") == "highest"   # safe default
+
+
 def test_collapse_single_stain_max_projection():
     a = np.array([[[1, 9], [3, 4]],
                   [[7, 2], [8, 0]]], dtype=np.uint16)   # (2, 2, 2)

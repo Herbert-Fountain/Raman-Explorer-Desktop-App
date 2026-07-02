@@ -8771,8 +8771,13 @@ def main():
                 for lbl, ids in targets.items():
                     name = lbl.split(":")[-1]
                     n_all = len(ids); n_cap = len(capped.get(lbl, ids))
-                    parts.append(f"{name} (top {n_cap} of {n_all})"
-                                 if n_cap < n_all else f"{name} ({n_all})")
+                    if n_cap < n_all:
+                        # "highest N" (above-line gate) vs "lowest N" (below-line
+                        # gate) — spell out the direction the cap actually ranks by.
+                        direction = _flce.gate_rank_direction(gates, lbl)
+                        parts.append(f"{name} ({direction} {n_cap} of {n_all})")
+                    else:
+                        parts.append(f"{name} ({n_all})")
                 where = ("one combined file" if chk_combine.isChecked()
                          else "one WITec list per group")
                 lbl_export.setText("Will export: " + ", ".join(parts)

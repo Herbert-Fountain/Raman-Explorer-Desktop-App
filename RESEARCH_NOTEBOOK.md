@@ -63,6 +63,12 @@ than the group exports all, and a missing-FL cell is never preferentially kept
 (extremes-of-FL ranking; caps folded into the existing Export button; caps
 persisted in the gate config).
 
+*Follow-up (same day):* the export-preview wording said "top N", which is
+ambiguous when the two gates rank in opposite directions. It now spells out the
+direction the cap actually uses — e.g. "negative (lowest 100 of 2121), positive
+(highest 100 of 320)" — via a shared `fl_channels.gate_rank_direction` helper so
+the label can't drift from `cap_gate_targets`. Wording only.
+
 ---
 
 ## 2026-07-01 — Explore scatter: Cell Count histogram now scales its count axis to the data
