@@ -13,6 +13,62 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — FL viability tools: local flat-field, log axis, and an honest limit
+
+**Motivation.** Continuing the LIVE/DEAD Fixable Blue work: the first flat-field
+(a global quadratic surface) removed the smooth illumination gradient but left a
+~15% patchy residual, and the live/dead populations still didn't separate on the
+scatter. This entry adds a better field estimator and a flow-style log view, and
+records the scientific conclusion.
+
+**What was implemented.**
+- **Local flat-field method (now the default).** `fl_channels.estimate_flatfield`
+  gained `method="local"`: instead of a low-order polynomial it builds a smoothed
+  **background map** — clean background pixels (cells, saturation and darkest
+  debris excluded) filled outward to the nearest clean value and Gaussian-smoothed
+  — which follows *patchy / multi-directional* non-uniformity a global surface
+  can't. Measured on the real image, local flattens the background CV from 32.6%
+  (raw) / 15.6% (polynomial) to ~4%, and the bright-signal CV to ~12%. The
+  polynomial (`method="polynomial"`) is retained as a "smooth" option. A method
+  dropdown sits under the Flat-field checkbox in Targeting Setup. Still purely
+  multiplicative (divide), off by default.
+- **Log fluorescence axis (Explore).** A "Log fluorescence axis" toggle shows the
+  FL axis on a log scale, like a flow-cytometry viability plot. pyqtgraph's
+  `ScatterPlotItem` / `BarGraphItem` don't self-log, so the data is log10'd in
+  code and `setLogMode` is used only to relabel the axis as 10^x; non-positive /
+  NaN readouts (e.g. cells over black debris) are masked so they can't send the
+  range to ±infinity; the gate line and gating convert between linear and log.
+- **Loading indicator + persistence.** Computing readouts shows a busy dialog. (A
+  background-threaded version was tried and reverted — numpy + matplotlib.path +
+  scipy on a Qt worker thread segfaulted the process; the compute now runs on the
+  main thread behind the dialog, which is stable.) The flat-field on/off + method
+  are saved in the session manifest and restored (signals blocked so restore
+  doesn't recompute).
+- **UI fixes.** Per-gate export "max" caps became empty-by-default editable text
+  fields (a spinbox can't render blank); the Targeting flat-field row was split
+  onto two lines so it no longer overflows the narrow left panel.
+
+**Methodological conclusion (the scientifically important part).** With local
+flat-field + the log view, the illumination gradient is essentially removed and
+the distribution is readable — but the dead population remains a **continuous
+bright tail, not a bimodal shoulder**. This is consistent with the biology and
+acquisition: LIVE/DEAD Fixable Blue on a mostly-live pHDF culture, with modest
+live-vs-background contrast (~1.2×) and **no dead-cell control**, genuinely gives
+one population with a tail. Flat-field correction and log scaling improve QC and
+cross-field comparability; they do **not** manufacture a clean live/dead split
+that the data doesn't contain. A defensible threshold needs a dead control (heat-
+or ethanol-killed coverslip imaged identically); absent that, the gate is a
+judgment call anchored on cell morphology in the bright-field overlay. None of
+this changes any computed value unless the user turns the correction on.
+
+**Verification.** `py_compile` clean; `src/test_fl_channels.py` 39/39 (adds tests
+for the local method and that per-tile medians recover the field even without a
+cell mask). Log-axis ranges and the edge-case (0-valued cells) were checked
+headlessly to confirm no ±infinity blowup. Build confirmed stable in the app
+(flat-field compute no longer crashes).
+
+---
+
 ## 2026-07-02 — Optional per-image flat-field correction of per-cell fluorescence
 
 **Motivation.** A LIVE/DEAD Fixable Blue experiment on fibroblasts wasn't

@@ -235,15 +235,27 @@ def _cv(d):
     return float(v.std() / v.mean())
 
 
-def test_flatfield_flattens_cell_readouts():
+def test_flatfield_polynomial_flattens_cell_readouts():
     img, mask, cells = _gradient_scene()
     raw = fl.compute_cell_readouts(cells, img)
     assert _cv(raw) > 0.15                                   # raw shows the gradient
-    model = fl.estimate_flatfield(img, cell_mask=mask, order=2, grid=12, stride=1)
-    assert model["ok"]
+    model = fl.estimate_flatfield(img, cell_mask=mask, method="polynomial",
+                                  order=2, grid=12, stride=1)
+    assert model["ok"] and model["method"] == "polynomial"
     corr = fl.correct_readouts(raw, cells, model, img.shape[:2])
     assert _cv(corr) < 0.03                                  # corrected ~uniform
     assert _cv(corr) < _cv(raw) * 0.3                        # big improvement
+
+
+def test_flatfield_local_flattens_cell_readouts():
+    img, mask, cells = _gradient_scene()
+    raw = fl.compute_cell_readouts(cells, img)
+    model = fl.estimate_flatfield(img, cell_mask=mask, method="local",
+                                  stride=1, sigma=25)
+    assert model["ok"] and model["method"] == "local"
+    corr = fl.correct_readouts(raw, cells, model, img.shape[:2])
+    assert _cv(corr) < 0.04                                  # local map flattens too
+    assert _cv(corr) < _cv(raw) * 0.3
 
 
 def test_flatfield_robust_without_cell_mask():
@@ -251,7 +263,8 @@ def test_flatfield_robust_without_cell_mask():
     # the field is still recovered (this is why robust sampling > dense sampling).
     img, _mask, cells = _gradient_scene()
     raw = fl.compute_cell_readouts(cells, img)
-    model = fl.estimate_flatfield(img, cell_mask=None, order=2, grid=12, stride=1)
+    model = fl.estimate_flatfield(img, cell_mask=None, method="polynomial",
+                                  order=2, grid=12, stride=1)
     corr = fl.correct_readouts(raw, cells, model, img.shape[:2])
     assert _cv(corr) < 0.06 < _cv(raw)
 
@@ -261,7 +274,7 @@ def test_flatfield_not_ok_passes_through():
     img = np.zeros((20, 20), np.float32)
     cells = [{"id": 1, "x": 5, "y": 5, "outline": [[3, 3], [7, 3], [7, 7], [3, 7]]}]
     raw = {1: 123.0}
-    model = fl.estimate_flatfield(img, order=2, grid=4, stride=1)
+    model = fl.estimate_flatfield(img, method="polynomial", order=2, grid=4, stride=1)
     assert not model["ok"]
     assert fl.correct_readouts(raw, cells, model, img.shape) == {1: 123.0}
 

@@ -4580,14 +4580,31 @@ def main():
         btn_compute_readouts.setToolTip("For each intensity channel, compute each "
                                         "cell's mean intensity inside its outline.")
         grp_fl_layout.addWidget(btn_compute_readouts)
-        chk_flatfield = QCheckBox("Flat-field correct (per image)")
+        chk_flatfield = QCheckBox("Flat-field correct")
         chk_flatfield.setToolTip(
-            "Correct uneven excitation/illumination across the field before "
-            "computing per-cell intensity. Estimates a smooth background field "
-            "from THIS image (cells excluded) and divides it out, so the same "
-            "stain reads the same everywhere. Off = raw pixel means. Toggling "
-            "recomputes; a threshold set in raw units won't match corrected units.")
+            "Per-image correction of uneven excitation/illumination across the "
+            "field before "
+            "computing per-cell intensity. Estimates a background field from THIS "
+            "image (cells excluded) and divides it out, so the same stain reads "
+            "the same everywhere. Off = raw pixel means. Toggling recomputes; a "
+            "threshold set in raw units won't match corrected units.")
         grp_fl_layout.addWidget(chk_flatfield)
+        ff_method_combo = QComboBox()
+        ff_method_combo.addItem("local (patchy)", "local")
+        ff_method_combo.addItem("smooth (poly)", "polynomial")
+        ff_method_combo.setToolTip(
+            "local = smoothed background map, follows patchy / multi-directional "
+            "non-uniformity (recommended); smooth = one low-order global surface "
+            "(removes only a smooth gradient).")
+        ff_method_combo.setMaximumWidth(150)
+        # Method on its own indented line so the checkbox + a wide combo don't
+        # exceed the narrow left panel (which would force a horizontal scrollbar
+        # and clip every row).
+        _ffm_row = QWidget(); _ffm_l = QHBoxLayout(_ffm_row)
+        _ffm_l.setContentsMargins(18, 0, 0, 0)
+        _ffm_l.addWidget(QLabel("method:")); _ffm_l.addWidget(ff_method_combo)
+        _ffm_l.addStretch(1)
+        grp_fl_layout.addWidget(_ffm_row)
         lbl_readouts = QLabel("readouts not computed yet")
         lbl_readouts.setStyleSheet("color: gray;")
         grp_fl_layout.addWidget(lbl_readouts)
@@ -4867,37 +4884,53 @@ def main():
             if stack is None:
                 _log("Load an FL tiff first.", color="red")
                 return
-            n_done = 0
-            for ch in _state["fl"]["channels"]:
-                if ch["mode_w"].currentText() != "intensity":
-                    continue
-                name = ch["name_w"].text().strip() or f"ch{ch['index']}"
-                img = stack[ch["index"]]
-                readouts = _flc.compute_cell_readouts(cells, img)
-                if chk_flatfield.isChecked():
-                    # Per-image flat-field: estimate a smooth illumination field
-                    # from THIS channel's background (cells excluded via the
-                    # segmentation mask) and divide it out of each cell's readout.
-                    labels = _state.get("labels")
-                    cmask = (labels > 0) if labels is not None else None
-                    model = _flc.estimate_flatfield(img, cell_mask=cmask)
-                    if model.get("ok"):
-                        readouts = _flc.correct_readouts(
-                            readouts, cells, model, img.shape[:2])
-                        _log(f"Channel '{name}': flat-field corrected (per image).",
-                             color="gray")
-                    else:
-                        _log(f"Channel '{name}': flat-field skipped — too little "
-                             f"background to fit a field.", color="orange")
-                for c in cells:
-                    c.setdefault("fl", {})[name] = readouts.get(c.get("id"))
-                vals = [v for v in readouts.values() if v == v]  # drop NaN
-                if vals:
-                    _log(f"Channel '{name}': readout range "
-                         f"[{min(vals):.1f}, {max(vals):.1f}] over {len(vals)} cells.")
-                n_done += 1
-            if n_done == 0:
+            if _state.get("_readouts_running"):
+                return                                   # ignore re-entrant calls
+            chans = [(ch["index"],
+                      ch["name_w"].text().strip() or f"ch{ch['index']}")
+                     for ch in _state["fl"]["channels"]
+                     if ch["mode_w"].currentText() == "intensity"]
+            if not chans:
                 _log("No intensity channels configured.", color="red")
+                return
+            # Computed on the MAIN thread on purpose. A background-threaded version
+            # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
+            # worker thread isn't reliably safe and can segfault (no catchable
+            # error). The busy dialog is shown + painted first so there is still a
+            # visible indicator; the window may read "busy" during a long compute.
+            flatfield_on = chk_flatfield.isChecked()
+            method = ff_method_combo.currentData() or "local"
+            labels = _state.get("labels")
+            cmask = (labels > 0) if labels is not None else None
+            _state["_readouts_running"] = True
+            _show_loading("Computing per-cell readouts …")
+            try:
+                for idx, name in chans:
+                    img = stack[idx]
+                    readouts = _flc.compute_cell_readouts(cells, img)
+                    if flatfield_on:
+                        model = _flc.estimate_flatfield(
+                            img, cell_mask=cmask, method=method)
+                        if model.get("ok"):
+                            readouts = _flc.correct_readouts(
+                                readouts, cells, model, img.shape[:2])
+                            _log(f"Channel '{name}': flat-field corrected "
+                                 "(per image).", color="gray")
+                        else:
+                            _log(f"Channel '{name}': flat-field skipped — too "
+                                 "little background.", color="orange")
+                    for c in cells:
+                        c.setdefault("fl", {})[name] = readouts.get(c.get("id"))
+                    vals = [v for v in readouts.values() if v == v]  # drop NaN
+                    if vals:
+                        _log(f"Channel '{name}': readout range "
+                             f"[{min(vals):.1f}, {max(vals):.1f}] over "
+                             f"{len(vals)} cells.")
+            except Exception as _exc:
+                _log(f"ERROR computing readouts: {_exc}", color="red")
+            finally:
+                _state["_readouts_running"] = False
+                _hide_loading()
             _refresh_readouts_indicator()
 
         def _open_gate_dialog(ch_name):
@@ -4996,6 +5029,11 @@ def main():
         chk_flatfield.toggled.connect(
             lambda _=None: _on_compute_readouts()
             if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
+            else None)
+        ff_method_combo.currentIndexChanged.connect(
+            lambda _=None: _on_compute_readouts()
+            if (chk_flatfield.isChecked() and _state.get("mosaic_cells")
+                and _state["fl"].get("stack") is not None)
             else None)
 
         # ---- Run button + status log ----------------------------------------
@@ -6737,6 +6775,8 @@ def main():
                 "fl_color": fl_color_combo.currentText(),
                 "fl_opacity": int(sld_fl_opacity.value()),
                 "bc": {"bf": list(_bc_vals["bf"]), "fl": list(_bc_vals["fl"])},
+                "flatfield": bool(chk_flatfield.isChecked()),
+                "flatfield_method": ff_method_combo.currentData() or "local",
             }
 
             manifest = {
@@ -7232,6 +7272,18 @@ def main():
                     tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
                     if tgl_fl.isEnabled():
                         tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
+                    # Flat-field setting — block signals so restoring it doesn't
+                    # kick off a recompute (the readouts already came back from
+                    # mosaic_cells.csv).
+                    _ffi = ff_method_combo.findData(
+                        _disp.get("flatfield_method", "local"))
+                    ff_method_combo.blockSignals(True)
+                    if _ffi >= 0:
+                        ff_method_combo.setCurrentIndex(_ffi)
+                    ff_method_combo.blockSignals(False)
+                    chk_flatfield.blockSignals(True)
+                    chk_flatfield.setChecked(bool(_disp.get("flatfield", False)))
+                    chk_flatfield.blockSignals(False)
                     _on_bc_target_changed()
                     _apply_bc()
                     _on_toggle_layers()
@@ -7953,6 +8005,18 @@ def main():
         _thr_line.setVisible(False)
         scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
+        chk_log_fl = QCheckBox("Log fluorescence axis")
+        chk_log_fl.setToolTip(
+            "Show the fluorescence axis on a LOG scale (like flow cytometry), so a "
+            "dim live population with a bright dead tail reads more clearly. "
+            "Display + gate-line only — the underlying values are unchanged.")
+        right_l.addWidget(chk_log_fl)
+
+        def _fl_log_x():
+            return chk_log_fl.isChecked() and _axis_state["x"] == "fluor"
+
+        def _fl_log_y():
+            return chk_log_fl.isChecked() and _axis_state["y"] == "fluor"
 
         # Gating + grouping (NovoCyte-style polygon gate on the scatter).
         btn_gate = QPushButton("Polygon Gate")
@@ -7973,28 +8037,56 @@ def main():
         fl_box_l = QVBoxLayout(fl_box)
         fl_combo = QComboBox()
         fl_box_l.addWidget(_row(QLabel("Channel:"), fl_combo))
-        from qtpy.QtWidgets import QSpinBox as _QSpinBox
+        from qtpy.QtGui import QIntValidator as _QIntVal
 
         def _mk_limit(tip):
-            sb = _QSpinBox(); sb.setRange(0, 1000000); sb.setMaximumWidth(72)
-            sb.setSpecialValueText("all")      # value 0 shows as "all" (no cap)
-            sb.setToolTip(tip)
-            return sb
-        neg_name_w = QLineEdit("negative"); neg_name_w.setMaximumWidth(120)
+            # A QLineEdit (not a spinbox) so it can be genuinely EMPTY by default —
+            # empty = no cap, shown as a faint "all" placeholder. (A QSpinBox can't
+            # render blank; the stage-coordinate boxes use QLineEdit for the same
+            # reason.)
+            le = QLineEdit(); le.setMaximumWidth(56)
+            le.setValidator(_QIntVal(0, 1000000, le))
+            le.setPlaceholderText("all"); le.setToolTip(tip)
+            return le
+
+        def _limit_val(w):
+            t = w.text().strip()
+            try:
+                return int(t) if t else 0            # empty → 0 → no cap
+            except ValueError:
+                return 0
+
+        def _set_limit(w, n):
+            try:
+                n = int(n or 0)
+            except (TypeError, ValueError):
+                n = 0
+            w.blockSignals(True)
+            w.setText(str(n) if n > 0 else "")       # 0 → blank
+            w.blockSignals(False)
+
+        def _gate_row(lbl, name_w, excl_w, tgt_w, limit_w):
+            w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0)
+            h.addWidget(QLabel(lbl)); h.addWidget(name_w)
+            h.addWidget(excl_w); h.addWidget(tgt_w)
+            h.addWidget(QLabel("max")); h.addWidget(limit_w)
+            h.addStretch(1)                          # trailing slack: widgets stay
+            return w                                 # left-packed, never clip right
+        neg_name_w = QLineEdit("negative"); neg_name_w.setMaximumWidth(84)
         neg_excl_w = QCheckBox("exclude"); neg_tgt_w = QCheckBox("target")
-        neg_limit_w = _mk_limit("Max cells to export from this gate (0 = all). "
+        neg_limit_w = _mk_limit("Max cells to export from this gate (blank = all). "
                                 "Ranked by fluorescence — this gate keeps its "
                                 "LOWEST-FL cells (the most confident negatives).")
-        pos_name_w = QLineEdit("positive"); pos_name_w.setMaximumWidth(120)
+        pos_name_w = QLineEdit("positive"); pos_name_w.setMaximumWidth(84)
         pos_excl_w = QCheckBox("exclude"); pos_tgt_w = QCheckBox("target")
         pos_tgt_w.setChecked(True)
-        pos_limit_w = _mk_limit("Max cells to export from this gate (0 = all). "
+        pos_limit_w = _mk_limit("Max cells to export from this gate (blank = all). "
                                 "Ranked by fluorescence — this gate keeps its "
                                 "HIGHEST-FL cells (the strongest positives).")
-        fl_box_l.addWidget(_row(QLabel("≤ line:"), neg_name_w, neg_excl_w,
-                                neg_tgt_w, QLabel("max"), neg_limit_w))
-        fl_box_l.addWidget(_row(QLabel("> line:"), pos_name_w, pos_excl_w,
-                                pos_tgt_w, QLabel("max"), pos_limit_w))
+        fl_box_l.addWidget(_gate_row("≤ line:", neg_name_w, neg_excl_w,
+                                     neg_tgt_w, neg_limit_w))
+        fl_box_l.addWidget(_gate_row("> line:", pos_name_w, pos_excl_w,
+                                     pos_tgt_w, pos_limit_w))
         chk_combine = QCheckBox("Combine gates into one file (labeled)")
         chk_combine.setToolTip(
             "Write BOTH targeted gates into a SINGLE WITec point list — each point "
@@ -8276,6 +8368,15 @@ def main():
             scatter (no count axis) uses pyqtgraph's generic autoRange. Explicit
             ranges are used for the histogram because generic autoRange can be
             polluted by a leftover threshold line sitting at a large FL value."""
+            # In log-FL mode the metric axis is logarithmic, so the explicit
+            # linear ranges below don't apply — let pyqtgraph fit both axes.
+            if chk_log_fl.isChecked() and (
+                    _axis_state["x"] == "fluor" or _axis_state["y"] == "fluor"):
+                try:
+                    scat_plot.getViewBox().autoRange()
+                except Exception:
+                    pass
+                return
             try:
                 ca = _hist_fit.get("count_axis")
                 if ca == "y":
@@ -8331,6 +8432,13 @@ def main():
             yl, yv = _axis_values(yk)
             x_count = (xk == "cell_count")
             y_count = (yk == "cell_count")
+            # Log-scale the fluorescence axis when requested (flow-cytometry view).
+            # Also disable the SI prefix on a logged axis — a log axis + autoSIPrefix
+            # renders nonsense like "x1e+27".
+            _lx, _ly = _fl_log_x(), _fl_log_y()
+            scat_plot.setLogMode(x=_lx, y=_ly)
+            scat_plot.getAxis('bottom').enableAutoSIPrefix(not _lx)
+            scat_plot.getAxis('left').enableAutoSIPrefix(not _ly)
 
             if x_count and y_count:                     # degenerate
                 _scat.setData([], []); _scat_top.setData([], [])
@@ -8344,21 +8452,34 @@ def main():
                 metric_label, vals = (yl, yv) if x_count else (xl, xv)
                 _scat.setData([], []); _scat_top.setData([], [])
                 v = vals[_np.isfinite(vals)] if vals is not None else _np.array([])
+                metric_is_x = y_count                   # vertical hist → metric on X
+                mlog = _fl_log_x() if metric_is_x else _fl_log_y()
                 counts = centers = None
-                m_lo, m_hi, cnt_hi = 0.0, 1.0, 1.0
+                m_lo, m_hi, cnt_hi, span = 0.0, 1.0, 1.0, 1.0
                 if v.size:
-                    counts, edges = _np.histogram(v, bins=20)
-                    centers = (edges[:-1] + edges[1:]) / 2.0
-                    span = float(edges[1] - edges[0]) * 0.9
-                    m_lo, m_hi = float(edges[0]), float(edges[-1])
-                    cmax = float(counts.max())
-                    # A little headroom above the tallest bar; never 0-tall.
-                    cnt_hi = cmax * 1.08 if cmax > 0 else 1.0
-                if y_count:
-                    # Count on Y → VERTICAL bars: metric on X, count on Y.
+                    if mlog:            # bin in LOG10 space: the bar item doesn't
+                                        # self-log, so we work in log10 units and let
+                                        # setLogMode just relabel the axis as 10^x.
+                        vp = v[v > 0]
+                        if vp.size:
+                            lo = float(_np.log10(vp.min()))
+                            hi = max(float(_np.log10(vp.max())), lo + 1e-3)
+                            edges = _np.linspace(lo, hi, 21)
+                            counts, edges = _np.histogram(_np.log10(vp), bins=edges)
+                    else:
+                        counts, edges = _np.histogram(v, bins=20)
+                    if counts is not None and counts.size:
+                        centers = (edges[:-1] + edges[1:]) / 2.0
+                        span = float(edges[1] - edges[0]) * 0.9
+                        m_lo, m_hi = float(edges[0]), float(edges[-1])
+                        cmax = float(counts.max())
+                        cnt_hi = cmax * 1.08 if cmax > 0 else 1.0   # headroom
+                _brush = _pg.mkBrush(90, 90, 90, 200)
+                if metric_is_x:
+                    # VERTICAL bars: metric on X, count on Y (height).
                     if counts is not None:
                         _hist.setOpts(x=centers, height=counts.astype(float),
-                                      width=span, brush=_pg.mkBrush(90, 90, 90, 200))
+                                      width=span, brush=_brush)
                     else:
                         _hist.setOpts(x=[], height=[], width=0)
                     _hist.setVisible(True); _hist_h.setVisible(False)
@@ -8367,15 +8488,12 @@ def main():
                     scat_plot.setLabel('bottom', metric_label)
                     scat_plot.setLabel('left', "Cell Count")
                 else:
-                    # Count on X → HORIZONTAL bars: the metric STAYS on the Y axis
-                    # (what the user asked by keeping it there) and the bars grow
-                    # rightward in cell count. This also keeps the fluorescence gate
-                    # line — horizontal on the Y axis — correctly splitting the
-                    # histogram.
+                    # HORIZONTAL bars: metric on Y, count on X. Metric stays on Y so
+                    # the horizontal gate line still splits it.
                     if counts is not None:
                         _hist_h.setOpts(x0=_np.zeros_like(counts, dtype=float),
                                         x1=counts.astype(float), y=centers,
-                                        height=span, brush=_pg.mkBrush(90, 90, 90, 200))
+                                        height=span, brush=_brush)
                     else:
                         _hist_h.setOpts(x0=[], x1=[], y=[], height=0)
                     _hist.setVisible(False); _hist_h.setVisible(True)
@@ -8393,14 +8511,26 @@ def main():
             if xv is None or yv is None:
                 _scat.setData([], []); _scat_top.setData([], [])
                 return
-            _scat.setData(xv, yv, data=list(art["ids"]), brush=_point_brushes(True))
+            # A ScatterPlotItem does NOT self-log, so on a log axis we log10 the
+            # data ourselves (setLogMode only relabels the axis as 10^x).
+            # Non-positive values → NaN (skipped for BOTH drawing and range) while
+            # keeping length/alignment with ids + brushes.
+            def _axlog(a):
+                arr = _np.asarray(a, dtype=float)
+                out = _np.full(arr.shape, _np.nan)
+                p = arr > 0
+                out[p] = _np.log10(arr[p])
+                return out
+            xs_ = _axlog(xv) if _lx else xv
+            ys_ = _axlog(yv) if _ly else yv
+            _scat.setData(xs_, ys_, data=list(art["ids"]), brush=_point_brushes(True))
             # Draw the selected / gated point(s) again on the TOP layer so they
             # are never hidden behind other dots.
             sel = _gated if _gated else (
                 {int(_sel["cid"])} if _sel["cid"] is not None else set())
             if sel:
                 m = _np.array([int(c) in sel for c in art["ids"]])
-                _scat_top.setData(xv[m], yv[m])
+                _scat_top.setData(_np.asarray(xs_)[m], _np.asarray(ys_)[m])
             else:
                 _scat_top.setData([], [])
 
@@ -8595,11 +8725,11 @@ def main():
                 {"name": neg_name_w.text().strip() or "negative",
                  "exclude": neg_excl_w.isChecked(),
                  "target": neg_tgt_w.isChecked(),
-                 "limit": int(neg_limit_w.value())},   # 0 = export all
+                 "limit": _limit_val(neg_limit_w)},    # 0 = export all
                 {"name": pos_name_w.text().strip() or "positive",
                  "exclude": pos_excl_w.isChecked(),
                  "target": pos_tgt_w.isChecked(),
-                 "limit": int(pos_limit_w.value())},
+                 "limit": _limit_val(pos_limit_w)},
             ]}}
 
         def _apply_threshold(finalize=False):
@@ -8612,6 +8742,8 @@ def main():
             if yv is None:
                 return
             t = float(_thr_line.value())
+            if _fl_log_y():                              # line is in log10 units
+                t = 10.0 ** t
             ids = _np.asarray(art["ids"])
             yv = _np.asarray(yv, dtype=float)
             finite = _np.isfinite(yv)
@@ -8656,11 +8788,7 @@ def main():
                     _w.blockSignals(False)
                 for _w, _lim in ((neg_limit_w, groups[0].get("limit")),
                                  (pos_limit_w, groups[1].get("limit"))):
-                    try:
-                        _lim = int(_lim or 0)
-                    except (TypeError, ValueError):
-                        _lim = 0
-                    _w.blockSignals(True); _w.setValue(_lim); _w.blockSignals(False)
+                    _set_limit(_w, _lim)
             try:
                 return float(g["thresholds"][0])
             except (TypeError, ValueError, IndexError):
@@ -8677,12 +8805,16 @@ def main():
                 _thr_line.setVisible(False); return
             saved = _load_gate_into_ui()
             if saved is not None:
-                _thr_line.setValue(saved)
+                _tval = float(saved)
             else:
                 finite = _np.asarray(yv, dtype=float)
                 finite = finite[_np.isfinite(finite)]
-                if finite.size:
-                    _thr_line.setValue(float(_np.median(finite)))
+                _tval = float(_np.median(finite)) if finite.size else None
+            if _tval is not None:
+                # The line lives in the axis's coordinates — log10 when the FL
+                # axis is logged, linear otherwise.
+                _thr_line.setValue(_np.log10(_tval)
+                                   if (_fl_log_y() and _tval > 0) else _tval)
             _thr_line.setVisible(True)
             _apply_threshold(finalize=True)
 
@@ -8812,6 +8944,15 @@ def main():
         _thr_line.sigPositionChangeFinished.connect(lambda: _apply_threshold(True))
         fl_combo.currentTextChanged.connect(
             lambda _=None: (_recompute_scatter(), _position_threshold()))
+
+        def _on_log_fl_toggled(_=None):
+            # Redraw (sets log mode + re-bins), reposition the gate line into the
+            # new (log/linear) coordinates, then refit the view.
+            _recompute_scatter()
+            if _axis_state["y"] == "fluor" and art.get("fl"):
+                _position_threshold()
+            _fit_view_to_axes()
+        chk_log_fl.toggled.connect(_on_log_fl_toggled)
         def _refresh_export_summary():
             import fl_channels as _flce
             st = _targeting_shared.get("state") or {}
@@ -8863,8 +9004,8 @@ def main():
             _w.toggled.connect(
                 lambda _=None: (_write_fl_gate_config(), _refresh_export_summary()))
         for _w in (neg_limit_w, pos_limit_w):
-            _w.valueChanged.connect(
-                lambda _=None: (_write_fl_gate_config(), _refresh_export_summary()))
+            _w.editingFinished.connect(
+                lambda: (_write_fl_gate_config(), _refresh_export_summary()))
 
         def _on_combine_toggled(checked):
             # Export-time preference (not part of the gate math); stash on the

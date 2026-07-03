@@ -264,23 +264,24 @@ def gate_rank_direction(gates, label):
     return "lowest" if gi == 0 else "highest"
 
 
-def estimate_flatfield(image, cell_mask=None, order=2, grid=24, stride=4,
-                       dark_pct=2.0):
-    """Estimate a smooth multiplicative illumination field from an image's own
+def estimate_flatfield(image, cell_mask=None, method="local", order=2, grid=24,
+                       stride=4, sigma=80, dark_pct=2.0):
+    """Estimate a multiplicative illumination field from an image's own
     background, for per-image flat-field correction of uneven excitation.
 
-    Robust + spatially stratified: the field is tiled into a ``grid`` x ``grid``
-    lattice, a MEDIAN of the clean background pixels is taken per tile (rejecting
-    faint cell/ECM/debris contamination), and a low-order 2-D polynomial (default
-    quadratic) is fit to those tile medians, weighted by each tile's clean-pixel
-    count. Cells (``cell_mask``), saturated pixels, and the darkest debris are
-    excluded from the background. ``stride`` subsamples the image for the fit
-    only (the field is smooth, so a strided estimate is accurate and fast).
+    ``method``:
+      - ``"local"`` (default): a smoothed **background map** — background pixels
+        (cells/saturation/debris excluded) are filled outward to the nearest clean
+        value and Gaussian-smoothed at scale ``sigma`` (in strided px). Follows
+        *patchy / multi-directional* non-uniformity that a global surface can't.
+      - ``"polynomial"``: a low-order (``order``) 2-D polynomial fit to robust
+        per-tile background medians on a ``grid`` lattice. Smooth global trend only.
 
-    Returns a small model dict ``{ok, coeffs, terms, offset, mean, order}`` in
-    normalized coordinates (x,y -> [-1,1]); ``ok`` is False when too little
-    background exists to fit (caller should then skip correction). The continuous
-    pixel data is never modified — this only produces the correction model."""
+    Common: cells (``cell_mask``), saturated pixels and the darkest debris are
+    excluded from the background; ``stride`` subsamples for speed (the field is
+    smooth, so a strided estimate is accurate). Returns a small model dict with
+    ``ok`` False when too little background exists (caller skips correction). The
+    continuous pixel data is never modified — this only produces the model."""
     import numpy as np
     img = np.asarray(image)
     if img.ndim == 3:
@@ -297,6 +298,19 @@ def estimate_flatfield(image, cell_mask=None, order=2, grid=24, stride=4,
         cm = np.asarray(cell_mask)
         cm = cm[::stride, ::stride] if cm.shape != img.shape else cm
         usable &= ~cm.astype(bool)
+    if int(usable.sum()) < 200:
+        return {"ok": False, "offset": offset, "mean": 1.0}
+
+    if method == "local":
+        from scipy import ndimage as _ndi
+        ind = _ndi.distance_transform_edt(~usable, return_distances=False,
+                                          return_indices=True)
+        filled = img[tuple(ind)]              # nearest clean-background value
+        field = _ndi.gaussian_filter(filled.astype(np.float32), float(sigma))
+        return {"ok": True, "method": "local", "map": field,
+                "stride": int(stride), "offset": offset,
+                "mean": max(float(np.mean(field)), 1e-6)}
+
     ys = np.linspace(0, H, grid + 1).astype(int)
     xs = np.linspace(0, W, grid + 1).astype(int)
     px, py, pv, pw = [], [], [], []
@@ -319,16 +333,23 @@ def estimate_flatfield(image, cell_mask=None, order=2, grid=24, stride=4,
     A = np.column_stack([(nx ** i) * (ny ** j) for (i, j) in terms]) * w[:, None]
     coeffs, *_ = np.linalg.lstsq(A, pv * w, rcond=None)
     mean = float(np.average(pv, weights=w ** 2))
-    return {"ok": True, "coeffs": coeffs, "terms": terms,
+    return {"ok": True, "method": "polynomial", "coeffs": coeffs, "terms": terms,
             "offset": offset, "mean": max(mean, 1e-6), "order": order}
 
 
 def flatfield_divisor(model, x, y, shape, floor=0.2):
     """The normalized correction divisor at image point (x, y) for a model from
-    :func:`estimate_flatfield`. Clamped to ``floor`` so the dim corner can't blow
-    up noise. Returns 1.0 for a not-ok model (no correction)."""
+    :func:`estimate_flatfield` (either method). Clamped to ``floor`` so the dim
+    corner can't blow up noise. Returns 1.0 for a not-ok model (no correction)."""
     if not model or not model.get("ok"):
         return 1.0
+    if model.get("method") == "local":
+        m = model["map"]; s = model["stride"]
+        yi = int(round(float(y) / s)); xi = int(round(float(x) / s))
+        yi = 0 if yi < 0 else (m.shape[0] - 1 if yi >= m.shape[0] else yi)
+        xi = 0 if xi < 0 else (m.shape[1] - 1 if xi >= m.shape[1] else xi)
+        d = float(m[yi, xi]) / model["mean"]
+        return d if d > floor else floor
     H, W = int(shape[0]), int(shape[1])
     nx = (float(x) / max(W - 1, 1)) * 2 - 1
     ny = (float(y) / max(H - 1, 1)) * 2 - 1
