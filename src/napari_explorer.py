@@ -7826,7 +7826,10 @@ def main():
                 # Cap each targeted group to its per-gate 'limit' (top-N by the
                 # extremes-of-FL rule) before writing anything.
                 g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
-                combine = bool((_state.get("fl") or {}).get("combine_export"))
+                # Default True: one combined labeled file (matches the Explore
+                # checkbox, which now defaults checked). Only an explicit uncheck
+                # sets this False.
+                combine = bool((_state.get("fl") or {}).get("combine_export", True))
                 if combine:
                     # ONE labeled file: every targeted gate, each point prefixed
                     # by its group so both populations are captured/labeled in one
@@ -8349,6 +8352,7 @@ def main():
             "name-prefixed by its group (e.g. ch0_positive_cell42) so you can "
             "capture and label both populations in one run. Off = one file per "
             "group.")
+        chk_combine.setChecked(True)   # default: one combined, labeled file
         fl_box_l.addWidget(chk_combine)
         fl_count_lbl = QLabel("—")
         fl_box_l.addWidget(fl_count_lbl)
@@ -9240,6 +9244,33 @@ def main():
                 lbl_export.setText("No group marked 'target' — would export all "
                                    f"{len(cells)} gated-in cell(s) to one list.")
 
+        def _reveal_path(p):
+            """Open the OS file browser at `p`'s folder, selecting the file if it
+            exists — so the freshly-exported point list is easy to find. Returns
+            the folder that was opened (or None)."""
+            import os as _osr, sys as _sysr, subprocess as _spr
+            try:
+                p = _osr.path.abspath(p)
+                folder = p if _osr.path.isdir(p) else _osr.path.dirname(p)
+                if _sysr.platform.startswith("win"):
+                    if _osr.path.isfile(p):
+                        # explorer needs the odd `/select,"<path>"` form with the
+                        # path attached to the comma (no space) — the single-string
+                        # form is the reliable one. explorer returns a non-zero
+                        # exit code even on success, so we don't check it.
+                        _spr.Popen(f'explorer /select,"{_osr.path.normpath(p)}"')
+                    else:
+                        _osr.startfile(folder)
+                elif _sysr.platform == "darwin":
+                    _spr.Popen(["open", "-R", p] if _osr.path.exists(p)
+                               else ["open", folder])
+                else:
+                    _spr.Popen(["xdg-open", folder])
+                return folder
+            except Exception as _e:
+                print(f"[reveal] could not open output folder: {_e}", flush=True)
+                return None
+
         def _on_export_targets():
             fn = _targeting_shared.get("export_targets")
             if not callable(fn):
@@ -9249,6 +9280,14 @@ def main():
                 msg = fn()
             except Exception as exc:                  # incl. file-write failures
                 msg = f"ERROR: export failed — {exc}"
+            # On success, open the output folder (file selected) so it's easy to
+            # find, and show the full folder path in the status.
+            if not msg.startswith("ERROR"):
+                _p = (_targeting_shared.get("state") or {}).get("point_list_path")
+                if _p:
+                    _folder = _reveal_path(_p)
+                    if _folder:
+                        msg = msg + f"\nSaved in {_folder} (opened)."
             lbl_status.setText(msg)
             lbl_status.setStyleSheet("color: #b00;" if msg.startswith("ERROR")
                                      else "color: black;")

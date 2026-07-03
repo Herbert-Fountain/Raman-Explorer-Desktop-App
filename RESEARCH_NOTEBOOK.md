@@ -13,6 +13,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — WITec export: default to one combined labeled file + reveal it after writing
+
+**Motivation.** When two fluorescence gates are targeted (e.g. `ch0_negative` and
+`ch0_positive`), the exporter defaulted to writing one point-list file per group, and the
+output landed in the repo's `output/` folder, which is easy to lose track of.
+
+**What was implemented.**
+- The Explore *Combine gates into one file (labeled)* option now **defaults to on**, so the two
+  targeted populations are written to a single WITec point list with each point name-prefixed by
+  its group (e.g. `ch0_negative_cell42`, `ch0_positive_cell17`); unchecking it restores one file
+  per group. (The exporter's fallback default was also flipped to combined so the behaviour
+  matches the checkbox even before it is toggled.)
+- After a successful export the app now opens the output folder in the OS file browser (selecting
+  the file on Windows) and appends the full folder path to the status line, so the freshly
+  written list is easy to find.
+
+**Methodological note.** These are output-organization/convenience changes only — the set of
+targeted cells, their WITec stage coordinates, the per-gate top-N caps, and the convex-hull
+clipping are all unchanged. "Combined" simply places both gated populations in one labeled file
+rather than two; the labels preserve which population each point belongs to.
+
+**Verification.** `py_compile` clean; traced that `point_list_path` is set on all three export
+branches (combined / per-group / no-target) so the reveal fires in each case. The folder-open
+itself is a Windows shell action to confirm manually.
+
+---
+
 ## 2026-07-03 — Display-only BF/FL view mirroring + rotation to match the Raman objective
 
 **Motivation.** The Keyence acquires the BF/FL images with an inverted objective (imaging the
