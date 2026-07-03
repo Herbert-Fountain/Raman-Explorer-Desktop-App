@@ -4072,8 +4072,8 @@ def main():
         grp2_layout.addWidget(lbl_next_corner)
         _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
         _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
-        for _lt, _lw in (("name", 50), ("pixel", 88), ("stage X", 66),
-                         ("stage Y", 66), ("resid", 44)):
+        for _lt, _lw in (("name", 68), ("pixel", 84), ("stage X", 66),
+                         ("stage Y", 66), ("resid", 40)):
             _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
             _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
         _lm_hdr_l.addStretch(1)
@@ -5147,9 +5147,9 @@ def main():
                 row = QWidget(); rl = QHBoxLayout(row)
                 rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(4)
                 name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
-                name_w.setMaximumWidth(50)
+                name_w.setMaximumWidth(68)   # fit "TOP-RIGHT"/"BOT-RIGHT" (was 50, clipped)
                 place_w = QPushButton()
-                place_w.setMinimumWidth(88); place_w.setMaximumWidth(96)
+                place_w.setMinimumWidth(84); place_w.setMaximumWidth(88)
                 px = lm.get("pixel")
                 place_w.setText(f"{px[0]:.0f},{px[1]:.0f}" if px else "click →")
                 place_w.setToolTip("Arm this landmark, then click the image to set "
@@ -5163,7 +5163,7 @@ def main():
                 st = lm.get("stage")
                 if st:
                     x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
-                res_w = QLabel("—"); res_w.setMinimumWidth(44)
+                res_w = QLabel("—"); res_w.setMinimumWidth(40)
                 res_w.setStyleSheet("color: gray; font-size: 11px;")
                 del_w = QPushButton("✕"); del_w.setMaximumWidth(26)
                 del_w.setToolTip("Remove this landmark.")
@@ -7227,17 +7227,26 @@ def main():
 
             # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
             #    legacy corner_pixel_pts + stage_coords_um for old sessions.
-            if manifest.get("landmarks"):
-                _state["landmarks"] = _lmk.sanitize_landmarks(manifest["landmarks"])
-            else:
-                _state["landmarks"] = _lmk.corners_to_landmarks(
-                    manifest.get("corner_pixel_pts"),
-                    manifest.get("stage_coords_um"))
-            _state["active_landmark"] = None
-            _rebuild_landmark_table()
-            _redraw_corners()
-            _update_corner_ui()
-            _refresh_fit_accuracy()
+            #    Guarded: a malformed landmark record must NEVER abort the rest of
+            #    the restore (cells, gates, flat-field all come later) — mirrors
+            #    the try/except every other step already has.
+            try:
+                if manifest.get("landmarks"):
+                    _state["landmarks"] = _lmk.sanitize_landmarks(
+                        manifest["landmarks"])
+                else:
+                    _state["landmarks"] = _lmk.corners_to_landmarks(
+                        manifest.get("corner_pixel_pts"),
+                        manifest.get("stage_coords_um"))
+                _state["active_landmark"] = None
+                _rebuild_landmark_table()
+                _redraw_corners()
+                _update_corner_ui()
+                _refresh_fit_accuracy()
+            except Exception as _lme:
+                import traceback as _tb_lm
+                _tb_lm.print_exc()
+                print(f"[session] landmark restore skipped: {_lme}", flush=True)
 
             # 4. Params
             if manifest.get("pixel_size_um") is not None:

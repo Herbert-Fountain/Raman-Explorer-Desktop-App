@@ -41,6 +41,23 @@ def test_corners_to_landmarks_roundtrips_and_handles_missing():
     assert out[0]["pixel"] == [0.0, 0.0] and out[0]["stage"] == [-500.0, -1500.0]
 
 
+def test_corners_to_landmarks_handles_legacy_none_pair():
+    """Regression: the OLD session format stores a blank corner coordinate as
+    ``[None, None]`` (both spin boxes written, empty -> None), NOT a bare None.
+    corners_to_landmarks must treat that as unset, not crash on float(None).
+    This is the missing-top-right-corner case that aborted session restore."""
+    corners = [[10.0, 20.0], [5.0, 800.0], None, [1000.0, 15.0]]   # TR pixel unset
+    stage = [[-500.0, -1500.0], [-500.0, 280.0],
+             [None, None],                                          # TR stage blank
+             [1200.0, -1500.0]]
+    out = lm.corners_to_landmarks(corners, stage)                  # must NOT raise
+    assert lm.n_complete(out) == 3                                 # 3 usable, TR unset
+    assert out[2]["pixel"] is None and out[2]["stage"] is None
+    # A half-filled pair ([None, y] or [x, None]) is also treated as unset.
+    out2 = lm.corners_to_landmarks([[0, 0]], [[None, 5.0]])
+    assert out2[0]["stage"] is None
+
+
 def test_sanitize_landmarks_drops_junk():
     raw = [
         {"label": "ok", "pixel": [1, 2], "stage": [3, 4]},

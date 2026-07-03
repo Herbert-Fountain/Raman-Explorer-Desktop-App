@@ -13,6 +13,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — Fix: loading an old session with a missing corner restored only the bright-field
+
+**Motivation.** Immediately after shipping the N-landmark calibration (entry below), a
+saved session that previously held segmented cells, manual exclusions, flat-field
+correction, and FL gates came back with *only* the bright-field image on load —
+everything else was silently gone. The session in question was the very case that
+motivated the feature: a mosaic missing its top-right corner fiducial.
+
+**Root cause.** The legacy session format stores each corner's stage coordinate as a
+two-element list, using `None` for an empty spin box — so a *blank* corner reads back as
+`[None, None]`, not as a bare `None`. The new back-compat loader `corners_to_landmarks`
+guarded only against a bare `None` (`... if st is not None else None`), so `[None, None]`
+slipped through and `float(None)` raised `TypeError`. That call sat in the one session-
+restore step (the new landmark block) that lacked its own `try/except`, so the exception
+propagated to the top-level handler and aborted the whole restore *after* the bright-field
+step but *before* the cells, gates, exclusions, and flat-field steps. The visible "four
+empty corners" were just the fresh-load default left over from step 1. (Two independent
+review agents reproduced the exact throw and confirmed the save/read workers and the
+manual-exclusion round-trip were otherwise intact — the loss was entirely this abort.)
+
+**What was implemented.**
+- **Robust coordinate coercion.** Added `_coerce_pt` in `landmarks.py`: a pair coerces to
+  `[float, float]` only if both components are numeric; anything missing, `None`, or
+  non-numeric (`[None, None]`, `[x, None]`, junk) becomes an unset `None`. Both
+  `corners_to_landmarks` and `sanitize_landmarks` now use it, so a blank or half-filled
+  legacy corner loads as an incomplete landmark instead of crashing.
+- **Defense in depth.** Wrapped the landmark restore step in `try/except` (mirroring every
+  other restore step) so no future landmark-data defect can ever again abort restoration of
+  the scientifically important state (cells, exclusions, gates, flat-field). A failure now
+  prints `[session] landmark restore skipped: …` and continues.
+- **UI:** widened the landmark-table "name" column (50→68 px, with small offsets on the
+  pixel/resid columns) so the default corner labels (`TOP-RIGHT`/`BOT-RIGHT`) no longer
+  clip to `-RIGHT`.
+
+**Methodological note.** This is a data-*recovery* fix, not a data-*semantics* change:
+nothing about how coordinates, intensities, or gates are computed is altered. Its effect is
+that an old session with a missing/blank corner now restores its cells, exclusions, and
+flat-field state faithfully (the missing corner simply loads as an incomplete landmark, and
+the fit proceeds over the remaining ≥3 complete ones, exactly as the new model intends).
+
+**Verification.** Reproduced the original `TypeError` against the committed helper, then
+confirmed it is gone after the fix. Added regression test
+`test_corners_to_landmarks_handles_legacy_none_pair` (covers `[None, None]` and half-filled
+pairs); 11/11 landmark tests + 50/50 pure-logic tests pass. `py_compile` clean. The full
+GUI restore path (Qt-side) still warrants a real load of the affected `.zip` on the
+workstation, since it can't be exercised headless.
+
+---
+
 ## 2026-07-03 — Generalized fiducial calibration: N arbitrary landmarks + convex-hull trust region
 
 **Motivation.** The pixel→stage calibration was hard-wired to exactly four grid

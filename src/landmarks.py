@@ -24,6 +24,23 @@ import numpy as np
 CORNER_LABELS = ["BOT-LEFT", "TOP-LEFT", "TOP-RIGHT", "BOT-RIGHT"]
 
 
+def _coerce_pt(v):
+    """Coerce a raw coordinate pair to ``[float, float]``, or ``None`` if it is
+    missing or has any non-numeric / ``None`` component.
+
+    Legacy sessions store a *blank* corner coordinate as ``[None, None]`` (the old
+    UI always wrote both spin-box values, using ``None`` for an empty box), not as
+    a bare ``None``. A plain ``v is not None`` check therefore isn't enough — it
+    lets ``[None, None]`` through and ``float(None)`` raises. This treats any
+    incomplete/garbage pair as unset so back-compat loading never crashes."""
+    if v is None:
+        return None
+    try:
+        return [float(v[0]), float(v[1])]
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 def default_corner_landmarks():
     """Four empty landmarks labelled as the grid corners (the common start)."""
     return [{"label": lbl, "pixel": None, "stage": None} for lbl in CORNER_LABELS]
@@ -67,8 +84,8 @@ def corners_to_landmarks(corner_pixel_pts, stage_coords_um, labels=None):
         st = stg[i] if i < len(stg) else None
         out.append({
             "label": labels[i] if i < len(labels) else f"P{i + 1}",
-            "pixel": ([float(px[0]), float(px[1])] if px is not None else None),
-            "stage": ([float(st[0]), float(st[1])] if st is not None else None),
+            "pixel": _coerce_pt(px),
+            "stage": _coerce_pt(st),
         })
     return out
 
@@ -105,14 +122,9 @@ def sanitize_landmarks(raw):
     for lm in (raw or []):
         if not isinstance(lm, dict):
             continue
-        def _pt(v):
-            try:
-                return [float(v[0]), float(v[1])] if v is not None else None
-            except (TypeError, ValueError, IndexError):
-                return None
         out.append({
             "label": str(lm.get("label", "")) or f"P{len(out) + 1}",
-            "pixel": _pt(lm.get("pixel")),
-            "stage": _pt(lm.get("stage")),
+            "pixel": _coerce_pt(lm.get("pixel")),
+            "stage": _coerce_pt(lm.get("stage")),
         })
     return out
