@@ -3650,6 +3650,12 @@ def main():
             # Index of the landmark whose pixel the next image-click fills; None
             # → the first landmark still missing a pixel.
             "active_landmark": None,
+            # Display-only view mirroring (helps match the Raman objective's
+            # orientation vs the Keyence acquisition). These flip the pyqtgraph
+            # VIEW axes, not the image data, so clicks/cells/landmarks and the
+            # exported stage coordinates are unaffected.
+            "view_flip_h": False,
+            "view_flip_v": False,
         }
         # Publish the live state dict so the Explore panel can read the
         # currently loaded BF / labels / scan.
@@ -3993,6 +3999,39 @@ def main():
         tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
         tgl_fl.setEnabled(False)
         grp_bc_layout.addWidget(_hrow(tgl_bf, tgl_fl))
+
+        # View mirroring — orientation aid ONLY. The Keyence images the slide from
+        # below (inverted objective) while the Raman images it from above, so the
+        # BF/FL view is mirrored vs what you see driving the Raman stage. These
+        # buttons flip the pyqtgraph VIEW axes (not the pixel data), mirroring the
+        # BF + FL + every overlay (cells, landmarks, hull, laser) together. Clicks
+        # still map to the true image pixel, so recorded landmarks and exported
+        # stage coordinates are unchanged. (The plot's baseline is invertY=True so
+        # the image origin sits top-left; a vertical flip toggles that.)
+        def _apply_view_flip():
+            try:
+                vb = plot.getViewBox()
+                vb.invertX(bool(_state.get("view_flip_h")))
+                vb.invertY(not bool(_state.get("view_flip_v")))
+            except Exception:
+                pass
+        btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
+        btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
+                              "objective. Display only — does not change recorded "
+                              "coordinates.")
+        btn_flip_v = QPushButton("⇅ Flip V"); btn_flip_v.setCheckable(True)
+        btn_flip_v.setToolTip("Flip the view top–bottom to match the Raman "
+                              "objective. Display only — does not change recorded "
+                              "coordinates.")
+
+        def _on_flip_h(on):
+            _state["view_flip_h"] = bool(on); _apply_view_flip()
+
+        def _on_flip_v(on):
+            _state["view_flip_v"] = bool(on); _apply_view_flip()
+        btn_flip_h.toggled.connect(_on_flip_h)
+        btn_flip_v.toggled.connect(_on_flip_v)
+        grp_bc_layout.addWidget(_hrow(btn_flip_h, btn_flip_v))
 
         # FL colour + overlay opacity (meaningful once an FL image is loaded).
         fl_color_combo = _QCombo()
@@ -6907,6 +6946,8 @@ def main():
                 "bc": {"bf": list(_bc_vals["bf"]), "fl": list(_bc_vals["fl"])},
                 "flatfield": bool(chk_flatfield.isChecked()),
                 "flatfield_method": ff_method_combo.currentData() or "local",
+                "view_flip_h": bool(_state.get("view_flip_h")),
+                "view_flip_v": bool(_state.get("view_flip_v")),
             }
 
             manifest = {
@@ -7420,6 +7461,15 @@ def main():
                     chk_flatfield.blockSignals(True)
                     chk_flatfield.setChecked(bool(_disp.get("flatfield", False)))
                     chk_flatfield.blockSignals(False)
+                    # View mirroring (display-only orientation aid).
+                    _fh = bool(_disp.get("view_flip_h", False))
+                    _fv = bool(_disp.get("view_flip_v", False))
+                    _state["view_flip_h"] = _fh
+                    _state["view_flip_v"] = _fv
+                    for _b, _v in ((btn_flip_h, _fh), (btn_flip_v, _fv)):
+                        _b.blockSignals(True); _b.setChecked(_v)
+                        _b.blockSignals(False)
+                    _apply_view_flip()
                     _on_bc_target_changed()
                     _apply_bc()
                     _on_toggle_layers()

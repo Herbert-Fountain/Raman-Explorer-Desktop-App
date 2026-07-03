@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — Display-only BF/FL view mirroring to match the Raman objective
+
+**Motivation.** The Keyence acquires the BF/FL images with an inverted objective (imaging the
+slide from below), whereas the Raman instrument uses an upright objective (imaging from above).
+The two views are therefore mirror images of each other, which makes it hard to orient against
+the BF image while driving the Raman stage to find the fiducial/landmark features.
+
+**What was implemented.** Two toggle buttons in the Targeting Setup *Display* panel — **⇋ Mirror H**
+(left–right) and **⇅ Flip V** (top–bottom) — that mirror the on-screen view so it matches what the
+operator sees through the Raman objective. Any of the four orientations can be selected. The
+toggles persist in the session manifest (`display.view_flip_h/_v`).
+
+**Methodological decision (important).** The flip is applied to the pyqtgraph **view axes**
+(`ViewBox.invertX/invertY`), **not** to the image pixel data. Because the image, the segmented
+cells, the landmarks, the calibration hull, and the laser-spot marker all render in the same
+data coordinate system, they mirror together, and pyqtgraph's `mapSceneToView` inverts clicks
+back to the true (unflipped) pixel. Consequently the recorded landmark pixels, the pixel→stage
+fiducial fit, and the exported WITec point-list coordinates are **completely unchanged** by the
+flip — it is purely a visual orientation aid. (The physical Keyence↔Raman frame mirror is a
+separate matter already absorbed by the similarity fit's `auto_flip`.) The plot's baseline is
+`invertY=True` (image origin top-left); a vertical flip toggles that.
+
+**Verification.** `py_compile` clean; confirmed `pyqtgraph.ViewBox` exposes `invertX`/`invertY`.
+The visual result and the four orientation combinations need a quick manual check at the
+instrument; correctness of coordinates is guaranteed by construction (data untouched).
+
+---
+
 ## 2026-07-03 — Fix: ghosted / doubled window after the app is occluded and re-exposed
 
 **Motivation.** Users reported that leaving the app open, switching to another window, and
