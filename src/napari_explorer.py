@@ -3643,10 +3643,10 @@ def main():
         # ---- LEFT PANEL (controls) -----------------------------------------
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        # Both side panels share one fixed width so they render equal; 440px is
-        # wide enough that the widest content (the section-2 landmark row, ~374px
-        # + margins) never compresses, so the horizontal scrollbar is turned off.
-        _SIDE_PANEL_W = 440
+        # Both side panels share one fixed width so they render equal; 390px is
+        # wide enough that the widest content (the compact section-2 landmark row,
+        # ~330px + margins) never compresses, so the horizontal scrollbar is off.
+        _SIDE_PANEL_W = 390
         left_scroll.setMinimumWidth(_SIDE_PANEL_W)
         left_scroll.setMaximumWidth(_SIDE_PANEL_W)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -4078,8 +4078,8 @@ def main():
         grp2_layout.addWidget(lbl_next_corner)
         _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
         _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
-        for _lt, _lw in (("name", 76), ("pixel", 84), ("stage X", 64),
-                         ("stage Y", 64), ("resid", 40)):
+        for _lt, _lw in (("name", 76), ("pixel", 52), ("stage X", 60),
+                         ("stage Y", 60), ("resid", 38)):
             _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
             _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
         _lm_hdr_l.addStretch(1)
@@ -5158,23 +5158,27 @@ def main():
                 name_w.setMaximumWidth(76)
                 name_w.setStyleSheet("font-size: 11px;")
                 place_w = QPushButton()
-                place_w.setMinimumWidth(84); place_w.setMaximumWidth(88)
+                place_w.setMinimumWidth(52); place_w.setMaximumWidth(52)
                 px = lm.get("pixel")
-                place_w.setText(f"{px[0]:.0f},{px[1]:.0f}" if px else "click →")
-                place_w.setToolTip("Arm this landmark, then click the image to set "
-                                   "its pixel (freehand — click the exact feature).")
-                x_w = QLineEdit(); x_w.setMaximumWidth(64)
+                # Compact: show a status glyph, not the (wide) pixel coord — the
+                # exact pixel goes in the tooltip so the column stays narrow.
+                place_w.setText("✓" if px else "set")
+                place_w.setToolTip(
+                    f"pixel ({px[0]:.0f}, {px[1]:.0f}) — click to re-place" if px
+                    else "Arm this landmark, then click the image to set its "
+                         "pixel (freehand — click the exact feature).")
+                x_w = QLineEdit(); x_w.setMaximumWidth(60)
                 x_w.setValidator(_QDV_lm())
                 x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
-                y_w = QLineEdit(); y_w.setMaximumWidth(64)
+                y_w = QLineEdit(); y_w.setMaximumWidth(60)
                 y_w.setValidator(_QDV_lm())
                 y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
                 st = lm.get("stage")
                 if st:
                     x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
-                res_w = QLabel("—"); res_w.setMinimumWidth(40)
+                res_w = QLabel("—"); res_w.setMinimumWidth(38)
                 res_w.setStyleSheet("color: gray; font-size: 11px;")
-                del_w = QPushButton("✕"); del_w.setMaximumWidth(26)
+                del_w = QPushButton("✕"); del_w.setMaximumWidth(24)
                 del_w.setToolTip("Remove this landmark.")
                 for _w in (name_w, place_w, x_w, y_w, res_w, del_w):
                     rl.addWidget(_w)
@@ -5702,7 +5706,10 @@ def main():
                 _state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
                 _state["active_landmark"] = None
                 if slot < len(_lm_row_widgets):
-                    _lm_row_widgets[slot]["place"].setText(f"{x_pix:.0f},{y_pix:.0f}")
+                    _pw = _lm_row_widgets[slot]["place"]
+                    _pw.setText("✓")
+                    _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
+                                   f"click to re-place")
                 _redraw_corners()
                 _update_corner_ui()
                 _log(f"'{_state['landmarks'][slot]['label']}': pixel "
