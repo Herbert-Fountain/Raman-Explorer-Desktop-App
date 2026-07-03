@@ -4072,8 +4072,8 @@ def main():
         grp2_layout.addWidget(lbl_next_corner)
         _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
         _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
-        for _lt, _lw in (("name", 68), ("pixel", 84), ("stage X", 66),
-                         ("stage Y", 66), ("resid", 40)):
+        for _lt, _lw in (("name", 76), ("pixel", 84), ("stage X", 64),
+                         ("stage Y", 64), ("resid", 40)):
             _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
             _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
         _lm_hdr_l.addStretch(1)
@@ -5147,17 +5147,20 @@ def main():
                 row = QWidget(); rl = QHBoxLayout(row)
                 rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(4)
                 name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
-                name_w.setMaximumWidth(68)   # fit "TOP-RIGHT"/"BOT-RIGHT" (was 50, clipped)
+                # 11px (matches the header) + 76px so "TOP-RIGHT"/"BOT-RIGHT"
+                # fit with margin and stay legible when the panel compresses.
+                name_w.setMaximumWidth(76)
+                name_w.setStyleSheet("font-size: 11px;")
                 place_w = QPushButton()
                 place_w.setMinimumWidth(84); place_w.setMaximumWidth(88)
                 px = lm.get("pixel")
                 place_w.setText(f"{px[0]:.0f},{px[1]:.0f}" if px else "click →")
                 place_w.setToolTip("Arm this landmark, then click the image to set "
                                    "its pixel (freehand — click the exact feature).")
-                x_w = QLineEdit(); x_w.setMaximumWidth(66)
+                x_w = QLineEdit(); x_w.setMaximumWidth(64)
                 x_w.setValidator(_QDV_lm())
                 x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
-                y_w = QLineEdit(); y_w.setMaximumWidth(66)
+                y_w = QLineEdit(); y_w.setMaximumWidth(64)
                 y_w.setValidator(_QDV_lm())
                 y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
                 st = lm.get("stage")
