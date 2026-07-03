@@ -88,6 +88,22 @@ def main():
     paths = resolve_paths(cfg, root)
     map_id = args.map_id or paths["map_id"]
 
+    # ---- App identity (BEFORE the first window) ------------------------------
+    # Windows groups taskbar buttons by AppUserModelID and shows THAT identity's
+    # icon. It must be set before the process creates its first top-level window
+    # (the splash below, then napari's window) — otherwise the taskbar has
+    # already grouped the process under python.exe and shows the generic Python
+    # icon. So set it first, before the QApplication + splash are created.
+    _icon_path = str(Path(__file__).resolve().parent.parent / "raman_icon.ico")
+    try:
+        import os as _os_aid
+        if _os_aid.name == "nt":
+            import ctypes as _ct_aid
+            _ct_aid.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "Cornell.RamanCellExplorer")
+    except Exception:
+        pass
+
     # ---- Early loading splash ------------------------------------------------
     # Show a "Loading…" window the INSTANT the app starts — before the heavy
     # data load, `import napari`, and the ~2 s napari.Viewer() construction.
@@ -110,6 +126,16 @@ def main():
         except Exception:
             pass
         _sapp = _SQApp.instance() or _SQApp([])
+        # Set the app-wide window icon NOW (before any window is shown) so the
+        # splash and every later window — including napari's — inherit the custom
+        # icon rather than the default. Re-asserted on the main window later.
+        try:
+            import os as _os_ic0
+            if _os_ic0.path.exists(_icon_path):
+                from qtpy.QtGui import QIcon as _QIcon0
+                _sapp.setWindowIcon(_QIcon0(_icon_path))
+        except Exception:
+            pass
         _splash = _SQLabel(
             "Raman Cell Explorer\n\nLoading… preparing viewer, please wait.")
         _splash.setAlignment(_SQt.AlignmentFlag.AlignCenter)
@@ -9989,6 +10015,15 @@ def main():
             viewer.show()
         except Exception:
             pass
+    # Re-assert the custom window icon AFTER the window is shown — napari can set
+    # its own icon on show, which would otherwise win over the earlier assignment.
+    try:
+        import os as _os_ic2
+        if _os_ic2.path.exists(_icon_path):
+            from qtpy.QtGui import QIcon as _QIcon2
+            viewer.window._qt_window.setWindowIcon(_QIcon2(_icon_path))
+    except Exception:
+        pass
     if _splash is not None:
         try:
             _splash.close()
