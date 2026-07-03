@@ -3759,6 +3759,9 @@ def main():
             size=18, symbol='o', pxMode=True,
         )
         plot.addItem(_corners_item)
+        # Above _bf_detail (z=1) so placed landmark markers stay visible when
+        # zoomed in — the high-res detail crop would otherwise paint over them.
+        _corners_item.setZValue(10)
         # Segmented-cell centroids from the full-mosaic segmentation (shown in
         # overview coordinates). Small green dots above the BF.
         _mosaic_cells_item = _pg_setup.ScatterPlotItem(
@@ -3834,6 +3837,7 @@ def main():
                 pen=_pg_setup.mkPen('red', width=2),
             )
             plot.addItem(_polygon_item)
+            _polygon_item.setZValue(8)   # above _bf_detail (z=1) when zoomed in
         except Exception as _exc:
             print(f"[Targeting Setup] WARNING: polygon-outline item failed to "
                   f"create ({_exc}). Will proceed without it.", flush=True)
@@ -3850,12 +3854,14 @@ def main():
             size=_TARGET_DOT_PX, symbol='o', pxMode=False,
         )
         plot.addItem(_cells_item)
+        _cells_item.setZValue(6)     # above _bf_detail (z=1) when zoomed in
         _blanks_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('black', width=1),
             brush=_pg_setup.mkBrush(255, 140, 0),  # orange
             size=_TARGET_DOT_PX, symbol='s', pxMode=False,   # square = blank
         )
         plot.addItem(_blanks_item)
+        _blanks_item.setZValue(6)    # above _bf_detail (z=1) when zoomed in
         # Blank/background spots from the mosaic export — orange squares in SCREEN
         # pixels (pxMode) so they are always visible (unlike _blanks_item, whose
         # size scales with zoom). Mirrors the Explore _ex_blanks item.
