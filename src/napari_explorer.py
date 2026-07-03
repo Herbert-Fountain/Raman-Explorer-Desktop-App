@@ -222,7 +222,33 @@ def main():
     # ghosted / doubled panels until the next interaction. update() on the
     # central widget cascades the repaint to all its children (BF + plots).
     try:
-        from qtpy.QtCore import QObject as _RObject, QEvent as _REvent
+        from qtpy.QtCore import (QObject as _RObject, QEvent as _REvent,
+                                 QTimer as _RTimer)
+        from qtpy.QtWidgets import QAbstractScrollArea as _RScroll
+
+        def _full_repaint():
+            # Deferred + SYNCHRONOUS full repaint. The old async update() posts a
+            # paint that Qt can coalesce away, and it never reaches the child
+            # QGraphicsView / QScrollArea viewports (pyqtgraph is useOpenGL=False,
+            # so each viewport keeps its own raster backing store). repaint()
+            # forces real pixels over any stale backing store left after a
+            # minimize→restore or alt-tab return.
+            try:
+                _qtw = viewer.window._qt_window
+                _qtw.repaint()
+                cw = _qtw.centralWidget()
+                if cw is not None:
+                    cw.repaint()
+                    # The left/right panels are QScrollArea and the image/plots
+                    # are pyqtgraph PlotWidgets — both are QAbstractScrollArea, so
+                    # repaint their viewports directly to clear stale traces.
+                    for _sa in cw.findChildren(_RScroll):
+                        try:
+                            _sa.viewport().repaint()
+                        except Exception:
+                            pass
+            except Exception:
+                pass
 
         class _RepaintOnWake(_RObject):
             def eventFilter(self, obj, ev):
@@ -230,11 +256,10 @@ def main():
                     if ev.type() in (_REvent.Type.WindowActivate,
                                      _REvent.Type.WindowStateChange,
                                      _REvent.Type.Show):
-                        _qtw = viewer.window._qt_window
-                        cw = _qtw.centralWidget()
-                        if cw is not None:
-                            cw.update()
-                        _qtw.update()
+                        # Defer one event-loop turn so the window finishes its
+                        # state change / re-expose first, THEN repaint() forces a
+                        # synchronous, real redraw over any stale backing store.
+                        _RTimer.singleShot(0, _full_repaint)
                 except Exception:
                     pass
                 return False
@@ -3334,6 +3359,25 @@ def main():
     # the colorful cell canvas isn't shown and the config sits flush at the
     # window's left edge. Switching to any other mode restores the canvas.
     _central_swap = {"napari": None, "active": False}
+    # Persistent, permanently-hidden holder that OWNS every swapped-out central
+    # widget. takeCentralWidget() only transfers ownership to the caller — it does
+    # NOT reparent — so the outgoing widget is left parentless, and per Qt "a
+    # widget without a parent widget is always an independent window". On Windows
+    # that hidden top-level keeps its own backing store and can flush ghost /
+    # doubled pixels over the real window on re-expose (alt-tab back, restore).
+    # Reparenting the outgoing widget into this hidden holder gives it a real Qt
+    # parent, so it can never be a top-level and can never paint as a ghost. The
+    # holder is a child of the main window and is never shown.
+    _swap_holder = QWidget(viewer.window._qt_window)
+    _swap_holder.hide()
+
+    def _stash(cur):
+        """Park a swapped-out central widget under the hidden holder so it is NOT
+        a stray parentless top-level (the root cause of the ghosted/doubled
+        panels after the window is occluded and re-exposed)."""
+        if cur is not None:
+            cur.setParent(_swap_holder)      # off None → owned, hidden child
+            cur.setVisible(False)
 
     def _show_central_override(widget):
         """Put `widget` in the main window's central area. The first time, the
@@ -3347,16 +3391,11 @@ def main():
             widget.setVisible(True)
             _central_swap["active"] = True
             return
-        if cur is not None:
-            # Hide the outgoing widget. takeCentralWidget() reparents it to None,
-            # which can leave it as a stray hidden top-level; without an explicit
-            # hide it can repaint as a ghost (doubled panels) after a
-            # minimize→restore. It's re-shown when its mode is re-entered.
-            cur.setVisible(False)
         if not _central_swap["active"]:
             # `cur` is napari's own canvas — stash it (retained, not deleted).
             _central_swap["napari"] = cur
         # else: `cur` is the previous override, kept alive by its *_windows list.
+        _stash(cur)                          # park under the hidden holder
         qtw.setCentralWidget(widget)
         widget.setVisible(True)
         _central_swap["active"] = True
@@ -3368,8 +3407,7 @@ def main():
         if not _central_swap["active"]:
             return
         cur = qtw.takeCentralWidget()        # the override (kept alive by its *_windows list)
-        if cur is not None:
-            cur.setVisible(False)            # hide so it can't ghost after restore
+        _stash(cur)                          # park under the hidden holder, not None
         if _central_swap["napari"] is not None:
             qtw.setCentralWidget(_central_swap["napari"])
             _central_swap["napari"].setVisible(True)

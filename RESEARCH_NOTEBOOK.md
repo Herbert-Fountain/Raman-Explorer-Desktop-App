@@ -13,6 +13,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — Fix: ghosted / doubled window after the app is occluded and re-exposed
+
+**Motivation.** Users reported that leaving the app open, switching to another window, and
+returning sometimes left the whole window rendered as doubled/tiled ghosts — the control
+panels and the central cell image overlaid as several stale copies at different positions —
+until the next interaction. Purely a display defect (no data affected) but disorienting.
+
+**Root cause.** The four full-window modes (Targeting Setup / Explore / Results / Help) swap
+the main window's central area with `QMainWindow.takeCentralWidget()` + `setCentralWidget()`.
+Per the Qt docs, `takeCentralWidget()` transfers ownership to the caller but does **not**
+reparent — so each swapped-out widget (and napari's stashed canvas) was left *parentless*, and
+"a widget without a parent is always an independent window." On Windows those hidden top-level
+windows keep their own backing store and can composite stale pixels over the real window on
+re-expose. A pre-existing mitigation only called the asynchronous `update()`, which Qt can
+coalesce away and which never reaches the child `QGraphicsView`/`QScrollArea` viewports
+(pyqtgraph is `useOpenGL=False`, so each viewport holds its own raster backing store).
+
+**What was implemented.**
+- **Root cause removed.** Added a persistent, permanently-hidden holder `QWidget` (a child of
+  the main window). Swapping now reparents the outgoing central widget into that holder instead
+  of leaving it parentless, so it can never be a stray top-level window and can never ghost.
+  napari's canvas swap is otherwise untouched (chosen over a `QStackedWidget` rewrite, which
+  would have required re-homing napari's OpenGL canvas as a stacked page).
+- **Defense in depth.** The wake handler now defers one event-loop turn (`QTimer.singleShot(0)`)
+  and then does a *synchronous* `repaint()` of the main window, its central widget, and every
+  child scroll-area/plot viewport — forcing real pixels over any stale backing store.
+
+**Methodological note.** Pure rendering/UX fix; it does not touch any coordinate, intensity, or
+gating computation. Diagnosis was cross-checked by two independent review agents against the Qt
+documentation (`takeCentralWidget` ownership; `update()` vs `repaint()` semantics).
+
+**Verification.** `py_compile` clean; imports (`QWidget`, `QAbstractScrollArea`, `QTimer`)
+resolve. The bug is an intermittent Windows compositor/backing-store effect that cannot be
+reproduced headlessly, so this needs a manual smoke test on the workstation: cycle all mode
+transitions (Targeting Setup ↔ Explore ↔ Results ↔ Help), then minimize→restore and
+alt-tab-away→return, confirming no ghosting and that every mode still renders.
+
+---
+
 ## 2026-07-03 — Fix: loading an old session with a missing corner restored only the bright-field
 
 **Motivation.** Immediately after shipping the N-landmark calibration (entry below), a
