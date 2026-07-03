@@ -3643,8 +3643,13 @@ def main():
         # ---- LEFT PANEL (controls) -----------------------------------------
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setMinimumWidth(340)
-        left_scroll.setMaximumWidth(400)
+        # Both side panels share one fixed width so they render equal; 440px is
+        # wide enough that the widest content (the section-2 landmark row, ~374px
+        # + margins) never compresses, so the horizontal scrollbar is turned off.
+        _SIDE_PANEL_W = 440
+        left_scroll.setMinimumWidth(_SIDE_PANEL_W)
+        left_scroll.setMaximumWidth(_SIDE_PANEL_W)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
         left_widget = QWidget()
         left_layout = QVBoxLayout(left_widget)
@@ -3849,8 +3854,9 @@ def main():
         # spectrum vs which remain.
         cov_scroll = QScrollArea()
         cov_scroll.setWidgetResizable(True)
-        cov_scroll.setMinimumWidth(240)
-        cov_scroll.setMaximumWidth(420)
+        cov_scroll.setMinimumWidth(_SIDE_PANEL_W)   # equal to left_scroll
+        cov_scroll.setMaximumWidth(_SIDE_PANEL_W)
+        cov_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         cov_widget = QWidget()
         cov_layout = QVBoxLayout(cov_widget)
         cov_layout.setContentsMargins(10, 10, 10, 10)
@@ -3900,7 +3906,7 @@ def main():
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
-        splitter.setSizes([340, 1900, 380])
+        splitter.setSizes([_SIDE_PANEL_W, 1900, _SIDE_PANEL_W])
 
         # ---- Section 1: Load BF -------------------------------------------
         grp1 = QGroupBox("1. Load Bright Field image")
