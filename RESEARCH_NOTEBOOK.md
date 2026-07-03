@@ -13,31 +13,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
-## 2026-07-03 — Display-only BF/FL view mirroring to match the Raman objective
+## 2026-07-03 — Display-only BF/FL view mirroring + rotation to match the Raman objective
 
 **Motivation.** The Keyence acquires the BF/FL images with an inverted objective (imaging the
 slide from below), whereas the Raman instrument uses an upright objective (imaging from above).
-The two views are therefore mirror images of each other, which makes it hard to orient against
-the BF image while driving the Raman stage to find the fiducial/landmark features.
+The two views are therefore mirror images of each other (and the two cameras may differ by a
+90° mount rotation), which makes it hard to orient against the BF image while driving the Raman
+stage to find the fiducial/landmark features.
 
-**What was implemented.** Two toggle buttons in the Targeting Setup *Display* panel — **⇋ Mirror H**
-(left–right) and **⇅ Flip V** (top–bottom) — that mirror the on-screen view so it matches what the
-operator sees through the Raman objective. Any of the four orientations can be selected. The
-toggles persist in the session manifest (`display.view_flip_h/_v`).
+**What was implemented.** Three orientation controls in the Targeting Setup *Display* panel —
+**⇋ Mirror H** (left–right) and **⇅ Flip V** (top–bottom) toggles, plus a **⟳ Rotate 90°** step
+button (cycles 0→90→180→270). Together they reach all eight orientations, so the on-screen view
+can be made to match what the operator sees through the Raman objective. All three persist in
+the session manifest (`display.view_flip_h/_v`, `display.view_rot`).
 
-**Methodological decision (important).** The flip is applied to the pyqtgraph **view axes**
-(`ViewBox.invertX/invertY`), **not** to the image pixel data. Because the image, the segmented
-cells, the landmarks, the calibration hull, and the laser-spot marker all render in the same
-data coordinate system, they mirror together, and pyqtgraph's `mapSceneToView` inverts clicks
-back to the true (unflipped) pixel. Consequently the recorded landmark pixels, the pixel→stage
-fiducial fit, and the exported WITec point-list coordinates are **completely unchanged** by the
-flip — it is purely a visual orientation aid. (The physical Keyence↔Raman frame mirror is a
-separate matter already absorbed by the similarity fit's `auto_flip`.) The plot's baseline is
-`invertY=True` (image origin top-left); a vertical flip toggles that.
+The flips invert the pyqtgraph **ViewBox** axes; the rotation is applied to the pyqtgraph
+**viewport** (`QGraphicsView` transform). pyqtgraph resets the viewport transform on every
+resize, so the current rotation is re-applied one event-loop turn after each `sigResized`. A
+minor, accepted side effect of the viewport rotation: mouse pan/zoom directions rotate with the
+view; clicks (the part that matters for landmarks) are unaffected.
 
-**Verification.** `py_compile` clean; confirmed `pyqtgraph.ViewBox` exposes `invertX`/`invertY`.
-The visual result and the four orientation combinations need a quick manual check at the
-instrument; correctness of coordinates is guaranteed by construction (data untouched).
+**Methodological decision (important).** Both the flips and the rotation are applied to the
+**view** (`ViewBox.invertX/invertY` axes and the `QGraphicsView` viewport transform),
+**not** to the image pixel data. Because the image, the segmented cells, the landmarks, the
+calibration hull, and the laser-spot marker all render in the same data coordinate system, they
+transform together, and pyqtgraph's `mapSceneToView` maps clicks back to the true (unflipped,
+unrotated) pixel — verified headlessly that `mapSceneToView` is bit-stable across all rotations
+and that a flip's inversion is inverted on read. Consequently the recorded landmark pixels, the
+pixel→stage fiducial fit, and the exported WITec point-list coordinates are **completely
+unchanged** by any orientation setting — it is purely a visual aid. (The physical Keyence↔Raman
+frame mirror is a separate matter already absorbed by the similarity fit's `auto_flip`.) The
+plot's baseline is `invertY=True` (image origin top-left); a vertical flip toggles that.
+
+**Verification.** `py_compile` clean; confirmed `pyqtgraph.ViewBox` exposes `invertX`/`invertY`;
+headless checks confirmed the viewport rotation resets on resize (hence the `sigResized`
+re-apply) and that `mapSceneToView` is stable at 0/90/180/270°. The visual result and the eight
+orientation combinations need a quick manual check at the instrument; correctness of coordinates
+is guaranteed by construction (data untouched).
 
 ---
 

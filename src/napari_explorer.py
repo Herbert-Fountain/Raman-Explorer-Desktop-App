@@ -3656,6 +3656,9 @@ def main():
             # exported stage coordinates are unaffected.
             "view_flip_h": False,
             "view_flip_v": False,
+            # Display-only view rotation in degrees (0 / 90 / 180 / 270),
+            # applied to the pyqtgraph viewport (not the data).
+            "view_rot": 0,
         }
         # Publish the live state dict so the Explore panel can read the
         # currently loaded BF / labels / scan.
@@ -4032,6 +4035,38 @@ def main():
         btn_flip_h.toggled.connect(_on_flip_h)
         btn_flip_v.toggled.connect(_on_flip_v)
         grp_bc_layout.addWidget(_hrow(btn_flip_h, btn_flip_v))
+
+        # Rotate the view in 90° steps (also display-only). Unlike the flips (which
+        # are ViewBox axis inversions), this rotates the pyqtgraph VIEWPORT, which
+        # pyqtgraph resets on every resize — so the current rotation is re-applied
+        # one event-loop turn after each resize. mapSceneToView is unaffected by
+        # the viewport rotation, so clicks still resolve to the true image pixel.
+        from qtpy.QtWidgets import QGraphicsView as _QGV
+        try:
+            plot.setTransformationAnchor(_QGV.ViewportAnchor.AnchorViewCenter)
+        except Exception:
+            pass
+
+        def _apply_view_rot():
+            try:
+                plot.resetTransform()
+                _r = int(_state.get("view_rot", 0)) % 360
+                if _r:
+                    plot.rotate(_r)
+            except Exception:
+                pass
+
+        def _on_rotate():
+            _state["view_rot"] = (int(_state.get("view_rot", 0)) + 90) % 360
+            _apply_view_rot()
+        btn_rotate = QPushButton("⟳ Rotate 90°")
+        btn_rotate.setToolTip("Rotate the view 90° to match the Raman camera. "
+                              "Display only — does not change recorded coordinates.")
+        btn_rotate.clicked.connect(_on_rotate)
+        grp_bc_layout.addWidget(btn_rotate)
+        # pyqtgraph resets the viewport transform on resize → re-apply after.
+        plot.getViewBox().sigResized.connect(
+            lambda *a: QTimer.singleShot(0, _apply_view_rot))
 
         # FL colour + overlay opacity (meaningful once an FL image is loaded).
         fl_color_combo = _QCombo()
@@ -6948,6 +6983,7 @@ def main():
                 "flatfield_method": ff_method_combo.currentData() or "local",
                 "view_flip_h": bool(_state.get("view_flip_h")),
                 "view_flip_v": bool(_state.get("view_flip_v")),
+                "view_rot": int(_state.get("view_rot") or 0),
             }
 
             manifest = {
@@ -7470,6 +7506,8 @@ def main():
                         _b.blockSignals(True); _b.setChecked(_v)
                         _b.blockSignals(False)
                     _apply_view_flip()
+                    _state["view_rot"] = int(_disp.get("view_rot", 0) or 0) % 360
+                    _apply_view_rot()
                     _on_bc_target_changed()
                     _apply_bc()
                     _on_toggle_layers()
