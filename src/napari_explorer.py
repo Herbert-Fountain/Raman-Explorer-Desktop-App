@@ -3596,23 +3596,27 @@ def main():
         if _targeting_setup_windows:
             return _targeting_setup_windows[0][0]
 
+        import landmarks as _lmk
         # ---- State ----------------------------------------------------------
         _state = {
             "bf_img": None,          # (H, W) float grayscale numpy array
             "bf_path": None,         # str path
-            # Four fixed slots in BL, TL, TR, BR order; None = that corner is
-            # unset. A fixed-slot list (rather than a growing one) lets the user
-            # unselect ONE corner and re-click only it, leaving the others put.
-            "corner_pixel_pts": [None, None, None, None],
-            # Slot index the next image-click should fill. None → fill the first
-            # empty slot (normal sequential clicking). Set to a specific slot
-            # when the user unselects that corner to re-place just it.
-            "active_corner": None,
+            # Calibration landmarks: a growing list of
+            #   {"label": str, "pixel": [x, y] | None, "stage": [x, y] | None}.
+            # Generalizes the old fixed 4 grid corners — EVERY complete
+            # (pixel + stage) landmark feeds the least-squares fit, and their
+            # convex hull is the region within which targets are exported (no
+            # extrapolation past the outer fiducials). Defaults to the 4 corner
+            # labels (the recommended, best-spread fiducials).
+            "landmarks": _lmk.default_corner_landmarks(),
+            # Index of the landmark whose pixel the next image-click fills; None
+            # → the first landmark still missing a pixel.
+            "active_landmark": None,
         }
         # Publish the live state dict so the Explore panel can read the
         # currently loaded BF / labels / scan.
         _targeting_shared["state"] = _state
-        _CORNER_LABELS = ["BOT-LEFT", "TOP-LEFT", "TOP-RIGHT", "BOT-RIGHT"]
+        _CORNER_LABELS = _lmk.CORNER_LABELS   # legacy alias (a few log lines)
 
         # ---- Helper: run cellpose -------------------------------------------
         def _run_cellpose_setup(bf):
@@ -4055,44 +4059,53 @@ def main():
         _fl_item.setLookupTable(_fl_lut("blue"))
         _fl_item.setOpacity(0.70)
 
-        # ---- Section 2: Click corners --------------------------------------
-        grp2 = QGroupBox("2. Click 4 outer grid corners")
+        # ---- Section 2: Calibration landmarks ------------------------------
+        # A landmark table (pixel ↔ WITec stage µm). Every complete landmark
+        # feeds the least-squares fit; their convex hull bounds the export. Rows
+        # are built by _rebuild_landmark_table() (defined below with the corner
+        # helpers); here we just make the container widgets + buttons.
+        grp2 = QGroupBox("2. Landmarks (pixel ↔ stage µm)")
         grp2_layout = QVBoxLayout(grp2)
-
         lbl_next_corner = QLabel("Next: (load BF first)")
         lbl_next_corner.setStyleSheet("font-weight: bold;")
+        lbl_next_corner.setWordWrap(True)
         grp2_layout.addWidget(lbl_next_corner)
-
-        chk_corners = []
-        for corner_name in _CORNER_LABELS:
-            chk = QCheckBox(corner_name)
-            # Enabled so the user can untick a single corner to re-place just
-            # that one (without resetting all 4). Ticking an empty box only
-            # arms it; the actual position still comes from a click on the image.
-            chk.setEnabled(True)
-            chk.setCheckable(True)
-            chk.setToolTip("Untick to re-place this corner, then click the "
-                           "image. Other corners stay put.")
-            grp2_layout.addWidget(chk)
-            chk_corners.append(chk)
-
-        btn_reset_corners = QPushButton("Reset corners")
-        grp2_layout.addWidget(btn_reset_corners)
-        # Landmark boxes live in the RIGHT panel (above collection coverage) to
-        # keep the left panel short. grp2 at index 0, grp3 at index 1.
+        _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
+        _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
+        for _lt, _lw in (("name", 50), ("pixel", 88), ("stage X", 66),
+                         ("stage Y", 66), ("resid", 44)):
+            _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
+            _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
+        _lm_hdr_l.addStretch(1)
+        grp2_layout.addWidget(_lm_hdr)
+        _lm_table = QWidget(); _lm_table_l = QVBoxLayout(_lm_table)
+        _lm_table_l.setContentsMargins(0, 0, 0, 0); _lm_table_l.setSpacing(2)
+        grp2_layout.addWidget(_lm_table)
+        _lm_row_widgets = []   # parallel to _state["landmarks"]; refs per row
+        _btn_add_lm = QPushButton("Add landmark")
+        _btn_add_lm.setToolTip("Add a landmark, then click the image at the exact "
+                               "feature and type the WITec stage X/Y you read "
+                               "there. More well-spread points ⇒ a better fit.")
+        _btn_quick_corners = QPushButton("Quick-add 4 corners")
+        _btn_quick_corners.setToolTip("Reset to the 4 grid-corner landmarks "
+                                      "(best spread); place + type each.")
+        btn_reset_corners = QPushButton("Clear all")
+        _lm_btn_row = QWidget(); _lm_btn_l = QHBoxLayout(_lm_btn_row)
+        _lm_btn_l.setContentsMargins(0, 0, 0, 0)
+        _lm_btn_l.addWidget(_btn_add_lm); _lm_btn_l.addWidget(_btn_quick_corners)
+        _lm_btn_l.addWidget(btn_reset_corners)
+        grp2_layout.addWidget(_lm_btn_row)
         cov_layout.insertWidget(0, grp2)
 
-        # ---- Section 3: Stage coordinates ----------------------------------
-        grp3 = QGroupBox("3. Stage coordinates (µm)")
+        # ---- Section 3: Fit accuracy & laser spot --------------------------
+        # Stage µm are now typed per-landmark in the section-2 table; this
+        # section just reports the aggregate fit + the laser-spot / error tools.
+        grp3 = QGroupBox("3. Fit accuracy & laser spot")
         grp3_layout = QFormLayout(grp3)
         grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
-        # Stage boxes are plain text fields that start EMPTY (not "0.00") so you
-        # can type straight in. A QDoubleSpinBox always renders its numeric
-        # value (setSpecialValueText("") does NOT blank it — it falls back to
-        # showing the minimum), so we use a QLineEdit with a float validator.
-        from qtpy.QtGui import QDoubleValidator
-
+        # The four corner coords remain a handy test default; ticking fills the
+        # stage of the first ≤4 landmarks, unticking clears them.
         _STAGE_TEST_DEFAULTS = [
             (-531.7, -1506.4),   # BL
             (-531.6, 288.2),     # TL
@@ -4100,47 +4113,23 @@ def main():
             (1263.0, -1506.4),   # BR
         ]
 
-        def _make_stage_field():
-            le = QLineEdit()
-            le.setMinimumWidth(90)
-            le.setAlignment(Qt.AlignmentFlag.AlignRight)
-            le.setValidator(QDoubleValidator())  # accept signed decimals only
-            return le
-
-        _stage_spins = []  # list of (x_field, y_field) per corner
-        for lbl_text in ["BL:", "TL:", "TR:", "BR:"]:
-            x_spin = _make_stage_field()
-            y_spin = _make_stage_field()
-
-            row_widget = QWidget()
-            row_layout = QHBoxLayout(row_widget)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.addWidget(QLabel("X:"))
-            row_layout.addWidget(x_spin)
-            row_layout.addWidget(QLabel("Y:"))
-            row_layout.addWidget(y_spin)
-
-            grp3_layout.addRow(lbl_text, row_widget)
-            _stage_spins.append((x_spin, y_spin))
-
-        # TEMP testing aid (remove later): toggle to fill the known-good test
-        # stage coordinates; unticking clears them back to empty.
         chk_test_defaults = QCheckBox("Fill test defaults (temp)")
 
         def _on_toggle_test_defaults(_checked):
+            lms = _state["landmarks"]
             if chk_test_defaults.isChecked():
-                for (xs, ys), (xd, yd) in zip(_stage_spins, _STAGE_TEST_DEFAULTS):
-                    xs.setText(f"{xd}")
-                    ys.setText(f"{yd}")
+                for i, (xd, yd) in enumerate(_STAGE_TEST_DEFAULTS):
+                    if i < len(lms):
+                        lms[i]["stage"] = [float(xd), float(yd)]
             else:
-                for xs, ys in _stage_spins:
-                    xs.clear()
-                    ys.clear()
+                for i in range(min(len(_STAGE_TEST_DEFAULTS), len(lms))):
+                    lms[i]["stage"] = None
+            _rebuild_landmark_table()
             _refresh_fit_accuracy()
 
         chk_test_defaults.toggled.connect(_on_toggle_test_defaults)
         grp3_layout.addRow(chk_test_defaults)
-        lbl_fit_accuracy = QLabel("Fit accuracy: pick 4 corners + fill stage "
+        lbl_fit_accuracy = QLabel("Fit accuracy: place ≥3 landmarks + stage "
                                   "coords.")
         lbl_fit_accuracy.setWordWrap(True)
         lbl_fit_accuracy.setStyleSheet("color: gray;")
@@ -4197,38 +4186,36 @@ def main():
         grp3_layout.addRow(btn_laser_spot)
 
         def _read_stage_pairs():
-            """Return [[x, y], …] for the 4 corners, or None if any field is
-            empty or not a valid number."""
-            pairs = []
-            for xs, ys in _stage_spins:
-                xt, yt = xs.text().strip(), ys.text().strip()
-                if not xt or not yt:
-                    return None
-                try:
-                    pairs.append([float(xt), float(yt)])
-                except ValueError:
-                    return None
-            return pairs
+            """[[x, y], …] stage µm for the COMPLETE landmarks (both pixel +
+            stage), in the same order as _corner_pts(); None if fewer than 3."""
+            comp = _lmk.complete_landmarks(_state["landmarks"])
+            if len(comp) < 3:
+                return None
+            return [[float(lm["stage"][0]), float(lm["stage"][1])] for lm in comp]
 
         def _refresh_fit_accuracy():
-            """Show the landmark-fit accuracy (RMS residual) under the stage coords
-            once the 4 corners + 8 coordinates are in — helps catch a mistyped
-            corner/coordinate before running. Also publishes µm/px early so the
-            Explore Cell Area axis is calibrated."""
-            corners = _corner_pts()
-            stage = _read_stage_pairs()
+            """Fit over the complete landmarks and report RMS + per-landmark
+            residuals (worst highlighted in its table row) so a mistyped coord is
+            easy to spot. Publishes µm/px early (Explore Cell Area axis). Needs ≥3
+            complete landmarks (pixel + stage)."""
+            lms = _state["landmarks"]
+            comp = _lmk.complete_landmarks(lms)
             bf = _state.get("bf_img")
-            if len(corners) < 4 or stage is None or bf is None:
-                lbl_fit_accuracy.setText("Fit accuracy: pick 4 corners + fill "
-                                         "stage coords.")
+            for rw in _lm_row_widgets:                    # clear residual cells
+                rw["res"].setText("—")
+                rw["res"].setStyleSheet("color: gray; font-size: 11px;")
+            if len(comp) < 3 or bf is None:
+                lbl_fit_accuracy.setText(
+                    f"Fit accuracy: need ≥3 complete landmarks "
+                    f"(have {len(comp)}) + a BF image.")
                 lbl_fit_accuracy.setStyleSheet("color: gray;")
                 lbl_fit_accuracy.setToolTip("")
                 return
             try:
                 from landmark_fit import fit_pixel_to_stage as _fps
                 _tc = cfg.get("targeting", {})
-                cal = _fps(_np.array(corners, dtype=float),
-                           _np.array(stage, dtype=float),
+                P, S = _lmk.landmark_arrays(lms)
+                cal = _fps(P, S,
                            min_landmarks=int(_tc.get("landmark_min_count", 3)),
                            source_size=bf.shape, auto_flip=True)
             except Exception as exc:
@@ -4240,26 +4227,38 @@ def main():
                 _state["um_per_px"] = umpp        # calibrate early (Explore axis)
             rms_um = float(cal.rms_residual_um)
             rms_px = rms_um / umpp if umpp else float("nan")
-            _res = list(cal.residuals_um) or [rms_um]
-            worst_um = float(max(abs(r) for r in _res))
+            res = list(cal.residuals_um)
+            worst_um = float(max((abs(r) for r in res), default=rms_um))
             worst_px = worst_um / umpp if umpp else float("nan")
             _state["_fit_worst_px"] = worst_px    # error-circle radius
+            # Map residuals back to the COMPLETE landmarks' table rows (in order).
+            comp_idx = [i for i, lm in enumerate(lms)
+                        if lm.get("pixel") is not None
+                        and lm.get("stage") is not None]
+            worst_k = int(_np.argmax([abs(r) for r in res])) if res else -1
+            for k, gi in enumerate(comp_idx):
+                if gi < len(_lm_row_widgets) and k < len(res):
+                    _lm_row_widgets[gi]["res"].setText(f"{res[k]:.2f}")
+                    _lm_row_widgets[gi]["res"].setStyleSheet(
+                        ("color: #b00; font-weight: bold;" if k == worst_k
+                         else "color: #444;") + " font-size: 11px;")
             adp = _state.get("avg_cell_diam_px")
             _pct = (f" ≈ {100.0 * rms_px / adp:.0f}% of a cell"
                     if adp and adp > 0 else "")
             _max = float(_tc.get("landmark_max_rms_residual_um", 5.0))
             ok = rms_um <= _max
             lbl_fit_accuracy.setText(
-                f"Fit RMS: {rms_um:.2f} µm  ({rms_px:.1f} px{_pct}); "
-                f"worst corner {worst_um:.2f} µm"
-                + ("" if ok else "  — high, recheck a corner/coord"))
+                f"Fit RMS: {rms_um:.2f} µm ({rms_px:.1f} px{_pct}) over "
+                f"{len(comp)} landmarks; worst {worst_um:.2f} µm"
+                + ("" if ok else " — high, recheck a landmark/coord")
+                + (f"; flip '{cal.flip_axis}'" if cal.flip_axis else ""))
             lbl_fit_accuracy.setStyleSheet(
                 "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;")
             try:
-                _pc = "   ".join(f"{lbl}: {r:.2f} µm" for lbl, r in
-                                 zip(_CORNER_LABELS, cal.residuals_um))
+                _pc = "   ".join(f"{lms[gi]['label']}: {res[k]:.2f} µm"
+                                 for k, gi in enumerate(comp_idx) if k < len(res))
                 lbl_fit_accuracy.setToolTip(
-                    f"Per-corner residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
+                    f"Per-landmark residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
             except Exception:
                 pass
             _update_err_circle()
@@ -4267,10 +4266,6 @@ def main():
                 _refresh_laser_label(); _update_laser_circle()
             except Exception:
                 pass
-
-        for _xsf, _ysf in _stage_spins:
-            _xsf.editingFinished.connect(_refresh_fit_accuracy)
-            _ysf.editingFinished.connect(_refresh_fit_accuracy)
 
         def _update_err_circle():
             r = _state.get("_fit_worst_px")
@@ -5100,46 +5095,168 @@ def main():
             sb = status_box.verticalScrollBar()
             sb.setValue(sb.maximum())
 
-        # ---- Corner-slot helpers --------------------------------------------
-        # corner_pixel_pts is 4 fixed slots (BL, TL, TR, BR); a slot is None
-        # until that corner is clicked. These helpers hide the None-handling so
-        # the fit/draw/export sites can keep working with a dense [[x, y], ...].
+        # ---- Landmark helpers -----------------------------------------------
+        # _state["landmarks"] is a list of {label, pixel|None, stage|None}; a
+        # landmark is "complete" once both are filled. These helpers give the
+        # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
+        # (name kept as _corner_* so those long-standing callers are untouched).
         def _corner_pts():
-            """Set corners as a dense [[x, y], ...] in BL, TL, TR, BR order
-            (unset slots omitted). Has exactly 4 entries once all are clicked."""
-            return [p for p in _state["corner_pixel_pts"] if p is not None]
+            """Pixel coords [[x, y], ...] of the COMPLETE landmarks, in order —
+            the fit / draw / ROI sites consume this (name kept for those
+            callers). Aligned with _read_stage_pairs()."""
+            return [[float(lm["pixel"][0]), float(lm["pixel"][1])]
+                    for lm in _lmk.complete_landmarks(_state["landmarks"])]
 
         def _corner_count():
-            """How many of the 4 corner slots are filled."""
-            return sum(1 for p in _state["corner_pixel_pts"] if p is not None)
+            """How many landmarks are complete (both pixel + stage)."""
+            return _lmk.n_complete(_state["landmarks"])
 
-        def _next_corner_slot():
-            """Slot index the next image-click will fill: the explicitly chosen
-            `active_corner` (set when a corner is unselected for re-click) if it
-            is still empty, otherwise the first empty slot. None if all filled."""
-            ac = _state.get("active_corner")
-            pts = _state["corner_pixel_pts"]
-            if ac is not None and 0 <= ac < 4 and pts[ac] is None:
+        def _next_landmark_to_place():
+            """Index whose pixel the next image-click fills: the armed landmark
+            (if still missing a pixel), else the first landmark without a pixel."""
+            lms = _state["landmarks"]
+            ac = _state.get("active_landmark")
+            if (ac is not None and 0 <= ac < len(lms)
+                    and lms[ac].get("pixel") is None):
                 return ac
-            for i in range(4):
-                if pts[i] is None:
+            for i, lm in enumerate(lms):
+                if lm.get("pixel") is None:
                     return i
             return None
 
+        def _lm_stage_from_fields(x_w, y_w):
+            xt, yt = x_w.text().strip(), y_w.text().strip()
+            if not xt or not yt:
+                return None
+            try:
+                return [float(xt), float(yt)]
+            except ValueError:
+                return None
+
+        def _rebuild_landmark_table():
+            """Rebuild the section-2 rows from _state['landmarks']. Called on
+            add / delete / place / restore — NOT on stage edits (those update the
+            model in place so the field keeps focus)."""
+            from qtpy.QtGui import QDoubleValidator as _QDV_lm
+            while _lm_table_l.count():
+                _w = _lm_table_l.takeAt(0).widget()
+                if _w is not None:
+                    _w.setParent(None)
+            _lm_row_widgets.clear()
+            for i, lm in enumerate(_state["landmarks"]):
+                row = QWidget(); rl = QHBoxLayout(row)
+                rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(4)
+                name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
+                name_w.setMaximumWidth(50)
+                place_w = QPushButton()
+                place_w.setMinimumWidth(88); place_w.setMaximumWidth(96)
+                px = lm.get("pixel")
+                place_w.setText(f"{px[0]:.0f},{px[1]:.0f}" if px else "click →")
+                place_w.setToolTip("Arm this landmark, then click the image to set "
+                                   "its pixel (freehand — click the exact feature).")
+                x_w = QLineEdit(); x_w.setMaximumWidth(66)
+                x_w.setValidator(_QDV_lm())
+                x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+                y_w = QLineEdit(); y_w.setMaximumWidth(66)
+                y_w.setValidator(_QDV_lm())
+                y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+                st = lm.get("stage")
+                if st:
+                    x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
+                res_w = QLabel("—"); res_w.setMinimumWidth(44)
+                res_w.setStyleSheet("color: gray; font-size: 11px;")
+                del_w = QPushButton("✕"); del_w.setMaximumWidth(26)
+                del_w.setToolTip("Remove this landmark.")
+                for _w in (name_w, place_w, x_w, y_w, res_w, del_w):
+                    rl.addWidget(_w)
+                rl.addStretch(1)
+                _lm_table_l.addWidget(row)
+                _lm_row_widgets.append({"place": place_w, "x": x_w, "y": y_w,
+                                        "res": res_w})
+
+                def _mk_name_upd(ii, w):
+                    def _u():
+                        if 0 <= ii < len(_state["landmarks"]):
+                            _state["landmarks"][ii]["label"] = (
+                                w.text().strip() or f"P{ii + 1}")
+                    return _u
+
+                def _mk_stage_upd(ii, xw, yw):
+                    def _u():
+                        if 0 <= ii < len(_state["landmarks"]):
+                            _state["landmarks"][ii]["stage"] = \
+                                _lm_stage_from_fields(xw, yw)
+                        _refresh_fit_accuracy()
+                    return _u
+                name_w.editingFinished.connect(_mk_name_upd(i, name_w))
+                place_w.clicked.connect((lambda ii: (lambda: _arm_landmark(ii)))(i))
+                x_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
+                y_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
+                del_w.clicked.connect(
+                    (lambda ii: (lambda: _delete_landmark(ii)))(i))
+
+        def _arm_landmark(i):
+            _state["active_landmark"] = i
+            _update_corner_ui()
+            lm = _state["landmarks"][i] if 0 <= i < len(_state["landmarks"]) else {}
+            _log(f"Click the image to "
+                 f"{'re-place' if lm.get('pixel') else 'place'} "
+                 f"'{lm.get('label', '')}'.", color="#aa4400")
+
+        def _add_landmark():
+            n = len(_state["landmarks"])
+            _state["landmarks"].append(
+                {"label": f"P{n + 1}", "pixel": None, "stage": None})
+            _rebuild_landmark_table()
+            _arm_landmark(len(_state["landmarks"]) - 1)
+
+        def _delete_landmark(i):
+            if 0 <= i < len(_state["landmarks"]):
+                del _state["landmarks"][i]
+            _state["active_landmark"] = None
+            _rebuild_landmark_table(); _redraw_corners(); _refresh_fit_accuracy()
+
+        def _quick_add_corners():
+            _state["landmarks"] = _lmk.default_corner_landmarks()
+            _state["active_landmark"] = None
+            _rebuild_landmark_table(); _redraw_corners(); _refresh_fit_accuracy()
+            if _state.get("bf_img") is not None:
+                _arm_landmark(0)
+
+        def _clear_all_landmarks():
+            _state["landmarks"] = []
+            _state["active_landmark"] = None
+            _rebuild_landmark_table(); _redraw_corners(); _refresh_fit_accuracy()
+
         def _update_corner_ui():
-            pts = _state["corner_pixel_pts"]
-            for i, chk in enumerate(chk_corners):
-                chk.blockSignals(True)          # programmatic set ≠ user unselect
-                chk.setChecked(pts[i] is not None)
-                chk.blockSignals(False)
-            nxt = _next_corner_slot()
-            if nxt is not None:
-                lbl_next_corner.setText(f"Next: {_CORNER_LABELS[nxt]}")
-                lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
+            if _state.get("bf_img") is None:
+                lbl_next_corner.setText("Next: (load BF first)")
+                lbl_next_corner.setStyleSheet("font-weight: bold;")
             else:
-                lbl_next_corner.setText("✓ 4 corners clicked")
-                lbl_next_corner.setStyleSheet("font-weight: bold; color: green;")
+                nxt = _next_landmark_to_place()
+                if nxt is not None:
+                    lbl_next_corner.setText(
+                        f"Next: click image to place "
+                        f"'{_state['landmarks'][nxt]['label']}'")
+                    lbl_next_corner.setStyleSheet(
+                        "font-weight: bold; color: #aa4400;")
+                else:
+                    nc = _lmk.n_complete(_state["landmarks"])
+                    lbl_next_corner.setText(
+                        f"✓ pixels placed — {nc} complete landmark(s)")
+                    lbl_next_corner.setStyleSheet(
+                        "font-weight: bold; color: green;")
+            ac = _state.get("active_landmark")
+            for _i2, rw in enumerate(_lm_row_widgets):
+                rw["place"].setStyleSheet(
+                    "border: 1px solid #aa4400;" if _i2 == ac else "")
             _refresh_fit_accuracy()
+
+        _btn_add_lm.clicked.connect(_add_landmark)
+        _btn_quick_corners.clicked.connect(_quick_add_corners)
+        btn_reset_corners.clicked.connect(_clear_all_landmarks)
+        _rebuild_landmark_table()
+        _update_corner_ui()
 
         # ---- Loading indicator (busy dialog) --------------------------------
         def _show_loading(msg):
@@ -5484,77 +5601,37 @@ def main():
         plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
 
         def _redraw_corners():
-            pts = _corner_pts()                      # dense; unset slots omitted
-            if pts:
-                xs = [p[0] for p in pts]
-                ys = [p[1] for p in pts]
-                _corners_item.setData(xs, ys)
+            # A dot at EVERY placed landmark pixel (complete or not).
+            allpx = [lm["pixel"] for lm in _state["landmarks"] if lm.get("pixel")]
+            if allpx:
+                _corners_item.setData([p[0] for p in allpx],
+                                      [p[1] for p in allpx])
             else:
                 _corners_item.setData([], [])
-            # Draw the grid outline once all 4 corners are clicked. Slot order
-            # is BL, TL, TR, BR (_CORNER_LABELS), so walking the slots in order
-            # BL → TL → TR → BR → BL traces the perimeter without crossing.
+            # Outline = convex hull of the COMPLETE landmarks — the export
+            # boundary: targets outside it are dropped (no extrapolation past the
+            # outer fiducials).
             if _polygon_item is not None:
                 try:
-                    if len(pts) == 4:
-                        outline_xs = _np.array(
-                            [pts[0][0], pts[1][0], pts[2][0], pts[3][0], pts[0][0]],
-                            dtype=float,
-                        )
-                        outline_ys = _np.array(
-                            [pts[0][1], pts[1][1], pts[2][1], pts[3][1], pts[0][1]],
-                            dtype=float,
-                        )
-                        _polygon_item.setData(outline_xs, outline_ys)
+                    hull = _lmk.convex_hull_polygon(_corner_pts())
+                    if hull is not None and len(hull) >= 3:
+                        hx = _np.array([v[0] for v in hull] + [hull[0][0]], float)
+                        hy = _np.array([v[1] for v in hull] + [hull[0][1]], float)
+                        _polygon_item.setData(hx, hy)
                     else:
-                        _polygon_item.setData(
-                            _np.array([], dtype=float),
-                            _np.array([], dtype=float),
-                        )
+                        _polygon_item.setData(_np.array([], float),
+                                              _np.array([], float))
                 except Exception:
                     pass  # cosmetic — don't break the click handler
 
         def _do_reset_corners():
-            _state["corner_pixel_pts"] = [None, None, None, None]
-            _state["active_corner"] = None
+            """Reset to the four (empty) corner landmarks — used on a fresh BF
+            load. A session restore repopulates landmarks afterwards."""
+            _state["landmarks"] = _lmk.default_corner_landmarks()
+            _state["active_landmark"] = None
+            _rebuild_landmark_table()
             _redraw_corners()
-            for chk in chk_corners:
-                chk.blockSignals(True)
-                chk.setChecked(False)
-                chk.blockSignals(False)
-            if _state["bf_img"] is not None:
-                lbl_next_corner.setText(f"Next: {_CORNER_LABELS[0]}")
-                lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
-            else:
-                lbl_next_corner.setText("Next: (load BF first)")
-                lbl_next_corner.setStyleSheet("font-weight: bold;")
-
-        def _on_corner_chk_clicked(i, checked):
-            """User clicked corner checkbox `i`. Unticking a SET corner clears
-            just that slot and arms it so the next image-click re-places only it
-            (the other corners stay put). Ticking an EMPTY box can't set a
-            position, so it just arms the slot and reverts the tick."""
-            pts = _state["corner_pixel_pts"]
-            if checked and pts[i] is None:
-                chk_corners[i].blockSignals(True)
-                chk_corners[i].setChecked(False)
-                chk_corners[i].blockSignals(False)
-                _state["active_corner"] = i
-                _update_corner_ui()
-                _log(f"Click the image to place {_CORNER_LABELS[i]}.",
-                     color="#aa4400")
-                return
-            if not checked and pts[i] is not None:
-                pts[i] = None
-                _state["active_corner"] = i
-                _redraw_corners()
-                _update_corner_ui()
-                _log(f"Unselected {_CORNER_LABELS[i]} — click the image to "
-                     f"re-place it (other corners unchanged).", color="#aa4400")
-
-        for _ci, _chk in enumerate(chk_corners):
-            _chk.clicked.connect(
-                lambda checked, i=_ci: _on_corner_chk_clicked(i, checked))
+            _update_corner_ui()
 
         def _on_plot_mouse_clicked(event):
             """Left-click: in region-polygon mode adds a vertex (double-click
@@ -5600,10 +5677,10 @@ def main():
                     _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
                     _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
                     return
-                slot = _next_corner_slot()
+                slot = _next_landmark_to_place()
                 if slot is None:
-                    _log("Already have 4 corners — untick a corner to re-place "
-                         "it, or click 'Reset corners' to start over.")
+                    _log("All landmark pixels placed — 'Add landmark' to add "
+                         "more, or a row's pixel button to re-place one.")
                     return
                 # Scene pos → image data coords (in pixels of the BF)
                 view_pos = plot.plotItem.vb.mapSceneToView(event.scenePos())
@@ -5613,13 +5690,14 @@ def main():
                 if not (0 <= x_pix < W and 0 <= y_pix < H):
                     _log("Click outside image bounds; ignored.")
                     return
-                _state["corner_pixel_pts"][slot] = [x_pix, y_pix]
-                _state["active_corner"] = None    # consumed; resume first-empty order
+                _state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
+                _state["active_landmark"] = None
+                if slot < len(_lm_row_widgets):
+                    _lm_row_widgets[slot]["place"].setText(f"{x_pix:.0f},{y_pix:.0f}")
                 _redraw_corners()
                 _update_corner_ui()
-                _log(f"{_CORNER_LABELS[slot]}: pixel ({x_pix:.1f}, {y_pix:.1f})")
-                if _corner_count() == 4:
-                    _log("✓ All 4 corners clicked — fill stage coords and run.")
+                _log(f"'{_state['landmarks'][slot]['label']}': pixel "
+                     f"({x_pix:.1f}, {y_pix:.1f})")
             except Exception as _exc:
                 _log(f"ERROR in click handler: {_exc}", color="red")
 
@@ -5635,8 +5713,6 @@ def main():
                 _load_bf_async(path)
 
         btn_open_bf.clicked.connect(_on_open_bf)
-
-        btn_reset_corners.clicked.connect(_do_reset_corners)
 
         def _show_mosaic_cells():
             """Overlay segmented cells on the BF in overview coords: included =
@@ -6146,18 +6222,16 @@ def main():
             errors = []
             if _state["bf_img"] is None:
                 errors.append("No BF image loaded.")
-            if _corner_count() < 4:
-                errors.append(f"Need 4 corners; have {_corner_count()}.")
-            # Force-commit any spin-box text that the user typed but hasn't
-            # tabbed-out of (handled inside _read_stage_pairs via interpretText).
+            if _corner_count() < 3:
+                errors.append(f"Need ≥3 complete landmarks (pixel + stage); "
+                              f"have {_corner_count()}.")
             pxsz_spin.interpretText()
             blank_spin.interpretText()
-            # _read_stage_pairs returns None if any of the 8 boxes is still
-            # blank (left at the sentinel minimum).
+            # None when fewer than 3 landmarks have both a pixel and stage coord.
             stage_pairs = _read_stage_pairs()
             if stage_pairs is None:
-                errors.append("Fill in all 8 stage coordinates "
-                              "(or tick 'Fill test defaults').")
+                errors.append("Each targeted landmark needs both a placed pixel "
+                              "and a stage X/Y (≥3 total).")
             if pxsz_spin.value() <= 0:
                 errors.append("Pixel size must be > 0.")
             # If the user didn't type a CSV path, use the placeholder text as
@@ -6213,22 +6287,24 @@ def main():
                         color="gray",
                     )
                 _log(f"  RMS residual = {cal.rms_residual_um:.3f} µm")
-                # Per-corner residuals + edge-width sanity — helps identify
-                # WHICH corner has a typo when the fit is bad.
-                for i, (lbl, r) in enumerate(zip(_CORNER_LABELS, cal.residuals_um)):
-                    _log(f"  {lbl} residual: {r:.2f} µm")
-                _log(
-                    f"  edge widths (µm): "
-                    f"top={stage_pts[1,0]-stage_pts[0,0]:.1f}, "
-                    f"bottom={stage_pts[3,0]-stage_pts[2,0]:.1f}; "
-                    f"left={stage_pts[2,1]-stage_pts[0,1]:.1f}, "
-                    f"right={stage_pts[3,1]-stage_pts[1,1]:.1f}",
-                    color="gray",
-                )
-                _log(
-                    "  (top vs bottom should be ~equal; left vs right too)",
-                    color="gray",
-                )
+                # Per-landmark residuals — helps identify WHICH landmark has a
+                # typo when the fit is bad.
+                _comp_lms = _lmk.complete_landmarks(_state["landmarks"])
+                for lm, r in zip(_comp_lms, cal.residuals_um):
+                    _log(f"  {lm.get('label')} residual: {r:.2f} µm")
+                # Edge-width sanity only makes sense for the 4 rectangular grid
+                # corners; skip it for a general landmark set.
+                if [lm.get("label") for lm in _comp_lms] == _lmk.CORNER_LABELS:
+                    _log(
+                        f"  edge widths (µm): "
+                        f"top={stage_pts[1,0]-stage_pts[0,0]:.1f}, "
+                        f"bottom={stage_pts[3,0]-stage_pts[2,0]:.1f}; "
+                        f"left={stage_pts[2,1]-stage_pts[0,1]:.1f}, "
+                        f"right={stage_pts[3,1]-stage_pts[1,1]:.1f}",
+                        color="gray",
+                    )
+                    _log("  (top vs bottom should be ~equal; left vs right too)",
+                         color="gray")
                 max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
                 if cal.rms_residual_um > max_rms:
                     _log(
@@ -6335,15 +6411,22 @@ def main():
                         min_component_frac=float(tcfg.get("roi_min_component_frac", 0.05)),
                     )
                 else:
-                    # Default: polygon from 4 clicked corners (TL, TR, BR, BL
-                    # ordering for a closed quad). Use skimage polygon-fill.
+                    # Default: the CONVEX HULL of the landmark pixels. This is
+                    # the calibration trust region — targets outside it would need
+                    # the fit extrapolated past the outer fiducials, so they are
+                    # dropped. (Concave good-tissue filtering is handled separately
+                    # by the include/exclude-region gates.)
                     from skimage.draw import polygon as _skimage_polygon
-                    _log("[ROI] using polygon from the 4 clicked corners.")
-                    # corner_pixel_pts is clicked BL->TL->TR->BR — already a
-                    # non-crossing perimeter, so use it in order.
-                    perim = [pixel_pts[0], pixel_pts[1], pixel_pts[2], pixel_pts[3]]
-                    ys = [float(p[1]) for p in perim]
-                    xs = [float(p[0]) for p in perim]
+                    hull = _lmk.convex_hull_polygon(pixel_pts)
+                    if hull is None:
+                        _log("ERROR: landmarks are collinear/degenerate — can't "
+                             "form a ROI hull. Add a spread-out landmark.",
+                             color="red")
+                        return
+                    _log(f"[ROI] convex hull of {len(pixel_pts)} landmarks "
+                         f"({len(hull)} hull vertices).")
+                    ys = [float(v[1]) for v in hull]
+                    xs = [float(v[0]) for v in hull]
                     roi = _np.zeros(bf.shape, dtype=bool)
                     rr, cc = _skimage_polygon(ys, xs, shape=bf.shape)
                     roi[rr, cc] = True
@@ -6518,14 +6601,15 @@ def main():
             if _state["bf_img"] is None:
                 _log("ERROR: load a Bright Field image first.", color="red")
                 return False
-            if _corner_count() < 4:
-                _log(f"ERROR: click 4 corners first (have "
+            if _corner_count() < 3:
+                _log(f"ERROR: need ≥3 complete landmarks first (have "
                      f"{_corner_count()}).", color="red")
                 return False
             stage_pairs = _read_stage_pairs()
             if stage_pairs is None:
-                _log("ERROR: fill in all 8 stage coordinates first "
-                     "(or tick 'Fill test defaults').", color="red")
+                _log("ERROR: fill in the stage coordinates for every placed "
+                     "landmark first (or tick 'Fill test defaults').",
+                     color="red")
                 return False
 
             bf = _state["bf_img"]
@@ -6738,15 +6822,7 @@ def main():
             # The big original-file reads + zip compression run on a worker, so
             # the SHA-256s (which require reading the ~1 GB originals) are filled
             # in there; we leave them None here.
-            def _parse_or_none(t):
-                t = t.strip()
-                try:
-                    return float(t)
-                except ValueError:
-                    return None
-            stage = [[_parse_or_none(xs.text()), _parse_or_none(ys.text())]
-                     for xs, ys in _stage_spins]
-
+            # (landmark stage coords are saved in the manifest 'landmarks' below)
             bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
             bf_stored = "bright_field" + bf_ext
 
@@ -6789,10 +6865,11 @@ def main():
                     "sha256": None,                 # filled by the worker
                     "shape": list(_state["bf_img"].shape),
                 },
-                "corner_pixel_pts": [
-                    ([float(p[0]), float(p[1])] if p is not None else None)
-                    for p in _state["corner_pixel_pts"]],
-                "stage_coords_um": stage,
+                "landmarks": [
+                    {"label": lm.get("label"),
+                     "pixel": (list(lm["pixel"]) if lm.get("pixel") else None),
+                     "stage": (list(lm["stage"]) if lm.get("stage") else None)}
+                    for lm in _state["landmarks"]],
                 "pixel_size_um": float(pxsz_spin.value()),
                 "blanks": int(blank_spin.value()),
                 "output_csv": out_csv_edit.text().strip()
@@ -7148,23 +7225,19 @@ def main():
             lbl_bf_filename.setText(_orig)
             lbl_bf_filename.setStyleSheet("color: black;")
 
-            # 2. Corners (4 fixed slots; nulls for empty).
-            _pts = [None, None, None, None]
-            for _i, p in enumerate(manifest.get("corner_pixel_pts", [])):
-                if _i < 4 and p is not None:
-                    _pts[_i] = [float(p[0]), float(p[1])]
-            _state["corner_pixel_pts"] = _pts
-            _state["active_corner"] = None
+            # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
+            #    legacy corner_pixel_pts + stage_coords_um for old sessions.
+            if manifest.get("landmarks"):
+                _state["landmarks"] = _lmk.sanitize_landmarks(manifest["landmarks"])
+            else:
+                _state["landmarks"] = _lmk.corners_to_landmarks(
+                    manifest.get("corner_pixel_pts"),
+                    manifest.get("stage_coords_um"))
+            _state["active_landmark"] = None
+            _rebuild_landmark_table()
             _redraw_corners()
             _update_corner_ui()
-
-            # 3. Stage coords
-            for (xs, ys), pair in zip(_stage_spins,
-                                      manifest.get("stage_coords_um", [])):
-                xv = pair[0] if len(pair) > 0 else None
-                yv = pair[1] if len(pair) > 1 else None
-                xs.setText("" if xv is None else f"{xv}")
-                ys.setText("" if yv is None else f"{yv}")
+            _refresh_fit_accuracy()
 
             # 4. Params
             if manifest.get("pixel_size_um") is not None:
@@ -7502,13 +7575,13 @@ def main():
             cells_all = _state.get("mosaic_cells") or []
             if not cells_all:
                 return "ERROR: segment cells in Targeting Setup first."
-            if _corner_count() < 4:
-                return ("ERROR: click the 4 grid corners in Targeting Setup, "
-                        "then export.")
+            if _corner_count() < 3:
+                return ("ERROR: place ≥3 complete landmarks (pixel + stage) in "
+                        "Targeting Setup, then export.")
             stage_pairs = _read_stage_pairs()
             if stage_pairs is None:
-                return ("ERROR: fill in all 8 stage coordinates in Targeting "
-                        "Setup, then export.")
+                return ("ERROR: fill in the stage coordinates for every placed "
+                        "landmark in Targeting Setup, then export.")
             out_path = (out_csv_edit.text().strip()
                         or out_csv_edit.placeholderText().strip())
             if not out_path:
@@ -7529,13 +7602,36 @@ def main():
             except Exception as exc:
                 return f"ERROR: calibration failed — {exc}"
             _state["um_per_px"] = abs(cal2.transform.a)
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             cells = [c for c in cells_all if not c.get("excluded")]
+            # Clip to the calibration trust region: drop cells outside the convex
+            # hull of the landmarks. Their stage coords would need the fit
+            # extrapolated past the outer fiducials, so we never emit them (the
+            # "no coordinates beyond the outer points" rule). Cell pixel coords
+            # (c["x"], c["y"]) and the landmark pixels both live in the overview
+            # space the fit maps from, so the hull test is done in that space
+            # (divide by `fac` to match _corner_pts()). Concave good-tissue
+            # filtering stays with the FL gates below.
+            _n_out_hull = 0
+            _hull = _lmk.convex_hull_polygon(_corner_pts())
+            if _hull is not None and cells:
+                from matplotlib.path import Path as _HPath
+                _hp = _HPath([(float(v[0]), float(v[1])) for v in _hull])
+                _cxy = _np.array([[c["x"] / fac, c["y"] / fac] for c in cells],
+                                 dtype=float)
+                _ins = _hp.contains_points(_cxy)
+                _n_out_hull = int((~_ins).sum())
+                cells = [c for c, ok in zip(cells, _ins) if ok]
+                if not cells:
+                    return ("ERROR: no cells fall inside the landmark convex "
+                            "hull — add landmarks that enclose the cells.")
+            _hull_note = (f"  (dropped {_n_out_hull} outside landmark hull)"
+                          if _n_out_hull else "")
             gates = (_state.get("fl") or {}).get("gates") or {}
             g_excl, g_targets = _flcx.resolve_gates(cells, gates)
             cells = [c for c in cells if c.get("id") not in g_excl]
             if not cells:
                 return "ERROR: all cells are excluded — nothing to export."
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             from targeting import _interleave_cells_and_blanks as _interleave
             _blanks = _build_blank_targets(cal2.transform)
 
@@ -7591,7 +7687,8 @@ def main():
                             + _osx2.path.basename(out_path)
                             + (f"; {_bn}" if _bn else "")
                             + (f"  (dropped {len(g_excl)} gate-excluded)"
-                               if g_excl else ""))
+                               if g_excl else "")
+                            + _hull_note)
                 base, ext = _osx2.path.splitext(out_path)
                 parts = []
                 for label, ids in g_capped.items():
@@ -7605,13 +7702,15 @@ def main():
                 return ("Exported " + "; ".join(parts)
                         + (f"; {_bn}" if _bn else "")
                         + (f"  (dropped {len(g_excl)} gate-excluded)"
-                           if g_excl else ""))
+                           if g_excl else "")
+                        + _hull_note)
             n = _exp(cells, out_path, prefix="")
             _state["point_list_path"] = out_path
             _bn = _state.get("_blank_diag")
             return (f"No group marked 'target' — exported all {n} gated-in "
                     f"cell(s)"
                     + (f"; {_bn}" if _bn else "")
+                    + _hull_note
                     + f" → {_osx2.path.basename(out_path)}.")
         _targeting_shared["export_targets"] = _export_gated_targets
 

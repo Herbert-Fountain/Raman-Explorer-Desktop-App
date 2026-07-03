@@ -13,6 +13,83 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — Generalized fiducial calibration: N arbitrary landmarks + convex-hull trust region
+
+**Motivation.** The pixel→stage calibration was hard-wired to exactly four grid
+corners (BL, TL, TR, BR). A real bright-field mosaic came in with the top-right
+corner off-frame, so a fiducial was simply missing and the four-corner fit could
+not be built. More generally, restricting the correspondence set to four points
+throws away accuracy: any well-identifiable feature whose WITec stage position the
+user can read off the microscope (the tip of a distinctive cell, a scratch, a
+debris fleck) is a valid calibration point, and more well-spread correspondences
+make the least-squares similarity fit better-conditioned, reducing coordinate
+error.
+
+**What was implemented.**
+- **Landmark data model (`src/landmarks.py`, new, unit-tested).** A landmark is a
+  plain dict `{"label", "pixel":[x,y]|None, "stage":[x,y]|None}`; it is *complete*
+  (usable in the fit) only when both are filled. Helpers: defaults (the four
+  corner labels, now just a convenient starting set rather than a requirement),
+  complete-landmark filtering, `landmark_arrays` (dense pixel/stage arrays ready
+  for the fit), `corners_to_landmarks` (back-compat from the legacy 4-corner
+  session format), `convex_hull_polygon` / `landmark_hull` (scipy ConvexHull), and
+  `sanitize_landmarks` (coerce a restored list to canonical shape).
+- **Targeting Setup UI.** Section 2 is now a dynamic landmark table (name, a
+  "click →" place button, stage-X/stage-Y fields, a per-landmark residual cell,
+  and a delete button) with **+ Add landmark**, **Quick corners** (seed the four
+  corner slots), and **Clear all**. Placement is **freehand**: an armed landmark
+  takes the exact pixel the user clicks — deliberately *not* snapped to a segmented
+  cell centroid, because the user often locates a stage coordinate against a sharp
+  feature (a cell tip) that isn't a centroid.
+- **Fit + accuracy readout.** The fit now runs over all complete landmarks (≥3
+  required, vs the old fixed 8 coordinates). Section 3 reports RMS and per-landmark
+  residuals mapped back to their table rows, worst highlighted, so a mistyped
+  coordinate is easy to spot.
+- **Convex-hull trust region (the key scientific guard).** Estimated stage
+  coordinates are only trustworthy *inside* the region spanned by the
+  correspondences; outside it the similarity fit is extrapolating. Both export
+  paths now clip to the **convex hull of the complete landmarks**: the cellpose
+  "Run pipeline" rasterizes the hull as its ROI, and the FL-gate export in Explore
+  (the day-to-day path) drops any cell whose pixel falls outside the hull and
+  reports the dropped count. Concave good-tissue/debris avoidance is unchanged and
+  still handled by the separate include/exclude-region gates — the exported set is
+  the intersection of the two.
+- **Session persistence.** The manifest now stores a `landmarks` list. Restore
+  prefers it and falls back to the legacy `corner_pixel_pts` + `stage_coords_um`
+  fields so old sessions still load.
+
+**Methodological decisions affecting the data.**
+- **No extrapolation.** Targets outside the landmark convex hull are never emitted.
+  This is a deliberate accuracy guard: a coordinate beyond the outer fiducials
+  would rely on the fit holding outside the calibrated span, which we don't assume.
+  Users who need a corner covered should place a landmark there rather than let the
+  fit extrapolate.
+- **Freehand pixels, not centroids.** The clicked pixel is used verbatim; there is
+  no snap-to-centroid, so the pixel↔stage correspondence reflects exactly the
+  feature the user matched on the microscope.
+- **≥3 complete landmarks** are required for a similarity fit (2 DOF rotation+scale
+  + 2 translation, over-determined at N≥3). Collinear landmarks yield no hull area;
+  in that (rare, ill-posed) case the hull clip is skipped and the fit-accuracy
+  readout is the user's warning.
+- The fit itself (`registration.fit_similarity` / `landmark_fit.fit_pixel_to_stage`,
+  complex least squares with optional axis flip) is **unchanged** — only its input
+  set grew from four fixed corners to N landmarks. Existing calibrations reproduce
+  bit-for-bit when the same four corners are supplied.
+
+**Verification.** New `src/test_landmarks.py` (10 tests) covers the data model,
+back-compat conversion with a missing corner, sanitization, and convex-hull
+geometry (square + interior point → 4 hull vertices; collinear/degenerate → None),
+plus an integration test that an exact synthetic similarity is recovered with ~0
+residual and stays bounded under 2 µm click/read noise as points are added. A
+headless end-to-end check confirmed the full path: fit four square landmarks
+(RMS 0 µm), then a cell at the centre exports with the correct interpolated stage
+coordinate while a cell outside the square is dropped by the hull clip. Full suite:
+92 logic tests pass (the 10 `test_targeting_docks` errors are the pre-existing
+headless-OpenGL `import napari` setup failures, unrelated to this change).
+`py_compile` clean.
+
+---
+
 ## 2026-07-03 — FL viability tools: local flat-field, log axis, and an honest limit
 
 **Motivation.** Continuing the LIVE/DEAD Fixable Blue work: the first flat-field

@@ -1,0 +1,118 @@
+"""landmarks.py — pixel↔stage calibration landmarks (pure data helpers).
+
+Generalizes the old fixed 4-grid-corner fiducial model to N arbitrary landmark
+points. A landmark is a plain dict::
+
+    {"label": str, "pixel": [x, y] | None, "stage": [x, y] | None}
+
+``pixel`` is a bright-field image coordinate (col, row); ``stage`` is the WITec
+stage position in µm (x, y). A landmark is *complete* (usable in the fit) only
+when BOTH are filled. More well-spread complete landmarks make the least-squares
+similarity fit better-conditioned, so this reduces coordinate error and lets the
+calibration work even when a grid corner is missing.
+
+No Qt, no I/O — unit-testable. The fit itself lives in landmark_fit.py /
+registration.py and is unchanged; this module only prepares its inputs and
+handles the session data model + legacy back-compat.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+# The four grid corners remain the recommended, best-spread landmarks; they are
+# now just the default labels rather than a hard requirement.
+CORNER_LABELS = ["BOT-LEFT", "TOP-LEFT", "TOP-RIGHT", "BOT-RIGHT"]
+
+
+def default_corner_landmarks():
+    """Four empty landmarks labelled as the grid corners (the common start)."""
+    return [{"label": lbl, "pixel": None, "stage": None} for lbl in CORNER_LABELS]
+
+
+def complete_landmarks(landmarks):
+    """The landmarks that have BOTH a pixel and a stage coordinate (in order)."""
+    return [lm for lm in (landmarks or [])
+            if lm.get("pixel") is not None and lm.get("stage") is not None]
+
+
+def n_complete(landmarks):
+    """How many landmarks are usable in the fit."""
+    return len(complete_landmarks(landmarks))
+
+
+def landmark_arrays(landmarks):
+    """``(pixel (N,2), stage (N,2))`` float arrays over the COMPLETE landmarks, in
+    order (N may be 0). Ready to hand to ``landmark_fit.fit_pixel_to_stage``."""
+    comp = complete_landmarks(landmarks)
+    pix = np.array([[float(lm["pixel"][0]), float(lm["pixel"][1])] for lm in comp],
+                   dtype=float).reshape(-1, 2)
+    stg = np.array([[float(lm["stage"][0]), float(lm["stage"][1])] for lm in comp],
+                   dtype=float).reshape(-1, 2)
+    return pix, stg
+
+
+def corners_to_landmarks(corner_pixel_pts, stage_coords_um, labels=None):
+    """Back-compat: build a landmark list from the legacy 4-corner session
+    format. ``corner_pixel_pts`` is a slot list (``[x, y]`` or ``None`` per
+    corner); ``stage_coords_um`` is a parallel list of ``[x, y]`` (or ``None``).
+    Missing entries stay ``None`` so a session saved with a corner unset (or its
+    coord blank) round-trips faithfully."""
+    labels = labels or CORNER_LABELS
+    cps = corner_pixel_pts or []
+    stg = stage_coords_um or []
+    n = max(len(cps), len(stg), len(labels))
+    out = []
+    for i in range(n):
+        px = cps[i] if i < len(cps) else None
+        st = stg[i] if i < len(stg) else None
+        out.append({
+            "label": labels[i] if i < len(labels) else f"P{i + 1}",
+            "pixel": ([float(px[0]), float(px[1])] if px is not None else None),
+            "stage": ([float(st[0]), float(st[1])] if st is not None else None),
+        })
+    return out
+
+
+def convex_hull_polygon(points):
+    """Ordered ``(M, 2)`` vertices of the convex hull of the given ``(N, 2)``
+    points, or ``None`` if there are fewer than 3 points or they're collinear
+    (no area). Vertices do not repeat the first point. This is the calibration
+    trust region: targets outside it would require extrapolating the fit, so the
+    pipeline discards them. Pure geometry (scipy.spatial.ConvexHull)."""
+    pts = np.asarray(points, dtype=float).reshape(-1, 2)
+    if pts.shape[0] < 3:
+        return None
+    try:
+        from scipy.spatial import ConvexHull
+        hull = ConvexHull(pts)
+        return pts[hull.vertices]
+    except Exception:
+        # scipy raises QhullError for collinear / degenerate inputs (no area).
+        return None
+
+
+def landmark_hull(landmarks):
+    """Convex hull polygon of the COMPLETE landmarks' pixel coords, or None."""
+    pix, _stage = landmark_arrays(landmarks)
+    return convex_hull_polygon(pix)
+
+
+def sanitize_landmarks(raw):
+    """Coerce a loaded/serialized landmark list into the canonical shape (label
+    str, pixel [x,y]|None, stage [x,y]|None), dropping malformed entries. Used
+    when restoring a session's ``landmarks`` field."""
+    out = []
+    for lm in (raw or []):
+        if not isinstance(lm, dict):
+            continue
+        def _pt(v):
+            try:
+                return [float(v[0]), float(v[1])] if v is not None else None
+            except (TypeError, ValueError, IndexError):
+                return None
+        out.append({
+            "label": str(lm.get("label", "")) or f"P{len(out) + 1}",
+            "pixel": _pt(lm.get("pixel")),
+            "stage": _pt(lm.get("stage")),
+        })
+    return out

@@ -1,0 +1,117 @@
+import os, sys
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import landmarks as lm
+from landmark_fit import fit_pixel_to_stage
+
+
+def test_default_corner_landmarks():
+    d = lm.default_corner_landmarks()
+    assert [x["label"] for x in d] == lm.CORNER_LABELS
+    assert all(x["pixel"] is None and x["stage"] is None for x in d)
+
+
+def test_complete_and_arrays():
+    lms = [
+        {"label": "a", "pixel": [10, 20], "stage": [1.0, 2.0]},
+        {"label": "b", "pixel": [30, 40], "stage": None},        # incomplete
+        {"label": "c", "pixel": None, "stage": [5.0, 6.0]},      # incomplete
+        {"label": "d", "pixel": [50, 60], "stage": [7.0, 8.0]},
+    ]
+    assert lm.n_complete(lms) == 2
+    pix, stg = lm.landmark_arrays(lms)
+    assert pix.shape == (2, 2) and stg.shape == (2, 2)
+    assert np.allclose(pix, [[10, 20], [50, 60]])
+    assert np.allclose(stg, [[1, 2], [7, 8]])
+
+
+def test_landmark_arrays_empty():
+    pix, stg = lm.landmark_arrays([])
+    assert pix.shape == (0, 2) and stg.shape == (0, 2)
+
+
+def test_corners_to_landmarks_roundtrips_and_handles_missing():
+    corners = [[0, 0], None, [100, 0], [100, 100]]        # TL corner missing
+    stage = [[-500.0, -1500.0], None, [1200.0, 280.0], [1200.0, -1500.0]]
+    out = lm.corners_to_landmarks(corners, stage)
+    assert [x["label"] for x in out] == lm.CORNER_LABELS
+    assert out[1]["pixel"] is None and out[1]["stage"] is None      # stays unset
+    assert lm.n_complete(out) == 3                                  # 3 usable
+    assert out[0]["pixel"] == [0.0, 0.0] and out[0]["stage"] == [-500.0, -1500.0]
+
+
+def test_sanitize_landmarks_drops_junk():
+    raw = [
+        {"label": "ok", "pixel": [1, 2], "stage": [3, 4]},
+        "not a dict",
+        {"label": "", "pixel": "bad", "stage": None},
+    ]
+    out = lm.sanitize_landmarks(raw)
+    assert len(out) == 2
+    assert out[0] == {"label": "ok", "pixel": [1.0, 2.0], "stage": [3.0, 4.0]}
+    assert out[1]["pixel"] is None and out[1]["label"] == "P2"
+
+
+# ---- integration with the actual fit: more well-spread points help -----------
+
+def _synthetic(scale=0.5, theta=0.1, tx=100.0, ty=-50.0, pts=None):
+    """Map pixel pts through a known similarity to stage µm (no flip)."""
+    if pts is None:
+        pts = [[0, 0], [1000, 0], [1000, 800], [0, 800], [500, 400], [250, 650]]
+    pts = np.array(pts, float)
+    c, s = np.cos(theta), np.sin(theta)
+    R = np.array([[c, -s], [s, c]])
+    stage = (scale * pts @ R.T) + [tx, ty]
+    return pts, stage
+
+
+def test_fit_over_landmarks_recovers_transform():
+    pix, stg = _synthetic()
+    lms = [{"label": f"L{i}", "pixel": list(p), "stage": list(s)}
+           for i, (p, s) in enumerate(zip(pix, stg))]
+    P, S = lm.landmark_arrays(lms)
+    cal = fit_pixel_to_stage(P, S, min_landmarks=3, source_size=(800, 1000))
+    assert cal.n_landmarks == 6
+    assert cal.rms_residual_um < 1e-6                     # exact similarity → ~0
+
+
+def test_convex_hull_square_and_interior_point():
+    # A square plus an interior point → hull is the 4 outer corners only.
+    pts = [[0, 0], [10, 0], [10, 10], [0, 10], [5, 5]]
+    hull = lm.convex_hull_polygon(pts)
+    assert hull is not None and hull.shape == (4, 2)
+    hs = {tuple(v) for v in hull}
+    assert hs == {(0, 0), (10, 0), (10, 10), (0, 10)}     # interior pt excluded
+
+
+def test_convex_hull_degenerate_returns_none():
+    assert lm.convex_hull_polygon([[0, 0], [1, 1]]) is None        # < 3 points
+    assert lm.convex_hull_polygon([[0, 0], [1, 1], [2, 2]]) is None  # collinear
+
+
+def test_landmark_hull_from_complete_only():
+    lms = [
+        {"label": "a", "pixel": [0, 0], "stage": [0, 0]},
+        {"label": "b", "pixel": [10, 0], "stage": [1, 0]},
+        {"label": "c", "pixel": [10, 10], "stage": [1, 1]},
+        {"label": "d", "pixel": [0, 10], "stage": None},      # incomplete → ignored
+    ]
+    h = lm.landmark_hull(lms)
+    assert h is not None and h.shape[0] == 3                  # 3 complete → triangle
+    lms[3]["stage"] = [0, 1]                                  # now 4 complete
+    h = lm.landmark_hull(lms)
+    assert h is not None and h.shape[0] == 4
+
+
+def test_more_points_stay_stable_under_noise():
+    rng = np.random.default_rng(0)
+    pix, stg = _synthetic()
+    noisy = stg + rng.normal(0, 2.0, stg.shape)           # 2 µm read/click noise
+    def rms(k):
+        P, S = pix[:k], noisy[:k]
+        return fit_pixel_to_stage(P, S, min_landmarks=3,
+                                  source_size=(800, 1000)).rms_residual_um
+    # With noise, more well-spread points don't blow up the fit (residual stays
+    # bounded / doesn't degrade as points are added).
+    assert rms(6) < 5.0 and rms(3) < 5.0
