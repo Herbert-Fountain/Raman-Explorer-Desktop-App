@@ -302,10 +302,17 @@ def run_acquisition(targets, driver, cfg: AcquireConfig, *, logger=print,
             n_grid_dropped += 1
             logger(f"[acquire] drop grid ({gx:.1f},{gy:.1f}): "
                    f"autofocus Z {z:.2f} outside window")
+    if samples:
+        zv = [s[2] for s in samples]
+        logger(f"[acquire] grid autofocus Z span: {min(zv):.2f} .. {max(zv):.2f} um "
+               f"({max(zv) - min(zv):.2f} um across {len(samples)} pts; "
+               f"{n_grid_dropped} dropped outside +/-{cfg.z_margin_um:.0f} window)")
     if len(samples) < cfg.min_grid_points:
         raise AcquisitionAbort(
             f"only {len(samples)} valid autofocus points (need "
-            f">= {cfg.min_grid_points}); focus map cannot be built.")
+            f">= {cfg.min_grid_points}); focus map cannot be built. If many were "
+            f"dropped, the sample's focus spread exceeds the Z-safety window -- "
+            f"raise --z-margin-um.")
 
     surface = fit_focus_surface(samples, smoothing=cfg.smoothing,
                                 outlier_k=cfg.outlier_k, min_points=cfg.min_grid_points)
