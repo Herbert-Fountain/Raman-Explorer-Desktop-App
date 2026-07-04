@@ -54,3 +54,30 @@ def test_extrapolated_points_are_flagged():
     plan = fb.assign_bands(xy, surf, tolerance_um=1.0)
     assert plan.in_hull.tolist() == [True, False]
     assert plan.extrapolated_indices == [1]
+
+
+def test_band_index_field_matches_assign_bands_edges():
+    surf = _PlaneSurface(a=0.01)                       # z = 0.01*x
+    cells_xy = np.column_stack([np.linspace(-500, 500, 51), np.zeros(51)])
+    plan = fb.assign_bands(cells_xy, surf, 1.0)
+    grid = np.array([[-500., 0.], [500., 0.]])         # z = -5 (=z_min), +5 (=z_max)
+    idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_bands)
+    assert idx[0] == 0
+    assert idx[-1] == plan.n_bands - 1
+    assert inh.tolist() == [True, True]
+
+
+def test_band_index_field_hull_flag():
+    surf = _PlaneSurface(a=0.01, radius=100.0)         # disk R=100
+    idx, inh = fb.band_index_field(np.array([[0., 0.], [500., 0.]]),
+                                   surf, 1.0, 0.0, 5)
+    assert inh.tolist() == [True, False]
+
+
+def test_band_index_field_clips_below_and_above():
+    hi = _PlaneSurface(a=0.0, c=100.0)                 # constant z=100 >> z0
+    lo = _PlaneSurface(a=0.0, c=-100.0)                # constant z=-100 << z0
+    ihi, _ = fb.band_index_field(np.array([[0., 0.]]), hi, 1.0, 0.0, 3)
+    ilo, _ = fb.band_index_field(np.array([[0., 0.]]), lo, 1.0, 0.0, 3)
+    assert ihi[0] == 2      # clipped to n_bands-1
+    assert ilo[0] == 0      # clipped to 0

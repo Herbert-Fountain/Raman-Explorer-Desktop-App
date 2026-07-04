@@ -96,3 +96,24 @@ def assign_bands(xy, surface, tolerance_um: float,
         tolerance_um=tol, band_width_um=width, z_min_um=z0, z_max_um=z1,
         extrapolated_indices=idx_all[~inh].tolist(),
     )
+
+
+def band_index_field(grid_xy, surface, tolerance_um, z0_um, n_bands):
+    """Band index for each stage-µm (x, y) grid point, using the SAME binning as
+    assign_bands: band = floor((predict_z - z0)/(2*tol)), clipped to [0, n_bands-1].
+    Also returns an in-hull mask (surface.contains) — points outside are unreliable.
+
+    grid_xy: (N,2) stage µm. Returns (band_idx (N,) int, in_hull (N,) bool).
+    """
+    tol = float(tolerance_um)
+    if tol <= 0:
+        raise ValueError("tolerance_um must be > 0")
+    if n_bands < 1:
+        raise ValueError("n_bands must be >= 1")
+    width = 2.0 * tol
+    xy = np.asarray(grid_xy, dtype=float).reshape(-1, 2)
+    z = np.array([float(surface.predict_one(float(x), float(y))) for x, y in xy])
+    inh = np.array([bool(surface.contains(float(x), float(y))) for x, y in xy])
+    idx = np.floor((z - float(z0_um)) / width).astype(int)
+    idx = np.clip(idx, 0, int(n_bands) - 1)
+    return idx, inh
