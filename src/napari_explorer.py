@@ -4027,6 +4027,10 @@ def main():
         grp_fb_l.addWidget(_fb_tol_row)
         btn_compute_bands = QPushButton("Compute bands")
         grp_fb_l.addWidget(btn_compute_bands)
+        lbl_fb_status = QLabel("Bands: click “Compute bands”.")
+        lbl_fb_status.setWordWrap(True)
+        lbl_fb_status.setStyleSheet("font-size: 11px; color: #333;")
+        grp_fb_l.addWidget(lbl_fb_status)
         chk_show_bands = QCheckBox("Show bands on image")
         grp_fb_l.addWidget(chk_show_bands)
         chk_band_click = QCheckBox("Export band (click a region)")
@@ -4059,9 +4063,6 @@ def main():
         band_list.itemClicked.connect(_on_band_row_clicked)
         btn_export_remaining_bands = QPushButton("Export all remaining bands")
         grp_fb_l.addWidget(btn_export_remaining_bands)
-        lbl_fb_status = QLabel("bands: —")
-        lbl_fb_status.setStyleSheet("font-size: 11px; color: gray;")
-        grp_fb_l.addWidget(lbl_fb_status)
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         def _refresh_band_list():
@@ -4085,8 +4086,7 @@ def main():
             _show_loading("Computing focal bands …")
             try:
                 ok, note = _compute_band_plan()
-                lbl_fb_status.setText(("bands: " + note) if ok
-                                      else ("bands: — (" + note + ")"))
+                lbl_fb_status.setText(note if ok else ("⚠ " + note))
                 _refresh_band_list()
                 _refresh_band_overlay()  # defined later; resolved at call time
             finally:
@@ -5584,8 +5584,8 @@ def main():
                 surf = _ffs(_np_fs.column_stack([xy, z]))
             except Exception as _e:
                 return None, f"surface fit failed: {_e}"
-            return surf, (f"RMS {surf.rms_residual_um:.2f} um "
-                          f"({surf.n_used} of {xy.shape[0]} used)")
+            return surf, (f"surface: {surf.n_used}/{xy.shape[0]} landmarks used, "
+                          f"RMS {surf.rms_residual_um:.2f} µm")
 
         # ---- Focal Z-banding: shared plan + per-band export -----------------
         def _band_of_index(plan, i):
@@ -5670,8 +5670,8 @@ def main():
                 "cell_ids": ids.tolist(), "cell_band": cell_band,
                 "band_cells": band_cells, "cells": cells,
             }
-            return True, (f"{plan.n_bands} bands; {note}; "
-                          f"{len(plan.extrapolated_indices)} extrapolated")
+            return True, (f"{plan.n_bands} bands · {note} · "
+                          f"{len(plan.extrapolated_indices)} cells outside hull")
 
         def _export_one_band(band_idx):
             """Write band `band_idx`'s gated cells as a point-list CSV next to the
