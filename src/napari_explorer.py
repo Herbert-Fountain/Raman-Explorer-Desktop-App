@@ -4052,13 +4052,32 @@ def main():
                                   f"{_nc} cells  —  {_mk}")
 
         def _on_compute_bands():
-            ok, note = _compute_band_plan()
-            lbl_fb_status.setText(("bands: " + note) if ok
-                                  else ("bands: — (" + note + ")"))
-            _refresh_band_list()
-            _refresh_band_overlay()      # defined later; resolved at call time
+            # Synchronous busy indicator (same _show_loading/_hide_loading pattern
+            # the sample-points preview uses): fitting the surface + evaluating it
+            # on the overlay grid takes a beat, and the follow-up touches Qt widgets
+            # (overlay setImage, band list), so we keep it on the main thread with
+            # the modal dialog rather than a worker thread.
+            _show_loading("Computing focal bands …")
+            try:
+                ok, note = _compute_band_plan()
+                lbl_fb_status.setText(("bands: " + note) if ok
+                                      else ("bands: — (" + note + ")"))
+                _refresh_band_list()
+                _refresh_band_overlay()  # defined later; resolved at call time
+            finally:
+                _hide_loading()
         btn_compute_bands.clicked.connect(_on_compute_bands)
-        chk_show_bands.toggled.connect(lambda *_a: _refresh_band_overlay())
+
+        def _on_show_bands_toggled(*_a):
+            if not chk_show_bands.isChecked():
+                _refresh_band_overlay()      # just hides the item; cheap
+                return
+            _show_loading("Rendering focal bands …")   # rebuilds the grid
+            try:
+                _refresh_band_overlay()
+            finally:
+                _hide_loading()
+        chk_show_bands.toggled.connect(_on_show_bands_toggled)
 
         def _on_tol_changed(*_a):
             if _state.get("bands_collected"):
