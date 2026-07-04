@@ -1,12 +1,16 @@
 """Unit tests for pointlist_export.py — WITec Control 6 CSV writer."""
 import csv
+import os
 import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import focal_bands as fb
+import pointlist_export as ple
 from pointlist_export import write_point_list_csv, sanitize_name, assign_focal_tiles
 from targeting import TargetPoint
 
@@ -114,3 +118,46 @@ def test_focal_tiles_bad_size_and_empty():
         with pytest.raises(ValueError):
             assign_focal_tiles([(1, 1)], bad)
     assert assign_focal_tiles([], 100) == ([], {})
+
+
+# ---- per-band point-list + manifest export -----------------------------------
+
+def _tp(name, x, y):
+    return TargetPoint(name=name, x_um=x, y_um=y, kind="cell", source_label=1)
+
+
+def test_write_band_pointlists_one_file_per_band_plus_manifest(tmp_path):
+    targets = [_tp(f"c{i}_p0", float(i) * 100.0, 0.0) for i in range(4)]
+    # Two bands by hand: cells 0,1 -> band0 z=0.5 ; cells 2,3 -> band1 z=2.5
+    plan = fb.BandPlan(
+        bands=[fb.Band(0, 0.5, [0, 1]), fb.Band(1, 2.5, [2, 3])],
+        predicted_z_um=np.array([0.0, 0.9, 2.0, 2.9]),
+        in_hull=np.array([True, True, True, True]),
+        tolerance_um=1.0, band_width_um=2.0, z_min_um=0.0, z_max_um=2.9,
+    )
+    files = ple.write_band_pointlists(targets, plan, tmp_path)
+    assert len(files) == 2
+    for bf in files:
+        assert os.path.exists(bf.path)
+    # manifest exists and lists both set-Z values
+    man = tmp_path / "band_manifest.csv"
+    assert man.exists()
+    text = man.read_text()
+    assert "0.5" in text and "2.5" in text
+    # first band file has exactly its two points, names preserved
+    b0 = open(files[0].path).read().splitlines()
+    assert len(b0) == 2
+    assert b0[0].split(",")[0] in {"c0_p0", "c1_p0"}
+
+
+def test_band_files_only_contain_their_band_points(tmp_path):
+    targets = [_tp("c9_p0", 0.0, 0.0), _tp("c8_p0", 1.0, 0.0)]
+    plan = fb.BandPlan(
+        bands=[fb.Band(0, 0.0, [1])],           # only target index 1 (c8)
+        predicted_z_um=np.array([0.0, 0.0]),
+        in_hull=np.array([True, True]),
+        tolerance_um=1.0, band_width_um=2.0, z_min_um=0.0, z_max_um=0.0,
+    )
+    files = ple.write_band_pointlists(targets, plan, tmp_path)
+    names = [ln.split(",")[0] for ln in open(files[0].path).read().splitlines()]
+    assert names == ["c8_p0"]

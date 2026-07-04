@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
@@ -95,3 +96,60 @@ def write_point_list_csv(
             x = fmt.format(t.x_um)
             y = fmt.format(t.y_um)
             f.write(f"{name},{x},{y}\n")
+
+
+@dataclass
+class BandFile:
+    index: int
+    set_z_um: float
+    path: str
+    n_points: int
+
+
+def _serpentine_targets(targets, tile_um: float = 200.0):
+    """Order targets to reduce stage travel by reusing the tested serpentine tile
+    ordering: bucket into `tile_um` tiles, walk tiles boustrophedon, keep each
+    tile's points in input order."""
+    targets = list(targets)
+    if not targets:
+        return []
+    order, tiles = assign_focal_tiles([(t.x_um, t.y_um) for t in targets], tile_um)
+    out = []
+    for key in order:
+        out.extend(targets[i] for i in tiles[key])
+    return out
+
+
+def write_band_pointlists(targets, band_plan, out_dir,
+                          *, base_name: str = "band", decimal_places: int = 4,
+                          serpentine_tile_um: float = 200.0):
+    """Write one WITec-import CSV per focal band + a manifest CSV.
+
+    ``targets`` is the full list[TargetPoint]; ``band_plan`` is a
+    focal_bands.BandPlan whose Band.target_indices index into ``targets``.
+    Returns list[BandFile]. Filenames: ``{base_name}_{NN}_z{+dd.d}.csv``.
+    """
+    targets = list(targets)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = []
+    for band in band_plan.bands:
+        members = [targets[i] for i in band.target_indices]
+        members = _serpentine_targets(members, serpentine_tile_um)
+        fname = f"{base_name}_{band.index:02d}_z{band.set_z_um:+.1f}.csv"
+        path = out_dir / fname
+        write_point_list_csv(members, path, decimal_places=decimal_places)
+        files.append(BandFile(band.index, float(band.set_z_um),
+                              str(path), len(members)))
+    _write_band_manifest(out_dir / f"{base_name}_manifest.csv", files)
+    return files
+
+
+def _write_band_manifest(path, files):
+    """CSV manifest: band, set_z_um, n_points, filename (WITEC set-Z per band)."""
+    path = Path(path)
+    with open(path, "w", newline="", encoding="ascii") as f:
+        f.write("band,set_z_um,n_points,filename\n")
+        for bf in files:
+            f.write(f"{bf.index},{bf.set_z_um:.4f},{bf.n_points},"
+                    f"{Path(bf.path).name}\n")
