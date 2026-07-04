@@ -1146,8 +1146,8 @@ def read_pointlist_result(path, *, laser_nm: float = 532.0):
     """
     path = Path(path)
     with path.open("r", encoding="latin-1") as f:
-        labels = f.readline().rstrip("\n").split(",")
-        units = f.readline().rstrip("\n").split(",")
+        labels = f.readline().rstrip("\r\n").split(",")   # CRLF-safe (Windows export)
+        units = f.readline().rstrip("\r\n").split(",")
     if len(labels) < 2:
         raise ValueError(f"no point columns found in {path.name}")
     names = [_point_name_from_label(l) for l in labels[1:]]
