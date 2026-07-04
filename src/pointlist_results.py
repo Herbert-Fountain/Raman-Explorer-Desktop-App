@@ -58,15 +58,21 @@ class MergedResult:
     n_blanks: int = 0
 
 
-def merge_band_results(paths, *, reader=None) -> MergedResult:
+def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0) -> MergedResult:
     """Read each band file and merge into one per-cell dataset.
 
     - asserts a shared wavenumber axis across bands (never resamples)
     - groups sub-points per cell; per-cell spectrum = mean over its sub-points
     - duplicate (kind, cell_id, sub_point) across bands: first-wins, counted
+
+    ``laser_nm`` is threaded to the default reader so an nm-axis export is
+    converted to Raman shift with the ACTUAL excitation line — callers must pass
+    the app's configured laser, not rely on the 532 default. An injected
+    ``reader`` is called as ``reader(path)`` and owns its own unit handling.
     """
     if reader is None:
-        reader = read_pointlist_result
+        def reader(_path):
+            return read_pointlist_result(_path, laser_nm=laser_nm)
     wn_ref = None
     # (kind, cell_id) -> {sub_point: spectrum}
     acc: dict = {}

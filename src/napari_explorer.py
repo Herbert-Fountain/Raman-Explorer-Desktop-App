@@ -4652,7 +4652,13 @@ def main():
                 return "ERROR: pick one or more band result files."
             try:
                 import pointlist_results as _plr
-                res = _plr.merge_band_results(list(paths))
+                _laser = 532.0
+                try:
+                    _laser = float((cfg.get("maps") or [{}])[0].get(
+                        "laser_nm", 532))
+                except Exception:
+                    pass
+                res = _plr.merge_band_results(list(paths), laser_nm=_laser)
             except Exception as exc:
                 return f"ERROR: merge failed — {exc}"
             _state["targeted"] = {

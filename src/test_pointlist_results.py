@@ -117,3 +117,24 @@ def test_read_pointlist_result_passes_through_rel_1cm(tmp_path):
     names_spec, wn = plr.read_pointlist_result(p)
     np.testing.assert_allclose(wn, [100.0, 200.0])   # NOT converted
     np.testing.assert_allclose(names_spec["cell_0001"], [5.0, 6.0])
+
+
+def test_merge_threads_laser_nm_to_default_reader():
+    # Regression: the merge must convert an nm axis with the CONFIGURED laser,
+    # not a hardcoded 532 nm (else non-532 setups get a silently wrong axis).
+    fix = _fixture_path()
+    r532 = plr.merge_band_results([fix])                    # default 532
+    r785 = plr.merge_band_results([fix], laser_nm=785.0)
+    assert not np.allclose(r532.wavenumbers, r785.wavenumbers)
+    # merged axis matches reading the fixture directly at that laser line
+    _names, wn785 = plr.read_pointlist_result(fix, laser_nm=785.0)
+    np.testing.assert_allclose(r785.wavenumbers, wn785)
+
+
+def test_merge_injected_reader_ignores_laser_nm():
+    # Contract: an injected reader is called as reader(path); laser_nm must not
+    # break it (the fake owns its own axis).
+    wn = np.array([1.0, 2.0])
+    band = ({"c1_p0": np.array([5.0, 5.0])}, wn)
+    res = plr.merge_band_results(["A"], reader=lambda p: band, laser_nm=785.0)
+    np.testing.assert_allclose(res.wavenumbers, [1.0, 2.0])
