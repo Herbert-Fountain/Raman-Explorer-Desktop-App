@@ -130,6 +130,11 @@ app). The driver moves the stage to those coordinates directly — the same fram
 WITec uses. A **first-point sanity check** (move to target #1, operator confirms
 it lands on the cell) validates the frame before committing to the full run.
 
+**Operating assumption:** the sample is already loaded and the stage coordinate
+system from the calibration is live and will **not** be reset between export and
+acquisition, so the exported coordinates remain valid. At start-up the driver
+reads the current stage Z as the known-good `z_center` for the Z-safety window.
+
 ## Safety & error handling
 
 - **Z-safety window:** `[z_center − z_margin, z_center + z_margin]`, where
@@ -150,8 +155,9 @@ it lands on the cell) validates the frame before committing to the full run.
 - `input_csv`, `output_project`
 - grid: `n_grid` (default 7×7), `margin_frac`
 - surface: `smoothing`, `outlier_k`, `max_rms_residual_um` (reliability gate)
-- acquisition ★: `laser_nm` (532), `accumulations` (5), `integration_time_s` (1)
-- Z-safety ★: `z_margin_um` (conservative default) or absolute `z_min_um`/`z_max_um`
+- acquisition (confirmed): `laser_nm` (532), `accumulations` (5), `integration_time_s` (1)
+- Z-safety (confirmed): `z_margin_um` default **±50 µm** around the start-up Z;
+  absolute `z_min_um`/`z_max_um` optional
 - autofocus: search range/step (from `SpectralAutofocus` defaults/config)
 - flags: `dry_run`, `first_point_check`
 
