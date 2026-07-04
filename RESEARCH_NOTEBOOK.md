@@ -13,6 +13,78 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-04 — App-side focal Z-banding: calibrate a height map, export per-band point-lists, merge results
+
+**Motivation.** The Python/COM automation path is blocked (WITec COM parameter
+server returns `GUID_NULL`; a UI-automation bridge can read stage position but has
+no verified absolute go-to). More fundamentally, WITec's Topography Correction runs
+as a continuous Z-tracking *loop that holds the sequencer*, so it is mutually
+exclusive with the native point-list raster scan, and the point list itself is 2-D
+(no per-point Z). The sample is tilted/warped (measured: ~9.12 µm/mm, near-pure +Y,
+73.7 µm raw Z spread), so a single scan cannot hold focus across it. The working
+approach is therefore **app-side, operator-in-the-loop focal Z-banding**: cover the
+Z range with the fewest fixed-Z bands that keep every cell within a focus tolerance,
+export one native point-list per band, and let the operator set that one Z and run
+each band manually — then merge the results.
+
+**What.** (1) Each calibration landmark now carries a **focus Z** alongside its
+pixel↔stage-µm pair (`src/landmarks.py`; a Z field per row in Targeting Setup). (2)
+From the Z-complete landmarks the app fits a **focus height map** — the existing
+robust thin-plate-spline surface (`src/focus_surface.py`, LOOCV RMS) — in the same
+stage frame the export uses. (3) `src/focal_bands.py` predicts every gated cell's Z
+from that surface and bins the cells into fixed-width **focal bands** (`assign_bands`,
+width = 2×tolerance). (4) `src/pointlist_export.py: write_band_pointlists` writes one
+WITec-import CSV per band plus a `band_manifest.csv` of per-band set-Z values. (5)
+After the operator runs each band, `src/pointlist_results.py` reads the per-band WITec
+exports and **merges them into one per-cell spectral dataset** (`merge_band_results`),
+saved as `merged_per_cell_spectra.npz`. UI hooks in `src/napari_explorer.py` add the
+landmark-Z field, an "Export as focal Z-bands" toggle with a tolerance spinner, and a
+"Load band results…" button.
+
+**Methodological decisions (affect the data).**
+- **Focus is measured on the cell focal plane, not the bare substrate.** Blank
+  substrate sits at a different Z than cells; the calibration instruction is "focus on
+  a cell at this landmark," because mixing the two planes would corrupt the height map.
+- **A fitted surface, not a plane.** After removing the best-fit tilt plane the
+  measured residual is still ±2.9 µm (a saddle/twist), which exceeds a ±1 µm tolerance;
+  a planar model is therefore quantitatively inadequate. We fit the non-parametric TPS
+  surface and report its LOOCV RMS as the reliability metric (warn / refuse to band if
+  it exceeds tolerance).
+- **Band set-Z = the bin centre.** Choosing the centre (not the mean of the band's
+  cells) guarantees, by construction, that every in-band cell is within ±tolerance of
+  the acquired focus, independent of how the cells are distributed in Z.
+- **Bands are acquired in ascending Z with Topography Correction OFF**, so the
+  objective travels monotonically (minimising focus-drive backlash) and no Z-tracking
+  loop blocks the native scan.
+- **Wavenumber axis / no silent resampling.** A real point-list export was inspected
+  and its X-axis came out in **nm** (raw wavelength), whereas the rest of the pipeline
+  uses Raman shift (rel. 1/cm). The reader detects the unit and converts
+  nm → shift = 1e7·(1/λ_laser − 1/λ) with the 532 nm laser line, so merged band data
+  lands on the same axis as the area-scan pipeline; a rel. 1/cm export passes through
+  unchanged. On merge, all bands must share one wavenumber axis (asserted) — a mismatch
+  is an error, never a silent interpolation that would alter the spectra.
+- **Blanks** (negative controls, on substrate) are assigned to the band of their
+  (x,y) cell-surface prediction — they ride along focused to the cell plane, which is
+  acceptable for background references. Cells outside the landmark convex hull get an
+  unreliable extrapolated Z; their count is reported.
+
+**Verification.** Pure logic is unit-tested (46 tests across `test_landmarks`,
+`test_focal_bands`, `test_pointlist_export`, `test_pointlist_results`), including the
+±tolerance guarantee, ascending/complete band coverage, extrapolation flagging, the
+merge's shared-axis assertion, duplicate handling, and blank/cell id non-collision.
+The point-list export **format was pinned to a real instrument file** (a 469-point
+scan), a slice of which is committed as `src/testdata/pointlist_sample.csv`; the
+reader + merge were verified end-to-end on it (names parse, nm→shift gives the
+expected anti-Stokes first point, 2 cells + 1 blank recovered). The napari wiring was
+verified by `py_compile` + module import + a headless pure-path smoke
+(`src/_smoke_focal_bands_ui.py`); the full suite is 150 passed with 10 pre-existing
+headless-OpenGL errors in `test_targeting_docks.py` (unrelated). Actual GUI behaviour
+(the Z field, band export, load button) is pending manual verification on a display.
+Design + plan: `docs/superpowers/specs/2026-07-04-focal-z-banding-design.md`,
+`docs/superpowers/plans/2026-07-04-focal-z-banding.md`.
+
+---
+
 ## 2026-07-04 — Python COM-driven targeted acquisition with a self-built focus surface
 
 **Motivation.** Over the full tilted/warped sample the exported point-list X/Y are
