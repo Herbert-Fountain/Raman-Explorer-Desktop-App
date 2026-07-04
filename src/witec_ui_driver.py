@@ -33,25 +33,30 @@ using the move_*/autofocus/acquire paths.
 pywinauto is imported lazily (inside connect()) so this module imports anywhere.
 
 =============================================================================
-STATUS: connect()/get_software_z() are implemented against the proven
-select->read mechanic. The input paths (move_z/move_xy/autofocus/acquire/
-_wait_idle) are implemented but carry `VERIFY LIVE` notes on the specific
-unknowns that can only be settled against the *unlocked* instrument:
-  - does committing `Position (Z, Microscope)` perform an ABSOLUTE Z move?
-  - is `Go to Position` triggered via Invoke, or select+Enter?
-  - which per-section `Stop` node maps to which action, and is enabled==busy?
-  - which of the repeated `Integration Time [s]`/`Accumulations` nodes belong to
-    the Single Spectrum section?
-Do NOT run the input paths against the live instrument without an operator
-watching (see STATUS.md safety rule).
+STATUS (live findings 2026-07-04, instrument UNLOCKED):
+  READS -> Video Control (WPF), NOT the WITecControl side panel. The side-panel
+  `Position (Z, Microscope)` / `Current Position X/Y` tree nodes read 0 in an
+  UNUSED coordinate frame; the live stage position is on the Video Control
+  ('Microscope Z' S: = software-Z; 'Sample Position' X:/Y:). get_software_z /
+  get_sample_xy read there and are verified against the on-screen values.
+
+  MOVES -> DISABLED. move_z/move_xy raise NotImplementedError: the scaffold's
+  side-panel Go-To targets that wrong frame (writing an absolute target there
+  could slew the stage millimetres off the sample). A relative jog works (Video
+  Control D-pad, coordinate-click) but a verified Sample-frame ABSOLUTE go-to is
+  still TBD -- that is the next blocker for the 2030-cell scan.
+
+  autofocus/acquire/_wait_idle remain scaffold (side-panel nodes + `Stop`-enabled
+  polling), unverified. Do NOT run any input path unattended (STATUS.md safety).
 =============================================================================
 
 DriverProtocol methods (semantics identical to witec_driver.WitecDriver):
     connect()                      attach to the Control-form UI (UIA)
     request_write_access() -> bool True (no COM write access needed for UI drive)
-    get_software_z() -> float      current microscope Z (µm), read from tree
-    move_z(z)                      set absolute Z and move; block until idle
-    move_xy(x, y)                  set absolute stage X/Y and move; block until idle
+    get_software_z() -> float      current software Z (µm), read from Video Control
+    get_sample_xy() -> (x, y)      current stage X/Y (µm), read from Video Control
+    move_z(z)                      DISABLED (raises) -- wrong-frame node; move TBD
+    move_xy(x, y)                  DISABLED (raises) -- wrong-frame node; move TBD
     autofocus() -> float           trigger spectral autofocus, wait, return focused Z
     acquire(name)                  set acc/int-time + label, trigger single spectrum, wait
     save_project(name, directory)  save the .wip (or rely on Auto Save)
@@ -69,6 +74,15 @@ class WitecUIDriver:
     # --- Control-form identity ------------------------------------------------
     _CONTROL_TITLE = "Control"
     _CONTROL_CLASS = "TControlForm"
+
+    # --- Video Control (WPF) -- the LIVE, trustworthy position readout --------
+    # WITec.MicroscopeControl.App.exe. Unlike WITecControl.exe (VCL) this WPF app
+    # is fully UIA-readable: the 'Microscope Z' (U:/S:) and 'Sample Position'
+    # (X:/Y:) groups expose the live stage position as Text elements. This is the
+    # correct source for get_software_z/get_sample_xy -- the WITecControl side-panel
+    # 'Position (Z, Microscope)'/'Current Position X/Y' nodes read 0 in an UNUSED
+    # coordinate frame and must NOT be trusted (verified live 2026-07-04).
+    _VIDEO_TITLE = "WITec Video Control"
 
     # --- parameter-tree node names (exact UIA TreeItem captions) -------------
     _Z_NODE = "Position (Z, Microscope) [µm]"   # 'Position (Z, Microscope) [µm]'
@@ -111,6 +125,8 @@ class WitecUIDriver:
         self._win = None          # UIA wrapper for the Control form
         self._hwnd = None         # Control-form HWND (for win32 edit read/write)
         self._w32 = None          # win32 WindowSpecification on _hwnd
+        self._video = None        # UIA wrapper for the Video Control (WPF) window
+        self._video_hwnd = None   # Video Control HWND
 
     # --- lifecycle -----------------------------------------------------------
     def connect(self) -> None:
@@ -128,6 +144,23 @@ class WitecUIDriver:
         # keep an Application handle too, and a win32 view for reading value edits
         self._app = Application(backend="uia").connect(handle=self._hwnd)
         self._w32 = Desktop(backend="win32").window(handle=self._hwnd)
+        # the Video Control (WPF) holds the LIVE stage position -- required for reads
+        self._video = self._find_video(Desktop)
+        if self._video is None:
+            raise RuntimeError(
+                "WITec Video Control window not found -- it holds the live stage "
+                "position (is WITec.MicroscopeControl.App running?)")
+        self._video_hwnd = self._video.handle
+
+    def _find_video(self, Desktop):
+        """Return the UIA wrapper of the 'WITec Video Control' WPF window, or None."""
+        for w in Desktop(backend="uia").windows():
+            try:
+                if (w.window_text() or "").strip() == self._VIDEO_TITLE:
+                    return w
+            except Exception:
+                continue
+        return None
 
     def _find_control_form(self, Desktop):
         """Return the UIA wrapper of the TControlForm that owns the Z node, or None."""
@@ -149,48 +182,57 @@ class WitecUIDriver:
 
     # --- stage / focus -------------------------------------------------------
     def get_software_z(self) -> float:
-        """Read the current microscope Z (µm) from the Control tree: select the
-        `Position (Z, Microscope) [µm]` node (pure navigation, no motion) and read
-        the value back from the right-panel TCEditFloat."""
-        self._select_node(self._Z_NODE)
-        time.sleep(self.settle_s)
-        val = self._read_float_edit()
-        if val is None:
+        """Current microscope SOFTWARE Z (µm), read from the Video Control panel's
+        `Microscope Z` -> `S:` readout (the WPF app IS UIA-readable). This is the
+        live, trustworthy source; the equivalent of the COM driver's
+        `ZAxis.CurrentSoftwarePos`. NOT the WITecControl side-panel
+        `Position (Z, Microscope)` node -- that reads 0.000 (an entry field in an
+        unused frame), verified live 2026-07-04."""
+        v = self._read_labeled_value("Microscope Z", "S:")
+        if v is None:
             raise RuntimeError(
-                "no numeric value appeared after selecting the Z node -- the UI is "
-                "likely still LOCKED (revoke COM 'Allow Remote Access') or Z lives "
-                "in a different editor")
-        return val
+                "could not read software Z ('S:') from the Video Control 'Microscope "
+                "Z' group")
+        return v
+
+    def get_sample_xy(self):
+        """Current stage (X, Y) in µm, read from the Video Control `Sample Position`
+        -> `X:`/`Y:` readout -- the calibrated Sample frame the point-list CSV uses.
+        (Additive to DriverProtocol; the orchestrator commands moves but this gives a
+        trustworthy read-back / first-point sanity check.)"""
+        x = self._read_labeled_value("Sample Position", "X:")
+        y = self._read_labeled_value("Sample Position", "Y:")
+        if x is None or y is None:
+            raise RuntimeError(
+                "could not read Sample X/Y from the Video Control 'Sample Position' "
+                "group")
+        return (x, y)
 
     def move_z(self, z: float) -> None:
-        """Set microscope Z to an absolute value (µm) and move; block until idle.
+        """DISABLED pending a verified absolute-Z control.
 
-        VERIFY LIVE: STATUS prefers driving the ABSOLUTE `Position (Z, Microscope)`
-        node over the relative `Move Z Microscope`/`Distance [µm]` pair. Confirm
-        that writing this edit + committing actually performs an absolute move (and
-        not a relative delta) before any unattended use."""
-        self._select_node(self._Z_NODE)
-        time.sleep(self.settle_s)
-        self._write_edit(z, prefer_class=self._FLOAT_EDIT_CLASS)
-        self._wait_idle(self.move_timeout_s)
+        The scaffold drove the side-panel `Position (Z, Microscope)` node -- but that
+        reads 0.000, not the live 66.09 µm software-Z shown on the Video Control, so
+        it is the WRONG node/frame for an absolute set (verified live 2026-07-04).
+        Raises rather than risk an unintended Z move. The correct absolute-Z control
+        (Video Control 'Microscope Z', or a re-checked tree node) is still TBD."""
+        raise NotImplementedError(
+            "UI-backend absolute Z move not yet verified -- the side-panel Z node is "
+            "not the live software-Z; see STATUS.md 2026-07-04")
 
     def move_xy(self, x: float, y: float) -> None:
-        """Set absolute stage X/Y in the Control tree and trigger `Go to Position`;
-        block until idle.
+        """DISABLED pending a verified absolute-XY control.
 
-        VERIFY LIVE: (1) which frame `Current Position X/Y` uses -- it must match
-        the CSV Software/Sample frame; (2) `Go to Position` shows only value+
-        selection_item patterns (no Invoke) in the probe, so triggering it may be
-        select+Enter rather than Invoke -- _invoke_node() tries Invoke then falls
-        back to select+Enter."""
-        self._select_node(self._X_NODE)
-        time.sleep(self.settle_s)
-        self._write_edit(x, prefer_class=self._FLOAT_EDIT_CLASS)
-        self._select_node(self._Y_NODE)
-        time.sleep(self.settle_s)
-        self._write_edit(y, prefer_class=self._FLOAT_EDIT_CLASS)
-        self._invoke_node(self._GOTO_NODE)
-        self._wait_idle(self.move_timeout_s)
+        The scaffold drove the side-panel `Current Position X/Y` + `Go to Position`
+        nodes -- but those live in an UNUSED coordinate frame: they read 0 while the
+        real Sample position is X≈4655 / Y≈7885 on the Video Control. Writing an
+        absolute target there could slew the stage millimetres off the sample
+        (verified live 2026-07-04). Raises rather than risk that. The Video Control
+        D-pad moves relative-only; a Sample-frame ABSOLUTE go-to must be found and
+        verified before this is implemented."""
+        raise NotImplementedError(
+            "UI-backend absolute XY move not yet verified -- side-panel Go-To is the "
+            "wrong coordinate frame (would slew mm off); see STATUS.md 2026-07-04")
 
     def autofocus(self) -> float:
         """Set the Auto Focus parameters, trigger it, wait, return the focused Z.
@@ -307,6 +349,45 @@ class WitecUIDriver:
         node.select()
         time.sleep(self.settle_s)
         self._write_edit(value, prefer_class=prefer_class)
+
+    # --- Video Control (WPF) live-readout helpers ----------------------------
+    def _video_group(self, name):
+        """The Video Control GroupBox with the given caption (e.g. 'Sample
+        Position', 'Microscope Z')."""
+        for c in self._video.descendants():
+            try:
+                if (c.friendly_class_name() == "GroupBox"
+                        and (c.window_text() or "").strip() == name):
+                    return c
+            except Exception:
+                pass
+        raise LookupError(f"Video Control group not found: {name!r}")
+
+    def _read_labeled_value(self, group_name, label):
+        """Read the numeric value on the same row as `label` ('S:', 'X:', 'Y:', ...)
+        inside a Video Control group. Pairs value-to-label by row (vertical center)
+        and drops the right-edge increment ('0') boxes, so it is robust to the
+        group's exact layout. Returns float or None."""
+        g = self._video_group(group_name)
+        gr = g.rectangle()
+        label_cy = None
+        floats = []  # (row_center_y, value)
+        for c in g.descendants(control_type="Text"):
+            t = (c.window_text() or "").strip()
+            r = c.rectangle()
+            cx = (r.left + r.right) // 2
+            cy = (r.top + r.bottom) // 2
+            if t == label:
+                label_cy = cy
+            v = _parse_float(t)
+            # keep numeric readouts; exclude the small '0' step boxes at the right edge
+            if v is not None and cx < gr.right - 25:
+                floats.append((cy, v))
+        if label_cy is None or not floats:
+            return None
+        # the value whose row is closest to the label's row
+        floats.sort(key=lambda p: abs(p[0] - label_cy))
+        return floats[0][1]
 
     # --- win32 right-panel value-edit helpers --------------------------------
     def _right_panel_edits(self):
