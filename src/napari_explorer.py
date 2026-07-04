@@ -7467,7 +7467,8 @@ def main():
                 "landmarks": [
                     {"label": lm.get("label"),
                      "pixel": (list(lm["pixel"]) if lm.get("pixel") else None),
-                     "stage": (list(lm["stage"]) if lm.get("stage") else None)}
+                     "stage": (list(lm["stage"]) if lm.get("stage") else None),
+                     "z": lm.get("z")}     # focus Z round-trips (restore coerces it)
                     for lm in _state["landmarks"]],
                 "pixel_size_um": float(pxsz_spin.value()),
                 "blanks": int(blank_spin.value()),
