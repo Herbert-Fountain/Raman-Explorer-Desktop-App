@@ -1,0 +1,98 @@
+"""focal_bands.py — split targets into fixed-Z focal bands from a focus surface.
+
+Pure logic: given each target's stage-µm (x, y) and a fitted focus surface
+(anything with .predict_one(x, y) and .contains(x, y)), predict every target's
+focus Z and bin them into bands of width = 2 * tolerance. Each band's SET-Z is the
+bin CENTRE, which guarantees every in-band target is within +/- tolerance of the
+acquired focus by construction (independent of the Z distribution).
+
+No instrument, no Qt, no focus_surface import — unit-testable.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+
+@dataclass
+class Band:
+    index: int
+    set_z_um: float
+    target_indices: list          # indices into the input xy / targets
+
+    @property
+    def n_points(self) -> int:
+        return len(self.target_indices)
+
+
+@dataclass
+class BandPlan:
+    bands: list                   # list[Band], ascending set_z_um
+    predicted_z_um: np.ndarray    # (N,) predicted Z per input target
+    in_hull: np.ndarray           # (N,) bool — inside the calibration hull
+    tolerance_um: float
+    band_width_um: float
+    z_min_um: float
+    z_max_um: float
+    extrapolated_indices: list = field(default_factory=list)
+
+    @property
+    def n_bands(self) -> int:
+        return len(self.bands)
+
+
+def band_count(z_span_um: float, tolerance_um: float) -> int:
+    """Number of bands of width 2*tolerance needed to cover a Z span."""
+    width = 2.0 * float(tolerance_um)
+    if width <= 0:
+        raise ValueError("tolerance_um must be > 0")
+    if z_span_um <= 0:
+        return 1
+    return int(np.ceil(z_span_um / width))
+
+
+def predict_cell_z(xy, surface):
+    """(z (N,), in_hull (N,) bool) — predicted focus Z and hull membership for
+    each stage-µm (x, y)."""
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    z = np.array([float(surface.predict_one(float(x), float(y))) for x, y in xy])
+    inh = np.array([bool(surface.contains(float(x), float(y))) for x, y in xy])
+    return z, inh
+
+
+def assign_bands(xy, surface, tolerance_um: float,
+                 *, include_extrapolated: bool = True) -> BandPlan:
+    """Bin targets into fixed-width Z bands. `include_extrapolated=False` drops
+    out-of-hull targets from the bands (still reported in extrapolated_indices)."""
+    tol = float(tolerance_um)
+    if tol <= 0:
+        raise ValueError("tolerance_um must be > 0")
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    z, inh = predict_cell_z(xy, surface)
+    width = 2.0 * tol
+
+    idx_all = np.arange(z.shape[0])
+    use = idx_all if include_extrapolated else idx_all[inh]
+    if use.size == 0:
+        return BandPlan([], z, inh, tol, width, float("nan"), float("nan"),
+                        extrapolated_indices=idx_all[~inh].tolist())
+
+    zu = z[use]
+    z0, z1 = float(zu.min()), float(zu.max())
+    nbands = max(1, int(np.ceil((z1 - z0) / width)))
+    b = np.floor((zu - z0) / width).astype(int)
+    b = np.clip(b, 0, nbands - 1)          # top edge folds into the last band
+
+    bands = []
+    for bi in sorted(set(int(v) for v in b)):
+        members = [int(use[k]) for k in range(use.size) if b[k] == bi]
+        set_z = z0 + (bi + 0.5) * width
+        bands.append(Band(index=len(bands), set_z_um=float(set_z),
+                          target_indices=members))
+
+    return BandPlan(
+        bands=bands, predicted_z_um=z, in_hull=inh,
+        tolerance_um=tol, band_width_um=width, z_min_um=z0, z_max_um=z1,
+        extrapolated_indices=idx_all[~inh].tolist(),
+    )
