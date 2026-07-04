@@ -3798,6 +3798,12 @@ def main():
         _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
         _coverage_item.setZValue(5)
         plot.addItem(_coverage_item)
+        # Focal-band overlay: iso-Z bands from the fitted focus surface (toggle).
+        _band_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
+                                                 autoDownsample=True)
+        _band_overlay_item.setZValue(4)
+        _band_overlay_item.setVisible(False)
+        plot.addItem(_band_overlay_item)
         _corners_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('white', width=2),
             brush=_pg_setup.mkBrush('red'),
@@ -4002,6 +4008,77 @@ def main():
         grp_cov_layout.addWidget(btn_export_remaining)
 
         cov_layout.addWidget(grp_cov)
+
+        # ---- 4. Focal Z-banding (right panel) -------------------------------
+        from qtpy.QtWidgets import QDoubleSpinBox as _QDSB, QListWidget as _QLW
+        grp_fb = QGroupBox("4. Focal Z-banding")
+        grp_fb_l = QVBoxLayout(grp_fb)
+        _fb_tol_row = QWidget(); _fb_tol_h = QHBoxLayout(_fb_tol_row)
+        _fb_tol_h.setContentsMargins(0, 0, 0, 0)
+        _fb_tol_h.addWidget(QLabel("Band ± tol:"))
+        band_tol_spin = _QDSB()
+        band_tol_spin.setRange(0.1, 50.0); band_tol_spin.setSingleStep(0.5)
+        band_tol_spin.setValue(1.0); band_tol_spin.setSuffix(" µm")
+        band_tol_spin.setKeyboardTracking(False)
+        band_tol_spin.setToolTip("Focus tolerance; band width = 2×this, set-Z = "
+                                 "band centre. Changing this recomputes bands and "
+                                 "CLEARS collection state.")
+        _fb_tol_h.addWidget(band_tol_spin)
+        grp_fb_l.addWidget(_fb_tol_row)
+        btn_compute_bands = QPushButton("Compute bands")
+        grp_fb_l.addWidget(btn_compute_bands)
+        chk_show_bands = QCheckBox("Show bands on image")
+        grp_fb_l.addWidget(chk_show_bands)
+        grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
+        band_list = _QLW(); band_list.setMaximumHeight(150)
+        grp_fb_l.addWidget(band_list)
+        btn_export_remaining_bands = QPushButton("Export all remaining bands")
+        grp_fb_l.addWidget(btn_export_remaining_bands)
+        lbl_fb_status = QLabel("bands: —")
+        lbl_fb_status.setStyleSheet("font-size: 11px; color: gray;")
+        grp_fb_l.addWidget(lbl_fb_status)
+        cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
+
+        def _refresh_band_list():
+            band_list.clear()
+            bp = _state.get("band_plan")
+            if bp is None:
+                return
+            done = _state.get("bands_collected") or set()
+            for _b in bp["plan"].bands:
+                _nc = len(bp["band_cells"].get(_b.index, []))
+                _mk = "✓ collected" if _b.index in done else "remaining"
+                band_list.addItem(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
+                                  f"{_nc} cells  —  {_mk}")
+
+        def _on_compute_bands():
+            ok, note = _compute_band_plan()
+            lbl_fb_status.setText(("bands: " + note) if ok
+                                  else ("bands: — (" + note + ")"))
+            _refresh_band_list()
+            _refresh_band_overlay()      # defined later; resolved at call time
+        btn_compute_bands.clicked.connect(_on_compute_bands)
+        chk_show_bands.toggled.connect(lambda *_a: _refresh_band_overlay())
+
+        def _on_tol_changed(*_a):
+            if _state.get("bands_collected"):
+                _state["bands_collected"] = set()
+                _log("[bands] tolerance changed — collection state cleared "
+                     "(bands are redefined).")
+            _on_compute_bands()
+        band_tol_spin.valueChanged.connect(_on_tol_changed)
+
+        def _on_export_remaining():
+            bp = _state.get("band_plan")
+            if bp is None:
+                _log("[bands] compute bands first.")
+                return
+            done = _state.get("bands_collected") or set()
+            todo = [b.index for b in bp["plan"].bands if b.index not in done]
+            for _bi in todo:
+                _log("[bands] " + _export_one_band(_bi))
+            _log(f"[bands] exported {len(todo)} remaining band(s).")
+        btn_export_remaining_bands.clicked.connect(_on_export_remaining)
         cov_layout.addStretch(1)
 
         splitter.addWidget(left_scroll)
@@ -4596,43 +4673,14 @@ def main():
             "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
         grp4_layout.addRow("Points/cell:", pts_per_cell_spin)
 
-        # Focal-plane tiling: split the export into square tiles of this side
-        # length (µm). 0 = one file (whole sample). >0 writes one point-list file
-        # per tile (…_tile_cCC_rRR.csv) so each file covers an area small enough
-        # to share one focal plane — focus once per tile, run it, no per-point AF.
+        # Focal-plane XY tiling and the old "export as bands" checkbox are
+        # superseded by the interactive focal Z-banding on the right panel
+        # ("4. Focal Z-banding"). Keep a hidden, 0-valued focal_tile_spin so older
+        # sessions still load (save/restore reference it); it is never shown and
+        # never tiles.
         focal_tile_spin = QSpinBox()
-        focal_tile_spin.setRange(0, 100000)
-        focal_tile_spin.setSingleStep(100)
-        try:
-            focal_tile_spin.setValue(int(cfg["targeting"]["focal_tile_um"]))
-        except Exception:
-            focal_tile_spin.setValue(0)
-        focal_tile_spin.setToolTip(
-            "Split the export into square tiles of this side length in µm so each "
-            "file covers one focal plane. 0 = a single file for the whole sample. "
-            "e.g. 800 µm → one …_tile_cCC_rRR.csv per 800×800 µm area; focus once "
-            "per tile and run it. Tiles are ordered serpentine to minimise travel.")
-        grp4_layout.addRow("Focal tile (µm):", focal_tile_spin)
-
-        # Focal Z-banding: split the export into one point-list per focal band so
-        # each band is acquired at a single objective Z (needs >=6 focus-Z
-        # landmarks). Supersedes XY focal tiling when ticked.
-        from qtpy.QtWidgets import QDoubleSpinBox as _QDSB
-        band_tol_spin = _QDSB()
-        band_tol_spin.setRange(0.1, 50.0); band_tol_spin.setSingleStep(0.5)
-        band_tol_spin.setValue(1.0)
-        band_tol_spin.setSuffix(" µm"); band_tol_spin.setKeyboardTracking(False)
-        band_tol_spin.setToolTip(
-            "Focus tolerance for Z-banding. Band width = 2×this; the set-Z is the "
-            "band centre, so every cell is within ± this of focus. Tighter = more "
-            "bands = more manual scans.")
-        grp4_layout.addRow("Band ± tol:", band_tol_spin)
-        chk_band_export = QCheckBox("Export as focal Z-bands")
-        chk_band_export.setToolTip(
-            "On: split the export into one point-list per focal band + a "
-            "band_manifest.csv of set-Z values (needs >=6 focus-Z landmarks). "
-            "Off: the existing single-file / XY focal-tile export.")
-        grp4_layout.addRow("", chk_band_export)
+        focal_tile_spin.setRange(0, 100000); focal_tile_spin.setValue(0)
+        focal_tile_spin.setVisible(False)
 
         out_csv_edit = QLineEdit()
         out_csv_edit.setPlaceholderText("output/point_list.csv")
@@ -5494,6 +5542,125 @@ def main():
                 return None, f"surface fit failed: {_e}"
             return surf, (f"RMS {surf.rms_residual_um:.2f} um "
                           f"({surf.n_used} of {xy.shape[0]} used)")
+
+        # ---- Focal Z-banding: shared plan + per-band export -----------------
+        def _band_of_index(plan, i):
+            """Band.index that input target i was assigned to (None if dropped)."""
+            for _b in plan.bands:
+                if i in _b.target_indices:
+                    return _b.index
+            return None
+
+        def _gated_cells_for_banding():
+            """(cells, stage_xy (N,2), cell_ids (N,), transform) for the CURRENT
+            gated selection — excluded cells dropped, FL 'target' gates applied,
+            clipped to the landmark hull, mapped to stage µm (same frame the export
+            uses). None on any precondition failure."""
+            import numpy as _np_gc
+            cells_all = _state.get("mosaic_cells") or []
+            if not cells_all or _corner_count() < 3:
+                return None
+            stage_pairs = _read_stage_pairs()
+            if stage_pairs is None:
+                return None
+            try:
+                from landmark_fit import fit_pixel_to_stage as _fps
+                from registration import apply_similarity as _apsim
+                import fl_channels as _flcx
+                tcfg = cfg.get("targeting", {})
+                cal = _fps(_np_gc.array(_corner_pts(), dtype=float),
+                           _np_gc.array(stage_pairs, dtype=float),
+                           min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                           source_size=_state["bf_img"].shape, auto_flip=True)
+            except Exception:
+                return None
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            cells = [c for c in cells_all if not c.get("excluded")]
+            _hull = _lmk.convex_hull_polygon(_corner_pts())
+            if _hull is not None and cells:
+                from matplotlib.path import Path as _HPath
+                _hp = _HPath([(float(v[0]), float(v[1])) for v in _hull])
+                _ins = _hp.contains_points(
+                    _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
+                                 dtype=float))
+                cells = [c for c, ok in zip(cells, _ins) if ok]
+            gates = (_state.get("fl") or {}).get("gates") or {}
+            g_excl, _g_targets = _flcx.resolve_gates(cells, gates)
+            cells = [c for c in cells if c.get("id") not in g_excl]
+            if not cells:
+                return None
+            pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
+                               dtype=float)
+            stg = _apsim(cal.transform, pix)
+            ids = _np_gc.array([int(c.get("id", i + 1))
+                                for i, c in enumerate(cells)], dtype=int)
+            return cells, stg, ids, cal.transform
+
+        def _compute_band_plan():
+            """Fit the surface + assign bands for the gated cells; store in
+            _state['band_plan']. Returns (True, note) or (False, reason)."""
+            import focal_bands as _fbx
+            surf, note = _focus_surface_or_none()
+            if surf is None:
+                _state["band_plan"] = None
+                return False, note
+            sel = _gated_cells_for_banding()
+            if sel is None:
+                _state["band_plan"] = None
+                return False, "no gated cells / calibration not ready"
+            cells, stg, ids, transform = sel
+            tol = float(band_tol_spin.value())
+            plan = _fbx.assign_bands(stg, surf, tol)
+            cell_band = {}
+            band_cells = {}
+            for i, cid in enumerate(ids.tolist()):
+                bidx = _band_of_index(plan, i)
+                if bidx is None:
+                    continue
+                cell_band[int(cid)] = int(bidx)
+                band_cells.setdefault(int(bidx), []).append(int(cid))
+            _state["band_plan"] = {
+                "plan": plan, "surface": surf, "transform": transform,
+                "tolerance_um": tol, "z0_um": float(plan.z_min_um),
+                "n_bands": int(plan.n_bands), "n_raw_bins": int(plan.n_raw_bins),
+                "cell_ids": ids.tolist(), "cell_band": cell_band,
+                "band_cells": band_cells, "cells": cells,
+            }
+            return True, (f"{plan.n_bands} bands; {note}; "
+                          f"{len(plan.extrapolated_indices)} extrapolated")
+
+        def _export_one_band(band_idx):
+            """Write band `band_idx`'s gated cells as a point-list CSV next to the
+            Output CSV path. Returns a summary string."""
+            import os as _os_b, numpy as _np_b
+            from registration import apply_similarity as _apsim
+            from pointlist_export import write_point_list_csv as _wplc
+            from targeting import TargetPoint as _TP
+            bp = _state.get("band_plan")
+            if bp is None:
+                return "ERROR: compute bands first."
+            cids = bp["band_cells"].get(int(band_idx), [])
+            if not cids:
+                return f"band {band_idx}: no cells."
+            by_id = {int(c.get("id")): c for c in bp["cells"]}
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            rows = [(cid, by_id[cid]) for cid in cids if cid in by_id]
+            pix = _np_b.array([[c["x"] / fac, c["y"] / fac] for _cid, c in rows],
+                              dtype=float)
+            stg = _apsim(bp["transform"], pix)
+            tgts = [_TP(name=f"cell_{cid:04d}", x_um=float(stg[j, 0]),
+                        y_um=float(stg[j, 1]), kind="cell", source_label=int(cid))
+                    for j, (cid, _c) in enumerate(rows)]
+            _setz = {b.index: b.set_z_um
+                     for b in bp["plan"].bands}.get(int(band_idx), 0.0)
+            out = (out_csv_edit.text().strip()
+                   or out_csv_edit.placeholderText().strip())
+            base, ext = _os_b.path.splitext(out)
+            path = f"{base}_band_{int(band_idx):02d}_z{_setz:+.1f}{ext or '.csv'}"
+            _wplc(tgts, path)
+            _state["point_list_path"] = path
+            return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
+                    f"cells → {_os_b.path.basename(path)}")
 
         def _rebuild_landmark_table():
             """Rebuild the section-2 rows from _state['landmarks']. Called on
@@ -8085,40 +8252,14 @@ def main():
             _tiles_written = [0]
 
             def _tnote():
-                if chk_band_export.isChecked():
-                    return (f"  (split into {_tiles_written[0]} focal Z-bands "
-                            f"→ *_NN_z±d.d.csv + band_manifest.csv)")
                 return (f"  (split into {_tiles_written[0]} focal tiles of "
                         f"{int(_tile_um)} µm → *_tile_cCC_rRR)"
                         if _tile_um > 0 else "")
 
             def _write_targets(tgts, blanks, path):
-                """Write `tgts` (+ interleaved blanks) to `path`. When 'Export as
-                focal Z-bands' is on and a focus surface fits, split into one
-                point-list per focal band + a manifest. Else, when focal tiling is
-                on, split into one …_tile_cCC_rRR file per tile (cells and blanks
-                share the same absolute grid; empty-of-cells tiles are skipped)."""
-                if chk_band_export.isChecked() and tgts:
-                    import focal_bands as _fbx
-                    from pointlist_export import write_band_pointlists as _wbp
-                    _surf, _note = _focus_surface_or_none()
-                    if _surf is None:
-                        _log(f"[bands] {_note} — falling back to single file.")
-                    else:
-                        _allb = list(tgts) + list(blanks)
-                        _xyb = _np.array([[t.x_um, t.y_um] for t in _allb],
-                                         dtype=float)
-                        _plan = _fbx.assign_bands(
-                            _xyb, _surf, float(band_tol_spin.value()))
-                        _baseb = _osx2.path.splitext(path)[0]
-                        _files = _wbp(_allb, _plan,
-                                      _osx2.path.dirname(path) or ".",
-                                      base_name=_osx2.path.basename(_baseb))
-                        _tiles_written[0] = len(_files)
-                        _log(f"[bands] {len(_files)} focal Z-bands; {_note}; "
-                             f"{len(_plan.extrapolated_indices)} extrapolated "
-                             f"(outside landmark hull).")
-                        return
+                """Write `tgts` (+ interleaved blanks) to `path` as a single file.
+                Focal Z-banding is now the interactive right-panel flow ("4. Focal
+                Z-banding"), not part of this whole-population export."""
                 if _tile_um <= 0 or not tgts:
                     _wplc(_interleave(tgts, blanks), path)
                     return
@@ -8235,6 +8376,58 @@ def main():
         _targeting_shared["export_targets"] = _export_gated_targets
 
         # ---- Collection coverage (right panel) -----------------------------
+        _BAND_PALETTE = _np.array([
+            [228, 26, 28], [55, 126, 184], [77, 175, 74], [152, 78, 163],
+            [255, 127, 0], [166, 86, 40], [247, 129, 191], [0, 176, 176],
+            [200, 180, 0], [120, 120, 120],
+        ], dtype=_np.uint8)
+
+        def _build_band_overlay_rgba():
+            """RGBA (H,W,4) tinting each in-hull pixel by its focal-band colour;
+            Z-gaps (no cells) + out-of-hull left transparent; collected bands greyed.
+            Coarse grid + nearest-upsample. None if no band plan / no BF."""
+            import numpy as _np_bo
+            import focal_bands as _fbx
+            from registration import apply_similarity as _apsim
+            bp = _state.get("band_plan")
+            bf = _state.get("bf_img")
+            if bp is None or bf is None:
+                return None
+            H, W = int(bf.shape[0]), int(bf.shape[1])
+            G = 256
+            mx, my = _np_bo.meshgrid(_np_bo.linspace(0, W - 1, G),
+                                     _np_bo.linspace(0, H - 1, G))
+            # image (col=x, row=y) -> stage via the same calibration the export uses
+            stg = _apsim(bp["transform"],
+                         _np_bo.column_stack([mx.ravel(), my.ravel()]))
+            idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
+                                             bp["z0_um"], bp["n_raw_bins"])
+            band_cells = bp["band_cells"]
+            collected = _state.get("bands_collected") or set()
+            in_band = _np_bo.array([b in band_cells for b in idx])
+            is_coll = _np_bo.array([b in collected for b in idx])
+            rgba = _np_bo.zeros((idx.size, 4), dtype=_np_bo.uint8)
+            live = inh & in_band & ~is_coll
+            rgba[live, :3] = _BAND_PALETTE[idx[live] % len(_BAND_PALETTE)]
+            rgba[live, 3] = 90
+            grey = inh & in_band & is_coll
+            rgba[grey] = _np_bo.array([150, 150, 150, 40], dtype=_np_bo.uint8)
+            rgba = rgba.reshape(G, G, 4)
+            yi = _np_bo.clip(_np_bo.arange(H) * G // max(H, 1), 0, G - 1)
+            xi = _np_bo.clip(_np_bo.arange(W) * G // max(W, 1), 0, G - 1)
+            return rgba[yi][:, xi]
+
+        def _refresh_band_overlay():
+            if not chk_show_bands.isChecked():
+                _band_overlay_item.setVisible(False)
+                return
+            rgba = _build_band_overlay_rgba()
+            if rgba is None:
+                _band_overlay_item.setVisible(False)
+                return
+            _band_overlay_item.setImage(rgba, levels=(0, 255))
+            _band_overlay_item.setVisible(True)
+
         def _build_coverage_rgba(labels, measured, target, present):
             """RGBA overlay (H, W, 4) tinting each cell footprint by status:
             measured=green, targeted-but-remaining=red, segmented-but-not-
