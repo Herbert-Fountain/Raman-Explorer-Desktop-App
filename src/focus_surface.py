@@ -52,14 +52,31 @@ class FocusSurface:
         return bool(self._tri.find_simplex(np.array([[float(x), float(y)]]))[0] >= 0)
 
 
+def _loocv_rms(xy, z, smoothing) -> float:
+    """Leave-one-out cross-validation RMS -- an honest reliability metric. The
+    training residual under-estimates true error because a low-smoothing spline
+    near-interpolates its own (possibly noisy) samples; LOOCV predicts each point
+    from the others, so noisy/inconsistent autofocus shows up as a large RMS."""
+    n = len(z)
+    if n < 4:
+        return 0.0
+    idx = np.arange(n)
+    err = np.empty(n)
+    for i in range(n):
+        m = idx != i
+        f = RBFInterpolator(xy[m], z[m], kernel="thin_plate_spline", smoothing=smoothing)
+        err[i] = z[i] - f(xy[i:i + 1])[0]
+    return float(np.sqrt(np.mean(err ** 2)))
+
+
 def fit_focus_surface(samples_xyz, *, smoothing: float = 1.0,
                       outlier_k: float = 3.0, min_points: int = 6) -> FocusSurface:
     """Robustly fit a smooth Z(x, y) surface to autofocus samples.
 
     ``samples_xyz`` is (K, 3) of (x, y, z). Fit a thin-plate-spline RBF, reject
     samples whose residual exceeds ``outlier_k`` robust std (1.4826 * MAD), then
-    refit on the survivors. ``rms_residual_um`` (from the refit) is the reliability
-    metric. Raises ValueError with fewer than ``min_points`` samples."""
+    refit on the survivors. ``rms_residual_um`` is a leave-one-out CV RMS (the
+    reliability metric). Raises ValueError with fewer than ``min_points`` samples."""
     s = np.asarray(samples_xyz, dtype=float)
     if s.ndim != 2 or s.shape[1] != 3:
         raise ValueError("samples_xyz must be an (K, 3) array of (x, y, z)")
@@ -81,7 +98,7 @@ def fit_focus_surface(samples_xyz, *, smoothing: float = 1.0,
 
     xy2, z2 = xy[keep], z[keep]
     rbf2 = RBFInterpolator(xy2, z2, kernel="thin_plate_spline", smoothing=smoothing)
-    rms = float(np.sqrt(np.mean((z2 - rbf2(xy2)) ** 2)))
+    rms = _loocv_rms(xy2, z2, smoothing)
     try:
         tri = Delaunay(xy2)
     except Exception:
