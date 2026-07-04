@@ -194,18 +194,26 @@ def main(argv=None):
     ap.add_argument("--af-min-int-s", type=float, default=0.05)
     ap.add_argument("--af-mask", default="100;3600")
     ap.add_argument("--log", default="acquisition_log.csv")
+    ap.add_argument("--backend", choices=["com", "ui"], default="com",
+                    help="com = WITecSDK/COM (witec_driver); ui = GUI automation "
+                         "(witec_ui_driver, win32) for when COM is unavailable")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-first-point-check", action="store_true")
     args = ap.parse_args(argv)
 
     targets = read_targets_csv(args.csv)
-    print(f"[acquire] {len(targets)} targets from {args.csv}")
+    print(f"[acquire] {len(targets)} targets from {args.csv} (backend={args.backend})")
 
-    from witec_driver import WitecDriver
-    driver = WitecDriver(accumulations=args.accumulations,
-                         integration_time_s=args.integration_time_s,
-                         af_range_um=args.af_range_um, af_center_um=args.af_center_um,
-                         af_min_int_s=args.af_min_int_s, af_mask=args.af_mask)
+    if args.backend == "ui":
+        from witec_ui_driver import WitecUIDriver
+        driver = WitecUIDriver(accumulations=args.accumulations,
+                               integration_time_s=args.integration_time_s)
+    else:
+        from witec_driver import WitecDriver
+        driver = WitecDriver(accumulations=args.accumulations,
+                             integration_time_s=args.integration_time_s,
+                             af_range_um=args.af_range_um, af_center_um=args.af_center_um,
+                             af_min_int_s=args.af_min_int_s, af_mask=args.af_mask)
     cfg = AcquireConfig(
         n_grid=args.n_grid, margin_frac=args.margin_frac, smoothing=args.smoothing,
         outlier_k=args.outlier_k, max_rms_um=args.max_rms_um, z_margin_um=args.z_margin_um,
