@@ -4297,9 +4297,13 @@ def main():
         _laser_nm = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
         laser_obj_combo = _QComboLS()
         laser_obj_combo.setToolTip(f"Raman laser: {_laser_nm:.0f} nm")
-        # (label, NA). Only the 20× is characterised so far; add the 5× / 60×
-        # here once their NA values are known — the math + circle work unchanged.
-        for _oname, _ona in [("20× (NA 0.50)", 0.50)]:
+        # (label, NA). Add objectives here as their NA is characterised; the spot
+        # math + circle work unchanged. Working distances are informational only
+        # (not used in the 1.22·λ/NA spot calc):
+        #   20×: NA 0.50.
+        #   50×: Zeiss LD EC Epiplan-Neofluar DIC, 50×/0.55, WD 9.1 mm.
+        for _oname, _ona in [("20× (NA 0.50)", 0.50),
+                             ("50× (NA 0.55)", 0.55)]:
             laser_obj_combo.addItem(_oname, _ona)
         # Let the combo shrink to a few characters so its longest item does NOT
         # force the right panel wider than its scroll area (which clipped the
