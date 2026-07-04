@@ -13,6 +13,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-04 — Python COM-driven targeted acquisition with a self-built focus surface
+
+**Motivation.** Over the full tilted/warped sample the exported point-list X/Y are
+accurate but focus (Z) drifts, so spectra go out of focus across a run. The WITec
+point list carries no Z column, and TrueSurface only corrects area/image scans, not
+point lists (both confirmed from official WITec/Oxford documentation and
+independently verified). COM Automation is licensed on the instrument, so instead of
+fighting the point list we drive the acquisition ourselves in Python.
+
+**What.** A standalone instrument-PC CLI (`src/acquire_cli.py`) that reads the
+exported point-list CSV, spectral-autofocuses a regular grid over the whole sample
+(`src/focus_surface.py: make_focus_grid`), fits a robust thin-plate-spline surface
+with MAD-based outlier rejection (`fit_focus_surface`), then for every target sets
+the surface-predicted Z and acquires a single spectrum through the WITec SDK
+(`src/witec_driver.py`, a thin synchronous wrapper over `WITecSDK`). A build step
+(`deploy/build_standalone.py`) merges the three modules into a single
+`deploy/witec_acquire.py` so the operator copies one file to the instrument PC.
+
+**Methodological decisions (affect the data).** Focus Z per target is interpolated
+from a surface built by *spectral autofocus on background grid points*, never on the
+cells we measure — so no target is pre-bleached, and the surface tracks the
+support/glass topography rather than each cell's individual thickness (a deliberate
+trade to avoid per-cell autofocus). The reliability of the surface is quantified by a
+**leave-one-out cross-validation RMS**, not the training residual: a low-smoothing
+spline near-interpolates its own samples, so the training residual would be ~0 even
+for noisy autofocus and would mask an untrustworthy map; LOOCV predicts each grid
+point from the others and exposes noisy/inconsistent focus. The run aborts if that
+RMS exceeds a threshold (default 5 µm). Autofocus grid points whose Z lands outside a
+±50 µm safety window around the start-up Z are dropped as failures, and every
+per-target Z is clamped to that window. Acquisition uses the confirmed protocol —
+532 nm, 5 accumulations × 1 s per point. Targets are driven in the calibrated WITec
+Software/Sample coordinate frame (unchanged from export; the sample stays loaded),
+and an `acquisition_log.csv` records the (name, x, y, z, extrapolated) actually used
+for each spectrum so results re-link to cells.
+
+**Verification.** Pure logic is unit-tested off-instrument (`src/test_focus_surface.py`,
+`src/test_acquire_cli.py`, 15 tests): grid coverage/inset, exact recovery of a tilted
+plane and a curved surface, outlier rejection, the LOOCV reliability gate aborting on
+noisy autofocus, Z-safety clamping, dry-run, first-point-abort, and CSV parsing. The
+instrument wrapper imports without the SDK (lazy import) and is validated on the WITec
+PC by a connection smoke test, then a dry-run, then a small grid + few points with a
+visual focus check before a full run.
+
 ## 2026-07-04 — Split the WITec export into focal-plane tiles
 
 **Motivation.** Keeping the sample in focus across the full (large, tilted) area during a
