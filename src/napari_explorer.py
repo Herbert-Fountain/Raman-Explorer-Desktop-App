@@ -3815,6 +3815,14 @@ def main():
         )
         _mosaic_cells_item.setZValue(6)
         plot.addItem(_mosaic_cells_item)
+        # Preview of the per-cell SAMPLE points (Points/cell > 1): cyan, small,
+        # above the green centroids. Only populated when "Preview sample points"
+        # is ticked; shows exactly where the export would place each cell's points.
+        _sample_pts_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(0, 200, 255, 220),
+            size=4, symbol='o', pxMode=True)
+        _sample_pts_item.setZValue(7)
+        plot.addItem(_sample_pts_item)
         # Yellow cell outlines (Cellpose boundaries), drawn BELOW the green dots
         # so the centroids stay visible. One curve holds every cell polygon,
         # NaN-separated (connect='finite' skips the gaps) for a single fast draw.
@@ -4631,6 +4639,55 @@ def main():
         chk_show_outlines.toggled.connect(_toggle_outlines)
         grp_seg_layout.addWidget(chk_show_outlines)
         _toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
+
+        # Preview the per-cell SAMPLE points (Points/cell) on the image. They're
+        # otherwise only computed at export time, so this is the "show me where
+        # the points go" control. Cyan dots = exactly what the export places.
+        chk_preview_pts = QCheckBox("Preview sample points")
+        chk_preview_pts.setToolTip(
+            "Show every (included) cell's Raman sample points in cyan — exactly "
+            "what the export will place for the current Points/cell. Recomputes "
+            "when you change Points/cell. Off = hidden.")
+
+        def _update_sample_preview(*_a):
+            try:
+                if not chk_preview_pts.isChecked():
+                    _sample_pts_item.setData([], [])
+                    return
+                _cells = [c for c in (_state.get("mosaic_cells") or [])
+                          if not c.get("excluded")]
+                _n = int(pts_per_cell_spin.value())
+                if not _cells:
+                    _sample_pts_item.setData([], [])
+                    return
+                try:
+                    _show_loading(f"Placing {_n} points/cell over "
+                                  f"{len(_cells)} cells…")
+                except Exception:
+                    pass
+                try:
+                    # Display is in overview coords (÷fac), same as the green
+                    # centroids — divide our cell-frame points to match.
+                    _fac = (_state.get("stitch") or {}).get("overview_factor",
+                                                            1) or 1
+                    _xs, _ys = [], []
+                    for _c in _cells:
+                        for _x, _y in _sample_points_for_cell(_c, _n):
+                            _xs.append(_x / _fac)
+                            _ys.append(_y / _fac)
+                    _sample_pts_item.setData(_xs, _ys)
+                finally:
+                    try:
+                        _hide_loading()
+                    except Exception:
+                        pass
+            except Exception as _e:
+                print(f"[preview] sample points failed: {_e}", flush=True)
+        chk_preview_pts.toggled.connect(_update_sample_preview)
+        pts_per_cell_spin.valueChanged.connect(
+            lambda *_: (_update_sample_preview()
+                        if chk_preview_pts.isChecked() else None))
+        grp_seg_layout.addWidget(chk_preview_pts)
         chk_exclude_mode = QCheckBox("Exclude cells (click to remove artifacts)")
         chk_exclude_mode.setToolTip(
             "When ON, clicking a cell marks it excluded (purple) so it is left "
@@ -5929,6 +5986,7 @@ def main():
                 _mosaic_excl_outlines_item.setData([], [])
                 _mosaic_region_dots_item.setData([], [])
                 _mosaic_region_outlines_item.setData([], [])
+                _sample_pts_item.setData([], [])   # clear any stale point preview
                 lbl_seg_count.setText("(not segmented yet)")
                 lbl_seg_count.setStyleSheet("color: gray;")
                 return
