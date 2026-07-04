@@ -196,7 +196,7 @@ def main(argv=None):
     ap.add_argument("--log", default="acquisition_log.csv")
     ap.add_argument("--backend", choices=["com", "ui"], default="com",
                     help="com = WITecSDK/COM (witec_driver); ui = GUI automation "
-                         "(witec_ui_driver, win32) for when COM is unavailable")
+                         "(witec_ui_driver, UIA) for when COM is unavailable")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-first-point-check", action="store_true")
     args = ap.parse_args(argv)
@@ -207,7 +207,9 @@ def main(argv=None):
     if args.backend == "ui":
         from witec_ui_driver import WitecUIDriver
         driver = WitecUIDriver(accumulations=args.accumulations,
-                               integration_time_s=args.integration_time_s)
+                               integration_time_s=args.integration_time_s,
+                               af_range_um=args.af_range_um, af_center_um=args.af_center_um,
+                               af_min_int_s=args.af_min_int_s, af_mask=args.af_mask)
     else:
         from witec_driver import WitecDriver
         driver = WitecDriver(accumulations=args.accumulations,

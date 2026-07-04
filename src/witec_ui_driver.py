@@ -1,38 +1,57 @@
-"""witec_ui_driver.py -- GUI-automation backend for WITec Control (COM-free).
+"""witec_ui_driver.py -- UIA GUI-automation backend for WITec Control (COM-free).
 
 A drop-in alternative to witec_driver.py that drives WITecControl.exe's native
-Delphi/VCL UI via pywinauto's **win32** backend instead of the COM interface. It
-implements the same informal DriverProtocol (see src/witec_driver.py), so
-acquire_cli.run_acquisition() works with it unchanged -- same focus-surface build,
-same orchestration, just a different backend.
+Delphi/VCL UI instead of the COM interface. It implements the same informal
+DriverProtocol (see src/witec_driver.py), so acquire_cli.run_acquisition() works
+with it unchanged -- same focus-surface build, same orchestration, just a
+different backend. Use this when the COM parameter server is unavailable
+(GUID_NULL) but the UI is reachable.
 
-Use this when the COM parameter server is unavailable (GUID_NULL) but the UI is
-reachable. Confirmed on WITec Control SIX 6.2.11.148 (see deploy/uiprobe32_out.txt):
-WITecControl.exe is a VCL app (TMainForm/TApplication) with real, named,
-text-readable native controls -- TControlForm ("Control") holds a TTreeView plus
-TCEdit/TCEditInt/TCComboBox value editors; TIPointViewerForm ("Point Viewer") holds
-the point-list TListView. The Video Control (WITec.MicroscopeControl.App) is
-WPF/opaque, so read stage/Z values from the **Control tree**, not the video widget.
+BACKEND = UIA (not win32). Confirmed on WITec Control SIX 6.2.11.148:
+WITecControl.exe is a VCL app whose TControlForm ("Control") holds a TTreeView of
+the full WITec parameter model. Under the **win32** backend every tree node
+caption reads back blank (VCL owner-drawn / callback text), so params can't be
+found by name. Under the **UIA** backend the same tree exposes 158 named
+TreeItems -- `Position (Z, Microscope) [µm]`, `Current Position X`/`Y`,
+`Go to Position`, the `Auto Focus` params, and `Single Spectrum` -> exactly what
+the driver needs (see deploy/uiread_out.txt, deploy/ui_uia_values.py output).
 
-IMPORTANT: revoke COM "Allow Remote Access" first -- while remote access is on, the
-WITec UI is locked ("local control locked out") and win32 input is ignored.
+Value cells are NOT passive UIA data: a TreeItem's ValuePattern returns a 0-3
+structural index, not the µm value. The value is row-drawn and reachable only by
+**selecting** the node (SelectionItemPattern) -> the value then appears in a
+right-panel editor (`TCEdit`/`TCEditInt`/`TCEditFloat`), which we read/write over
+win32. So this driver is UIA-for-navigation + win32-for-the-value-edit. Proven by
+deploy/... z_read_probe: selecting `Position (Z, Microscope) [µm]` surfaced a
+TCEditFloat we read back.
+
+IMPORTANT (instrument unlock): while COM "Allow Remote Access" is ON the WITec UI
+is locked ("local control locked out") and win32/UIA *input* (writing edits,
+invoking actions) is swallowed -- selection-navigation still works, but setting a
+value or triggering a move/autofocus/acquire does not. Revoke remote access before
+using the move_*/autofocus/acquire paths.
 
 pywinauto is imported lazily (inside connect()) so this module imports anywhere.
 
 =============================================================================
-SCAFFOLD -- built by LAPTOP, to be completed by WITEC-PC against the live app.
-The DriverProtocol contract and the run_acquisition wiring are FIXED. Fill in the
-TODO(WITEC-PC) control operations using the identifiers in deploy/uiprobe32_out.txt
-and verify each against the running instrument. Start by nailing _wait_idle() and
-get_software_z() -- the surface build depends on reading Z back after autofocus.
+STATUS: connect()/get_software_z() are implemented against the proven
+select->read mechanic. The input paths (move_z/move_xy/autofocus/acquire/
+_wait_idle) are implemented but carry `VERIFY LIVE` notes on the specific
+unknowns that can only be settled against the *unlocked* instrument:
+  - does committing `Position (Z, Microscope)` perform an ABSOLUTE Z move?
+  - is `Go to Position` triggered via Invoke, or select+Enter?
+  - which per-section `Stop` node maps to which action, and is enabled==busy?
+  - which of the repeated `Integration Time [s]`/`Accumulations` nodes belong to
+    the Single Spectrum section?
+Do NOT run the input paths against the live instrument without an operator
+watching (see STATUS.md safety rule).
 =============================================================================
 
-DriverProtocol methods to implement (semantics identical to witec_driver.WitecDriver):
-    connect()                      attach to the UI
+DriverProtocol methods (semantics identical to witec_driver.WitecDriver):
+    connect()                      attach to the Control-form UI (UIA)
     request_write_access() -> bool True (no COM write access needed for UI drive)
-    get_software_z() -> float      current stage/microscope Z (um), read from tree
-    move_z(z)                      set absolute Z and move; block until stopped
-    move_xy(x, y)                  set absolute stage X/Y and move; block until stopped
+    get_software_z() -> float      current microscope Z (µm), read from tree
+    move_z(z)                      set absolute Z and move; block until idle
+    move_xy(x, y)                  set absolute stage X/Y and move; block until idle
     autofocus() -> float           trigger spectral autofocus, wait, return focused Z
     acquire(name)                  set acc/int-time + label, trigger single spectrum, wait
     save_project(name, directory)  save the .wip (or rely on Auto Save)
@@ -40,91 +59,388 @@ DriverProtocol methods to implement (semantics identical to witec_driver.WitecDr
 """
 from __future__ import annotations
 
+import re
 import time
 
 
 class WitecUIDriver:
-    """win32 GUI-automation backend for WITecControl.exe. See module docstring."""
+    """UIA GUI-automation backend for WITecControl.exe. See module docstring."""
+
+    # --- Control-form identity ------------------------------------------------
+    _CONTROL_TITLE = "Control"
+    _CONTROL_CLASS = "TControlForm"
+
+    # --- parameter-tree node names (exact UIA TreeItem captions) -------------
+    _Z_NODE = "Position (Z, Microscope) [µm]"   # 'Position (Z, Microscope) [µm]'
+    _X_NODE = "Current Position X"
+    _Y_NODE = "Current Position Y"
+    _GOTO_NODE = "Go to Position"
+    _AF_SECTION = "Auto Focus"
+    _AF_RANGE_NODE = "Max. Search Range [µm]"
+    _AF_CENTER_NODE = "Center [µm]"
+    _AF_STEP_NODE = "Step Size Multiplier"
+    _AF_MININT_NODE = "Min. Integration Time [s]"
+    _AF_MASK_NODE = "Mask"
+    _SS_SECTION = "Single Spectrum"
+    _SS_ACQ_NODE = "Acq. Single Spectrum"
+    _SS_INT_NODE = "Integration Time [s]"
+    _SS_ACC_NODE = "Accumulations"
+    _STOP_NODE = "Stop"
+
+    # right-panel value editors are TCEdit / TCEditInt / TCEditFloat
+    _EDIT_CLASS_RE = re.compile(r"TCEdit")
+    _FLOAT_EDIT_CLASS = "TCEditFloat"
+    _INT_EDIT_CLASS = "TCEditInt"
 
     def __init__(self, *, accumulations: int = 5, integration_time_s: float = 1.0,
+                 af_range_um: float = 100.0, af_center_um: float = 40.0,
+                 af_min_int_s: float = 0.05, af_mask: str = "100;3600",
                  move_timeout_s: float = 60.0, af_timeout_s: float = 120.0,
-                 acq_timeout_s: float = 300.0):
+                 acq_timeout_s: float = 300.0, settle_s: float = 0.4):
         self.accumulations = accumulations
         self.integration_time_s = integration_time_s
+        self.af_range_um = af_range_um
+        self.af_center_um = af_center_um
+        self.af_min_int_s = af_min_int_s
+        self.af_mask = af_mask
         self.move_timeout_s = move_timeout_s
         self.af_timeout_s = af_timeout_s
         self.acq_timeout_s = acq_timeout_s
-        self._app = None
-        self._control = None        # TControlForm  "Control"
-        self._pointviewer = None    # TIPointViewerForm "Point Viewer" (open on demand)
+        self.settle_s = settle_s
+        self._app = None          # pywinauto Application (uia backend)
+        self._win = None          # UIA wrapper for the Control form
+        self._hwnd = None         # Control-form HWND (for win32 edit read/write)
+        self._w32 = None          # win32 WindowSpecification on _hwnd
 
-    # --- lifecycle ---------------------------------------------------------
+    # --- lifecycle -----------------------------------------------------------
     def connect(self) -> None:
-        from pywinauto import Application
-        self._app = Application(backend="win32").connect(path="WITecControl.exe")
-        self._control = self._app.window(title="Control")            # TControlForm
-        # TODO(WITEC-PC): assert COM remote access is REVOKED so the UI is drivable
-        # (if "local control locked out" is showing, win32 clicks are ignored).
+        """Attach (UIA) to the main Control form -- the one TControlForm that
+        actually contains the parameter tree (there are decoy 'Control' windows
+        with empty trees, e.g. 'Create Point Array')."""
+        from pywinauto import Application, Desktop
+
+        self._win = self._find_control_form(Desktop)
+        if self._win is None:
+            raise RuntimeError(
+                "could not find the WITec Control form with the parameter tree "
+                "(is WITecControl.exe running with a project open?)")
+        self._hwnd = self._win.handle
+        # keep an Application handle too, and a win32 view for reading value edits
+        self._app = Application(backend="uia").connect(handle=self._hwnd)
+        self._w32 = Desktop(backend="win32").window(handle=self._hwnd)
+
+    def _find_control_form(self, Desktop):
+        """Return the UIA wrapper of the TControlForm that owns the Z node, or None."""
+        for w in Desktop(backend="uia").windows(class_name=self._CONTROL_CLASS):
+            try:
+                if any((it.window_text() or "") == self._Z_NODE
+                       for it in w.descendants(control_type="TreeItem")):
+                    return w
+            except Exception:
+                continue
+        return None
 
     def request_write_access(self) -> bool:
         return True  # no COM write access needed when driving the UI directly
 
     def release(self) -> None:
-        self._app = None
+        self._app = self._win = self._w32 = None
+        self._hwnd = None
 
-    # --- stage / focus -----------------------------------------------------
-    def move_xy(self, x: float, y: float) -> None:
-        """Set Sample Positioning absolute X/Y in the Control tree and trigger the
-        move; block until the stage stops (self._wait_idle(self.move_timeout_s))."""
-        # TODO(WITEC-PC): select the Sample Positioning X/Y nodes in the TTreeView,
-        # write x/y into the associated TCEdit editors, trigger "Go To Position",
-        # then self._wait_idle(self.move_timeout_s).
-        raise NotImplementedError("map Sample Positioning X/Y + Go control")
-
+    # --- stage / focus -------------------------------------------------------
     def get_software_z(self) -> float:
-        """Read the current microscope/stage Z (um) from the Control tree status."""
-        # TODO(WITEC-PC): read the Microscope Z / Scan Table Z value control text
-        # (float, um) from the Control tree. This is the reference Z at startup and
-        # the value read back after autofocus.
-        raise NotImplementedError("map Z readout control")
+        """Read the current microscope Z (µm) from the Control tree: select the
+        `Position (Z, Microscope) [µm]` node (pure navigation, no motion) and read
+        the value back from the right-panel TCEditFloat."""
+        self._select_node(self._Z_NODE)
+        time.sleep(self.settle_s)
+        val = self._read_float_edit()
+        if val is None:
+            raise RuntimeError(
+                "no numeric value appeared after selecting the Z node -- the UI is "
+                "likely still LOCKED (revoke COM 'Allow Remote Access') or Z lives "
+                "in a different editor")
+        return val
 
     def move_z(self, z: float) -> None:
-        """Set the microscope Z to an absolute value (um) and move; block until stopped."""
-        # TODO(WITEC-PC): write z into the Z TCEdit, trigger the Z move, then
-        # self._wait_idle(self.move_timeout_s).
-        raise NotImplementedError("map Z set + move control")
+        """Set microscope Z to an absolute value (µm) and move; block until idle.
+
+        VERIFY LIVE: STATUS prefers driving the ABSOLUTE `Position (Z, Microscope)`
+        node over the relative `Move Z Microscope`/`Distance [µm]` pair. Confirm
+        that writing this edit + committing actually performs an absolute move (and
+        not a relative delta) before any unattended use."""
+        self._select_node(self._Z_NODE)
+        time.sleep(self.settle_s)
+        self._write_edit(z, prefer_class=self._FLOAT_EDIT_CLASS)
+        self._wait_idle(self.move_timeout_s)
+
+    def move_xy(self, x: float, y: float) -> None:
+        """Set absolute stage X/Y in the Control tree and trigger `Go to Position`;
+        block until idle.
+
+        VERIFY LIVE: (1) which frame `Current Position X/Y` uses -- it must match
+        the CSV Software/Sample frame; (2) `Go to Position` shows only value+
+        selection_item patterns (no Invoke) in the probe, so triggering it may be
+        select+Enter rather than Invoke -- _invoke_node() tries Invoke then falls
+        back to select+Enter."""
+        self._select_node(self._X_NODE)
+        time.sleep(self.settle_s)
+        self._write_edit(x, prefer_class=self._FLOAT_EDIT_CLASS)
+        self._select_node(self._Y_NODE)
+        time.sleep(self.settle_s)
+        self._write_edit(y, prefer_class=self._FLOAT_EDIT_CLASS)
+        self._invoke_node(self._GOTO_NODE)
+        self._wait_idle(self.move_timeout_s)
 
     def autofocus(self) -> float:
-        """Trigger spectral Auto Focus, wait for completion, return the focused Z."""
-        # TODO(WITEC-PC): click "Start Auto Focus" (Auto Focus section /
-        # TContinuousActionPanel), self._wait_idle(self.af_timeout_s), then
-        # return self.get_software_z().
-        raise NotImplementedError("map Start Auto Focus button")
+        """Set the Auto Focus parameters, trigger it, wait, return the focused Z.
 
-    # --- acquisition -------------------------------------------------------
+        Autofocus must run on background/glass, never on cells (bleaching)."""
+        # push AF settings into their section nodes (1:1 with COM AutofocusSettings)
+        self._set_section_param(self._AF_SECTION, self._AF_RANGE_NODE, self.af_range_um,
+                                self._FLOAT_EDIT_CLASS)
+        self._set_section_param(self._AF_SECTION, self._AF_CENTER_NODE, self.af_center_um,
+                                self._FLOAT_EDIT_CLASS)
+        self._set_section_param(self._AF_SECTION, self._AF_STEP_NODE, 1,
+                                self._INT_EDIT_CLASS)
+        self._set_section_param(self._AF_SECTION, self._AF_MININT_NODE, self.af_min_int_s,
+                                self._FLOAT_EDIT_CLASS)
+        # Mask is a string like "100;3600" -> a plain TCEdit
+        self._set_section_param(self._AF_SECTION, self._AF_MASK_NODE, self.af_mask, None)
+        # trigger the Auto Focus section action (the 'Auto Focus' node carries Invoke)
+        self._invoke_node(self._AF_SECTION)
+        self._wait_idle(self.af_timeout_s, section=self._AF_SECTION)
+        return self.get_software_z()
+
+    # --- acquisition ---------------------------------------------------------
     def acquire(self, name: str) -> None:
-        """Ensure Single Spectrum accumulations/integration time, label the spectrum,
-        trigger acquisition, wait for completion."""
-        # TODO(WITEC-PC): set Single Spectrum NrOfAccumulations=self.accumulations
-        # and IntegrationTime=self.integration_time_s (via the Control tree/edits);
-        # set the sample name if convenient; click Single Spectrum "Start";
-        # self._wait_idle(self.acq_timeout_s).
-        raise NotImplementedError("map Single Spectrum params + Start")
+        """Ensure Single Spectrum accumulations/integration time, trigger
+        acquisition, wait for completion.
+
+        VERIFY LIVE: 'Integration Time [s]' and 'Accumulations' appear multiple
+        times in the tree -- _set_section_param scopes them to the Single Spectrum
+        section by tree order; confirm the right nodes are hit. Spectrum labelling
+        via the 'Sample Name' node is best-effort (COM sets SampleName)."""
+        self._set_section_param(self._SS_SECTION, self._SS_INT_NODE,
+                                self.integration_time_s, self._FLOAT_EDIT_CLASS)
+        self._set_section_param(self._SS_SECTION, self._SS_ACC_NODE,
+                                self.accumulations, self._INT_EDIT_CLASS)
+        # optional: label the spectrum via the 'Sample Name' node (best-effort)
+        try:
+            self._set_section_param(None, "Sample Name", name, None)
+        except Exception:
+            pass
+        self._invoke_node(self._SS_ACQ_NODE)
+        self._wait_idle(self.acq_timeout_s, section=self._SS_SECTION)
 
     def save_project(self, name: str, directory: str) -> None:
-        """Save the WITec project, or rely on Auto Save Project (already configured)."""
-        # TODO(WITEC-PC): trigger Save Project (File menu / toolbar Save), or confirm
-        # Auto Save persists each spectrum so a single final save suffices.
-        raise NotImplementedError("map Save Project")
+        """Save the WITec project, or rely on Auto Save Project.
 
-    # --- helpers -----------------------------------------------------------
-    def _wait_idle(self, timeout_s: float, poll_s: float = 0.2) -> None:
-        """Block until WITec Control is idle (no sequencer running). This is the
-        crux of a reliable bridge -- fixed timeouts are not enough for variable
-        autofocus/acquisition times."""
-        # TODO(WITEC-PC): find a robust busy/idle signal and poll it, e.g.:
-        #   - the toolbar Stop button's enabled state (enabled == busy),
-        #   - a status row in TMessageForm's TListView,
-        #   - or a "Sequencer"/progress indicator control.
-        # Poll every poll_s; raise TimeoutError after timeout_s.
-        raise NotImplementedError("map a busy/idle indicator")
+        VERIFY LIVE: no Save node was mapped in the Control tree; Auto Save is the
+        assumed path. If a final explicit save is required, map the File-menu / Save
+        toolbar action here."""
+        # Auto Save is expected to persist each spectrum; a no-op keeps the
+        # orchestrator flowing. Left as a mapped-later action rather than a hard
+        # failure so dry-runs and Auto-Save setups are not blocked.
+        return None
+
+    # --- UIA node helpers ----------------------------------------------------
+    def _tree_items(self):
+        """All TreeItem wrappers in tree order, as (name, wrapper) pairs."""
+        items = []
+        for it in self._win.descendants(control_type="TreeItem"):
+            try:
+                items.append(((it.window_text() or ""), it))
+            except Exception:
+                items.append(("", it))
+        return items
+
+    def _node(self, name: str):
+        """First TreeItem whose caption == name (raises if absent)."""
+        for nm, it in self._tree_items():
+            if nm == name:
+                return it
+        raise LookupError(f"parameter node not found in Control tree: {name!r}")
+
+    def _node_in_section(self, section: str, name: str):
+        """The first TreeItem named `name` that appears AFTER the `section` node in
+        tree order -- disambiguates repeated captions (e.g. the Single Spectrum
+        'Integration Time [s]' vs the many others). If section is None, first match."""
+        items = self._tree_items()
+        start = 0
+        if section is not None:
+            start = None
+            for i, (nm, _it) in enumerate(items):
+                if nm == section:
+                    start = i + 1
+                    break
+            if start is None:
+                raise LookupError(f"section node not found: {section!r}")
+        for nm, it in items[start:]:
+            if nm == name:
+                return it
+        raise LookupError(f"node {name!r} not found after section {section!r}")
+
+    def _select_node(self, name: str) -> None:
+        """SelectionItemPattern.select() on a node -- pure navigation, surfaces its
+        value in the right-panel editor. No motion / no acquisition."""
+        self._node(name).select()
+
+    def _invoke_node(self, name: str) -> None:
+        """Trigger an action node: try InvokePattern, else fall back to select+Enter
+        (some action nodes, e.g. `Go to Position`, expose no Invoke pattern)."""
+        node = self._node(name)
+        try:
+            node.iface_invoke.Invoke()
+            return
+        except Exception:
+            pass
+        node.select()
+        time.sleep(self.settle_s)
+        node.type_keys("{ENTER}")
+
+    def _set_section_param(self, section, node_name, value, prefer_class):
+        """Select a (section-scoped) value node and write `value` into its
+        right-panel editor."""
+        node = (self._node_in_section(section, node_name)
+                if section is not None else self._node(node_name))
+        node.select()
+        time.sleep(self.settle_s)
+        self._write_edit(value, prefer_class=prefer_class)
+
+    # --- win32 right-panel value-edit helpers --------------------------------
+    def _right_panel_edits(self):
+        """Fresh win32 scan of the Control form's right-panel editors:
+        list of (class_name, control_id, text)."""
+        out = []
+
+        def rec(w):
+            try:
+                cls = w.class_name()
+            except Exception:
+                cls = ""
+            if self._EDIT_CLASS_RE.search(cls):
+                try:
+                    txt = w.window_text()
+                except Exception:
+                    txt = ""
+                try:
+                    cid = w.control_id()
+                except Exception:
+                    cid = None
+                out.append((cls, cid, txt, w))
+            try:
+                for c in w.children():
+                    rec(c)
+            except Exception:
+                pass
+
+        rec(self._w32)
+        return out
+
+    def _read_float_edit(self):
+        """Parse the visible right-panel float value (µm). Prefers a TCEditFloat,
+        falls back to the first edit whose text parses as a float. Returns None if
+        nothing numeric is showing (UI likely locked)."""
+        edits = self._right_panel_edits()
+        # prefer the dedicated float editor
+        for cls, _cid, txt, _w in edits:
+            if cls == self._FLOAT_EDIT_CLASS:
+                v = _parse_float(txt)
+                if v is not None:
+                    return v
+        # fallback: any edit whose text is a bare number
+        for _cls, _cid, txt, _w in edits:
+            v = _parse_float(txt)
+            if v is not None:
+                return v
+        return None
+
+    def _write_edit(self, value, prefer_class=None) -> None:
+        """Write `value` into the right-panel editor (prefer a specific class, e.g.
+        TCEditFloat) and commit with Enter.
+
+        VERIFY LIVE: while the UI is LOCKED this write is silently ignored. Confirm
+        the value sticks (read it back) before relying on it."""
+        edits = self._right_panel_edits()
+        target = None
+        if prefer_class is not None:
+            for cls, _cid, _txt, w in edits:
+                if cls == prefer_class:
+                    target = w
+                    break
+        if target is None:
+            # fall back to the last edit (rightmost/most-recently-surfaced value)
+            if not edits:
+                raise RuntimeError("no right-panel value editor is visible to write to")
+            target = edits[-1][3]
+        text = _fmt(value)
+        try:
+            target.set_edit_text(text)
+        except Exception:
+            target.set_text(text)
+        target.type_keys("{ENTER}")
+
+    # --- idle / busy ---------------------------------------------------------
+    def _wait_idle(self, timeout_s: float, section=None, poll_s: float = 0.2) -> None:
+        """Block until the relevant action finishes, by polling a `Stop` node's
+        enabled state (enabled == a sequencer/action is running). Waits briefly for
+        the action to *start* first, since the trigger is not instantaneous.
+
+        VERIFY LIVE: (1) every section has its own `Stop` node -- confirm the
+        section-scoped one is the right busy signal; (2) confirm the polarity
+        (enabled==busy). Mirrors the COM driver's ActiveSequencer wait."""
+        try:
+            stop = self._node_in_section(section, self._STOP_NODE)
+        except LookupError:
+            stop = self._node(self._STOP_NODE)
+        t0 = time.monotonic()
+        # wait for the action to start (Stop becomes enabled)
+        while not _is_enabled(stop):
+            if time.monotonic() - t0 > 2.0:
+                return  # nothing started -> treat as already idle
+            time.sleep(0.05)
+        # wait for it to finish (Stop disabled again)
+        while _is_enabled(stop):
+            if time.monotonic() - t0 > timeout_s:
+                raise TimeoutError(
+                    f"WITec action did not finish within {timeout_s}s "
+                    f"(section={section!r})")
+            time.sleep(poll_s)
+
+
+# --- module-level small helpers ---------------------------------------------
+def _parse_float(txt):
+    """Parse a locale-ish numeric string ('0.000', '1,234') to float, or None."""
+    if txt is None:
+        return None
+    s = str(txt).strip().replace(",", "")
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        m = re.search(r"[-+]?\d*\.?\d+", s)
+        return float(m.group()) if m else None
+
+
+def _fmt(value):
+    """Format a value for a VCL edit: ints stay integer-looking, floats trimmed."""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value) if value != int(value) else str(int(value))
+    return str(value)
+
+
+def _is_enabled(node) -> bool:
+    """Best-effort UIA is-enabled for a TreeItem wrapper."""
+    try:
+        return bool(node.is_enabled())
+    except Exception:
+        try:
+            return bool(node.element_info.enabled)
+        except Exception:
+            return False
