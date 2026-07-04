@@ -5523,7 +5523,12 @@ def main():
                 if st:
                     x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
                 z_w = QLineEdit(); z_w.setMaximumWidth(60)
-                z_w.setValidator(_QDV_lm())
+                # NB: intentionally NO QDoubleValidator here. A QDoubleValidator
+                # marks the whole string Invalid and Qt then rejects the ENTIRE
+                # paste whenever the clipboard carries a stray space/comma/newline
+                # (e.g. a value copied out of a comma list or a table cell) — which
+                # surfaced as "some Z boxes won't accept a paste". _mk_z_upd below
+                # tolerantly extracts + normalizes the number on commit instead.
                 z_w.setAlignment(Qt.AlignmentFlag.AlignRight)
                 _zz = lm.get("z")
                 if _zz is not None:
@@ -5555,13 +5560,31 @@ def main():
                     return _u
 
                 def _mk_z_upd(ii, zw):
-                    """Persist the per-landmark focus Z (µm) into the model; blank
-                    clears it. Feeds the focus height map used for Z-banding."""
+                    """Persist the per-landmark focus Z (µm). Tolerant of a messy
+                    paste (stray space/comma/newline, or a label like 'P6 13.78'):
+                    extract the numeric value, store it, and normalize the field.
+                    Blank/no-number clears it. Feeds the Z-banding height map."""
+                    import re as _re_z
                     def _u():
-                        if 0 <= ii < len(_state["landmarks"]):
-                            _t = zw.text().strip()
-                            _state["landmarks"][ii]["z"] = (
-                                float(_t) if _t else None)
+                        if not (0 <= ii < len(_state["landmarks"])):
+                            return
+                        _t = zw.text().strip()
+                        if not _t:
+                            _state["landmarks"][ii]["z"] = None
+                            return
+                        # prefer a decimal token, else an integer token
+                        _m = (_re_z.search(r"[-+]?\d+\.\d+", _t)
+                              or _re_z.search(r"[-+]?\d+", _t))
+                        if _m is None:
+                            _state["landmarks"][ii]["z"] = None
+                            return
+                        _val = float(_m.group(0))
+                        _state["landmarks"][ii]["z"] = _val
+                        _norm = f"{_val:g}"
+                        if zw.text() != _norm:            # tidy the displayed text
+                            zw.blockSignals(True)
+                            zw.setText(_norm)
+                            zw.blockSignals(False)
                     return _u
                 name_w.editingFinished.connect(_mk_name_upd(i, name_w))
                 place_w.clicked.connect((lambda ii: (lambda: _arm_landmark(ii)))(i))
