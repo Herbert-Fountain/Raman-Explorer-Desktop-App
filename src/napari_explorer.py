@@ -5460,14 +5460,24 @@ def main():
                     return i
             return None
 
+        def _lm_num(text):
+            """Extract a numeric value from possibly-messy field/clipboard text
+            (stray space/comma/newline, or a label like 'P6 13.78'). Prefers a
+            decimal token, else an integer; None if there is no number. Shared by
+            the stage X/Y and focus Z fields so a paste with stray characters
+            still parses (a QDoubleValidator would reject the whole paste)."""
+            import re as _re_n
+            t = (text or "").strip()
+            if not t:
+                return None
+            m = _re_n.search(r"[-+]?\d+\.\d+", t) or _re_n.search(r"[-+]?\d+", t)
+            return float(m.group(0)) if m else None
+
         def _lm_stage_from_fields(x_w, y_w):
-            xt, yt = x_w.text().strip(), y_w.text().strip()
-            if not xt or not yt:
+            xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
+            if xv is None or yv is None:
                 return None
-            try:
-                return [float(xt), float(yt)]
-            except ValueError:
-                return None
+            return [xv, yv]
 
         def _focus_surface_or_none():
             """Fit a focus height map from the Z-complete landmarks (stage µm, z),
@@ -5514,11 +5524,12 @@ def main():
                     else "Arm this landmark, then click the image to set its "
                          "pixel (freehand — click the exact feature).")
                 x_w = QLineEdit(); x_w.setMaximumWidth(60)
-                x_w.setValidator(_QDV_lm())
                 x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
                 y_w = QLineEdit(); y_w.setMaximumWidth(60)
-                y_w.setValidator(_QDV_lm())
                 y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+                # No QDoubleValidator on X/Y (same reason as the Z box below): it
+                # would reject a whole paste that carries a stray character.
+                # _lm_stage_from_fields extracts the numbers on commit.
                 st = lm.get("stage")
                 if st:
                     x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
@@ -5554,37 +5565,33 @@ def main():
                 def _mk_stage_upd(ii, xw, yw):
                     def _u():
                         if 0 <= ii < len(_state["landmarks"]):
-                            _state["landmarks"][ii]["stage"] = \
-                                _lm_stage_from_fields(xw, yw)
+                            _stg = _lm_stage_from_fields(xw, yw)
+                            _state["landmarks"][ii]["stage"] = _stg
+                            if _stg is not None:      # tidy messy pasted text
+                                for _w2, _v2 in ((xw, _stg[0]), (yw, _stg[1])):
+                                    _n2 = f"{_v2:g}"
+                                    if _w2.text() != _n2:
+                                        _w2.blockSignals(True)
+                                        _w2.setText(_n2)
+                                        _w2.blockSignals(False)
                         _refresh_fit_accuracy()
                     return _u
 
                 def _mk_z_upd(ii, zw):
-                    """Persist the per-landmark focus Z (µm). Tolerant of a messy
-                    paste (stray space/comma/newline, or a label like 'P6 13.78'):
-                    extract the numeric value, store it, and normalize the field.
-                    Blank/no-number clears it. Feeds the Z-banding height map."""
-                    import re as _re_z
+                    """Persist the per-landmark focus Z (µm), tolerant of a messy
+                    paste (via _lm_num) and normalizing the field. Blank/no-number
+                    clears it. Feeds the Z-banding height map."""
                     def _u():
                         if not (0 <= ii < len(_state["landmarks"])):
                             return
-                        _t = zw.text().strip()
-                        if not _t:
-                            _state["landmarks"][ii]["z"] = None
-                            return
-                        # prefer a decimal token, else an integer token
-                        _m = (_re_z.search(r"[-+]?\d+\.\d+", _t)
-                              or _re_z.search(r"[-+]?\d+", _t))
-                        if _m is None:
-                            _state["landmarks"][ii]["z"] = None
-                            return
-                        _val = float(_m.group(0))
+                        _val = _lm_num(zw.text())
                         _state["landmarks"][ii]["z"] = _val
-                        _norm = f"{_val:g}"
-                        if zw.text() != _norm:            # tidy the displayed text
-                            zw.blockSignals(True)
-                            zw.setText(_norm)
-                            zw.blockSignals(False)
+                        if _val is not None:
+                            _norm = f"{_val:g}"
+                            if zw.text() != _norm:        # tidy the displayed text
+                                zw.blockSignals(True)
+                                zw.setText(_norm)
+                                zw.blockSignals(False)
                     return _u
                 name_w.editingFinished.connect(_mk_name_upd(i, name_w))
                 place_w.clicked.connect((lambda ii: (lambda: _arm_landmark(ii)))(i))
