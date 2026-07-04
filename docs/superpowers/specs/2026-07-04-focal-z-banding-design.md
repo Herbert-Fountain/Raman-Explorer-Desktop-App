@@ -89,8 +89,16 @@ The landmark dict gains a Z field:
   - `z_complete_landmarks(landmarks)` — landmarks with pixel **and** stage **and** z.
   - `landmark_xyz_arrays(landmarks) -> (xy_stage (N,2), z (N,))` — ready for the
     focus-surface fit (fit is in **stage µm**, matching cell coordinates).
-- Back-compat: sessions saved without `z` load with `z=None` (`sanitize_landmarks`
-  coerces a missing/garbage z to None). XY calibration is unaffected if no z given.
+- Back-compat: sessions saved without `z` load with `z=None`. **Verified wiring
+  detail:** `sanitize_landmarks`, `default_corner_landmarks`, and
+  `corners_to_landmarks` currently build dicts with **only** `label/pixel/stage` —
+  they must be updated to carry `z`, or a `z` set in the UI is **silently dropped**
+  on session save/restore. XY calibration is unaffected if no z is given.
+- **UI wiring (verified):** the landmark table row builder
+  (`_rebuild_landmark_table`, ~napari_explorer.py:5401) lays out
+  `name / place / x / y / res / del` QLineEdits per row; add a `z` QLineEdit
+  (QDoubleValidator) + a `_mk_z_upd` writing `_state["landmarks"][i]["z"]`, and a
+  "Z (µm)" header. Same pattern as the existing stage x/y fields.
 
 ### `src/focus_surface.py` — reused as-is (pure)
 
@@ -118,11 +126,30 @@ The banding math. Depends only on numpy + `focus_surface`.
 Add a Z-band export beside the existing XY focal-tile export:
 
 - `write_band_pointlists(targets, band_plan, out_dir) -> [BandFile]` — one
-  WITec-import CSV per band (via existing `write_point_list_csv`; existing cell /
-  sample-point **names** preserved so results join back), serpentine order within
-  a band; plus a `band_manifest.csv` (band index, set-Z µm, n_cells, n_points,
-  filename). The existing `assign_focal_tiles` (XY tiling) is superseded by this
-  for the banded workflow but left in place.
+  WITec-import CSV per band (via existing `write_point_list_csv`; existing point
+  **names** preserved so results join back), serpentine order within a band; plus a
+  `band_manifest.csv` (band index, set-Z µm, n_cells, n_points, filename). Band
+  filenames mirror the existing tile convention (`{base}_band_NN_z{±dd.d}{ext}`,
+  cf. the current `{base}_tile_cCC_rRR{ext}`). The existing `assign_focal_tiles`
+  (XY tiling) is superseded by banding for this workflow but left in place.
+
+**Verified integration point — the gated export, not `build_target_list`.** The
+FL-gating export Herb uses is `_export_gated_targets` (~napari_explorer.py:7873),
+whose inner `_write_targets` (~7958) currently branches: one file, **or** — when
+`focal_tile_spin > 0` — XY tiles via `assign_focal_tiles`. Z-banding adds a **third
+branch** there. Critically, that function already has each target as a `TargetPoint`
+with `x_um/y_um` in the **`cal2.transform` stage frame** (cells mapped via
+`apply_similarity`), so banding fits the focus surface from the landmark Z (same
+stage frame) and predicts each cell's Z from its `x_um/y_um` right at export. The
+simpler `build_target_list` path (`cell_{label:04d}`, one point/cell) is a separate
+entry point and is **out of scope** for banding.
+
+**Blanks (methodological wrinkle, verified):** the gated export interleaves blank
+targets (`blank_{i:03d}`, on substrate). Blanks sit on the substrate focal plane,
+not the cell plane, so their "correct" Z differs from the cell surface. Decision:
+assign each blank to the band of its `(x,y)` **cell-surface** prediction (it rides
+along in that band, focused to the cell plane). Acceptable because blanks are
+background negative controls; noted so it lands in the methods.
 
 ### `src/pointlist_results.py` — new (pure, unit-tested)
 
@@ -131,10 +158,16 @@ Read + merge the operator's per-band results.
 - `read_pointlist_result(path) -> ({name: spectrum}, wavenumbers)` — **adapter**
   over the real WITec point-list export layout (see Known unknown). Isolated so the
   parse detail is pinned in exactly one place once we see a real file.
-- `parse_point_name(name) -> (source_label:int, sub_point:int|None)` — inverse of
-  the export naming (`cell_0042`, `cell_0042_p1`). The `source_label` is the same
-  cellpose/FL segmentation label used as `cell_id` elsewhere, so it is the direct
-  join key back to the segmented cells.
+- `parse_point_name(name) -> (source_label:int, sub_point:int, group:str|None)` —
+  inverse of the **actual verified** export naming. The gated export mints
+  `{group}c{cid}_p{k}` (p0 = centre; `{group}` is an optional sanitized FL-gate
+  label like `HighFL_`, present only in gated exports), and blanks `blank_{i:03d}`.
+  Parse by **anchoring the `c(\d+)_p(\d+)$` suffix from the right** (group labels
+  can contain `_`), where `cid` is the cell id = `source_label` = the
+  cellpose/FL `cell_id` used everywhere else — the direct join key back to the
+  segmented cells. The group prefix is preserved so merged spectra keep their gate
+  label. (Note: the simpler `build_target_list` path names `cell_{label:04d}`; the
+  parser accepts that form too, for completeness.)
 - `merge_band_results(paths) -> MergedResult` — assert a **shared wavenumber axis**
   across bands (error, never resample); concatenate (bands are disjoint cell sets;
   duplicates → explicit warn + policy); group by cell → per-cell mean spectrum
