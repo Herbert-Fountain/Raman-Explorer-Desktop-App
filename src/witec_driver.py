@@ -102,23 +102,16 @@ class WitecDriver:
         except Exception:
             pass
 
-    def _active_sequencer_name(self) -> str:
-        """Name of the running sequencer ('' when idle). Adjusted to the real
-        ActiveSequencer accessor confirmed on the instrument (Task 3 Step 1)."""
-        seq = self._seq
-        for attr in ("ActiveSequencerName", "Name", "CurrentSequencerName"):
-            if hasattr(seq, attr):
-                return str(getattr(seq, attr) or "")
-        for meth in ("GetActiveSequencerName", "GetName"):
-            if hasattr(seq, meth):
-                return str(getattr(seq, meth)() or "")
-        return ""
-
-    def _wait_sequencer(self, timeout_s: float = 300.0, poll_s: float = 0.2) -> None:
+    def _wait_sequencer(self, timeout_s: float = 300.0) -> None:
+        """Block until the running WITec sequencer (autofocus / single spectrum)
+        finishes, polling ActiveSequencer.IsASequencerActive. Waits briefly for the
+        sequencer to *start* first, since the trigger is not instantaneous."""
         t0 = time.monotonic()
-        while True:
-            if not self._active_sequencer_name():
-                return
+        while not self._seq.IsASequencerActive:          # wait for it to start
+            if time.monotonic() - t0 > 2.0:
+                return                                    # nothing started -> treat as done
+            time.sleep(0.05)
+        while self._seq.IsASequencerActive:              # wait for it to finish
             if time.monotonic() - t0 > timeout_s:
-                raise TimeoutError(f"sequencer did not finish within {timeout_s}s")
-            time.sleep(poll_s)
+                raise TimeoutError(f"WITec sequencer did not finish within {timeout_s}s")
+            time.sleep(0.1)
