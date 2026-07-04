@@ -4250,7 +4250,7 @@ def main():
         _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
         _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
         for _lt, _lw in (("name", 76), ("pixel", 52), ("stage X", 60),
-                         ("stage Y", 60), ("resid", 38)):
+                         ("stage Y", 60), ("focus Z", 60), ("resid", 38)):
             _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
             _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
         _lm_hdr_l.addStretch(1)
@@ -4614,6 +4614,26 @@ def main():
             "per tile and run it. Tiles are ordered serpentine to minimise travel.")
         grp4_layout.addRow("Focal tile (µm):", focal_tile_spin)
 
+        # Focal Z-banding: split the export into one point-list per focal band so
+        # each band is acquired at a single objective Z (needs >=6 focus-Z
+        # landmarks). Supersedes XY focal tiling when ticked.
+        from qtpy.QtWidgets import QDoubleSpinBox as _QDSB
+        band_tol_spin = _QDSB()
+        band_tol_spin.setRange(0.1, 50.0); band_tol_spin.setSingleStep(0.5)
+        band_tol_spin.setValue(1.0)
+        band_tol_spin.setSuffix(" µm"); band_tol_spin.setKeyboardTracking(False)
+        band_tol_spin.setToolTip(
+            "Focus tolerance for Z-banding. Band width = 2×this; the set-Z is the "
+            "band centre, so every cell is within ± this of focus. Tighter = more "
+            "bands = more manual scans.")
+        grp4_layout.addRow("Band ± tol:", band_tol_spin)
+        chk_band_export = QCheckBox("Export as focal Z-bands")
+        chk_band_export.setToolTip(
+            "On: split the export into one point-list per focal band + a "
+            "band_manifest.csv of set-Z values (needs >=6 focus-Z landmarks). "
+            "Off: the existing single-file / XY focal-tile export.")
+        grp4_layout.addRow("", chk_band_export)
+
         out_csv_edit = QLineEdit()
         out_csv_edit.setPlaceholderText("output/point_list.csv")
         browse_btn = QPushButton("Browse…")
@@ -4623,6 +4643,51 @@ def main():
         out_row_layout.addWidget(out_csv_edit)
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
+
+        def _load_band_results(paths):
+            """Merge the operator's per-band WITec result files into one per-cell
+            dataset (saved as merged_per_cell_spectra.npz next to them). Returns a
+            human-readable summary; 'ERROR: ...' on failure."""
+            if not paths:
+                return "ERROR: pick one or more band result files."
+            try:
+                import pointlist_results as _plr
+                res = _plr.merge_band_results(list(paths))
+            except Exception as exc:
+                return f"ERROR: merge failed — {exc}"
+            _state["targeted"] = {
+                "spectra": res.spectra, "wavenumbers": res.wavenumbers,
+                "cell_ids": res.cell_ids, "groups": res.groups}
+            try:
+                import os as _osld, numpy as _npld
+                _outdir = _osld.path.dirname(list(paths)[0]) or "."
+                _npld.savez(
+                    _osld.path.join(_outdir, "merged_per_cell_spectra.npz"),
+                    spectra=res.spectra, wavenumbers=res.wavenumbers,
+                    cell_ids=res.cell_ids)
+            except Exception as _e:
+                return (f"Merged {res.spectra.shape[0]} cells but npz save "
+                        f"failed: {_e}")
+            return (f"Merged {len(paths)} band file(s) → {res.spectra.shape[0]} "
+                    f"cells × {res.spectra.shape[1]} wn"
+                    + (f"; {res.n_duplicates} dup pts" if res.n_duplicates else "")
+                    + (f"; {res.n_blanks} blanks" if res.n_blanks else "")
+                    + " → merged_per_cell_spectra.npz")
+
+        btn_load_bands = QPushButton("Load band results…")
+        btn_load_bands.setToolTip(
+            "Pick the per-band WITec result files; merge them into one per-cell "
+            "dataset saved as merged_per_cell_spectra.npz next to the files.")
+
+        def _on_load_bands():
+            from qtpy.QtWidgets import QFileDialog
+            files, _sel = QFileDialog.getOpenFileNames(
+                None, "Select band result files", "",
+                "WITec export (*.csv *.txt);;All files (*)")
+            if files:
+                _log(_load_band_results(files))
+        btn_load_bands.clicked.connect(_on_load_bands)
+        grp4_layout.addRow("", btn_load_bands)
 
         left_layout.addWidget(grp4)
 
@@ -5398,6 +5463,22 @@ def main():
             except ValueError:
                 return None
 
+        def _focus_surface_or_none():
+            """Fit a focus height map from the Z-complete landmarks (stage µm, z),
+            in the SAME stage frame the export uses. Returns (surface, note) on
+            success or (None, reason). Requires >=6 focus-Z landmarks."""
+            import numpy as _np_fs
+            from focus_surface import fit_focus_surface as _ffs
+            xy, z = _lmk.landmark_xyz_arrays(_state["landmarks"])
+            if xy.shape[0] < 6:
+                return None, f"need >=6 focus-Z landmarks, have {xy.shape[0]}"
+            try:
+                surf = _ffs(_np_fs.column_stack([xy, z]))
+            except Exception as _e:
+                return None, f"surface fit failed: {_e}"
+            return surf, (f"RMS {surf.rms_residual_um:.2f} um "
+                          f"({surf.n_used} of {xy.shape[0]} used)")
+
         def _rebuild_landmark_table():
             """Rebuild the section-2 rows from _state['landmarks']. Called on
             add / delete / place / restore — NOT on stage edits (those update the
@@ -5435,16 +5516,22 @@ def main():
                 st = lm.get("stage")
                 if st:
                     x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
+                z_w = QLineEdit(); z_w.setMaximumWidth(60)
+                z_w.setValidator(_QDV_lm())
+                z_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+                _zz = lm.get("z")
+                if _zz is not None:
+                    z_w.setText(f"{_zz:g}")
                 res_w = QLabel("—"); res_w.setMinimumWidth(38)
                 res_w.setStyleSheet("color: gray; font-size: 11px;")
                 del_w = QPushButton("✕"); del_w.setMaximumWidth(24)
                 del_w.setToolTip("Remove this landmark.")
-                for _w in (name_w, place_w, x_w, y_w, res_w, del_w):
+                for _w in (name_w, place_w, x_w, y_w, z_w, res_w, del_w):
                     rl.addWidget(_w)
                 rl.addStretch(1)
                 _lm_table_l.addWidget(row)
                 _lm_row_widgets.append({"place": place_w, "x": x_w, "y": y_w,
-                                        "res": res_w})
+                                        "z": z_w, "res": res_w})
 
                 def _mk_name_upd(ii, w):
                     def _u():
@@ -5460,10 +5547,21 @@ def main():
                                 _lm_stage_from_fields(xw, yw)
                         _refresh_fit_accuracy()
                     return _u
+
+                def _mk_z_upd(ii, zw):
+                    """Persist the per-landmark focus Z (µm) into the model; blank
+                    clears it. Feeds the focus height map used for Z-banding."""
+                    def _u():
+                        if 0 <= ii < len(_state["landmarks"]):
+                            _t = zw.text().strip()
+                            _state["landmarks"][ii]["z"] = (
+                                float(_t) if _t else None)
+                    return _u
                 name_w.editingFinished.connect(_mk_name_upd(i, name_w))
                 place_w.clicked.connect((lambda ii: (lambda: _arm_landmark(ii)))(i))
                 x_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
                 y_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
+                z_w.editingFinished.connect(_mk_z_upd(i, z_w))
                 del_w.clicked.connect(
                     (lambda ii: (lambda: _delete_landmark(ii)))(i))
 
@@ -5478,7 +5576,7 @@ def main():
         def _add_landmark():
             n = len(_state["landmarks"])
             _state["landmarks"].append(
-                {"label": f"P{n + 1}", "pixel": None, "stage": None})
+                {"label": f"P{n + 1}", "pixel": None, "stage": None, "z": None})
             _rebuild_landmark_table()
             _arm_landmark(len(_state["landmarks"]) - 1)
 
@@ -7951,15 +8049,40 @@ def main():
             _tiles_written = [0]
 
             def _tnote():
+                if chk_band_export.isChecked():
+                    return (f"  (split into {_tiles_written[0]} focal Z-bands "
+                            f"→ *_NN_z±d.d.csv + band_manifest.csv)")
                 return (f"  (split into {_tiles_written[0]} focal tiles of "
                         f"{int(_tile_um)} µm → *_tile_cCC_rRR)"
                         if _tile_um > 0 else "")
 
             def _write_targets(tgts, blanks, path):
-                """Write `tgts` (+ interleaved blanks) to `path`, or — when focal
-                tiling is on — split them into one …_tile_cCC_rRR file per tile
-                (cells and blanks share the same absolute grid; empty-of-cells
-                tiles are skipped)."""
+                """Write `tgts` (+ interleaved blanks) to `path`. When 'Export as
+                focal Z-bands' is on and a focus surface fits, split into one
+                point-list per focal band + a manifest. Else, when focal tiling is
+                on, split into one …_tile_cCC_rRR file per tile (cells and blanks
+                share the same absolute grid; empty-of-cells tiles are skipped)."""
+                if chk_band_export.isChecked() and tgts:
+                    import focal_bands as _fbx
+                    from pointlist_export import write_band_pointlists as _wbp
+                    _surf, _note = _focus_surface_or_none()
+                    if _surf is None:
+                        _log(f"[bands] {_note} — falling back to single file.")
+                    else:
+                        _allb = list(tgts) + list(blanks)
+                        _xyb = _np.array([[t.x_um, t.y_um] for t in _allb],
+                                         dtype=float)
+                        _plan = _fbx.assign_bands(
+                            _xyb, _surf, float(band_tol_spin.value()))
+                        _baseb = _osx2.path.splitext(path)[0]
+                        _files = _wbp(_allb, _plan,
+                                      _osx2.path.dirname(path) or ".",
+                                      base_name=_osx2.path.basename(_baseb))
+                        _tiles_written[0] = len(_files)
+                        _log(f"[bands] {len(_files)} focal Z-bands; {_note}; "
+                             f"{len(_plan.extrapolated_indices)} extrapolated "
+                             f"(outside landmark hull).")
+                        return
                 if _tile_um <= 0 or not tgts:
                     _wplc(_interleave(tgts, blanks), path)
                     return
