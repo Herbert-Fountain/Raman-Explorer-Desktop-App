@@ -101,3 +101,20 @@ def test_band_index_field_clips_below_and_above():
     ilo, _ = fb.band_index_field(np.array([[0., 0.]]), lo, 1.0, 0.0, 3)
     assert ihi[0] == 2      # clipped to n_bands-1
     assert ilo[0] == 0      # clipped to 0
+
+
+def test_identify_collected_band_mode():
+    cell_band = {1: 0, 2: 0, 3: 0, 4: 1}
+    b, nm, nu = fb.identify_collected_band([1, 2, 3, 99], cell_band)
+    assert b == 0 and nm == 3 and nu == 1
+
+
+def test_identify_collected_band_stragglers_use_majority():
+    cell_band = {1: 5, 2: 5, 3: 5, 4: 2}
+    b, nm, nu = fb.identify_collected_band([1, 2, 3, 4], cell_band)
+    assert b == 5 and nm == 4 and nu == 0
+
+
+def test_identify_collected_band_no_match():
+    b, nm, nu = fb.identify_collected_band([98, 99], {1: 0})
+    assert b is None and nm == 0 and nu == 2

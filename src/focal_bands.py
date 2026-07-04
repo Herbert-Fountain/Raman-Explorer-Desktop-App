@@ -121,3 +121,17 @@ def band_index_field(grid_xy, surface, tolerance_um, z0_um, n_raw_bins):
     idx = np.floor((z - float(z0_um)) / width).astype(int)
     idx = np.clip(idx, 0, int(n_raw_bins) - 1)
     return idx, inh
+
+
+def identify_collected_band(cell_ids, cell_band):
+    """Which band a loaded result file belongs to. `cell_ids` = source_label ints
+    found in the file; `cell_band` = {cell_id: band_idx} from the current plan.
+    Returns (band_idx | None, n_matched, n_unmatched); band = the MODE band index
+    over matched cells (robust to a few stragglers), None if nothing matches."""
+    from collections import Counter
+    matched = [cell_band[c] for c in cell_ids if c in cell_band]
+    n_unmatched = sum(1 for c in cell_ids if c not in cell_band)
+    if not matched:
+        return None, 0, n_unmatched
+    band = Counter(matched).most_common(1)[0][0]
+    return int(band), len(matched), n_unmatched
