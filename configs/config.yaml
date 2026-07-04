@@ -168,6 +168,8 @@ targeting:
   blank_count: 10                        # number of blank-spot negative controls per session
   points_per_cell: 5                     # Raman points placed INSIDE each cell (1 = centre only;
                                          # >1 = centre + shape-adaptive spread for within-cell gradients)
+  focal_tile_um: 0                       # split export into square tiles of this side (µm) so each file
+                                         # shares one focal plane (0 = single file for the whole sample)
   blank_min_distance_um: 30.0            # blanks must be ≥ this far from any cell centroid
   rng_seed: 42                           # reproducible blank positions
   centroid_erosion_px: 2                 # erode each cell's mask by this many px before centroid;

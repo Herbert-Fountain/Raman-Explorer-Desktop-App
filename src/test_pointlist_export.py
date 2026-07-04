@@ -7,7 +7,7 @@ import pytest
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pointlist_export import write_point_list_csv, sanitize_name
+from pointlist_export import write_point_list_csv, sanitize_name, assign_focal_tiles
 from targeting import TargetPoint
 
 
@@ -76,3 +76,41 @@ def test_name_with_special_chars_sanitized_on_write(tmp_path):
     line = out.read_text().strip()
     name_field = line.split(",")[0]
     assert re.fullmatch(r'[A-Za-z0-9_]+', name_field), f"Name not sanitized: {name_field!r}"
+
+
+# ---- focal-plane tiling ------------------------------------------------------
+
+def test_focal_tiles_basic_partition():
+    coords = [(10, 10), (20, 20),        # tile (0,0)
+              (150, 10),                 # tile (1,0)
+              (10, 150)]                 # tile (0,1)
+    order, tiles = assign_focal_tiles(coords, 100)
+    assert set(tiles.keys()) == {(0, 0), (1, 0), (0, 1)}
+    assert sorted(tiles[(0, 0)]) == [0, 1]
+    assert tiles[(1, 0)] == [2]
+    assert tiles[(0, 1)] == [3]
+    assert sorted(i for idxs in tiles.values() for i in idxs) == [0, 1, 2, 3]
+
+
+def test_focal_tiles_zero_based_regardless_of_origin():
+    coords = [(5000, 8000), (5100, 8000), (5000, 8100)]
+    order, tiles = assign_focal_tiles(coords, 100)
+    assert set(tiles.keys()) == {(0, 0), (1, 0), (0, 1)}
+
+
+def test_focal_tiles_serpentine_order():
+    coords = [(10, 10), (110, 10), (10, 110), (110, 110)]
+    order, tiles = assign_focal_tiles(coords, 100)
+    assert order == [(0, 0), (1, 0), (1, 1), (0, 1)]   # row0 L→R, row1 R→L
+
+
+def test_focal_tiles_single_tile():
+    order, tiles = assign_focal_tiles([(10, 10), (20, 20), (30, 30)], 100)
+    assert order == [(0, 0)] and tiles == {(0, 0): [0, 1, 2]}
+
+
+def test_focal_tiles_bad_size_and_empty():
+    for bad in (0, -5):
+        with pytest.raises(ValueError):
+            assign_focal_tiles([(1, 1)], bad)
+    assert assign_focal_tiles([], 100) == ([], {})

@@ -13,6 +13,7 @@ This module is pure I/O — single function, no surprises.
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Iterable
@@ -33,6 +34,42 @@ def sanitize_name(name: str) -> str:
     if not cleaned:
         cleaned = "point"
     return cleaned
+
+
+def assign_focal_tiles(coords, tile_um):
+    """Partition points into square spatial tiles of ``tile_um`` side length, for
+    splitting an export into areas each small enough to share one focal plane
+    (so the operator focuses once per tile instead of autofocusing per point).
+
+    ``coords`` is a sequence of ``(x_um, y_um)`` stage positions. Returns
+    ``(order, tiles)``:
+
+    * ``tiles`` — dict mapping a 0-based ``(col, row)`` tile index to the list of
+      point indices whose position falls in that tile.
+    * ``order`` — the tile keys in serpentine (boustrophedon) order: row by row,
+      alternating left→right then right→left, so the stage travels the least
+      between consecutive tiles.
+
+    Raises ``ValueError`` if ``tile_um <= 0``.
+    """
+    if tile_um <= 0:
+        raise ValueError("tile_um must be > 0")
+    raw: dict = {}
+    for i, (x, y) in enumerate(coords):
+        key = (math.floor(float(x) / tile_um), math.floor(float(y) / tile_um))
+        raw.setdefault(key, []).append(i)
+    if not raw:
+        return [], {}
+    cmin = min(c for c, _ in raw)
+    rmin = min(r for _, r in raw)
+    tiles = {(c - cmin, r - rmin): idxs for (c, r), idxs in raw.items()}
+    order = []
+    for ri in sorted({r for _, r in tiles}):
+        cols = sorted(c for c, r in tiles if r == ri)
+        if ri % 2 == 1:                       # serpentine: reverse every other row
+            cols = cols[::-1]
+        order.extend((c, ri) for c in cols)
+    return order, tiles
 
 
 def write_point_list_csv(

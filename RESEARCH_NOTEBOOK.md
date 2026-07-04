@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-04 — Split the WITec export into focal-plane tiles
+
+**Motivation.** Keeping the sample in focus across the full (large, tilted) area during a
+point-list acquisition proved impractical on the instrument: WITec's live TrueSurface regulation
+can't co-run with the point-list script (only one controller may own the Z axis), and the
+learned-surface path could not be configured in the time available. Rather than autofocus at
+every point (slow, and it bleaches — the process script also has no way to autofocus only
+periodically), we split the export **spatially** so each file covers an area small enough to
+share **one focal plane** — the operator focuses once per file and runs it.
+
+**What was implemented.**
+- A **"Focal tile (µm)"** control in Targeting Setup (config `targeting.focal_tile_um`, default 0
+  = one file for the whole sample; session-persisted). When > 0, the export writes one point-list
+  file per square tile of that side length, named `…_tile_cCC_rRR.csv`.
+- A pure, unit-tested `assign_focal_tiles(coords, tile_um)` in `pointlist_export.py`: partitions
+  points by stage-µm position into 0-based `(col,row)` tiles and returns them in **serpentine
+  (boustrophedon) order** to minimise stage travel between tiles.
+- The exporter groups cells and blanks on the **same absolute grid**; a tile with no cells is
+  skipped (its blanks dropped). Works with both the combined and per-gate export modes.
+
+**Methodological note.** This does **not** change any data — the target cells, their sample
+points, WITec stage coordinates, gate labels, and hull clipping are all identical; the points are
+merely *partitioned by stage position* into separate files. Choose the tile side so that
+(surface tilt) × (tile side) stays within the objective's depth of field, so one focus setting
+holds across the tile. Because it's a feed-forward, per-tile manual focus, it doesn't correct
+drift *within* a tile, but tiles are small enough that that's negligible.
+
+**Verification.** 6 new tests in `src/test_pointlist_export.py` (partition, zero-based indexing,
+serpentine order, single tile, bad size, empty) and an end-to-end write check (cells+blanks share
+the grid, cell-less tiles skipped, correct `…_tile_cCC_rRR.csv` filenames). `py_compile` clean;
+full pure-logic suite passes.
+
+---
+
 ## 2026-07-03 — Multi-point sampling within each cell (WITec export, Phase 1)
 
 **Motivation.** A single Raman spot (~1.2 µm) samples <0.5 % of a tens-of-µm cell, so one

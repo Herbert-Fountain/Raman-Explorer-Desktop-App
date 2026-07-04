@@ -4596,6 +4596,24 @@ def main():
             "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
         grp4_layout.addRow("Points/cell:", pts_per_cell_spin)
 
+        # Focal-plane tiling: split the export into square tiles of this side
+        # length (µm). 0 = one file (whole sample). >0 writes one point-list file
+        # per tile (…_tile_cCC_rRR.csv) so each file covers an area small enough
+        # to share one focal plane — focus once per tile, run it, no per-point AF.
+        focal_tile_spin = QSpinBox()
+        focal_tile_spin.setRange(0, 100000)
+        focal_tile_spin.setSingleStep(100)
+        try:
+            focal_tile_spin.setValue(int(cfg["targeting"]["focal_tile_um"]))
+        except Exception:
+            focal_tile_spin.setValue(0)
+        focal_tile_spin.setToolTip(
+            "Split the export into square tiles of this side length in µm so each "
+            "file covers one focal plane. 0 = a single file for the whole sample. "
+            "e.g. 800 µm → one …_tile_cCC_rRR.csv per 800×800 µm area; focus once "
+            "per tile and run it. Tiles are ordered serpentine to minimise travel.")
+        grp4_layout.addRow("Focal tile (µm):", focal_tile_spin)
+
         out_csv_edit = QLineEdit()
         out_csv_edit.setPlaceholderText("output/point_list.csv")
         browse_btn = QPushButton("Browse…")
@@ -7134,6 +7152,7 @@ def main():
                 "pixel_size_um": float(pxsz_spin.value()),
                 "blanks": int(blank_spin.value()),
                 "points_per_cell": int(pts_per_cell_spin.value()),
+                "focal_tile_um": int(focal_tile_spin.value()),
                 "output_csv": out_csv_edit.text().strip()
                               or out_csv_edit.placeholderText().strip(),
                 "avg_cell_diam_px": _state.get("avg_cell_diam_px"),
@@ -7517,6 +7536,8 @@ def main():
                 blank_spin.setValue(int(manifest["blanks"]))
             if manifest.get("points_per_cell") is not None:
                 pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
+            if manifest.get("focal_tile_um") is not None:
+                focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
             if manifest.get("output_csv"):
                 out_csv_edit.setText(manifest["output_csv"])
             if manifest.get("avg_cell_diam_px"):
@@ -7924,6 +7945,39 @@ def main():
             # sampling). Each cell expands to points named c{id}_p{k}, p0 = centre.
             _npts = int(pts_per_cell_spin.value())
             _pc_note = f"  [{_npts} pts/cell]" if _npts > 1 else ""
+            # Focal-plane tiling: 0 = one file; >0 splits each written list into
+            # square tiles of that side (µm) so each file shares one focal plane.
+            _tile_um = float(focal_tile_spin.value())
+            _tiles_written = [0]
+
+            def _tnote():
+                return (f"  (split into {_tiles_written[0]} focal tiles of "
+                        f"{int(_tile_um)} µm → *_tile_cCC_rRR)"
+                        if _tile_um > 0 else "")
+
+            def _write_targets(tgts, blanks, path):
+                """Write `tgts` (+ interleaved blanks) to `path`, or — when focal
+                tiling is on — split them into one …_tile_cCC_rRR file per tile
+                (cells and blanks share the same absolute grid; empty-of-cells
+                tiles are skipped)."""
+                if _tile_um <= 0 or not tgts:
+                    _wplc(_interleave(tgts, blanks), path)
+                    return
+                from pointlist_export import assign_focal_tiles as _aft
+                _base, _ext = _osx2.path.splitext(path)
+                _all = list(tgts) + list(blanks)
+                _order, _tmap = _aft([(t.x_um, t.y_um) for t in _all], _tile_um)
+                for _c, _r in _order:
+                    _mem = [_all[i] for i in _tmap[(_c, _r)]]
+                    _cellpts = [m for m in _mem
+                                if getattr(m, "kind", "cell") != "blank"]
+                    _blpts = [m for m in _mem
+                              if getattr(m, "kind", "cell") == "blank"]
+                    if not _cellpts:
+                        continue
+                    _wplc(_interleave(_cellpts, _blpts),
+                          f"{_base}_tile_c{_c:02d}_r{_r:02d}{_ext}")
+                    _tiles_written[0] += 1
 
             def _exp(subset, path, prefix):
                 if not subset:
@@ -7942,7 +7996,7 @@ def main():
                 tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
                             y_um=float(stg[j, 1]), kind="cell",
                             source_label=rows[j][3]) for j in range(len(rows))]
-                _wplc(_interleave(tgts, _blanks), path)   # interleave blanks
+                _write_targets(tgts, _blanks, path)   # one file, or per focal tile
                 return len(rows)
 
             def _exp_combined(items, path):
@@ -7965,7 +8019,7 @@ def main():
                 tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
                             y_um=float(stg[j, 1]), kind="cell",
                             source_label=rows[j][3]) for j in range(len(rows))]
-                _wplc(_interleave(tgts, _blanks), path)
+                _write_targets(tgts, _blanks, path)
                 return len(rows)
 
             if g_targets:
@@ -7990,12 +8044,12 @@ def main():
                     _exp_combined(items, out_path)
                     _state["point_list_path"] = out_path
                     _bn = _state.get("_blank_diag")
-                    return ("Exported one file (" + ", ".join(parts) + " cells) → "
+                    return ("Exported " + ", ".join(parts) + " cells → "
                             + _osx2.path.basename(out_path)
                             + (f"; {_bn}" if _bn else "")
                             + (f"  (dropped {len(g_excl)} gate-excluded)"
                                if g_excl else "")
-                            + _hull_note + _pc_note)
+                            + _hull_note + _pc_note + _tnote())
                 base, ext = _osx2.path.splitext(out_path)
                 parts = []
                 for label, ids in g_capped.items():
@@ -8010,14 +8064,14 @@ def main():
                         + (f"; {_bn}" if _bn else "")
                         + (f"  (dropped {len(g_excl)} gate-excluded)"
                            if g_excl else "")
-                        + _hull_note + _pc_note)
+                        + _hull_note + _pc_note + _tnote())
             n = _exp(cells, out_path, prefix="")
             _state["point_list_path"] = out_path
             _bn = _state.get("_blank_diag")
             return (f"No group marked 'target' — exported {n} points from "
                     f"{len(cells)} gated-in cell(s)"
                     + (f"; {_bn}" if _bn else "")
-                    + _hull_note + _pc_note
+                    + _hull_note + _pc_note + _tnote()
                     + f" → {_osx2.path.basename(out_path)}.")
         _targeting_shared["export_targets"] = _export_gated_targets
 
