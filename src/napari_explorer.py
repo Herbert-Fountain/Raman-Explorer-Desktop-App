@@ -4029,9 +4029,34 @@ def main():
         grp_fb_l.addWidget(btn_compute_bands)
         chk_show_bands = QCheckBox("Show bands on image")
         grp_fb_l.addWidget(chk_show_bands)
+        chk_band_click = QCheckBox("Export band (click a region)")
+        chk_band_click.setToolTip("When on, click a band region on the image — or a "
+                                  "row below — to highlight and export that band.")
+        grp_fb_l.addWidget(chk_band_click)
+
+        def _toggle_band_click(on):
+            _state["band_click_mode"] = bool(on)
+            if on:                                   # keep click modes exclusive
+                for _cm in (chk_exclude_mode, chk_region_mode, chk_include_mode,
+                            chk_blank_mode):
+                    try:
+                        _cm.setChecked(False)
+                    except Exception:
+                        pass
+        chk_band_click.toggled.connect(_toggle_band_click)
         grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
         band_list = _QLW(); band_list.setMaximumHeight(150)
+        band_list.setToolTip("Click a band to highlight + export it.")
         grp_fb_l.addWidget(band_list)
+
+        def _on_band_row_clicked(_item=None):
+            _bp = _state.get("band_plan")
+            if _bp is None:
+                return
+            _row = band_list.currentRow()
+            if 0 <= _row < len(_bp["plan"].bands):
+                _select_and_export_band(_bp["plan"].bands[_row].index)
+        band_list.itemClicked.connect(_on_band_row_clicked)
         btn_export_remaining_bands = QPushButton("Export all remaining bands")
         grp_fb_l.addWidget(btn_export_remaining_bands)
         lbl_fb_status = QLabel("bands: —")
@@ -5681,6 +5706,40 @@ def main():
             return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
                     f"cells → {_os_b.path.basename(path)}")
 
+        def _band_index_at_pixel(x_px, y_px):
+            """Band index at a BF pixel, or None if no plan / outside the hull."""
+            import numpy as _np_bc
+            import focal_bands as _fbx
+            from registration import apply_similarity as _apsim
+            bp = _state.get("band_plan")
+            if bp is None:
+                return None
+            stg = _apsim(bp["transform"], _np_bc.array([[x_px, y_px]], dtype=float))
+            idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
+                                             bp["z0_um"], bp["n_raw_bins"])
+            if not bool(inh[0]):
+                return None
+            return int(idx[0])
+
+        def _select_and_export_band(band_idx):
+            """Highlight the band + export its cells (BF-click and list-click share
+            this)."""
+            _state["selected_band"] = int(band_idx)
+            _log("[bands] " + _export_one_band(band_idx))
+            _refresh_band_overlay()          # re-render with the highlight
+
+        def _handle_band_click(x_px, y_px):
+            bi = _band_index_at_pixel(x_px, y_px)
+            if bi is None:
+                _log("[bands] no band here (compute bands; click inside the hull).")
+                return
+            if bi not in (_state.get("band_plan") or {}).get("band_cells", {}):
+                _state["selected_band"] = bi       # highlight even an empty band
+                _refresh_band_overlay()
+                _log(f"[bands] band {bi}: no cells here.")
+                return
+            _select_and_export_band(bi)
+
         def _rebuild_landmark_table():
             """Rebuild the section-2 rows from _state['landmarks']. Called on
             add / delete / place / restore — NOT on stage edits (those update the
@@ -6268,6 +6327,11 @@ def main():
                 if _state.get("blank_pick_mode"):
                     _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
                     _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
+                    return
+                # Focal-band export: click a band region to highlight + export it.
+                if _state.get("band_click_mode"):
+                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+                    _handle_band_click(float(_vp.x()), float(_vp.y()))
                     return
                 slot = _next_landmark_to_place()
                 if slot is None:
@@ -8432,6 +8496,13 @@ def main():
             rgba[live, 3] = 90
             grey = inh & in_band & is_coll
             rgba[grey] = _np_bo.array([150, 150, 150, 40], dtype=_np_bo.uint8)
+            sel = _state.get("selected_band")
+            if sel is not None:                       # highlight the chosen band
+                _dim = live & (idx != int(sel))       # fade the rest
+                rgba[_dim, 3] = 45
+                _selm = inh & in_band & (idx == int(sel))
+                rgba[_selm, :3] = _BAND_PALETTE[int(sel) % len(_BAND_PALETTE)]
+                rgba[_selm, 3] = 210
             rgba = rgba.reshape(G, G, 4)
             yi = _np_bo.clip(_np_bo.arange(H) * G // max(H, 1), 0, G - 1)
             xi = _np_bo.clip(_np_bo.arange(W) * G // max(W, 1), 0, G - 1)
