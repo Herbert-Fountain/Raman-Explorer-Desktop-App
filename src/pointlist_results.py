@@ -107,3 +107,49 @@ def merge_band_results(paths, *, reader=None) -> MergedResult:
         cell_ids=cell_ids, groups=groups, point_spectra=acc,
         n_duplicates=n_dup, n_blanks=n_blanks,
     )
+
+
+# 'cell_2671--Spectrum--075--Spec.Data 1' -> 'cell_2671'
+_SPEC_SUFFIX_RE = re.compile(r"--Spectrum--.*$")
+
+
+def _point_name_from_label(label: str) -> str:
+    return _SPEC_SUFFIX_RE.sub("", str(label)).strip()
+
+
+def witec_nm_to_shift(axis_nm, laser_nm: float = 532.0):
+    """Convert a wavelength axis (nm) to Raman shift (rel. 1/cm)."""
+    axis_nm = np.asarray(axis_nm, dtype=float)
+    return 1.0e7 * (1.0 / float(laser_nm) - 1.0 / axis_nm)
+
+
+def read_pointlist_result(path, *, laser_nm: float = 532.0):
+    """Read one WITec point-list ASCII export -> ({point_name: spectrum}, wn).
+
+    Verified format (see Task 7): row0 = column labels
+    `X-Axis,{name}--Spectrum--NNN--Spec.Data 1,...`; row1 = units; row2+ = numeric
+    with column 0 the X axis. Point name = label text before '--Spectrum--'. If the
+    X-axis unit (row1, col0) is nm it is converted to Raman shift with `laser_nm`;
+    a 'rel. 1/cm' axis passes through unchanged.
+    """
+    path = Path(path)
+    with path.open("r", encoding="latin-1") as f:
+        labels = f.readline().rstrip("\r\n").split(",")   # CRLF-safe (Windows export)
+        units = f.readline().rstrip("\r\n").split(",")
+    if len(labels) < 2:
+        raise ValueError(f"no point columns found in {path.name}")
+    names = [_point_name_from_label(l) for l in labels[1:]]
+
+    import pandas as pd
+    arr = pd.read_csv(path, skiprows=2, header=None, dtype=float,
+                      encoding="latin-1").to_numpy()
+    axis = arr[:, 0].astype(float)
+    cols = arr[:, 1:]                                   # (n_wn, n_points)
+    if cols.shape[1] != len(names):
+        raise ValueError(
+            f"{path.name}: {cols.shape[1]} data columns vs {len(names)} labels")
+
+    unit0 = (units[0].strip().lower() if units else "")
+    wn = witec_nm_to_shift(axis, laser_nm) if unit0.startswith("nm") else axis
+    names_spec = {name: cols[:, j].astype(float) for j, name in enumerate(names)}
+    return names_spec, wn

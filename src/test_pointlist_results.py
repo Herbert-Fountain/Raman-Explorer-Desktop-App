@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import pytest
 import pointlist_results as plr
@@ -76,3 +78,42 @@ def test_merge_preserves_group_label():
     band = ({"HighFL_c3_p0": np.array([5., 5.])}, wn)
     res = plr.merge_band_results(["A"], reader=_fake_reader_factory({"A": band}))
     assert res.groups[3] == "HighFL"
+
+
+def _fixture_path():
+    return os.path.join(os.path.dirname(__file__), "testdata",
+                        "pointlist_sample.csv")
+
+
+def test_witec_nm_to_shift_matches_formula():
+    # 522.8066 nm at 532 nm laser -> anti-Stokes (negative) ~ -330.5 cm^-1
+    val = plr.witec_nm_to_shift(np.array([522.8066082]), 532.0)[0]
+    assert abs(val - (-330.45)) < 1.0
+    assert val < 0
+
+
+def test_read_pointlist_result_real_fixture(tmp_path):
+    names_spec, wn = plr.read_pointlist_result(_fixture_path())
+    # names stripped of the '--Spectrum--NNN--Spec.Data 1' suffix
+    assert set(names_spec) == {"cell_2671", "cell_2670", "blank_003"}
+    assert wn.shape == (6,)
+    # nm axis auto-converted to Raman shift (rel 1/cm): first point is anti-Stokes
+    assert wn[0] < 0
+    # intensities read verbatim (first two rows of cell_2671 = 692.8, 690.8)
+    np.testing.assert_allclose(np.asarray(names_spec["cell_2671"])[:2],
+                               [692.7999878, 690.7999878], atol=1e-3)
+    # names parse back to ids / blank for the merge join
+    assert plr.parse_point_name("cell_2671").cell_id == 2671
+    assert plr.parse_point_name("blank_003").kind == "blank"
+
+
+def test_read_pointlist_result_passes_through_rel_1cm(tmp_path):
+    p = tmp_path / "band_relcm.csv"
+    p.write_text(
+        "X-Axis,cell_0001--Spectrum--001--Spec.Data 1\n"
+        "rel. 1/cm,CCD cts\n"
+        "100.0,5.0\n200.0,6.0\n",
+        encoding="latin-1")
+    names_spec, wn = plr.read_pointlist_result(p)
+    np.testing.assert_allclose(wn, [100.0, 200.0])   # NOT converted
+    np.testing.assert_allclose(names_spec["cell_0001"], [5.0, 6.0])
