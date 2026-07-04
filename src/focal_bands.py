@@ -36,6 +36,7 @@ class BandPlan:
     z_min_um: float
     z_max_um: float
     extrapolated_indices: list = field(default_factory=list)
+    n_raw_bins: int = 1           # ceil(Z-span / band_width); Band.index IS a raw bin
 
     @property
     def n_bands(self) -> int:
@@ -76,7 +77,7 @@ def assign_bands(xy, surface, tolerance_um: float,
     use = idx_all if include_extrapolated else idx_all[inh]
     if use.size == 0:
         return BandPlan([], z, inh, tol, width, float("nan"), float("nan"),
-                        extrapolated_indices=idx_all[~inh].tolist())
+                        extrapolated_indices=idx_all[~inh].tolist(), n_raw_bins=0)
 
     zu = z[use]
     z0, z1 = float(zu.min()), float(zu.max())
@@ -88,32 +89,35 @@ def assign_bands(xy, surface, tolerance_um: float,
     for bi in sorted(set(int(v) for v in b)):
         members = [int(use[k]) for k in range(use.size) if b[k] == bi]
         set_z = z0 + (bi + 0.5) * width
-        bands.append(Band(index=len(bands), set_z_um=float(set_z),
+        bands.append(Band(index=int(bi), set_z_um=float(set_z),   # index = raw bin
                           target_indices=members))
 
     return BandPlan(
         bands=bands, predicted_z_um=z, in_hull=inh,
         tolerance_um=tol, band_width_um=width, z_min_um=z0, z_max_um=z1,
-        extrapolated_indices=idx_all[~inh].tolist(),
+        extrapolated_indices=idx_all[~inh].tolist(), n_raw_bins=int(nbands),
     )
 
 
-def band_index_field(grid_xy, surface, tolerance_um, z0_um, n_bands):
-    """Band index for each stage-µm (x, y) grid point, using the SAME binning as
-    assign_bands: band = floor((predict_z - z0)/(2*tol)), clipped to [0, n_bands-1].
-    Also returns an in-hull mask (surface.contains) — points outside are unreliable.
+def band_index_field(grid_xy, surface, tolerance_um, z0_um, n_raw_bins):
+    """Raw focal-bin index for each stage-µm (x, y) grid point, MATCHING
+    assign_bands' `Band.index` (which is the raw bin): floor((predict_z - z0)/(2*tol)),
+    clipped to [0, n_raw_bins-1]. Also returns an in-hull mask (surface.contains).
+    A returned index with no matching Band in the plan is a Z-gap (no cells there) —
+    the caller treats it as untinted / not-clickable.
 
-    grid_xy: (N,2) stage µm. Returns (band_idx (N,) int, in_hull (N,) bool).
+    grid_xy: (N,2) stage µm; n_raw_bins = plan.n_raw_bins.
+    Returns (band_idx (N,) int, in_hull (N,) bool).
     """
     tol = float(tolerance_um)
     if tol <= 0:
         raise ValueError("tolerance_um must be > 0")
-    if n_bands < 1:
-        raise ValueError("n_bands must be >= 1")
+    if n_raw_bins < 1:
+        raise ValueError("n_raw_bins must be >= 1")
     width = 2.0 * tol
     xy = np.asarray(grid_xy, dtype=float).reshape(-1, 2)
     z = np.array([float(surface.predict_one(float(x), float(y))) for x, y in xy])
     inh = np.array([bool(surface.contains(float(x), float(y))) for x, y in xy])
     idx = np.floor((z - float(z0_um)) / width).astype(int)
-    idx = np.clip(idx, 0, int(n_bands) - 1)
+    idx = np.clip(idx, 0, int(n_raw_bins) - 1)
     return idx, inh

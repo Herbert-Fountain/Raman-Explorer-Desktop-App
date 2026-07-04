@@ -61,10 +61,30 @@ def test_band_index_field_matches_assign_bands_edges():
     cells_xy = np.column_stack([np.linspace(-500, 500, 51), np.zeros(51)])
     plan = fb.assign_bands(cells_xy, surf, 1.0)
     grid = np.array([[-500., 0.], [500., 0.]])         # z = -5 (=z_min), +5 (=z_max)
-    idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_bands)
+    idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_raw_bins)
     assert idx[0] == 0
-    assert idx[-1] == plan.n_bands - 1
+    assert idx[-1] == plan.n_raw_bins - 1
     assert inh.tolist() == [True, True]
+
+
+def test_band_index_field_agrees_with_assign_bands_per_cell_with_empty_bins():
+    # REGRESSION: the overlay field MUST equal the per-cell band assign_bands
+    # produced, even when some Z-bins are empty (sparse cells) — Band.index is the
+    # raw bin, so band_index_field agrees by construction.
+    class _Tilt:
+        def predict_one(self, x, y):
+            return 0.009 * y + 0.001 * x
+        def contains(self, x, y):
+            return True
+
+    rng = np.random.default_rng(1)
+    xy = rng.uniform([0, 0], [9000, 8000], size=(60, 2))
+    surf = _Tilt()
+    plan = fb.assign_bands(xy, surf, 1.0)
+    cell_band = {i: b.index for b in plan.bands for i in b.target_indices}
+    idx, _inh = fb.band_index_field(xy, surf, 1.0, plan.z_min_um, plan.n_raw_bins)
+    assert [int(idx[i]) for i in range(len(xy))] == \
+           [cell_band[i] for i in range(len(xy))]
 
 
 def test_band_index_field_hull_flag():
