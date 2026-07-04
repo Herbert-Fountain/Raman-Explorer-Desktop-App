@@ -1036,102 +1036,147 @@ git commit -m "feat(results): merge per-band results into per-cell spectra"
 
 ---
 
-### Task 7: `read_pointlist_result` — pin to a real WITec export (spec Phase 0)
+### Task 7: `read_pointlist_result` — real WITec point-list export (format VERIFIED)
 
 **Files:**
 - Modify: `src/pointlist_results.py`
 - Test: `src/test_pointlist_results.py`
+- Fixture (already committed): `src/testdata/pointlist_sample.csv`
 
-**⚠️ This task needs a REAL exported point-list file from the instrument.** Its column
-layout is the spec's one Known Unknown. Do NOT guess in production: obtain a real
-file first, inspect its header/column labels, then finalise this reader. The
-implementation below is the *starting hypothesis* (WITec ASCII with point NAMES as
-column labels instead of `(x/y)` grid indices) plus a fixture test; reconcile both
-against the real file.
+**Format verified against a real instrument export** (`Partial Scan of Single Huh7`,
+a 469-point point-list scan). No guessing — pin the reader to this layout:
 
-- [ ] **Step 1: Obtain and inspect a real file**
+- Comma-delimited; **no `[Header]`/`[Data]` markers**.
+- Row 0: `X-Axis,{name}--Spectrum--NNN--Spec.Data 1,{name2}--Spectrum--NNN--Spec.Data 1,…`
+- Row 1: units, e.g. `nm,CCD cts,CCD cts,…` (X-axis may be **nm** or **rel. 1/cm**).
+- Row 2+: numeric; column 0 = X axis, remaining columns = per-point intensities.
+- **Point name = the label text before `--Spectrum--`** (e.g. `cell_2671`, `blank_003`).
+- The fixture `src/testdata/pointlist_sample.csv` is a 3-point × 6-row slice of the
+  real file (`cell_2671`, `cell_2670`, `blank_003`, nm axis) — use it as ground truth.
 
-Ask Herb to run a small (2–3 point) point-list scan and export ASCII. Save it as
-`src/testdata/pointlist_sample.txt`. Open it and confirm: (a) is it one file with a
-column per point, labelled by point name? (b) or one file per point? Record the
-answer in the commit body. Adapt Steps 2–3 to match. If it is one-file-per-point,
-`read_pointlist_result` reads a directory and each single-spectrum file instead.
+**⚠ Scientific-data note (goes in the notebook):** the real export's X-axis is in
+**nm**, but the rest of the pipeline (`raman_io`) uses **Raman shift, rel. 1/cm**.
+The reader detects the unit from row 1 and converts nm → shift with the laser line
+(`laser_nm=532.0`, confirmed in `config`/STATUS) so the merged axis is always
+rel. 1/cm. If a future export is already rel. 1/cm, it passes through unchanged.
+The conversion `shift[cm⁻¹] = 1e7·(1/λ_laser[nm] − 1/λ[nm])` is standard; keep the
+laser wavelength a parameter, never hard-assume it silently.
 
-- [ ] **Step 2: Write the fixture test (matches the real file once known)**
+- [ ] **Step 1: Write the failing tests (against the real fixture)**
 
-Add to `src/test_pointlist_results.py` (adjust the fixture text to the real layout):
+Add to `src/test_pointlist_results.py`:
 
 ```python
-def test_read_pointlist_result_names_and_axis(tmp_path):
-    # Hypothesised WITec ASCII: [Data] then a label row with POINT NAMES.
-    p = tmp_path / "band_00.txt"
+import os
+
+
+def _fixture_path():
+    return os.path.join(os.path.dirname(__file__), "testdata",
+                        "pointlist_sample.csv")
+
+
+def test_witec_nm_to_shift_matches_formula():
+    # 522.8066 nm at 532 nm laser -> anti-Stokes (negative) ~ -330.5 cm^-1
+    val = plr.witec_nm_to_shift(np.array([522.8066082]), 532.0)[0]
+    assert abs(val - (-330.45)) < 1.0
+    assert val < 0
+
+
+def test_read_pointlist_result_real_fixture(tmp_path):
+    names_spec, wn = plr.read_pointlist_result(_fixture_path())
+    # names stripped of the '--Spectrum--NNN--Spec.Data 1' suffix
+    assert set(names_spec) == {"cell_2671", "cell_2670", "blank_003"}
+    assert wn.shape == (6,)
+    # nm axis auto-converted to Raman shift (rel 1/cm): first point is anti-Stokes
+    assert wn[0] < 0
+    # intensities read verbatim (first two rows of cell_2671 = 692.8, 690.8)
+    np.testing.assert_allclose(np.asarray(names_spec["cell_2671"])[:2],
+                               [692.7999878, 690.7999878], atol=1e-3)
+    # names parse back to ids / blank for the merge join
+    assert plr.parse_point_name("cell_2671").cell_id == 2671
+    assert plr.parse_point_name("blank_003").kind == "blank"
+
+
+def test_read_pointlist_result_passes_through_rel_1cm(tmp_path):
+    p = tmp_path / "band_relcm.csv"
     p.write_text(
-        "[Header]\n"
-        "FileName = band_00\n"
-        "[Data]\n"
-        "X-Axis,HighFL_c1_p0,HighFL_c2_p0\n"
-        "rel. 1/cm,CCD cts,CCD cts\n"
-        "100.0,5.0,7.0\n"
-        "200.0,6.0,8.0\n",
+        "X-Axis,cell_0001--Spectrum--001--Spec.Data 1\n"
+        "rel. 1/cm,CCD cts\n"
+        "100.0,5.0\n200.0,6.0\n",
         encoding="latin-1")
     names_spec, wn = plr.read_pointlist_result(p)
-    import numpy as _np
-    _np.testing.assert_allclose(wn, [100.0, 200.0])
-    _np.testing.assert_allclose(names_spec["HighFL_c1_p0"], [5.0, 6.0])
-    _np.testing.assert_allclose(names_spec["HighFL_c2_p0"], [7.0, 8.0])
+    np.testing.assert_allclose(wn, [100.0, 200.0])   # NOT converted
+    np.testing.assert_allclose(names_spec["cell_0001"], [5.0, 6.0])
 ```
 
-- [ ] **Step 3: Run to verify it fails**
+(`np` is imported at the top of `src/test_pointlist_results.py` from Task 5.)
 
-Run: `pytest src/test_pointlist_results.py::test_read_pointlist_result_names_and_axis -q`
-Expected: FAIL — `AttributeError: ... 'read_pointlist_result'`.
+- [ ] **Step 2: Run to verify they fail**
 
-- [ ] **Step 4: Implement the reader (starting hypothesis)**
+Run: `pytest src/test_pointlist_results.py -q`
+Expected: FAIL — `AttributeError: ... 'witec_nm_to_shift' / 'read_pointlist_result'`.
+
+- [ ] **Step 3: Implement the reader + conversion**
 
 Append to `src/pointlist_results.py`:
 
 ```python
-def read_pointlist_result(path):
+# 'cell_2671--Spectrum--075--Spec.Data 1' -> 'cell_2671'
+_SPEC_SUFFIX_RE = re.compile(r"--Spectrum--.*$")
+
+
+def _point_name_from_label(label: str) -> str:
+    return _SPEC_SUFFIX_RE.sub("", str(label)).strip()
+
+
+def witec_nm_to_shift(axis_nm, laser_nm: float = 532.0):
+    """Convert a wavelength axis (nm) to Raman shift (rel. 1/cm)."""
+    axis_nm = np.asarray(axis_nm, dtype=float)
+    return 1.0e7 * (1.0 / float(laser_nm) - 1.0 / axis_nm)
+
+
+def read_pointlist_result(path, *, laser_nm: float = 532.0):
     """Read one WITec point-list ASCII export -> ({point_name: spectrum}, wn).
 
-    STARTING HYPOTHESIS (reconcile with a real file — spec Known unknown):
-    a [Data] block whose column-label row lists the POINT NAMES (not `(x/y)`
-    grid indices), the next row is units, then wavenumber-major numeric rows.
+    Verified format (see Task 7): row0 = column labels
+    `X-Axis,{name}--Spectrum--NNN--Spec.Data 1,...`; row1 = units; row2+ = numeric
+    with column 0 the X axis. Point name = label text before '--Spectrum--'. If the
+    X-axis unit (row1, col0) is nm it is converted to Raman shift with `laser_nm`;
+    a 'rel. 1/cm' axis passes through unchanged.
     """
     path = Path(path)
-    labels = None
-    data_start = None
     with path.open("r", encoding="latin-1") as f:
-        for i, line in enumerate(f):
-            if line.strip() == "[Data]":
-                labels = next(f).rstrip("\n").split(",")[1:]   # drop X-Axis col
-                next(f)                                        # units row
-                data_start = i + 3
-                break
-    if data_start is None or not labels:
-        raise ValueError(f"'[Data]' block/point labels not found in {path.name}")
+        labels = f.readline().rstrip("\n").split(",")
+        units = f.readline().rstrip("\n").split(",")
+    if len(labels) < 2:
+        raise ValueError(f"no point columns found in {path.name}")
+    names = [_point_name_from_label(l) for l in labels[1:]]
+
     import pandas as pd
-    arr = pd.read_csv(path, skiprows=data_start, header=None,
-                      dtype=float, encoding="latin-1").to_numpy()
-    wn = arr[:, 0].astype(float)
-    cols = arr[:, 1:]                    # (n_wn, n_points)
-    names_spec = {name.strip(): cols[:, j].astype(float)
-                  for j, name in enumerate(labels)}
+    arr = pd.read_csv(path, skiprows=2, header=None, dtype=float,
+                      encoding="latin-1").to_numpy()
+    axis = arr[:, 0].astype(float)
+    cols = arr[:, 1:]                                   # (n_wn, n_points)
+    if cols.shape[1] != len(names):
+        raise ValueError(
+            f"{path.name}: {cols.shape[1]} data columns vs {len(names)} labels")
+
+    unit0 = (units[0].strip().lower() if units else "")
+    wn = witec_nm_to_shift(axis, laser_nm) if unit0.startswith("nm") else axis
+    names_spec = {name: cols[:, j].astype(float) for j, name in enumerate(names)}
     return names_spec, wn
 ```
 
-- [ ] **Step 5: Run to verify it passes**
+- [ ] **Step 4: Run to verify they pass**
 
 Run: `pytest src/test_pointlist_results.py -q`
-Expected: PASS. Then, with the REAL file present, add a test that reads
-`src/testdata/pointlist_sample.txt` and asserts its real point names parse via
-`parse_point_name`. If the real layout differs, fix the reader until both pass.
+Expected: PASS (all name-parse, merge, reader, and conversion tests).
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
-git add src/pointlist_results.py src/test_pointlist_results.py src/testdata/
-git commit -m "feat(results): read WITec point-list export (pinned to real file)"
+git add src/pointlist_results.py src/test_pointlist_results.py src/testdata/pointlist_sample.csv
+git commit -m "feat(results): read WITec point-list export (verified format + nm->shift)"
 ```
 
 ---

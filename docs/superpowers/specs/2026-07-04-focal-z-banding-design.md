@@ -219,13 +219,22 @@ per-band result files        →  pointlist_results.merge_band_results
 6. **Extrapolation is reported.** Cells outside the landmark convex hull have
    unreliable predicted Z; their count is surfaced and they can be excluded.
 
-## Known unknown — confirm, do not assume
+## Point-list export format — RESOLVED (real file inspected 2026-07-04)
 
-The current reader `parse_witec_ascii` expects column labels shaped `Name(x/y)`
-(a grid). A **point-list** export may instead label columns by **point name**, or
-emit **one file per point**, or keep a degenerate `(x/y)`. **First implementation
-task:** obtain a real WITec point-list export from the instrument and pin
-`read_pointlist_result` to its actual layout. No format guessing on spectral data.
+A real export (`Partial Scan of Single Huh7`, a 469-point point-list scan) pinned
+the format — no guessing:
+
+- Comma-delimited, **no `[Header]`/`[Data]` markers**. Row 0 = column labels, row 1
+  = units, row 2+ = numeric (col 0 = X axis, remaining = per-point intensities).
+- Column label = `{name}--Spectrum--NNN--Spec.Data 1`; **point name = text before
+  `--Spectrum--`** (e.g. `cell_2671`, `blank_003`). This list uses the `cell_NNNN` /
+  `blank_NNN` naming — `parse_point_name` handles those and the gated `c{cid}_p{k}`.
+- **X-axis is in nm** here (not `rel. 1/cm`). ⚠ **Scientific-data decision:**
+  `read_pointlist_result` detects the unit from row 1 and converts nm → Raman shift
+  (rel. 1/cm) with the laser line (`laser_nm=532`, confirmed) so the merged axis
+  matches the area-scan pipeline; a `rel. 1/cm` export passes through unchanged.
+  Herb may alternatively set WITec to export rel. 1/cm directly (then no conversion).
+- Fixture committed at `src/testdata/pointlist_sample.csv` (a real 3-point slice).
 
 ## Reliability & error handling
 
@@ -255,7 +264,8 @@ task:** obtain a real WITec point-list export from the instrument and pin
 
 ## Delivery (phases within this plan)
 
-- **Phase 0:** confirm the point-list export layout (Known unknown) — a real file.
+- **Phase 0:** ✅ done — point-list export format resolved from a real file
+  (see the format section above); fixture committed.
 - **Phase 1 (compute):** `landmarks` Z, `focal_bands`, band export + manifest,
   the banding panel (slider + histogram + height-map preview) + tests.
 - **Phase 2 (collect):** `pointlist_results` merge → per-cell dataset + load panel
