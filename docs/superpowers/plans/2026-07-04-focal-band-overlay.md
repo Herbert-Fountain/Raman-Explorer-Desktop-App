@@ -44,7 +44,7 @@ def test_band_index_field_matches_assign_bands_edges():
     cells_xy = np.column_stack([np.linspace(-500, 500, 51), np.zeros(51)])
     plan = fb.assign_bands(cells_xy, surf, 1.0)
     grid = np.array([[-500., 0.], [500., 0.]])         # z = -5 (=z_min), +5 (=z_max)
-    idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_bands)
+    idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_raw_bins)
     assert idx[0] == 0
     assert idx[-1] == plan.n_bands - 1
     assert inh.tolist() == [True, True]
@@ -258,7 +258,8 @@ Anchor: immediately after `def _focus_surface_or_none():` block. This mirrors th
             _state["band_plan"] = {
                 "plan": plan, "surface": surf, "transform": transform,
                 "tolerance_um": tol, "z0_um": float(plan.z_min_um),
-                "n_bands": int(plan.n_bands), "cell_ids": ids.tolist(),
+                "n_bands": int(plan.n_bands), "n_raw_bins": int(plan.n_raw_bins),
+                "cell_ids": ids.tolist(),
                 "cell_band": cell_band, "band_cells": band_cells,
                 "cells": cells,
             }
@@ -371,7 +372,7 @@ Add the builder (near `_build_coverage_rgba`):
             pix = _np_bo.column_stack([mx.ravel(), my.ravel()])
             stg = _apsim(bp["transform"], pix)
             idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
-                                             bp["z0_um"], bp["n_bands"])
+                                             bp["z0_um"], bp["n_raw_bins"])
             collected = _state.get("bands_collected") or set()
             rgba_small = _np_bo.zeros((G * G, 4), dtype=_np_bo.uint8)
             vis = inh
@@ -469,7 +470,7 @@ Wire the checkbox (make it mutually exclusive with other click modes, following 
             from registration import apply_similarity as _apsim
             stg = _apsim(bp["transform"], _np_bc.array([[x_px, y_px]], dtype=float))
             idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
-                                             bp["z0_um"], bp["n_bands"])
+                                             bp["z0_um"], bp["n_raw_bins"])
             if not bool(inh[0]):
                 return None
             return int(idx[0])
@@ -687,7 +688,7 @@ git commit -m "feat(ui): persist band collection state in the session"
 ```python
 # --- band overlay field + collection identification (pure) ---
 grid = np.array([[c.x_um, c.y_um] for c in cells])
-idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_bands)
+idx, inh = fb.band_index_field(grid, surf, 1.0, plan.z_min_um, plan.n_raw_bins)
 assert idx.shape == (len(cells),) and inh.all()
 cell_band = {c.source_label: int(i) for c, i in zip(cells, idx)}
 bi, nm_, nu_ = fb.identify_collected_band([c.source_label for c in cells], cell_band)
