@@ -13,6 +13,62 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-03 — Multi-point sampling within each cell (WITec export, Phase 1)
+
+**Motivation.** A single Raman spot (~1.2 µm) samples <0.5 % of a tens-of-µm cell, so one
+point-per-cell captures a single, possibly unrepresentative, molecular location. To (1) resolve
+within-cell spatial variation (e.g. body/nucleus vs periphery/cytoplasm) and (2) build a
+representative per-cell spectrum, the export can now place **several deliberately-positioned
+points inside each cell**, all retained individually (the average is always recomputable; nothing
+is discarded).
+
+**What was implemented.**
+- **`src/cell_sampling.py`** (new, pure, unit-tested — no Qt): given a cell mask (or its outline
+  polygon), returns N points, centre first, in a *shape-adaptive* pattern.
+- A **"Points/cell" control** (default 5, config `targeting.points_per_cell`) in Targeting Setup,
+  persisted in the session manifest.
+- Integration into the **Explore fluorescence-gate export** (`_export_gated_targets`): each cell
+  now expands to N WITec targets named `c<id>_p0 … c<id>_p<k>` (p0 = centre), blanks interleaved
+  once, both gate populations still labelled by prefix.
+
+**Methodological decisions (affect the acquired data).**
+- **Positions are deliberate, not random**, to make within-cell gradients estimable. Shape-adaptive:
+  *compact* cells get the centre plus radial spokes (centre→edge, aligned to the principal axis);
+  *elongated/spindly* cells (the primary-fibroblast morphology here) get points strung along the
+  **medial axis (skeleton)**, arc-length spaced, which follows a bent cell and samples the
+  meaningful body→process direction. The split is by the mask's major/minor axis ratio (threshold 2).
+- **Centre anchor = the distance-transform peak** (interior-most / thickest point ≈ the cell body,
+  a reasonable nucleus *location* proxy). It is **not** a nucleus detector.
+- **Nucleus vs cytoplasm labelling is deferred to fluorescent staining**, not inferred from
+  brightfield. We evaluated brightfield nucleus prediction on the real fibroblast image —
+  Cellpose-SAM (whole-image and per-isolated-cell), a texture detector, and the CZ-Biohub VSCyto
+  virtual-staining model — and found none reliable for this single-plane label-free data
+  (Cellpose-SAM segments *cells* not nuclei; texture tracks edges/cytoplasm; VSCyto's public weights
+  are version-incompatible and expect a phase z-stack). So the plan keeps points geometric now and
+  re-classifies them nucleus/cytoplasm from a later Hoechst image.
+- **Single-cell purity + independence:** points stay an edge-margin inside the boundary (so a finite
+  spot stays within one cell) and ≥ a min-spacing apart (so points aren't re-measuring the same
+  optical spot). Both are **cell-relative** (a fraction of the cell's equivalent radius), so they
+  are correct regardless of the pixel scale. Cells too small to fit N spaced points get fewer, and
+  it's reported — never a silent truncation.
+- **Coordinate correctness:** points are generated in the cell's *outline* frame — the SAME frame as
+  the stored centroid — then fed through the identical `/overview_factor → apply_similarity` pixel→
+  stage conversion the centroid used, so they are guaranteed consistent with the existing calibration.
+
+**Scope.** Applied to the Explore fluorescence-gate export (the day-to-day path). The older cellpose
+"Run pipeline" export still emits one centroid per cell — a follow-up for consistency.
+
+**Verification.** 13 new unit tests in `src/test_cell_sampling.py` (points land inside the mask/
+outline; centre near the body; elongated cells span their length; curved bars stay inside; small
+cells return fewer + a flag; min-spacing and edge-margin respected; n=1 and missing-outline fall
+back to the centroid). A distance-transform bug — a mask touching the array border produced a false
+"interior-most" corner — was found via a failing test and fixed by padding a false border before the
+transform. Visual check on the real fibroblast segmentation via the exact production path: all 143
+cells placed 5 points, centre in the body, spread along the spindle. `py_compile` clean; full pure-
+logic suite (63 tests) passes.
+
+---
+
 ## 2026-07-03 — WITec export: default to one combined labeled file + reveal it after writing
 
 **Motivation.** When two fluorescence gates are targeted (e.g. `ch0_negative` and

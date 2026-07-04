@@ -75,6 +75,25 @@ from register_landmarks import resolve_paths, load_image
 _t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 
 
+def _sample_points_for_cell(cell, n):
+    """Sample points to acquire *inside* one cell, in the cell's own coordinate
+    frame (the SAME frame as ``cell['x'], cell['y']`` — its rasterised outline).
+    Returns a list of ``(x, y)`` with the centre/body anchor first, so the caller
+    can feed them through the identical pixel→stage conversion the centroid uses.
+
+    n<=1, or a cell without a usable outline, falls back to the single centroid
+    (i.e. the previous one-point-per-cell behaviour). Placement geometry is
+    delegated to cell_sampling.sample_cell_points (radial for compact cells,
+    medial-axis for spindly ones); its edge-margin / min-spacing are cell-relative
+    (a fraction of the cell radius) so they're independent of the pixel scale."""
+    try:
+        import cell_sampling as _cs
+        return _cs.points_for_outline(cell.get("outline"),
+                                      (cell["x"], cell["y"]), n)
+    except Exception:
+        return [(float(cell["x"]), float(cell["y"]))]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/config.yaml")
@@ -4552,6 +4571,23 @@ def main():
             blank_spin.setValue(10)
         grp4_layout.addRow("Blanks:", blank_spin)
 
+        # Sample points per cell: 1 = one target at the cell centre (classic);
+        # >1 places deliberate points inside each cell (centre + shape-adaptive
+        # spread) for within-cell spatial / gradient sampling. Each point exports
+        # as its own WITec target named c{id}_p{k}.
+        pts_per_cell_spin = QSpinBox()
+        pts_per_cell_spin.setRange(1, 50)
+        try:
+            pts_per_cell_spin.setValue(int(cfg["targeting"]["points_per_cell"]))
+        except Exception:
+            pts_per_cell_spin.setValue(5)
+        pts_per_cell_spin.setToolTip(
+            "How many Raman points to place INSIDE each cell. 1 = cell centre "
+            "only. >1 spreads points across the cell (centre + radial spokes for "
+            "compact cells, along the spine for spindly ones) so you can measure "
+            "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
+        grp4_layout.addRow("Points/cell:", pts_per_cell_spin)
+
         out_csv_edit = QLineEdit()
         out_csv_edit.setPlaceholderText("output/point_list.csv")
         browse_btn = QPushButton("Browse…")
@@ -7039,6 +7075,7 @@ def main():
                     for lm in _state["landmarks"]],
                 "pixel_size_um": float(pxsz_spin.value()),
                 "blanks": int(blank_spin.value()),
+                "points_per_cell": int(pts_per_cell_spin.value()),
                 "output_csv": out_csv_edit.text().strip()
                               or out_csv_edit.placeholderText().strip(),
                 "avg_cell_diam_px": _state.get("avg_cell_diam_px"),
@@ -7420,6 +7457,8 @@ def main():
                 pxsz_spin.setValue(float(manifest["pixel_size_um"]))
             if manifest.get("blanks") is not None:
                 blank_spin.setValue(int(manifest["blanks"]))
+            if manifest.get("points_per_cell") is not None:
+                pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
             if manifest.get("output_csv"):
                 out_csv_edit.setText(manifest["output_csv"])
             if manifest.get("avg_cell_diam_px"):
@@ -7822,18 +7861,31 @@ def main():
             from targeting import _interleave_cells_and_blanks as _interleave
             _blanks = _build_blank_targets(cal2.transform)
 
+            # Sample points per cell (default 1 = the classic centroid-only export;
+            # >1 places deliberate points inside each cell for spatial/gradient
+            # sampling). Each cell expands to points named c{id}_p{k}, p0 = centre.
+            _npts = int(pts_per_cell_spin.value())
+            _pc_note = f"  [{_npts} pts/cell]" if _npts > 1 else ""
+
             def _exp(subset, path, prefix):
                 if not subset:
                     return 0
-                pix = _np.array([[c["x"] / fac, c["y"] / fac] for c in subset],
+                rows = []                              # (name, x, y, cell_id)
+                for _i, c in enumerate(subset):
+                    _cid = int(c.get("id", _i + 1))
+                    for _k, (_px, _py) in enumerate(
+                            _sample_points_for_cell(c, _npts)):
+                        rows.append((f"{prefix}c{_cid}_p{_k}", _px, _py, _cid))
+                if not rows:
+                    return 0
+                pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
                                 dtype=float)
                 stg = _apsim(cal2.transform, pix)
-                tgts = [_TP(name=f"{prefix}cell{int(c.get('id', i + 1))}",
-                            x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
-                            kind="cell", source_label=int(c.get("id", i + 1)))
-                        for i, c in enumerate(subset)]
+                tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
+                            y_um=float(stg[j, 1]), kind="cell",
+                            source_label=rows[j][3]) for j in range(len(rows))]
                 _wplc(_interleave(tgts, _blanks), path)   # interleave blanks
-                return len(tgts)
+                return len(rows)
 
             def _exp_combined(items, path):
                 """One file for MANY groups: `items` is a list of (prefix, cell).
@@ -7841,15 +7893,22 @@ def main():
                 in a single WITec list; blanks are interleaved once."""
                 if not items:
                     return 0
-                pix = _np.array([[c["x"] / fac, c["y"] / fac] for _p, c in items],
+                rows = []
+                for _pfx, c in items:
+                    _cid = int(c.get("id", 1))
+                    for _k, (_px, _py) in enumerate(
+                            _sample_points_for_cell(c, _npts)):
+                        rows.append((f"{_pfx}c{_cid}_p{_k}", _px, _py, _cid))
+                if not rows:
+                    return 0
+                pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
                                 dtype=float)
                 stg = _apsim(cal2.transform, pix)
-                tgts = [_TP(name=f"{pfx}cell{int(c.get('id', i + 1))}",
-                            x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
-                            kind="cell", source_label=int(c.get("id", i + 1)))
-                        for i, (pfx, c) in enumerate(items)]
+                tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
+                            y_um=float(stg[j, 1]), kind="cell",
+                            source_label=rows[j][3]) for j in range(len(rows))]
                 _wplc(_interleave(tgts, _blanks), path)
-                return len(tgts)
+                return len(rows)
 
             if g_targets:
                 by_id = {c.get("id"): c for c in cells}
@@ -7873,12 +7932,12 @@ def main():
                     _exp_combined(items, out_path)
                     _state["point_list_path"] = out_path
                     _bn = _state.get("_blank_diag")
-                    return ("Exported one file (" + ", ".join(parts) + ") → "
+                    return ("Exported one file (" + ", ".join(parts) + " cells) → "
                             + _osx2.path.basename(out_path)
                             + (f"; {_bn}" if _bn else "")
                             + (f"  (dropped {len(g_excl)} gate-excluded)"
                                if g_excl else "")
-                            + _hull_note)
+                            + _hull_note + _pc_note)
                 base, ext = _osx2.path.splitext(out_path)
                 parts = []
                 for label, ids in g_capped.items():
@@ -7886,21 +7945,21 @@ def main():
                     safe = _rex2.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
                     gpath = f"{base}_{safe}{ext}"
                     n = _exp(subset, gpath, prefix=f"{safe}_")
-                    parts.append(f"{n} → {_osx2.path.basename(gpath)}")
+                    parts.append(f"{n} pts → {_osx2.path.basename(gpath)}")
                 _state["point_list_path"] = out_path
                 _bn = _state.get("_blank_diag")
                 return ("Exported " + "; ".join(parts)
                         + (f"; {_bn}" if _bn else "")
                         + (f"  (dropped {len(g_excl)} gate-excluded)"
                            if g_excl else "")
-                        + _hull_note)
+                        + _hull_note + _pc_note)
             n = _exp(cells, out_path, prefix="")
             _state["point_list_path"] = out_path
             _bn = _state.get("_blank_diag")
-            return (f"No group marked 'target' — exported all {n} gated-in "
-                    f"cell(s)"
+            return (f"No group marked 'target' — exported {n} points from "
+                    f"{len(cells)} gated-in cell(s)"
                     + (f"; {_bn}" if _bn else "")
-                    + _hull_note
+                    + _hull_note + _pc_note
                     + f" → {_osx2.path.basename(out_path)}.")
         _targeting_shared["export_targets"] = _export_gated_targets
 
