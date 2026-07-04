@@ -66,7 +66,7 @@ def test_sanitize_landmarks_drops_junk():
     ]
     out = lm.sanitize_landmarks(raw)
     assert len(out) == 2
-    assert out[0] == {"label": "ok", "pixel": [1.0, 2.0], "stage": [3.0, 4.0]}
+    assert out[0] == {"label": "ok", "pixel": [1.0, 2.0], "stage": [3.0, 4.0], "z": None}
     assert out[1]["pixel"] is None and out[1]["label"] == "P2"
 
 
@@ -132,3 +132,46 @@ def test_more_points_stay_stable_under_noise():
     # With noise, more well-spread points don't blow up the fit (residual stays
     # bounded / doesn't degrade as points are added).
     assert rms(6) < 5.0 and rms(3) < 5.0
+
+
+# ---- Z (focus height) field ---------------------------------------------------
+
+def test_default_corner_landmarks_include_z_none():
+    lms = lm.default_corner_landmarks()
+    assert all("z" in x and x["z"] is None for x in lms)
+
+
+def test_sanitize_landmarks_coerces_and_preserves_z():
+    raw = [
+        {"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": "5.5"},
+        {"label": "B", "pixel": [3, 4], "stage": [30, 40], "z": None},
+        {"label": "C", "pixel": [5, 6], "stage": [50, 60], "z": "oops"},
+        {"label": "D", "pixel": [7, 8], "stage": [70, 80]},  # no z key
+    ]
+    out = lm.sanitize_landmarks(raw)
+    assert out[0]["z"] == 5.5
+    assert out[1]["z"] is None
+    assert out[2]["z"] is None      # unparseable -> None, never crash
+    assert out[3]["z"] is None      # missing -> None
+
+
+def test_z_complete_landmarks_requires_pixel_stage_and_z():
+    lms = [
+        {"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0},   # complete
+        {"label": "B", "pixel": [3, 4], "stage": [30, 40], "z": None},  # no z
+        {"label": "C", "pixel": None, "stage": [50, 60], "z": 7.0},     # no pixel
+    ]
+    zc = lm.z_complete_landmarks(lms)
+    assert [x["label"] for x in zc] == ["A"]
+
+
+def test_landmark_xyz_arrays_shapes_and_order():
+    import numpy as np
+    lms = [
+        {"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0},
+        {"label": "B", "pixel": [3, 4], "stage": [30, 40], "z": 6.0},
+    ]
+    xy, z = lm.landmark_xyz_arrays(lms)
+    assert xy.shape == (2, 2) and z.shape == (2,)
+    np.testing.assert_allclose(xy, [[10, 20], [30, 40]])
+    np.testing.assert_allclose(z, [5.0, 6.0])

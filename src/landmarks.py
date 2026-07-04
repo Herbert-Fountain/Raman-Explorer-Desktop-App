@@ -41,9 +41,21 @@ def _coerce_pt(v):
         return None
 
 
+def _coerce_z(v):
+    """Coerce a raw focus-Z to float, or None if missing/non-numeric. Mirrors
+    _coerce_pt so a garbage z never crashes session loading."""
+    if v is None:
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def default_corner_landmarks():
     """Four empty landmarks labelled as the grid corners (the common start)."""
-    return [{"label": lbl, "pixel": None, "stage": None} for lbl in CORNER_LABELS]
+    return [{"label": lbl, "pixel": None, "stage": None, "z": None}
+            for lbl in CORNER_LABELS]
 
 
 def complete_landmarks(landmarks):
@@ -86,6 +98,7 @@ def corners_to_landmarks(corner_pixel_pts, stage_coords_um, labels=None):
             "label": labels[i] if i < len(labels) else f"P{i + 1}",
             "pixel": _coerce_pt(px),
             "stage": _coerce_pt(st),
+            "z": None,
         })
     return out
 
@@ -126,5 +139,23 @@ def sanitize_landmarks(raw):
             "label": str(lm.get("label", "")) or f"P{len(out) + 1}",
             "pixel": _coerce_pt(lm.get("pixel")),
             "stage": _coerce_pt(lm.get("stage")),
+            "z": _coerce_z(lm.get("z")),
         })
     return out
+
+
+def z_complete_landmarks(landmarks):
+    """Landmarks usable in the FOCUS-SURFACE fit: pixel AND stage AND z all set.
+    (Stage is required because the surface is fit in stage-µm coords.)"""
+    return [lm for lm in complete_landmarks(landmarks)
+            if lm.get("z") is not None]
+
+
+def landmark_xyz_arrays(landmarks):
+    """``(xy_stage (N,2), z (N,))`` float arrays over the Z-complete landmarks, in
+    order. Feed ``np.column_stack([xy_stage, z])`` to focus_surface.fit_focus_surface."""
+    zc = z_complete_landmarks(landmarks)
+    xy = np.array([[float(l["stage"][0]), float(l["stage"][1])] for l in zc],
+                  dtype=float).reshape(-1, 2)
+    z = np.array([float(l["z"]) for l in zc], dtype=float).reshape(-1)
+    return xy, z
