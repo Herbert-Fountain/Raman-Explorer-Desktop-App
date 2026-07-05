@@ -1,0 +1,137 @@
+"""group_stats.py — assumption-free comparison of two groups of per-cell spectra.
+
+Pure logic (numpy only): no Qt, no I/O — unit-testable. A per-wavenumber, two-tailed
+**permutation test**: statistic ``delta(w) = mean_B(w) - mean_A(w)``; the null is
+built by shuffling the A/B labels WITHOUT replacement (a relabeling that preserves
+group sizes), recomputing ``delta`` N times. The empirical two-tailed p-value is
+``(#{|perm delta| >= |obs delta|} + 1) / (N + 1)`` — no assumption about the
+underlying distribution (see Cohen, *Modern Statistics* 2024, Ch. 16).
+
+Multiple comparisons across the many wavenumbers are handled with **dependence-
+agnostic** corrections computed from the SAME permutation null (so they stay valid
+under L2 normalization, whose ∑x²=1 constraint breaks Benjamini–Hochberg's PRDS
+assumption):
+  * max-statistic FWER — per permutation record max_w |delta|; a wavenumber is
+    significant if |obs delta| exceeds the (1−alpha) quantile of that max-null.
+  * permutation-FDR — expected null rejections vs observed rejections at each
+    threshold.
+
+The tests must be run on the SAME (preprocessed) spectra that are displayed;
+preprocessing is per-spectrum (blind to group), so labels stay exchangeable and the
+p-values are exact regardless of the normalization used.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class PermResult:
+    delta: np.ndarray            # (n_wn,) observed mean_B - mean_A
+    p_raw: np.ndarray            # (n_wn,) two-tailed empirical p (uncorrected)
+    fwer_sig: np.ndarray         # (n_wn,) bool — passes max-statistic FWER @ alpha
+    fwer_threshold: float        # |delta| threshold from the max-null
+    fdr_sig: np.ndarray          # (n_wn,) bool — passes permutation-FDR @ alpha
+    n_a: int
+    n_b: int
+    n_perm: int
+    alpha: float
+
+
+def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
+                     seed: int = 0) -> PermResult:
+    """Two-tailed permutation test per wavenumber.
+
+    ``spectra`` is ``(n_cells, n_wn)`` PREPROCESSED per-cell spectra; ``mask_b`` is a
+    ``(n_cells,)`` boolean, True for group B (reference group A = the rest). Both
+    groups need >= 1 cell. Deterministic given ``seed``."""
+    spectra = np.asarray(spectra, dtype=float)
+    mask_b = np.asarray(mask_b, dtype=bool).reshape(-1)
+    if spectra.ndim != 2 or spectra.shape[0] != mask_b.shape[0]:
+        raise ValueError("spectra must be (n_cells, n_wn) aligned with mask_b")
+    n_b = int(mask_b.sum())
+    n_a = int((~mask_b).sum())
+    if n_a < 1 or n_b < 1:
+        raise ValueError("each group needs at least one cell")
+    n_cells, n_wn = spectra.shape
+
+    obs = spectra[mask_b].mean(0) - spectra[~mask_b].mean(0)
+    abs_obs = np.abs(obs)
+    thr = np.unique(abs_obs)                 # ascending candidate thresholds (FDR)
+
+    rng = np.random.default_rng(seed)
+    count_ge = np.zeros(n_wn)                 # per-wn: #{|perm| >= |obs|}
+    null_max = np.empty(int(n_perm))         # FWER: max_w |perm delta|
+    null_exceed = np.zeros(thr.size)         # FDR: total #{|perm| >= thr[k]}
+    for i in range(int(n_perm)):
+        m = mask_b[rng.permutation(n_cells)]   # relabel (without replacement)
+        d = np.abs(spectra[m].mean(0) - spectra[~m].mean(0))
+        count_ge += d >= abs_obs
+        null_max[i] = d.max()
+        ds = np.sort(d)
+        null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
+
+    p_raw = (count_ge + 1.0) / (n_perm + 1.0)
+
+    # max-statistic FWER
+    fwer_threshold = float(np.quantile(null_max, 1.0 - alpha))
+    fwer_sig = abs_obs > fwer_threshold
+
+    # permutation-FDR: at each candidate threshold t, expected null rejections
+    # E[V(t)] = mean over permutations of #{|perm| >= t}; observed R(t)=#{|obs|>=t}.
+    sorted_abs = np.sort(abs_obs)
+    exp_v = null_exceed / float(n_perm)
+    r_obs = n_wn - np.searchsorted(sorted_abs, thr, side="left")
+    fdr = np.minimum(1.0, exp_v / np.maximum(r_obs, 1))
+    ok = np.where(fdr <= alpha)[0]
+    if ok.size:
+        tstar = thr[ok[0]]                   # smallest threshold meeting FDR → most rejections
+        fdr_sig = abs_obs >= tstar
+    else:
+        fdr_sig = np.zeros(n_wn, dtype=bool)
+
+    return PermResult(delta=obs, p_raw=p_raw, fwer_sig=fwer_sig,
+                      fwer_threshold=fwer_threshold, fdr_sig=fdr_sig,
+                      n_a=n_a, n_b=n_b, n_perm=int(n_perm), alpha=float(alpha))
+
+
+def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
+                alpha: float = 0.05, seed: int = 0, correction: str = "fwer"):
+    """Re-run the permutation test under several preprocessing variants and report
+    where the conclusion is robust.
+
+    ``raw_spectra`` is ``(n_cells, n_wn)`` truly-raw per-cell means; ``variants`` is a
+    list of ``(name, preprocessor_factory)`` where ``factory()`` returns an object
+    with ``fit_transform(X, wavenumbers)`` and ``wavenumbers_`` (like the app's
+    ``preprocess.RamanPreprocessor``). ``correction`` selects which significance mask
+    the agreement is computed over: ``"fwer"``, ``"fdr"``, or ``"raw"`` (raw uses
+    ``p_raw < alpha``).
+
+    Returns ``{"variants": {name: PermResult}, "agreement": (n_wn,) bool}`` where
+    ``agreement`` is significant under EVERY variant (the intersection). The same
+    ``seed`` is used for every variant so the label permutations are identical across
+    them — differences are due to preprocessing alone, not RNG."""
+    raw_spectra = np.asarray(raw_spectra, dtype=float)
+    wn = np.asarray(wn, dtype=float)
+    results = {}
+    masks = []
+    for name, factory in variants:
+        pp = factory()
+        proc = np.asarray(pp.fit_transform(raw_spectra, wn), dtype=float)
+        r = permutation_test(proc, mask_b, n_perm=n_perm, alpha=alpha, seed=seed)
+        results[name] = r
+        if correction == "fwer":
+            masks.append(r.fwer_sig)
+        elif correction == "fdr":
+            masks.append(r.fdr_sig)
+        elif correction == "raw":
+            masks.append(r.p_raw < alpha)
+        else:
+            raise ValueError(f"unknown correction {correction!r}")
+    if masks:
+        agreement = np.logical_and.reduce(masks)
+    else:
+        agreement = np.zeros(0, dtype=bool)
+    return {"variants": results, "agreement": agreement}
