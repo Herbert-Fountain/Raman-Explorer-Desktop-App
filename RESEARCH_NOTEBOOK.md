@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Correction: the Live/Dead stain does NOT confound the 532 nm Raman
+
+**What was wrong.** Earlier entries and the Group Stats methodology justified testing
+the live/dead spectral statistics on preprocessed (not raw) data partly by claiming the
+Live/Dead stain "fluoresces at 532 nm" and so imposes a fluorescence baseline on dead
+cells' Raman spectra. Herb clarified the actual reagent: **Thermo Fisher LIVE/DEAD
+Fixable Blue** — a UV-excited dye (~350 nm excitation, ~450 nm emission). The 532 nm
+Raman laser does not excite it, and its ~450 nm emission sits below the 532 nm Raman
+collection window, so **the stain is spectrally separated from the Raman and does not
+contaminate the 532 nm spectra.** The "dye fluoresces at 532 nm" premise was incorrect.
+
+**Implications.**
+1. *Strengthens the FL↔Raman correlation view.* Because the stain is independent of the
+   532 nm Raman, the Live/Dead fluorescence is a clean, independent viability label.
+   Correlating Raman-defined groups against it (the new Raman-mode FL axis + per-group
+   summary) is a legitimate cross-check, not circular. The "confound" caveat attached to
+   that feature was based on the wrong premise and has been corrected in place.
+2. *Weakens the main argument for preprocessed-over-raw stats.* The stain-fluorescence
+   confound was the headline reason given; it is void. What remains is standard Raman
+   preprocessing (broadband autofluorescence / substrate background, per-spectrum
+   baseline + normalization) and the banded-Z intensity variation — real but weaker,
+   and cellular autofluorescence differences are arguably signal, not confound. So a
+   truly-raw test is more defensible than first argued. The raw-vs-preprocessed default
+   is to be reconfirmed with Herb; the already-built **sensitivity analysis** across
+   preprocessing variants is the arbiter and makes the choice empirically checkable.
+
+**Action.** Corrected the two inline claims below (the FL-summary caveat and the Group
+Stats "run on preprocessed" rationale) and the spectral-stats methodology memory; no app
+code asserted the wrong fact, so no code change was needed.
+
+---
+
 ## 2026-07-05 — Fluorescence axis in Raman mode + per-group Live/Dead summary
 
 **Motivation.** In the Explore "targeted Raman" scatter, cells visibly cluster under
@@ -44,9 +76,13 @@ group assignments, keyed by cell id, survived — they just had nothing to plot)
   threshold was ever set on the FL gate, the % is omitted and only the medians show —
   which still answers "more vs less stained" by comparison.
 - This is explicitly an **exploratory** readout to eyeball a trend, NOT a rigorous
-  statistic. The confound stands (the Live/Dead stain fluoresces at 532 nm, so it is a
-  baseline, not an independent label); a defensible group comparison is the
-  preprocessing-blind permutation test in the Group Stats tab. The status line and the
+  statistic. [Corrected 2026-07-05 — see the stain-photophysics entry above: the
+  Live/Dead stain is Thermo **Fixable Blue** (UV-excited, ~350 nm ex / ~450 nm em), so
+  it is NOT excited by the 532 nm Raman and IS an independent viability label;
+  correlating Raman-defined groups against it is a legitimate cross-check, not
+  circular.] It stays "exploratory" only because it is a median/visual summary; the
+  rigorous group comparison is the permutation test in the Group Stats tab. The status
+  line and the
   docstrings say so.
 
 **Verification.** `group_fl.py`: 9 unit tests (medians, % above threshold, NaN drop,
@@ -436,12 +472,19 @@ The tab shows the group mean±std spectra and the difference spectrum with signi
 wavenumbers highlighted.
 
 **Methodological decisions (quantitative).**
-- **Run on the PREPROCESSED spectra that are displayed, not raw.** The Live/Dead
-  stain is fluorescence-based (dead-cell dye fluoresces at 532 nm → a large baseline
-  in dead cells by design) and the banded acquisition varies intensity by focal Z, so
-  a raw test would be dominated by confounds. Preprocessing is per-spectrum (blind to
-  group) → labels stay exchangeable → the permutation p-values are exact regardless of
-  normalization. Test and display the same quantity.
+- **Run on the PREPROCESSED spectra that are displayed, not raw.** [Rationale
+  corrected 2026-07-05 — see the stain-photophysics entry: the Live/Dead stain is
+  Thermo **Fixable Blue**, UV-excited (~350 ex / ~450 em), which the 532 nm Raman does
+  NOT excite, so it is NOT a Raman fluorescence confound. The original
+  "dead dye fluoresces at 532 nm" justification was wrong.] The remaining reasons to
+  preprocess are (a) standard Raman practice — broadband autofluorescence / substrate
+  background removal by per-spectrum baseline + normalization — and (b) the banded
+  acquisition varying absolute intensity by focal Z; but with the stain confound gone,
+  a truly-raw test is more defensible than first argued. The raw-vs-preprocessed
+  default is being reconfirmed with Herb; either way the **sensitivity analysis** across
+  preprocessing variants is the arbiter. Preprocessing is per-spectrum (blind to group)
+  → labels stay exchangeable → the permutation p-values are exact regardless of
+  normalization.
 - **Dependence-safe multiple-comparison correction.** L2 normalization's `∑x²=1`
   constraint induces negative dependence, breaking Benjamini-Hochberg's PRDS
   assumption; so corrections are computed from the SAME permutation null and are
