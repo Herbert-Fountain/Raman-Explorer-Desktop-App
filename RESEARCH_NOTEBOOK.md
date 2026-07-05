@@ -13,6 +13,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Explore: a Raman refresh keeps the chosen scatter axis (UX)
+
+**Motivation.** When Raman data was already loaded and the user loaded *more* spectra
+(a newly acquired focal band), the Explore panel rebuilt and snapped the scatter back
+to the default two-band axes — discarding a scatter axis the user had deliberately set
+(e.g. Y = Fluorescence, to read the live/dead split against the Raman groups). The
+intent is that a refresh should *update the data in place* and stay on the current view.
+
+**What was implemented (`src/napari_explorer.py`).** Added a small `_view_mode` state
+(`"raman"` / `"cells"` / `None`). `_set_mode_raman()` now applies the two-band default
+axis **only when entering Raman mode** (from cells mode or first load); when it is
+already in Raman mode and merely refreshing on new spectra, it preserves the user's
+current `_axis_state`. `_set_mode_cells()` records the mode symmetrically. No change to
+any computed quantity — this only governs which axes are displayed after a rebuild.
+
+**Note.** The fluorescence *channel* selector is still rebuilt on refresh; with the
+single live/dead stain in use this is a no-op (one channel). If multiple FL channels
+are ever present, preserving the selected channel across the clear/repopulate is a
+follow-up.
+
+**Verification.** `py_compile` + offscreen import pass. Behaviour to be confirmed
+interactively (load band → set Y=Fluorescence → load another band → axis stays).
+
+---
+
 ## 2026-07-05 — Ask tab: final review fix — Compare re-fetches spectra each run (data-integrity)
 
 **Motivation.** A final adversarial review of the guided-analysis feature found a

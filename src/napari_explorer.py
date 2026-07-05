@@ -11241,6 +11241,11 @@ def main():
             r, g, b, _a = _cluster_palette[idx % len(_cluster_palette)]
             return (int(r), int(g), int(b))
         _axis_state = {"x": "band_a", "y": "band_b"}
+        # Which Explore view we're in ("raman" / "cells" / None). A Raman *refresh*
+        # (more spectra loaded) must keep the user's chosen scatter axis instead of
+        # snapping back to the two-band default — only a fresh entry INTO Raman mode
+        # (from cells / first load) applies that default. See _set_mode_raman.
+        _view_mode = {"mode": None}
         _heat = {"on": False, "name": "magma", "vmin": 0.0, "vmax": 1.0}
 
         def _point_brushes(scatter):
@@ -11935,7 +11940,13 @@ def main():
             _apply_threshold(finalize=True)
 
         def _set_mode_raman():
-            _axis_state["x"] = "band_a"; _axis_state["y"] = "band_b"
+            # Default to the two-band scatter only when ENTERING Raman mode; on a
+            # refresh that is already in Raman mode (e.g. more spectra just loaded),
+            # keep whatever axis the user chose — including Y = Fluorescence for
+            # live/dead — so new data never resets their view.
+            if _view_mode.get("mode") != "raman":
+                _axis_state["x"] = "band_a"; _axis_state["y"] = "band_b"
+            _view_mode["mode"] = "raman"
             art["fl"] = {}; _sync_fl_combo([])   # stale FL must not leak into Raman
             hdr.setText("Explore — targeted Raman")
             scat_lbl.setText("Two-Band Scatter")
@@ -11951,6 +11962,7 @@ def main():
             _thr_line.setVisible(False)
 
         def _set_mode_cells():
+            _view_mode["mode"] = "cells"
             hdr.setText("Explore — cells (BF + FL, no Raman yet)")
             scat_lbl.setText("Cell dot plot  (area × fluorescence)")
             chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
