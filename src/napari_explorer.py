@@ -3715,8 +3715,62 @@ def main():
             if tmpl_combo.currentData() == "compare":
                 _ask_run_compare()
         run_btn.clicked.connect(_run)
-        # Save wiring is a later task; for now enable-on-run + store the payload.
-        save_btn.clicked.connect(lambda: None)
+
+        def _ask_save(*_a):
+            """Persist the last Compare result as a provenance-stamped, JSON-friendly
+            record appended to _state['ask_results'] (bundled into the next session
+            save). Mirrors _build_group_stats_widget._save — same git-commit stamp,
+            same co-primary preprocessed + raw payload structure."""
+            import datetime as _dt, os as _os_ask
+            pay = _last["payload"]
+            if pay is None:
+                return
+            res = pay["res"]
+            _commit = "unknown"
+            try:
+                import subprocess as _sp
+                _commit = _sp.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    cwd=_os_ask.path.dirname(_os_ask.path.abspath(__file__)),
+                    stderr=_sp.DEVNULL).decode().strip() or "unknown"
+            except Exception:
+                pass
+            payload = {
+                "template": "compare",
+                "group_a": pay["group_a"], "group_b": pay["group_b"],
+                "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                "delta": np.asarray(res.delta).tolist(),
+                "p_raw": np.asarray(res.p_raw).tolist(),
+                "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+                "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                "params": {"correction": pay["corr"], "n_perm": pay["n_perm"],
+                           "alpha": pay["alpha"], "n_a": res.n_a, "n_b": res.n_b,
+                           "fwer_threshold": float(res.fwer_threshold),
+                           "test": "two-tailed permutation (without replacement); "
+                                   "delta=mean_B-mean_A; empirical (count+1)/(N+1) p; "
+                                   "corrections max-stat FWER / permutation-FDR; "
+                                   "CO-PRIMARY preprocessed + raw",
+                           "git_commit": _commit,
+                           "saved_at": _dt.datetime.now().isoformat(
+                               timespec="seconds")},
+            }
+            _res_raw = pay.get("res_raw")
+            if _res_raw is not None:
+                payload["raw"] = {
+                    "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
+                    "delta": np.asarray(_res_raw.delta).tolist(),
+                    "p_raw": np.asarray(_res_raw.p_raw).tolist(),
+                    "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
+                    "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                    "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
+                    "fwer_threshold": float(_res_raw.fwer_threshold),
+                }
+            _targeting_shared.setdefault("state", {})
+            _st = _targeting_shared.get("state")
+            _st.setdefault("ask_results", []).append(payload)
+            status.setText(status.text() +
+                           f"  ✓ saved to session (commit {_commit}).")
+        save_btn.clicked.connect(_ask_save)
 
         if spec is None:
             run_btn.setEnabled(False)
@@ -8922,6 +8976,10 @@ def main():
                 # + params + provenance stamp) so a statistical result is traceable
                 # and reproducible from the session. JSON-friendly (lists/scalars).
                 "group_stats_result": _state.get("group_stats_result"),
+                # Saved Ask-tab Compare results (list of provenance-stamped, JSON-
+                # friendly per-wavenumber records) so plain-language comparisons are
+                # traceable and reproducible from the session.
+                "ask_results": list(_state.get("ask_results") or []),
                 # Sample-point preview cache (current-N layer only, signature-tagged)
                 # so a reopened session shows the preview without recomputing it.
                 "sample_pts_cache": _sample_pts_blob,
@@ -9499,6 +9557,9 @@ def main():
             _gsr = _disp.get("group_stats_result")
             if _gsr:                              # restore the saved statistical result
                 _state["group_stats_result"] = _gsr
+            _ar = _disp.get("ask_results")
+            if _ar:                               # restore saved Ask-tab Compare records
+                _state["ask_results"] = list(_ar)
             # Absence of band results must read as absence: clear any carryover from
             # a previously-open session BEFORE rehydrating this one, so opening a
             # session without Raman never leaves a prior session's spectra in _state.

@@ -13,6 +13,56 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: persist Ask-tab Compare results in the session (Phase 1 complete)
+
+**Motivation.** The Ask tab's Compare template could run a comparison but its
+**Save → session** button was a no-op — a result vanished when the app closed. This
+change wires the button up and threads the saved records through the session
+save/restore path, completing **Phase 1** of the Ask feature: name any number of
+groups (from an FL-intensity threshold plus a Raman two-band scatter gate in Explore),
+ask a plain-language "Compare two groups" question, and keep the answer with the
+session so it is traceable and reproducible when writing up methods.
+
+**What was implemented (`src/napari_explorer.py`).**
+- `_ask_save` in `_build_ask_widget` replaces the `lambda: None`. It reads the last
+  Compare payload (`_last["payload"]`), stamps it with the short git commit
+  (`git rev-parse --short HEAD`, guarded → `"unknown"`) and an ISO timestamp, and
+  appends a JSON-friendly record to `_state["ask_results"]` (via the shared
+  `_targeting_shared["state"]` dict, `setdefault`-ed so the first save creates the
+  list). The status line gains a `✓ saved to session (commit <hash>)` confirmation.
+- The record mirrors the Group Stats `_save` payload exactly: `template="compare"`,
+  the two group names, per-wavenumber `delta` / `p_raw` / `fwer_sig` / `fdr_sig` for the
+  PREPROCESSED test, a `params` block (`correction`, `n_perm`, `alpha`, `n_a`, `n_b`,
+  `fwer_threshold`, a prose `test` description, `git_commit`, `saved_at`), and — when the
+  co-primary raw test ran — a parallel `raw` sub-block with the same per-wavenumber arrays
+  restricted to the identical wavenumber window.
+- Session save: the display manifest now carries
+  `"ask_results": list(_state.get("ask_results") or [])`, next to `group_stats_result`.
+- Session restore: `_apply_session` reads `_disp.get("ask_results")` and, if present,
+  restores it into `_state["ask_results"]` — the same guarded pattern used for
+  `group_stats_result`.
+
+**Methodological decisions (these touch the quantitative record).**
+- **No new statistics were introduced in Phase 1.** Compare reuses the Group Stats
+  co-primary permutation test verbatim (see the prior entry); this task only serializes
+  the already-computed result. The saved arrays are the exact `PermResult` fields
+  (`.delta`, `.p_raw`, `.fwer_sig`, `.fdr_sig`, `.fwer_threshold`, `.n_a`, `.n_b`) cast to
+  plain lists/ints, so a reopened session reproduces the same numbers that were on screen.
+- The provenance stamp (git commit + timestamp + a prose `test` string naming the
+  two-tailed permutation test, the `mean_B − mean_A` delta, the empirical
+  `(count+1)/(N+1)` p-value, and the max-stat-FWER / permutation-FDR corrections) is what
+  makes each saved comparison auditable back to the exact code that produced it.
+- `ask_results` is a **list** (append-only per Save press), so multiple named-group
+  comparisons from one session are all retained rather than overwriting one another —
+  unlike the single `group_stats_result` slot.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` → COMPILE_OK; offscreen
+import (`QT_QPA_PLATFORM=offscreen python -c "import napari_explorer"`) → `import ok`.
+Reviewed the diff: `_ask_save` builds the compare payload (+ optional raw block) and
+appends to `ask_results`; the display manifest serializes `ask_results`; `_apply_session`
+restores it. The save target (`_targeting_shared["state"]`) is confirmed to be the same
+`_state` dict the manifest reads and `_apply_session` writes.
+
 ## 2026-07-05 — Results: new "Ask" tab with a Compare-two-groups template
 
 **Motivation.** The Group Stats tab is powerful but front-loads statistical choices
