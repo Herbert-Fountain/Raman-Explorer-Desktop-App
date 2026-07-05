@@ -13,7 +13,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
-## 2026-07-05 — Per-band points/cell: live at export, tracked and persisted
+## 2026-07-05 — Pinned dependencies for reproducibility (`requirements.txt`)
+
+**Motivation.** The repository backs up source only; until now the exact library
+versions that produce the quantitative spectra (band integrals, baselines,
+segmentation, clustering) were unrecorded, so a routine `pip` upgrade could
+silently change a result and a figure could not be rebuilt in its original
+environment. Ahead of the spectral-analysis / ML work this is a reproducibility
+hazard worth closing.
+
+**What.** Added a curated, pinned `requirements.txt`. It lists the app's **direct**
+third-party imports (found by AST-scanning `src/`) pinned to the versions in the
+environment that runs the app, under **Python 3.14.3** (recorded 2026-07-05). Key
+pins: napari 0.7.0, PySide6 6.11.0, numpy 2.4.4, scipy 1.17.1, scikit-image 0.26.0,
+scikit-learn 1.8.0, pandas 2.3.3, cellpose 4.1.1 (torch 2.11.0 backend),
+pybaselines 1.2.1, umap-learn 0.5.12, hdbscan 0.8.43.
+
+**Methodological decisions.**
+- **Curated, not a raw `pip freeze`.** A full freeze of this machine also captured
+  ~230 unrelated global-env packages plus a non-portable local editable install
+  (`-e c:\code\raman_senescence`, a sibling project only *mentioned* in a comment,
+  never imported) — neither is a dependency of this app, and the editable path
+  would not install elsewhere. Pinning the actual direct imports is portable and
+  honestly scoped, while still fixing the versions that matter to the numbers.
+- **Instrument-side and stitching deps are marked optional** (`pywinauto`,
+  `WITecSDK` for the WITEC driver; git-pinned `constitch` for stitch refinement) —
+  the analysis pipeline runs without them, and `WITecSDK` is a vendor package not
+  on PyPI.
+- **torch** was the CUDA build `2.11.0+cu128`; the file pins `2.11.0` and notes to
+  install the CUDA wheel matching the local GPU for GPU segmentation.
+
+**Verification.** Versions read directly from the running environment's
+`pip freeze`; import set derived by `ast`-parsing every `src/*.py` and excluding
+local modules + stdlib. No code change.
 
 **Motivation.** A focal-band composite is acquired one band at a time, and the
 operator may want a different number of Raman sample points per cell in different

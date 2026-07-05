@@ -1,0 +1,57 @@
+# Raman Cell Explorer — pinned dependencies
+#
+# Curated to the app's DIRECT third-party imports (discovered by scanning src/),
+# pinned to the versions in the environment that runs the app.
+# Python: 3.14.3  (recorded 2026-07-05)
+#
+# Install:  python -m pip install -r requirements.txt
+#
+# This is a REPRODUCIBILITY record: it fixes the versions that produced the
+# quantitative results, so a library update can't silently change the science.
+# It is intentionally NOT a full `pip freeze` — a freeze of this machine also
+# pulls in unrelated global-env packages (and a non-portable local editable
+# install) that are not dependencies of this app.
+
+# ---- GUI / plotting ----
+napari==0.7.0
+PySide6==6.11.0          # concrete Qt binding that QtPy dispatches to
+QtPy==2.4.3
+pyqtgraph==0.14.0
+matplotlib==3.10.8
+
+# ---- Numerics / data ----
+numpy==2.4.4
+scipy==1.17.1
+pandas==2.3.3
+PyYAML==6.0.3
+
+# ---- Imaging / segmentation ----
+scikit-image==0.26.0
+Pillow==12.2.0
+tifffile==2026.5.15
+cellpose==4.1.1
+torch==2.11.0            # cellpose backend; this env used the CUDA build
+                        # 2.11.0+cu128 — install the CUDA wheel matching your
+                        # GPU/driver (see pytorch.org) for GPU segmentation
+
+# ---- Spectral preprocessing / analysis / clustering ----
+pybaselines==1.2.1       # baseline correction of Raman spectra
+scikit-learn==1.8.0
+umap-learn==0.5.12
+hdbscan==0.8.43
+joblib==1.5.3
+
+# ---- Test / dev ----
+pytest==9.0.3
+
+# ---- Optional: WITEC acquisition-driver feature (not needed for analysis) ----
+# Only required to drive the instrument from the witec-com-acquisition-driver
+# work; NOT installed in the analysis environment above.
+#   pywinauto            # UI-automation bridge to the WITEC control software
+#   WITecSDK             # WITec COM SDK — vendor package, ships with WITEC
+#                        # software; not on PyPI, install from the instrument PC
+
+# ---- Optional: mosaic stitching refinement ----
+# Lazily imported by src/stitch_montage.py (refine_positions_constitch); the app
+# runs without it. Git-pinned to an exact commit for reproducibility:
+# constitch @ git+https://github.com/FowlerLab/constitch@3be872991a061486294a36a68018834c596f3fa4
