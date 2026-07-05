@@ -1,0 +1,96 @@
+import numpy as np
+import pytest
+
+import analysis_ingest as ai
+
+
+class _StubPre:
+    """Identity preprocessor: crops nothing, returns X unchanged, exposes the
+    wavenumber axis exactly like preprocess.Preprocessor (wavenumbers_)."""
+    def __init__(self):
+        self.wavenumbers_ = None
+
+    def fit_transform(self, X, wavenumbers):
+        self.wavenumbers_ = np.asarray(wavenumbers, dtype=float)
+        return np.asarray(X, dtype=float)
+
+    def transform(self, X):
+        return np.asarray(X, dtype=float)
+
+
+def _labels():
+    # 6x6 mask: cell 1 top-left 2x2 block, cell 2 a 3-pixel patch; rest background.
+    lab = np.zeros((6, 6), dtype=int)
+    lab[1:3, 1:3] = 1          # 4 px, centroid ~ (1.5, 1.5)
+    lab[4, 3:6] = 2            # 3 px, centroid ~ (4, 4)
+    return lab
+
+
+def _merged(ids=(1, 2), n_wn=5):
+    wn = np.linspace(600.0, 1800.0, n_wn)
+    spectra = np.array([[float(c)] * n_wn for c in ids], dtype=float)   # per-cell mean
+    point_spectra = {
+        ("cell", 1): {0: np.full(n_wn, 10.0), 1: np.full(n_wn, 12.0)},
+        ("cell", 2): {0: np.full(n_wn, 20.0)},
+        ("blank", 7): {0: np.full(n_wn, 99.0)},        # must be ignored
+    }
+    groups = {1: "live", 2: "dead"}
+    return np.array(ids), wn, spectra, point_spectra, groups
+
+
+def test_build_maps_ids_spectra_wn_aligned():
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    assert art["ids"].tolist() == [1, 2]
+    assert art["wn"].tolist() == wn.tolist()
+    assert art["spectra"].shape == (2, wn.size)
+    assert art["spectra"][0, 0] == 1.0 and art["spectra"][1, 0] == 2.0
+
+
+def test_unmatched_cell_id_is_dropped_and_counted():
+    # cell 3 has spectra but is absent from the label mask → dropped.
+    ids = np.array([1, 2, 3])
+    wn = np.linspace(600, 1800, 4)
+    spectra = np.array([[1.]*4, [2.]*4, [3.]*4])
+    ps = {("cell", 1): {0: np.ones(4)}, ("cell", 3): {0: np.ones(4)}}
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, {}, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    assert art["ids"].tolist() == [1, 2]           # 3 dropped
+    assert art["n_unmatched"] == 1
+    assert 3 not in art["point_spectra"]
+
+
+def test_centroids_and_area_px_vs_um():
+    ids, wn, spectra, ps, groups = _merged()
+    art_px = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                      um_per_px=None, preprocessor=_StubPre())
+    # cell 1 = 4 px, cell 2 = 3 px
+    assert art_px["area"].tolist() == [4.0, 3.0]
+    assert art_px["area_label"].endswith("(px²)")
+    # centroid of cell 1 block rows/cols 1..2 → 1.5 ; xs=col, ys=row
+    i1 = art_px["ids"].tolist().index(1)
+    assert art_px["xs"][i1] == pytest.approx(1.5)
+    assert art_px["ys"][i1] == pytest.approx(1.5)
+    art_um = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                      um_per_px=2.0, preprocessor=_StubPre())
+    assert art_um["area"].tolist() == [16.0, 12.0]   # ×2²
+    assert art_um["area_label"].endswith("(µm²)")
+
+
+def test_point_spectra_retained_cells_only_and_transformed():
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    pspec = art["point_spectra"]
+    assert set(pspec.keys()) == {1, 2}               # blank 7 ignored
+    assert set(pspec[1].keys()) == {0, 1}
+    assert pspec[1][1].tolist() == [12.0] * wn.size  # identity transform
+    assert set(pspec[2].keys()) == {0}
+
+
+def test_gate_group_passthrough():
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    assert art["gate_group"] == {1: "live", 2: "dead"}

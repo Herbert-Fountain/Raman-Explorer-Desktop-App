@@ -1,0 +1,105 @@
+"""analysis_ingest.py — map a merged banded-acquisition result into the analysis
+engine's per-cell ``art`` arrays.
+
+Pure logic (numpy + scipy.ndimage): no Qt, no I/O — unit-testable. The napari app
+calls :func:`build_art_from_merged` from its Explore-side ``_build_from_band_results``
+glue; everything Qt/UI stays in the app.
+
+The banded multi-point acquisition is merged (``pointlist_results.merge_band_results``)
+into per-cell mean spectra PLUS the per-point spectra. This helper turns that into
+the same shape the Explore/Results analysis already consumes (``art``: ids, wn,
+preprocessed spectra, centroids, area), preprocessing per-cell means and per-point
+spectra through the SAME pipeline, and retaining the per-point spectra under a new
+key so nothing downstream that assumes one row per cell has to change.
+
+Cell-id join: the export named points ``c{mosaic_id}``, so the merged ``cell_ids``
+ARE the segmentation label ids — valid only for the SAME segmentation run. Any id
+absent from the current label mask is dropped and counted in ``n_unmatched``.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+
+def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
+                          labels, um_per_px, preprocessor):
+    """Build analysis ``art`` arrays from a merged banded result.
+
+    Parameters
+    ----------
+    cell_ids : (N,) int — merged per-cell ids (== segmentation label ids).
+    wavenumbers : (n_wn,) float — raw spectral axis.
+    spectra : (N, n_wn) float — per-cell MEAN spectra (raw), row i ↔ cell_ids[i].
+    point_spectra : {(kind, cell_id): {sub_idx: raw_spectrum}} — per-point spectra.
+    groups : {cell_id: gate_label} — acquisition FL-gate label per cell (or None).
+    labels : (H, W) int — segmentation label mask.
+    um_per_px : float or None — pixel scale; None → area reported in px².
+    preprocessor : object with ``fit_transform(X, wn)``, ``transform(X)`` and a
+        ``wavenumbers_`` attribute (the app's ``preprocess.Preprocessor``).
+
+    Returns
+    -------
+    dict with keys ``ids, wn, spectra, xs, ys, area, area_label, point_spectra,
+    gate_group, n_unmatched``. ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
+    (cells only), preprocessed identically to the per-cell means.
+    """
+    from scipy import ndimage as _ndi
+
+    cell_ids = np.asarray(cell_ids).reshape(-1)
+    spectra = np.asarray(spectra, dtype=float)
+    wavenumbers = np.asarray(wavenumbers, dtype=float)
+    labels = np.asarray(labels)
+
+    present = set(int(v) for v in np.unique(labels) if int(v) != 0)
+    keep = np.array([int(c) in present for c in cell_ids], dtype=bool)
+    n_unmatched = int((~keep).sum())
+
+    ids = cell_ids[keep].astype(int)
+    means_raw = spectra[keep]
+
+    # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
+    # fitted instance to transform per-point spectra so both share crop + params.
+    proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=float)
+    wn = np.asarray(preprocessor.wavenumbers_, dtype=float)
+
+    # Centroids + area from the label mask, aligned to `ids`.
+    xs = np.full(ids.size, np.nan)
+    ys = np.full(ids.size, np.nan)
+    if ids.size:
+        coms = _ndi.center_of_mass(np.ones(labels.shape), labels, list(ids))
+        for k, c in enumerate(coms):
+            r, cc = c
+            if r == r and cc == cc:                # both finite
+                ys[k] = float(r)
+                xs[k] = float(cc)
+    counts = np.bincount(labels.ravel())
+    area_px = np.array([float(counts[c]) if c < counts.size else 0.0
+                        for c in ids], dtype=float)
+    if um_per_px:
+        area = area_px * float(um_per_px) ** 2
+        area_label = "Cell Area (µm²)"
+    else:
+        area = area_px
+        area_label = "Cell Area (px²)"
+
+    # Retain per-point spectra (cells only, matched ids), preprocessed the same way.
+    kept_ids = set(int(c) for c in ids)
+    pspec: dict = {}
+    for key, subs in (point_spectra or {}).items():
+        kind, cid = key
+        if kind != "cell" or int(cid) not in kept_ids:
+            continue
+        order = sorted(subs.keys())
+        stack = np.asarray([np.asarray(subs[s], dtype=float) for s in order],
+                           dtype=float)
+        proc_pts = np.asarray(preprocessor.transform(stack), dtype=float)
+        pspec[int(cid)] = {int(s): proc_pts[j] for j, s in enumerate(order)}
+
+    gate_group = {int(k): v for k, v in (groups or {}).items() if int(k) in kept_ids}
+
+    return {
+        "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
+        "area": area, "area_label": area_label,
+        "point_spectra": pspec, "gate_group": gate_group,
+        "n_unmatched": n_unmatched,
+    }
