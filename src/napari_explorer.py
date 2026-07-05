@@ -7488,6 +7488,31 @@ def main():
                     continue
                 cell_band[int(cid)] = int(bidx)
                 band_cells.setdefault(int(bidx), []).append(int(cid))
+            # Distribute the PLACED blanks across the SAME bands by predicted Z, using
+            # the cell plan's z0 + raw bins (via band_index_field, NOT a fresh
+            # assign_bands) so blank band indices match the cells'. This is what makes
+            # blanks appear in per-band acquisition → the collected results contain
+            # blank spectra and background subtraction becomes available.
+            band_blanks = {}
+            _blank_stg = []
+            _bpx = _state.get("blank_px") or []
+            if _bpx:
+                try:
+                    from registration import apply_similarity as _apsim_bk
+                    _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+                    _bpix = _np.array([[bx / _fac, by / _fac] for bx, by in _bpx],
+                                      dtype=float)
+                    _bstg = _apsim_bk(transform, _bpix)
+                    _blank_stg = _bstg.tolist()
+                    _bb_idx, _bb_inh = _fbx.band_index_field(
+                        _bstg, surf, tol, float(plan.z_min_um), int(plan.n_raw_bins))
+                    for _bi_, (_bidx_, _inh_) in enumerate(zip(_bb_idx, _bb_inh)):
+                        # only into bands that actually have cells (get exported)
+                        if _inh_ and int(_bidx_) in band_cells:
+                            band_blanks.setdefault(int(_bidx_), []).append(int(_bi_))
+                except Exception as _bke:
+                    _log(f"[bands] blank band-assignment skipped: {_bke}",
+                         color="orange")
             # Band indices are NOT stable across recomputes: index i is the fixed-Z
             # slice [z0 + i·width, …] with z0 = min predicted-Z of the gated set, so a
             # gate / exclusion / landmark-Z / tolerance change that shifts z0 (or the
@@ -7538,6 +7563,8 @@ def main():
                 "cell_ids": ids.tolist(), "cell_band": cell_band,
                 "band_cells": band_cells, "cells": cells,
                 "cell_group": cell_group,               # cell_id -> gate label
+                "band_blanks": band_blanks,             # band_idx -> [blank idx]
+                "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
             }
             _state["band_field"] = None      # invalidate cached overlay field
             _state["band_fill_rgba"] = None  # + the cached smoothed fill
@@ -7587,6 +7614,18 @@ def main():
             tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
                         y_um=float(stg[j, 1]), kind="cell", source_label=rows[j][3])
                     for j in range(len(rows))]
+            # Append this band's blanks (distributed by Z at band-compute) so per-band
+            # acquisition collects background points → enables background subtraction.
+            _bblanks = (bp.get("band_blanks") or {}).get(int(band_idx), [])
+            _bstg = bp.get("blank_stg") or []
+            _nbk = 0
+            for _bi in _bblanks:
+                if 0 <= int(_bi) < len(_bstg):
+                    _bx, _by = _bstg[int(_bi)]
+                    tgts.append(_TP(name=f"blank_{int(_bi) + 1:03d}",
+                                    x_um=float(_bx), y_um=float(_by),
+                                    kind="blank", source_label=0))
+                    _nbk += 1
             _setz = {b.index: b.set_z_um
                      for b in bp["plan"].bands}.get(int(band_idx), 0.0)
             out = (out_csv_edit.text().strip()
@@ -7597,7 +7636,9 @@ def main():
             _state["point_list_path"] = path
             _state.setdefault("bands_exported", set()).add(int(band_idx))
             return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
-                    f"pts / {len(cids)} cells → {_os_b.path.basename(path)}")
+                    f"pts / {len(cids)} cells"
+                    + (f" + {_nbk} blanks" if _nbk else "")
+                    + f" → {_os_b.path.basename(path)}")
 
         def _band_index_at_pixel(x_px, y_px):
             """Band index at a BF pixel, or None if no plan / outside the hull."""

@@ -13,6 +13,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Focal-band exports now include blanks (distributed by Z)
+
+**Motivation / bug.** A user acquired focal bands and was told "no blanks collected" when
+enabling background subtraction. Investigation confirmed the warning was *correct*: the
+per-band export (`_export_one_band`) built its point list only from `band_cells` — every
+target was `kind="cell"`. Blanks were only ever written into the full "Export WITec
+targets…" list, so band-by-band acquisition never collected any blank spectra, and
+background subtraction had nothing to work with.
+
+**Fix + methodological decision (Herb: distribute blanks by Z).** At band-compute time the
+placed blanks (`_state["blank_px"]` → stage µm via the calibration transform) are now
+binned into the **same** focal bands as the cells, by their predicted focus depth. Crucially
+this uses `focal_bands.band_index_field(blank_xy, surface, tol, plan.z0, plan.n_raw_bins)`
+— the cell plan's z0 + raw bins — NOT a fresh `assign_bands`, so a blank's band index
+matches the cells' at that Z (verified: a blank near a cell lands in that cell's bin).
+Blanks are assigned only to bins that actually contain cells (a blank in a cell-less Z-gap
+is never exported, since that band is never acquired). `_export_one_band` appends its band's
+blanks as `blank_NNN` (`kind="blank"`) targets, so the collected WITec result contains blank
+spectra, which flow through `merge_band_results` → `point_spectra` → `mean_blank_spectrum`
+and enable the background-subtraction toggle.
+
+Consequence: each blank is measured once, at the Z of the band it falls in; a band that
+contains no blanks still collects none, so background subtraction only becomes available
+once at least one *acquired* band contained a blank. (Bands already acquired under the old
+cells-only export must be re-exported after a band recompute to pick up their blanks.)
+
+**Verification.** `focal_bands` suite (12 tests) passes; an offscreen check confirmed
+`band_index_field` puts blanks in the same bins as neighboring cells; `py_compile` +
+offscreen import pass. GUI confirmation pending (place blanks → compute bands → export a
+band → its summary shows "+ N blanks", and a reloaded band result enables the toggle).
+
+---
+
 ## 2026-07-05 — Blank-based background subtraction (whole-analysis) + session counters
 
 **Motivation.** The acquisition collects *blank* points (bare substrate / media /
