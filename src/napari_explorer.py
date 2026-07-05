@@ -5066,6 +5066,7 @@ def main():
         laser_power_spin.setDecimals(1)
         laser_power_spin.setSuffix(" mW")
         laser_power_spin.setSpecialValueText("—")        # 0 reads as "unset"
+        laser_power_spin.setValue(15.0)                  # sensible default: 15 mW
         laser_power_spin.setToolTip(
             "Laser power at the sample (provenance for your methods; does NOT "
             "affect the time estimate).")
