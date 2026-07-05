@@ -13,6 +13,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Explore: band-results build runs off the UI thread (responsiveness)
+
+**Motivation.** Loading a newly acquired focal band froze the window for several
+seconds. The cost was the per-cell preprocessing in `analysis_ingest.build_art_from_merged`
+(baseline / smoothing / L2 over every cell's spectra), which runs on *every* band load
+(a band load calls `_set_band_results` → the Explore `autobuild` → `_build_from_band_results`)
+and again on entering Explore. It all ran synchronously on the Qt main thread, so the
+whole app stalled.
+
+**What was implemented (`src/napari_explorer.py`, `_build_from_band_results`).** The
+function was split into a **Qt-free compute half** (`_compute`: `build_art_from_merged`,
+the brightfield overview + contrast percentiles, and the per-cell fluorescence join —
+all pure numpy) and a **Qt apply half** (`_apply`: mode switch, image/scatter/label
+updates, status text). The compute now runs on a `threading.Thread` behind a small
+app-modal "Processing Raman spectra…" busy dialog; the result is marshalled back to the
+main thread via a `QObject`/`Signal` with a `QueuedConnection`, and `_apply` does all
+widget work there. Numpy/scipy release the GIL during the heavy math, so the window
+stays responsive. Rapid successive band loads are coalesced (a re-entrant load sets a
+`pending` flag and the build repeats once when the current one finishes).
+
+**Methodological decision — no data change.** The threading is purely about *where* the
+computation runs; the spectra, preprocessing, per-cell means, FL join, and everything
+downstream are byte-for-byte identical to the previous synchronous path. Only the
+worker touches pure arrays; no widget or pyqtgraph object is accessed off the main
+thread (the usual cause of Qt crashes). Two callers that read `art` on the very next
+line — the Results snapshot (`_compute_results_snapshot`) and Results-mode entry — pass
+`sync=True`, which runs the same compute inline (still behind the busy dialog) so they
+never observe a half-built `art`; if an async build is already in flight, the sync path
+pumps the event loop until it delivers.
+
+**Verification.** `py_compile` + offscreen import pass; the pure suites
+(`test_analysis_ingest`, `test_pointlist_results`, `test_correlation`,
+`test_group_stats`, 44 tests) pass unchanged. Interactive confirmation still needed:
+load a band and check the busy dialog appears and the window stays draggable/responsive
+during processing, and that Results/snapshot still see the data.
+
+---
+
 ## 2026-07-05 — Explore: a Raman refresh keeps the chosen scatter axis (UX)
 
 **Motivation.** When Raman data was already loaded and the user loaded *more* spectra

@@ -12285,13 +12285,71 @@ def main():
                                "or a scatter point to see its spectrum.")
             lbl_status.setStyleSheet("color: black;")
 
-        def _build_from_band_results():
+        # --- Async band-results build -----------------------------------------
+        # The per-cell preprocessing (analysis_ingest.build_art_from_merged) is the
+        # heavy part and runs on EVERY band load (_set_band_results -> autobuild) as
+        # well as on Explore entry — it froze the window for seconds. Run it on a
+        # worker thread behind a small busy dialog so the window stays responsive;
+        # ALL Qt work happens back on the main thread in _apply. Self-contained
+        # because the Explore scope has no access to the Targeting _show_loading.
+        from qtpy.QtCore import (QObject as _ExQObject, Signal as _ExSignal,
+                                 Qt as _QtEx, QRectF as _QRectF)
+
+        class _ExBuildSignals(_ExQObject):
+            done = _ExSignal(object)          # carries the payload dict, or Exception
+
+        _build_busy = {"on": False, "pending": False, "dlg": None, "sig": None}
+
+        def _ex_show_busy(msg):
+            """Small app-modal busy dialog parented to the MAIN window (stable
+            position regardless of which panel is active). Best-effort."""
+            try:
+                from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
+                dlg = _build_busy.get("dlg")
+                if dlg is None:
+                    try:
+                        _parent = viewer.window._qt_window
+                    except Exception:
+                        _parent = None
+                    dlg = QProgressDialog(msg, None, 0, 0, _parent)  # 0,0 = busy
+                    dlg.setWindowTitle("Working")
+                    dlg.setCancelButton(None)
+                    dlg.setMinimumDuration(0)
+                    dlg.setAutoClose(False); dlg.setAutoReset(False)
+                    try:
+                        dlg.setWindowModality(_QtEx.WindowModality.ApplicationModal)
+                    except Exception:
+                        pass
+                    _build_busy["dlg"] = dlg
+                dlg.setLabelText(msg); dlg.show(); dlg.raise_()
+                _QApp.processEvents()         # paint it before the worker starts
+            except Exception:
+                pass
+
+        def _ex_hide_busy():
+            try:
+                dlg = _build_busy.get("dlg")
+                if dlg is not None:
+                    _build_busy["dlg"] = None
+                    dlg.reset(); dlg.close(); dlg.deleteLater()
+            except Exception:
+                pass
+
+        def _build_from_band_results(sync=False):
             """Build `art` from the loaded banded multi-point results — the ACTIVE
             analysis source once band results are loaded. Mirrors _build but sources
             per-cell means + per-point spectra from _state["band_results"] via the
-            pure analysis_ingest helper, and retains per-point in art["point_spectra"]."""
+            pure analysis_ingest helper, and retains per-point in art["point_spectra"].
+            The heavy preprocessing runs on a worker thread (see the async note above);
+            the Qt display update happens on the main thread in _apply.
+
+            `sync=True` runs the compute + apply inline (still behind the busy dialog)
+            so callers that read `art` on the very next line — Results snapshot /
+            Results-mode entry — get a fully-populated `art`. The band-load and
+            Explore-entry paths use the default async build for responsiveness."""
             from preprocess import preprocessor_from_config
             import analysis_ingest as _ai
+            import threading as _threading_bb
             st = _targeting_shared.get("state") or {}
             res = st.get("band_results")
             bf = st.get("bf_img"); labels = st.get("labels")
@@ -12300,77 +12358,148 @@ def main():
                                    "Setup first.")
                 lbl_status.setStyleSheet("color: #b00;")
                 return
-            _set_mode_raman()
-            from qtpy.QtCore import QRectF as _QRectF
-            H, W = int(bf.shape[0]), int(bf.shape[1])
-            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
-            _lv = st.get("bf_base_levels")
-            if _lv:
-                lo, hi = float(_lv[0]), float(_lv[1])
-            else:
-                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
-                if hi <= lo:
-                    hi = lo + 1.0
-            _ex_bf.setOpts(autoDownsample=False)
-            _ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
-            if _ds > 1:
-                _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
-            bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
-            try:
-                out = _ai.build_art_from_merged(
-                    res.cell_ids, res.wavenumbers, res.spectra, res.point_spectra,
-                    res.groups, labels, st.get("um_per_px"),
-                    preprocessor_from_config(cfg))
-            except Exception as exc:
-                lbl_status.setText(f"Band-results ingest error: {exc}")
-                lbl_status.setStyleSheet("color: #b00;"); return
-            art["ids"] = out["ids"]; art["spectra"] = out["spectra"]
-            art["wn"] = out["wn"]; art["xs"] = out["xs"]; art["ys"] = out["ys"]
-            art["area"] = out["area"]; art["area_label"] = out["area_label"]
-            art["point_spectra"] = out["point_spectra"]      # NEW: per-point retained
-            art["gate_group"] = out["gate_group"]
-            art["built_from"] = st.get("band_results_token")
-            # Join per-cell FL readouts (computed in Targeting Setup) onto the Raman
-            # cells BY CELL ID, so the Fluorescence scatter axis works in Raman mode
-            # and Raman-defined Group A/B can be compared against Live/Dead staining.
-            # _set_mode_raman cleared art["fl"] earlier; repopulate it here. A Raman
-            # cell with no FL readout → NaN (dropped from the plot). Mirrors _build_cells.
+            if _build_busy["on"]:
+                if sync:
+                    # A caller needs `art` NOW but an async build is mid-flight for
+                    # the current data — pump the event loop until it delivers (its
+                    # queued _apply runs during processEvents), then return.
+                    from qtpy.QtWidgets import QApplication as _QApp
+                    import time as _time_bb
+                    _guard = 0
+                    while _build_busy["on"] and _guard < 4000:   # ~20 s ceiling
+                        _QApp.processEvents()
+                        _time_bb.sleep(0.005)
+                        _guard += 1
+                    return
+                # Async: remember that the data changed and rebuild once when the
+                # in-flight build finishes (coalesces rapid successive loads).
+                _build_busy["pending"] = True
+                return
+            _build_busy["on"] = True
+            _token = st.get("band_results_token")
+            _umpp = st.get("um_per_px")
             _mcells = st.get("mosaic_cells") or []
-            _fl_by_id = {int(_c["id"]): (_c.get("fl") or {})
-                         for _c in _mcells
-                         if _c.get("id") is not None and _c.get("fl")}
-            _ch_fl = sorted({_k for _fl in _fl_by_id.values() for _k in _fl})
-            if _ch_fl:
-                art["fl"] = {_ch: _np.array(
-                    [_as_float(_fl_by_id.get(int(_id), {}).get(_ch))
-                     for _id in art["ids"]]) for _ch in _ch_fl}
-                _sync_fl_combo(_ch_fl)
-            else:
-                art["fl"] = {}
-            _sel["cid"] = None
-            _groups.clear(); _gated.clear(); _clear_gate()
-            _redraw_bf_fills()
-            _set_selection_outline(set())
-            _spec_curve.setData([], []); _clear_pt_overlay()
-            _apply_spins_to_regions()
-            _recompute_scatter()
-            _nu = int(out.get("n_unmatched", 0))
-            lbl_status.setText(
-                f"{art['ids'].size} cells from band results — click a cell or a "
-                "scatter point to see its spectrum."
-                + (f"  ({_nu} id(s) not in this segmentation — skipped)"
-                   if _nu else ""))
-            lbl_status.setStyleSheet("color: black;")
+            _ex_show_busy("Processing Raman spectra…")
+            sig = _ExBuildSignals()
+            _build_busy["sig"] = sig          # keep a ref so it isn't GC'd mid-run
 
-        def _maybe_autobuild():
+            def _apply(payload):
+                _build_busy["on"] = False
+                _ex_hide_busy()
+                if isinstance(payload, Exception):
+                    lbl_status.setText(f"Band-results ingest error: {payload}")
+                    lbl_status.setStyleSheet("color: #b00;")
+                    if _build_busy.get("pending"):
+                        _build_busy["pending"] = False
+                        _build_from_band_results()
+                    return
+                out = payload["out"]
+                # _set_mode_raman preserves the user's chosen axis on a refresh and
+                # clears art["fl"] (repopulated below from the FL join).
+                _set_mode_raman()
+                _ex_bf.setOpts(autoDownsample=False)
+                _ex_bf.setImage(payload["ov"], levels=(payload["lo"], payload["hi"]),
+                                autoLevels=False)
+                if payload["ds"] > 1:
+                    _ex_bf.setRect(_QRectF(0.0, 0.0, float(payload["W"]),
+                                           float(payload["H"])))
+                bf_plot.getViewBox().setRange(
+                    xRange=(0, payload["W"]), yRange=(0, payload["H"]), padding=0.02)
+                art["ids"] = out["ids"]; art["spectra"] = out["spectra"]
+                art["wn"] = out["wn"]; art["xs"] = out["xs"]; art["ys"] = out["ys"]
+                art["area"] = out["area"]; art["area_label"] = out["area_label"]
+                art["point_spectra"] = out["point_spectra"]   # per-point retained
+                art["gate_group"] = out["gate_group"]
+                art["built_from"] = _token
+                if payload["ch_fl"]:
+                    art["fl"] = payload["fl"]; _sync_fl_combo(payload["ch_fl"])
+                else:
+                    art["fl"] = {}
+                _sel["cid"] = None
+                _groups.clear(); _gated.clear(); _clear_gate()
+                _redraw_bf_fills()
+                _set_selection_outline(set())
+                _spec_curve.setData([], []); _clear_pt_overlay()
+                _apply_spins_to_regions()
+                _recompute_scatter()
+                _nu = int(out.get("n_unmatched", 0))
+                lbl_status.setText(
+                    f"{art['ids'].size} cells from band results — click a cell or a "
+                    "scatter point to see its spectrum."
+                    + (f"  ({_nu} id(s) not in this segmentation — skipped)"
+                       if _nu else ""))
+                lbl_status.setStyleSheet("color: black;")
+                # If more band data arrived mid-build, rebuild once more now.
+                if _build_busy.get("pending"):
+                    _build_busy["pending"] = False
+                    _build_from_band_results()
+
+            try:
+                sig.done.connect(_apply, _QtEx.QueuedConnection)
+            except Exception:
+                sig.done.connect(_apply)
+
+            def _compute():
+                # Qt-FREE heavy half. Only pure numpy/preprocessing here — never
+                # touch a widget or pyqtgraph item (runs on a worker thread when
+                # async). Returns the payload dict, or the Exception on failure.
+                try:
+                    _pre = preprocessor_from_config(cfg)
+                    out = _ai.build_art_from_merged(
+                        res.cell_ids, res.wavenumbers, res.spectra,
+                        res.point_spectra, res.groups, labels, _umpp, _pre)
+                    H, W = int(bf.shape[0]), int(bf.shape[1])
+                    ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+                    ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
+                    _lv = st.get("bf_base_levels")
+                    if _lv:
+                        lo, hi = float(_lv[0]), float(_lv[1])
+                    else:
+                        lo = float(_np.percentile(ov, 2))
+                        hi = float(_np.percentile(ov, 98))
+                        if hi <= lo:
+                            hi = lo + 1.0
+                    # Join per-cell FL readouts (from Targeting Setup) onto the Raman
+                    # cells BY CELL ID, aligned to out["ids"], so the Fluorescence
+                    # scatter axis works in Raman mode. NaN where a cell has no FL.
+                    _fl_by_id = {int(_c["id"]): (_c.get("fl") or {})
+                                 for _c in _mcells
+                                 if _c.get("id") is not None and _c.get("fl")}
+                    _ch_fl = sorted({_k for _fl in _fl_by_id.values() for _k in _fl})
+                    if _ch_fl:
+                        fl = {_ch: _np.array(
+                            [_as_float(_fl_by_id.get(int(_id), {}).get(_ch))
+                             for _id in out["ids"]]) for _ch in _ch_fl}
+                    else:
+                        fl = {}
+                    return {"out": out, "ov": ov, "lo": lo, "hi": hi, "ds": ds,
+                            "H": H, "W": W, "fl": fl, "ch_fl": _ch_fl}
+                except Exception as e:
+                    return e
+
+            if sync:
+                # Inline: block (behind the busy dialog) so `art` is ready on return.
+                _apply(_compute())
+                return
+
+            def _work():
+                sig.done.emit(_compute())
+
+            _threading_bb.Thread(target=_work, daemon=True,
+                                 name="band-build").start()
+
+        def _maybe_autobuild(sync=False):
             """Called when entering Explore: build from the currently loaded
             session/scan if there's data and it hasn't already been built from
-            that same scan. Leaves the panel empty (with a hint) if no data."""
+            that same scan. Leaves the panel empty (with a hint) if no data.
+
+            `sync=True` forces the band-results build to complete before returning
+            (used by callers that read `art` immediately, e.g. Results snapshot /
+            Results-mode entry); the default is the responsive async build."""
             st = _targeting_shared.get("state") or {}
             if st.get("band_results") is not None:     # active source; wins over scan
                 if st.get("band_results_token") != art.get("built_from"):
-                    _build_from_band_results()
+                    _build_from_band_results(sync=sync)
                 return
             scan = st.get("scan_path")
             if scan:
@@ -12482,7 +12611,7 @@ def main():
         ab = _explore_ops.get("autobuild")
         if ab:
             try:
-                ab()
+                ab(sync=True)   # need `art` populated on the next line
             except Exception:
                 pass
         art = _explore_ops.get("get_art", lambda: None)()
@@ -12877,10 +13006,11 @@ def main():
         for d in _analysis_windows:
             d.setVisible(False)
         # Results reads the Explore tab's `art`; make sure it's built first.
+        # sync=True so a just-loaded band is fully processed before Results builds.
         _open_explore_window()
         ab = _explore_ops.get("autobuild")
         if ab:
-            ab()
+            ab(sync=True)
         central = _open_results_window(rebuild=True)
         _show_central_override(central)
         _ro_rs = _targeting_shared.get("reapply_results_orient")
