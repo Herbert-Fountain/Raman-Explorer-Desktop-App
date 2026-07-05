@@ -159,3 +159,48 @@ def read_pointlist_result(path, *, laser_nm: float = 532.0):
     wn = witec_nm_to_shift(axis, laser_nm) if unit0.startswith("nm") else axis
     names_spec = {name: cols[:, j].astype(float) for j, name in enumerate(names)}
     return names_spec, wn
+
+
+def write_merged_npz(res: MergedResult, path) -> None:
+    """Serialize a MergedResult to a ``.npz`` — per-cell means, wavenumbers, ids,
+    the gate ``groups``, and the flattened per-point spectra — that
+    :func:`read_merged_npz` round-trips. Lets a saved session rehydrate the banded
+    analysis on reopen (parallel to how the pilot scan file round-trips)."""
+    pc, psub, prows = [], [], []
+    for (kind, cid), subs in (res.point_spectra or {}).items():
+        if kind != "cell":
+            continue
+        for s in sorted(subs.keys()):
+            pc.append(int(cid)); psub.append(int(s))
+            prows.append(np.asarray(subs[s], dtype=float))
+    kw = dict(spectra=np.asarray(res.spectra), cell_ids=np.asarray(res.cell_ids),
+              wavenumbers=np.asarray(res.wavenumbers))
+    if res.groups:
+        kw["group_cell_ids"] = np.asarray([int(c) for c in res.groups], dtype=int)
+        kw["group_labels"] = np.asarray([str(res.groups[c]) for c in res.groups])
+    if prows:
+        kw["point_cell_ids"] = np.asarray(pc, dtype=int)
+        kw["point_sub"] = np.asarray(psub, dtype=int)
+        kw["point_spectra"] = np.stack(prows)
+    np.savez(path, **kw)
+
+
+def read_merged_npz(path) -> MergedResult:
+    """Inverse of :func:`write_merged_npz` → a MergedResult (per-cell means,
+    per-point spectra keyed ``('cell', id)->{sub: spec}``, and gate groups)."""
+    d = np.load(path, allow_pickle=False)
+    groups = {}
+    if "group_cell_ids" in d and "group_labels" in d:
+        groups = {int(c): str(l)
+                  for c, l in zip(d["group_cell_ids"], d["group_labels"])}
+    point_spectra: dict = {}
+    if all(k in d for k in ("point_cell_ids", "point_sub", "point_spectra")):
+        for cid, sub, row in zip(d["point_cell_ids"], d["point_sub"],
+                                 d["point_spectra"]):
+            point_spectra.setdefault(("cell", int(cid)), {})[int(sub)] = \
+                np.asarray(row, dtype=float)
+    return MergedResult(
+        spectra=np.asarray(d["spectra"], dtype=float),
+        wavenumbers=np.asarray(d["wavenumbers"], dtype=float),
+        cell_ids=np.asarray(d["cell_ids"], dtype=int),
+        groups=groups, point_spectra=point_spectra)

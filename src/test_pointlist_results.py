@@ -138,3 +138,24 @@ def test_merge_injected_reader_ignores_laser_nm():
     band = ({"c1_p0": np.array([5.0, 5.0])}, wn)
     res = plr.merge_band_results(["A"], reader=lambda p: band, laser_nm=785.0)
     np.testing.assert_allclose(res.wavenumbers, [1.0, 2.0])
+
+
+def test_merged_npz_roundtrip(tmp_path):
+    wn = np.linspace(600, 1800, 4)
+    res = plr.MergedResult(
+        spectra=np.array([[1., 2, 3, 4], [5, 6, 7, 8]]), wavenumbers=wn,
+        cell_ids=np.array([10, 20]),
+        groups={10: "live", 20: "dead"},
+        point_spectra={("cell", 10): {0: np.ones(4), 1: np.full(4, 2.0)},
+                       ("cell", 20): {0: np.full(4, 3.0)},
+                       ("blank", 7): {0: np.full(4, 9.0)}})
+    p = tmp_path / "merged_per_cell_spectra.npz"
+    plr.write_merged_npz(res, str(p))
+    r = plr.read_merged_npz(str(p))
+    assert r.cell_ids.tolist() == [10, 20]
+    assert r.wavenumbers.tolist() == wn.tolist()
+    assert r.spectra.tolist() == res.spectra.tolist()
+    assert r.groups == {10: "live", 20: "dead"}
+    assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20)}  # blank dropped
+    assert r.point_spectra[("cell", 10)][1].tolist() == [2., 2, 2, 2]
+    assert r.point_spectra[("cell", 20)][0].tolist() == [3., 3, 3, 3]

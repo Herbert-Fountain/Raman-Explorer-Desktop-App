@@ -57,6 +57,13 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     ids = cell_ids[keep].astype(int)
     means_raw = spectra[keep]
 
+    if ids.size == 0:                      # nothing matched this segmentation
+        wn0 = np.asarray(wavenumbers, dtype=float)
+        return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size)),
+                "xs": np.zeros(0), "ys": np.zeros(0), "area": np.zeros(0),
+                "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
+                "point_spectra": {}, "gate_group": {}, "n_unmatched": n_unmatched}
+
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
     proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=float)

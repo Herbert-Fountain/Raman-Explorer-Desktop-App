@@ -13,6 +13,66 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Banded multi-point results wired into the analysis engine
+
+**Motivation.** The app had two disconnected spectral pipelines: the analysis
+engine (`art` → Explore/Results scatter, gating, clustering, heatmap, per-cell
+viewer) was driven only by a single **WITec area-scan file** (`_parse_scan`, used
+for the *pilot* study), while the **banded multi-point acquisition** (`Load band
+results` → `merge_band_results`) dead-ended in an unread `_state["targeted"]` and
+dropped the per-point spectra. So the current multi-point-per-cell data could not be
+explored or analyzed in the app at all. This connects it — the first foundation
+piece for the planned live/dead statistics, intracellular maps, and ML.
+
+**What.** A pure, unit-tested adapter `analysis_ingest.build_art_from_merged` maps a
+`MergedResult` (+ segmentation label mask + µm/px + the configured preprocessor)
+into the analysis `art` arrays. Loading band results now stashes the result in
+shared state and makes it the **active analysis source** (precedence over the legacy
+pilot scan in `_maybe_autobuild`); `_build_from_band_results` populates `art` from
+the adapter. Per-point spectra are retained in a **new** `art["point_spectra"]` key
+(+ `art["gate_group"]` for the acquisition FL-gate label), exposed via
+`_explore_ops["get_point_spectra"]`; `art["spectra"]` keeps its one-row-per-cell
+shape so every existing consumer is untouched. Proof-of-life: the per-cell spectrum
+viewer overlays the selected cell's individual point spectra (faint) behind the bold
+per-cell mean. The merged result (per-cell + per-point + gate groups) round-trips
+through `merged_per_cell_spectra.npz` (`pointlist_results.write_merged_npz` /
+`read_merged_npz`), and the session records that npz path so **reopening a session
+rehydrates the banded analysis** rather than silently reverting to the empty
+cell/FL plot. The pilot area-scan path is left intact but tagged `REMOVE-LATER`.
+
+**Methodological decisions (affect the quantitative spectra).**
+- **Preprocessing consistency.** Per-cell means and per-point spectra pass through
+  the *same* configured pipeline (despike→crop→baseline→denoise→normalize): the
+  preprocessor is fit on the per-cell means (which sets the wavenumber crop /
+  kept-indices), and the per-point spectra are `transform`-ed on that same fitted
+  instance, so both share identical axis + parameters.
+- **Per-cell = preprocessed mean; per-point = preprocessed individuals.** The
+  per-cell spectrum is `preprocess(mean(raw points))` (the merge means the raw
+  points), whereas `point_spectra` is `preprocess(each raw point)`. Because
+  preprocessing is non-linear (baseline/normalization), the mean of the per-point
+  curves need not equal the per-cell curve; both are legitimate, from one pipeline,
+  and downstream statistics must treat them as such.
+- **Cell-id join validity.** The export named points `c{mosaic_id}`, so merged
+  `cell_ids` are the segmentation label ids — valid only for the *same segmentation
+  run*. Any id absent from the current label mask is dropped and reported
+  (`n_unmatched`), never silently mismatched.
+
+**Verification.** `src/test_analysis_ingest.py` (pytest, 7 tests): id/spectra/wn
+alignment, unmatched-id drop + count, all-unmatched clean-empty, centroid + area
+(px² vs µm²), per-point retention (cells only, transformed), a real-preprocessor
+crop test (per-cell + per-point cropped to the same axis), gate-group passthrough;
+plus a `write_merged_npz`/`read_merged_npz` round-trip test. napari wiring
+`py_compile`-checked, the pyqtgraph overlay verified offscreen, and the whole change
+adversarially reviewed — the review's six confirmed findings (all minor/nit) were
+fixed here: per-point overlay now cleared on every spectrum-blank path (no lingering
+traces), a collision-resistant rebuild token (paths + mtimes), session
+rehydration of the analysis, clean empty-state on all-unmatched, and the legacy
+build paths null the per-point keys. GUI behaviour left for manual confirmation
+(load band results → Explore shows the cells + spectra; click a cell → per-point
+overlay; reopen the session → analysis restored).
+
+---
+
 ## 2026-07-05 — Pinned dependencies for reproducibility (`requirements.txt`)
 
 **Motivation.** The repository backs up source only; until now the exact library

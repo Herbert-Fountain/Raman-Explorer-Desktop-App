@@ -94,3 +94,37 @@ def test_gate_group_passthrough():
     art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["gate_group"] == {1: "live", 2: "dead"}
+
+
+def test_all_unmatched_returns_clean_empty_art():
+    # neither id is in the label mask (which has 1, 2) → clean empty, no crash.
+    ids = np.array([98, 99])
+    wn = np.linspace(600, 1800, 4)
+    spectra = np.array([[1.] * 4, [2.] * 4])
+    ps = {("cell", 98): {0: np.ones(4)}}
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, {}, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    assert art["ids"].size == 0
+    assert art["n_unmatched"] == 2
+    assert art["spectra"].shape == (0, wn.size)
+    assert art["point_spectra"] == {} and art["gate_group"] == {}
+
+
+def test_real_preprocessor_crop_applies_to_cells_and_points():
+    # Uses the REAL RamanPreprocessor with only crop enabled: both the per-cell
+    # means and the per-point spectra must be cropped to the same wavenumber axis.
+    from preprocess import RamanPreprocessor
+    wn = np.linspace(300.0, 3200.0, 30)
+    spectra = np.array([[float(c)] * 30 for c in (1, 2)], dtype=float)
+    ps = {("cell", 1): {0: np.arange(30, dtype=float)},
+          ("cell", 2): {0: np.arange(30, dtype=float)}}
+    pre = RamanPreprocessor(crop_enabled=True, crop_range=(600.0, 1800.0),
+                            despike_enabled=False, baseline_enabled=False,
+                            denoise_enabled=False, normalize_enabled=False)
+    art = ai.build_art_from_merged(np.array([1, 2]), wn, spectra, ps, {}, _labels(),
+                                   um_per_px=None, preprocessor=pre)
+    n = art["wn"].size
+    assert 0 < n < 30                                    # crop dropped edge points
+    assert art["wn"][0] >= 600.0 and art["wn"][-1] <= 1800.0
+    assert art["spectra"].shape == (2, n)               # per-cell cropped
+    assert art["point_spectra"][1][0].shape == (n,)     # per-point cropped too

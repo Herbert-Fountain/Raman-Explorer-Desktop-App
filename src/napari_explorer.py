@@ -4916,9 +4916,17 @@ def main():
             # old dead _state["targeted"]). Explore's _maybe_autobuild builds `art`
             # from this — band results take precedence over the legacy pilot scan.
             _state["band_results"] = res
+            # Token includes full paths + mtimes + cell count so a re-acquisition to
+            # the SAME filenames still changes the token → forces a rebuild (a
+            # basename+count token could collide and silently show stale spectra).
+            _tok_parts = []
+            for _p in sorted(str(x) for x in paths):
+                try:
+                    _tok_parts.append(f"{_p}:{_osld.path.getmtime(_p):.0f}")
+                except Exception:
+                    _tok_parts.append(_p)
             _state["band_results_token"] = (
-                f"bandresults:{_osld.path.basename(list(paths)[0])}:"
-                f"{res.spectra.shape[0]}")
+                f"bandresults:{'|'.join(_tok_parts)}:{res.spectra.shape[0]}")
             _ab = _explore_ops.get("autobuild")   # refresh Explore if already built
             if _ab:
                 try:
@@ -4927,23 +4935,9 @@ def main():
                     pass
             try:
                 _outdir = _osld.path.dirname(list(paths)[0]) or "."
-                # Flatten per-point spectra so the npz round-trips the full data.
-                _pc, _psub, _prows = [], [], []
-                for (_knd, _cid), _subs in (res.point_spectra or {}).items():
-                    if _knd != "cell":
-                        continue
-                    for _s in sorted(_subs.keys()):
-                        _pc.append(int(_cid)); _psub.append(int(_s))
-                        _prows.append(_npld.asarray(_subs[_s], dtype=float))
-                _savez_kw = dict(spectra=res.spectra, wavenumbers=res.wavenumbers,
-                                 cell_ids=res.cell_ids)
-                if _prows:
-                    _savez_kw.update(point_cell_ids=_npld.asarray(_pc, dtype=int),
-                                     point_sub=_npld.asarray(_psub, dtype=int),
-                                     point_spectra=_npld.stack(_prows))
-                _npld.savez(
-                    _osld.path.join(_outdir, "merged_per_cell_spectra.npz"),
-                    **_savez_kw)
+                _npz_path = _osld.path.join(_outdir, "merged_per_cell_spectra.npz")
+                _plr.write_merged_npz(res, _npz_path)   # per-cell + per-point + groups
+                _state["band_results_npz"] = _npz_path  # session re-hydrates from this
             except Exception as _e:
                 return (f"Loaded {res.spectra.shape[0]} cells but npz save "
                         f"failed: {_e}")
@@ -8158,6 +8152,13 @@ def main():
                 "focal_band_tolerance_um": float(band_tol_spin.value()),
                 "focal_bands_computed": _state.get("band_plan") is not None,
                 "show_bands": bool(chk_show_bands.isChecked()),
+                # Banded analysis source: reference the merged npz so a reopened
+                # session rehydrates the Explore/Results Raman analysis (the npz
+                # lives in the output dir, not the bundle; None if it moved away).
+                "band_results_npz": (
+                    _state.get("band_results_npz")
+                    if (_state.get("band_results_npz")
+                        and _os.path.exists(_state["band_results_npz"])) else None),
                 # Sample-point preview cache (current-N layer only, signature-tagged)
                 # so a reopened session shows the preview without recomputing it.
                 "sample_pts_cache": _sample_pts_blob,
@@ -8694,6 +8695,22 @@ def main():
 
             # 15. Display settings
             _disp = manifest.get("display") or {}
+            # Rehydrate the banded analysis source from its merged npz (if it still
+            # exists on disk), so reopening a session restores the Raman analysis
+            # instead of silently falling back to the empty cell/FL dot plot. The
+            # actual art build happens on Explore entry (labels are restored by then).
+            _brn = _disp.get("band_results_npz")
+            if _brn and _os.path.exists(_brn):
+                try:
+                    import pointlist_results as _plr_r
+                    _res_r = _plr_r.read_merged_npz(_brn)
+                    _state["band_results"] = _res_r
+                    _state["band_results_npz"] = _brn
+                    _state["band_results_token"] = (
+                        f"bandresults:restored:{_brn}:{_res_r.spectra.shape[0]}")
+                except Exception as _bre:
+                    print(f"[session] band-results rehydrate skipped: {_bre}",
+                          flush=True)
             # Sample-point preview cache: repopulate ONLY if the persisted geometry
             # still matches the loaded segmentation (deserialize guards by signature
             # and returns {} on absence / mismatch / malformed data → lazy recompute,
@@ -9671,6 +9688,14 @@ def main():
         _spec_curve = spec_plot.plot([], [], pen=_pg.mkPen((30, 30, 30), width=2))
         _spec_curve.setZValue(10)         # per-cell mean stays on top of the overlay
         _pt_curves = []                   # per-point overlay pool (banded data only)
+
+        def _clear_pt_overlay():
+            """Remove the per-point overlay curves from spec_plot. Called wherever
+            the spectrum is blanked so the faint traces never linger after a rebuild
+            / gate / axis change (they otherwise self-heal only on the next click)."""
+            for _cv in _pt_curves:
+                spec_plot.removeItem(_cv)
+            _pt_curves.clear()
         _regA = _pg.LinearRegionItem(brush=(255, 165, 0, 45), movable=True)
         _regB = _pg.LinearRegionItem(brush=(90, 150, 255, 45), movable=True)
         _regA.setZValue(-5); _regB.setZValue(-5)
@@ -10133,7 +10158,7 @@ def main():
             _axis_state[which] = key
             # Axis units changed → an existing gate / selection no longer maps.
             _clear_gate(); _gated.clear(); _sel["cid"] = None
-            _set_selection_outline(set()); _spec_curve.setData([], [])
+            _set_selection_outline(set()); _spec_curve.setData([], []); _clear_pt_overlay()
             _recompute_scatter()
             # Update the threshold gate FIRST so a leftover line (from the previous
             # axes, e.g. still sitting at a large FL value) can't pollute the view
@@ -10305,9 +10330,7 @@ def main():
             i = int(idx[0])
             _gated.clear()                 # single-click selection overrides a gate
             _sel["cid"] = int(cid)
-            for _cv in _pt_curves:         # clear any previous per-point overlay
-                spec_plot.removeItem(_cv)
-            _pt_curves.clear()
+            _clear_pt_overlay()            # clear any previous per-point overlay
             if art.get("spectra") is not None:
                 _spec_curve.setData(art["wn"], art["spectra"][i])
                 # Overlay this cell's individual point spectra (banded data only):
@@ -10325,7 +10348,7 @@ def main():
                             pen=_pg.mkPen(_pal[_k % len(_pal)] + (110,), width=1))
                         _pt_curves.append(_cv)
             else:
-                _spec_curve.setData([], [])    # cell mode: no Raman spectrum
+                _spec_curve.setData([], []); _clear_pt_overlay()    # cell mode: no Raman spectrum
             _set_selection_outline({int(cid)})
             _recompute_scatter()           # recolors the selected dot cyan
 
@@ -10366,7 +10389,7 @@ def main():
             _gated.clear()
             _gated.update(int(c) for c in _np.asarray(art["ids"])[inside])
             _sel["cid"] = None
-            _spec_curve.setData([], [])
+            _spec_curve.setData([], []); _clear_pt_overlay()
             _highlight_gated()
             lbl_status.setText(f"Gate: {len(_gated)} cells selected.")
             lbl_status.setStyleSheet("color: black;")
@@ -10426,7 +10449,7 @@ def main():
         def _clear_selection():
             _gated.clear(); _sel["cid"] = None
             _set_selection_outline(set())
-            _spec_curve.setData([], [])
+            _spec_curve.setData([], []); _clear_pt_overlay()
             _recompute_scatter()           # reset dot colors
 
         def _set_group(g):
@@ -10660,6 +10683,7 @@ def main():
             # Token includes the FL channel set so returning here AFTER computing
             # readouts (cell count unchanged) still triggers a rebuild.
             art["built_from"] = f"cells:{len(cells)}:{','.join(ch_names)}"
+            art["point_spectra"] = None; art["gate_group"] = None   # no per-point here
             _sync_fl_combo(ch_names)
             _axis_state["x"] = "cell_area"
             _axis_state["y"] = "fluor"
@@ -10669,7 +10693,7 @@ def main():
             _set_selection_outline(set())
             _exb = (st.get("blank_px") or [])   # show last/restored blank spots
             _ex_blanks.setData([x for x, y in _exb], [y for x, y in _exb])
-            _spec_curve.setData([], [])
+            _spec_curve.setData([], []); _clear_pt_overlay()
             _redraw_bf_fills()
             _recompute_scatter()
             if not ch_names:
@@ -10896,10 +10920,11 @@ def main():
 
             _sel["cid"] = None
             art["built_from"] = scan
+            art["point_spectra"] = None; art["gate_group"] = None   # area-scan: no per-point
             _groups.clear(); _gated.clear(); _clear_gate()
             _redraw_bf_fills()
             _set_selection_outline(set())
-            _spec_curve.setData([], [])
+            _spec_curve.setData([], []); _clear_pt_overlay()
             _apply_spins_to_regions()
             _recompute_scatter()
             lbl_status.setText(f"{art['ids'].size} measured cells — click a cell "
@@ -10956,7 +10981,7 @@ def main():
             _groups.clear(); _gated.clear(); _clear_gate()
             _redraw_bf_fills()
             _set_selection_outline(set())
-            _spec_curve.setData([], [])
+            _spec_curve.setData([], []); _clear_pt_overlay()
             _apply_spins_to_regions()
             _recompute_scatter()
             _nu = int(out.get("n_unmatched", 0))
