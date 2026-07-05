@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Repaint the green measured-cell coverage on session reopen
+
+**Motivation.** After the band-results bundling fix, a reopened session correctly
+held the acquired Raman data, but the measured cells no longer rendered with their
+green footprint fill — the visual cue that a cell has real Raman data. This read as
+"the data didn't persist," which (reassuringly) it did.
+
+**Root cause (confirmed by tracing + parallel review).** The green fill is the
+coverage overlay (`_coverage_item`, status 1 = measured = green), drawn only by
+`_show_coverage_image`. That call happens live in `_load_band_result` (per-band
+collection) and `_apply_scan_from_path` (scan load). On session reopen,
+`_apply_session` restores `_state["measured_ids"]` and refreshes the *band* overlay
+(`_refresh_band_overlay`), but never calls `_show_coverage_image` — so the measured
+state was present but never repainted. Purely a rendering gap: the data
+(`measured_ids` and the bundled `band_results`) round-tripped intact.
+
+**What.** After the focal-band restore in `_apply_session`, if `labels` and a
+non-empty restored `measured_ids` exist, repaint the coverage overlay
+(`_show_coverage_image(labels, measured_ids, target, present)` + `setVisible(True)`),
+using the recomputed band plan's cells as the targeted set (empty when no plan).
+Mirrors the live draw in `_load_band_result`, guarded so a failure only skips the
+repaint.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` passes. The parallel
+review independently confirmed (a) `band_results` restores correctly from the bundle,
+(b) `measured_ids` is saved + restored, and (c) the missing `_show_coverage_image`
+call in `_apply_session` was the sole cause of the non-green cells. Interactive
+reopen to be confirmed by Herb.
+
+---
+
 ## 2026-07-05 — Bundle acquired Raman data INTO the session (data-loss fix)
 
 **Motivation.** Reopening a saved session showed no acquired Raman data: the

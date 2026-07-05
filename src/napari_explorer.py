@@ -9245,6 +9245,27 @@ def main():
             except Exception as _fbe:
                 print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
 
+            # Re-render the GREEN coverage fill for measured cells. measured_ids is
+            # restored above, but the coverage overlay is only drawn live by
+            # _load_band_result / _apply_scan_from_path — neither runs on reopen — so
+            # without this the acquired (measured) cells come back NON-green even
+            # though the data (measured_ids + the bundled band_results) is fully
+            # intact. Mirrors the live coverage draw in _load_band_result.
+            try:
+                _labels_cov = _state.get("labels")
+                _meas_cov = _state.get("measured_ids") or set()
+                if _labels_cov is not None and _meas_cov:
+                    _bp_cov = _state.get("band_plan")
+                    _present_cov = {int(v) for v in _np.unique(_labels_cov)
+                                    if v != 0}
+                    _target_cov = (set(int(k) for k in _bp_cov["cell_band"].keys())
+                                   if _bp_cov else set())
+                    _show_coverage_image(_labels_cov, _meas_cov, _target_cov,
+                                         _present_cov)
+                    _coverage_item.setVisible(True)
+            except Exception as _cove:
+                print(f"[session] coverage redraw skipped: {_cove}", flush=True)
+
             _refresh_readouts_indicator()
             try:
                 _refresh_fit_accuracy()   # coords set via setText (no signal)
