@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Stable blank identifiers (so per-band exports never collide on a blank number) + Heatmap sort trimmed
+
+**Motivation.** Two requests. (1) Herb asked whether blank (background-point) naming needs
+to stay fixed. It does: the collected results re-identify blanks by the number in their
+name — `pointlist_results` parses `blank_(\d+)` and the per-band merge dedups on
+`(kind, id)` **first-wins**. Blank names were derived from the blank's *list position*, so
+removing a blank between per-band exports renumbered the later blanks; two physically-
+different blanks could then collide on one number and one blank's background spectrum would
+be silently dropped at merge — a data-integrity risk in exactly the "adjust blanks between
+bands" workflow. (2) He asked to trim the Heatmap "Sort rows by" menu to just fluorescence.
+
+**What changed.**
+- New pure, unit-tested module `src/blank_ids.py` (5 tests) manages a monotonic id per
+  blank: `assign_fresh`, `add_one`, `remove_at` (survivors keep their id), `synced`
+  (self-healing pad/truncate). Ids are never reused (a retired id — possibly already
+  exported/acquired — never comes back).
+- The app keeps `_state["blank_ids"]` **parallel** to the placed blanks plus a monotonic
+  `_state["blank_seq"]`, updated at every mutation (place / remove / auto-pick / clear).
+  Both WITec export paths (`_export_one_band` per-band, and `_build_blank_targets` for the
+  whole-list export) now name each blank `blank_{stable_id:03d}`, and the ids **persist in
+  the session** (`blank_ids.json` / `blank_seq.json`; old sessions synthesize 1..N on
+  restore). `_live_band_blanks` now returns `{band_idx: [(id, x_um, y_um, in_hull)]}`.
+- Heatmap "Sort rows by" now offers only *Acquisition order* + *Fluorescence: …*
+  (Cell Area / Band A/B mean removed from the menu; `_var_values` still supports them if
+  re-added later).
+
+**Methodological / data-integrity note.** This does not change any coordinate, spectrum, or
+which blanks are exported — only the **name** each blank carries, making it stable and
+unique per physical blank across per-band exports so the downstream merge never conflates
+two blanks. It removes a silent background-spectrum-loss failure mode.
+
+**Verification.** 5 new `blank_ids` unit tests (incl. the remove-then-add no-reuse
+invariant) + full suite 288 passed (10 pre-existing headless-OpenGL errors unrelated);
+compile + offscreen import clean. A 4-lens adversarial review (sync invariant / naming
+collision / session round-trip / regression) found one nit — a session saved with the
+blanks *cleared* persisted `blank_seq` but never re-applied it (the restore was gated on
+`blank_px`), so after a fresh restart the counter could restart at 1 — now **fixed** by
+restoring the counter independently (kept monotonic via `max`).
+
+---
+
 ## 2026-07-05 — Heatmap: label the two colorbars (Raman intensity vs the sort variable)
 
 **Motivation.** The Heatmap tab shows two colorbars and it wasn't clear they describe

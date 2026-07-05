@@ -3432,8 +3432,9 @@ def main():
         _art0 = (_explore_ops.get("get_art", lambda: None)() or {})
         for _ch in ((_art0.get("fl") or {}).keys()):
             sort_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
-        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
-            sort_combo.addItem(_vn, _vn)
+        # Sort-by is intentionally limited to acquisition order + fluorescence for now
+        # (Herb's request). Cell Area / Band A/B mean are still handled by _var_values
+        # if re-added here later, but are kept off the menu to reduce clutter.
         # Direction as an explicit current-STATE label ("Currently: highest at top")
         # plus a separate "Flip" ACTION button — so it's never ambiguous whether the
         # control shows the present arrangement or what a click would switch to.
@@ -7735,15 +7736,24 @@ def main():
             # blank spectra and background subtraction becomes available.
             band_blanks = {}
             _blank_stg = []
+            _blank_ids_snap = []
             _bpx = _state.get("blank_px") or []
             if _bpx:
                 try:
+                    import blank_ids as _bid_c
                     from registration import apply_similarity as _apsim_bk
                     _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
                     _bpix = _np.array([[bx / _fac, by / _fac] for bx, by in _bpx],
                                       dtype=float)
                     _bstg = _apsim_bk(transform, _bpix)
                     _blank_stg = _bstg.tolist()
+                    # Stable id per blank, snapshotted alongside blank_stg so the export
+                    # fallback path can still name blanks by id (parallel to _blank_stg).
+                    _bids_c, _bseq_c = _bid_c.synced(
+                        _state.get("blank_ids") or [], len(_bpx),
+                        int(_state.get("blank_seq", 0)))
+                    _state["blank_ids"] = _bids_c; _state["blank_seq"] = _bseq_c
+                    _blank_ids_snap = list(_bids_c)
                     _bb_idx, _bb_inh = _fbx.band_index_field(
                         _bstg, surf, tol, float(plan.z_min_um), int(plan.n_raw_bins))
                     # Bin every blank by its Z into the cell-bearing bands, INCLUDING
@@ -7812,6 +7822,7 @@ def main():
                 "cell_group": cell_group,               # cell_id -> gate label
                 "band_blanks": band_blanks,             # band_idx -> [blank idx]
                 "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
+                "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
             }
             _state["band_field"] = None      # invalidate cached overlay field
             _state["band_fill_rgba"] = None  # + the cached smoothed fill
@@ -7820,34 +7831,44 @@ def main():
                           f"{len(plan.extrapolated_indices)} cells outside hull")
 
         def _live_band_blanks(bp):
-            """Re-bin the CURRENT placed blanks (``_state['blank_px']``) into the stored
-            band plan and return ``(band_blanks {band_idx:[blank_idx]}, blank_stg
-            [[x_um, y_um], …] by blank idx)``.
+            """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the
+            CURRENT placed blanks, re-binned into the stored band plan at call time so
+            blanks added AFTER Compute Bands are exported (the ``band_blanks``/
+            ``blank_stg`` in ``bp`` are only the compute-time snapshot). The stored plan
+            geometry (z0, n_raw_bins, transform, surface, tolerance, band_cells) does NOT
+            depend on the blank set, so re-binning keeps the blank band indices consistent
+            with the cells'.
 
-            Computed LIVE at call time — the ``band_blanks`` / ``blank_stg`` in ``bp``
-            are only the compute-time snapshot, so blanks placed AFTER Compute Bands
-            would be missing from any export that trusted the snapshot (the bug this
-            fixes). The stored plan geometry (z0, n_raw_bins, transform, surface,
-            tolerance, band_cells) does NOT depend on the blank set, so re-binning the
-            live blanks against it keeps the blank band indices consistent with the
-            cells'.
-
-            Returns ``(band_blanks, blank_stg, blank_in_hull)`` where ``blank_in_hull``
-            is a per-blank bool list (True = measured Z, False = out-of-hull /
-            extrapolated) aligned to ``blank_stg`` — so export can warn about
-            extrapolated blanks the same way band-compute does — or ``None`` on the
-            fallback path (the compute-time snapshot carries no hull info). On error it
-            FALLS BACK to bp's compute-time snapshot (never returns fewer blanks than the
-            old snapshot-only path, and never raises into export)."""
+            ``blank_id`` is the STABLE per-blank id (``_state['blank_ids']``, kept parallel
+            to the placed blanks) so per-band exports never collide on a blank number even
+            when blanks are removed between exports; ``in_hull`` False marks a blank binned
+            by extrapolated Z (so export can warn). On any error it FALLS BACK to bp's
+            compute-time snapshot (never fewer blanks than the old snapshot-only path;
+            never raises into export)."""
             import numpy as _np_lb
+            import blank_ids as _bid_lb
             import focal_bands as _fbx_lb
-            _snap = (bp.get("band_blanks") or {}, bp.get("blank_stg") or [], None)
+
+            def _from_snapshot():
+                _bb = bp.get("band_blanks") or {}
+                _stg = bp.get("blank_stg") or []
+                _sids = bp.get("blank_ids_snap") or []
+                out = {}
+                for _bidx, _poss in _bb.items():
+                    lst = []
+                    for _p in _poss:
+                        if 0 <= int(_p) < len(_stg):
+                            _x, _y = _stg[int(_p)]
+                            _id = _sids[int(_p)] if int(_p) < len(_sids) else int(_p) + 1
+                            lst.append((int(_id), float(_x), float(_y), True))
+                    if lst:
+                        out[int(_bidx)] = lst
+                return out
+
             _bpx = _state.get("blank_px") or []
             if not _bpx:
-                # No blanks currently placed. If the user removed them since compute,
-                # exporting none is correct; the snapshot is empty too in the normal
-                # case, so return empty (do not resurrect removed blanks).
-                return {}, [], []
+                # No blanks currently placed (removed since compute) → export none.
+                return {}
             try:
                 from registration import apply_similarity as _apsim_lb
                 _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
@@ -7857,13 +7878,24 @@ def main():
                 _bb_idx, _bb_inh = _fbx_lb.band_index_field(
                     _bstg, bp["surface"], float(bp["tolerance_um"]),
                     float(bp["z0_um"]), int(bp["n_raw_bins"]))
+                # Stable id per position (self-healing any length drift vs blank_px).
+                _ids, _seq = _bid_lb.synced(_state.get("blank_ids") or [], len(_bpx),
+                                            int(_state.get("blank_seq", 0)))
+                _state["blank_ids"] = _ids; _state["blank_seq"] = _seq
                 _bb, _ = _fbx_lb.bin_blanks_to_bands(
                     _bb_idx, _bb_inh, bp.get("band_cells") or {})
-                return _bb, _bstg.tolist(), _np_lb.asarray(_bb_inh, dtype=bool).tolist()
+                _stgl = _bstg.tolist()
+                out = {}
+                for _bidx, _poss in _bb.items():
+                    out[int(_bidx)] = [
+                        (int(_ids[_p]) if _p < len(_ids) else int(_p) + 1,
+                         float(_stgl[_p][0]), float(_stgl[_p][1]), bool(_bb_inh[_p]))
+                        for _p in _poss]
+                return out
             except Exception as _lbe:
                 _log(f"[bands] live blank re-bin failed ({_lbe}); using the "
                      "compute-time blank snapshot instead.", color="orange")
-                return _snap
+                return _from_snapshot()
 
         def _export_one_band(band_idx):
             """Write band `band_idx`'s cells as a WITec point-list CSV next to the
@@ -7911,19 +7943,15 @@ def main():
             # points → enables background subtraction. Re-binned LIVE from the current
             # placed blanks (_live_band_blanks), NOT bp's compute-time snapshot, so
             # blanks added AFTER Compute Bands are included in the export.
-            _bb_live, _bstg, _binh = _live_band_blanks(bp)
-            _bblanks = _bb_live.get(int(band_idx), [])
+            _band_blanks = _live_band_blanks(bp).get(int(band_idx), [])
             _nbk = 0; _n_out = 0
-            for _bi in _bblanks:
-                if 0 <= int(_bi) < len(_bstg):
-                    _bx, _by = _bstg[int(_bi)]
-                    tgts.append(_TP(name=f"blank_{int(_bi) + 1:03d}",
-                                    x_um=float(_bx), y_um=float(_by),
-                                    kind="blank", source_label=0))
-                    _nbk += 1
-                    if (_binh is not None and int(_bi) < len(_binh)
-                            and not _binh[int(_bi)]):
-                        _n_out += 1
+            for (_bid_, _bx, _by, _inh) in _band_blanks:
+                tgts.append(_TP(name=f"blank_{int(_bid_):03d}",
+                                x_um=float(_bx), y_um=float(_by),
+                                kind="blank", source_label=0))
+                _nbk += 1
+                if not _inh:
+                    _n_out += 1
             # Same visibility as band-compute: warn when a blank landed here by
             # extrapolated (out-of-hull) Z, so an operator placing blanks after Compute
             # Bands still sees it (compute-time blanks already got this notice).
@@ -9816,7 +9844,9 @@ def main():
             for _jname, _jkey in (("fl_gates.json", "gates"),
                                   ("region_polys.json", "region_polys"),
                                   ("include_polys.json", "include_polys"),
-                                  ("blank_px.json", "blank_px")):
+                                  ("blank_px.json", "blank_px"),
+                                  ("blank_ids.json", "blank_ids"),
+                                  ("blank_seq.json", "blank_seq")):
                 if data.get(_jkey):
                     _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
                     _add(_jname, (lambda _b=_jb: _b))
@@ -10108,6 +10138,11 @@ def main():
                 "region_polys": _state.get("region_polys") or None,
                 "include_polys": _state.get("include_polys") or None,
                 "blank_px": ([[float(x), float(y)] for x, y in _bpx] if _bpx else None),
+                # Stable blank ids + monotonic counter, so blank_NNN names stay fixed per
+                # physical blank across a save/restore (see blank_ids.py).
+                "blank_ids": (list(_state.get("blank_ids")) if _state.get("blank_ids")
+                              else None),
+                "blank_seq": (int(_state.get("blank_seq", 0)) or None),
                 "results_emb_path": results_emb_path,
                 "results_snapshot": results_snapshot,
                 "results_csv": results_csv,
@@ -10371,6 +10406,18 @@ def main():
                             _json.loads(z.read("blank_px.json").decode())]
                     except Exception as _bpe:
                         print(f"[session] blank_px parse skipped: {_bpe}", flush=True)
+                bundle["blank_ids"] = None; bundle["blank_seq"] = None
+                if "blank_ids.json" in names:
+                    try:
+                        bundle["blank_ids"] = [int(v) for v in
+                                               _json.loads(z.read("blank_ids.json").decode())]
+                    except Exception as _bie:
+                        print(f"[session] blank_ids parse skipped: {_bie}", flush=True)
+                if "blank_seq.json" in names:
+                    try:
+                        bundle["blank_seq"] = int(_json.loads(z.read("blank_seq.json").decode()))
+                    except Exception as _bse:
+                        print(f"[session] blank_seq parse skipped: {_bse}", flush=True)
 
                 # ---- Join the parallel image decodes + finalize the bundle ----
                 _t_bf.join()
@@ -10531,8 +10578,27 @@ def main():
                 _show_mosaic_cells()
             except Exception as _rge:
                 print(f"[session] gate recompute skipped: {_rge}", flush=True)
+            # Restore the monotonic blank-id counter INDEPENDENTLY of blank_px (kept
+            # monotonic via max), so a session saved with the blanks CLEARED — which
+            # persists blank_seq but no blank_px — still advances it. Otherwise a blank
+            # placed after such a restore restarts at id 1 and could, across a
+            # clear→save→restart→re-export boundary, collide with an already-exported id.
+            if bundle.get("blank_seq") is not None:
+                _state["blank_seq"] = max(int(_state.get("blank_seq", 0)),
+                                          int(bundle["blank_seq"]))
             if bundle.get("blank_px") is not None:
                 _state["blank_px"] = bundle["blank_px"]
+                # Restore the stable blank ids (+ monotonic counter) so blank_NNN names
+                # stay fixed across the save/restore. Old sessions without them synth ids
+                # 1..N in the restored order (backward compatible).
+                import blank_ids as _bid_r
+                _rids = bundle.get("blank_ids"); _rseq = bundle.get("blank_seq")
+                if _rids and len(_rids) == len(bundle["blank_px"]):
+                    _state["blank_ids"] = [int(v) for v in _rids]
+                    _state["blank_seq"] = int(_rseq) if _rseq else max(_rids)
+                else:
+                    _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
+                    _state["blank_ids"] = _ids0; _state["blank_seq"] = _seq0
                 _refresh_blank_overlay()
                 _log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
 
@@ -10874,6 +10940,9 @@ def main():
             for i, (bx, by) in enumerate(bpx):
                 if (bx - x) ** 2 + (by - y) ** 2 <= thr * thr:
                     bpx.pop(i)
+                    import blank_ids as _bid
+                    _state["blank_ids"] = _bid.remove_at(
+                        _state.get("blank_ids") or [], i)   # survivors keep their id
                     _refresh_blank_overlay(); _update_blank_count_label()
                     _log(f"Blank removed ({len(bpx)} left).")
                     return
@@ -10890,6 +10959,10 @@ def main():
                      f"Remove one or raise Blanks to place more.", color="orange")
                 return
             bpx.append((float(x), float(y)))
+            import blank_ids as _bid
+            _nids, _nseq = _bid.add_one(_state.get("blank_ids") or [],
+                                        int(_state.get("blank_seq", 0)))
+            _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
             _refresh_blank_overlay(); _update_blank_count_label()
             _log(f"Blank {len(bpx)}/{n_target} placed.")
 
@@ -10908,11 +10981,16 @@ def main():
             from targeting import pick_blank_pixels as _pbp
             bpx = _pbp(labels, _blank_roi(labels.shape), n)
             _state["blank_px"] = [(float(x), float(y)) for x, y in bpx]
+            import blank_ids as _bid   # auto-pick REPLACES the set → all-new ids
+            _nids, _nseq = _bid.assign_fresh(len(_state["blank_px"]),
+                                             int(_state.get("blank_seq", 0)))
+            _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
             _refresh_blank_overlay(); _update_blank_count_label()
             _log(f"Auto-picked {len(bpx)} blank spot(s).")
 
         def _clear_blanks():
             _state["blank_px"] = []
+            _state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
             _refresh_blank_overlay(); _update_blank_count_label()
             _log("Cleared blank spots.")
 
@@ -10937,7 +11015,11 @@ def main():
                                  dtype=float)
                 bstg = _apsimb(cal_transform, bpix)
                 _state["_blank_diag"] = f"{len(bpx)} blanks"
-                return [_TPb(name=f"blank_{i + 1:03d}",
+                import blank_ids as _bid_t   # stable ids so names match the band exports
+                _ids_t, _seq_t = _bid_t.synced(_state.get("blank_ids") or [], len(bpx),
+                                               int(_state.get("blank_seq", 0)))
+                _state["blank_ids"] = _ids_t; _state["blank_seq"] = _seq_t
+                return [_TPb(name=f"blank_{int(_ids_t[i]):03d}",
                              x_um=float(bstg[i, 0]), y_um=float(bstg[i, 1]),
                              kind="blank", source_label=0)
                         for i in range(len(bpx))]
