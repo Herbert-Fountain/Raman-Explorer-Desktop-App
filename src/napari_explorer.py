@@ -2391,6 +2391,38 @@ def main():
     _no_tooltips_filter = _NoTooltipsFilter()
     QApplication.instance().installEventFilter(_no_tooltips_filter)
     #
+    # Wheel guard: value widgets (spin boxes, sliders, combo boxes) must NOT change
+    # their value from a mouse-wheel / trackpad scroll — that silently corrupts an
+    # input when the user is only trying to scroll a panel. Swallow the wheel on
+    # those widgets and redirect it to the enclosing scroll area so the PANEL scrolls
+    # instead. QScrollBar (a QAbstractSlider but NOT a QSlider) is deliberately not
+    # matched, and the pyqtgraph canvas (not a value widget) keeps its wheel-zoom.
+    # Filter must stay alive — held by main()'s scope for the life of napari.run().
+    from qtpy.QtWidgets import (QAbstractSpinBox as _QASB, QSlider as _QSl,
+                                QComboBox as _QCb, QAbstractScrollArea as _QASA,
+                                QLineEdit as _QLE)
+
+    class _WheelGuard(QObject):
+        def eventFilter(self, obj, event):
+            try:
+                if event.type() != QEvent.Type.Wheel:
+                    return False
+                w = obj
+                if isinstance(w, _QLE) and isinstance(w.parentWidget(), _QASB):
+                    w = w.parentWidget()          # a spin box's internal line edit
+                if not isinstance(w, (_QASB, _QSl, _QCb)):
+                    return False
+                _sa = w.parentWidget()
+                while _sa is not None and not isinstance(_sa, _QASA):
+                    _sa = _sa.parentWidget()
+                if _sa is not None:               # scroll the panel under the cursor
+                    QApplication.sendEvent(_sa.viewport(), event)
+                return True                       # never let the widget change value
+            except Exception:
+                return False
+    _wheel_guard = _WheelGuard()
+    QApplication.instance().installEventFilter(_wheel_guard)
+    #
     #  3) Direct QToolTip.showText() calls (pyqtgraph plot items and some
     #     Napari paths bypass the event queue entirely). Monkey-patch the
     #     static method to a no-op so even direct invocations show nothing.
