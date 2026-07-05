@@ -11933,23 +11933,44 @@ def main():
         bf_plot.invertY(True)
         bf_plot.hideAxis('left'); bf_plot.hideAxis('bottom')
         bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        # Hold paints until the first post-resize orient reveals the BF (see
+        # _apply_results_orient) — prevents the visible orientation "catch-up".
+        bf_plot.setUpdatesEnabled(False)
 
         from qtpy.QtCore import QTimer as _QT_rs
 
-        def _apply_results_orient():
+        # rotate() is anchored on the viewport CENTER, which isn't sized until the
+        # Results widget is actually shown. Because Results rebuilds the BF fresh each
+        # time (unlike Explore, which reuses an already-sized panel), applying the
+        # rotate during the pre-show build is wrong, and the deferred post-resize
+        # re-apply visibly "catches up". Fix: the BF's paints are suppressed at build
+        # (setUpdatesEnabled(False) below) and revealed only after the first
+        # POST-resize orient — so the wrong-orientation frame is never shown. The
+        # `revealed` flag forces exactly ONE post-resize re-apply (same-sig calls
+        # would otherwise be skipped, leaving the stale pre-show rotate).
+        _res_orient = {"sig": None, "revealed": False}
+        def _apply_results_orient(reveal=False):
             """Match Targeting Setup's Mirror H / Flip V / Rotate (shared _state) so
             the Results BF looks the same across windows. Baseline invertY=True."""
             _st = _targeting_shared.get("state") or {}
-            try:
-                _vb = bf_plot.getViewBox()
-                _vb.invertX(bool(_st.get("view_flip_h")))
-                _vb.invertY(not bool(_st.get("view_flip_v")))
-                bf_plot.resetTransform()
-                _r = int(_st.get("view_rot") or 0) % 360
-                if _r:
-                    bf_plot.rotate(_r)
-            except Exception:
-                pass
+            _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
+                  int(_st.get("view_rot") or 0) % 360)
+            if _s != _res_orient["sig"] or (reveal and not _res_orient["revealed"]):
+                _res_orient["sig"] = _s
+                try:
+                    _vb = bf_plot.getViewBox()
+                    _vb.invertX(_s[0]); _vb.invertY(not _s[1])
+                    bf_plot.resetTransform()
+                    if _s[2]:
+                        bf_plot.rotate(_s[2])
+                except Exception:
+                    pass
+            if reveal and not _res_orient["revealed"]:
+                _res_orient["revealed"] = True
+                try:
+                    bf_plot.setUpdatesEnabled(True)
+                except Exception:
+                    pass
         try:
             from qtpy.QtWidgets import QGraphicsView as _QGV_rs
             bf_plot.setTransformationAnchor(
@@ -11957,8 +11978,10 @@ def main():
         except Exception:
             pass
         bf_plot.getViewBox().sigResized.connect(
-            lambda *a: _QT_rs.singleShot(0, _apply_results_orient))
-        _targeting_shared["reapply_results_orient"] = _apply_results_orient
+            lambda *a: _QT_rs.singleShot(
+                0, lambda: _apply_results_orient(reveal=True)))
+        _targeting_shared["reapply_results_orient"] = (
+            lambda: _apply_results_orient(reveal=True))
 
         _bf_img = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_bf_img)
@@ -12145,6 +12168,10 @@ def main():
         _results_state["ctx"] = _ctx
         _results_state["built"] = False
         _results_windows[:] = [central]   # keep alive; replace any prior build
+        # Safety net: guarantee the BF is revealed (updates re-enabled) after this
+        # event-loop turn — i.e. after _switch_to_results shows the widget — even if
+        # sigResized never fires. Idempotent with the sigResized / reapply reveals.
+        _QT_rs.singleShot(0, lambda: _apply_results_orient(reveal=True))
         return central
 
     def _populate_results_panel():

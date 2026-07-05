@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: fix blank panel (QComboBox NameError) + BF orientation catch-up
+
+**Blank Results — root cause.** With the earlier no-Raman/ctx crash fixed, the analysis
+panel build got far enough to reach its third tab and hit a **latent** bug:
+`_build_group_stats_widget` used `QComboBox` / `QSpinBox` / `QDoubleSpinBox` / `QCheckBox`
+/ `QPushButton` / `QApplication` without importing them in its nested scope (sibling
+builders import their Qt widgets locally). `NameError: name 'QComboBox' is not defined`
+threw inside `_make_analysis_panel`, taking the whole Results panel down → blank.
+Clustering + Heatmap build before it, so they were fine; only Group Stats threw. Fix: a
+local `from qtpy.QtWidgets import (...)` in that builder (`Qt`/`np`/`pg` were already in
+scope). Also surfaced any *future* build error IN the panel (selectable red text +
+traceback) instead of a silent blank, and `_populate_results_panel` now builds-then-flags
+so a failure is recoverable on reopen.
+
+**BF orientation "catch-up" — root cause.** The Results BF visibly rotated/flipped into
+place on load. `_apply_results_orient` uses `bf_plot.rotate()`, anchored on the viewport
+CENTER — which isn't sized until the widget is shown. Results rebuilds the BF fresh each
+entry (unlike Explore, which reuses an already-sized panel), so the pre-show orient was
+computed against an unsized viewport and the deferred post-resize re-apply visibly
+corrected it. Fix: the BF's paints are suppressed (`setUpdatesEnabled(False)`) at build
+and revealed only after the first POST-resize orient, so the wrong-orientation frame is
+never painted; a `revealed` flag forces exactly one post-resize re-apply and then stops
+the sibling deferred calls from re-flickering, with a `singleShot` safety-net reveal.
+
+**Verification.** `py_compile` passes; stats suites pass. The orientation reveal is
+guaranteed (sigResized + reapply + an unconditional safety `singleShot`), so the BF can't
+stay hidden. Interactive confirmation (Results builds all three tabs; BF is correctly
+oriented on the first frame) pending with Herb.
+
+---
+
 ## 2026-07-05 — Fix: Results panel rendered empty (silent build crash)
 
 **Motivation.** The Results view showed the bright-field on the left but a blank right
