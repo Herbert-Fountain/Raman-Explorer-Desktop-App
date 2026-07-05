@@ -13,6 +13,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Ask tab: self-explanatory results (indicator, plain-language header, window note)
+
+**Motivation.** The Compare/Correlate result was three plots + a terse "N sig" status —
+hard to read for a non-statistician, with no cue that Run was working and no explanation of
+why the x-axis stops near 3100 cm⁻¹.
+
+**What was implemented (`_build_ask_widget`, new pure `src/ask_summary.py`).**
+- **Loading indicator:** a wait cursor + the Run button reading "Running…" while the
+  (main-thread) permutation/Spearman test runs, restored on every exit path (the UI is
+  restored *before* the header is formatted, so a formatting hiccup can't leave a stuck
+  cursor).
+- **Plain-language header** auto-filled from the result via `ask_summary` (6 unit tests):
+  `compare_highlights`/`correlate_highlights` return the largest **significant** effect
+  (location, magnitude, direction, p; None if nothing significant). Compare is phrased as an
+  **A→B transition** (Herb's choice): *"From <A> to <B>: <n> wavenumbers change significantly
+  (<correction>, α); largest change at ~<wn> cm⁻¹ — the signal rises/falls there (Δ, p)."*
+- **Group-named axes:** the difference plots now read `Δ = <B> − <A>` instead of a fixed
+  "B − A".
+- **Wavenumber-window note:** *"Analysis: <min>–<max> cm⁻¹ (<N> points). Preprocessing crops
+  to the informative Raman window — the region near the laser line and beyond ~3100 cm⁻¹
+  carries little cell signal and is dropped."* — answers "why ~600 and not all?".
+
+**Methodological note.** The header is worded as a transition for readability, but the
+statistic is a **between-group difference of the mean spectra** (a permutation test), not an
+observed time course — a tooltip on the header states this so a methods write-up isn't
+misled. No molecular/band-name assignment is auto-generated (that would fabricate domain
+knowledge); only wavenumber, direction, magnitude, and p are reported. The `p` shows as
+`p<1/(N_perm+1)` when it hits the permutation floor.
+
+**Verification.** `ask_summary`: 6 pure tests (picks the largest *significant* effect, right
+direction/p, None when none). `py_compile` + offscreen import pass; an offscreen check
+confirmed the generated sentences. GUI confirmation pending (Run → wait cursor + header +
+window note; flip A/B → direction word flips).
+
+---
+
 ## 2026-07-05 — Focal-band exports now include blanks (distributed by Z)
 
 **Motivation / bug.** A user acquired focal bands and was told "no blanks collected" when

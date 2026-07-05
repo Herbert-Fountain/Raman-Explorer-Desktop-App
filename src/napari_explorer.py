@@ -4022,8 +4022,16 @@ def main():
             sr.addWidget(_wd)
         sr.addStretch(1); lay.addWidget(srow)
 
+        # Plain-language result header (auto-filled on Run) above the terse status.
+        header = QLabel("")
+        header.setWordWrap(True)
+        header.setStyleSheet("color:#111; font-size:13px; font-weight:600;"
+                             " padding:2px 0;")
+        header.setToolTip("A between-group difference of the mean spectra (a permutation "
+                          "test), not an observed time course.")
+        lay.addWidget(header)
         status = QLabel("Pick two groups and press Run.")
-        status.setWordWrap(True); status.setStyleSheet("color:#333;")
+        status.setWordWrap(True); status.setStyleSheet("color:#555;")
         lay.addWidget(status)
 
         mean_plot = pg.PlotWidget()
@@ -4041,12 +4049,22 @@ def main():
         lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
         lay.addWidget(raw_diff_plot, 1)
 
+        # Explains the analysed wavenumber window (answers "why ~600, not all?").
+        wn_note = QLabel("")
+        wn_note.setWordWrap(True); wn_note.setStyleSheet("color:#777; font-size:11px;")
+        lay.addWidget(wn_note)
+        try:
+            lay.setSpacing(6)              # a little breathing room between rows/plots
+        except Exception:
+            pass
+
         _last = {"payload": None}
 
         def _on_template(*_a):
             is_cmp = tmpl_combo.currentData() == "compare"
             crow.setVisible(is_cmp)
             korow.setVisible(not is_cmp)
+            header.setText(""); wn_note.setText("")   # clear stale interpretation
             # Relabel the diff plots for the active template's meaning.
             if is_cmp:
                 mean_plot.setLabel("left", "Group mean ± std", **_label_css)
@@ -4124,9 +4142,11 @@ def main():
             wn_a = np.asarray(wn_now)
             n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
             corr = corr_combo.currentData()
-            run_btn.setEnabled(False)
+            run_btn.setEnabled(False); run_btn.setText("Running…")
             status.setText(f"Running {n_perm} permutations over {X.shape[1]} "
                            "wavenumbers…")
+            from qtpy.QtCore import Qt as _QtWC
+            QApplication.setOverrideCursor(_QtWC.CursorShape.WaitCursor)
             QApplication.processEvents()
             try:
                 res = _gsx.permutation_test(X, mask_b, n_perm=n_perm,
@@ -4159,7 +4179,9 @@ def main():
                                                         n_perm=n_perm,
                                                         alpha=alpha, seed=0)
             except Exception as _e:
-                status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
+                QApplication.restoreOverrideCursor()
+                status.setText(f"Error: {_e}")
+                run_btn.setText("Run"); run_btn.setEnabled(True); return
 
             # Draw: mean±std (blue A / red B), then the two co-primary diff plots via
             # the shared _draw_diff_on / _gs_sig_mask helpers (no duplicated logic).
@@ -4181,6 +4203,10 @@ def main():
                               fwer_threshold=(res_raw.fwer_threshold
                                               if corr == "fwer" else None), Qt=Qt)
 
+            # Group-named diff-plot axes (clearer than the fixed "B − A").
+            diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
+            raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
+
             sig = _gs_sig_mask(res, corr)
             msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
             if res_raw is not None:
@@ -4194,7 +4220,34 @@ def main():
                                 "wn": wn_a, "corr": corr, "alpha": alpha,
                                 "n_perm": n_perm, "template": "compare",
                                 "group_a": str(nameA), "group_b": str(nameB)}
+            # Restore the UI FIRST so a header-formatting hiccup can never leave the
+            # wait cursor set or the Run button disabled.
+            QApplication.restoreOverrideCursor()
+            run_btn.setText("Run")
             save_btn.setEnabled(True); run_btn.setEnabled(True)
+
+            # Plain-language header (A→B transition framing) + wavenumber-window note.
+            import ask_summary as _asum
+            _cname = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                      "raw": "Raw p"}.get(corr, corr)
+            _h = _asum.compare_highlights(res.delta, sig, wn_a, res.p_raw)
+            if _h is None:
+                header.setText(f"From {nameA} to {nameB}: no wavenumbers reach "
+                               f"significance ({_cname}, α={alpha:g}).")
+            else:
+                _pfl = 1.0 / (n_perm + 1)
+                _ptxt = (f"p<{_pfl:.2g}" if _h["p"] <= _pfl else f"p={_h['p']:.3g}")
+                _verb = "rises" if _h["rises"] else "falls"
+                header.setText(
+                    f"From {nameA} to {nameB}: {_h['n_sig']} wavenumbers change "
+                    f"significantly ({_cname}, α={alpha:g}). Largest change at "
+                    f"~{_h['wn']:.0f} cm⁻¹ — the signal {_verb} there "
+                    f"(Δ={_h['delta']:+.3g}, {_ptxt}).")
+            wn_note.setText(
+                f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
+                "Preprocessing crops to the informative Raman window — the region near "
+                "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
+                "dropped.")
 
         def _ask_run_correlate(*_a):
             import correlation as _corr
@@ -4211,15 +4264,19 @@ def main():
                 status.setText("That variable has no values for these cells."); return
             n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
             corr = corr_combo.currentData()
-            run_btn.setEnabled(False)
-            status.setText(f"Running {n_perm} permutations over {np.asarray(spec).shape[1]} "
-                           "wavenumbers…")
+            run_btn.setEnabled(False); run_btn.setText("Running…")
+            status.setText(f"Running {n_perm} permutations over "
+                           f"{np.asarray(spec).shape[1]} wavenumbers…")
+            from qtpy.QtCore import Qt as _QtWC
+            QApplication.setOverrideCursor(_QtWC.CursorShape.WaitCursor)
             QApplication.processEvents()
             try:
                 res = _corr.spearman_perm(np.asarray(spec), xv, direction=d,
                                           n_perm=n_perm, alpha=alpha, seed=0)
             except Exception as _e:
-                status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
+                QApplication.restoreOverrideCursor()
+                status.setText(f"Error: {_e}")
+                run_btn.setText("Run"); run_btn.setEnabled(True); return
             # CO-PRIMARY raw: truly-raw band_results spectra for these cells, cropped
             # to the SAME wavenumber window as the preprocessed spectra (identical
             # searchsorted crop to _ask_run_compare / Group Stats _run).
@@ -4278,7 +4335,35 @@ def main():
                                 "direction": d, "res": res, "res_raw": res_raw,
                                 "wn": wn_a, "raw_wn": raw_wn, "corr": corr,
                                 "alpha": alpha, "n_perm": n_perm}
+            # Restore the UI FIRST so a header-formatting hiccup can never leave the
+            # wait cursor set or the Run button disabled.
+            QApplication.restoreOverrideCursor()
+            run_btn.setText("Run")
             save_btn.setEnabled(True); run_btn.setEnabled(True)
+
+            # Plain-language header + wavenumber-window note.
+            import ask_summary as _asum2
+            _sig_c = _gs_corr_sig(res, corr)
+            _hc = _asum2.correlate_highlights(res.rho, _sig_c, wn_a, res.p_raw)
+            _var = var_combo.currentText()
+            _dirw = {"increase": "increases", "decrease": "decreases",
+                     "either": "changes"}.get(d, "changes")
+            if _hc is None:
+                header.setText(f"As {_var} {_dirw}: no wavenumbers reach significance "
+                               f"(α={alpha:g}).")
+            else:
+                _pfl = 1.0 / (n_perm + 1)
+                _ptxt = (f"p<{_pfl:.2g}" if _hc["p"] <= _pfl else f"p={_hc['p']:.3g}")
+                _sign = "positively" if _hc["positive"] else "negatively"
+                header.setText(
+                    f"As {_var} {_dirw}, the Raman signal correlates most strongly at "
+                    f"~{_hc['wn']:.0f} cm⁻¹ (ρ={_hc['rho']:+.2f}, {_sign}; {_ptxt}); "
+                    f"{_hc['n_sig']} of {wn_a.size} wavenumbers significant.")
+            wn_note.setText(
+                f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
+                "Preprocessing crops to the informative Raman window — the region near "
+                "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
+                "dropped.")
 
         def _run(*_a):
             if tmpl_combo.currentData() == "correlate":
