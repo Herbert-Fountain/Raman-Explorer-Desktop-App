@@ -8397,6 +8397,45 @@ def main():
                 except Exception as _re:
                     print(f"[session] results snapshot skipped: {_re}", flush=True)
 
+            # Banded Raman analysis source: bundle the merged per-cell + per-point
+            # npz INTO the session so it is SELF-CONTAINED (this is the acquired
+            # data, not a recomputable cache — it must live in the bundle). Hash the
+            # arrays cheaply and serialize only in produce() so an unchanged result
+            # copies forward from the prior zip instead of re-serializing. Mirrors
+            # labels.npz. The external band_results_npz path stays in the manifest
+            # as a secondary fallback for old sessions.
+            _br = data.get("band_results")
+            if _br is not None:
+                try:
+                    # COMPLETE content hash: cover every array write_merged_npz
+                    # serializes — the per-cell means, axis, ids, AND the gate-group
+                    # labels + per-point sub-spectra. Omitting groups/point_spectra
+                    # would let a re-merge that changed only those (same per-cell mean)
+                    # copy the STALE bundle forward. Mirrors labels.npz hashing its
+                    # full array bytes.
+                    _brhash = _hashlib.sha256()
+                    for _a in (_br.spectra, _br.wavenumbers, _br.cell_ids):
+                        _brhash.update(_np.ascontiguousarray(_a).tobytes())
+                    _brhash.update(repr(sorted(
+                        (int(_k), str(_v))
+                        for _k, _v in (_br.groups or {}).items())).encode())
+                    for (_knd, _cid), _subs in sorted(
+                            (_br.point_spectra or {}).items()):
+                        for _s in sorted(_subs):
+                            _brhash.update(f"{_knd}:{_cid}:{_s}:".encode())
+                            _brhash.update(
+                                _np.ascontiguousarray(_subs[_s]).tobytes())
+                    _br_h = _brhash.hexdigest()
+
+                    def _produce_band_results(_r=_br):
+                        import pointlist_results as _plr_w
+                        _bb = _io.BytesIO(); _plr_w.write_merged_npz(_r, _bb)
+                        return _bb.getvalue()
+                    _add("band_results.npz", _produce_band_results, _br_h,
+                         stored=True, copyforward=True)
+                except Exception as _bre:
+                    print(f"[session] band-results bundle skipped: {_bre}", flush=True)
+
             _si.write_zip_incremental(data["zip_path"], manifest, entries,
                                       prior_path=data["zip_path"])
 
@@ -8615,6 +8654,12 @@ def main():
                 "results_emb_path": results_emb_path,
                 "results_snapshot": results_snapshot,
                 "results_csv": results_csv,
+                # Acquired banded Raman data (per-cell means + per-point spectra),
+                # passed as the in-memory MergedResult so _write_session_zip can
+                # bundle it INTO the zip (self-contained) — even if the external
+                # merged_per_cell_spectra.npz was moved/deleted. Was previously only
+                # referenced by external path, which silently lost the data.
+                "band_results": _state.get("band_results"),
             }
 
             # ---- Write the zip on a worker thread behind the busy dialog ------
@@ -8744,6 +8789,19 @@ def main():
                             _rf.write(z.read("results_embeddings.npz"))
                     except Exception as _re:
                         print(f"[session] results cache restore skipped: {_re}",
+                              flush=True)
+
+                # Banded Raman data → extract the BUNDLED npz to a temp file so the
+                # apply half rehydrates from it (self-contained), regardless of
+                # whether the original external npz still exists on disk.
+                bundle["band_results_npz_path"] = None
+                if "band_results.npz" in names:
+                    try:
+                        _tmpbr = _tf.NamedTemporaryFile(delete=False, suffix=".npz")
+                        _tmpbr.write(z.read("band_results.npz")); _tmpbr.close()
+                        bundle["band_results_npz_path"] = _tmpbr.name
+                    except Exception as _bre:
+                        print(f"[session] band-results extract skipped: {_bre}",
                               flush=True)
 
                 # Stitched montage (legacy/optional): extract tiles + build plan.
@@ -9048,18 +9106,50 @@ def main():
             _gsr = _disp.get("group_stats_result")
             if _gsr:                              # restore the saved statistical result
                 _state["group_stats_result"] = _gsr
-            _brn = _disp.get("band_results_npz")
-            if _brn and _os.path.exists(_brn):
+            # Absence of band results must read as absence: clear any carryover from
+            # a previously-open session BEFORE rehydrating this one, so opening a
+            # session without Raman never leaves a prior session's spectra in _state.
+            _state["band_results"] = None
+            _state["band_results_npz"] = None
+            _state["band_results_token"] = None
+            # Prefer the copy BUNDLED in the session zip (self-contained); fall back
+            # to the external npz path only for OLD sessions saved before bundling.
+            # The token must be SESSION-unique (like the live-load token, which uses
+            # paths+mtimes): a bare "restored:{n_cells}" token would collide across
+            # two sessions with the same cell count, so _maybe_autobuild would skip
+            # the Explore rebuild and show the previous session's stale spectra.
+            _res_r = None; _br_tok = None
+            _brb = bundle.get("band_results_npz_path")
+            if _brb and _os.path.exists(_brb):
                 try:
                     import pointlist_results as _plr_r
-                    _res_r = _plr_r.read_merged_npz(_brn)
-                    _state["band_results"] = _res_r
-                    _state["band_results_npz"] = _brn
-                    _state["band_results_token"] = (
-                        f"bandresults:restored:{_brn}:{_res_r.spectra.shape[0]}")
+                    _res_r = _plr_r.read_merged_npz(_brb)
+                    _eh = (manifest.get("entry_hashes") or {}).get(
+                        "band_results.npz", "")
+                    _br_tok = (f"bandresults:bundle:{bundle.get('path')}:"
+                               f"{_eh}:{_res_r.spectra.shape[0]}")
                 except Exception as _bre:
-                    print(f"[session] band-results rehydrate skipped: {_bre}",
-                          flush=True)
+                    print(f"[session] bundled band-results rehydrate skipped: "
+                          f"{_bre}", flush=True)
+            if _res_r is None:
+                _brn = _disp.get("band_results_npz")
+                if _brn and _os.path.exists(_brn):
+                    try:
+                        import pointlist_results as _plr_r
+                        _res_r = _plr_r.read_merged_npz(_brn)
+                        _state["band_results_npz"] = _brn
+                        try:
+                            _mt = _os.path.getmtime(_brn)
+                        except Exception:
+                            _mt = 0
+                        _br_tok = (f"bandresults:external:{_brn}:{_mt:.0f}:"
+                                   f"{_res_r.spectra.shape[0]}")
+                    except Exception as _bre:
+                        print(f"[session] external band-results rehydrate skipped: "
+                              f"{_bre}", flush=True)
+            if _res_r is not None:
+                _state["band_results"] = _res_r
+                _state["band_results_token"] = _br_tok
             # Sample-point preview cache: repopulate ONLY if the persisted geometry
             # still matches the loaded segmentation (deserialize guards by signature
             # and returns {} on absence / mismatch / malformed data → lazy recompute,

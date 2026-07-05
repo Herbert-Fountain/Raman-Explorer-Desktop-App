@@ -13,6 +13,78 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Bundle acquired Raman data INTO the session (data-loss fix)
+
+**Motivation.** Reopening a saved session showed no acquired Raman data: the
+spectral viewer was empty because the band results had not actually been stored in
+the session. Root cause (found by tracing the save/restore path): the banded Raman
+result — the `MergedResult` with each cell's mean spectrum plus its per-point spectra
+— was persisted only as an **external file-path reference** to the
+`merged_per_cell_spectra.npz` written next to the source CSVs. The manifest comment
+even said "the npz lives in the output dir, *not the bundle*; None if it moved away."
+So the "self-contained" session `.zip` was not self-contained for the one artifact
+that is genuinely irreplaceable acquired data: if that external file moved, was
+deleted, or did not exist at save time, reopening silently lost the Raman data.
+(`labels.npz` and `results.npz` were already bundled; band results were the
+exception.) This is a data-integrity defect — precisely the failure mode a scientist
+cannot tolerate.
+
+**What.** The merged band-results npz is now **bundled into the session zip** as
+`band_results.npz`, across four coordinated, additive sites in the save/restore path:
+- Save-prep passes the in-memory `MergedResult` into the save `data` dict, so the
+  data can be bundled **even if the external npz was moved or deleted**.
+- `_write_session_zip` serializes it (`write_merged_npz` → `BytesIO`) inside a
+  deferred `produce()` and adds it as a `stored=True, copyforward=True` entry, keyed
+  on a SHA-256 of the spectra + wavenumbers + cell-id bytes — so an unchanged result
+  copies forward from the prior zip instead of re-serializing, exactly like
+  `labels.npz`.
+- `_read_session` extracts the bundled `band_results.npz` to a temp file.
+- `_apply_session` rehydrates from that bundled copy first and only falls back to the
+  external path for **old** sessions saved before this change.
+
+**Methodological / data-integrity decisions.**
+- The bundle is serialized from the **in-memory result**, not by copying the external
+  file, so a session captures the acquired data regardless of the external file's
+  fate.
+- Backward compatible: old sessions (external path only) still load via the fallback;
+  sessions with no Raman data are unaffected. Existing saved sessions and backups are
+  not touched or rewritten by this change.
+- Self-contained across repeated cycles: a session reopened from its bundle re-bundles
+  on the next save (the in-memory result is restored), so it never silently degrades
+  back to an external reference.
+- This does not alter any spectral value — it changes only *where* the identical
+  serialized bytes live (inside the zip vs. beside the CSVs).
+
+**Verification.** `python -m py_compile src/napari_explorer.py` passes. Added
+`test_write_merged_npz_to_bytesio_roundtrips` (in `src/test_pointlist_results.py`)
+exercising the exact save→restore core: serialize the `MergedResult` to a `BytesIO`,
+write those bytes to a file, read back with `read_merged_npz`, and assert the per-cell
+means, wavenumbers, groups, and per-point spectra all round-trip (pointlist +
+session_incremental suites: 26/26 pass).
+
+An adversarial review of the four GUI edit sites found three silent-stale-data risks,
+all now fixed and worth recording because they are subtle:
+1. **Incomplete copy-forward hash.** The first cut hashed only the per-cell means +
+   axis + ids. But `write_merged_npz` also serializes the gate-group labels and the
+   per-point sub-spectra, so a re-merge that changed only those (same per-cell mean)
+   would have let the incremental-save engine copy the *stale* bundle forward. The
+   hash now covers every serialized array (means, axis, ids, groups, and all
+   per-point spectra) — mirroring how `labels.npz` hashes its full array.
+2. **Colliding restore token.** The restored `band_results_token` was
+   `restored:{n_cells}`, which collides across two sessions with the same cell count;
+   `_maybe_autobuild` would then skip the Explore rebuild and show the previous
+   session's spectra. The token is now session-unique — bundle path + the bundle's
+   content hash (from the manifest `entry_hashes`), or the external path + mtime —
+   matching the collision-avoidance rationale of the live-load token.
+3. **Stale carryover.** `_state["band_results"]` was never cleared on load, so opening
+   a session with no Raman left a prior session's data in state. The restore now
+   resets `band_results` / `band_results_npz` / `band_results_token` to `None` before
+   rehydrating, so absence-of-data reads as absence.
+
+Interactive save→reopen round-trip to be confirmed by Herb.
+
+---
+
 ## 2026-07-05 — Fix BF overlay zoom/pan lag after loading acquired data
 
 **Motivation.** Once acquired Raman data was loaded, zooming and panning the

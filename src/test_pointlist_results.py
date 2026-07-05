@@ -159,3 +159,28 @@ def test_merged_npz_roundtrip(tmp_path):
     assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20)}  # blank dropped
     assert r.point_spectra[("cell", 10)][1].tolist() == [2., 2, 2, 2]
     assert r.point_spectra[("cell", 20)][0].tolist() == [3., 3, 3, 3]
+
+
+def test_write_merged_npz_to_bytesio_roundtrips(tmp_path):
+    # Session save bundles band results by serializing the MergedResult to a BytesIO
+    # (written into the zip); restore extracts that to a temp file and reads it back.
+    # Verify that exact write(BytesIO) -> read(path) round-trip preserves the acquired
+    # data, so the bundled-in-zip session is truly self-contained.
+    import io
+    wn = np.linspace(600, 1800, 4)
+    res = plr.MergedResult(
+        spectra=np.array([[1., 2, 3, 4], [5, 6, 7, 8]]), wavenumbers=wn,
+        cell_ids=np.array([10, 20]), groups={10: "live", 20: "dead"},
+        point_spectra={("cell", 10): {0: np.ones(4), 1: np.full(4, 2.0)},
+                       ("cell", 20): {0: np.full(4, 3.0)}})
+    buf = io.BytesIO()
+    plr.write_merged_npz(res, buf)                 # save side: serialize to bytes
+    p = tmp_path / "band_results.npz"
+    p.write_bytes(buf.getvalue())                  # restore side: extracted temp file
+    r = plr.read_merged_npz(str(p))
+    assert r.cell_ids.tolist() == [10, 20]
+    assert r.wavenumbers.tolist() == wn.tolist()
+    assert r.spectra.tolist() == res.spectra.tolist()
+    assert r.groups == {10: "live", 20: "dead"}
+    assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20)}
+    assert r.point_spectra[("cell", 10)][1].tolist() == [2., 2, 2, 2]
