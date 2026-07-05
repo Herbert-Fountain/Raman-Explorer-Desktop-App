@@ -13,6 +13,51 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Band-recompute guard + audit trail (traceability)
+
+**Motivation.** Focal bands are numbered by predicted-Z from the smallest band
+upward, so anything that shifts the Z range (changing the tolerance, re-running
+"Compute bands", or a gate/exclusion edit that moves cells) can *renumber* the
+bands. If that happens mid-acquisition — after some bands are already exported and
+being measured on the instrument — the per-band export / collection /
+points-per-cell tracking no longer maps to the same physical bands, so the app
+clears it. Previously this clear was silent (a single log line), which is unsafe
+for a record that feeds a paper's methods: an operator could recompute without
+realising they had just discarded the acquisition bookkeeping for the run.
+
+**What.**
+- **Warning before the fact.** `_on_compute_bands` now calls a new
+  `_confirm_band_recompute()` guard first. If any export/collection/points-per-cell
+  tracking exists, it shows a modal dialog naming how many bands are exported and
+  collected and stating that recomputing can renumber them and clear that tracking
+  (recorded either way). On Cancel it reverts the tolerance spinner to the active
+  plan's value (`band_plan["tolerance_um"]`, signals blocked) so the spinner and the
+  unchanged plan stay consistent, and returns without recomputing. A first/fresh
+  compute (nothing tracked yet) shows no dialog.
+- **Trace after the fact.** When the layout-signature check inside
+  `_compute_band_plan` detects a genuine renumber and is about to clear the tracking,
+  it first appends a timestamped record to `_state["band_audit"]` capturing exactly
+  what is being lost — the exported band indices, the collected indices, the
+  per-band points/cell map, and the per-band timestamps — plus the reason. The log
+  line is now explicit about how many exported/collected bands were cleared.
+
+**Methodological decision.** The audit trail is persisted with the session (written
+to the display manifest as `band_audit`, restored on load), so the acquisition
+history of a run survives save/reopen and is reconstructable when writing methods —
+if bands were renumbered partway through, the record shows when and what the
+tracking was at that moment. This does not alter any spectral/quantitative value; it
+only records the state of the acquisition bookkeeping.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` passes. Traced the
+scopes: `_confirm_band_recompute`/`_on_compute_bands` see `_state`, `band_tol_spin`
+(defined earlier in the same builder) and the `band_plan` dict (which carries
+`tolerance_um`). Confirmed the dialog cannot fire during session restore: restore
+calls `_compute_band_plan()` directly (never `_on_compute_bands`) after setting
+`_band_plan_sig = None`, which also skips the clear branch — so restored
+export/collection state is preserved and no spurious audit record is written.
+
+---
+
 ## 2026-07-05 — Incremental hash-based session save (safety-first)
 
 **Motivation.** Saving a session re-serialized and re-compressed every artifact each

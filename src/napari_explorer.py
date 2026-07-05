@@ -4435,12 +4435,43 @@ def main():
             from qtpy.QtCore import QTimer as _QTz
             _QTz.singleShot(0, _refresh_band_list)
 
+        def _confirm_band_recompute():
+            """If mid-run export/collection tracking exists, WARN before a recompute
+            that could renumber the bands and clear it. Returns True to proceed. No
+            prompt on a first/fresh compute (nothing to lose)."""
+            _exp = _state.get("bands_exported") or set()
+            _col = _state.get("bands_collected") or set()
+            if not (_exp or _col or (_state.get("band_npts") or {})):
+                return True
+            from qtpy.QtWidgets import QMessageBox as _QMB
+            _r = _QMB.question(
+                None, "Recompute focal bands?",
+                f"You have {len(_exp)} exported and {len(_col)} collected band(s) "
+                "tracked for this acquisition.\n\nRecomputing the bands (which a "
+                "tolerance / gate / exclusion change triggers) can RENUMBER them and "
+                "clear that per-band export / collection / points-per-cell tracking. "
+                "What is cleared is recorded to the band audit trail (saved with the "
+                "session) either way.\n\nContinue and recompute?",
+                _QMB.StandardButton.Yes | _QMB.StandardButton.Cancel,
+                _QMB.StandardButton.Cancel)
+            return _r == _QMB.StandardButton.Yes
+
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
             # the sample-points preview uses): fitting the surface + evaluating it
             # on the overlay grid takes a beat, and the follow-up touches Qt widgets
             # (overlay setImage, band list), so we keep it on the main thread with
             # the modal dialog rather than a worker thread.
+            if not _confirm_band_recompute():
+                # Cancelled → revert the tolerance spinner to the active plan's value
+                # so the spinner and the (unchanged) plan stay consistent.
+                _bp0 = _state.get("band_plan")
+                if _bp0 is not None:
+                    band_tol_spin.blockSignals(True)
+                    band_tol_spin.setValue(float(_bp0.get("tolerance_um",
+                                                          band_tol_spin.value())))
+                    band_tol_spin.blockSignals(False)
+                return
             _show_loading("Computing focal bands …")
             try:
                 ok, note = _compute_band_plan()
@@ -6377,12 +6408,32 @@ def main():
                     and _state["_band_plan_sig"] != _new_sig
                     and (_state.get("bands_exported") or _state.get("bands_collected")
                          or _state.get("band_npts"))):
+                # TRACE what is being cleared into an audit trail (persisted in the
+                # session) so a mid-run reset of the export/collection tracking is
+                # never silently lost — a scientist can reconstruct what happened.
+                import datetime as _dt_ba
+                _rec = {
+                    "when": _dt_ba.datetime.now().isoformat(timespec="seconds"),
+                    "reason": "band layout changed (bands renumbered by a "
+                              "tolerance / gate / exclusion change)",
+                    "exported": sorted(int(i)
+                                       for i in (_state.get("bands_exported") or set())),
+                    "collected": sorted(int(i)
+                                        for i in (_state.get("bands_collected") or set())),
+                    "npts": {str(k): int(v)
+                             for k, v in (_state.get("band_npts") or {}).items()},
+                    "timestamps": {str(k): v for k, v
+                                   in (_state.get("band_timestamps") or {}).items()},
+                }
+                _state.setdefault("band_audit", []).append(_rec)
+                _n_exp = len(_rec["exported"]); _n_col = len(_rec["collected"])
                 _state["bands_exported"] = set()
                 _state["bands_collected"] = set()
                 _state["band_npts"] = {}
                 _state["band_timestamps"] = {}
-                _log("[bands] band layout changed — export / collection / "
-                     "points-per-cell state cleared (bands renumbered).")
+                _log(f"[bands] band layout changed — CLEARED tracking for {_n_exp} "
+                     f"exported / {_n_col} collected band(s); recorded to the band "
+                     "audit trail (saved with the session).", color="orange")
             _state["_band_plan_sig"] = _new_sig
             _state["band_plan"] = {
                 "plan": plan, "surface": surf, "transform": transform,
@@ -8447,6 +8498,11 @@ def main():
                 "band_timestamps": {
                     str(k): v for k, v in
                     (_state.get("band_timestamps") or {}).items()},
+                # Audit trail: each time a band recompute renumbered the bands and
+                # cleared the export/collection/points-per-cell tracking, one record
+                # of exactly what was lost (timestamped) is appended here so a
+                # mid-acquisition reset is always reconstructable.
+                "band_audit": list(_state.get("band_audit") or []),
                 "measured_ids": sorted(
                     int(i) for i in (_state.get("measured_ids") or set())),
             }
@@ -9073,6 +9129,8 @@ def main():
                 _state["band_timestamps"] = {
                     int(k): v for k, v in
                     (_disp.get("band_timestamps") or {}).items()}
+                # Audit trail of prior band-tracking resets (see save side).
+                _state["band_audit"] = list(_disp.get("band_audit") or [])
                 _mids = set(int(i) for i in _disp.get("measured_ids", []))
                 if _mids:
                     _state["measured_ids"] = (
