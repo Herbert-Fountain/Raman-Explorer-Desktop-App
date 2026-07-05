@@ -11198,7 +11198,16 @@ def main():
             pass
         bf_plot.getViewBox().sigResized.connect(
             lambda *a: _QT_ex.singleShot(0, _apply_explore_orient))
-        _targeting_shared["reapply_explore_orient"] = _apply_explore_orient
+
+        def _reapply_explore_orient():
+            # Force a FRESH apply — on Explore entry and on a Mirror/Flip/Rotate
+            # change. The signature guard alone (used for the settle-resize shake)
+            # could skip a needed re-apply on a reused window and leave a stale/wrong
+            # rotation; resetting the signature here re-applies the current _state
+            # orientation, then the guard skips only the redundant settle re-applies.
+            _ex_orient["sig"] = None
+            _apply_explore_orient()
+        _targeting_shared["reapply_explore_orient"] = _reapply_explore_orient
 
         _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_ex_bf)
