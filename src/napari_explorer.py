@@ -3658,7 +3658,18 @@ def main():
             return None
 
         def _ask_run_compare(*_a):
-            if spec is None:
+            # Re-fetch spectra/ids/wavenumbers FRESH each run — the dataset can be
+            # replaced after this panel is built (session reload, re-segmentation,
+            # or newly loaded band results reassign art['ids']/art['spectra']).
+            # Using the build-time snapshot could silently pair current groups
+            # against stale spectra by cell-id coincidence. (Mirrors
+            # _ask_run_correlate + Group Stats' _spec_ids_wn.)
+            try:
+                spec_now, ids_now = ctx.get_data() if ctx is not None else (None, None)
+            except Exception:
+                spec_now, ids_now = None, None
+            wn_now = None if ctx is None else getattr(ctx, "wavenumbers", None)
+            if spec_now is None or ids_now is None or wn_now is None:
                 status.setText("Load band results, then set groups in Explore.")
                 return
             # Re-read groups fresh so the latest Explore gating is reflected.
@@ -3675,7 +3686,7 @@ def main():
                 status.setText("Each group needs ≥1 named cell — gate + name some "
                                "cells in Explore.")
                 return
-            ids_arr = np.asarray(ids)
+            ids_arr = np.asarray(ids_now)
             in_a = np.array([int(c) in a_set for c in ids_arr])
             in_b = np.array([int(c) in b_set for c in ids_arr])
             keep = in_a | in_b
@@ -3683,8 +3694,8 @@ def main():
                 status.setText("Each group needs ≥1 cell WITH spectra (check the "
                                "gate/name labels).")
                 return
-            X = np.asarray(spec)[keep]; mask_b = in_b[keep]
-            wn_a = np.asarray(wn)
+            X = np.asarray(spec_now)[keep]; mask_b = in_b[keep]
+            wn_a = np.asarray(wn_now)
             n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
             corr = corr_combo.currentData()
             run_btn.setEnabled(False)
@@ -3814,9 +3825,16 @@ def main():
             else:
                 raw_diff_plot.clear()
             _msg = (f"{var_combo.currentText()} vs Raman ({d}): "
-                    f"{int(_gs_corr_sig(res, corr).sum())} sig")
+                    f"{int(_gs_corr_sig(res, corr).sum())} sig (n={res.n})")
             if res_raw is not None:
-                _msg += f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig"
+                _msg += (f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig "
+                         f"(n={res_raw.n})")
+                # spearman_perm drops non-finite rows independently for the raw vs
+                # preprocessed spectra; if a preprocessing step introduced a NaN in
+                # one but not the other the co-primary counts are over different
+                # cells — surface that rather than compare them silently.
+                if res_raw.n != res.n:
+                    _msg += " · ⚠ raw/preprocessed used different cell counts"
             status.setText(_msg)
             _last["payload"] = {"template": "correlate",
                                 "variable": var_combo.currentText(),
@@ -3926,6 +3944,46 @@ def main():
             status.setText(status.text() +
                            f"  ✓ saved to session (commit {_commit}).")
         save_btn.clicked.connect(_ask_save)
+
+        def _ask_refresh(*_a):
+            """Repopulate the group + variable pickers from the LIVE named groups /
+            art, so groups gated or renamed (and FL channels loaded) AFTER this
+            panel was first built appear as selectable options. Wired to fire when
+            the Ask tab becomes visible; preserves the current selections when they
+            are still valid so switching tabs never silently changes a run."""
+            grp_live = _explore_ops.get("get_groups", lambda: {})() or {}
+            cnt = _group_counts(grp_live)
+            if cnt:
+                groups_lbl.setText("Groups: " + " · ".join(
+                    f"{_n} ({_k})" for _n, _k in sorted(cnt.items())))
+            else:
+                groups_lbl.setText("No named groups yet — gate + name some cells in "
+                                   "Explore.")
+            names_live = sorted(cnt.keys())
+            for _cb, _default_idx in ((groupA_combo, 0), (groupB_combo, 1)):
+                _prev = _cb.currentData()
+                _cb.blockSignals(True)
+                _cb.clear()
+                for _n in names_live:
+                    _cb.addItem(_n, _n)
+                if _prev in names_live:
+                    _cb.setCurrentIndex(names_live.index(_prev))
+                elif _cb.count() > _default_idx:
+                    _cb.setCurrentIndex(_default_idx)
+                _cb.blockSignals(False)
+            _artL = _explore_ops.get("get_art", lambda: None)() or {}
+            _prevv = var_combo.currentData()
+            var_combo.blockSignals(True)
+            var_combo.clear()
+            for _ch in ((_artL.get("fl") or {}).keys()):
+                var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
+            for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+                var_combo.addItem(_vn, _vn)
+            _vi = var_combo.findData(_prevv)
+            if _vi >= 0:
+                var_combo.setCurrentIndex(_vi)
+            var_combo.blockSignals(False)
+        w._ask_refresh = _ask_refresh
 
         if spec is None:
             run_btn.setEnabled(False)
@@ -4185,10 +4243,21 @@ def main():
                 _phl.addWidget(_lbl0); _phl.addStretch(1)
                 return _ph
         tabs = QTabWidget(parent)
-        tabs.addTab(_build_ask_widget(ctx), "Ask")
+        _ask_tab = _build_ask_widget(ctx)
+        tabs.addTab(_ask_tab, "Ask")
         tabs.addTab(_build_clustering_widget(ctx), "Clustering")
         tabs.addTab(_build_heatmap_widget(ctx),    "Heatmap")
         tabs.addTab(_build_group_stats_widget(ctx), "Group Stats")
+        # Refresh the Ask tab's group/variable pickers from the live named groups
+        # whenever the user switches back to it (groups can be re-gated in Explore
+        # after this panel was first built — the run itself always re-fetches data,
+        # but the dropdowns need repopulating to expose newly named groups).
+        def _on_analysis_tab_changed(_i):
+            if _i == tabs.indexOf(_ask_tab):
+                _rf = getattr(_ask_tab, "_ask_refresh", None)
+                if callable(_rf):
+                    _rf()
+        tabs.currentChanged.connect(_on_analysis_tab_changed)
         # Wider so a square scatter (~520 px) fits with room for scree + controls.
         tabs.setMinimumWidth(720)
         return tabs

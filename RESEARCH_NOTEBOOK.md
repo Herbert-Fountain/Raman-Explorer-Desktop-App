@@ -13,6 +13,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Ask tab: final review fix — Compare re-fetches spectra each run (data-integrity)
+
+**Motivation.** A final adversarial review of the guided-analysis feature found a
+latent data-integrity bug in the Ask tab's **Compare** template. The Results panel is
+built once per app session and cached, but the per-cell spectra/ids it analyses
+(`art['spectra']`, `art['ids']`) are *reassigned to new arrays* whenever the dataset
+changes underneath it — a session reload, a re-run segmentation, or newly loaded band
+results. `_ask_run_compare` had captured `spec`/`ids`/`wavenumbers` once at build time
+and reused that stale snapshot on every run, while reading the group membership fresh.
+Because segmentation cell-ids are typically sequential `1..N`, a stale id array could
+still *match* a current group's ids by numeric coincidence — silently comparing the
+wrong spectra to the named groups, with no error, and feeding a wrong difference
+spectrum straight toward a methods section. (The Correlate template already re-fetched
+correctly, as did Group Stats via `_spec_ids_wn`; only Compare was affected.)
+
+**What was implemented (`src/napari_explorer.py`, `_build_ask_widget`).**
+- `_ask_run_compare` now re-fetches `spec`/`ids` from `ctx.get_data()` and the
+  wavenumber axis from `ctx.wavenumbers` **at the top of each run**, exactly as
+  Correlate and Group Stats do, so a comparison is always over the currently loaded
+  cells. The build-time snapshot is retained only to seed the pickers.
+- Added `_ask_refresh()` (wired to the Results tab-changed signal): when the user
+  switches back to the Ask tab it repopulates the group dropdowns and the Correlate
+  variable dropdown from the *live* named groups / fluorescence channels, preserving
+  the current selection when it is still valid. Previously a group gated or renamed in
+  Explore after Results was first opened would not appear as a selectable option.
+- **Correlate co-primary transparency.** `spearman_perm` drops non-finite rows
+  independently for the preprocessed vs. raw spectra, so in principle the two tests
+  could run over different cell counts. The Correlate status line now reports the cell
+  count `n` for each and prints an explicit warning if the raw and preprocessed counts
+  differ, rather than presenting side-by-side "N sig" numbers that were silently over
+  different cells.
+
+**Methodological decision.** No statistic changed — the permutation tests, the
+co-primary raw+preprocessed design, and the corrections are all untouched. This is
+purely a data-plumbing correctness fix: the guarantee is now that a *Compare* result
+always reflects the cells currently loaded, never a stale snapshot from a previous
+dataset.
+
+**Verification.** `python -m py_compile` + offscreen import of `napari_explorer`
+both pass. The pure suites (`test_correlation`, `test_group_stats`, `test_group_fl`,
+25 tests) pass unchanged; the full `pytest src/` run is 236 passed with the 10
+pre-existing OpenGL/GL-context errors in `test_targeting_docks.py` (headless-only,
+unrelated). GUI paths remain to be exercised interactively.
+
+---
+
 ## 2026-07-05 — Results: Ask-tab **Correlate** template (Spearman ρ + permutation, co-primary)
 
 **Motivation.** The Ask tab could only *compare two named groups*. Many biological
