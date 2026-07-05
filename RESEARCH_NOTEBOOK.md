@@ -13,6 +13,28 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — "Refresh from current scan" keeps the Raman viewer (band-results aware)
+
+**Symptom (Herb).** Clicking Explore's "Refresh from current scan" while working with
+Raman band data dropped the view to the cells dot plot ("no Raman yet") — the Raman
+spectral viewer disappeared and all 5285 segmented cells replaced the ~1060 measured ones.
+
+**Root cause.** The button is wired to `_build()`, the legacy pilot area-scan handler,
+which only knows the old `scan_path` source: `if not st.get("scan_path"): _build_cells()`.
+Herb's workflow uses **band results** (no `scan_path`), so the refresh fell straight into
+`_build_cells()` → cells mode. `_build()` predates band results and never learned that they
+are the active source, even though `_maybe_autobuild` already prefers them.
+
+**Fix.** `_build()` now checks `band_results` first and, when present, refreshes via
+`_build_from_band_results()` (staying in Raman mode, preserving the chosen scatter axis),
+mirroring `_maybe_autobuild`'s "band results win over scan" preference. Falls back to the
+legacy scan path, then the cells dot plot, only when there are no band results.
+
+**No data change** — routing only; the refresh now rebuilds from the active Raman source
+instead of discarding it. `py_compile` + offscreen import pass; GUI confirmation pending.
+
+---
+
 ## 2026-07-05 — Window paint polish: Results BF+tabs appear together; Explore BF no longer shakes
 
 Two follow-on paint-timing fixes after the Results-reuse change.

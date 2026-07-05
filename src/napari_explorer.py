@@ -12543,6 +12543,13 @@ def main():
             import os as _os
             from scipy import ndimage as _ndi
             st = _targeting_shared.get("state") or {}
+            # Band results are the ACTIVE Raman source once loaded — "Refresh from
+            # current scan" must refresh FROM them (staying in Raman mode) rather than
+            # dropping to the cells dot plot, which made the Raman viewer disappear.
+            # Mirrors _maybe_autobuild's preference (band results win over scan).
+            if st.get("band_results") is not None:
+                _build_from_band_results()
+                return
             if not st.get("scan_path"):
                 _build_cells()            # no Raman scan → cell/FL dot plot
                 return
