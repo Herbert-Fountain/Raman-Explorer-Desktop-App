@@ -12156,8 +12156,21 @@ def main():
             _results_state["built"] = True
         except Exception as _rpe:
             import traceback as _tb_rp
+            _trace = _tb_rp.format_exc()
             _tb_rp.print_exc()
             print(f"[results] analysis panel build failed: {_rpe}", flush=True)
+            # Show the failure IN the panel (not just the console) so it's never a
+            # silent blank; keep built=False so reopening Results retries.
+            try:
+                _errlbl = QLabel("Results panel failed to build:\n\n"
+                                 f"{type(_rpe).__name__}: {_rpe}\n\n"
+                                 "Full traceback:\n" + _trace)
+                _errlbl.setWordWrap(True)
+                _errlbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                _errlbl.setStyleSheet("color:#b00; padding:16px; font-size:11px;")
+                holder.layout().addWidget(_errlbl)
+            except Exception:
+                pass
 
     def _switch_to_results():
         for d in _setup_docks:
