@@ -9873,6 +9873,13 @@ def main():
                "point_spectra": None, "gate_group": None}
 
         def _parse_scan(path):
+            # REMOVE-LATER(2026-07-05, pilot area-scan pipeline superseded by banded
+            # multi-point results → analysis_ingest): parses a whole-region WITec
+            # area scan. unwire: readers are _build() (scan branch) and
+            # _apply_scan_from_path/scan_path load; band results now take precedence
+            # in _maybe_autobuild. Safe to remove once no session reanalyses the
+            # pilot scan — delete _parse_scan, _build()'s scan branch, the scan_path
+            # load action, and the scan_path session save/restore.
             """Return (ids, wavenumbers_cm⁻¹, spectra[N,n_wn]) from a WITec
             spectra export. Detects the X-axis unit (nm vs rel. 1/cm) and
             converts nm → Raman shift using the 532 nm laser."""
@@ -10805,6 +10812,9 @@ def main():
         btn_export.clicked.connect(_on_export_targets)
 
         def _build():
+            # REMOVE-LATER(2026-07-05, legacy): the scan_path branch below is the
+            # pilot area-scan path, superseded by _build_from_band_results. Kept so
+            # sessions with a scan still open; band results win in _maybe_autobuild.
             from preprocess import preprocessor_from_config
             import os as _os
             from scipy import ndimage as _ndi
