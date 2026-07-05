@@ -3974,20 +3974,10 @@ def main():
             groupA_combo.addItem(_n, _n); groupB_combo.addItem(_n, _n)
         if groupB_combo.count() > 1:
             groupB_combo.setCurrentIndex(1)   # default B to a different name
-        nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
-        nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000)
-        nperm_spin.setPrefix("N=")
-        alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
-        alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01)
-        alpha_spin.setValue(0.05); alpha_spin.setPrefix("α=")
-        corr_combo = QComboBox()
-        for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
-                         ("Raw p", "raw")):
-            corr_combo.addItem(_cn, _cd)
-        run_btn = QPushButton("Run")
-        save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
-        for _wd in (QLabel("A:"), groupA_combo, QLabel("B:"), groupB_combo,
-                    nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+        # Compare-ONLY controls (this row is HIDDEN in Correlate mode). The shared
+        # N / α / correction / Run / Save live in `srow` below so switching template
+        # never hides the Run button (it used to live here → Correlate had no Run).
+        for _wd in (QLabel("A:"), groupA_combo, QLabel("B:"), groupB_combo):
             cr.addWidget(_wd)
         cr.addStretch(1); lay.addWidget(crow)
 
@@ -4010,6 +4000,27 @@ def main():
         ko.addWidget(QLabel("As")); ko.addWidget(var_combo)
         ko.addWidget(dir_combo); ko.addWidget(QLabel(", the Raman signal…"))
         ko.addStretch(1); korow.setVisible(False); lay.addWidget(korow)
+
+        # --- Shared controls (ALWAYS visible, both templates) --------------------
+        # N / α / correction / Run / Save. These MUST be outside crow/korow — the
+        # template toggle hides one of those rows, and the Run button used to sit in
+        # crow, so Correlate showed no Run button.
+        srow = QWidget(); sr = QHBoxLayout(srow); sr.setContentsMargins(0, 0, 0, 0)
+        nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
+        nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000)
+        nperm_spin.setPrefix("N=")
+        alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
+        alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01)
+        alpha_spin.setValue(0.05); alpha_spin.setPrefix("α=")
+        corr_combo = QComboBox()
+        for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
+                         ("Raw p", "raw")):
+            corr_combo.addItem(_cn, _cd)
+        run_btn = QPushButton("Run")
+        save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
+        for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+            sr.addWidget(_wd)
+        sr.addStretch(1); lay.addWidget(srow)
 
         status = QLabel("Pick two groups and press Run.")
         status.setWordWrap(True); status.setStyleSheet("color:#333;")
