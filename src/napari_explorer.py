@@ -3804,6 +3804,12 @@ def main():
         _band_overlay_item.setZValue(4)
         _band_overlay_item.setVisible(False)
         plot.addItem(_band_overlay_item)
+        # Selected-band outline: a smooth, thick vector line drawn over the fill
+        # (fast to update per click; antialiased, so it reads as a clean edge).
+        _band_sel_edge_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 235, 0), width=4))
+        _band_sel_edge_item.setZValue(8)
+        plot.addItem(_band_sel_edge_item)
         _corners_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('white', width=2),
             brush=_pg_setup.mkBrush('red'),
@@ -5682,6 +5688,7 @@ def main():
                 "band_cells": band_cells, "cells": cells,
             }
             _state["band_field"] = None      # invalidate cached overlay field
+            _state["band_fill_rgba"] = None  # + the cached smoothed fill
             _state["selected_band"] = None
             return True, (f"{plan.n_bands} bands · {note} · "
                           f"{len(plan.extrapolated_indices)} cells outside hull")
@@ -8533,49 +8540,87 @@ def main():
             _state["band_field"] = fld
             return fld
 
-        def _build_band_overlay_rgba():
-            """Coarse (G,G,4) RGBA from the CACHED field + current highlight — pure
-            numpy, so clicking band-to-band is instant. Returns (rgba, (W, H)) for
-            setRect scaling, or (None, None)."""
+        def _ensure_band_fill():
+            """Build + cache the smoothed two-blue band FILL (dark = even band,
+            light = odd; collected bands greyed). This does the expensive bilinear
+            smoothing, so it is cached and only rebuilt when the plan or the
+            collected set changes — NOT on selection. Returns (rgba, (W, H))."""
+            cached = _state.get("band_fill_rgba")
+            if cached is not None:
+                return cached
             import numpy as _np_bo
+            from scipy.ndimage import zoom as _zoom
             fld = _ensure_band_field()
             bp = _state.get("band_plan")
             if fld is None or bp is None:
-                return None, None
-            idx = fld["idx"]; inh = fld["inh"]; G = fld["G"]
-            band_cells = bp["band_cells"]
+                return None
+            G = fld["G"]
+            idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
+            inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
+            in_band = _np_bo.isin(idx, _np_bo.array(
+                sorted(bp["band_cells"].keys()) or [-1]))
             collected = _state.get("bands_collected") or set()
-            _bc = _np_bo.array(sorted(band_cells.keys()) or [-1])
-            in_band = _np_bo.isin(idx, _bc)              # vectorised membership
             is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
-            rgba = _np_bo.zeros((idx.size, 4), dtype=_np_bo.uint8)
+            rgba = _np_bo.zeros((G, G, 4), dtype=_np_bo.uint8)
             live = inh & in_band & ~is_coll
-            rgba[live, :3] = _BAND_PALETTE[idx[live] % len(_BAND_PALETTE)]
-            rgba[live, 3] = 90
+            _even = live & (idx % 2 == 0)
+            _odd = live & (idx % 2 == 1)
+            rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue
+            rgba[_even, 3] = 95
+            rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue
+            rgba[_odd, 3] = 95
             grey = inh & in_band & is_coll
-            rgba[grey] = _np_bo.array([150, 150, 150, 40], dtype=_np_bo.uint8)
+            rgba[grey] = _np_bo.array([150, 150, 150, 55], dtype=_np_bo.uint8)
+            try:                                  # bilinear upscale -> smooth edges
+                rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
+            except Exception:
+                pass
+            cached = (rgba, (fld["W"], fld["H"]))
+            _state["band_fill_rgba"] = cached
+            return cached
+
+        def _update_band_sel_edge():
+            """Draw the selected band's boundary as a smooth thick outline (vector,
+            antialiased). Fast — recomputed per selection; cleared when nothing is
+            selected."""
+            import numpy as _np_bo
             sel = _state.get("selected_band")
-            if sel is not None:                          # highlight the chosen band
-                _dim = live & (idx != int(sel))          # fade the rest
-                rgba[_dim, 3] = 45
-                _selm = inh & in_band & (idx == int(sel))
-                rgba[_selm, :3] = _BAND_PALETTE[int(sel) % len(_BAND_PALETTE)]
-                rgba[_selm, 3] = 210
-            return rgba.reshape(G, G, 4), (fld["W"], fld["H"])
+            fld = _state.get("band_field")
+            if sel is None or fld is None:
+                _band_sel_edge_item.setData([], [])
+                return
+            G = fld["G"]; W = fld["W"]; H = fld["H"]
+            idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
+            inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
+            mask = (inh & (idx == int(sel))).astype(float)
+            try:
+                from skimage.measure import find_contours as _fc
+                conts = _fc(mask, 0.5)
+            except Exception:
+                conts = []
+            xs = []; ys = []
+            for c in conts:                       # c is (row=y, col=x) coarse grid
+                xs.extend((c[:, 1] / (G - 1) * (W - 1)).tolist())
+                ys.extend((c[:, 0] / (G - 1) * (H - 1)).tolist())
+                xs.append(float("nan")); ys.append(float("nan"))   # break contours
+            _band_sel_edge_item.setData(xs, ys, connect="finite")
 
         def _refresh_band_overlay():
             if not chk_show_bands.isChecked():
                 _band_overlay_item.setVisible(False)
+                _band_sel_edge_item.setData([], [])
                 return
-            rgba, wh = _build_band_overlay_rgba()
-            if rgba is None:
+            _fill = _ensure_band_fill()
+            if _fill is None:
                 _band_overlay_item.setVisible(False)
+                _band_sel_edge_item.setData([], [])
                 return
+            rgba, (W, H) = _fill
             from qtpy.QtCore import QRectF as _QRectF_b
             _band_overlay_item.setImage(rgba, levels=(0, 255))
-            _band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(wh[0]),
-                                                 float(wh[1])))
+            _band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(W), float(H)))
             _band_overlay_item.setVisible(True)
+            _update_band_sel_edge()
 
         def _build_coverage_rgba(labels, measured, target, present):
             """RGBA overlay (H, W, 4) tinting each cell footprint by status:
