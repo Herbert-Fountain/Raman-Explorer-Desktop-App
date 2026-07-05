@@ -13,6 +13,72 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results BF rotates on tab/mode switch (same sig-guard bug, now fixed)
+
+**Motivation.** Herb reported that switching among the Results sub-tabs (Ask / Clustering
+/ Heatmap / Group Stats) or between modes and back to Results left the left-hand
+brightfield image looking rotated.
+
+**Root cause.** The Results BF has its own orientation routine, `_apply_results_orient`,
+which re-applies the Targeting-Setup flip/rotate to the BF. It carried the *same*
+skip-if-unchanged guard I had just removed from the Explore BF: it re-applied the
+`rotate()` transform only when the flip/rotate *signature* changed. But `rotate()` is
+anchored on the viewport **centre**, so when the viewport is resized — which is exactly
+what a tab-switch, a mode re-show, or a settling splitter does — the existing transform
+is left anchored about the *old* centre and the image appears rotated. The guard skipped
+the re-anchor a genuine resize needs.
+
+**What changed.** `_apply_results_orient` now **always** re-applies `resetTransform() +
+rotate()` (re-anchoring on the current viewport centre), and the `sigResized` trigger is
+**debounced** (~30 ms, single-shot) so a settle burst coalesces into one apply (no shake)
+while a real resize still re-anchors. The paint hold/reveal machinery (which suppresses
+the BF until the analysis panel is built, so BF + tabs appear together with no
+wrong-orientation flash) is unchanged. This mirrors the Explore BF fix exactly, so the
+two BF views now behave identically.
+
+**Methodological note.** None — this is display geometry only; no pixel data, intensity,
+or spectra are altered.
+
+**Verification.** `py_compile` + offscreen import pass. Needs Herb's interactive
+confirmation (switch Results tabs / modes repeatedly → BF stays correctly oriented).
+
+---
+
+## 2026-07-05 — Directional significance coloring on the difference/correlation plots
+
+**Motivation.** On the Group Stats and Ask (Compare / Correlate) plots the significant
+wavenumbers were all marked in a single red, which said *whether* a wavenumber differed
+but not *which way*. Herb asked for the direction to be encoded by color.
+
+**What was implemented.** Every tested wavenumber now gets a dot colored by
+direction × significance: **green** = significant increase (effect > 0), **red** =
+significant decrease (effect < 0), **blue** = not significant either way. "Effect" is the
+signed statistic already on the plot — Δ = mean_B − mean_A for Compare, Spearman ρ for
+Correlate — so green means "higher in B" / "positively correlated" and red the reverse.
+A small colored-dot **legend** sits under the plots in both the Ask tab and Group Stats.
+The classification lives in a new pure module `src/diff_display.py`
+(`sig_point_classes(effect, sig)` → up/down/ns boolean masks that partition every index
+exactly once; shared `COLOR_*` constants and `legend_html()` so the dots and the legend
+can never drift), unit-tested in `src/test_diff_display.py` (8 tests). The renderer
+`_draw_diff_on` draws the non-significant blue dots smaller + semi-transparent so the
+green/red significant dots stay legible across the ~600-point window.
+
+**Methodological decision.** This is a **display-only** change — significance is still the
+same permutation test under the currently-selected correction (Max-stat FWER /
+Permutation-FDR / raw p); only the *coloring* of the already-computed points changed. No
+statistic, threshold, or p-value was altered. The color follows the sign of the effect,
+which is consistent for both the two-tailed Compare test and the (optionally one-tailed)
+Correlate test — for a one-tailed Correlate direction the significant points are already
+sign-constrained, so they render uniformly green or red as expected.
+
+**Verification.** 8 new unit tests pass (partition correctness, sign handling, NaN/zero →
+ns, length-mismatch guard, legend/color consistency); full suite 279 passed (10
+pre-existing headless-OpenGL errors unrelated). A 3-lens adversarial review (semantics /
+Qt-pyqtgraph / regression) with per-finding verification raised 3 nits, **0 confirmed**
+after verification.
+
+---
+
 ## 2026-07-05 — The random crash: ROOT CAUSE found + fixed (band-region drag) + Explore-rotate fix
 
 **The crash (Task #14 — resolved).** The crash logging (added earlier) captured the first

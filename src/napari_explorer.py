@@ -3646,6 +3646,10 @@ def main():
         raw_diff_plot.setXLink(mean_plot)
         lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
         lay.addWidget(raw_diff_plot, 1)
+        import diff_display as _dd_gs
+        _diff_legend = QLabel(_dd_gs.legend_html())
+        _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
+        lay.addWidget(_diff_legend)
         status = QLabel("Pick two groups and press Run.")
         status.setWordWrap(True); status.setStyleSheet("color:#333;")
         lay.addWidget(status)
@@ -4099,6 +4103,10 @@ def main():
         raw_diff_plot.setXLink(mean_plot)
         lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
         lay.addWidget(raw_diff_plot, 1)
+        import diff_display as _dd_ask
+        _diff_legend = QLabel(_dd_ask.legend_html())
+        _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
+        lay.addWidget(_diff_legend)
 
         # Explains the analysed wavenumber window (answers "why ~600, not all?").
         wn_note = QLabel("")
@@ -4820,24 +4828,36 @@ def main():
                 else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
 
     def _draw_diff_on(plot, wn, delta, sig, fwer_threshold=None, Qt=None):
-        """Draw one difference/correlation curve (`delta` vs `wn`) with significant
-        points (`sig` bool) marked; optional ±threshold guide lines. `plot` is a
-        pyqtgraph PlotWidget. `Qt` is qtpy.QtCore.Qt (passed in so this stays
-        scope-independent)."""
+        """Draw one difference/correlation curve (`delta` vs `wn`). Every tested
+        wavenumber gets a dot colored by DIRECTION × significance:
+          GREEN = significant increase (delta > 0), RED = significant decrease
+          (delta < 0), BLUE = not significant either way. `sig` is the significance
+          mask from the selected correction. Optional ±threshold guide lines. `plot`
+          is a pyqtgraph PlotWidget; `Qt` is qtpy.QtCore.Qt (passed so this stays
+          scope-independent)."""
         import numpy as _np
         import pyqtgraph as _pg
+        from diff_display import (sig_point_classes as _spc,
+                                  COLOR_UP as _CU, COLOR_DOWN as _CD, COLOR_NS as _CN)
         plot.clear()
         _dash = Qt.PenStyle.DashLine if Qt is not None else None
         plot.addLine(y=0, pen=_pg.mkPen((150, 150, 150), style=_dash))
-        plot.plot(wn, delta, pen=_pg.mkPen((30, 30, 30), width=1))
+        _wn = _np.asarray(wn); _dv = _np.asarray(delta)
+        plot.plot(_wn, _dv, pen=_pg.mkPen((30, 30, 30), width=1))
         if fwer_threshold is not None:
             _dot = Qt.PenStyle.DotLine if Qt is not None else None
             for _y in (fwer_threshold, -fwer_threshold):
                 plot.addLine(y=_y, pen=_pg.mkPen((180, 120, 30), style=_dot))
-        s = _np.asarray(sig, dtype=bool)
-        if s.any():
-            plot.plot(_np.asarray(wn)[s], _np.asarray(delta)[s], pen=None,
-                      symbol="o", symbolSize=6, symbolBrush=(214, 39, 40), symbolPen=None)
+        _cls = _spc(_dv, sig)
+        # Non-significant dots first (smaller + semi-transparent) so the significant
+        # green/red dots sit on top and stay legible even across the ~600-point window.
+        if _cls["ns"].any():
+            plot.plot(_wn[_cls["ns"]], _dv[_cls["ns"]], pen=None, symbol="o",
+                      symbolSize=4, symbolBrush=_CN + (80,), symbolPen=None)
+        for _m, _c in ((_cls["up"], _CU), (_cls["down"], _CD)):
+            if _m.any():
+                plot.plot(_wn[_m], _dv[_m], pen=None, symbol="o", symbolSize=6,
+                          symbolBrush=_c, symbolPen=None)
 
     # Remembers the last-open Results tab (top-level index) and Clustering sub-tab
     # index across panel rebuilds (every Explore->Results switch rebuilds the panel),
@@ -13502,25 +13522,31 @@ def main():
         # the BF flashing in ahead of the charts. Starts held on every build; cleared
         # by _reveal_results (called after _populate_results_panel, or by the backstop
         # below so the BF can never stay permanently hidden).
-        _res_orient = {"sig": None, "revealed": False, "hold": True}
+        _res_orient = {"revealed": False, "hold": True}
         def _apply_results_orient(reveal=False):
             """Match Targeting Setup's Mirror H / Flip V / Rotate (shared _state) so
-            the Results BF looks the same across windows. Baseline invertY=True. The
-            transform is applied whenever it changes; the paint REVEAL waits for
-            `hold` to clear (panel built)."""
+            the Results BF looks the same across windows. Baseline invertY=True.
+
+            ALWAYS re-applies the transform (resetTransform + rotate) so a genuine
+            resize — switching to another Results tab and back, a mode re-show, the
+            window resizing — re-anchors the rotation on the CURRENT viewport centre.
+            The earlier skip-if-unchanged guard left the rotation anchored about the OLD
+            centre after such a resize, so the BF came back looking rotated (the 'switch
+            tabs and back → rotated' bug). The settle-resize burst is coalesced by
+            DEBOUNCING the resize trigger below (no shake). The paint REVEAL still waits
+            for `hold` to clear (panel built) so BF + tabs appear together with no
+            wrong-orientation flash."""
             _st = _targeting_shared.get("state") or {}
             _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
                   int(_st.get("view_rot") or 0) % 360)
-            if _s != _res_orient["sig"] or (reveal and not _res_orient["revealed"]):
-                _res_orient["sig"] = _s
-                try:
-                    _vb = bf_plot.getViewBox()
-                    _vb.invertX(_s[0]); _vb.invertY(not _s[1])
-                    bf_plot.resetTransform()
-                    if _s[2]:
-                        bf_plot.rotate(_s[2])
-                except Exception:
-                    pass
+            try:
+                _vb = bf_plot.getViewBox()
+                _vb.invertX(_s[0]); _vb.invertY(not _s[1])
+                bf_plot.resetTransform()
+                if _s[2]:
+                    bf_plot.rotate(_s[2])
+            except Exception:
+                pass
             if reveal and not _res_orient["revealed"] and not _res_orient["hold"]:
                 _res_orient["revealed"] = True
                 try:
@@ -13540,9 +13566,15 @@ def main():
                 _QGV_rs.ViewportAnchor.AnchorViewCenter)
         except Exception:
             pass
-        bf_plot.getViewBox().sigResized.connect(
-            lambda *a: _QT_rs.singleShot(
-                0, lambda: _apply_results_orient(reveal=True)))
+        # Debounce: coalesce the settle-resize burst into ONE re-apply ~30 ms after the
+        # last resize (no shake) while still re-anchoring the rotation on a real resize
+        # (Results tab switch, mode re-show, window resize). Mirrors the Explore BF fix;
+        # replaces the earlier singleShot(0) + skip-if-unchanged guard that left the
+        # rotation stale after a resize (the 'switch tabs and back → rotated' bug).
+        _res_orient_timer = _QT_rs(); _res_orient_timer.setSingleShot(True)
+        _res_orient_timer.setInterval(30)
+        _res_orient_timer.timeout.connect(lambda: _apply_results_orient(reveal=True))
+        bf_plot.getViewBox().sigResized.connect(lambda *a: _res_orient_timer.start())
         _targeting_shared["reapply_results_orient"] = _reveal_results
         # Backstop: never leave the BF permanently held/hidden if the panel build is
         # slow or fails — force the reveal after a short grace period.
