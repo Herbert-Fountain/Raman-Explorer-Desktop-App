@@ -7506,10 +7506,22 @@ def main():
                     _blank_stg = _bstg.tolist()
                     _bb_idx, _bb_inh = _fbx.band_index_field(
                         _bstg, surf, tol, float(plan.z_min_um), int(plan.n_raw_bins))
+                    # Bin every blank by its Z, INCLUDING out-of-hull blanks (which get
+                    # an extrapolated Z) — matching the cells' include_extrapolated=True
+                    # treatment in assign_bands. Requiring in-hull would silently drop
+                    # blanks placed at substrate edges (a common spot), leaving a band
+                    # with 0 blanks for no visible reason. Only into bins that actually
+                    # have cells (those are the bands that get exported).
+                    _n_extrap = 0
                     for _bi_, (_bidx_, _inh_) in enumerate(zip(_bb_idx, _bb_inh)):
-                        # only into bands that actually have cells (get exported)
-                        if _inh_ and int(_bidx_) in band_cells:
+                        if int(_bidx_) in band_cells:
                             band_blanks.setdefault(int(_bidx_), []).append(int(_bi_))
+                            if not _inh_:
+                                _n_extrap += 1
+                    if _n_extrap:
+                        _log(f"[bands] {_n_extrap} blank(s) outside the focus-surface "
+                             "hull — binned by extrapolated Z (add landmarks near them "
+                             "for a measured Z).", color="orange")
                 except Exception as _bke:
                     _log(f"[bands] blank band-assignment skipped: {_bke}",
                          color="orange")
