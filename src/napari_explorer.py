@@ -2836,15 +2836,18 @@ def main():
         return h.hexdigest()[:16]
 
     def _cache_load_embedding(method, params, spec, ctx=None):
-        """Return cached coords for this (method, params, data) or None."""
+        """Return cached coords for this (method, params, data) or None. Reads under
+        the same lock as the writer, so a read never catches a half-written npz (a
+        partial read would else miss → force a blocking main-thread recompute)."""
         path = _embedding_cache_path(ctx)
         if path is None or not path.exists():
             return None
         try:
-            npz = np.load(path, allow_pickle=False)
-            key = f"{method}__{params}__{_data_fingerprint(spec)}"
-            if key in npz.files:
-                return np.array(npz[key])
+            with _embed_cache_lock:
+                npz = np.load(path, allow_pickle=False)
+                key = f"{method}__{params}__{_data_fingerprint(spec)}"
+                if key in npz.files:
+                    return np.array(npz[key])
         except Exception:
             pass
         return None
@@ -2958,21 +2961,30 @@ def main():
         for _m in todo:
             _embed_precompute["status"][_m] = "pending"
 
-        def _work():
+        def _work(my_token=token):
+            # Guard every bookkeeping write by `my_token`: if a newer band load has
+            # since started its own precompute (different token), this stale worker
+            # must NOT clobber the current run's in_flight/status — else opening a
+            # sub-tab could see a bogus "ready"/not-in-flight and fall through to a
+            # BLOCKING main-thread re-fit. The stale worker still emits `done`
+            # (harmless — the fingerprint mismatch makes it a no-op for consumers).
             for m in todo:
                 try:
                     coords = _embedding_fit(m, spec)
                     _cache_save_embedding(
                         m, _embedding_params_str(m, spec.shape[0]), spec, coords,
                         _shim)
-                    _embed_precompute["status"][m] = "ready"
+                    if _embed_precompute.get("token") == my_token:
+                        _embed_precompute["status"][m] = "ready"
                 except Exception:
-                    _embed_precompute["status"][m] = "error"
+                    if _embed_precompute.get("token") == my_token:
+                        _embed_precompute["status"][m] = "error"
                 try:
                     _embed_signals.done.emit(m)
                 except Exception:
                     pass
-            _embed_precompute["in_flight"] = False
+            if _embed_precompute.get("token") == my_token:
+                _embed_precompute["in_flight"] = False
 
         _t_thr.Thread(target=_work, daemon=True, name="embed-precompute").start()
 
@@ -3321,8 +3333,12 @@ def main():
             _build_now(w)
 
         def _on_embed_done(method):
-            # A background embedding landed in the cache — if its tab is on screen and
-            # still a 'Computing…' placeholder, rebuild it now (a cache hit → instant).
+            # A background embedding landed — but only rebuild when the CURRENT run
+            # actually marked it ready (a stale/old-token worker also emits `done`;
+            # rebuilding then could cache-miss and trigger a blocking main-thread
+            # fit). status is token-scoped, so "ready" guarantees a cache hit → instant.
+            if _embed_precompute.get("status", {}).get(method) != "ready":
+                return
             for i in range(inner_tabs.count()):
                 wtab = inner_tabs.widget(i)
                 if (getattr(wtab, "_method", None) == method

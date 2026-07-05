@@ -13,6 +13,28 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Embedding precompute: review fixes (token-scoped bookkeeping + read lock)
+
+**Motivation.** Adversarial review of the auto-embedding feature found a reachable race
+(no crash, but a regression of the feature's whole point — a UI freeze).
+
+**Fixes (`src/napari_explorer.py`).**
+- **Token-scoped completion writes.** `_embed_precompute["status"]`/`["in_flight"]` were
+  keyed only by method, not by the run that produced them. With two overlapping band loads,
+  a *stale* worker finishing could set `in_flight=False` / `status["tsne"]="ready"` while the
+  *current* worker was still fitting — defeating the "Computing…" guard so that opening the
+  sub-tab fell through to a **blocking main-thread re-fit**. Every bookkeeping write in the
+  worker (and the `_on_embed_done` rebuild) is now guarded by the launch-time `my_token`, so
+  a stale worker's finish is a no-op for state; only the current run is authoritative.
+- **Cache read under the lock.** `_cache_load_embedding` now reads the npz under the same
+  `_embed_cache_lock` the writer uses, so a read can't catch a half-written cache (which
+  would miss → force the same blocking recompute).
+
+**No data change** — concurrency/bookkeeping only. `py_compile` + offscreen import pass; the
+7 `embed_precompute` tests still pass.
+
+---
+
 ## 2026-07-05 — Results: tab memory + auto-computed, saved UMAP/t-SNE embeddings
 
 **Motivation.** Two friction points in the Results panel: every Explore→Results switch
