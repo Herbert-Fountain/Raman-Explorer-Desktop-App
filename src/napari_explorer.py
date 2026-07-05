@@ -12379,6 +12379,7 @@ def main():
             _token = st.get("band_results_token")
             _umpp = st.get("um_per_px")
             _mcells = st.get("mosaic_cells") or []
+            _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
             _ex_show_busy("Processing Raman spectra…")
             sig = _ExBuildSignals()
             _build_busy["sig"] = sig          # keep a ref so it isn't GC'd mid-run
@@ -12451,7 +12452,7 @@ def main():
                     H, W = int(bf.shape[0]), int(bf.shape[1])
                     ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
                     ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
-                    _lv = st.get("bf_base_levels")
+                    _lv = _base_levels
                     if _lv:
                         lo, hi = float(_lv[0]), float(_lv[1])
                     else:
