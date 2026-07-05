@@ -4899,10 +4899,11 @@ def main():
         grp_seg_layout.addWidget(chk_show_outlines)
         _toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
 
-        # Preview the per-cell SAMPLE points (Points/cell) on the image. They're
-        # otherwise only computed at export time, so this is the "show me where
-        # the points go" control. Cyan dots = exactly what the export places.
-        chk_preview_pts = QCheckBox("Preview sample points")
+        # Toggle showing the per-cell sample points on the BF overlay (cyan dots =
+        # exactly what the export places). Created here (next to
+        # _update_sample_preview) but ADDED to the right-panel Acquisition form,
+        # directly under the Points/cell spinner (see that section).
+        chk_preview_pts = QCheckBox("Preview points per cell")
         chk_preview_pts.setToolTip(
             "Show the Raman sample points that WILL be exported: for the banded / "
             "gated cells (coloured by FL gate) once bands are computed, else every "
@@ -4996,7 +4997,6 @@ def main():
             if _acb:
                 _acb()
         pts_per_cell_spin.valueChanged.connect(_on_ppc_changed)
-        grp_seg_layout.addWidget(chk_preview_pts)
 
         # ---- Acquisition & time estimate (right panel, after Focal Z-banding) ---
         # Records provenance (laser power, objective) and auto-estimates Raman
@@ -5047,6 +5047,7 @@ def main():
         # so the spot-count driver sits right beside the time it drives. Same
         # widget object → all its existing wiring (export, bands, preview) is intact.
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
+        _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
         grp_acq_l.addLayout(_acq_form)
         lbl_acq_total = QLabel("Enter integration time to estimate.")
         lbl_acq_total.setWordWrap(True)
