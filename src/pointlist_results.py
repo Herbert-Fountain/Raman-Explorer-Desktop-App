@@ -58,7 +58,8 @@ class MergedResult:
     n_blanks: int = 0
 
 
-def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0) -> MergedResult:
+def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
+                       seed: "MergedResult | None" = None) -> MergedResult:
     """Read each band file and merge into one per-cell dataset.
 
     - asserts a shared wavenumber axis across bands (never resamples)
@@ -69,6 +70,11 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0) -> Merged
     converted to Raman shift with the ACTUAL excitation line — callers must pass
     the app's configured laser, not rely on the 532 default. An injected
     ``reader`` is called as ``reader(path)`` and owns its own unit handling.
+
+    ``seed`` accumulates the new bands ON TOP of a prior ``MergedResult`` — its
+    per-point spectra, groups, and wavenumber axis seed the accumulator, and the
+    same first-wins dedup applies — so the app can keep feeding freshly-collected
+    bands into the running Raman analysis without re-reading or losing earlier ones.
     """
     if reader is None:
         def reader(_path):
@@ -78,6 +84,13 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0) -> Merged
     acc: dict = {}
     groups: dict = {}
     n_dup = 0
+    if seed is not None:
+        _swn = np.asarray(seed.wavenumbers, dtype=float)
+        wn_ref = _swn if _swn.size else None
+        for _k, _subs in (seed.point_spectra or {}).items():
+            acc[_k] = {int(_s): np.asarray(_v, dtype=float)
+                       for _s, _v in _subs.items()}
+        groups.update(seed.groups or {})
     for path in paths:
         names_spec, wn = reader(path)
         wn = np.asarray(wn, dtype=float)

@@ -5174,10 +5174,36 @@ def main():
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
 
+        def _set_band_results(res):
+            """Make `res` the ACTIVE merged Raman analysis source and refresh Explore.
+            Shared by the per-band loader and the bulk loader so ANY band-result load
+            feeds the analysis and auto-opens the spectral viewer (Explore's
+            _maybe_autobuild switches to Raman mode whenever band_results exists). A
+            monotonic generation counter makes the token change on every update so the
+            rebuild always fires, and stays collision-free across sessions."""
+            _state["band_results"] = res
+            _state["band_results_gen"] = int(_state.get("band_results_gen", 0)) + 1
+            _state["band_results_token"] = (
+                f"bandresults:live:{_state['band_results_gen']}:"
+                f"{res.spectra.shape[0]}")
+            _ab = _explore_ops.get("autobuild")   # refresh Explore if already built
+            if _ab:
+                try:
+                    _ab()
+                except Exception as _abe:
+                    # This fires on every band load, so a silent failure would leave a
+                    # stale/blank viewer with no clue — log it (never raises).
+                    _log(f"[bands] Explore refresh after loading Raman data failed: "
+                         f"{_abe}", color="orange")
+
         def _load_band_results(paths):
-            """Merge the operator's per-band WITec result files into one per-cell
-            dataset (saved as merged_per_cell_spectra.npz next to them). Returns a
-            human-readable summary; 'ERROR: ...' on failure."""
+            """Merge the selected per-band WITec result files into ONE per-cell dataset
+            and make it the active Raman analysis, REPLACING whatever was loaded (also
+            saved as merged_per_cell_spectra.npz next to them). Because it replaces, the
+            bulk loader doubles as the reset/redo path after a wrong per-band add: just
+            re-pick the correct full set. (The per-band 'Load band result…' is the
+            additive one that accumulates as you collect.) Returns a summary; 'ERROR:
+            ...' on failure."""
             if not paths:
                 return "ERROR: pick one or more band result files."
             try:
@@ -5191,28 +5217,8 @@ def main():
                 res = _plr.merge_band_results(list(paths), laser_nm=_laser)
             except Exception as exc:
                 return f"ERROR: merge failed — {exc}"
-            import os as _osld, numpy as _npld
-            # Stash the merged result as the ACTIVE analysis source (replaces the
-            # old dead _state["targeted"]). Explore's _maybe_autobuild builds `art`
-            # from this — band results take precedence over the legacy pilot scan.
-            _state["band_results"] = res
-            # Token includes full paths + mtimes + cell count so a re-acquisition to
-            # the SAME filenames still changes the token → forces a rebuild (a
-            # basename+count token could collide and silently show stale spectra).
-            _tok_parts = []
-            for _p in sorted(str(x) for x in paths):
-                try:
-                    _tok_parts.append(f"{_p}:{_osld.path.getmtime(_p):.0f}")
-                except Exception:
-                    _tok_parts.append(_p)
-            _state["band_results_token"] = (
-                f"bandresults:{'|'.join(_tok_parts)}:{res.spectra.shape[0]}")
-            _ab = _explore_ops.get("autobuild")   # refresh Explore if already built
-            if _ab:
-                try:
-                    _ab()
-                except Exception:
-                    pass
+            import os as _osld
+            _set_band_results(res)
             try:
                 _outdir = _osld.path.dirname(list(paths)[0]) or "."
                 _npz_path = _osld.path.join(_outdir, "merged_per_cell_spectra.npz")
@@ -6641,6 +6647,21 @@ def main():
                     _coverage_item.setVisible(True)
             except Exception:
                 pass
+            # Auto-feed the Explore Raman analysis: merge this band's spectra into the
+            # running band_results (seed=existing) so the spectral viewer lights up as
+            # bands are collected — no separate "Load band results…" step needed. Reuse
+            # the names_spec/_wn already read above (no second file read). A merge
+            # failure (e.g. a wavenumber-axis mismatch vs. earlier bands) must NOT break
+            # the coverage / completion tracking, so it is guarded and only logged.
+            try:
+                _resm = _plr.merge_band_results(
+                    [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
+                    seed=_state.get("band_results"))
+                _set_band_results(_resm)
+            except Exception as _mbe:
+                _log(f"[bands] band loaded, but adding it to the Raman analysis "
+                     f"failed ({_mbe}); the spectral viewer is unchanged.",
+                     color="orange")
             _refresh_band_list()
             _refresh_band_overlay()
             _ts = _state.get("band_timestamps") or {}
@@ -10163,6 +10184,15 @@ def main():
         _hdr_row_l.addWidget(cmap_combo)
         right_l.addWidget(_hdr_row)
 
+        # Toggle for the spectral viewer. Default ON — it auto-opens whenever there
+        # is Raman data (see _set_mode_raman); unticking collapses just the spectrum
+        # plot without leaving Raman mode. Defaults open each session (state not
+        # persisted).
+        chk_show_spec = QCheckBox("Show spectral viewer")
+        chk_show_spec.setChecked(True)
+        chk_show_spec.setToolTip("Show the selected-cell Raman spectrum plot. "
+                                 "Auto-opens whenever Raman data is loaded.")
+        right_l.addWidget(chk_show_spec)
         spec_lbl = QLabel("Selected-Cell Spectra")
         right_l.addWidget(spec_lbl)
         spec_plot = _pg.PlotWidget()
@@ -10191,6 +10221,13 @@ def main():
         _regA.setZValue(-5); _regB.setZValue(-5)
         spec_plot.addItem(_regA); spec_plot.addItem(_regB)
         right_l.addWidget(spec_plot, 2)        # stretch: shares height
+
+        def _on_toggle_spec_viewer(_checked):
+            # Only meaningful in Raman mode (in cells mode the label/plot and this
+            # checkbox are hidden anyway). Collapse/expand just the spectrum viewer.
+            spec_lbl.setVisible(bool(_checked))
+            spec_plot.setVisible(bool(_checked))
+        chk_show_spec.toggled.connect(_on_toggle_spec_viewer)
 
         sA_c = QDoubleSpinBox(); sA_c.setRange(0, 5000); sA_c.setDecimals(0); sA_c.setValue(1440)
         sA_w = QDoubleSpinBox(); sA_w.setRange(1, 1000); sA_w.setDecimals(0); sA_w.setValue(50)
@@ -11092,7 +11129,12 @@ def main():
             art["fl"] = {}; _sync_fl_combo([])   # stale FL must not leak into Raman
             hdr.setText("Explore — targeted Raman")
             scat_lbl.setText("Two-Band Scatter")
-            for w in (spec_lbl, spec_plot, bands_box, btn_heatmap, cmap_combo,
+            # Raman data present → the spectral viewer is available. Show its toggle;
+            # the plot itself follows the toggle (default ON → open by default).
+            chk_show_spec.setVisible(True)
+            _sv = chk_show_spec.isChecked()
+            spec_lbl.setVisible(_sv); spec_plot.setVisible(_sv)
+            for w in (bands_box, btn_heatmap, cmap_combo,
                       row_gate, row_grp, row_grp2):
                 w.setVisible(True)
             fl_box.setVisible(False)
@@ -11101,6 +11143,7 @@ def main():
         def _set_mode_cells():
             hdr.setText("Explore — cells (BF + FL, no Raman yet)")
             scat_lbl.setText("Cell dot plot  (area × fluorescence)")
+            chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
             for w in (spec_lbl, spec_plot, bands_box, btn_heatmap, cmap_combo,
                       row_gate, row_grp, row_grp2):
                 w.setVisible(False)

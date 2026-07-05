@@ -13,6 +13,57 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Auto-open the Raman spectral viewer when data is present
+
+**Motivation.** The Explore spectral viewer only appeared after a separate manual
+"Load band results…" merge step; collecting bands during acquisition did not feed it,
+so a reopened mid-acquisition session sat in "cells (no Raman yet)" mode with the
+viewer hidden even though Raman had been collected. Requested behaviour: the viewer
+should turn on automatically as soon as there is Raman data to work with, with a
+toggle to hide it (default open).
+
+**What.**
+- **Pure core.** `pointlist_results.merge_band_results` gained a `seed` parameter.
+  Given a prior `MergedResult`, it seeds the accumulator with that result's per-point
+  spectra, gate groups, and wavenumber axis, then merges the new band(s) on top under
+  the same first-wins dedup — so bands can be fed into the *running* analysis
+  incrementally without re-reading files or losing earlier bands. Unit-tested:
+  accumulates new bands, dedups a re-loaded band, preserves groups, and rejects a
+  wavenumber-axis mismatch.
+- **Auto-feed.** A shared `_set_band_results()` makes a result the active analysis
+  source and refreshes Explore. The per-band "Load band result…" used during
+  acquisition now merges each collected band into `band_results` (reusing the spectra
+  it already read, `seed`=current) — this is the additive path that accumulates as you
+  collect. The bulk "Load band results…" instead REPLACES the analysis with exactly
+  the selected files (seed=None). Explore's existing `_maybe_autobuild` switches to
+  Raman mode whenever `band_results` exists, so the viewer opens as soon as the first
+  band is collected and updates as more arrive. A merge failure (e.g. a wavenumber-axis
+  mismatch across bands) is caught and logged and never disturbs the coverage /
+  completion tracking; the `_set_band_results` autobuild refresh also logs on failure
+  (it fires on every band load, so a silent failure would strand the viewer).
+- **Toggle.** A "Show spectral viewer" checkbox (default on) collapses/expands just
+  the spectrum plot within Raman mode; it is hidden in cells mode. Default-open each
+  session (state not persisted).
+
+**Methodological note.** No change to any spectral value or to how the per-cell mean
+is computed — the mean is still the average over a cell's sub-points, now recomputed
+over the full accumulated set as bands are added. The token that gates the Explore
+rebuild uses a monotonic per-session generation counter so an update always forces a
+rebuild and cannot collide with a restored session's token.
+
+**Reset path.** Only the per-band loader is additive; the bulk "Load band results…"
+replaces the analysis with exactly the files selected, so it doubles as the reset/redo
+after a wrong per-band add (re-pick the correct full set) — no separate reset control
+needed. (This resolves the review's data-integrity concern about first-wins dedup
+permanently keeping a wrongly-added band.)
+
+**Verification.** 4 new `merge_band_results(seed=…)` tests + full pure-module suites
+pass (67/67 in the core set); `py_compile` passes; the wiring was adversarially
+reviewed. Interactive confirmation (viewer opens on band collection; toggle works;
+survives reopen) pending with Herb.
+
+---
+
 ## 2026-07-05 — Fix: per-band Export buttons pushed off-screen by a long label
 
 **Motivation.** The per-row "Export" buttons in the focal-band list disappeared. They

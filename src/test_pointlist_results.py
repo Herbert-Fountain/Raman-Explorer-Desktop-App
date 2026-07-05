@@ -161,6 +161,47 @@ def test_merged_npz_roundtrip(tmp_path):
     assert r.point_spectra[("cell", 20)][0].tolist() == [3., 3, 3, 3]
 
 
+def test_merge_seed_accumulates_new_bands():
+    # Auto-feed: collecting a second band with seed=first keeps BOTH bands' cells,
+    # so the running Raman analysis grows as bands are loaded (never loses earlier).
+    wn = np.array([100.0, 200.0])
+    r1 = plr.merge_band_results(
+        ["A"], reader=lambda p: ({"c10_p0": np.array([1.0, 1.0])}, wn))
+    r2 = plr.merge_band_results(
+        ["B"], reader=lambda p: ({"c20_p0": np.array([2.0, 2.0])}, wn), seed=r1)
+    assert sorted(r2.cell_ids.tolist()) == [10, 20]
+    assert set(r2.point_spectra.keys()) == {("cell", 10), ("cell", 20)}
+
+
+def test_merge_seed_dedups_reloaded_band():
+    # Re-loading the SAME band (seed=prior) must not duplicate it — first-wins.
+    wn = np.array([100.0, 200.0])
+    band = ({"c10_p0": np.array([1.0, 1.0])}, wn)
+    r1 = plr.merge_band_results(["A"], reader=lambda p: band)
+    r2 = plr.merge_band_results(["A"], reader=lambda p: band, seed=r1)
+    assert r2.cell_ids.tolist() == [10]
+    assert r2.n_duplicates == 1
+
+
+def test_merge_seed_preserves_groups():
+    wn = np.array([100.0, 200.0])
+    r1 = plr.merge_band_results(
+        ["A"], reader=lambda p: ({"live_c10_p0": np.array([1.0, 1.0])}, wn))
+    r2 = plr.merge_band_results(
+        ["B"], reader=lambda p: ({"dead_c20_p0": np.array([2.0, 2.0])}, wn), seed=r1)
+    assert r2.groups.get(10) == "live" and r2.groups.get(20) == "dead"
+
+
+def test_merge_seed_wn_mismatch_raises():
+    r1 = plr.merge_band_results(
+        ["A"], reader=lambda p: ({"c10_p0": np.array([1.0, 1.0])},
+                                 np.array([100.0, 200.0])))
+    with pytest.raises(ValueError):
+        plr.merge_band_results(
+            ["B"], reader=lambda p: ({"c20_p0": np.array([2.0, 2.0])},
+                                     np.array([300.0, 400.0])), seed=r1)
+
+
 def test_write_merged_npz_to_bytesio_roundtrips(tmp_path):
     # Session save bundles band results by serializing the MergedResult to a BytesIO
     # (written into the zip); restore extracts that to a temp file and reads it back.
