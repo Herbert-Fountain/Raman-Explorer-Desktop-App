@@ -5033,6 +5033,7 @@ def main():
         integration_spin = _QDSBa()
         integration_spin.setRange(0.0, 100000.0)
         integration_spin.setDecimals(2)
+        integration_spin.setValue(1.0)                  # sensible default: 1 s
         integration_spin.setSuffix(" s")
         integration_spin.setToolTip(
             "Spectrometer integration time per accumulation.")
