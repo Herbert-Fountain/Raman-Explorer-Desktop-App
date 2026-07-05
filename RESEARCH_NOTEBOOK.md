@@ -13,6 +13,54 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Fix BF overlay zoom/pan lag after loading acquired data
+
+**Motivation.** Once acquired Raman data was loaded, zooming and panning the
+bright-field (BF) canvas in Targeting Setup became sluggish. The intuitive guess was
+a slow load needing a progress bar / worker thread, but profiling the wiring showed
+the cost is not one-time: it is paid on *every* camera frame.
+
+**Root cause.** The collection-coverage overlay (`_coverage_item`, which tints each
+cell footprint measured/remaining/not-targeted and therefore populates exactly when
+acquired data is provided) was a **full-resolution** RGBA — `colors[status[labels]]`
+over the full-res label mask — attached to a pyqtgraph `ImageItem` created with
+`autoDownsample=True` and no `setRect`. With `autoDownsample=True`, pyqtgraph
+re-downsamples that full (up to gigapixel) RGBA to the current viewport on every
+zoom/pan event, so interaction stayed smooth until the fills populated and then
+dragged. The focal-band overlay (`_band_overlay_item`) had the same
+`autoDownsample=True` flag. The Explore canvas had already hit and fixed this exact
+problem (`_redraw_bf_fills` / `_ex_cov`): draw the overlay at overview resolution,
+map it onto the full-res box with `setRect`, and keep `autoDownsample=False`.
+
+**What.** Brought the Targeting canvas in line with the Explore fix:
+- `_build_coverage_rgba` now strides the label mask down to overview resolution
+  (`ds = ceil(max(H,W)/5000)`, `lab = labels[::ds, ::ds]`) *before* the LUT lookup,
+  so both the allocation and the resulting texture are overview-sized. The status
+  table is still sized from the full-resolution `labels.max()`, so cell-id → colour
+  mapping is unchanged.
+- A single `_show_coverage_image` helper sets the overview RGBA and calls
+  `setRect(0, 0, W, H)` with the full-resolution dimensions, mapping the small
+  texture onto the same full-res box the BF overview uses. Both coverage call sites
+  (band-completion refresh; `_apply_scan_from_path`) route through it.
+- `_coverage_item` and `_band_overlay_item` are now created with
+  `autoDownsample=False`, so the texture uploads once and the GPU blits it on
+  zoom/pan instead of re-downsampling per frame.
+
+**Methodological note.** This is display-only and does not touch any quantitative
+value: `_state["bf_img"]`, `_state["labels"]`, and the spectra all remain full
+resolution and continue to drive segmentation/analysis. The only visible change is
+that the coverage fill is now rendered at overview resolution (edges slightly
+blockier at extreme zoom) — identical to how the Explore canvas already renders it.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` passes; grep confirms
+both coverage call sites go through `_show_coverage_image` and the only remaining
+`_coverage_item.setImage` is inside that helper. The striding + `setRect` + overview
+logic is a direct copy of the already-shipping `_redraw_bf_fills` path. Interactive
+zoom/pan smoothness after loading acquired data to be confirmed by Herb (GUI/GL
+rendering can't be exercised headlessly in this environment).
+
+---
+
 ## 2026-07-05 — Band-recompute guard + audit trail (traceability)
 
 **Motivation.** Focal bands are numbered by predicted-Z from the smallest band

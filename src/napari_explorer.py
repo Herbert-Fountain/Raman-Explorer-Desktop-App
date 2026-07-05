@@ -4061,12 +4061,19 @@ def main():
         # Collection-coverage overlay: an RGBA image (same size as the BF) that
         # tints each cell's footprint by status (measured / remaining / not
         # targeted). Sits above the BF but below the corner/target markers.
-        _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
+        # autoDownsample MUST stay False: the coverage RGBA is built at OVERVIEW
+        # resolution and mapped onto the full-res box via setRect (see
+        # _show_coverage_image / _build_coverage_rgba), so pyqtgraph never
+        # re-downsamples a full-res (up to gigapixel) RGBA on every zoom/pan frame —
+        # which is what made the BF sluggish once acquired data populated the fills.
+        _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=False)
         _coverage_item.setZValue(5)
         plot.addItem(_coverage_item)
         # Focal-band overlay: iso-Z bands from the fitted focus surface (toggle).
+        # autoDownsample=False for the same reason — the band fill is an overview-
+        # resolution RGBA mapped via setRect in _refresh_band_overlay.
         _band_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
-                                                 autoDownsample=True)
+                                                 autoDownsample=False)
         _band_overlay_item.setZValue(4)
         _band_overlay_item.setVisible(False)
         plot.addItem(_band_overlay_item)
@@ -6622,8 +6629,7 @@ def main():
                     _present = {int(v) for v in _np_lb.unique(_labels) if v != 0}
                     _target = set(int(k) for k in bp["cell_band"].keys())
                     _measured = _state.get("measured_ids") or set()
-                    _coverage_item.setImage(_build_coverage_rgba(
-                        _labels, _measured, _target, _present))
+                    _show_coverage_image(_labels, _measured, _target, _present)
                     _coverage_item.setVisible(True)
             except Exception:
                 pass
@@ -9678,10 +9684,20 @@ def main():
             _update_band_sel_edge()
 
         def _build_coverage_rgba(labels, measured, target, present):
-            """RGBA overlay (H, W, 4) tinting each cell footprint by status:
-            measured=green, targeted-but-remaining=red, segmented-but-not-
-            targeted=gray, background=transparent."""
-            maxL = int(labels.max())
+            """RGBA overlay tinting each cell footprint by status: measured=green,
+            targeted-but-remaining=red, segmented-but-not-targeted=gray,
+            background=transparent.
+
+            Built at OVERVIEW resolution — the label mask is strided down (same ``ds``
+            the Explore fills use) BEFORE the LUT lookup, so the RGBA stays overview-
+            sized instead of full/gigapixel and every allocation is cheap. The caller
+            (:func:`_show_coverage_image`) maps it onto the full-res box with setRect;
+            paired with ``autoDownsample=False`` this stops pyqtgraph re-downsampling
+            the overlay on every zoom/pan frame. Mirrors ``_redraw_bf_fills``.
+            """
+            maxL = int(labels.max())                # status sized from full-res ids
+            ds = max(1, int(_np.ceil(max(labels.shape[0], labels.shape[1]) / 5000.0)))
+            lab = labels[::ds, ::ds] if ds > 1 else labels
             status = _np.zeros(maxL + 1, dtype=_np.uint8)
             for i in present:                       # default: segmented (gray)
                 if 0 < i <= maxL:
@@ -9699,7 +9715,18 @@ def main():
                 [224, 40, 40, 110],    # 2 remaining — red
                 [150, 150, 150, 60],   # 3 not targeted — gray
             ], dtype=_np.uint8)
-            return colors[status[labels]]
+            return colors[status[lab]]
+
+        def _show_coverage_image(labels, measured, target, present):
+            """Render the section-5 coverage overlay at overview resolution mapped
+            onto the full-res box, so zoom/pan never re-downsamples it (mirrors the
+            Explore canvas fix). Both coverage call sites go through here so the
+            overview build + setRect stay in one place."""
+            from qtpy.QtCore import QRectF as _QRectF_cov
+            _h, _w = int(labels.shape[0]), int(labels.shape[1])
+            _coverage_item.setImage(_build_coverage_rgba(labels, measured,
+                                                         target, present))
+            _coverage_item.setRect(_QRectF_cov(0.0, 0.0, float(_w), float(_h)))
 
         def _apply_scan_from_path(path):
             """Classify + render coverage for the scan file at `path`. Shared by
@@ -9756,8 +9783,7 @@ def main():
             _state["measured_ids"] = measured
             _state["scan_path"] = path
 
-            _coverage_item.setImage(_build_coverage_rgba(labels, measured,
-                                                         target, present))
+            _show_coverage_image(labels, measured, target, present)
             # The colored fills replace the plain target dots while reviewing.
             _cells_item.setVisible(False)
             _blanks_item.setVisible(False)
