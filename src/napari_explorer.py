@@ -4124,6 +4124,8 @@ def main():
                 lbl_fb_status.setText(note if ok else ("⚠ " + note))
                 _refresh_band_list()
                 _refresh_band_overlay()  # defined later; resolved at call time
+                if chk_preview_pts.isChecked():   # re-scope preview to new bands
+                    _update_sample_preview()
             finally:
                 _hide_loading()
         btn_compute_bands.clicked.connect(_on_compute_bands)
@@ -4890,17 +4892,27 @@ def main():
         # the points go" control. Cyan dots = exactly what the export places.
         chk_preview_pts = QCheckBox("Preview sample points")
         chk_preview_pts.setToolTip(
-            "Show every (included) cell's Raman sample points in cyan — exactly "
-            "what the export will place for the current Points/cell. Recomputes "
-            "when you change Points/cell. Off = hidden.")
+            "Show the Raman sample points that WILL be exported: for the banded / "
+            "gated cells (coloured by FL gate) once bands are computed, else every "
+            "included cell (cyan). Recomputes when you change Points/cell or bands. "
+            "Off = hidden.")
 
         def _update_sample_preview(*_a):
             try:
                 if not chk_preview_pts.isChecked():
                     _sample_pts_item.setData([], [])
                     return
-                _cells = [c for c in (_state.get("mosaic_cells") or [])
-                          if not c.get("excluded")]
+                # Scope to the cells that will actually be exported: the banded /
+                # gated cells (coloured by gate) once bands are computed; else fall
+                # back to every included cell (cyan) so it still works pre-banding.
+                bp = _state.get("band_plan")
+                if bp is not None:
+                    _cells = bp.get("cells") or []
+                    _cgroup = bp.get("cell_group") or {}
+                else:
+                    _cells = [c for c in (_state.get("mosaic_cells") or [])
+                              if not c.get("excluded")]
+                    _cgroup = {}
                 _n = int(pts_per_cell_spin.value())
                 if not _cells:
                     _sample_pts_item.setData([], [])
@@ -4915,12 +4927,29 @@ def main():
                     # centroids — divide our cell-frame points to match.
                     _fac = (_state.get("stitch") or {}).get("overview_factor",
                                                             1) or 1
-                    _xs, _ys = [], []
+                    _pal = [(0, 200, 255), (255, 80, 200), (120, 255, 120),
+                            (255, 180, 40), (200, 120, 255), (255, 255, 120)]
+                    _groups = sorted(
+                        {_cgroup.get(int(c.get("id", -1))) for c in _cells}
+                        - {None})
+                    _gcol = {g: _pal[i % len(_pal)] for i, g in enumerate(_groups)}
+                    _brush_cache = {}
+
+                    def _brush_for(_col):
+                        _b = _brush_cache.get(_col)
+                        if _b is None:
+                            _b = _pg_setup.mkBrush(_col[0], _col[1], _col[2], 220)
+                            _brush_cache[_col] = _b
+                        return _b
+                    _xs, _ys, _brs = [], [], []
                     for _c in _cells:
+                        _b = _brush_for(_gcol.get(
+                            _cgroup.get(int(_c.get("id", -1))), (0, 220, 255)))
                         for _x, _y in _sample_points_for_cell(_c, _n):
                             _xs.append(_x / _fac)
                             _ys.append(_y / _fac)
-                    _sample_pts_item.setData(_xs, _ys)
+                            _brs.append(_b)
+                    _sample_pts_item.setData(_xs, _ys, brush=_brs)
                 finally:
                     try:
                         _hide_loading()
