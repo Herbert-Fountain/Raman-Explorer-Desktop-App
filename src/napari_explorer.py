@@ -10603,6 +10603,33 @@ def main():
         bf_plot.invertY(True)
         bf_plot.hideAxis('left'); bf_plot.hideAxis('bottom')
         bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        from qtpy.QtCore import QTimer as _QT_rs
+
+        def _apply_results_orient():
+            """Match Targeting Setup's Mirror H / Flip V / Rotate (shared _state) so
+            the Results BF looks the same across windows. Baseline invertY=True."""
+            _st = _targeting_shared.get("state") or {}
+            try:
+                _vb = bf_plot.getViewBox()
+                _vb.invertX(bool(_st.get("view_flip_h")))
+                _vb.invertY(not bool(_st.get("view_flip_v")))
+                bf_plot.resetTransform()
+                _r = int(_st.get("view_rot") or 0) % 360
+                if _r:
+                    bf_plot.rotate(_r)
+            except Exception:
+                pass
+        try:
+            from qtpy.QtWidgets import QGraphicsView as _QGV_rs
+            bf_plot.setTransformationAnchor(
+                _QGV_rs.ViewportAnchor.AnchorViewCenter)
+        except Exception:
+            pass
+        bf_plot.getViewBox().sigResized.connect(
+            lambda *a: _QT_rs.singleShot(0, _apply_results_orient))
+        _targeting_shared["reapply_results_orient"] = _apply_results_orient
+
         _bf_img = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_bf_img)
         # Overview-resolution overlays (see _redraw_bf): autoDownsample MUST stay
@@ -10637,6 +10664,7 @@ def main():
             if _ds > 1:
                 _bf_img.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
             bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+            _apply_results_orient()      # match Targeting Setup's flip/rotate
 
         # ---- Results-owned selection state (drives the BF above) -----------
         _sel = set()            # selected cell ids
@@ -10811,6 +10839,10 @@ def main():
             ab()
         central = _open_results_window(rebuild=True)
         _show_central_override(central)
+        _ro_rs = _targeting_shared.get("reapply_results_orient")
+        if _ro_rs:
+            from qtpy.QtCore import QTimer as _QT_ror
+            _QT_ror.singleShot(0, _ro_rs)          # match Targeting flip/rotate
         _set_active_mode_style("Results")
         # Build the heavy panel after the central widget is shown (avoids a
         # stray top-level flash during construction).
