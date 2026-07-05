@@ -7289,13 +7289,13 @@ def main():
                 _acb()
 
         def _exclusions_log_path():
-            """exclusions_log.csv path, alongside the Output CSV directory."""
-            import os as _osx
-            outp = (out_csv_edit.text().strip()
-                    or out_csv_edit.placeholderText().strip()
-                    or "output/point_list.csv")
-            d = _osx.path.dirname(_osx.path.abspath(outp)) or "."
-            return _osx.path.join(d, "exclusions_log.csv")
+            """Working path for the exclusions audit trail. Kept in a neutral,
+            per-process temp file — NOT the WITec output folder — and bundled into
+            the session zip on save (the session, not the export folder, is where
+            this audit trail belongs); restored from the zip on session load."""
+            import os as _osx, tempfile as _tf
+            return _osx.path.join(
+                _tf.gettempdir(), f"raman_explorer_exclusions_log_{_osx.getpid()}.csv")
 
         def _append_exclusion_log(cell, action):
             """Append one timestamped exclude/restore event to exclusions_log.csv
@@ -8243,6 +8243,8 @@ def main():
                     z.write(data["point_list_path"], "point_list.csv")
                 if data.get("scan_path"):
                     z.write(data["scan_path"], "scan.csv")
+                if data.get("exclusions_log_path"):
+                    z.write(data["exclusions_log_path"], "exclusions_log.csv")
                 # Stitched-montage provenance (legacy tile path): bundle the
                 # ORIGINAL raw tiles + a per-tile SHA-256 manifest.
                 st = data.get("stitch_plan")
@@ -8504,6 +8506,8 @@ def main():
                 "labels": _state.get("labels"),
                 "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
                 "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
+                "exclusions_log_path": (_exclusions_log_path()
+                    if _os.path.exists(_exclusions_log_path()) else None),
                 "stitch_plan": (_state.get("stitch")
                                 if (_state.get("stitch")
                                     and _state["stitch"].get("plan")) else None),
@@ -8626,6 +8630,14 @@ def main():
                     _tmps = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
                     _tmps.write(z.read("scan.csv")); _tmps.close()
                     bundle["scan_path"] = _tmps.name
+                # Exclusions audit trail → restore to the working path so it
+                # continues (and stays complete) for this session.
+                if "exclusions_log.csv" in names:
+                    try:
+                        with open(_exclusions_log_path(), "wb") as _elf:
+                            _elf.write(z.read("exclusions_log.csv"))
+                    except Exception:
+                        pass
 
                 # Results embedding cache → write straight to disk (no apply).
                 if "results_embeddings.npz" in names:

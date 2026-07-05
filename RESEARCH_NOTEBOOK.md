@@ -13,6 +13,25 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Exclusion audit trail moved into the session bundle
+
+**Motivation / traceability.** The append-only exclusions/gating audit log
+(timestamped record of every cell exclude/restore and region-gate event — the
+provenance of which cells were dropped and when) was written into the WITec **output
+folder**, decoupled from the session it describes. It belongs *with* the session.
+
+**What.** The working log is now a neutral, per-process temp file (not the output
+folder); on **session save** it is bundled into the session zip as
+`exclusions_log.csv`, and on **session load** it is restored to the working path so
+the trail continues and stays complete. So the exclusion provenance now travels
+inside the self-contained session bundle. No change to what is logged.
+
+**Verification.** `py_compile`; manual round-trip (exclude cells → save session →
+reopen → the log is present and continues). The old per-run temp file is
+process-scoped so concurrent app instances don't clash.
+
+---
+
 ## 2026-07-05 — Group Stats: permutation testing of live-vs-dead spectra
 
 **Motivation.** Identify which Raman bands differ between the acquisition FL-gate
