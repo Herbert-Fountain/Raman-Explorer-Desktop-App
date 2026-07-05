@@ -8791,6 +8791,34 @@ def main():
         bf_plot.invertY(True)
         bf_plot.hideAxis('left'); bf_plot.hideAxis('bottom')
         bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        from qtpy.QtCore import QTimer as _QT_ex
+
+        def _apply_explore_orient():
+            """Mirror the Explore BF view to match Targeting Setup's Mirror H /
+            Flip V / Rotate (stored in the shared _state) so the BF looks the same
+            across windows. Baseline invertY=True (image origin top-left)."""
+            _st = _targeting_shared.get("state") or {}
+            try:
+                _vb = bf_plot.getViewBox()
+                _vb.invertX(bool(_st.get("view_flip_h")))
+                _vb.invertY(not bool(_st.get("view_flip_v")))
+                bf_plot.resetTransform()
+                _r = int(_st.get("view_rot") or 0) % 360
+                if _r:
+                    bf_plot.rotate(_r)
+            except Exception:
+                pass
+        try:
+            from qtpy.QtWidgets import QGraphicsView as _QGV_ex
+            bf_plot.setTransformationAnchor(
+                _QGV_ex.ViewportAnchor.AnchorViewCenter)
+        except Exception:
+            pass
+        bf_plot.getViewBox().sigResized.connect(
+            lambda *a: _QT_ex.singleShot(0, _apply_explore_orient))
+        _targeting_shared["reapply_explore_orient"] = _apply_explore_orient
+
         _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_ex_bf)
         # Measured cells are shown as FILLED footprints (RGBA built from the
@@ -9845,6 +9873,7 @@ def main():
             if _ds > 1:
                 _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
             bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+            _apply_explore_orient()      # match Targeting Setup's flip/rotate
 
             ids = _np.array([int(c["id"]) for c in cells], dtype=int)
             xs = _np.array([_as_float(c.get("x")) for c in cells])
@@ -10180,6 +10209,10 @@ def main():
             d.setVisible(False)
         central = _open_explore_window()           # builds on first call
         _show_central_override(central)
+        _ro_ex = _targeting_shared.get("reapply_explore_orient")
+        if _ro_ex:
+            from qtpy.QtCore import QTimer as _QT_roe
+            _QT_roe.singleShot(0, _ro_ex)          # match Targeting flip/rotate
         _set_active_mode_style("Explore")
         # Auto-load from the currently loaded session/scan (no manual Build
         # needed); rebuilds only when the scan changed since last time.
