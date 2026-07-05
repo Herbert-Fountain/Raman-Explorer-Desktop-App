@@ -4065,6 +4065,12 @@ def main():
         # outer panel is what scrolls.
         band_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         band_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # The selected band is shown by our own light-blue row background
+        # (_apply_band_row_highlight); suppress Qt's native selection paint + focus
+        # rect so there is no second, differently-timed "selection shadow".
+        band_list.setStyleSheet(
+            "QListWidget { outline: 0; }"
+            "QListWidget::item:selected { background: transparent; }")
         grp_fb_l.addWidget(band_list)
 
         def _on_band_row_clicked(_item=None):
@@ -6155,14 +6161,31 @@ def main():
             except Exception:
                 pass
 
+        def _apply_band_row_highlight():
+            """Reflect selected_band in the row backgrounds — synchronous, touching
+            only the existing row widgets (no list rebuild), so the highlight is
+            instant."""
+            sel = _state.get("selected_band")
+            bp = _state.get("band_plan")
+            if bp is None:
+                return
+            _bands = bp["plan"].bands
+            for _i in range(min(band_list.count(), len(_bands))):
+                _it = band_list.item(_i)
+                _w = band_list.itemWidget(_it) if _it is not None else None
+                if _w is None:
+                    continue
+                _on = (sel is not None and int(_bands[_i].index) == int(sel))
+                _w.setStyleSheet("#bandrow { background: #cfe0ff; }" if _on else "")
+
         def _select_band(band_idx):
-            """Highlight a band WITHOUT exporting: mark it selected, re-tint the
-            overlay edge, and refresh the list's selected-row indicator (deferred,
-            since a row click triggers this and the rebuild would destroy the row)."""
+            """Highlight a band WITHOUT exporting — INSTANT: just restyle the row
+            background and redraw the selected-edge contour. Does NOT rebuild the
+            list or re-tint the fill overlay (both expensive and unchanged by a mere
+            selection — the fill colours the bands, only the thin edge moves)."""
             _state["selected_band"] = int(band_idx)
-            _state["band_fill_rgba"] = None       # re-tint (selection changed)
-            _refresh_band_overlay()               # image edge updates immediately
-            _refresh_band_list_soon()
+            _apply_band_row_highlight()           # instant list highlight, no rebuild
+            _update_band_sel_edge()               # cheap edge redraw (~1 ms)
 
         def _export_band_from_button(band_idx):
             """Per-row Export button: highlight + export this band and open its
