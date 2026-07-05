@@ -3199,8 +3199,14 @@ def main():
                         item.widget().deleteLater()
                 w._layout.addWidget(real)
 
-        inner_tabs.currentChanged.connect(_maybe_build)
-        _maybe_build(0)   # eagerly build the first (PCA) tab
+        def _on_inner_changed(idx):
+            _results_tab_state["clustering"] = int(idx)   # remember for next open
+            _maybe_build(idx)
+        inner_tabs.currentChanged.connect(_on_inner_changed)
+        _want = _results_tab_state.get("clustering", 0)
+        _want = _want if 0 <= _want < inner_tabs.count() else 0
+        inner_tabs.setCurrentIndex(_want)  # fires _on_inner_changed when _want != 0
+        _maybe_build(_want)                # ensure the shown tab is built (covers 0)
         return inner_tabs
 
     def _build_heatmap_widget(ctx=None):
@@ -4441,6 +4447,11 @@ def main():
             plot.plot(_np.asarray(wn)[s], _np.asarray(delta)[s], pen=None,
                       symbol="o", symbolSize=6, symbolBrush=(214, 39, 40), symbolPen=None)
 
+    # Remembers the last-open Results tab (top-level index) and Clustering sub-tab
+    # index across panel rebuilds (every Explore->Results switch rebuilds the panel),
+    # so the user returns to where they left off. Session-run scope only.
+    _results_tab_state = {"top": 0, "clustering": 0}
+
     def _make_analysis_panel(ctx=None, parent=None):
         """Build the [Clustering, Heatmap] tab widget — the shared body of
         both the Analysis tab and the Results tab.
@@ -4492,16 +4503,18 @@ def main():
         tabs.addTab(_build_clustering_widget(ctx), "Clustering")
         tabs.addTab(_build_heatmap_widget(ctx),    "Heatmap")
         tabs.addTab(_build_group_stats_widget(ctx), "Group Stats")
-        # Refresh the Ask tab's group/variable pickers from the live named groups
-        # whenever the user switches back to it (groups can be re-gated in Explore
-        # after this panel was first built — the run itself always re-fetches data,
-        # but the dropdowns need repopulating to expose newly named groups).
+        # Refresh the Ask tab's pickers when switched to, AND remember the last-open
+        # tab so returning to Results (which rebuilds the panel) reopens it.
         def _on_analysis_tab_changed(_i):
+            _results_tab_state["top"] = int(_i)
             if _i == tabs.indexOf(_ask_tab):
                 _rf = getattr(_ask_tab, "_ask_refresh", None)
                 if callable(_rf):
                     _rf()
         tabs.currentChanged.connect(_on_analysis_tab_changed)
+        _want_top = _results_tab_state.get("top", 0)
+        if 0 <= _want_top < tabs.count():
+            tabs.setCurrentIndex(_want_top)
         # Wider so a square scatter (~520 px) fits with room for scree + controls.
         tabs.setMinimumWidth(720)
         return tabs
