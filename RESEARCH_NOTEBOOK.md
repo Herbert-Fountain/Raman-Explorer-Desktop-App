@@ -13,6 +13,51 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Incremental hash-based session save (safety-first)
+
+**Motivation.** Saving a session re-serialized and re-compressed every artifact each
+time, including big data (BF/FL images, labels, tiles) that rarely changes — wasteful,
+especially the `np.savez_compressed` of the label mask. Speed it up *without* risking
+the one thing that must never break: an existing saved session.
+
+**What.** `_write_session_zip` now assembles an artifact list and writes through a new
+pure, tested engine `session_incremental.write_zip_incremental`. Two wins, both CPU
+(the bytes of a self-contained zip are inherently rewritten each save): big
+already-compressed binaries are stored `ZIP_STORED` (no wasteful re-DEFLATE), and an
+unchanged big artifact is **copied forward** from the prior zip — skipping its
+re-serialization — keyed by a content hash of its *logical source* (e.g. the label
+array), recorded in the manifest as `entry_hashes`.
+
+**Safety decisions (this is the point).**
+- **Fail safe toward re-saving.** Copy-forward happens ONLY when the source hash
+  exactly matches the prior manifest's recorded hash AND the entry exists in the prior
+  zip; no prior / old-format (no `entry_hashes`) / corrupt-prior / mismatch → full
+  serialize. Self-verifying — it compares freshly-computed hashes, never a remembered
+  "dirty" flag.
+- **Verify-before-commit.** After writing to `<file>.zip.tmp`, the engine reopens it,
+  CRC-checks every member (`testzip`), confirms the entry set matches, and parses the
+  manifest — and only then `os.replace`s. A silent bad write is caught here; the
+  previous session is never overwritten by a corrupt one.
+- **Atomic.** `.tmp` + `os.replace`; a crash or any exception during save leaves the
+  prior session fully intact.
+- **Backward compatible.** Sessions saved by older code (no `entry_hashes`) load
+  normally and take the full-save path.
+- **Results caches stay best-effort.** The recomputable results snapshot/embeddings are
+  pre-read in `try/except`, so a results glitch skips them rather than failing the
+  whole save.
+
+**Verification.** `src/test_session_incremental.py` (pytest, 9 tests): the equality
+matrix (unchanged→copied, changed→reproduced, added, old-format-no-hashes,
+non-copy-forward), `produce()` call-counts, atomic-on-failure (prior intact),
+corrupt-prior fallback, and verify-before-commit catching a bad zip while keeping the
+prior. The integration into `_write_session_zip` was adversarially reviewed for
+artifact parity, load compatibility, and copy-forward staleness — clean, zero
+confirmed findings. A live save→reload round-trip on the real path is left for manual
+confirmation (Save-As to a new file, reopen, compare) before overwriting a real
+session.
+
+---
+
 ## 2026-07-05 — Exclusion audit trail moved into the session bundle
 
 **Motivation / traceability.** The append-only exclusions/gating audit log

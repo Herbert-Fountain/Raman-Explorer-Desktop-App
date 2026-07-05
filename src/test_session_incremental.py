@@ -110,6 +110,19 @@ def test_corrupt_prior_falls_back_to_produce(tmp_path):
     assert _read_zip(out)["a.bin"] == b"NEW"
 
 
+def test_verify_before_commit_catches_bad_zip_and_keeps_prior(tmp_path, monkeypatch):
+    out = str(tmp_path / "s.zip")
+    si.write_zip_incremental(out, {"v": 1}, [_entry("a.bin", b"GOOD", "ha")])
+    before = _read_zip(out)
+    # Simulate a corrupt written entry: testzip() reports a bad member.
+    monkeypatch.setattr(zipfile.ZipFile, "testzip", lambda self: "a.bin")
+    with pytest.raises(IOError):
+        si.write_zip_incremental(out, {"v": 2},
+            [_entry("a.bin", b"NEW", "hb")], prior_path=out)
+    assert _read_zip(out) == before                        # original untouched
+    assert not os.path.exists(out + ".tmp")                # tmp cleaned up
+
+
 def test_read_manifest_hashes(tmp_path):
     out = str(tmp_path / "s.zip")
     si.write_zip_incremental(out, {"v": 1}, [_entry("a.bin", b"A", "ha")])

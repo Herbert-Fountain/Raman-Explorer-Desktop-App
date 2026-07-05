@@ -86,6 +86,20 @@ def write_zip_incremental(out_path, manifest, entries, prior_path=None) -> dict:
                 else:
                     zout.writestr(_zinfo(name, ctype), e["produce"]())
                     result["written"].append(name)
+        # VERIFY-BEFORE-COMMIT: reopen the .tmp and prove it is a complete, valid
+        # zip (every entry present + passes its CRC) BEFORE we os.replace over the
+        # existing session. A silent write bug is thus caught here — the previous
+        # session is never overwritten by a bad one.
+        with zipfile.ZipFile(tmp) as zver:
+            _bad = zver.testzip()
+            if _bad is not None:
+                raise IOError(f"written entry failed its CRC check: {_bad!r}")
+            _got = set(zver.namelist())
+            _exp = {"manifest.json"} | {e["name"] for e in entries}
+            if _got != _exp:
+                raise IOError("session entry set mismatch — "
+                              f"missing={_exp - _got}, unexpected={_got - _exp}")
+            json.loads(zver.read("manifest.json").decode("utf-8"))   # parses
     except BaseException:
         try:
             if os.path.exists(tmp):

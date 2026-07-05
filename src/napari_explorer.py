@@ -8213,101 +8213,135 @@ def main():
             return d
 
         def _write_session_zip(data):
-            """Heavy, Qt-free half of a session save: read the big original
-            files, fill their SHA-256s into the manifest, and write the whole
-            zip bundle. Safe to run on a worker thread (no Qt, no _log)."""
-            import json as _json, os as _os, io as _io
-            import zipfile as _zip, hashlib as _hashlib
+            """Heavy, Qt-free half of a session save. Assembles the artifact list and
+            writes the zip via session_incremental: unchanged big artifacts are
+            copied forward from the prior zip (skipping re-serialization), big
+            already-compressed binaries are STORED (no wasteful re-DEFLATE), and the
+            .tmp is verified before the atomic replace so a bad save can never
+            overwrite the previous session. Safe on a worker thread (no Qt, no _log)."""
+            import json as _json, os as _os, io as _io, hashlib as _hashlib
+            import session_incremental as _si
             manifest = data["manifest"]
             with open(data["bf_path"], "rb") as _f:
                 bf_bytes = _f.read()
-            manifest["bright_field"]["sha256"] = _hashlib.sha256(bf_bytes).hexdigest()
-            fl_bytes = None
+            _bf_h = _hashlib.sha256(bf_bytes).hexdigest()
+            manifest["bright_field"]["sha256"] = _bf_h
+            fl_bytes = None; _fl_h = None
             if data.get("fl_path"):
                 with open(data["fl_path"], "rb") as _ff:
                     fl_bytes = _ff.read()
+                _fl_h = _hashlib.sha256(fl_bytes).hexdigest()
                 if manifest.get("fluorescence"):
-                    manifest["fluorescence"]["sha256"] = \
-                        _hashlib.sha256(fl_bytes).hexdigest()
-            with _zip.ZipFile(data["zip_path"], "w", _zip.ZIP_DEFLATED,
-                              allowZip64=True) as z:
-                z.writestr("manifest.json", _json.dumps(manifest, indent=2))
-                z.writestr(data["bf_stored"], bf_bytes)
-                if fl_bytes is not None and data.get("fl_stored"):
-                    z.writestr(data["fl_stored"], fl_bytes)
-                if data.get("labels") is not None:
-                    _buf = _io.BytesIO()
-                    _np.savez_compressed(_buf, labels=data["labels"])
-                    z.writestr("labels.npz", _buf.getvalue())
-                if data.get("point_list_path"):
-                    z.write(data["point_list_path"], "point_list.csv")
-                if data.get("scan_path"):
-                    z.write(data["scan_path"], "scan.csv")
-                if data.get("exclusions_log_path"):
-                    z.write(data["exclusions_log_path"], "exclusions_log.csv")
-                # Stitched-montage provenance (legacy tile path): bundle the
-                # ORIGINAL raw tiles + a per-tile SHA-256 manifest.
-                st = data.get("stitch_plan")
-                if st and st.get("plan"):
-                    _plan = st["plan"]; _tile_manifest = []; _seen = set()
-                    for _ch, _d in _plan["tiles"].items():
-                        for _idx, _tp in _d.items():
-                            _nm = _os.path.basename(_tp)
-                            if _nm in _seen or not _os.path.exists(_tp):
-                                continue
-                            _seen.add(_nm)
-                            with open(_tp, "rb") as _tf2:
-                                _b = _tf2.read()
-                            z.writestr("tiles/" + _nm, _b)
-                            _tile_manifest.append({
-                                "name": _nm, "channel": _ch, "idx": int(_idx),
-                                "sha256": _hashlib.sha256(_b).hexdigest(),
-                                "bytes": len(_b)})
-                    z.writestr("stitch.json", _json.dumps({
-                        "source_folder": st.get("out_dir"),
-                        "channels": _plan["channels"],
-                        "um_per_px": _plan["um_per_px"],
-                        "overview_factor": st.get("overview_factor"),
-                        "bf_channel": st.get("bf_channel"),
-                        "tw": _plan["tw"], "th": _plan["th"],
-                        "W": _plan["W"], "H": _plan["H"],
-                        "positions": {str(_i): [int(_p[0]), int(_p[1])]
-                                      for _i, _p in _plan["pos"].items()},
-                        "n_tiles": len(_tile_manifest),
-                        "tiles": _tile_manifest,
-                    }, indent=2))
-                if data.get("mosaic_cells_csv"):
-                    z.writestr("mosaic_cells.csv", data["mosaic_cells_csv"])
-                if data.get("gates"):
-                    z.writestr("fl_gates.json", _json.dumps(data["gates"], indent=2))
-                if data.get("region_polys"):
-                    z.writestr("region_polys.json",
-                               _json.dumps(data["region_polys"], indent=2))
-                if data.get("include_polys"):
-                    z.writestr("include_polys.json",
-                               _json.dumps(data["include_polys"], indent=2))
-                if data.get("blank_px"):
-                    z.writestr("blank_px.json", _json.dumps(data["blank_px"]))
-                if data.get("results_emb_path"):
-                    try:
-                        z.write(data["results_emb_path"], "results_embeddings.npz")
-                    except Exception as _re:
-                        print(f"[session] results embedding cache skipped: {_re}",
-                              flush=True)
-                if data.get("results_snapshot"):
-                    try:
-                        _snap = data["results_snapshot"]
-                        _num = {k: _np.asarray(v) for k, v in _snap.items()
-                                if k in ("ids", "band_a", "band_b", "area",
-                                         "pca", "pca_var", "cluster_kmeans3")}
-                        _rbuf = _io.BytesIO()
-                        _np.savez_compressed(_rbuf, **_num)
-                        z.writestr("results.npz", _rbuf.getvalue())
-                        if data.get("results_csv"):
-                            z.writestr("results.csv", data["results_csv"])
-                    except Exception as _re:
-                        print(f"[session] results snapshot skipped: {_re}",
-                              flush=True)
+                    manifest["fluorescence"]["sha256"] = _fl_h
+
+            entries = []
+
+            def _add(name, produce, source_hash="", stored=False, copyforward=False):
+                entries.append({"name": name, "produce": produce,
+                                "source_hash": source_hash, "stored": stored,
+                                "copyforward": copyforward})
+
+            def _file_bytes(path):
+                with open(path, "rb") as _f2:
+                    return _f2.read()
+
+            # Big already-compressed binaries → STORED (skip wasteful re-DEFLATE).
+            _add(data["bf_stored"], (lambda _b=bf_bytes: _b), _bf_h, stored=True)
+            if fl_bytes is not None and data.get("fl_stored"):
+                _add(data["fl_stored"], (lambda _b=fl_bytes: _b), _fl_h, stored=True)
+            # labels: the big copy-forward win — hash the array cheaply, run the
+            # expensive np.savez_compressed only when the labels actually changed.
+            if data.get("labels") is not None:
+                _lab = _np.ascontiguousarray(data["labels"])
+                _lab_h = _hashlib.sha256(
+                    _lab.tobytes() + repr(_lab.shape).encode()
+                    + repr(_lab.dtype).encode()).hexdigest()
+
+                def _produce_labels(_l=_lab):
+                    _lb = _io.BytesIO(); _np.savez_compressed(_lb, labels=_l)
+                    return _lb.getvalue()
+                _add("labels.npz", _produce_labels, _lab_h, stored=True,
+                     copyforward=True)
+            # Text/CSV → always fresh (cheap; DEFLATE compresses text well).
+            if data.get("point_list_path"):
+                _add("point_list.csv",
+                     (lambda _p=data["point_list_path"]: _file_bytes(_p)))
+            if data.get("scan_path"):
+                _add("scan.csv", (lambda _p=data["scan_path"]: _file_bytes(_p)))
+            if data.get("exclusions_log_path"):
+                _add("exclusions_log.csv",
+                     (lambda _p=data["exclusions_log_path"]: _file_bytes(_p)))
+            # Stitched-montage provenance (legacy tile path): raw tiles + manifest.
+            st = data.get("stitch_plan")
+            if st and st.get("plan"):
+                _plan = st["plan"]; _tile_manifest = []; _seen = set()
+                for _ch, _d in _plan["tiles"].items():
+                    for _idx, _tp in _d.items():
+                        _nm = _os.path.basename(_tp)
+                        if _nm in _seen or not _os.path.exists(_tp):
+                            continue
+                        _seen.add(_nm)
+                        with open(_tp, "rb") as _tf2:
+                            _tb = _tf2.read()
+                        _th = _hashlib.sha256(_tb).hexdigest()
+                        _add("tiles/" + _nm, (lambda _b=_tb: _b), _th,
+                             stored=True, copyforward=True)
+                        _tile_manifest.append({
+                            "name": _nm, "channel": _ch, "idx": int(_idx),
+                            "sha256": _th, "bytes": len(_tb)})
+                _stitch_bytes = _json.dumps({
+                    "source_folder": st.get("out_dir"),
+                    "channels": _plan["channels"], "um_per_px": _plan["um_per_px"],
+                    "overview_factor": st.get("overview_factor"),
+                    "bf_channel": st.get("bf_channel"),
+                    "tw": _plan["tw"], "th": _plan["th"],
+                    "W": _plan["W"], "H": _plan["H"],
+                    "positions": {str(_i): [int(_p[0]), int(_p[1])]
+                                  for _i, _p in _plan["pos"].items()},
+                    "n_tiles": len(_tile_manifest), "tiles": _tile_manifest,
+                }, indent=2).encode("utf-8")
+                _add("stitch.json", (lambda _b=_stitch_bytes: _b))
+            if data.get("mosaic_cells_csv"):
+                _mcb = data["mosaic_cells_csv"]
+                if isinstance(_mcb, str):
+                    _mcb = _mcb.encode("utf-8")
+                _add("mosaic_cells.csv", (lambda _b=_mcb: _b))
+            for _jname, _jkey in (("fl_gates.json", "gates"),
+                                  ("region_polys.json", "region_polys"),
+                                  ("include_polys.json", "include_polys"),
+                                  ("blank_px.json", "blank_px")):
+                if data.get(_jkey):
+                    _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
+                    _add(_jname, (lambda _b=_jb: _b))
+            # Results caches are best-effort (recomputable): pre-read here so a glitch
+            # SKIPS them rather than failing the whole session save.
+            if data.get("results_emb_path"):
+                try:
+                    _reb = _file_bytes(data["results_emb_path"])
+                    _add("results_embeddings.npz", (lambda _b=_reb: _b),
+                         _hashlib.sha256(_reb).hexdigest(), stored=True)
+                except Exception as _re:
+                    print(f"[session] results embedding cache skipped: {_re}",
+                          flush=True)
+            if data.get("results_snapshot"):
+                try:
+                    _snap = data["results_snapshot"]
+                    _num = {k: _np.asarray(v) for k, v in _snap.items()
+                            if k in ("ids", "band_a", "band_b", "area",
+                                     "pca", "pca_var", "cluster_kmeans3")}
+                    _rbuf = _io.BytesIO(); _np.savez_compressed(_rbuf, **_num)
+                    _rbytes = _rbuf.getvalue()
+                    _add("results.npz", (lambda _b=_rbytes: _b), stored=True)
+                    if data.get("results_csv"):
+                        _rc = data["results_csv"]
+                        if isinstance(_rc, str):
+                            _rc = _rc.encode("utf-8")
+                        _add("results.csv", (lambda _b=_rc: _b))
+                except Exception as _re:
+                    print(f"[session] results snapshot skipped: {_re}", flush=True)
+
+            _si.write_zip_incremental(data["zip_path"], manifest, entries,
+                                      prior_path=data["zip_path"])
 
         def _save_session():
             import json as _json, os as _os, io as _io, datetime as _dt
