@@ -4436,7 +4436,7 @@ def main():
         grp2_layout.addWidget(lbl_next_corner)
         _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
         _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
-        for _lt, _lw in (("name", 76), ("pixel", 52), ("stage X", 60),
+        for _lt, _lw in (("name", 48), ("pixel", 36), ("stage X", 60),
                          ("stage Y", 60), ("focus Z", 60), ("resid", 38)):
             _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
             _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
@@ -5972,10 +5972,10 @@ def main():
                 name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
                 # 11px (matches the header) + 76px so "TOP-RIGHT"/"BOT-RIGHT"
                 # fit with margin and stay legible when the panel compresses.
-                name_w.setMaximumWidth(76)
+                name_w.setMaximumWidth(48)
                 name_w.setStyleSheet("font-size: 11px;")
                 place_w = QPushButton()
-                place_w.setMinimumWidth(52); place_w.setMaximumWidth(52)
+                place_w.setMinimumWidth(34); place_w.setMaximumWidth(36)
                 px = lm.get("pixel")
                 # Compact: show a status glyph, not the (wide) pixel coord — the
                 # exact pixel goes in the tooltip so the column stays narrow.
