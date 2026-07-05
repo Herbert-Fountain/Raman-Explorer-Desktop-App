@@ -4247,6 +4247,13 @@ def main():
         # pyqtgraph resets the viewport transform on resize → re-apply after.
         plot.getViewBox().sigResized.connect(
             lambda *a: QTimer.singleShot(0, _apply_view_rot))
+        # Re-apply the WHOLE view orientation (flips + rotation) when the Targeting
+        # Setup panel is re-shown (e.g. returning from Explore). The central-widget
+        # swap resets the viewport rotation and sigResized doesn't reliably re-fire,
+        # so the BF would otherwise come back mis-rotated. The switch handler calls
+        # this (deferred) after re-adding the panel.
+        _targeting_shared["reapply_orient"] = lambda: (_apply_view_flip(),
+                                                       _apply_view_rot())
 
         # FL colour + overlay opacity (meaningful once an FL image is loaded).
         fl_color_combo = _QCombo()
@@ -10128,6 +10135,13 @@ def main():
             d.setVisible(False)
         central = _open_targeting_setup_window()   # builds + registers on first call
         _show_central_override(central)
+        # Re-apply the view orientation: the reparent/re-show resets the viewport
+        # rotation, so re-run flips+rotation one event-loop turn after the panel is
+        # back and re-sized (else the BF returns mis-rotated).
+        _ro = _targeting_shared.get("reapply_orient")
+        if _ro:
+            from qtpy.QtCore import QTimer as _QT_ro
+            _QT_ro.singleShot(0, _ro)
         _set_active_mode_style("Targeting Setup")
 
     _explore_windows = []
