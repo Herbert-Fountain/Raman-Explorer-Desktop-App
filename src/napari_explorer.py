@@ -4361,6 +4361,7 @@ def main():
 
         def _refresh_band_list():
             from qtpy.QtWidgets import QListWidgetItem as _QLWI
+            from qtpy.QtCore import QSize as _QSize_bl
             band_list.blockSignals(True)
             band_list.clear()
             bp = _state.get("band_plan")
@@ -4410,7 +4411,14 @@ def main():
                     _rl.addWidget(_btn)
                     _item = _QLWI()
                     band_list.addItem(_item)
-                    _item.setSizeHint(_row.sizeHint())
+                    # Width 0 (not the row's full sizeHint width): the list has its
+                    # horizontal scrollbar OFF, so if any row's content (e.g. a long
+                    # "✓ complete … <timestamp>" label) is wider than the viewport,
+                    # a full-width sizeHint makes the LIST size every row to that
+                    # width and pushes the right-pinned Export button off-screen for
+                    # ALL rows. A 0-width hint lets rows stretch to the viewport so
+                    # the Export button stays visible; the long label clips instead.
+                    _item.setSizeHint(_QSize_bl(0, _row.sizeHint().height()))
                     band_list.setItemWidget(_item, _row)
                     _row_h = max(_row_h, _row.sizeHint().height())
                     if _is_sel:

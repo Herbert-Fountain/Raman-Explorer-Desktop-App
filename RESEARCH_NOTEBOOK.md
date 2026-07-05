@@ -13,6 +13,28 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Fix: per-band Export buttons pushed off-screen by a long label
+
+**Motivation.** The per-row "Export" buttons in the focal-band list disappeared. They
+returned as soon as a band was marked "✓ complete" with a full ISO timestamp.
+
+**Root cause (reproduced headlessly).** The band list has its horizontal scrollbar
+off, and each row's list item used the row widget's full `sizeHint()` as its size
+hint. A completed band's label ("✓ complete · N pts/cell 2026-07-05T06:59:23") is
+wider than the panel, so the `QListWidget` sized *every* row to that widest content
+(~976 px vs a ~498 px viewport) and the right-pinned Export button landed far past
+the visible edge — clipped off-screen for all rows, with no scrollbar to reach it. A
+minimal offscreen `QListWidget` repro confirmed buttons at x≈912 (clipped) with the
+old hint and x≈428 (visible) with the fix.
+
+**What.** The item size hint now uses width 0 (`QSize(0, rowHeight)`) instead of the
+row's full width, so rows stretch to the viewport and the Export button stays in
+view; an over-long label clips instead of widening the whole list. Verification:
+offscreen repro (above) + `py_compile`. Non-scientific UI fix; recorded for
+traceability since it blocked access to per-band export.
+
+---
+
 ## 2026-07-05 — Repaint the green measured-cell coverage on session reopen
 
 **Motivation.** After the band-results bundling fix, a reopened session correctly
