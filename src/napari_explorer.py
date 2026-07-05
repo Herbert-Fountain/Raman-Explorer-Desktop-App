@@ -3200,7 +3200,7 @@ def main():
         grp_combo = QComboBox()
         if _gg:
             grp_combo.addItem("FL gate", "gate")
-        grp_combo.addItem("A / B groups", "ab")
+        grp_combo.addItem("Named groups", "ab")
         ref_combo = QComboBox(); oth_combo = QComboBox()
         corr_combo = QComboBox()
         for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
@@ -3259,7 +3259,12 @@ def main():
                 if oth_combo.count() > 1:
                     oth_combo.setCurrentIndex(1)
             else:
-                ref_combo.addItem("A", "A"); oth_combo.addItem("B", "B")
+                _grp = _explore_ops.get("get_groups", lambda: {})() or {}
+                _names = sorted({str(v) for v in _grp.values()})
+                for _n in _names:
+                    ref_combo.addItem(_n, _n); oth_combo.addItem(_n, _n)
+                if oth_combo.count() > 1:
+                    oth_combo.setCurrentIndex(1)   # default B to a different name
         grp_combo.currentIndexChanged.connect(_populate_groups); _populate_groups()
 
         def _group_sets(ids):
@@ -3270,10 +3275,18 @@ def main():
                     return None, "Pick two DIFFERENT gate groups for A and B."
                 a = {int(c) for c, L in _gg.items() if str(L) == a_lab}
                 b = {int(c) for c, L in _gg.items() if str(L) == b_lab}
-            else:
-                _ga = group_a_cell_ids if ctx is None else ctx.group_a
-                _gb = group_b_cell_ids if ctx is None else ctx.group_b
-                a = {int(c) for c in _ga}; b = {int(c) for c in _gb}
+            elif ctx is None:
+                # Legacy Analysis tab: fixed area-scan A/B module-level sets.
+                a = {int(c) for c in group_a_cell_ids}
+                b = {int(c) for c in group_b_cell_ids}
+            else:  # named groups (Results): distinct user-typed names in _groups
+                _grp = _explore_ops.get("get_groups", lambda: {})() or {}
+                a_lab = ref_combo.currentData() or ref_combo.currentText()
+                b_lab = oth_combo.currentData() or oth_combo.currentText()
+                if a_lab == b_lab:
+                    return None, "Pick two DIFFERENT groups."
+                a = {int(c) for c, L in _grp.items() if str(L) == str(a_lab)}
+                b = {int(c) for c, L in _grp.items() if str(L) == str(b_lab)}
             return a, b
 
         def _variant_factories():
@@ -3314,6 +3327,13 @@ def main():
             if gs_[0] is None:
                 status.setText(gs_[1]); return
             a_set, b_set = gs_
+            # Labels for the status line + plot legend. Gate/named branches carry
+            # real names in the combos; the legacy ctx=None A/B path has none.
+            if ctx is None and grp_combo.currentData() == "ab":
+                a_lab, b_lab = "A", "B"
+            else:
+                a_lab = ref_combo.currentData() or ref_combo.currentText() or "A"
+                b_lab = oth_combo.currentData() or oth_combo.currentText() or "B"
             ids = np.asarray(ids)
             in_a = np.array([int(c) in a_set for c in ids])
             in_b = np.array([int(c) in b_set for c in ids])
@@ -3368,10 +3388,11 @@ def main():
                         n_perm=n_perm, alpha=alpha, seed=0, correction=corr)
             except Exception as _e:
                 status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
-            _draw(X, mask_b, wn, res, corr, raw_X, raw_wn, res_raw)
+            _draw(X, mask_b, wn, res, corr, raw_X, raw_wn, res_raw,
+                  a_name=a_lab, b_name=b_lab)
             sig = _sig_mask(res, corr)
-            msg = (f"A={res.n_a}, B={res.n_b} cells · N={n_perm} · {corr.upper()} "
-                   f"@ α={alpha}  —  Preprocessed: {int(np.sum(sig))} sig")
+            msg = (f"{a_lab} (n={res.n_a}) vs {b_lab} (n={res.n_b}) · N={n_perm} · "
+                   f"{corr.upper()} @ α={alpha}  —  Preprocessed: {int(np.sum(sig))} sig")
             if res_raw is not None:
                 sig_r = _sig_mask(res_raw, corr)
                 msg += f" · Raw: {int(np.sum(sig_r))} sig"
@@ -3389,8 +3410,7 @@ def main():
             _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
                                 "wn": wn, "corr": corr, "alpha": alpha,
                                 "n_perm": n_perm, "grouping": grp_combo.currentText(),
-                                "group_a": ref_combo.currentText(),
-                                "group_b": oth_combo.currentText(), "sens": sens}
+                                "group_a": a_lab, "group_b": b_lab, "sens": sens}
             save_btn.setEnabled(True); run_btn.setEnabled(True)
         run_btn.clicked.connect(_run)
 
@@ -3406,13 +3426,14 @@ def main():
                           fwer_threshold=(res.fwer_threshold if corr == "fwer" else None),
                           Qt=Qt)
 
-        def _draw(X, mask_b, wn, res, corr, raw_X=None, raw_wn=None, res_raw=None):
+        def _draw(X, mask_b, wn, res, corr, raw_X=None, raw_wn=None, res_raw=None,
+                  a_name="A", b_name="B"):
             # Group mean±std uses the PREPROCESSED spectra (the interpretable, baseline-
             # removed picture); the two difference spectra below it are the co-primary
             # statistical result — preprocessed and raw, each with its own significance.
             mean_plot.clear()
-            for _mask, _name, _col in ((~mask_b, "A", (31, 119, 180)),
-                                       (mask_b, "B", (214, 39, 40))):
+            for _mask, _name, _col in ((~mask_b, a_name, (31, 119, 180)),
+                                       (mask_b, b_name, (214, 39, 40))):
                 m = X[_mask].mean(0); s = X[_mask].std(0)
                 up = mean_plot.plot(wn, m + s, pen=None)
                 lo = mean_plot.plot(wn, m - s, pen=None)
