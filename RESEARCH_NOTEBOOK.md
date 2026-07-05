@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Heatmap follow-up: strip made visible + colorbars added
+
+**Motivation.** Interactive check (Herb) of the sortable heatmap: the sort-variable
+strip did not appear, and neither the strip nor the heatmap showed a numeric scale.
+
+**Root cause + fix.** The strip was a narrow plot that still drew its own cell-numbered
+Y axis, which consumed the full ~34 px width and left no room for the color column. Fix:
+hide the strip's own axes (the heatmap's Y axis already carries the cell scale) and set an
+explicit X range so the color fills the strip. The strip is now a **scalar** viridis image
+(not hand-built RGBA) so a pyqtgraph `ColorBarItem` can attach to it, giving the sort
+variable a labeled numeric scale; a second **magma `ColorBarItem`** on the heatmap gives
+the spectra a fixed **Intensity (a.u.)** scale. Heatmap levels are computed once from the
+data (min–max) and held fixed, so reordering rows never rescales the colors. NaN/missing
+readouts now render as the lowest color (they already sort to the low end); the earlier
+gray-for-missing shade was dropped in exchange for the attachable colorbar.
+
+**No data change** — still a pure view control; only the strip rendering and two color
+scales were added.
+
+**Verification.** `py_compile` + offscreen import pass; an offscreen replica of the full
+build+redraw sequence (both colorbars, scalar strip, hidden axes, most-at-top/bottom)
+runs with no errors and correct levels. Pending Herb's confirmation in the GUI that the
+strip and both scales now render.
+
+---
+
 ## 2026-07-05 — Results: sortable Heatmap rows + a sort-variable strip
 
 **Motivation.** The Heatmap (cells × wavenumbers) drew one row per measured cell in

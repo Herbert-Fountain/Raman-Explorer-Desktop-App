@@ -3282,23 +3282,47 @@ def main():
         prow = QWidget(); pr = QHBoxLayout(prow)
         pr.setContentsMargins(0, 0, 0, 0); pr.setSpacing(2)
         strip_plot = pg.PlotWidget()
-        strip_plot.setMaximumWidth(34); strip_plot.setMinimumWidth(34)
+        # Wide enough for the thin per-cell color column PLUS its value colorbar.
+        strip_plot.setMaximumWidth(96); strip_plot.setMinimumWidth(96)
         strip_plot.getViewBox().setMouseEnabled(x=False, y=False)
-        strip_plot.hideAxis("bottom")
+        # Hide the strip's own axes: the heatmap's Y axis already shows the cell
+        # scale, and a tick column here would eat the whole width and hide the color.
+        strip_plot.hideAxis("bottom"); strip_plot.hideAxis("left")
         strip_plot.getPlotItem().layout.setContentsMargins(2, 10, 0, 10)
-        strip_plot.setToolTip("Sort variable, per cell (viridis; gray = missing).")
+        strip_plot.setToolTip("Sort variable, per cell (viridis; scale at right).")
         strip_img = pg.ImageItem(axisOrder="row-major")
         strip_plot.addItem(strip_img)
+        strip_img.setImage(np.zeros((n_cells, 1), dtype=float), autoLevels=False)
+        try:                              # a colorbar giving the sort variable a scale
+            strip_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("viridis"))
+            strip_cbar.setImageItem(strip_img, insert_in=strip_plot.getPlotItem())
+        except Exception:
+            strip_cbar = None
+
         heat_plot = pg.PlotWidget()
         heat_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
         heat_plot.setLabel("left",   "Cell (in Raman area)", **_label_css)
         heat_plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
         heat_img = pg.ImageItem(axisOrder="row-major")
-        try:
-            heat_img.setColorMap(pg.colormap.get("magma"))
-        except Exception:
-            pass
         heat_plot.addItem(heat_img)
+        heat_img.setImage(img_data, autoLevels=False)
+        # Fixed intensity levels (reordering rows never changes the value range) +
+        # a magma colorbar so the heatmap colors carry a numeric intensity scale.
+        _hlo = float(np.min(img_data)); _hhi = float(np.max(img_data))
+        if _hhi <= _hlo:
+            _hhi = _hlo + 1.0
+        try:
+            heat_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("magma"),
+                                        label="Intensity (a.u.)")
+            heat_cbar.setImageItem(heat_img, insert_in=heat_plot.getPlotItem())
+            heat_cbar.setLevels((_hlo, _hhi))
+        except Exception:
+            heat_cbar = None
+            try:
+                heat_img.setColorMap(pg.colormap.get("magma"))
+            except Exception:
+                pass
+            heat_img.setLevels((_hlo, _hhi))
         strip_plot.setYLink(heat_plot)     # strip scrolls/zooms with the heatmap
         pr.addWidget(strip_plot); pr.addWidget(heat_plot, 1)
         lay.addWidget(prow, 1)
@@ -3328,28 +3352,6 @@ def main():
             by_id = {int(i): float(x) for i, x in zip(art_ids, src)}
             return np.array([by_id.get(int(c), np.nan) for c in ids], dtype=float)
 
-        def _strip_rgba(vals):
-            """(n,1,4) uint8 image: viridis over the finite range, gray for NaN."""
-            vals = np.asarray(vals, dtype=float)
-            finite = np.isfinite(vals)
-            out = np.full((vals.size, 1, 4), 255, dtype=np.ubyte)
-            rgb = np.full((vals.size, 3), 150, dtype=np.ubyte)      # gray default
-            if finite.any():
-                lo = float(np.min(vals[finite])); hi = float(np.max(vals[finite]))
-                rng = (hi - lo) or 1.0
-                norm = np.clip((np.where(finite, vals, lo) - lo) / rng, 0.0, 1.0)
-                idx = (norm * 255).astype(int)
-                try:
-                    lut = pg.colormap.get("viridis").getLookupTable(
-                        0.0, 1.0, 256)[:, :3]
-                    rgb_f = lut[idx]
-                except Exception:
-                    _g = (norm * 255).astype(np.ubyte)
-                    rgb_f = np.stack([_g, _g, _g], axis=1)
-                rgb[finite] = rgb_f[finite]
-            out[:, 0, :3] = rgb
-            return out
-
         def _redraw(*_a):
             label = sort_combo.currentData()
             most_top = dir_btn.isChecked()
@@ -3365,9 +3367,24 @@ def main():
                 heat_plot.setLabel(
                     "left", f"Cell — sorted by {label} {_arrow}", **_label_css)
                 strip_plot.setVisible(True)
-                strip_img.setImage(_strip_rgba(v[order]), autoLevels=False)
+                _vs = v[order].astype(float)
+                _fin = np.isfinite(_vs)
+                if _fin.any():
+                    _lo = float(np.min(_vs[_fin])); _hi = float(np.max(_vs[_fin]))
+                else:
+                    _lo, _hi = 0.0, 1.0
+                if _hi <= _lo:
+                    _hi = _lo + 1.0
+                # NaN (missing readout) -> the low end (renders as the lowest color).
+                _col = np.where(_fin, _vs, _lo).reshape(-1, 1)
+                strip_img.setImage(_col, autoLevels=False)
                 strip_img.setRect(0.0, 0.0, 1.0, float(n_cells))
-            heat_img.setImage(img_data[order], autoLevels=True)
+                if strip_cbar is not None:
+                    strip_cbar.setLevels((_lo, _hi))
+                else:
+                    strip_img.setLevels((_lo, _hi))
+                strip_plot.getViewBox().setXRange(0.0, 1.0, padding=0.0)
+            heat_img.setImage(img_data[order], autoLevels=False)
             heat_img.setRect(wn_min, 0.0, wn_max - wn_min, float(n_cells))
             heat_plot.getViewBox().setRange(
                 xRange=(wn_min, wn_max), yRange=(0, n_cells), padding=0.0)
