@@ -4219,16 +4219,19 @@ def main():
                 _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
                 _rows = [_id2row.get(int(c)) for c in np.asarray(ids)]
                 if all(r is not None for r in _rows):
-                    raw_full = np.asarray(br.spectra)[_rows]
-                    raw_wn_full = np.asarray(br.wavenumbers)
-                    _bgv = st.get("background_spectrum")   # co-primary raw subtract
-                    if _bgv is not None:
-                        import background as _bgx
-                        raw_full = _bgx.subtract_background(raw_full, _bgv)
-                    lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
-                    hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
-                    raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
+                    # Whole block guarded (matches _ask_run_compare / Group Stats): a
+                    # background length mismatch or crop error degrades to res_raw=None,
+                    # never an uncaught exception that would wedge the Run button.
                     try:
+                        raw_full = np.asarray(br.spectra)[_rows]
+                        raw_wn_full = np.asarray(br.wavenumbers)
+                        _bgv = st.get("background_spectrum")   # co-primary raw subtract
+                        if _bgv is not None:
+                            import background as _bgx
+                            raw_full = _bgx.subtract_background(raw_full, _bgv)
+                        lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
+                        hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
+                        raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
                         res_raw = _corr.spearman_perm(raw_X, xv, direction=d,
                                                       n_perm=n_perm, alpha=alpha,
                                                       seed=0)
@@ -12945,6 +12948,17 @@ def main():
             (used by callers that read `art` immediately, e.g. Results snapshot /
             Results-mode entry); the default is the responsive async build."""
             st = _targeting_shared.get("state") or {}
+            # Keep the toggle in sync with restored/loaded state — the Explore window
+            # (and its checkbox) is a singleton built once, so a later session load only
+            # updates _state; re-sync here (the restore block can't reach this widget).
+            try:
+                _want_bg = bool(st.get("subtract_background"))
+                if chk_subtract_bg.isChecked() != _want_bg:
+                    chk_subtract_bg.blockSignals(True)
+                    chk_subtract_bg.setChecked(_want_bg)
+                    chk_subtract_bg.blockSignals(False)
+            except Exception:
+                pass
             if st.get("band_results") is not None:     # active source; wins over scan
                 # Composite signature includes the background-subtraction flag so a
                 # toggle (which changes the spectra, not the token) triggers a rebuild.
