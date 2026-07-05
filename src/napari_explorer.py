@@ -4039,9 +4039,10 @@ def main():
         grp_fb_l.addWidget(lbl_fb_status)
         chk_show_bands = QCheckBox("Show bands on image")
         grp_fb_l.addWidget(chk_show_bands)
-        chk_band_click = QCheckBox("Export band (click a region)")
-        chk_band_click.setToolTip("When on, click a band region on the image — or a "
-                                  "row below — to highlight and export that band.")
+        chk_band_click = QCheckBox("Highlight band (click a region)")
+        chk_band_click.setToolTip("When on, click a band region on the image (or a "
+                                  "row below) to highlight that band. Export via a "
+                                  "band's Export button.")
         grp_fb_l.addWidget(chk_band_click)
 
         def _toggle_band_click(on):
@@ -6175,30 +6176,17 @@ def main():
             _reveal_folder(_state.get("point_list_path"))
             _refresh_band_list_soon()
 
-        def _select_and_export_band(band_idx):
-            """Highlight the band + export its cells (used by the BF region-click
-            "Export band" mode), mark it exported, refresh list/overlay, and open the
-            folder. Synchronous refresh is safe here: not triggered by a row widget."""
-            _state["selected_band"] = int(band_idx)
-            _msg = _export_one_band(band_idx)
-            _state["band_fill_rgba"] = None       # re-tint (exported status changed)
-            _refresh_band_list()                  # status + selected-row indicator
-            _refresh_band_overlay()
-            _log("[bands] " + _msg)
-            _reveal_folder(_state.get("point_list_path"))
-
         def _handle_band_click(x_px, y_px):
+            # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
+            # row click); export is the list's per-row Export button.
             bi = _band_index_at_pixel(x_px, y_px)
             if bi is None:
                 _log("[bands] no band here (compute bands; click inside the hull).")
                 return
-            if bi not in (_state.get("band_plan") or {}).get("band_cells", {}):
-                _state["selected_band"] = bi       # highlight even an empty band
-                _refresh_band_list()
-                _refresh_band_overlay()
-                _log(f"[bands] band {bi}: no cells here.")
-                return
-            _select_and_export_band(bi)
+            _select_band(bi)
+            _has_cells = bi in (_state.get("band_plan") or {}).get("band_cells", {})
+            _log(f"[bands] highlighted band {bi}"
+                 + ("" if _has_cells else " (no cells here)") + ".")
 
         def _load_band_result(path):
             """Load a band's WITec result file: accumulate coverage (its cells ->
