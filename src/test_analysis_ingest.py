@@ -96,6 +96,31 @@ def test_gate_group_passthrough():
     assert art["gate_group"] == {1: "live", 2: "dead"}
 
 
+def test_background_subtracted_before_preprocessing():
+    # With the identity preprocessor, art spectra == raw means; passing a background
+    # must subtract it from BOTH the per-cell means and the per-point spectra.
+    ids, wn, spectra, ps, groups = _merged()
+    b = np.linspace(0.5, 1.5, wn.size)
+    art0 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                    um_per_px=None, preprocessor=_StubPre())
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre(),
+                                   background=b)
+    assert np.allclose(art["spectra"], art0["spectra"] - b)
+    assert np.allclose(art["point_spectra"][1][0],
+                       art0["point_spectra"][1][0] - b)
+
+
+def test_background_none_matches_no_arg():
+    ids, wn, spectra, ps, groups = _merged()
+    a1 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                  um_per_px=None, preprocessor=_StubPre())
+    a2 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                  um_per_px=None, preprocessor=_StubPre(),
+                                  background=None)
+    assert np.allclose(a1["spectra"], a2["spectra"])
+
+
 def test_all_unmatched_returns_clean_empty_art():
     # neither id is in the label mask (which has 1, 2) → clean empty, no crash.
     ids = np.array([98, 99])

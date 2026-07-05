@@ -22,8 +22,12 @@ import numpy as np
 
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
-                          labels, um_per_px, preprocessor):
+                          labels, um_per_px, preprocessor, background=None):
     """Build analysis ``art`` arrays from a merged banded result.
+
+    ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
+    per-cell mean AND per-point spectrum BEFORE preprocessing — a measured-background
+    removal from the collected blanks. ``None`` (default) is exactly the prior behavior.
 
     Parameters
     ----------
@@ -56,6 +60,11 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     ids = cell_ids[keep].astype(int)
     means_raw = spectra[keep]
+    # Measured-background removal (from the collected blanks), on the RAW spectra
+    # before preprocessing. No-op when background is None (default). Applied to the
+    # per-point spectra below with the same vector, so the whole analysis is consistent.
+    import background as _bg
+    means_raw = _bg.subtract_background(means_raw, background)
 
     if ids.size == 0:                      # nothing matched this segmentation
         wn0 = np.asarray(wavenumbers, dtype=float)
@@ -99,6 +108,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         order = sorted(subs.keys())
         stack = np.asarray([np.asarray(subs[s], dtype=float) for s in order],
                            dtype=float)
+        stack = _bg.subtract_background(stack, background)   # same raw background
         proc_pts = np.asarray(preprocessor.transform(stack), dtype=float)
         pspec[int(cid)] = {int(s): proc_pts[j] for j, s in enumerate(order)}
 
