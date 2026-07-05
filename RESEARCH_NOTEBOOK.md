@@ -13,6 +13,66 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Fluorescence axis in Raman mode + per-group Live/Dead summary
+
+**Motivation.** In the Explore "targeted Raman" scatter, cells visibly cluster under
+the Band A / Band B axes; the operator polygon-gated those clusters into Group A/B to
+track them, then switched an axis to Fluorescence to ask whether the Raman-defined
+groups fall into more- vs less-stained (Live/Dead) cells — but all points vanished.
+Cause: `_set_mode_raman` clears `art["fl"] = {}` ("stale FL must not leak in") and the
+band-results build never repopulates it, so the fluorescence axis had no values (the
+group assignments, keyed by cell id, survived — they just had nothing to plot).
+
+**What.**
+- **FL join.** `_build_from_band_results` now joins the per-cell fluorescence
+  readouts (computed in Targeting Setup, stored on `mosaic_cells` as `c["fl"][channel]`
+  keyed by `c["id"]`) onto the Raman cells BY CELL ID, populating `art["fl"]` and
+  syncing the channel combo. A Raman cell with no readout becomes NaN and drops out of
+  the plot. The join runs after `_set_mode_raman` cleared `art["fl"]`, so it wins. This
+  mirrors how cells-mode builds `art["fl"]`, but joins by id (the Raman cells are a
+  subset) rather than by position.
+- **Per-group summary.** A new pure module `group_fl.py` (`group_fl_summary` +
+  `format_group_fl_summary`, 9 unit tests) computes, per Raman group, the count, the
+  median fluorescence, and the % above the saved stain threshold. `_set_group` now
+  appends this one-liner to the status bar when a group is assigned, e.g.
+  `[Live/Dead] A: n=42, median 28000, 61% stained · B: n=157, median 18000, 4% stained`.
+
+**Methodological decisions.**
+- The summary is computed on the **raw fluorescence readouts** and compared against
+  the **raw** saved stain threshold (`_state['fl']['gates'][ch]['thresholds'][0]`), so
+  it is unaffected by the display-only "Log fluorescence axis" toggle. If no stain
+  threshold was ever set on the FL gate, the % is omitted and only the medians show —
+  which still answers "more vs less stained" by comparison.
+- This is explicitly an **exploratory** readout to eyeball a trend, NOT a rigorous
+  statistic. The confound stands (the Live/Dead stain fluoresces at 532 nm, so it is a
+  baseline, not an independent label); a defensible group comparison is the
+  preprocessing-blind permutation test in the Group Stats tab. The status line and the
+  docstrings say so.
+
+**Verification.** `group_fl.py`: 9 unit tests (medians, % above threshold, NaN drop,
+absent-id skip, all-NaN group, length-mismatch guard, string formatting). `py_compile`
+passes. Adversarial review confirmed the highest-risk points are correct: the join's
+id space matches (segmentation assigns `cell["id"]=i+1`, the label mask, the WITec
+`c{id}_p{k}` point names, and `build_art_from_merged`'s cell_ids are all that same id),
+the join runs after `_set_mode_raman` cleared `art["fl"]`, NaN is handled, and the
+saved threshold is stored in raw units (the log-axis toggle is display-only) so the
+`% stained` comparison is unit-consistent.
+
+Two review findings, one fixed and one deferred:
+- **Fixed — stale summary.** The `% stained` figure was computed only when a group was
+  assigned, so moving the FL threshold left it stale. `_apply_threshold(finalize=True)`
+  now recomputes and re-shows the group summary when Raman groups exist.
+- **Deferred — multi-channel.** In Raman mode the FL channel combo is hidden, so with
+  more than one FL channel the summary/axis silently use the alphabetically-first
+  channel. Not a problem for the current single-stain (Live/Dead) workflow, and the
+  channel name is shown in both the summary and the axis label; a Raman-mode channel
+  picker is a small follow-up if multi-stain is needed.
+
+Interactive confirmation (FL axis plots the Raman groups; summary numbers appear on
+grouping and refresh on threshold drag) pending with Herb.
+
+---
+
 ## 2026-07-05 — Auto-open the Raman spectral viewer when data is present
 
 **Motivation.** The Explore spectral viewer only appeared after a separate manual

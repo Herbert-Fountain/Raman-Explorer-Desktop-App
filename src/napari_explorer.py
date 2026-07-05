@@ -11000,7 +11000,11 @@ def main():
             for cid in _gated:
                 _groups[int(cid)] = g
             _redraw_bf_fills(); _recompute_scatter()
-            lbl_status.setText(f"Assigned {len(_gated)} cells to Group {g}.")
+            _msg = f"Assigned {len(_gated)} cells to Group {g}."
+            _fls = _group_fl_summary()          # exploratory Live/Dead per group
+            if _fls:
+                _msg += "  " + _fls
+            lbl_status.setText(_msg)
             lbl_status.setStyleSheet("color: black;")
 
         def _reset_groups():
@@ -11022,6 +11026,35 @@ def main():
 
         def _current_fl_channel():
             return fl_combo.currentText().strip() if fl_combo.count() else None
+
+        def _saved_stain_threshold(ch):
+            """The Live/Dead stain threshold the user set on the FL gate for channel
+            `ch` (persisted in _state['fl']['gates']), or None if none set. Used only
+            for the exploratory '% stained' readout in _group_fl_summary."""
+            try:
+                _g = (((_targeting_shared.get("state") or {}).get("fl") or {})
+                      .get("gates") or {}).get(ch) or {}
+                _t = _g.get("thresholds")
+                return float(_t[0]) if _t else None
+            except Exception:
+                return None
+
+        def _group_fl_summary():
+            """One-line Live/Dead comparison of the Raman-defined groups — median FL
+            and % above the stain threshold per group — or '' when there's no FL join
+            or no groups yet. Exploratory only; the rigorous comparison is Group Stats."""
+            import group_fl as _gfl
+            _fl = art.get("fl") or {}
+            _ch = _current_fl_channel()
+            _ids = art.get("ids")
+            if not _fl or not _ch or _ch not in _fl or _ids is None or not _groups:
+                return ""
+            try:
+                _summ = _gfl.group_fl_summary(_ids, _fl[_ch], _groups,
+                                              _saved_stain_threshold(_ch))
+                return _gfl.format_group_fl_summary(_ch, _summ)
+            except Exception:
+                return ""
 
         def _write_fl_gate_config(t=None):
             """Persist the slider into the SAME gate config the Run pipeline
@@ -11082,6 +11115,15 @@ def main():
             if finalize:                             # expensive BF recolor
                 _set_selection_outline(set())        # clear any single-cell outline
                 _redraw_bf_fills()                   # positives → red fill on BF
+                # The '% stained' in the group summary is computed against this
+                # threshold, so refresh it when the threshold is moved (else it goes
+                # stale). Only when Raman groups exist; _write_fl_gate_config above
+                # already saved the new threshold that _group_fl_summary reads.
+                if _groups:
+                    _fls = _group_fl_summary()
+                    if _fls:
+                        lbl_status.setText("Stain threshold → " + _fls)
+                        lbl_status.setStyleSheet("color: black;")
 
         def _load_gate_into_ui():
             """Restore the threshold line value + the group name/exclude/target
@@ -11524,6 +11566,23 @@ def main():
             art["point_spectra"] = out["point_spectra"]      # NEW: per-point retained
             art["gate_group"] = out["gate_group"]
             art["built_from"] = st.get("band_results_token")
+            # Join per-cell FL readouts (computed in Targeting Setup) onto the Raman
+            # cells BY CELL ID, so the Fluorescence scatter axis works in Raman mode
+            # and Raman-defined Group A/B can be compared against Live/Dead staining.
+            # _set_mode_raman cleared art["fl"] earlier; repopulate it here. A Raman
+            # cell with no FL readout → NaN (dropped from the plot). Mirrors _build_cells.
+            _mcells = st.get("mosaic_cells") or []
+            _fl_by_id = {int(_c["id"]): (_c.get("fl") or {})
+                         for _c in _mcells
+                         if _c.get("id") is not None and _c.get("fl")}
+            _ch_fl = sorted({_k for _fl in _fl_by_id.values() for _k in _fl})
+            if _ch_fl:
+                art["fl"] = {_ch: _np.array(
+                    [_as_float(_fl_by_id.get(int(_id), {}).get(_ch))
+                     for _id in art["ids"]]) for _ch in _ch_fl}
+                _sync_fl_combo(_ch_fl)
+            else:
+                art["fl"] = {}
             _sel["cid"] = None
             _groups.clear(); _gated.clear(); _clear_gate()
             _redraw_bf_fills()
