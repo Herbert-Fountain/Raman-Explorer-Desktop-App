@@ -4072,16 +4072,29 @@ def main():
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         def _refresh_band_list():
+            band_list.blockSignals(True)
             band_list.clear()
             bp = _state.get("band_plan")
-            if bp is None:
-                return
-            done = _state.get("bands_collected") or set()
-            for _b in bp["plan"].bands:
-                _nc = len(bp["band_cells"].get(_b.index, []))
-                _mk = "✓ collected" if _b.index in done else "remaining"
-                band_list.addItem(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
-                                  f"{_nc} cells  —  {_mk}")
+            _sel = _state.get("selected_band")
+            _sel_row = -1
+            if bp is not None:
+                done = _state.get("bands_collected") or set()
+                exp = _state.get("bands_exported") or set()
+                for _i, _b in enumerate(bp["plan"].bands):
+                    _nc = len(bp["band_cells"].get(_b.index, []))
+                    if _b.index in done:
+                        _mk = "✓ complete"
+                    elif _b.index in exp:
+                        _mk = "exported"
+                    else:
+                        _mk = "remaining"
+                    band_list.addItem(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
+                                      f"{_nc} cells  —  {_mk}")
+                    if _sel is not None and int(_b.index) == int(_sel):
+                        _sel_row = _i
+            band_list.blockSignals(False)
+            if _sel_row >= 0:
+                band_list.setCurrentRow(_sel_row)    # indicate the selected band
 
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
@@ -4111,9 +4124,10 @@ def main():
         chk_show_bands.toggled.connect(_on_show_bands_toggled)
 
         def _on_tol_changed(*_a):
-            if _state.get("bands_collected"):
+            if _state.get("bands_collected") or _state.get("bands_exported"):
                 _state["bands_collected"] = set()
-                _log("[bands] tolerance changed — collection state cleared "
+                _state["bands_exported"] = set()
+                _log("[bands] tolerance changed — export/collection state cleared "
                      "(bands are redefined).")
             _on_compute_bands()
         band_tol_spin.valueChanged.connect(_on_tol_changed)
@@ -4124,11 +4138,32 @@ def main():
                 _log("[bands] compute bands first.")
                 return
             done = _state.get("bands_collected") or set()
-            todo = [b.index for b in bp["plan"].bands if b.index not in done]
+            exp = _state.get("bands_exported") or set()
+            todo = [b.index for b in bp["plan"].bands
+                    if b.index not in done and b.index not in exp]
             for _bi in todo:
                 _log("[bands] " + _export_one_band(_bi))
+            _state["band_fill_rgba"] = None
+            _refresh_band_list()
+            _refresh_band_overlay()
             _log(f"[bands] exported {len(todo)} remaining band(s).")
+            _reveal_folder(_state.get("point_list_path"))
         btn_export_remaining_bands.clicked.connect(_on_export_remaining)
+
+        btn_load_band_result = QPushButton("Load band result…")
+        btn_load_band_result.setToolTip(
+            "After acquiring a band, load its WITec result file: the app marks that "
+            "band COMPLETE and its cells measured. Load bands in any order.")
+        grp_fb_l.addWidget(btn_load_band_result)
+
+        def _on_load_band_result():
+            from qtpy.QtWidgets import QFileDialog
+            _f, _s = QFileDialog.getOpenFileName(
+                None, "Load a band result file", "",
+                "WITec export (*.csv *.txt);;All files (*)")
+            if _f:
+                _log("[bands] " + _load_band_result(_f))
+        btn_load_band_result.clicked.connect(_on_load_band_result)
         cov_layout.addStretch(1)
 
         splitter.addWidget(left_scroll)
@@ -5613,11 +5648,14 @@ def main():
             return None
 
         def _gated_cells_for_banding():
-            """(cells, stage_xy (N,2), cell_ids (N,), transform) for the CURRENT
-            gated selection — excluded cells dropped, FL 'target' gates applied,
-            clipped to the landmark hull, mapped to stage µm (same frame the export
-            uses). None on any precondition failure."""
-            import numpy as _np_gc
+            """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
+            CURRENT gated selection — the SAME cells the gated export would produce:
+            excluded cells dropped, FL target-gates applied (capped), clipped to the
+            landmark hull, mapped to stage µm. `cell_group` maps cell_id -> sanitized
+            gate label (present only for target-gate cells) so the export bakes the
+            gate into each point name and the collected Raman keeps that label. None
+            on any precondition failure."""
+            import numpy as _np_gc, re as _re_gc
             cells_all = _state.get("mosaic_cells") or []
             if not cells_all or _corner_count() < 3:
                 return None
@@ -5646,8 +5684,25 @@ def main():
                                  dtype=float))
                 cells = [c for c, ok in zip(cells, _ins) if ok]
             gates = (_state.get("fl") or {}).get("gates") or {}
-            g_excl, _g_targets = _flcx.resolve_gates(cells, gates)
+            g_excl, g_targets = _flcx.resolve_gates(cells, gates)
             cells = [c for c in cells if c.get("id") not in g_excl]
+            cell_group = {}
+            if g_targets:
+                # Match the gated export: keep only the (capped) target-gate cells,
+                # each tagged with its gate group so the collected Raman spectra stay
+                # attached to that gate.
+                try:
+                    g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
+                except Exception:
+                    g_capped = g_targets
+                _keep = set()
+                for _label, _ids in g_capped.items():
+                    _safe = _re_gc.sub(r"[^A-Za-z0-9]+", "_",
+                                       str(_label)).strip("_")
+                    for _cid in _ids:
+                        cell_group[int(_cid)] = _safe
+                        _keep.add(int(_cid))
+                cells = [c for c in cells if int(c.get("id", -1)) in _keep]
             if not cells:
                 return None
             pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
@@ -5655,7 +5710,7 @@ def main():
             stg = _apsim(cal.transform, pix)
             ids = _np_gc.array([int(c.get("id", i + 1))
                                 for i, c in enumerate(cells)], dtype=int)
-            return cells, stg, ids, cal.transform
+            return cells, stg, ids, cal.transform, cell_group
 
         def _compute_band_plan():
             """Fit the surface + assign bands for the gated cells; store in
@@ -5669,7 +5724,7 @@ def main():
             if sel is None:
                 _state["band_plan"] = None
                 return False, "no gated cells / calibration not ready"
-            cells, stg, ids, transform = sel
+            cells, stg, ids, transform, cell_group = sel
             tol = float(band_tol_spin.value())
             plan = _fbx.assign_bands(stg, surf, tol)
             cell_band = {}
@@ -5686,6 +5741,8 @@ def main():
                 "n_bands": int(plan.n_bands), "n_raw_bins": int(plan.n_raw_bins),
                 "cell_ids": ids.tolist(), "cell_band": cell_band,
                 "band_cells": band_cells, "cells": cells,
+                "cell_group": cell_group,               # cell_id -> gate label
+                "npts": int(pts_per_cell_spin.value()),  # sample points per cell
             }
             _state["band_field"] = None      # invalidate cached overlay field
             _state["band_fill_rgba"] = None  # + the cached smoothed fill
@@ -5694,8 +5751,11 @@ def main():
                           f"{len(plan.extrapolated_indices)} cells outside hull")
 
         def _export_one_band(band_idx):
-            """Write band `band_idx`'s gated cells as a point-list CSV next to the
-            Output CSV path. Returns a summary string."""
+            """Write band `band_idx`'s cells as a WITec point-list CSV next to the
+            Output CSV. Each cell expands to its sample points named
+            `{gate}_c{id}_p{k}` (gate prefix only where a target gate applies), so
+            the collected Raman keeps the gate label. Marks the band exported.
+            Returns a summary string; the file path lands in _state['point_list_path']."""
             import os as _os_b, numpy as _np_b
             from registration import apply_similarity as _apsim
             from pointlist_export import write_point_list_csv as _wplc
@@ -5707,14 +5767,25 @@ def main():
             if not cids:
                 return f"band {band_idx}: no cells."
             by_id = {int(c.get("id")): c for c in bp["cells"]}
+            cell_group = bp.get("cell_group") or {}
+            npts = int(bp.get("npts", 1))
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            rows = [(cid, by_id[cid]) for cid in cids if cid in by_id]
-            pix = _np_b.array([[c["x"] / fac, c["y"] / fac] for _cid, c in rows],
-                              dtype=float)
+            rows = []      # (name, x_px, y_px, source_label)
+            for cid in cids:
+                c = by_id.get(cid)
+                if c is None:
+                    continue
+                grp = cell_group.get(cid)
+                prefix = (grp + "_") if grp else ""
+                for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
+                    rows.append((f"{prefix}c{cid}_p{_k}", _px, _py, cid))
+            if not rows:
+                return f"band {band_idx}: no cells."
+            pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
             stg = _apsim(bp["transform"], pix)
-            tgts = [_TP(name=f"cell_{cid:04d}", x_um=float(stg[j, 0]),
-                        y_um=float(stg[j, 1]), kind="cell", source_label=int(cid))
-                    for j, (cid, _c) in enumerate(rows)]
+            tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
+                        y_um=float(stg[j, 1]), kind="cell", source_label=rows[j][3])
+                    for j in range(len(rows))]
             _setz = {b.index: b.set_z_um
                      for b in bp["plan"].bands}.get(int(band_idx), 0.0)
             out = (out_csv_edit.text().strip()
@@ -5723,8 +5794,9 @@ def main():
             path = f"{base}_band_{int(band_idx):02d}_z{_setz:+.1f}{ext or '.csv'}"
             _wplc(tgts, path)
             _state["point_list_path"] = path
+            _state.setdefault("bands_exported", set()).add(int(band_idx))
             return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
-                    f"cells → {_os_b.path.basename(path)}")
+                    f"pts / {len(cids)} cells → {_os_b.path.basename(path)}")
 
         def _band_index_at_pixel(x_px, y_px):
             """Band index at a BF pixel, or None if no plan / outside the hull."""
@@ -5741,12 +5813,26 @@ def main():
                 return None
             return int(idx[0])
 
+        def _reveal_folder(path):
+            """Open the folder containing `path` in the file manager (Windows)."""
+            try:
+                import os as _os_rf
+                _d = _os_rf.path.dirname(str(path)) or "."
+                if _os_rf.path.isdir(_d):
+                    _os_rf.startfile(_d)
+            except Exception:
+                pass
+
         def _select_and_export_band(band_idx):
             """Highlight the band + export its cells (BF-click and list-click share
-            this)."""
+            this), mark it exported, refresh list/overlay, and open the folder."""
             _state["selected_band"] = int(band_idx)
-            _log("[bands] " + _export_one_band(band_idx))
-            _refresh_band_overlay()          # re-render with the highlight
+            _msg = _export_one_band(band_idx)
+            _state["band_fill_rgba"] = None       # re-tint (exported status changed)
+            _refresh_band_list()                  # status + selected-row indicator
+            _refresh_band_overlay()
+            _log("[bands] " + _msg)
+            _reveal_folder(_state.get("point_list_path"))
 
         def _handle_band_click(x_px, y_px):
             bi = _band_index_at_pixel(x_px, y_px)
@@ -5755,10 +5841,61 @@ def main():
                 return
             if bi not in (_state.get("band_plan") or {}).get("band_cells", {}):
                 _state["selected_band"] = bi       # highlight even an empty band
+                _refresh_band_list()
                 _refresh_band_overlay()
                 _log(f"[bands] band {bi}: no cells here.")
                 return
             _select_and_export_band(bi)
+
+        def _load_band_result(path):
+            """Load a band's WITec result file: accumulate coverage (its cells ->
+            measured), identify + mark the matching band COMPLETE, and refresh the
+            band list, overlay, and section-5 coverage. Bands load in any order."""
+            import numpy as _np_lb
+            import pointlist_results as _plr
+            import focal_bands as _fbx
+            try:
+                _laser = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+            except Exception:
+                _laser = 532.0
+            try:
+                names_spec, _wn = _plr.read_pointlist_result(path, laser_nm=_laser)
+            except Exception as exc:
+                return f"ERROR: could not read — {exc}"
+            ids = []
+            for _nm in names_spec:
+                try:
+                    _p = _plr.parse_point_name(_nm)
+                    if _p.kind == "cell":
+                        ids.append(int(_p.cell_id))
+                except ValueError:
+                    pass
+            _state["measured_ids"] = (set(_state.get("measured_ids") or set())
+                                      | set(ids))
+            bp = _state.get("band_plan")
+            _note = ""
+            if bp is not None:
+                _bi, _nm_, _nu_ = _fbx.identify_collected_band(ids, bp["cell_band"])
+                if _bi is None:
+                    _note = " (no band matched — stale plan?)"
+                else:
+                    _state.setdefault("bands_collected", set()).add(int(_bi))
+                    _note = f" → band {_bi} COMPLETE ({_nm_} cells)"
+            _state["band_fill_rgba"] = None
+            try:                                   # refresh section-5 coverage green
+                _labels = _state.get("labels")
+                if _labels is not None and bp is not None:
+                    _present = {int(v) for v in _np_lb.unique(_labels) if v != 0}
+                    _target = set(int(k) for k in bp["cell_band"].keys())
+                    _measured = _state.get("measured_ids") or set()
+                    _coverage_item.setImage(_build_coverage_rgba(
+                        _labels, _measured, _target, _present))
+                    _coverage_item.setVisible(True)
+            except Exception:
+                pass
+            _refresh_band_list()
+            _refresh_band_overlay()
+            return f"loaded {len(ids)} cells{_note}"
 
         def _rebuild_landmark_table():
             """Rebuild the section-2 rows from _state['landmarks']. Called on
@@ -8560,16 +8697,22 @@ def main():
             in_band = _np_bo.isin(idx, _np_bo.array(
                 sorted(bp["band_cells"].keys()) or [-1]))
             collected = _state.get("bands_collected") or set()
+            exported = _state.get("bands_exported") or set()
             is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
+            is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
+                      & ~is_coll)
             rgba = _np_bo.zeros((G, G, 4), dtype=_np_bo.uint8)
-            live = inh & in_band & ~is_coll
+            live = inh & in_band & ~is_coll & ~is_exp                     # remaining
             _even = live & (idx % 2 == 0)
             _odd = live & (idx % 2 == 1)
             rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue
             rgba[_even, 3] = 95
             rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue
             rgba[_odd, 3] = 95
-            grey = inh & in_band & is_coll
+            _exp_m = inh & in_band & is_exp                              # exported
+            rgba[_exp_m, :3] = _np_bo.array([235, 160, 30], _np_bo.uint8)  # amber
+            rgba[_exp_m, 3] = 90
+            grey = inh & in_band & is_coll                               # complete
             rgba[grey] = _np_bo.array([150, 150, 150, 55], dtype=_np_bo.uint8)
             try:                                  # bilinear upscale -> smooth edges
                 rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
