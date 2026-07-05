@@ -13,6 +13,59 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-04 — Acquisition metadata + integration-time budget estimate
+
+**Motivation.** Before committing to a multi-band Raman run the operator needs to
+know how long acquisition will take — for the whole sample, for each focal band
+(run one at a time), and how that scales with the number of sample points placed
+per cell. Previously this had to be guessed. The same panel also needed to capture
+the acquisition parameters (laser power, objective) required for the paper's
+methods section.
+
+**What.** A new right-panel section in Targeting Setup ("Acquisition & time
+estimate", between Focal Z-banding and Collection coverage) records **laser power
+(mW)** and **objective** as provenance, takes **integration time (s)** and
+**accumulations per spot** as inputs, and reads the existing **Points/cell**
+spinner. It shows, updating live: the whole-sample time, a per-band breakdown
+(set-Z · cells · spots · time) from the current band plan, and a Points/cell
+sensitivity table (1/2/3/5/10). The excitation wavelength is fixed at 532 nm and
+shown as a static label. All arithmetic is in a new pure module
+`src/acquisition_time.py`; the napari section is thin wiring. The four fields
+persist in the session bundle.
+
+**Methodological decisions (affect the reported number).**
+- **The estimate is spectrometer integration time only:**
+  `time = spots × integration × accumulations`. It deliberately **excludes**
+  stage-move, CCD-readout, and manual per-band refocus overhead — these are
+  instrument/operator dependent and were not measured, so inventing a constant
+  would fabricate a domain value. The number is therefore an **honest lower bound
+  on wall-clock**, labeled as such in the UI, not a wall-clock prediction.
+- **Spot count is the nominal `cells × points-per-cell`.** Because the sampling
+  geometry (`cell_sampling`) may place fewer than N points in a very small cell,
+  the true spot count can be marginally lower, so the estimate is an **upper bound
+  on integration time** for a given N. This is noted in the UI (`≈`).
+- **The whole-sample denominator is the banded cell set once bands exist.** Before
+  banding the total counts all non-excluded ("included") cells; after "Compute
+  bands" it counts only gated, in-hull cells (extrapolated / out-of-hull cells are
+  excluded by design, since they are not acquired). The two states are labeled
+  distinctly ("all N included cells" vs "gated, in-hull") so the expected drop is
+  not mistaken for a miscount. Laser power and objective are provenance only and do
+  not enter the time math.
+
+**Verification.** `src/test_acquisition_time.py` (pytest, 13 tests) covers the
+time-per-spot, per-band + total estimate (incl. ascending-Z ordering), the
+whole-sample total, the sensitivity table, duration formatting (second/minute/hour
+boundaries and round-half-to-even `.5` cases pinned), and the validation paths
+(negative inputs and non-integral counts rejected rather than silently truncated).
+The napari wiring was `py_compile`-checked and adversarially reviewed by a
+multi-lens agent workflow (runtime/closure-scope, integration/persistence, and
+pure-math lenses, each finding independently verified); the six confirmed findings
+(all minor/nit) were addressed — notably refreshing the estimate when cells are
+excluded/restored, and the denominator-label clarification above. The live GUI
+behaviour (OpenGL, not headless-testable) is left for manual confirmation.
+
+---
+
 ## 2026-07-04 — App-side focal Z-banding: calibrate a height map, export per-band point-lists, merge results
 
 **Motivation.** The Python/COM automation path is blocked (WITec COM parameter

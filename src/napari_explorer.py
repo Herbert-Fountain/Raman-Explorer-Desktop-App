@@ -4111,6 +4111,12 @@ def main():
                     _rh * _cnt + 2 * band_list.frameWidth() + 4)
             else:
                 band_list.setFixedHeight(24)
+            # Refresh the acquisition time estimate (per-band cells changed). Via a
+            # _state slot because this function also runs during the initial UI
+            # build, before the acquisition section (and its callback) exist.
+            _acb = _state.get("_update_acq_estimate")
+            if _acb:
+                _acb()
 
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
@@ -4516,15 +4522,18 @@ def main():
         # (not used in the 1.22·λ/NA spot calc):
         #   20×: NA 0.50.
         #   50×: Zeiss LD EC Epiplan-Neofluar DIC, 50×/0.55, WD 9.1 mm.
-        for _oname, _ona in [("20× (NA 0.50)", 0.50),
-                             ("50× (NA 0.55)", 0.55)]:
+        # Labels are just the magnification — the NA shows in its own box beside
+        # the combo, so repeating "(NA 0.50)" here only widened the dropdown.
+        for _oname, _ona in [("20×", 0.50),
+                             ("50×", 0.55)]:
             laser_obj_combo.addItem(_oname, _ona)
-        # Let the combo shrink to a few characters so its longest item does NOT
-        # force the right panel wider than its scroll area (which clipped the
-        # stage-coordinate fields).
+        # Keep the combo narrow so it does NOT force the right panel wider than
+        # its scroll area (which clipped the stage-coordinate fields), and so the
+        # NA box sits right next to it instead of being pushed off the edge.
         laser_obj_combo.setSizeAdjustPolicy(
             _QComboLS.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        laser_obj_combo.setMinimumContentsLength(6)
+        laser_obj_combo.setMinimumContentsLength(4)
+        laser_obj_combo.setMaximumWidth(64)
         na_edit = _QLineLS("0.50")
         na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
         na_edit.setMaximumWidth(64)
@@ -4536,10 +4545,12 @@ def main():
         _laser_row = QWidget()
         _laser_row_l = QHBoxLayout(_laser_row)
         _laser_row_l.setContentsMargins(0, 0, 0, 0)
+        _laser_row_l.setSpacing(4)
         _laser_row_l.addWidget(QLabel("Obj:"))
-        _laser_row_l.addWidget(laser_obj_combo, 1)
+        _laser_row_l.addWidget(laser_obj_combo)      # no stretch → stays narrow
         _laser_row_l.addWidget(QLabel("NA:"))
         _laser_row_l.addWidget(na_edit)
+        _laser_row_l.addStretch(1)                   # slack collects right of NA
         grp3_layout.addRow(_laser_row)
         lbl_laser_spot = QLabel("Spot: enter NA")
         lbl_laser_spot.setWordWrap(True)
@@ -4958,10 +4969,160 @@ def main():
             except Exception as _e:
                 print(f"[preview] sample points failed: {_e}", flush=True)
         chk_preview_pts.toggled.connect(_update_sample_preview)
-        pts_per_cell_spin.valueChanged.connect(
-            lambda *_: (_update_sample_preview()
-                        if chk_preview_pts.isChecked() else None))
+
+        def _on_ppc_changed(*_a):
+            # Points/cell drives both the sample-point preview (when shown) and the
+            # acquisition time estimate (always).
+            if chk_preview_pts.isChecked():
+                _update_sample_preview()
+            _acb = _state.get("_update_acq_estimate")
+            if _acb:
+                _acb()
+        pts_per_cell_spin.valueChanged.connect(_on_ppc_changed)
         grp_seg_layout.addWidget(chk_preview_pts)
+
+        # ---- Acquisition & time estimate (right panel, after Focal Z-banding) ---
+        # Records provenance (laser power, objective) and auto-estimates Raman
+        # acquisition time for the whole sample + each focal band + a points/cell
+        # sensitivity table. The time model is SPECTROMETER INTEGRATION ONLY
+        # (spots × integration × accumulations); it excludes stage/readout/refocus
+        # overhead (labeled as such) and uses the nominal cells × points/cell spot
+        # count. All arithmetic lives in the pure, unit-tested acquisition_time.py.
+        from qtpy.QtWidgets import (QDoubleSpinBox as _QDSBa, QComboBox as _QCBa,
+                                    QSpinBox as _QSBa, QFormLayout as _QFLa)
+        grp_acq = QGroupBox("Acquisition & time estimate")
+        grp_acq_l = QVBoxLayout(grp_acq)
+        lbl_acq_laser = QLabel("Laser: 532 nm")          # fixed excitation
+        lbl_acq_laser.setStyleSheet("color: gray;")
+        grp_acq_l.addWidget(lbl_acq_laser)
+        _acq_form = _QFLa()
+        _acq_form.setFieldGrowthPolicy(_QFLa.AllNonFixedFieldsGrow)
+        laser_power_spin = _QDSBa()
+        laser_power_spin.setRange(0.0, 100000.0)
+        laser_power_spin.setDecimals(1)
+        laser_power_spin.setSuffix(" mW")
+        laser_power_spin.setSpecialValueText("—")        # 0 reads as "unset"
+        laser_power_spin.setToolTip(
+            "Laser power at the sample (provenance for your methods; does NOT "
+            "affect the time estimate).")
+        _acq_form.addRow("Laser power:", laser_power_spin)
+        acq_obj_combo = _QCBa()
+        for _acq_on in ("20×", "50×"):
+            acq_obj_combo.addItem(_acq_on)
+        acq_obj_combo.setCurrentText("50×")
+        acq_obj_combo.setToolTip(
+            "Objective used during Raman acquisition (provenance only).")
+        _acq_form.addRow("Objective:", acq_obj_combo)
+        integration_spin = _QDSBa()
+        integration_spin.setRange(0.0, 100000.0)
+        integration_spin.setDecimals(2)
+        integration_spin.setSuffix(" s")
+        integration_spin.setToolTip(
+            "Spectrometer integration time per accumulation.")
+        _acq_form.addRow("Integration:", integration_spin)
+        accum_spin = _QSBa()
+        accum_spin.setRange(1, 100000)
+        accum_spin.setValue(1)
+        accum_spin.setToolTip("Accumulations averaged per spot.")
+        _acq_form.addRow("Accumulations:", accum_spin)
+        grp_acq_l.addLayout(_acq_form)
+        lbl_acq_total = QLabel("Enter integration time to estimate.")
+        lbl_acq_total.setWordWrap(True)
+        lbl_acq_total.setStyleSheet("font-weight: bold;")
+        grp_acq_l.addWidget(lbl_acq_total)
+        lbl_acq_bands = QLabel("")
+        lbl_acq_bands.setWordWrap(True)
+        lbl_acq_bands.setStyleSheet("font-family: monospace; color: #333;")
+        grp_acq_l.addWidget(lbl_acq_bands)
+        lbl_acq_sens = QLabel("")
+        lbl_acq_sens.setWordWrap(True)
+        lbl_acq_sens.setStyleSheet("font-family: monospace; color: #333;")
+        grp_acq_l.addWidget(lbl_acq_sens)
+        lbl_acq_note = QLabel(
+            "Spectrometer integration time only — excludes stage/readout/refocus "
+            "overhead. Spots ≈ cells × points/cell.")
+        lbl_acq_note.setWordWrap(True)
+        lbl_acq_note.setStyleSheet("color: gray; font-size: 11px;")
+        grp_acq_l.addWidget(lbl_acq_note)
+
+        def _acq_cells_and_bands():
+            """(total_cells, bands) where bands = [(index, set_z_um, n_cells)] from
+            the current band plan; or (n_included_cells, None) if no plan yet."""
+            bp = _state.get("band_plan")
+            if bp is not None:
+                band_cells = bp.get("band_cells") or {}
+                zmap = {}
+                try:
+                    zmap = {int(_b.index): float(_b.set_z_um)
+                            for _b in bp["plan"].bands}
+                except Exception:
+                    pass
+                bands = [(int(_bi), zmap.get(int(_bi), float("nan")), len(_cids))
+                         for _bi, _cids in band_cells.items()]
+                total = sum(len(_cids) for _cids in band_cells.values())
+                return total, bands
+            inc = [c for c in (_state.get("mosaic_cells") or [])
+                   if not c.get("excluded")]
+            return len(inc), None
+
+        def _update_acq_estimate(*_a):
+            try:
+                import acquisition_time as _at
+                integ = float(integration_spin.value())
+                accum = int(accum_spin.value())
+                ppc = int(pts_per_cell_spin.value())
+                total_cells, bands = _acq_cells_and_bands()
+                if integ <= 0:
+                    lbl_acq_total.setText("Enter integration time to estimate.")
+                    lbl_acq_bands.setText("")
+                    lbl_acq_sens.setText("")
+                    return
+                tps = _at.time_per_spot_s(integ, accum)
+                if bands is not None:
+                    est = _at.estimate(bands, ppc, integ, accum)
+                    # "gated, in-hull" flags that this counts only the banded cells
+                    # (FL-gated + inside the landmark hull), which is a subset of
+                    # the pre-band "all included cells" total below.
+                    lbl_acq_total.setText(
+                        f"Whole sample (gated, in-hull): {est.total_spots} spots × "
+                        f"{tps:g} s → {_at.format_duration(est.total_seconds)}")
+                    if est.per_band:
+                        _lines = ["Per band (set-Z · cells · spots · time):"]
+                        for _b in est.per_band:
+                            _lines.append(
+                                f"  b{_b.index}  z={_b.set_z_um:+.1f}µm  "
+                                f"{_b.n_cells}c  {_b.n_spots}sp  "
+                                f"{_at.format_duration(_b.seconds)}")
+                        lbl_acq_bands.setText("\n".join(_lines))
+                    else:
+                        lbl_acq_bands.setText("(no cells in the band plan)")
+                else:
+                    _sec = _at.total_seconds(total_cells, ppc, integ, accum)
+                    lbl_acq_total.setText(
+                        f"Whole sample (all {total_cells} included cells): "
+                        f"{total_cells * ppc} spots × {tps:g} s → "
+                        f"{_at.format_duration(_sec)}")
+                    lbl_acq_bands.setText(
+                        "Compute bands to gate + get the per-band breakdown "
+                        "(the total then counts only gated, in-hull cells).")
+                _sens = _at.sensitivity(total_cells, [1, 2, 3, 5, 10], integ, accum)
+                _sl = ["Points/cell → whole-sample time:"]
+                for _p, _s in _sens:
+                    _mark = "  ← current" if _p == ppc else ""
+                    _sl.append(f"  {_p:>2} → {_at.format_duration(_s)}{_mark}")
+                lbl_acq_sens.setText("\n".join(_sl))
+            except Exception as _e:
+                print(f"[acq-time] estimate failed: {_e}", flush=True)
+
+        integration_spin.valueChanged.connect(_update_acq_estimate)
+        accum_spin.valueChanged.connect(_update_acq_estimate)
+        # Publish the callback so _refresh_band_list (defined earlier) can refresh
+        # the estimate whenever the band plan changes.
+        _state["_update_acq_estimate"] = _update_acq_estimate
+        # Land the section immediately BEFORE "5. Collection coverage" regardless
+        # of the other sections' insert bookkeeping.
+        cov_layout.insertWidget(cov_layout.indexOf(grp_cov), grp_acq)
+        _update_acq_estimate()                          # initial state
         chk_exclude_mode = QCheckBox("Exclude cells (click to remove artifacts)")
         chk_exclude_mode.setToolTip(
             "When ON, clicking a cell marks it excluded (purple) so it is left "
@@ -6607,6 +6768,9 @@ def main():
                 _sample_pts_item.setData([], [])   # clear any stale point preview
                 lbl_seg_count.setText("(not segmented yet)")
                 lbl_seg_count.setStyleSheet("color: gray;")
+                _acb = _state.get("_update_acq_estimate")
+                if _acb:
+                    _acb()
                 return
             step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
             shown = cells[::step]
@@ -6644,6 +6808,11 @@ def main():
                 f"{len(cells)} cells segmented"
                 + (f" ({_n_exc} excluded)" if _n_exc else ""))
             lbl_seg_count.setStyleSheet("color: black;")
+            # Live cell-count changed (exclude / restore / region / include) →
+            # refresh the acquisition time estimate's no-bands fallback count.
+            _acb = _state.get("_update_acq_estimate")
+            if _acb:
+                _acb()
 
         def _exclusions_log_path():
             """exclusions_log.csv path, alongside the Output CSV directory."""
@@ -7769,6 +7938,12 @@ def main():
                 "pixel_size_um": float(pxsz_spin.value()),
                 "blanks": int(blank_spin.value()),
                 "points_per_cell": int(pts_per_cell_spin.value()),
+                # Acquisition provenance + time-estimate inputs (Target Setup
+                # "Acquisition & time estimate" section).
+                "laser_power_mw": float(laser_power_spin.value()),
+                "acq_objective": acq_obj_combo.currentText(),
+                "acq_integration_s": float(integration_spin.value()),
+                "acq_accumulations": int(accum_spin.value()),
                 "focal_tile_um": int(focal_tile_spin.value()),
                 "output_csv": out_csv_edit.text().strip()
                               or out_csv_edit.placeholderText().strip(),
@@ -8153,6 +8328,19 @@ def main():
                 blank_spin.setValue(int(manifest["blanks"]))
             if manifest.get("points_per_cell") is not None:
                 pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
+            # Acquisition provenance + time-estimate inputs (setters' valueChanged
+            # refresh the estimate; the objective combo does not, so refresh once).
+            if manifest.get("laser_power_mw") is not None:
+                laser_power_spin.setValue(float(manifest["laser_power_mw"]))
+            if manifest.get("acq_objective"):
+                acq_obj_combo.setCurrentText(str(manifest["acq_objective"]))
+            if manifest.get("acq_integration_s") is not None:
+                integration_spin.setValue(float(manifest["acq_integration_s"]))
+            if manifest.get("acq_accumulations") is not None:
+                accum_spin.setValue(int(manifest["acq_accumulations"]))
+            _acb = _state.get("_update_acq_estimate")
+            if _acb:
+                _acb()
             if manifest.get("focal_tile_um") is not None:
                 focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
             if manifest.get("output_csv"):
