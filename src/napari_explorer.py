@@ -7529,6 +7529,12 @@ def main():
                 "view_flip_h": bool(_state.get("view_flip_h")),
                 "view_flip_v": bool(_state.get("view_flip_v")),
                 "view_rot": int(_state.get("view_rot") or 0),
+                # Focal Z-banding: save the tolerance, whether bands were computed,
+                # and the show-bands toggle so a reopened session brings the bands
+                # back (recomputed on load — deterministic) without a manual click.
+                "focal_band_tolerance_um": float(band_tol_spin.value()),
+                "focal_bands_computed": _state.get("band_plan") is not None,
+                "show_bands": bool(chk_show_bands.isChecked()),
             }
 
             manifest = {
@@ -8065,6 +8071,27 @@ def main():
                     _on_toggle_layers()
                 except Exception as _de:
                     print(f"[session] display restore skipped: {_de}", flush=True)
+
+            # Focal Z-banding: bring the bands + overlay back automatically (no
+            # manual "Compute bands"). The plan holds a fitted surface that can't be
+            # serialised, but it is deterministic from the restored landmark Z +
+            # cells + tolerance, so we recompute it (fast) and restore the toggle.
+            try:
+                _tol = _disp.get("focal_band_tolerance_um")
+                if _tol is not None:
+                    band_tol_spin.blockSignals(True)
+                    band_tol_spin.setValue(float(_tol))
+                    band_tol_spin.blockSignals(False)
+                if _disp.get("focal_bands_computed"):
+                    _ok_b, _note_b = _compute_band_plan()
+                    lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
+                    _refresh_band_list()
+                chk_show_bands.blockSignals(True)
+                chk_show_bands.setChecked(bool(_disp.get("show_bands")))
+                chk_show_bands.blockSignals(False)
+                _refresh_band_overlay()
+            except Exception as _fbe:
+                print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
 
             _refresh_readouts_indicator()
             try:
