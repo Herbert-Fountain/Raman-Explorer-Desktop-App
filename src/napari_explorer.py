@@ -3434,15 +3434,19 @@ def main():
             sort_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
         for _vn in ("Cell Area", "Band A mean", "Band B mean"):
             sort_combo.addItem(_vn, _vn)
-        dir_btn = QPushButton("Most at top ▲")
-        dir_btn.setCheckable(True); dir_btn.setChecked(True)
-        dir_btn.setToolTip("Flip which end the highest values go to.")
+        # Direction as an explicit current-STATE label ("Currently: highest at top")
+        # plus a separate "Flip" ACTION button — so it's never ambiguous whether the
+        # control shows the present arrangement or what a click would switch to.
+        _dir = {"top": True}
+        dir_lbl = _QLabel(""); dir_lbl.setStyleSheet("color:#222; font-weight:600;")
+        flip_btn = QPushButton("Flip ↕")
+        flip_btn.setToolTip("Reverse the order — swap which end the highest values "
+                            "are on.")
         reset_btn = QPushButton("Reset")
-        reset_btn.setToolTip("Back to acquisition order, most-at-top, and refit the "
-                             "view.")
+        reset_btn.setToolTip("Back to acquisition order (unsorted) and refit the view.")
         status_lbl = _QLabel(""); status_lbl.setStyleSheet("color:#555;")
         cr.addWidget(_QLabel("Sort rows by:")); cr.addWidget(sort_combo)
-        cr.addWidget(dir_btn); cr.addWidget(reset_btn)
+        cr.addWidget(dir_lbl); cr.addWidget(flip_btn); cr.addWidget(reset_btn)
         cr.addStretch(1); cr.addWidget(status_lbl)
         lay.addWidget(crow)
 
@@ -3522,19 +3526,21 @@ def main():
 
         def _redraw(*_a):
             label = sort_combo.currentData()
-            most_top = dir_btn.isChecked()
-            dir_btn.setText("Most at top ▲" if most_top else "Most at bottom ▼")
+            most_top = _dir["top"]
             v = _var_values(label)
             if v is None:
                 order = np.arange(n_cells)
                 strip_p.setLabel("left", "Cell (in Raman area)", **_label_css)
                 _set_strip_visible(False)
-                status_lbl.setText(f"{n_cells} cells · acquisition order")
+                dir_lbl.setVisible(False); flip_btn.setVisible(False)
+                status_lbl.setText(f"{n_cells} cells · unsorted (acquisition order)")
             else:
                 order = _hms.heatmap_sort_order(v, most_at_top=most_top)
-                _arrow = "▲" if most_top else "▼"
-                strip_p.setLabel("left", f"Cell — sorted {_arrow}", **_label_css)
+                _end = "top" if most_top else "bottom"
+                strip_p.setLabel("left", "Cell — sorted", **_label_css)
                 _set_strip_visible(True)
+                dir_lbl.setVisible(True); flip_btn.setVisible(True)
+                dir_lbl.setText(f"Currently: highest at {_end}")
                 _vs = v[order].astype(float)
                 _fin = np.isfinite(_vs)
                 if _fin.any():
@@ -3554,22 +3560,25 @@ def main():
                 strip_p.getViewBox().setXRange(0.0, 1.0, padding=0.0)
                 _nmiss = int((~_fin).sum())
                 status_lbl.setText(
-                    f"{n_cells} cells · sorted by {label} {_arrow}"
+                    f"{n_cells} cells · sorted by {label} · highest at {_end}"
                     + (f" · {_nmiss} missing" if _nmiss else ""))
             heat_img.setImage(img_data[order], autoLevels=False)
             heat_img.setRect(wn_min, 0.0, wn_max - wn_min, float(n_cells))
             heat_p.getViewBox().setRange(
                 xRange=(wn_min, wn_max), yRange=(0, n_cells), padding=0.0)
 
+        def _flip(*_a):
+            _dir["top"] = not _dir["top"]
+            _redraw()
+
         def _reset(*_a):
             sort_combo.blockSignals(True); sort_combo.setCurrentIndex(0)
             sort_combo.blockSignals(False)
-            dir_btn.blockSignals(True); dir_btn.setChecked(True)
-            dir_btn.blockSignals(False)
+            _dir["top"] = True
             _redraw()
 
         sort_combo.currentIndexChanged.connect(_redraw)
-        dir_btn.toggled.connect(_redraw)
+        flip_btn.clicked.connect(_flip)
         reset_btn.clicked.connect(_reset)
         _redraw()
         return w
