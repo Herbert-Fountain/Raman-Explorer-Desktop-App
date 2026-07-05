@@ -4911,18 +4911,41 @@ def main():
                 res = _plr.merge_band_results(list(paths), laser_nm=_laser)
             except Exception as exc:
                 return f"ERROR: merge failed — {exc}"
-            _state["targeted"] = {
-                "spectra": res.spectra, "wavenumbers": res.wavenumbers,
-                "cell_ids": res.cell_ids, "groups": res.groups}
+            import os as _osld, numpy as _npld
+            # Stash the merged result as the ACTIVE analysis source (replaces the
+            # old dead _state["targeted"]). Explore's _maybe_autobuild builds `art`
+            # from this — band results take precedence over the legacy pilot scan.
+            _state["band_results"] = res
+            _state["band_results_token"] = (
+                f"bandresults:{_osld.path.basename(list(paths)[0])}:"
+                f"{res.spectra.shape[0]}")
+            _ab = _explore_ops.get("autobuild")   # refresh Explore if already built
+            if _ab:
+                try:
+                    _ab()
+                except Exception:
+                    pass
             try:
-                import os as _osld, numpy as _npld
                 _outdir = _osld.path.dirname(list(paths)[0]) or "."
+                # Flatten per-point spectra so the npz round-trips the full data.
+                _pc, _psub, _prows = [], [], []
+                for (_knd, _cid), _subs in (res.point_spectra or {}).items():
+                    if _knd != "cell":
+                        continue
+                    for _s in sorted(_subs.keys()):
+                        _pc.append(int(_cid)); _psub.append(int(_s))
+                        _prows.append(_npld.asarray(_subs[_s], dtype=float))
+                _savez_kw = dict(spectra=res.spectra, wavenumbers=res.wavenumbers,
+                                 cell_ids=res.cell_ids)
+                if _prows:
+                    _savez_kw.update(point_cell_ids=_npld.asarray(_pc, dtype=int),
+                                     point_sub=_npld.asarray(_psub, dtype=int),
+                                     point_spectra=_npld.stack(_prows))
                 _npld.savez(
                     _osld.path.join(_outdir, "merged_per_cell_spectra.npz"),
-                    spectra=res.spectra, wavenumbers=res.wavenumbers,
-                    cell_ids=res.cell_ids)
+                    **_savez_kw)
             except Exception as _e:
-                return (f"Merged {res.spectra.shape[0]} cells but npz save "
+                return (f"Loaded {res.spectra.shape[0]} cells but npz save "
                         f"failed: {_e}")
             return (f"Merged {len(paths)} band file(s) → {res.spectra.shape[0]} "
                     f"cells × {res.spectra.shape[1]} wn"
@@ -9645,7 +9668,9 @@ def main():
         # still draggable — they're separate items with their own handling).
         spec_plot.getViewBox().setMouseEnabled(x=False, y=False)
         spec_plot.getViewBox().setMenuEnabled(False)
-        _spec_curve = spec_plot.plot([], [], pen=_pg.mkPen((30, 30, 30), width=1))
+        _spec_curve = spec_plot.plot([], [], pen=_pg.mkPen((30, 30, 30), width=2))
+        _spec_curve.setZValue(10)         # per-cell mean stays on top of the overlay
+        _pt_curves = []                   # per-point overlay pool (banded data only)
         _regA = _pg.LinearRegionItem(brush=(255, 165, 0, 45), movable=True)
         _regB = _pg.LinearRegionItem(brush=(90, 150, 255, 45), movable=True)
         _regA.setZValue(-5); _regB.setZValue(-5)
@@ -9843,7 +9868,9 @@ def main():
 
         # ---- data + interactions -------------------------------------------
         art = {"ids": None, "wn": None, "spectra": None, "xs": None, "ys": None,
-               "area": None, "built_from": None}
+               "area": None, "built_from": None,
+               # per-point (banded multi-point) data; None in area-scan/cell modes
+               "point_spectra": None, "gate_group": None}
 
         def _parse_scan(path):
             """Return (ids, wavenumbers_cm⁻¹, spectra[N,n_wn]) from a WITec
@@ -10271,8 +10298,25 @@ def main():
             i = int(idx[0])
             _gated.clear()                 # single-click selection overrides a gate
             _sel["cid"] = int(cid)
+            for _cv in _pt_curves:         # clear any previous per-point overlay
+                spec_plot.removeItem(_cv)
+            _pt_curves.clear()
             if art.get("spectra") is not None:
                 _spec_curve.setData(art["wn"], art["spectra"][i])
+                # Overlay this cell's individual point spectra (banded data only):
+                # faint coloured curves behind the bold per-cell mean, so within-cell
+                # heterogeneity is visible at a glance.
+                _ps = (art.get("point_spectra") or {}).get(int(cid))
+                if _ps and art.get("wn") is not None:
+                    _pal = [(31, 119, 180), (255, 127, 14), (44, 160, 44),
+                            (214, 39, 40), (148, 103, 189), (140, 86, 75),
+                            (227, 119, 194), (127, 127, 127), (188, 189, 34),
+                            (23, 190, 207)]
+                    for _k, _sub in enumerate(sorted(_ps)):
+                        _cv = spec_plot.plot(
+                            art["wn"], _ps[_sub],
+                            pen=_pg.mkPen(_pal[_k % len(_pal)] + (110,), width=1))
+                        _pt_curves.append(_cv)
             else:
                 _spec_curve.setData([], [])    # cell mode: no Raman spectrum
             _set_selection_outline({int(cid)})
@@ -10852,11 +10896,76 @@ def main():
                                "or a scatter point to see its spectrum.")
             lbl_status.setStyleSheet("color: black;")
 
+        def _build_from_band_results():
+            """Build `art` from the loaded banded multi-point results — the ACTIVE
+            analysis source once band results are loaded. Mirrors _build but sources
+            per-cell means + per-point spectra from _state["band_results"] via the
+            pure analysis_ingest helper, and retains per-point in art["point_spectra"]."""
+            from preprocess import preprocessor_from_config
+            import analysis_ingest as _ai
+            st = _targeting_shared.get("state") or {}
+            res = st.get("band_results")
+            bf = st.get("bf_img"); labels = st.get("labels")
+            if res is None or bf is None or labels is None:
+                lbl_status.setText("Load a session + band results in Targeting "
+                                   "Setup first.")
+                lbl_status.setStyleSheet("color: #b00;")
+                return
+            _set_mode_raman()
+            from qtpy.QtCore import QRectF as _QRectF
+            H, W = int(bf.shape[0]), int(bf.shape[1])
+            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
+            _lv = st.get("bf_base_levels")
+            if _lv:
+                lo, hi = float(_lv[0]), float(_lv[1])
+            else:
+                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
+                if hi <= lo:
+                    hi = lo + 1.0
+            _ex_bf.setOpts(autoDownsample=False)
+            _ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
+            if _ds > 1:
+                _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+            bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+            try:
+                out = _ai.build_art_from_merged(
+                    res.cell_ids, res.wavenumbers, res.spectra, res.point_spectra,
+                    res.groups, labels, st.get("um_per_px"),
+                    preprocessor_from_config(cfg))
+            except Exception as exc:
+                lbl_status.setText(f"Band-results ingest error: {exc}")
+                lbl_status.setStyleSheet("color: #b00;"); return
+            art["ids"] = out["ids"]; art["spectra"] = out["spectra"]
+            art["wn"] = out["wn"]; art["xs"] = out["xs"]; art["ys"] = out["ys"]
+            art["area"] = out["area"]; art["area_label"] = out["area_label"]
+            art["point_spectra"] = out["point_spectra"]      # NEW: per-point retained
+            art["gate_group"] = out["gate_group"]
+            art["built_from"] = st.get("band_results_token")
+            _sel["cid"] = None
+            _groups.clear(); _gated.clear(); _clear_gate()
+            _redraw_bf_fills()
+            _set_selection_outline(set())
+            _spec_curve.setData([], [])
+            _apply_spins_to_regions()
+            _recompute_scatter()
+            _nu = int(out.get("n_unmatched", 0))
+            lbl_status.setText(
+                f"{art['ids'].size} cells from band results — click a cell or a "
+                "scatter point to see its spectrum."
+                + (f"  ({_nu} id(s) not in this segmentation — skipped)"
+                   if _nu else ""))
+            lbl_status.setStyleSheet("color: black;")
+
         def _maybe_autobuild():
             """Called when entering Explore: build from the currently loaded
             session/scan if there's data and it hasn't already been built from
             that same scan. Leaves the panel empty (with a hint) if no data."""
             st = _targeting_shared.get("state") or {}
+            if st.get("band_results") is not None:     # active source; wins over scan
+                if st.get("band_results_token") != art.get("built_from"):
+                    _build_from_band_results()
+                return
             scan = st.get("scan_path")
             if scan:
                 if scan != art.get("built_from"):
@@ -10881,6 +10990,9 @@ def main():
         # Expose the per-cell Band A/B means (current band windows) so a saved
         # session can record them in the Results snapshot.
         _explore_ops["band_means"] = _band_means
+        # Per-point (banded multi-point) spectra {cell_id: {sub_idx: spectrum}} or
+        # None — for the future Cell-Map / Group-Stats / ML consumers.
+        _explore_ops["get_point_spectra"] = lambda: art.get("point_spectra")
 
         def _set_external_selection(ids):
             """Select the given cell ids from another tab (Results). Mirrors a
