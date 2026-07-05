@@ -4056,7 +4056,9 @@ def main():
         chk_band_click.toggled.connect(_toggle_band_click)
         grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
         band_list = _QLW()
-        band_list.setToolTip("Click a band to highlight + export it.")
+        band_list.setToolTip(
+            "Click a band to highlight it on the image; use its Export button to "
+            "export that band (and open the file location).")
         # No scroll-inside-a-scroll: the right panel already scrolls. Turn OFF this
         # list's own scrollbars; _refresh_band_list sizes it to fit all rows so the
         # outer panel is what scrolls.
@@ -4065,23 +4067,26 @@ def main():
         grp_fb_l.addWidget(band_list)
 
         def _on_band_row_clicked(_item=None):
+            # Row click HIGHLIGHTS only; export is the per-row Export button.
             _bp = _state.get("band_plan")
             if _bp is None:
                 return
             _row = band_list.currentRow()
             if 0 <= _row < len(_bp["plan"].bands):
-                _select_and_export_band(_bp["plan"].bands[_row].index)
+                _select_band(_bp["plan"].bands[_row].index)
         band_list.itemClicked.connect(_on_band_row_clicked)
         btn_export_remaining_bands = QPushButton("Export all remaining bands")
         grp_fb_l.addWidget(btn_export_remaining_bands)
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         def _refresh_band_list():
+            from qtpy.QtWidgets import QListWidgetItem as _QLWI
             band_list.blockSignals(True)
             band_list.clear()
             bp = _state.get("band_plan")
             _sel = _state.get("selected_band")
             _sel_row = -1
+            _row_h = 0
             if bp is not None:
                 done = _state.get("bands_collected") or set()
                 exp = _state.get("bands_exported") or set()
@@ -4091,13 +4096,40 @@ def main():
                     if _b.index in done:
                         _when = ts.get(int(_b.index))
                         _mk = "✓ complete" + (f"  {_when}" if _when else "")
+                        _col = "#0a8a0a"
                     elif _b.index in exp:
-                        _mk = "exported"
+                        _mk = "exported"; _col = "#b8860b"
                     else:
-                        _mk = "remaining"
-                    band_list.addItem(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
-                                      f"{_nc} cells  —  {_mk}")
-                    if _sel is not None and int(_b.index) == int(_sel):
+                        _mk = "remaining"; _col = "#444"
+                    _is_sel = (_sel is not None and int(_b.index) == int(_sel))
+                    # Each row is [label | Export button]. Clicking the row only
+                    # HIGHLIGHTS the band (see _on_band_row_clicked); the button is
+                    # the only thing that exports.
+                    _row = QWidget()
+                    _row.setObjectName("bandrow")
+                    if _is_sel:                       # highlight the selected band
+                        _row.setStyleSheet("#bandrow { background: #cfe0ff; }")
+                    _rl = QHBoxLayout(_row)
+                    _rl.setContentsMargins(6, 2, 6, 2)
+                    _rl.setSpacing(6)
+                    _lbl = QLabel(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
+                                  f"{_nc} cells  —  {_mk}")
+                    _lbl.setStyleSheet(f"color: {_col};")
+                    _rl.addWidget(_lbl, 1)
+                    _btn = QPushButton("Export")
+                    _btn.setMaximumWidth(64)
+                    _btn.setToolTip("Export this band's cells as a WITec point "
+                                    "list and open the file location.")
+                    _btn.clicked.connect(
+                        lambda _=False, _bi=int(_b.index):
+                        _export_band_from_button(_bi))
+                    _rl.addWidget(_btn)
+                    _item = _QLWI()
+                    band_list.addItem(_item)
+                    _item.setSizeHint(_row.sizeHint())
+                    band_list.setItemWidget(_item, _row)
+                    _row_h = max(_row_h, _row.sizeHint().height())
+                    if _is_sel:
                         _sel_row = _i
             band_list.blockSignals(False)
             if _sel_row >= 0:
@@ -4106,7 +4138,7 @@ def main():
             # sub-list (no scroll-inside-a-scroll).
             _cnt = band_list.count()
             if _cnt:
-                _rh = band_list.sizeHintForRow(0) or 20
+                _rh = _row_h or band_list.sizeHintForRow(0) or 28
                 band_list.setFixedHeight(
                     _rh * _cnt + 2 * band_list.frameWidth() + 4)
             else:
@@ -4117,6 +4149,14 @@ def main():
             _acb = _state.get("_update_acq_estimate")
             if _acb:
                 _acb()
+
+        def _refresh_band_list_soon():
+            # Rebuild on the NEXT event-loop turn. Used from row / Export-button
+            # click handlers because _refresh_band_list clears the list — which
+            # destroys the very row widget (and button) being clicked; doing that
+            # synchronously inside the click is a use-after-free.
+            from qtpy.QtCore import QTimer as _QTz
+            _QTz.singleShot(0, _refresh_band_list)
 
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
@@ -6114,9 +6154,31 @@ def main():
             except Exception:
                 pass
 
+        def _select_band(band_idx):
+            """Highlight a band WITHOUT exporting: mark it selected, re-tint the
+            overlay edge, and refresh the list's selected-row indicator (deferred,
+            since a row click triggers this and the rebuild would destroy the row)."""
+            _state["selected_band"] = int(band_idx)
+            _state["band_fill_rgba"] = None       # re-tint (selection changed)
+            _refresh_band_overlay()               # image edge updates immediately
+            _refresh_band_list_soon()
+
+        def _export_band_from_button(band_idx):
+            """Per-row Export button: highlight + export this band and open its
+            folder. The list rebuild is DEFERRED so the clicked button isn't
+            destroyed mid-click."""
+            _state["selected_band"] = int(band_idx)
+            _msg = _export_one_band(band_idx)
+            _state["band_fill_rgba"] = None       # re-tint (exported status changed)
+            _refresh_band_overlay()
+            _log("[bands] " + _msg)
+            _reveal_folder(_state.get("point_list_path"))
+            _refresh_band_list_soon()
+
         def _select_and_export_band(band_idx):
-            """Highlight the band + export its cells (BF-click and list-click share
-            this), mark it exported, refresh list/overlay, and open the folder."""
+            """Highlight the band + export its cells (used by the BF region-click
+            "Export band" mode), mark it exported, refresh list/overlay, and open the
+            folder. Synchronous refresh is safe here: not triggered by a row widget."""
             _state["selected_band"] = int(band_idx)
             _msg = _export_one_band(band_idx)
             _state["band_fill_rgba"] = None       # re-tint (exported status changed)
