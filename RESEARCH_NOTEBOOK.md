@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — The random crash: ROOT CAUSE found + fixed (band-region drag) + Explore-rotate fix
+
+**The crash (Task #14 — resolved).** The crash logging (added earlier) captured the first
+real crash: a `Fatal Python error: Aborted` / Windows access violation with this stack —
+`_recompute_scatter → ScatterPlotItem.setData → updateSpots → [Garbage-collecting] → access
+violation`, triggered from `_region_to_spins` in a `LinearRegionItem.mouseDragEvent`. So the
+"random closes" were **dragging a band-window region in the spectral viewer**:
+`_regA`/`_regB` were wired to `sigRegionChanged`, which fires on *every* drag pixel, and each
+fire re-ran `_recompute_scatter` (a full ~1400-point `ScatterPlotItem.setData`) — and, when
+the heatmap was on, also `_redraw_bf_fills` (a gigapixel LUT redraw). That rapid re-setData,
+crossing a Python cyclic-GC pass, hit a pyqtgraph/PySide refcounting use-after-free in the
+C++ scatter and aborted the process. (This is why it felt random — it only happened while
+dragging a band region, more readily with the heatmap on.)
+
+**Fix.** Coalesce the drag (mirrors the scatter-gate throttle already in the app): the drag
+(`sigRegionChanged`) now only updates the band spin values live + **debounces** a light
+`_recompute_scatter` (40 ms), and the heavy recompute **and** the BF-fill redraw run once on
+release (`sigRegionChangeFinished`). This collapses dozens of `setData` calls per drag to
+~one, removing the rapid-fire-during-GC window.
+
+**Explore BF rotate-on-heatmap fix.** Turning the heatmap on shows its colorbar, which
+resizes the BF plot. The earlier "skip if orientation unchanged" guard (added to stop an
+entry shake) *also* skipped the re-apply a genuine resize needs — so the rotation stayed
+anchored about the old viewport centre and the image looked rotated. Replaced the skip-guard
+with a **debounce**: the orientation re-applies once ~30 ms after the last resize, which
+coalesces the settle burst (no shake) **and** re-anchors on a real resize (heatmap colorbar,
+window resize) — fixing both the shake and the rotate-on-heatmap bug.
+
+**Verification.** `py_compile` + offscreen import pass; full suite 271 passed (10 pre-existing
+OpenGL errors). The crash + rotation need Herb's interactive confirmation (drag a band region
+with the heatmap on → no crash; toggle the heatmap → no rotation).
+
+---
+
 ## 2026-07-05 — Results: "What this means" box (raw-vs-preprocessed + sensitivity interpretation)
 
 **Motivation.** A user couldn't read the co-primary result: a smooth, broadly-significant

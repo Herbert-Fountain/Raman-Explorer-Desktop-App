@@ -11432,25 +11432,20 @@ def main():
 
         from qtpy.QtCore import QTimer as _QT_ex
 
-        _ex_orient = {"sig": None}
-
         def _apply_explore_orient():
             """Mirror the Explore BF view to match Targeting Setup's Mirror H /
             Flip V / Rotate (stored in the shared _state) so the BF looks the same
             across windows. Baseline invertY=True (image origin top-left).
 
-            Guarded by the orientation signature: re-entering Explore fires this on
-            every sigResized, and re-running resetTransform()+rotate() around the
-            settling viewport center is what made the BF visibly shake on entry. Skip
-            when the orientation is unchanged (the transform already persists on the
-            reused view); re-apply only when Mirror/Flip/Rotate actually changed.
-            (Mirrors the Results BF's _res_orient signature guard.)"""
+            Always re-applies (resetTransform + rotate) so the rotation is re-anchored
+            on the CURRENT viewport — a genuine resize (e.g. the heatmap colorbar
+            appearing) must re-anchor, or the rotation is left about the old centre and
+            the image looks rotated. The shake from many settle-resize fires is handled
+            NOT by skipping (which broke resize re-anchoring) but by DEBOUNCING the
+            resize trigger below into a single apply."""
             _st = _targeting_shared.get("state") or {}
             _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
                   int(_st.get("view_rot") or 0) % 360)
-            if _s == _ex_orient["sig"]:
-                return
-            _ex_orient["sig"] = _s
             try:
                 _vb = bf_plot.getViewBox()
                 _vb.invertX(_s[0]); _vb.invertY(not _s[1])
@@ -11465,18 +11460,16 @@ def main():
                 _QGV_ex.ViewportAnchor.AnchorViewCenter)
         except Exception:
             pass
-        bf_plot.getViewBox().sigResized.connect(
-            lambda *a: _QT_ex.singleShot(0, _apply_explore_orient))
-
-        def _reapply_explore_orient():
-            # Force a FRESH apply — on Explore entry and on a Mirror/Flip/Rotate
-            # change. The signature guard alone (used for the settle-resize shake)
-            # could skip a needed re-apply on a reused window and leave a stale/wrong
-            # rotation; resetting the signature here re-applies the current _state
-            # orientation, then the guard skips only the redundant settle re-applies.
-            _ex_orient["sig"] = None
-            _apply_explore_orient()
-        _targeting_shared["reapply_explore_orient"] = _reapply_explore_orient
+        # Debounce: re-apply the orientation ONCE ~30 ms after the last resize event,
+        # so a settle burst coalesces into a single apply (no shake) while a real
+        # resize (heatmap colorbar toggled on/off, window resize) still re-anchors the
+        # rotation. Replaces the earlier skip-if-unchanged guard, which left the
+        # rotation stale after a resize (the "rotates when the heatmap is on" bug).
+        _ex_orient_timer = _QT_ex(); _ex_orient_timer.setSingleShot(True)
+        _ex_orient_timer.setInterval(30)
+        _ex_orient_timer.timeout.connect(_apply_explore_orient)
+        bf_plot.getViewBox().sigResized.connect(lambda *a: _ex_orient_timer.start())
+        _targeting_shared["reapply_explore_orient"] = _apply_explore_orient
 
         _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_ex_bf)
@@ -12293,6 +12286,17 @@ def main():
             if _heat["on"]:
                 _redraw_bf_fills()       # Band A changed → recolor the heatmap
 
+        # Coalesce band-region drags. A scatter setData on EVERY drag pixel — plus the
+        # gigapixel BF-fill redraw when the heatmap is on — combined with a GC pass
+        # segfaulted pyqtgraph's ScatterPlotItem (access violation → app abort; see
+        # logs/crash.log 2026-07-05). So the drag only updates the spins live +
+        # debounces a light scatter recompute; the heavy recompute + BF fills run once
+        # on release (sigRegionChangeFinished). Mirrors the scatter-gate throttle.
+        from qtpy.QtCore import QTimer as _QT_band
+        _band_timer = _QT_band(); _band_timer.setSingleShot(True)
+        _band_timer.setInterval(40)
+        _band_timer.timeout.connect(_recompute_scatter)
+
         def _region_to_spins(region, c_spin, w_spin):
             if _sync["on"]:
                 return
@@ -12301,12 +12305,18 @@ def main():
             c_spin.setValue(round(0.5 * (lo + hi)))
             w_spin.setValue(round(max(1.0, 0.5 * abs(hi - lo))))
             _sync["on"] = False
+            _band_timer.start()          # debounced light recompute (no BF fills)
+
+        def _region_finished(*_a):
+            _band_timer.stop()
             _recompute_scatter()
             if _heat["on"]:
-                _redraw_bf_fills()
+                _redraw_bf_fills()       # heavy gigapixel redraw only on release
 
         _regA.sigRegionChanged.connect(lambda: _region_to_spins(_regA, sA_c, sA_w))
         _regB.sigRegionChanged.connect(lambda: _region_to_spins(_regB, sB_c, sB_w))
+        _regA.sigRegionChangeFinished.connect(_region_finished)
+        _regB.sigRegionChangeFinished.connect(_region_finished)
 
         def _select_cell(cid):
             if art["ids"] is None:
