@@ -3395,25 +3395,16 @@ def main():
         run_btn.clicked.connect(_run)
 
         def _sig_mask(res, corr):
-            """The significant-wavenumber boolean for the chosen correction."""
-            return ((res.p_raw < res.alpha) if corr == "raw"
-                    else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
+            """Thin wrapper over the panel-scope shared helper (see _gs_sig_mask)."""
+            return _gs_sig_mask(res, corr)
 
         def _draw_diff(plot, wn, res, corr):
-            """Draw one difference spectrum (Δ = B − A) with significant wavenumbers
-            marked; FWER draws the ±threshold guide lines."""
-            plot.clear()
-            plot.addLine(y=0, pen=pg.mkPen((150, 150, 150), style=Qt.PenStyle.DashLine))
-            plot.plot(wn, res.delta, pen=pg.mkPen((30, 30, 30), width=1))
-            if corr == "fwer":
-                for _y in (res.fwer_threshold, -res.fwer_threshold):
-                    plot.addLine(y=_y, pen=pg.mkPen((180, 120, 30),
-                                                    style=Qt.PenStyle.DotLine))
-            sig = _sig_mask(res, corr)
-            if np.any(sig):
-                plot.plot(np.asarray(wn)[sig], np.asarray(res.delta)[sig],
-                          pen=None, symbol="o", symbolSize=6,
-                          symbolBrush=(214, 39, 40), symbolPen=None)
+            """Draw one difference spectrum (Δ = B − A) via the shared _draw_diff_on
+            helper; FWER draws the ±threshold guide lines."""
+            sig = _gs_sig_mask(res, corr)
+            _draw_diff_on(plot, wn, res.delta, sig,
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer" else None),
+                          Qt=Qt)
 
         def _draw(X, mask_b, wn, res, corr, raw_X=None, raw_wn=None, res_raw=None):
             # Group mean±std uses the PREPROCESSED spectra (the interpretable, baseline-
@@ -3666,6 +3657,32 @@ def main():
         scroll.setWidget(text)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         return scroll
+
+    def _gs_sig_mask(res, corr):
+        """Significant-wavenumber bool for a group_stats.PermResult under `corr`
+        ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
+        return ((res.p_raw < res.alpha) if corr == "raw"
+                else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
+
+    def _draw_diff_on(plot, wn, delta, sig, fwer_threshold=None, Qt=None):
+        """Draw one difference/correlation curve (`delta` vs `wn`) with significant
+        points (`sig` bool) marked; optional ±threshold guide lines. `plot` is a
+        pyqtgraph PlotWidget. `Qt` is qtpy.QtCore.Qt (passed in so this stays
+        scope-independent)."""
+        import numpy as _np
+        import pyqtgraph as _pg
+        plot.clear()
+        _dash = Qt.PenStyle.DashLine if Qt is not None else None
+        plot.addLine(y=0, pen=_pg.mkPen((150, 150, 150), style=_dash))
+        plot.plot(wn, delta, pen=_pg.mkPen((30, 30, 30), width=1))
+        if fwer_threshold is not None:
+            _dot = Qt.PenStyle.DotLine if Qt is not None else None
+            for _y in (fwer_threshold, -fwer_threshold):
+                plot.addLine(y=_y, pen=_pg.mkPen((180, 120, 30), style=_dot))
+        s = _np.asarray(sig, dtype=bool)
+        if s.any():
+            plot.plot(_np.asarray(wn)[s], _np.asarray(delta)[s], pen=None,
+                      symbol="o", symbolSize=6, symbolBrush=(214, 39, 40), symbolPen=None)
 
     def _make_analysis_panel(ctx=None, parent=None):
         """Build the [Clustering, Heatmap] tab widget — the shared body of
