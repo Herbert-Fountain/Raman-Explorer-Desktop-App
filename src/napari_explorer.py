@@ -4055,8 +4055,13 @@ def main():
                         pass
         chk_band_click.toggled.connect(_toggle_band_click)
         grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
-        band_list = _QLW(); band_list.setMaximumHeight(150)
+        band_list = _QLW()
         band_list.setToolTip("Click a band to highlight + export it.")
+        # No scroll-inside-a-scroll: the right panel already scrolls. Turn OFF this
+        # list's own scrollbars; _refresh_band_list sizes it to fit all rows so the
+        # outer panel is what scrolls.
+        band_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        band_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         grp_fb_l.addWidget(band_list)
 
         def _on_band_row_clicked(_item=None):
@@ -4080,10 +4085,12 @@ def main():
             if bp is not None:
                 done = _state.get("bands_collected") or set()
                 exp = _state.get("bands_exported") or set()
+                ts = _state.get("band_timestamps") or {}
                 for _i, _b in enumerate(bp["plan"].bands):
                     _nc = len(bp["band_cells"].get(_b.index, []))
                     if _b.index in done:
-                        _mk = "✓ complete"
+                        _when = ts.get(int(_b.index))
+                        _mk = "✓ complete" + (f"  {_when}" if _when else "")
                     elif _b.index in exp:
                         _mk = "exported"
                     else:
@@ -4095,6 +4102,15 @@ def main():
             band_list.blockSignals(False)
             if _sel_row >= 0:
                 band_list.setCurrentRow(_sel_row)    # indicate the selected band
+            # Size the list to fit ALL rows so the outer panel scrolls, not this
+            # sub-list (no scroll-inside-a-scroll).
+            _cnt = band_list.count()
+            if _cnt:
+                _rh = band_list.sizeHintForRow(0) or 20
+                band_list.setFixedHeight(
+                    _rh * _cnt + 2 * band_list.frameWidth() + 4)
+            else:
+                band_list.setFixedHeight(24)
 
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
@@ -5880,7 +5896,10 @@ def main():
                     _note = " (no band matched — stale plan?)"
                 else:
                     _state.setdefault("bands_collected", set()).add(int(_bi))
-                    _note = f" → band {_bi} COMPLETE ({_nm_} cells)"
+                    from datetime import datetime as _dt_lb
+                    _now = _dt_lb.now().isoformat(timespec="seconds")
+                    _state.setdefault("band_timestamps", {})[int(_bi)] = _now
+                    _note = f" → band {_bi} COMPLETE ({_nm_} cells) @ {_now}"
             _state["band_fill_rgba"] = None
             try:                                   # refresh section-5 coverage green
                 _labels = _state.get("labels")
@@ -5895,6 +5914,17 @@ def main():
                 pass
             _refresh_band_list()
             _refresh_band_overlay()
+            _ts = _state.get("band_timestamps") or {}
+            if len(_ts) >= 2:                     # composite-assembly time span
+                _vals = sorted(_ts.values())
+                try:
+                    from datetime import datetime as _dt2
+                    _span = (_dt2.fromisoformat(_vals[-1])
+                             - _dt2.fromisoformat(_vals[0]))
+                    _log(f"[bands] composite assembly: {len(_ts)} bands over "
+                         f"{_span} ({_vals[0]} → {_vals[-1]})")
+                except Exception:
+                    pass
             return f"loaded {len(ids)} cells{_note}"
 
         def _rebuild_landmark_table():
@@ -7679,6 +7709,16 @@ def main():
                 "focal_band_tolerance_um": float(band_tol_spin.value()),
                 "focal_bands_computed": _state.get("band_plan") is not None,
                 "show_bands": bool(chk_show_bands.isChecked()),
+                # band lifecycle + acquisition timeline (for tracking assembly time)
+                "bands_exported": sorted(
+                    int(i) for i in (_state.get("bands_exported") or set())),
+                "bands_collected": sorted(
+                    int(i) for i in (_state.get("bands_collected") or set())),
+                "band_timestamps": {
+                    str(k): v for k, v in
+                    (_state.get("band_timestamps") or {}).items()},
+                "measured_ids": sorted(
+                    int(i) for i in (_state.get("measured_ids") or set())),
             }
 
             manifest = {
@@ -8226,13 +8266,26 @@ def main():
                     band_tol_spin.blockSignals(True)
                     band_tol_spin.setValue(float(_tol))
                     band_tol_spin.blockSignals(False)
+                # lifecycle + acquisition timeline (set before recompute, which
+                # doesn't touch these, so the refreshes below reflect them)
+                _state["bands_exported"] = set(
+                    int(i) for i in _disp.get("bands_exported", []))
+                _state["bands_collected"] = set(
+                    int(i) for i in _disp.get("bands_collected", []))
+                _state["band_timestamps"] = {
+                    int(k): v for k, v in
+                    (_disp.get("band_timestamps") or {}).items()}
+                _mids = set(int(i) for i in _disp.get("measured_ids", []))
+                if _mids:
+                    _state["measured_ids"] = (
+                        set(_state.get("measured_ids") or set()) | _mids)
                 if _disp.get("focal_bands_computed"):
                     _ok_b, _note_b = _compute_band_plan()
                     lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
-                    _refresh_band_list()
                 chk_show_bands.blockSignals(True)
                 chk_show_bands.setChecked(bool(_disp.get("show_bands")))
                 chk_show_bands.blockSignals(False)
+                _refresh_band_list()
                 _refresh_band_overlay()
             except Exception as _fbe:
                 print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
