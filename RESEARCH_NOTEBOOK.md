@@ -13,7 +13,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
-## 2026-07-05 — Banded multi-point results wired into the analysis engine
+## 2026-07-05 — Group Stats: permutation testing of live-vs-dead spectra
+
+**Motivation.** Identify which Raman bands differ between the acquisition FL-gate
+groups (e.g. live vs dead) with an assumption-free test, honest multiple-comparison
+control, and a demonstration the result isn't a preprocessing artifact.
+
+**What.** New pure module `src/group_stats.py` (unit-tested) + a **Group Stats** tab
+in Results (`_build_group_stats_widget`, wired through the shared
+`_make_analysis_panel(ctx)` seam; handles `ctx=None`). The test: at each wavenumber,
+`delta = mean(B) − mean(A)`; empirical null by shuffling the A/B labels **without
+replacement** (relabeling, preserving group sizes), N permutations; two-tailed p =
+`(#{|perm|≥|obs|}+1)/(N+1)` — no distributional assumption (Cohen, *Modern
+Statistics* 2024, Ch. 16). Grouping is user-selectable (acquisition FL gate
+`art["gate_group"]`, exposed via `_explore_ops`/`ctx.gate_group`; or manual A/B).
+The tab shows the group mean±std spectra and the difference spectrum with significant
+wavenumbers highlighted.
+
+**Methodological decisions (quantitative).**
+- **Run on the PREPROCESSED spectra that are displayed, not raw.** The Live/Dead
+  stain is fluorescence-based (dead-cell dye fluoresces at 532 nm → a large baseline
+  in dead cells by design) and the banded acquisition varies intensity by focal Z, so
+  a raw test would be dominated by confounds. Preprocessing is per-spectrum (blind to
+  group) → labels stay exchangeable → the permutation p-values are exact regardless of
+  normalization. Test and display the same quantity.
+- **Dependence-safe multiple-comparison correction.** L2 normalization's `∑x²=1`
+  constraint induces negative dependence, breaking Benjamini-Hochberg's PRDS
+  assumption; so corrections are computed from the SAME permutation null and are
+  dependence-agnostic: **max-statistic FWER** (extreme-value) and **permutation-FDR**.
+  Plain BH is deliberately not offered.
+- **Sensitivity analysis.** `group_stats.sensitivity` re-runs the whole test under
+  several preprocessing variants (baseline arpls±L2, poly baseline) and reports the
+  wavenumbers significant under EVERY variant — the guard against preprocessing-driven
+  artifacts, using the *same* label permutations across variants so only preprocessing
+  differs.
+- **Traceability.** A run's full result (per-wavenumber delta, p, FWER/FDR
+  significance, all parameters, git commit, timestamp) is savable into the session
+  bundle (`display.group_stats_result`) and restored on reopen, so any reported
+  statistic is reproducible from the saved session.
+
+**Verification.** `src/test_group_stats.py` (pytest, 9 tests): planted-difference
+detection (significant only where planted), `delta = mean_B − mean_A`, two-tailed
+(negative differences), determinism by seed, `(count+1)/(N+1)` bounds, FWER ⊆ raw,
+null-data no FWER rejections, per-group-size guard, sensitivity agreement =
+intersection across variants. The napari widget `py_compile`-checked and its full
+compute→plot path (permutation_test → FillBetween/difference/significance overlay)
+exercised offscreen; the GUI itself is left for manual confirmation.
 
 **Motivation.** The app had two disconnected spectral pipelines: the analysis
 engine (`art` → Explore/Results scatter, gating, clustering, heatmap, per-cell

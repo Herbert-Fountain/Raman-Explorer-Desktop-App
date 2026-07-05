@@ -3176,6 +3176,239 @@ def main():
         plot.addItem(img)
         return plot
 
+    def _build_group_stats_widget(ctx=None):
+        """Results tab: compare two groups of per-cell spectra with a per-wavenumber
+        two-tailed PERMUTATION test (group_stats.permutation_test) + FWER/FDR
+        correction + a preprocessing-sensitivity check. ctx=None (legacy Analysis)
+        uses the area-scan artifacts + A/B groups; Results uses ctx (acquisition FL
+        gate or A/B). Runs on the PREPROCESSED spectra that are displayed."""
+        import group_stats as _gsx
+        w = QWidget(); lay = QVBoxLayout(w)
+        _gg = None if ctx is None else getattr(ctx, "gate_group", None)
+
+        row1 = QWidget(); r1 = QHBoxLayout(row1); r1.setContentsMargins(0, 0, 0, 0)
+        grp_combo = QComboBox()
+        if _gg:
+            grp_combo.addItem("FL gate", "gate")
+        grp_combo.addItem("A / B groups", "ab")
+        ref_combo = QComboBox(); oth_combo = QComboBox()
+        corr_combo = QComboBox()
+        for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
+                         ("Raw p", "raw")):
+            corr_combo.addItem(_cn, _cd)
+        nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
+        nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000); nperm_spin.setPrefix("N=")
+        alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
+        alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01); alpha_spin.setValue(0.05)
+        alpha_spin.setPrefix("α=")
+        for _wd in (QLabel("Group by:"), grp_combo, QLabel("A (ref):"), ref_combo,
+                    QLabel("B:"), oth_combo, corr_combo, nperm_spin, alpha_spin):
+            r1.addWidget(_wd)
+        r1.addStretch(1); lay.addWidget(row1)
+
+        row2 = QWidget(); r2 = QHBoxLayout(row2); r2.setContentsMargins(0, 0, 0, 0)
+        sens_chk = QCheckBox("Sensitivity across preprocessing variants")
+        run_btn = QPushButton("Run permutation test")
+        save_btn = QPushButton("Save result → session"); save_btn.setEnabled(False)
+        for _wd in (sens_chk, run_btn, save_btn):
+            r2.addWidget(_wd)
+        r2.addStretch(1); lay.addWidget(row2)
+
+        mean_plot = pg.PlotWidget(); mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+        mean_plot.addLegend()
+        diff_plot = pg.PlotWidget(); diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        diff_plot.setLabel("left", "Δ = B − A", **_label_css)
+        diff_plot.setXLink(mean_plot)
+        lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+        status = QLabel("Pick two groups and press Run.")
+        status.setWordWrap(True); status.setStyleSheet("color:#333;")
+        lay.addWidget(status)
+        _last = {"payload": None}
+
+        def _spec_ids_wn():
+            if ctx is None:
+                spec, ids = _get_analysis_data(); wn = artifacts.wavenumbers
+            else:
+                spec, ids = ctx.get_data(); wn = ctx.wavenumbers
+            return spec, ids, wn
+
+        def _populate_groups(*_a):
+            ref_combo.clear(); oth_combo.clear()
+            if grp_combo.currentData() == "gate" and _gg:
+                for _L in sorted({str(v) for v in _gg.values()}):
+                    ref_combo.addItem(_L, _L); oth_combo.addItem(_L, _L)
+                if oth_combo.count() > 1:
+                    oth_combo.setCurrentIndex(1)
+            else:
+                ref_combo.addItem("A", "A"); oth_combo.addItem("B", "B")
+        grp_combo.currentIndexChanged.connect(_populate_groups); _populate_groups()
+
+        def _group_sets(ids):
+            """(a_set, b_set) of cell ids for the chosen grouping, or (None, msg)."""
+            if grp_combo.currentData() == "gate" and _gg:
+                a_lab = ref_combo.currentData(); b_lab = oth_combo.currentData()
+                if a_lab == b_lab:
+                    return None, "Pick two DIFFERENT gate groups for A and B."
+                a = {int(c) for c, L in _gg.items() if str(L) == a_lab}
+                b = {int(c) for c, L in _gg.items() if str(L) == b_lab}
+            else:
+                _ga = group_a_cell_ids if ctx is None else ctx.group_a
+                _gb = group_b_cell_ids if ctx is None else ctx.group_b
+                a = {int(c) for c in _ga}; b = {int(c) for c in _gb}
+            return a, b
+
+        def _variant_factories():
+            from preprocess import RamanPreprocessor, preprocessor_from_config
+            base = preprocessor_from_config(cfg)
+
+            def mk(bm, nz):
+                def _f(_bm=bm, _nz=nz):
+                    return RamanPreprocessor(
+                        despike_enabled=base.despike_enabled,
+                        despike_threshold=base.despike_threshold,
+                        despike_window=base.despike_window,
+                        crop_enabled=base.crop_enabled, crop_range=base.crop_range,
+                        baseline_enabled=True, baseline_method=_bm,
+                        baseline_lam=base.baseline_lam,
+                        baseline_poly_order=base.baseline_poly_order,
+                        baseline_asls_p=base.baseline_asls_p,
+                        denoise_enabled=base.denoise_enabled,
+                        sg_window=base.sg_window, sg_polyorder=base.sg_polyorder,
+                        normalize_enabled=_nz, norm_method="l2")
+                return _f
+            cand = [("arpls+L2", mk("arpls", True)), ("arpls, no-L2", mk("arpls", False)),
+                    ("poly+L2", mk("poly", True))]
+            ok = []
+            for nm, f in cand:                     # keep only variants that construct
+                try:
+                    f()
+                    ok.append((nm, f))
+                except Exception:
+                    pass
+            return ok
+
+        def _run(*_a):
+            spec, ids, wn = _spec_ids_wn()
+            if spec is None or len(spec) == 0:
+                status.setText("No spectra loaded (load band results, then open Results)."); return
+            gs_ = _group_sets(ids)
+            if gs_[0] is None:
+                status.setText(gs_[1]); return
+            a_set, b_set = gs_
+            ids = np.asarray(ids)
+            in_a = np.array([int(c) in a_set for c in ids])
+            in_b = np.array([int(c) in b_set for c in ids])
+            keep = in_a | in_b
+            if in_a.sum() < 1 or in_b.sum() < 1:
+                status.setText("Each group needs ≥1 cell with spectra "
+                               "(freeze A/B in Explore, or check the gate labels)."); return
+            X = np.asarray(spec)[keep]; mask_b = in_b[keep]; wn = np.asarray(wn)
+            n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+            corr = corr_combo.currentData()
+            run_btn.setEnabled(False)
+            status.setText(f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…")
+            QApplication.processEvents()
+            try:
+                res = _gsx.permutation_test(X, mask_b, n_perm=n_perm, alpha=alpha, seed=0)
+                sens = None
+                if sens_chk.isChecked():
+                    st = _targeting_shared.get("state") or {}
+                    br = st.get("band_results")
+                    if br is not None:
+                        _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+                        _rows = [_id2row.get(int(c)) for c in ids[keep]]
+                        if all(r is not None for r in _rows):
+                            raw = np.asarray(br.spectra)[_rows]
+                            sens = _gsx.sensitivity(
+                                raw, np.asarray(br.wavenumbers), mask_b,
+                                _variant_factories(), n_perm=n_perm, alpha=alpha,
+                                seed=0, correction=corr)
+            except Exception as _e:
+                status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
+            _draw(X, mask_b, wn, res, corr)
+            sig = getattr(res, corr + "_sig", res.fwer_sig) if corr != "raw" \
+                else (res.p_raw < alpha)
+            msg = (f"A={res.n_a}, B={res.n_b} cells · N={n_perm} · {corr.upper()} "
+                   f"@ α={alpha}: {int(np.sum(sig))} significant wavenumbers.")
+            if sens is not None:
+                msg += (f"  Robust across {len(sens['variants'])} preprocessing "
+                        f"variants: {int(np.sum(sens['agreement']))}.")
+            status.setText(msg)
+            _last["payload"] = {"res": res, "wn": wn, "corr": corr, "alpha": alpha,
+                                "n_perm": n_perm, "grouping": grp_combo.currentText(),
+                                "group_a": ref_combo.currentText(),
+                                "group_b": oth_combo.currentText(), "sens": sens}
+            save_btn.setEnabled(True); run_btn.setEnabled(True)
+        run_btn.clicked.connect(_run)
+
+        def _draw(X, mask_b, wn, res, corr):
+            mean_plot.clear(); diff_plot.clear()
+            for _mask, _name, _col in ((~mask_b, "A", (31, 119, 180)),
+                                       (mask_b, "B", (214, 39, 40))):
+                m = X[_mask].mean(0); s = X[_mask].std(0)
+                up = mean_plot.plot(wn, m + s, pen=None)
+                lo = mean_plot.plot(wn, m - s, pen=None)
+                mean_plot.addItem(pg.FillBetweenItem(up, lo, brush=(*_col, 40)))
+                mean_plot.plot(wn, m, pen=pg.mkPen(_col, width=2), name=_name)
+            diff_plot.addLine(y=0, pen=pg.mkPen((150, 150, 150), style=Qt.PenStyle.DashLine))
+            diff_plot.plot(wn, res.delta, pen=pg.mkPen((30, 30, 30), width=1))
+            if corr == "fwer":
+                for _y in (res.fwer_threshold, -res.fwer_threshold):
+                    diff_plot.addLine(y=_y, pen=pg.mkPen((180, 120, 30),
+                                                         style=Qt.PenStyle.DotLine))
+            sig = (res.p_raw < res.alpha) if corr == "raw" else \
+                (res.fdr_sig if corr == "fdr" else res.fwer_sig)
+            if np.any(sig):
+                diff_plot.plot(np.asarray(wn)[sig], np.asarray(res.delta)[sig],
+                               pen=None, symbol="o", symbolSize=6,
+                               symbolBrush=(214, 39, 40), symbolPen=None)
+
+        def _save(*_a):
+            import datetime as _dt, os as _os_gs
+            pay = _last["payload"]
+            if pay is None:
+                return
+            res = pay["res"]
+            # Provenance stamp: params + git commit + timestamp.
+            _commit = "unknown"
+            try:
+                import subprocess as _sp
+                _commit = _sp.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    cwd=_os_gs.path.dirname(_os_gs.path.abspath(__file__)),
+                    stderr=_sp.DEVNULL).decode().strip() or "unknown"
+            except Exception:
+                pass
+            payload = {
+                "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                "delta": np.asarray(res.delta).tolist(),
+                "p_raw": np.asarray(res.p_raw).tolist(),
+                "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+                "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                "params": {"grouping": pay["grouping"], "group_a": pay["group_a"],
+                           "group_b": pay["group_b"], "correction": pay["corr"],
+                           "n_perm": pay["n_perm"], "alpha": pay["alpha"],
+                           "n_a": res.n_a, "n_b": res.n_b,
+                           "fwer_threshold": float(res.fwer_threshold),
+                           "test": "two-tailed permutation (without replacement); "
+                                   "delta=mean_B-mean_A; empirical (count+1)/(N+1) p; "
+                                   "corrections max-stat FWER / permutation-FDR; run on "
+                                   "PREPROCESSED spectra",
+                           "git_commit": _commit,
+                           "saved_at": _dt.datetime.now().isoformat(timespec="seconds")},
+            }
+            if pay["sens"] is not None:
+                payload["sensitivity_agreement"] = \
+                    np.asarray(pay["sens"]["agreement"]).astype(int).tolist()
+            _st = _targeting_shared.get("state")
+            if _st is not None:
+                _st["group_stats_result"] = payload   # bundled into the next session save
+            status.setText(status.text() + "  ✓ saved to session (and stamped with "
+                           f"commit {_commit}).")
+        save_btn.clicked.connect(_save)
+        return w
+
     # Setup-mode dock list: which docks belong to the Setup view. Mode
     # switching hides everything in this list and shows analysis docks
     # (and vice versa). Image canvas stays visible in both modes.
@@ -3382,6 +3615,7 @@ def main():
         tabs = QTabWidget(parent)
         tabs.addTab(_build_clustering_widget(ctx), "Clustering")
         tabs.addTab(_build_heatmap_widget(ctx),    "Heatmap")
+        tabs.addTab(_build_group_stats_widget(ctx), "Group Stats")
         # Wider so a square scatter (~520 px) fits with room for scree + controls.
         tabs.setMinimumWidth(720)
         return tabs
@@ -8159,6 +8393,10 @@ def main():
                     _state.get("band_results_npz")
                     if (_state.get("band_results_npz")
                         and _os.path.exists(_state["band_results_npz"])) else None),
+                # Saved Group-Stats result (per-wavenumber delta + p + significance
+                # + params + provenance stamp) so a statistical result is traceable
+                # and reproducible from the session. JSON-friendly (lists/scalars).
+                "group_stats_result": _state.get("group_stats_result"),
                 # Sample-point preview cache (current-N layer only, signature-tagged)
                 # so a reopened session shows the preview without recomputing it.
                 "sample_pts_cache": _sample_pts_blob,
@@ -8699,6 +8937,9 @@ def main():
             # exists on disk), so reopening a session restores the Raman analysis
             # instead of silently falling back to the empty cell/FL dot plot. The
             # actual art build happens on Explore entry (labels are restored by then).
+            _gsr = _disp.get("group_stats_result")
+            if _gsr:                              # restore the saved statistical result
+                _state["group_stats_result"] = _gsr
             _brn = _disp.get("band_results_npz")
             if _brn and _os.path.exists(_brn):
                 try:
@@ -11028,6 +11269,9 @@ def main():
         # Per-point (banded multi-point) spectra {cell_id: {sub_idx: spectrum}} or
         # None — for the future Cell-Map / Group-Stats / ML consumers.
         _explore_ops["get_point_spectra"] = lambda: art.get("point_spectra")
+        # Acquisition FL-gate label per cell {cell_id: label} (or None) — the group
+        # variable for the Group Stats tab (live/dead).
+        _explore_ops["get_gate_group"] = lambda: art.get("gate_group")
 
         def _set_external_selection(ids):
             """Select the given cell ids from another tab (Results). Mirrors a
@@ -11382,6 +11626,7 @@ def main():
             selected_colors=_sel_colors,
             group_a=_grp_a,
             group_b=_grp_b,
+            gate_group=(art.get("gate_group") if art else None),   # acq FL gate label
             refresh=_refresh,
             scatters=_scatters,
             # Cache UMAP/t-SNE coords to a session-scoped file so reopening the
