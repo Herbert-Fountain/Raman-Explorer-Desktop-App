@@ -13,6 +13,86 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Fix: Results panel rendered empty (silent build crash)
+
+**Motivation.** The Results view showed the bright-field on the left but a blank right
+panel — no Clustering / Heatmap / Group Stats tabs at all.
+
+**Root cause (parallel trace).** When the Explore analysis has no Raman spectra loaded
+(cells-mode, or a session with no band results), `ctx.wavenumbers` is `None`. The
+analysis-panel builders assume a wavenumber axis and crash at construction —
+`_build_pca` → `_make_loadings_widget` calls `plot.plot(None, …)`, and
+`_build_heatmap_widget` calls `wn.min()` on `None`. That exception was raised inside the
+deferred `QTimer.singleShot(0, _populate_results_panel)` callback, so it was **silently
+swallowed**; worse, `_results_state["built"]` was set to `True` *before* the build, so the
+holder was left permanently blank with no retry.
+
+**What.**
+- `_make_analysis_panel` now has a **no-Raman guard**: when a ctx is supplied but
+  `get_data()`/`wavenumbers` are empty, it returns a placeholder ("No Raman spectra loaded
+  yet — load band results, then reopen Results") instead of building the crash-prone tabs.
+- `_populate_results_panel` now **builds first and flags `built` only on success**, wrapped
+  in try/except that prints the traceback — so a genuine builder error is visible in the
+  console and a later reopen retries instead of staying blank.
+
+**Verification.** `py_compile` passes; the stats suites pass (18/18). The guard makes
+Results always render something (placeholder when no Raman, the real tabs when spectra are
+present); the resilient populate turns any remaining builder failure into a visible,
+recoverable error rather than a silent blank. Interactive confirmation pending with Herb.
+
+---
+
+## 2026-07-05 — Group Stats: report RAW and PREPROCESSED as co-primary
+
+**Motivation.** Following the stain-photophysics correction (Fixable Blue is UV-excited,
+so it does not confound the 532 nm Raman), the main argument for privileging preprocessed
+over raw spectra in the live/dead permutation test was void. Herb's decision: report the
+two as **co-primary** — run and display the test on both, letting the sensitivity
+analysis be the point rather than picking one.
+
+**What.** In the Group Stats tab (`_build_group_stats_widget`):
+- The permutation test now runs on the **raw** per-cell spectra (`band_results.spectra`
+  for the exact same cells, via an id→row map, so the raw matrix, the preprocessed
+  matrix, and the A/B `mask_b` are all in the same cell order) **in addition to** the
+  preprocessed test — always, whenever raw spectra are loaded (not gated behind the
+  sensitivity checkbox).
+- A second, stacked, X-linked **Δ raw** difference plot shows the raw result with its own
+  significant wavenumbers; the preprocessed plot is relabelled **Δ preprocessed**. The
+  group mean±std plot stays on the preprocessed (interpretable) spectra.
+- The status reports both counts and, when the raw and preprocessed wavenumber axes match
+  (same length + values), how many wavenumbers agree — e.g. `Preprocessed: 12 sig · Raw:
+  9 sig · agree on 7`; if the axes differ it says so instead of comparing mismatched
+  wavenumbers. The sensitivity-across-preprocessing line is appended when enabled.
+- `_save` persists a `raw` block (delta, p, FWER/FDR masks, n_a/n_b, threshold) alongside
+  the preprocessed result, and the provenance string is updated to say co-primary.
+
+**Methodological decisions (quantitative).**
+- Both tests use the **same** `mask_b`, `n_perm`, `alpha`, and `seed` (seed 0), so the raw
+  and preprocessed results are computed over the identical set of label permutations —
+  differences between them are due to the representation (raw vs baseline+normalized)
+  alone, not the RNG. The permutation test is exact on either representation because
+  per-spectrum preprocessing is blind to the group labels (labels stay exchangeable).
+- The raw–preprocessed agreement count is only computed when the two wavenumber axes are
+  identical; preprocessing that crops/reorders the axis would make a naive per-wavenumber
+  intersection meaningless, so that case is reported honestly instead.
+- Neither representation is privileged: both difference spectra are shown with equal
+  weight; the mean±std picture uses the preprocessed spectra only because the raw baseline
+  is not interpretable as a group difference.
+
+**Verification.** `py_compile` passes; the pure `group_stats` (permutation_test /
+sensitivity) suite passes (9/9) — the change reuses the already-tested primitives. The
+co-primary wiring was adversarially reviewed (raw/label alignment confirmed correct: the
+band-results `cell_ids` are unique and `art["ids"]` is an order-preserving mask of them,
+so `_id2row` pairs `raw_X` with `mask_b` exactly). Two review refinements applied: (1)
+the raw join is now gated to the band-results Results path (`ctx is not None`) so the
+legacy area-scan Analysis tab can't mispair ids across pipelines; (2) the raw test is
+restricted to the SAME wavenumber window the preprocessed test uses (preprocessing crops
+370–3100, not resamples) so the two are directly comparable and the "agree on N" count is
+actually reachable (the full raw still feeds the sensitivity variants). Interactive
+confirmation pending with Herb.
+
+---
+
 ## 2026-07-05 — Correction: the Live/Dead stain does NOT confound the 532 nm Raman
 
 **What was wrong.** Earlier entries and the Group Stats methodology justified testing

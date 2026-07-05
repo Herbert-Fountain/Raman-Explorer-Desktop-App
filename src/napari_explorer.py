@@ -3181,7 +3181,10 @@ def main():
         two-tailed PERMUTATION test (group_stats.permutation_test) + FWER/FDR
         correction + a preprocessing-sensitivity check. ctx=None (legacy Analysis)
         uses the area-scan artifacts + A/B groups; Results uses ctx (acquisition FL
-        gate or A/B). Runs on the PREPROCESSED spectra that are displayed."""
+        gate or A/B). Reports the permutation test on the PREPROCESSED and the truly-RAW
+        spectra as CO-PRIMARY (stacked difference plots), plus the preprocessing-
+        sensitivity check — the Fixable Blue stain is UV-excited, so raw carries no
+        532 nm stain-fluorescence artifact and is a valid headline result."""
         import group_stats as _gsx
         w = QWidget(); lay = QVBoxLayout(w)
         _gg = None if ctx is None else getattr(ctx, "gate_group", None)
@@ -3218,9 +3221,17 @@ def main():
         mean_plot.setLabel("left", "Group mean ± std", **_label_css)
         mean_plot.addLegend()
         diff_plot = pg.PlotWidget(); diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        diff_plot.setLabel("left", "Δ = B − A", **_label_css)
+        diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
         diff_plot.setXLink(mean_plot)
+        # Co-primary RAW difference spectrum, stacked below the preprocessed one and
+        # X-linked. Raw and preprocessed are reported side by side (the Fixable Blue
+        # stain is UV-excited, so raw carries no 532 nm stain-fluorescence artifact).
+        raw_diff_plot = pg.PlotWidget()
+        raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+        raw_diff_plot.setXLink(mean_plot)
         lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+        lay.addWidget(raw_diff_plot, 1)
         status = QLabel("Pick two groups and press Run.")
         status.setWordWrap(True); status.setStyleSheet("color:#333;")
         lay.addWidget(status)
@@ -3311,39 +3322,97 @@ def main():
             QApplication.processEvents()
             try:
                 res = _gsx.permutation_test(X, mask_b, n_perm=n_perm, alpha=alpha, seed=0)
+                # CO-PRIMARY raw test: truly-raw per-cell spectra for the SAME cells
+                # (from band_results), same labels. Always run when raw is available so
+                # raw and preprocessed are reported side by side.
+                res_raw = None; raw_X = None; raw_wn = None
+                _raw_full = None; _raw_wn_full = None
+                st = _targeting_shared.get("state") or {}
+                br = st.get("band_results")
+                # Only join raw from band_results on the band-results Results path
+                # (ctx is not None). The legacy ctx=None Analysis tab uses a SEPARATE
+                # area-scan pipeline whose ids must not be mapped onto band_results (a
+                # different segmentation source) — that could mispair cells.
+                if ctx is not None and br is not None:
+                    _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+                    _rows = [_id2row.get(int(c)) for c in ids[keep]]
+                    if all(r is not None for r in _rows):
+                        _raw_full = np.asarray(br.spectra)[_rows]
+                        _raw_wn_full = np.asarray(br.wavenumbers)
+                        # Restrict the raw co-primary test to the SAME wavenumber window
+                        # the preprocessed test uses (preprocessing CROPS, not resamples,
+                        # e.g. 370–3100), so the two results cover identical wavenumbers —
+                        # directly comparable and the "agree on N" count is well-defined.
+                        _wn_a = np.asarray(wn)
+                        if _raw_wn_full.size and _wn_a.size:
+                            _lo = int(np.searchsorted(_raw_wn_full, _wn_a.min()))
+                            _hi = int(np.searchsorted(_raw_wn_full, _wn_a.max(),
+                                                      side="right"))
+                            raw_X = _raw_full[:, _lo:_hi]; raw_wn = _raw_wn_full[_lo:_hi]
+                        else:
+                            raw_X = _raw_full; raw_wn = _raw_wn_full
+                        res_raw = _gsx.permutation_test(raw_X, mask_b, n_perm=n_perm,
+                                                        alpha=alpha, seed=0)
                 sens = None
-                if sens_chk.isChecked():
-                    st = _targeting_shared.get("state") or {}
-                    br = st.get("band_results")
-                    if br is not None:
-                        _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
-                        _rows = [_id2row.get(int(c)) for c in ids[keep]]
-                        if all(r is not None for r in _rows):
-                            raw = np.asarray(br.spectra)[_rows]
-                            sens = _gsx.sensitivity(
-                                raw, np.asarray(br.wavenumbers), mask_b,
-                                _variant_factories(), n_perm=n_perm, alpha=alpha,
-                                seed=0, correction=corr)
+                if sens_chk.isChecked() and _raw_full is not None:
+                    # Sensitivity gets the FULL raw (its variants do their own crop).
+                    sens = _gsx.sensitivity(
+                        _raw_full, _raw_wn_full, mask_b, _variant_factories(),
+                        n_perm=n_perm, alpha=alpha, seed=0, correction=corr)
             except Exception as _e:
                 status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
-            _draw(X, mask_b, wn, res, corr)
-            sig = getattr(res, corr + "_sig", res.fwer_sig) if corr != "raw" \
-                else (res.p_raw < alpha)
+            _draw(X, mask_b, wn, res, corr, raw_X, raw_wn, res_raw)
+            sig = _sig_mask(res, corr)
             msg = (f"A={res.n_a}, B={res.n_b} cells · N={n_perm} · {corr.upper()} "
-                   f"@ α={alpha}: {int(np.sum(sig))} significant wavenumbers.")
+                   f"@ α={alpha}  —  Preprocessed: {int(np.sum(sig))} sig")
+            if res_raw is not None:
+                sig_r = _sig_mask(res_raw, corr)
+                msg += f" · Raw: {int(np.sum(sig_r))} sig"
+                _wn_a = np.asarray(wn)
+                if (raw_wn.shape == _wn_a.shape and np.allclose(raw_wn, _wn_a)):
+                    msg += f" · agree on {int(np.sum(sig & sig_r))}"
+                else:
+                    msg += " (raw/preproc wavenumber axes differ — not per-wn comparable)"
+            else:
+                msg += " · Raw: n/a (no band_results loaded)"
             if sens is not None:
-                msg += (f"  Robust across {len(sens['variants'])} preprocessing "
-                        f"variants: {int(np.sum(sens['agreement']))}.")
+                msg += (f"  ·  robust across {len(sens['variants'])} preproc "
+                        f"variants: {int(np.sum(sens['agreement']))}")
             status.setText(msg)
-            _last["payload"] = {"res": res, "wn": wn, "corr": corr, "alpha": alpha,
+            _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
+                                "wn": wn, "corr": corr, "alpha": alpha,
                                 "n_perm": n_perm, "grouping": grp_combo.currentText(),
                                 "group_a": ref_combo.currentText(),
                                 "group_b": oth_combo.currentText(), "sens": sens}
             save_btn.setEnabled(True); run_btn.setEnabled(True)
         run_btn.clicked.connect(_run)
 
-        def _draw(X, mask_b, wn, res, corr):
-            mean_plot.clear(); diff_plot.clear()
+        def _sig_mask(res, corr):
+            """The significant-wavenumber boolean for the chosen correction."""
+            return ((res.p_raw < res.alpha) if corr == "raw"
+                    else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
+
+        def _draw_diff(plot, wn, res, corr):
+            """Draw one difference spectrum (Δ = B − A) with significant wavenumbers
+            marked; FWER draws the ±threshold guide lines."""
+            plot.clear()
+            plot.addLine(y=0, pen=pg.mkPen((150, 150, 150), style=Qt.PenStyle.DashLine))
+            plot.plot(wn, res.delta, pen=pg.mkPen((30, 30, 30), width=1))
+            if corr == "fwer":
+                for _y in (res.fwer_threshold, -res.fwer_threshold):
+                    plot.addLine(y=_y, pen=pg.mkPen((180, 120, 30),
+                                                    style=Qt.PenStyle.DotLine))
+            sig = _sig_mask(res, corr)
+            if np.any(sig):
+                plot.plot(np.asarray(wn)[sig], np.asarray(res.delta)[sig],
+                          pen=None, symbol="o", symbolSize=6,
+                          symbolBrush=(214, 39, 40), symbolPen=None)
+
+        def _draw(X, mask_b, wn, res, corr, raw_X=None, raw_wn=None, res_raw=None):
+            # Group mean±std uses the PREPROCESSED spectra (the interpretable, baseline-
+            # removed picture); the two difference spectra below it are the co-primary
+            # statistical result — preprocessed and raw, each with its own significance.
+            mean_plot.clear()
             for _mask, _name, _col in ((~mask_b, "A", (31, 119, 180)),
                                        (mask_b, "B", (214, 39, 40))):
                 m = X[_mask].mean(0); s = X[_mask].std(0)
@@ -3351,18 +3420,10 @@ def main():
                 lo = mean_plot.plot(wn, m - s, pen=None)
                 mean_plot.addItem(pg.FillBetweenItem(up, lo, brush=(*_col, 40)))
                 mean_plot.plot(wn, m, pen=pg.mkPen(_col, width=2), name=_name)
-            diff_plot.addLine(y=0, pen=pg.mkPen((150, 150, 150), style=Qt.PenStyle.DashLine))
-            diff_plot.plot(wn, res.delta, pen=pg.mkPen((30, 30, 30), width=1))
-            if corr == "fwer":
-                for _y in (res.fwer_threshold, -res.fwer_threshold):
-                    diff_plot.addLine(y=_y, pen=pg.mkPen((180, 120, 30),
-                                                         style=Qt.PenStyle.DotLine))
-            sig = (res.p_raw < res.alpha) if corr == "raw" else \
-                (res.fdr_sig if corr == "fdr" else res.fwer_sig)
-            if np.any(sig):
-                diff_plot.plot(np.asarray(wn)[sig], np.asarray(res.delta)[sig],
-                               pen=None, symbol="o", symbolSize=6,
-                               symbolBrush=(214, 39, 40), symbolPen=None)
+            _draw_diff(diff_plot, wn, res, corr)
+            raw_diff_plot.clear()
+            if res_raw is not None and raw_wn is not None:
+                _draw_diff(raw_diff_plot, raw_wn, res_raw, corr)
 
         def _save(*_a):
             import datetime as _dt, os as _os_gs
@@ -3393,11 +3454,22 @@ def main():
                            "fwer_threshold": float(res.fwer_threshold),
                            "test": "two-tailed permutation (without replacement); "
                                    "delta=mean_B-mean_A; empirical (count+1)/(N+1) p; "
-                                   "corrections max-stat FWER / permutation-FDR; run on "
-                                   "PREPROCESSED spectra",
+                                   "corrections max-stat FWER / permutation-FDR; "
+                                   "CO-PRIMARY: preprocessed here + raw in the 'raw' block",
                            "git_commit": _commit,
                            "saved_at": _dt.datetime.now().isoformat(timespec="seconds")},
             }
+            _res_raw = pay.get("res_raw")
+            if _res_raw is not None:
+                payload["raw"] = {
+                    "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
+                    "delta": np.asarray(_res_raw.delta).tolist(),
+                    "p_raw": np.asarray(_res_raw.p_raw).tolist(),
+                    "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
+                    "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                    "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
+                    "fwer_threshold": float(_res_raw.fwer_threshold),
+                }
             if pay["sens"] is not None:
                 payload["sensitivity_agreement"] = \
                     np.asarray(pay["sens"]["agreement"]).astype(int).tolist()
@@ -3612,6 +3684,27 @@ def main():
 
         This is what lets the Results tab reuse the exact same clustering /
         heatmap code against the Explore tab's targeted-scan data."""
+        # No-Raman guard: when a ctx is supplied but has no spectra / wavenumbers yet
+        # (cells-mode Explore, or a session with no band results), the clustering /
+        # heatmap / group-stats builders would crash at construction on the missing
+        # wavenumber axis (plot.plot(None,…), wn.min()), and the exception — swallowed
+        # by the deferred build — left Results permanently blank. Show a placeholder
+        # instead so Results always renders something useful.
+        if ctx is not None:
+            try:
+                _sp0, _ = ctx.get_data()
+            except Exception:
+                _sp0 = None
+            if _sp0 is None or getattr(ctx, "wavenumbers", None) is None:
+                _ph = QWidget(parent); _phl = QVBoxLayout(_ph)
+                _lbl0 = QLabel("No Raman spectra loaded yet.\n\nLoad band results in "
+                               "Targeting Setup (or collect a band), then reopen "
+                               "Results — the clustering, heatmap, and Group Stats "
+                               "tabs analyze the acquired Raman spectra.")
+                _lbl0.setWordWrap(True)
+                _lbl0.setStyleSheet("color:#666; padding:28px; font-size:13px;")
+                _phl.addWidget(_lbl0); _phl.addStretch(1)
+                return _ph
         tabs = QTabWidget(parent)
         tabs.addTab(_build_clustering_widget(ctx), "Clustering")
         tabs.addTab(_build_heatmap_widget(ctx),    "Heatmap")
@@ -12054,9 +12147,17 @@ def main():
         holder = _results_state.get("holder")
         if holder is None or _results_state.get("built"):
             return
-        _results_state["built"] = True
-        holder.layout().addWidget(
-            _make_analysis_panel(_results_state["ctx"], parent=holder))
+        # Build first, flag built only on success, and log any failure — so a builder
+        # exception is VISIBLE (not silently swallowed by the deferred call) and a
+        # later reopen of Results retries instead of staying permanently blank.
+        try:
+            _panel = _make_analysis_panel(_results_state["ctx"], parent=holder)
+            holder.layout().addWidget(_panel)
+            _results_state["built"] = True
+        except Exception as _rpe:
+            import traceback as _tb_rp
+            _tb_rp.print_exc()
+            print(f"[results] analysis panel build failed: {_rpe}", flush=True)
 
     def _switch_to_results():
         for d in _setup_docks:
