@@ -72,20 +72,28 @@ def _check_points_per_cell(points_per_cell) -> int:
     return _as_whole(points_per_cell, "points_per_cell", minimum=1)
 
 
-def estimate(bands, points_per_cell, integration_s,
-             accumulations) -> AcquisitionEstimate:
+def estimate(bands, points_per_cell, integration_s, accumulations,
+             npts_by_band=None) -> AcquisitionEstimate:
     """Per-band + total acquisition estimate.
 
     ``bands`` is an iterable of ``(index, set_z_um, n_cells)``. Each band's spots =
     ``n_cells * points_per_cell``; its time = spots * time_per_spot. ``per_band`` is
     returned sorted by ``set_z_um`` ascending (the order the operator acquires the
-    bands and the order the band list shows them)."""
+    bands and the order the band list shows them).
+
+    ``npts_by_band`` optionally maps ``{band_index: points_per_cell}`` to OVERRIDE
+    the default ``points_per_cell`` for specific bands — so a run where the operator
+    varied the points-per-cell from band to band (e.g. bands already exported at a
+    different setting) estimates correctly. Bands not listed use ``points_per_cell``."""
     tps = time_per_spot_s(integration_s, accumulations)
-    ppc = _check_points_per_cell(points_per_cell)
+    ppc_default = _check_points_per_cell(points_per_cell)
+    overrides = {int(k): _check_points_per_cell(v)
+                 for k, v in (npts_by_band or {}).items()}
     per = []
     total_spots = 0
     for index, set_z, n_cells in bands:
         n = _as_whole(n_cells, "n_cells", minimum=0)
+        ppc = overrides.get(int(index), ppc_default)
         spots = n * ppc
         per.append(BandTime(index=int(index), set_z_um=float(set_z),
                             n_cells=n, n_spots=spots, seconds=spots * tps))

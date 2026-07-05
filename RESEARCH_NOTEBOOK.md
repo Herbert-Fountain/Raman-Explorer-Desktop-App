@@ -13,6 +13,63 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Per-band points/cell: live at export, tracked and persisted
+
+**Motivation.** A focal-band composite is acquired one band at a time, and the
+operator may want a different number of Raman sample points per cell in different
+bands (e.g. denser sampling in a band of interest). The per-band export previously
+used a **snapshot** of the Points/cell spinner taken when "Compute bands" was
+pressed, so changing the spinner between band exports had no effect — every band
+came out at the compute-time value.
+
+**What.** `_export_one_band` now reads the **live** Points/cell spinner at export
+time and records the value it used in `_state["band_npts"][band_index]`. That map is
+persisted in the session bundle (`display.band_npts`), restored on reopen, shown
+per band in the band-status list (`exported · N pts/cell`), and fed into the
+acquisition time estimate: `acquisition_time.estimate` gained an optional
+`npts_by_band` override so already-exported bands are costed at their actual point
+count and not-yet-exported bands at the current spinner.
+
+**Band-renumbering safeguard (data integrity).** A band's *index* names a fixed-Z
+slice `[z0 + i·width, …]` where `z0` is the minimum predicted focus-Z of the gated
+set — so any change that shifts `z0` (an FL-gate edit, a cell exclusion that drops
+the lowest cell, a landmark-Z edit) or changes the band width / bin count
+**renumbers** the bands. All per-band state (`band_npts`, `bands_exported`,
+`bands_collected`, `band_timestamps`) is keyed by index, so it would silently
+mis-attach to a different physical band after such a recompute — and with
+`band_npts` now feeding the time estimate, that would be a *quantitatively wrong*
+planning number, not just a mislabel. Guard: `_compute_band_plan` records a layout
+signature `(z0, band_width, n_bins)` and clears all per-band state (with a log)
+whenever the signature changes; an identical recompute (same layout) preserves it,
+so ordinary re-banding after a no-op change is not destructive. Session restore sets
+the signature to `None` before its recompute so the just-restored state is not
+wiped. This replaces the previous narrower "clear only on tolerance change".
+
+**Methodological decisions.**
+- **Per-band point counts are safe by construction.** Band membership is assigned
+  purely from each cell's predicted focus-Z (independent of points/cell), and each
+  gated cell belongs to exactly one band, so two bands exported at different
+  densities never place conflicting points on the same cell. The exported point
+  names remain `{gate}_c{id}_p{k}` with `k` running to that band's count.
+- **The count is provenance and is recorded at the moment of export**, not inferred
+  later — so the dataset carries, per band, how many points/cell were actually
+  written, which the methods section can report faithfully even for a mixed-density
+  run. Bands collected without having been exported through the app simply carry no
+  recorded count (shown without the `· N pts/cell` suffix).
+- **"Exported" status already persisted** (`bands_exported`), independent of whether
+  the data has been collected (`bands_collected`); confirmed it round-trips through
+  save/restore and survives the on-restore band-plan recompute. `band_npts` now
+  rides alongside it.
+
+**Verification.** `src/test_acquisition_time.py` gains tests for the `npts_by_band`
+override (per-band spot/time totals + rejection of a bad override value); full pure
+suite green (42 tests). The napari wiring (`_export_one_band`, save/restore of
+`band_npts`, tolerance-change clear, band-list display, estimate call) was
+`py_compile`-checked and adversarially reviewed. GUI behaviour is left for manual
+confirmation.
+
+---
+
 ## 2026-07-04 — Sample-point preview cache (memoized + session-persisted)
 
 **Motivation.** The "Preview sample points" overlay recomputed every cell's

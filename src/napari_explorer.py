@@ -4130,14 +4130,18 @@ def main():
                 done = _state.get("bands_collected") or set()
                 exp = _state.get("bands_exported") or set()
                 ts = _state.get("band_timestamps") or {}
+                bnpts = _state.get("band_npts") or {}
                 for _i, _b in enumerate(bp["plan"].bands):
                     _nc = len(bp["band_cells"].get(_b.index, []))
+                    _bn = bnpts.get(int(_b.index))     # points/cell this band used
+                    _bn_s = f"  · {_bn} pts/cell" if _bn else ""
                     if _b.index in done:
                         _when = ts.get(int(_b.index))
-                        _mk = "✓ complete" + (f"  {_when}" if _when else "")
+                        _mk = ("✓ complete" + _bn_s
+                               + (f"  {_when}" if _when else ""))
                         _col = "#0a8a0a"
                     elif _b.index in exp:
-                        _mk = "exported"; _col = "#b8860b"
+                        _mk = "exported" + _bn_s; _col = "#b8860b"
                     else:
                         _mk = "remaining"; _col = "#444"
                     _is_sel = (_sel is not None and int(_b.index) == int(_sel))
@@ -4227,11 +4231,8 @@ def main():
         chk_show_bands.toggled.connect(_on_show_bands_toggled)
 
         def _on_tol_changed(*_a):
-            if _state.get("bands_collected") or _state.get("bands_exported"):
-                _state["bands_collected"] = set()
-                _state["bands_exported"] = set()
-                _log("[bands] tolerance changed — export/collection state cleared "
-                     "(bands are redefined).")
+            # Recompute; _compute_band_plan drops the per-band lifecycle state itself
+            # when the band layout changes (which a tolerance change always does).
             _on_compute_bands()
         band_tol_spin.valueChanged.connect(_on_tol_changed)
 
@@ -5230,7 +5231,10 @@ def main():
                     return
                 tps = _at.time_per_spot_s(integ, accum)
                 if bands is not None:
-                    est = _at.estimate(bands, ppc, integ, accum)
+                    # Bands already exported at a different points/cell keep that
+                    # count; not-yet-exported bands use the current spinner (ppc).
+                    est = _at.estimate(bands, ppc, integ, accum,
+                                       npts_by_band=_state.get("band_npts"))
                     # "gated, in-hull" flags that this counts only the banded cells
                     # (FL-gated + inside the landmark hull), a subset of the pre-band
                     # "all included cells" total.
@@ -6106,6 +6110,29 @@ def main():
                     continue
                 cell_band[int(cid)] = int(bidx)
                 band_cells.setdefault(int(bidx), []).append(int(cid))
+            # Band indices are NOT stable across recomputes: index i is the fixed-Z
+            # slice [z0 + i·width, …] with z0 = min predicted-Z of the gated set, so a
+            # gate / exclusion / landmark-Z / tolerance change that shifts z0 (or the
+            # width / bin count) renumbers the bands. When that layout changes, any
+            # per-band export / collection / points-per-cell / timestamp state now
+            # refers to a DIFFERENT physical band — drop it so nothing stale survives
+            # (and the time estimate can't be silently wrong). An identical recompute
+            # keeps it. Restore sets _band_plan_sig=None so it can re-apply saved state.
+            import math as _math_bp
+            _z0 = float(plan.z_min_um)
+            _new_sig = (round(_z0, 4) if _math_bp.isfinite(_z0) else "empty",
+                        round(float(plan.band_width_um), 4), int(plan.n_raw_bins))
+            if (_state.get("_band_plan_sig") is not None
+                    and _state["_band_plan_sig"] != _new_sig
+                    and (_state.get("bands_exported") or _state.get("bands_collected")
+                         or _state.get("band_npts"))):
+                _state["bands_exported"] = set()
+                _state["bands_collected"] = set()
+                _state["band_npts"] = {}
+                _state["band_timestamps"] = {}
+                _log("[bands] band layout changed — export / collection / "
+                     "points-per-cell state cleared (bands renumbered).")
+            _state["_band_plan_sig"] = _new_sig
             _state["band_plan"] = {
                 "plan": plan, "surface": surf, "transform": transform,
                 "tolerance_um": tol, "z0_um": float(plan.z_min_um),
@@ -6113,7 +6140,6 @@ def main():
                 "cell_ids": ids.tolist(), "cell_band": cell_band,
                 "band_cells": band_cells, "cells": cells,
                 "cell_group": cell_group,               # cell_id -> gate label
-                "npts": int(pts_per_cell_spin.value()),  # sample points per cell
             }
             _state["band_field"] = None      # invalidate cached overlay field
             _state["band_fill_rgba"] = None  # + the cached smoothed fill
@@ -6139,7 +6165,13 @@ def main():
                 return f"band {band_idx}: no cells."
             by_id = {int(c.get("id")): c for c in bp["cells"]}
             cell_group = bp.get("cell_group") or {}
-            npts = int(bp.get("npts", 1))
+            # LIVE points/cell (not the compute-time snapshot) so the operator can
+            # vary it band-to-band; record what THIS band was exported at so it is
+            # tracked, persisted, and shown in the band list + time estimate. Cell
+            # membership is Z-based and npts-independent, and each cell lives in one
+            # band, so per-band point counts never conflict.
+            npts = int(pts_per_cell_spin.value())
+            _state.setdefault("band_npts", {})[int(band_idx)] = npts
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             rows = []      # (name, x_px, y_px, source_label)
             for cid in cids:
@@ -8111,6 +8143,9 @@ def main():
                     int(i) for i in (_state.get("bands_exported") or set())),
                 "bands_collected": sorted(
                     int(i) for i in (_state.get("bands_collected") or set())),
+                # per-band points/cell (operator may vary it band-to-band)
+                "band_npts": {str(k): int(v) for k, v in
+                              (_state.get("band_npts") or {}).items()},
                 "band_timestamps": {
                     str(k): v for k, v in
                     (_state.get("band_timestamps") or {}).items()},
@@ -8698,12 +8733,16 @@ def main():
                     band_tol_spin.blockSignals(True)
                     band_tol_spin.setValue(float(_tol))
                     band_tol_spin.blockSignals(False)
-                # lifecycle + acquisition timeline (set before recompute, which
-                # doesn't touch these, so the refreshes below reflect them)
+                # lifecycle + acquisition timeline. Set before the recompute below;
+                # that recompute's layout-change clear is disabled (sig=None) so it
+                # preserves exactly this restored state.
                 _state["bands_exported"] = set(
                     int(i) for i in _disp.get("bands_exported", []))
                 _state["bands_collected"] = set(
                     int(i) for i in _disp.get("bands_collected", []))
+                _state["band_npts"] = {
+                    int(k): int(v) for k, v in
+                    (_disp.get("band_npts") or {}).items()}
                 _state["band_timestamps"] = {
                     int(k): v for k, v in
                     (_disp.get("band_timestamps") or {}).items()}
@@ -8712,6 +8751,9 @@ def main():
                     _state["measured_ids"] = (
                         set(_state.get("measured_ids") or set()) | _mids)
                 if _disp.get("focal_bands_computed"):
+                    # None → the layout-change clear inside _compute_band_plan is
+                    # skipped, so it can't wipe the lifecycle state restored above.
+                    _state["_band_plan_sig"] = None
                     _ok_b, _note_b = _compute_band_plan()
                     lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
                 chk_show_bands.blockSignals(True)

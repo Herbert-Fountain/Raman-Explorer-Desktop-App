@@ -32,6 +32,25 @@ def test_estimate_per_band_and_totals():
     assert est.total_seconds == 450.0
 
 
+def test_estimate_per_band_npts_override():
+    # bands: band 0 = 10 cells, band 1 = 5 cells; default 3 pts/cell, but band 0 was
+    # exported at 2 pts/cell. tps = 2 s x 5 = 10 s.
+    bands = [(0, -3.0, 10), (1, -1.0, 5)]
+    est = at.estimate(bands, points_per_cell=3, integration_s=2.0, accumulations=5,
+                      npts_by_band={0: 2})
+    b0, b1 = est.per_band
+    assert (b0.index, b0.n_spots, b0.seconds) == (0, 20, 200.0)   # 10 x 2
+    assert (b1.index, b1.n_spots, b1.seconds) == (1, 15, 150.0)   # 10 x 3 (default)
+    assert est.total_spots == 35
+    assert est.total_seconds == 350.0
+
+
+def test_estimate_npts_override_rejects_bad_value():
+    with pytest.raises(ValueError):
+        at.estimate([(0, 0.0, 10)], points_per_cell=3, integration_s=2.0,
+                    accumulations=5, npts_by_band={0: 0})
+
+
 def test_estimate_empty_bands_is_zero():
     est = at.estimate([], points_per_cell=5, integration_s=2.0, accumulations=5)
     assert est.per_band == []
