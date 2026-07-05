@@ -42,3 +42,34 @@ def correlate_highlights(rho, sig, wn, p_raw):
     out, v = r
     out["positive"] = bool(v > 0)
     return out
+
+
+def raw_vs_preprocessed(n_pre, n_raw, n_agree, n_total):
+    """Facts about how the raw and preprocessed significance compare.
+
+    ``raw_broad`` is True when the raw result is significant across most of the
+    window AND broader than the preprocessed one — the signature of an overall-
+    amplitude pattern (as opposed to band-specific). Neutral: names the pattern, does
+    not judge it an artifact.
+    """
+    n_pre = int(n_pre); n_raw = int(n_raw); n_agree = int(n_agree); n_total = int(n_total)
+    raw_fraction = (n_raw / n_total) if n_total else 0.0
+    pre_fraction = (n_pre / n_total) if n_total else 0.0
+    return {"n_pre": n_pre, "n_raw": n_raw, "n_agree": n_agree, "n_total": n_total,
+            "raw_fraction": raw_fraction, "pre_fraction": pre_fraction,
+            "raw_broad": bool(raw_fraction >= 0.5 and n_raw > n_pre)}
+
+
+def robustness(n_agree, n_pre, n_variants):
+    """How robust the preprocessed finding is across preprocessing variants.
+
+    ``n_agree`` = wavenumbers significant under EVERY variant; ``n_pre`` = significant
+    under the primary preprocessing. ``label`` = "robust" (≥50% survive all variants),
+    "partly robust" (>0), or "not robust" (0). Never divides by zero.
+    """
+    n_agree = int(n_agree); n_pre = int(n_pre); n_variants = int(n_variants)
+    frac = n_agree / max(1, n_pre)
+    label = ("robust" if frac >= 0.5
+             else ("partly robust" if frac > 0 else "not robust"))
+    return {"n_agree": n_agree, "n_pre": n_pre, "n_variants": n_variants,
+            "frac": frac, "label": label}

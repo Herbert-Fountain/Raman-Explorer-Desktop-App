@@ -3649,6 +3649,19 @@ def main():
         status = QLabel("Pick two groups and press Run.")
         status.setWordWrap(True); status.setStyleSheet("color:#333;")
         lay.addWidget(status)
+
+        # Collapsible plain-language interpretation (filled on Run).
+        from qtpy.QtWidgets import QGroupBox as _QGB_gs
+        means_box = _QGB_gs("What this means")
+        means_box.setCheckable(True); means_box.setChecked(True)
+        _mbg_l = QVBoxLayout(means_box); _mbg_l.setContentsMargins(8, 4, 8, 6)
+        means_lbl = QLabel(""); means_lbl.setWordWrap(True)
+        means_lbl.setStyleSheet("color:#222; font-size:12px;")
+        _mbg_l.addWidget(means_lbl)
+        means_box.toggled.connect(means_lbl.setVisible)
+        means_box.setVisible(False)
+        lay.addWidget(means_box)
+
         _last = {"payload": None}
 
         def _spec_ids_wn():
@@ -3822,6 +3835,44 @@ def main():
                 msg += (f"  ·  robust across {len(sens['variants'])} preproc "
                         f"variants: {int(np.sum(sens['agreement']))}")
             status.setText(msg)
+
+            # "What this means" — raw vs preprocessed + sensitivity robustness (neutral).
+            import ask_summary as _asg
+            _n_pre = int(np.sum(sig))
+            if res_raw is not None:
+                _sig_rg = _sig_mask(res_raw, corr); _wn_g = np.asarray(wn)
+                _al = (raw_wn.shape == _wn_g.shape and np.allclose(raw_wn, _wn_g))
+                _n_raw = int(np.sum(_sig_rg))
+                _n_agree = int(np.sum(sig & _sig_rg)) if _al else 0
+            else:
+                _n_raw = 0; _n_agree = 0
+            _rvpg = _asg.raw_vs_preprocessed(_n_pre, _n_raw, _n_agree, np.asarray(wn).size)
+            _gp = [f"Comparing {a_lab} (n={res.n_a}) and {b_lab} (n={res.n_b}).",
+                   f"Preprocessed (shape / composition): {_rvpg['n_pre']} significant.",
+                   (f"Raw (amplitude and shape): {_rvpg['n_raw']}"
+                    + (f"; {_rvpg['n_agree']} agree." if res_raw is not None else "."))]
+            if _rvpg["raw_broad"]:
+                _gp.append("The raw difference is broad — an overall-amplitude effect, "
+                           "not band-specific; preprocessed isolates the composition "
+                           "bands.")
+            _hg = _asg.compare_highlights(res.delta, sig, np.asarray(wn), res.p_raw)
+            if _hg is not None:
+                _gp.append(f"Largest preprocessed change: ~{_hg['wn']:.0f} cm⁻¹ "
+                           f"({a_lab}→{b_lab} the signal "
+                           f"{'rises' if _hg['rises'] else 'falls'} there).")
+            if sens is not None:
+                _rb = _asg.robustness(int(np.sum(sens['agreement'])), _n_pre,
+                                      len(sens['variants']))
+                _extra = (" The finding depends on the preprocessing choice; interpret "
+                          "cautiously." if _rb['label'] == 'not robust'
+                          else (" Stable regardless of preprocessing."
+                                if _rb['label'] == 'robust' else ""))
+                _gp.append(f"Robustness: {_rb['n_agree']} of {_rb['n_pre']} significant "
+                           f"bands hold under all {_rb['n_variants']} preprocessing "
+                           f"variants — {_rb['label']}." + _extra)
+            means_lbl.setText("  ".join(_gp))
+            means_box.setVisible(True)
+
             _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
                                 "wn": wn, "corr": corr, "alpha": alpha,
                                 "n_perm": n_perm, "grouping": grp_combo.currentText(),
@@ -4053,6 +4104,18 @@ def main():
         wn_note = QLabel("")
         wn_note.setWordWrap(True); wn_note.setStyleSheet("color:#777; font-size:11px;")
         lay.addWidget(wn_note)
+
+        # Collapsible plain-language interpretation (filled on Run).
+        from qtpy.QtWidgets import QGroupBox as _QGB_ask
+        means_box = _QGB_ask("What this means")
+        means_box.setCheckable(True); means_box.setChecked(True)
+        _mb_l = QVBoxLayout(means_box); _mb_l.setContentsMargins(8, 4, 8, 6)
+        means_lbl = QLabel(""); means_lbl.setWordWrap(True)
+        means_lbl.setStyleSheet("color:#222; font-size:12px;")
+        _mb_l.addWidget(means_lbl)
+        means_box.toggled.connect(means_lbl.setVisible)   # uncheck → collapse content
+        means_box.setVisible(False)                       # shown once there's a result
+        lay.addWidget(means_box)
         try:
             lay.setSpacing(6)              # a little breathing room between rows/plots
         except Exception:
@@ -4065,6 +4128,7 @@ def main():
             crow.setVisible(is_cmp)
             korow.setVisible(not is_cmp)
             header.setText(""); wn_note.setText("")   # clear stale interpretation
+            means_lbl.setText(""); means_box.setVisible(False)
             # Relabel the diff plots for the active template's meaning.
             if is_cmp:
                 mean_plot.setLabel("left", "Group mean ± std", **_label_css)
@@ -4249,6 +4313,35 @@ def main():
                 "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
                 "dropped.")
 
+            # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+            if res_raw is not None:
+                _sig_r2 = _gs_sig_mask(res_raw, corr)
+                _aligned = (raw_wn is not None and raw_wn.shape == wn_a.shape
+                            and np.allclose(raw_wn, wn_a))
+                _n_raw = int(np.sum(_sig_r2))
+                _n_agree = int(np.sum(sig & _sig_r2)) if _aligned else 0
+            else:
+                _n_raw = 0; _n_agree = 0
+            _rvp = _asum.raw_vs_preprocessed(int(np.sum(sig)), _n_raw, _n_agree, wn_a.size)
+            _parts = [
+                f"Comparing the mean spectra of {nameA} and {nameB}.",
+                f"Preprocessed (baseline removed, then L2-normalized → shape / "
+                f"composition, independent of overall brightness): {_rvp['n_pre']} "
+                f"wavenumbers differ significantly.",
+                (f"Raw (amplitude and shape): {_rvp['n_raw']}"
+                 + (f"; {_rvp['n_agree']} agree." if res_raw is not None else ".")),
+            ]
+            if _rvp["raw_broad"]:
+                _parts.append("The raw difference is broad — an overall-amplitude "
+                              "difference (total signal), not band-specific; the "
+                              "preprocessed result isolates the compositional bands.")
+            if _h is not None:
+                _parts.append(f"Largest preprocessed change: ~{_h['wn']:.0f} cm⁻¹ "
+                              f"({nameA}→{nameB} the signal "
+                              f"{'rises' if _h['rises'] else 'falls'} there).")
+            means_lbl.setText("  ".join(_parts))
+            means_box.setVisible(True)
+
         def _ask_run_correlate(*_a):
             import correlation as _corr
             spec, ids = ctx.get_data() if ctx is not None else (None, None)
@@ -4364,6 +4457,33 @@ def main():
                 "Preprocessing crops to the informative Raman window — the region near "
                 "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
                 "dropped.")
+
+            # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+            _n_raw_c = 0; _n_agree_c = 0
+            if res_raw is not None:
+                _sig_rc = _gs_corr_sig(res_raw, corr)
+                _n_raw_c = int(np.sum(_sig_rc))
+                if raw_wn is not None and raw_wn.shape == wn_a.shape \
+                        and np.allclose(raw_wn, wn_a):
+                    _n_agree_c = int(np.sum(_sig_c & _sig_rc))
+            _rvp_c = _asum2.raw_vs_preprocessed(int(np.sum(_sig_c)), _n_raw_c,
+                                                _n_agree_c, wn_a.size)
+            _cparts = [
+                f"Correlating {_var} with the Raman intensity at each wavenumber.",
+                f"Preprocessed (shape): {_rvp_c['n_pre']} bands correlate significantly.",
+                f"Raw (amplitude): {_rvp_c['n_raw']}.",
+            ]
+            if _rvp_c["raw_broad"]:
+                _cparts.append("Raw is broadly correlated across the window — an "
+                               f"overall-amplitude effect (brighter cells); preprocessed "
+                               f"isolates which bands track {_var}. Trust the "
+                               "preprocessed bands for composition.")
+            if _hc is not None:
+                _cparts.append(f"Strongest preprocessed correlation: ~{_hc['wn']:.0f} "
+                               f"cm⁻¹ (ρ={_hc['rho']:+.2f}, "
+                               f"{'positively' if _hc['positive'] else 'negatively'}).")
+            means_lbl.setText("  ".join(_cparts))
+            means_box.setVisible(True)
 
         def _run(*_a):
             if tmpl_combo.currentData() == "correlate":

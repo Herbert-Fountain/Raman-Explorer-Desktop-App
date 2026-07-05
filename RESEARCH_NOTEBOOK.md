@@ -13,6 +13,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: "What this means" box (raw-vs-preprocessed + sensitivity interpretation)
+
+**Motivation.** A user couldn't read the co-primary result: a smooth, broadly-significant
+*raw* ρ next to a band-specific *preprocessed* ρ, and no interpretation of the sensitivity
+test. This adds a plain-language, neutral explanation of both.
+
+**What was implemented (`_build_ask_widget` + `_build_group_stats_widget`; helpers in
+`src/ask_summary.py`).** A collapsible **"What this means"** box (a checkable `QGroupBox`,
+default expanded) under the plots, filled on Run:
+- **Raw vs preprocessed** (`raw_vs_preprocessed(n_pre, n_raw, n_agree, n_total)`): states that
+  *preprocessed* = baseline-removed + L2-normalized → **shape/composition** independent of
+  overall brightness, and *raw* = **amplitude + shape**; reports the significant counts and
+  how many agree. When raw is significant across ≥50 % of the window AND broader than
+  preprocessed (`raw_broad`), it notes the raw difference is an **overall-amplitude** pattern
+  (total signal), not band-specific, and that preprocessed isolates the composition bands.
+- **Sensitivity robustness** (Group Stats, when the sensitivity test was run):
+  `robustness(n_agree, n_pre, n_variants)` → "robust" (≥50 % of significant bands survive all
+  variants), "partly robust", or "not robust", with the survivor count and a one-line cue
+  ("stable regardless of preprocessing" / "depends on the preprocessing choice; interpret
+  cautiously").
+- Plus the single largest significant band (from the earlier `compare_highlights` /
+  `correlate_highlights`).
+
+**Methodological stance (Herb's choice: facts + neutral guidance).** The box names what raw
+and preprocessed each capture (amplitude vs composition) and which to trust for composition,
+but does NOT label the raw pattern an "artifact" or "confound" — whether an overall-amplitude
+difference is biology (e.g. denser material) or technical (focus / thickness / background) is
+a case-by-case judgment left to the operator. No molecular band naming. No change to any
+statistic — the box only reads the existing permutation / Spearman / sensitivity results.
+
+**Verification.** `ask_summary`: 11 pure tests (the two new helpers pin `raw_broad` at the
+≥0.5-fraction-and-wider boundary and the robustness labels, no divide-by-zero at n_pre==0).
+`py_compile` + offscreen import pass. GUI confirmation pending.
+
+---
+
 ## 2026-07-05 — Ask tab: self-explanatory results (indicator, plain-language header, window note)
 
 **Motivation.** The Compare/Correlate result was three plots + a terse "N sig" status —

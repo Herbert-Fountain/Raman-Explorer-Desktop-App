@@ -4,7 +4,8 @@ report the largest SIGNIFICANT change (not the global max), the right direction,
 right p-value."""
 import numpy as np
 
-from ask_summary import compare_highlights, correlate_highlights
+from ask_summary import (compare_highlights, correlate_highlights,
+                         raw_vs_preprocessed, robustness)
 
 
 def test_compare_picks_largest_abs_delta_among_significant():
@@ -49,3 +50,32 @@ def test_ties_take_first():
     h = compare_highlights(np.array([3., -3.]), np.array([True, True]),
                            np.array([100., 200.]), np.array([0.01, 0.02]))
     assert h["wn"] == 100.0
+
+
+def test_raw_vs_preprocessed_broad_when_wide_and_wider_than_pre():
+    d = raw_vs_preprocessed(n_pre=50, n_raw=400, n_agree=30, n_total=600)
+    assert d["raw_broad"] is True
+    assert d["n_pre"] == 50 and d["n_raw"] == 400 and d["n_agree"] == 30
+    assert abs(d["raw_fraction"] - 400 / 600) < 1e-9
+
+
+def test_raw_vs_preprocessed_not_broad_below_half():
+    assert raw_vs_preprocessed(50, 200, 30, 600)["raw_broad"] is False   # 200/600 < .5
+
+
+def test_raw_vs_preprocessed_not_broad_when_narrower_than_pre():
+    assert raw_vs_preprocessed(400, 350, 300, 600)["raw_broad"] is False  # n_raw < n_pre
+
+
+def test_raw_vs_preprocessed_zero_total_safe():
+    d = raw_vs_preprocessed(0, 0, 0, 0)
+    assert d["raw_fraction"] == 0.0 and d["raw_broad"] is False
+
+
+def test_robustness_labels_and_no_div0():
+    assert robustness(40, 50, 4)["label"] == "robust"          # 0.8 >= 0.5
+    assert robustness(10, 50, 4)["label"] == "partly robust"   # 0.2
+    assert robustness(0, 50, 4)["label"] == "not robust"
+    assert robustness(0, 0, 3)["label"] == "not robust"        # n_pre==0 → no div0
+    r = robustness(40, 50, 4)
+    assert r["frac"] == 0.8 and r["n_variants"] == 4
