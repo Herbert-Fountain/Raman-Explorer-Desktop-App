@@ -13,6 +13,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: Ask-tab **Correlate** template (Spearman ρ + permutation, co-primary)
+
+**Motivation.** The Ask tab could only *compare two named groups*. Many biological
+questions are instead about a *continuous* covariate — "as fluorescence rises, which
+Raman bands move?" — where dichotomising cells into groups throws away information.
+This adds the second Ask template, **Correlate with a variable**, so a user can ask
+that question directly against any per-cell continuous variable and read the answer as
+a per-wavenumber correlation spectrum.
+
+**What was implemented (`src/napari_explorer.py`, `_build_ask_widget`).**
+- A new **Correlate row** (shown/hidden by the template selector, sharing the same
+  `N=` / `α=` / correction / Run / Save / status controls as Compare): a **variable**
+  picker populated from the *current* data — one item per fluorescence channel
+  (`Fluorescence: <ch>`) plus `Cell Area`, `Band A mean`, `Band B mean` — and a
+  **direction** picker (`increases` / `decreases` / `changes either way`).
+- `_ask_variable_values(label)` returns that variable's per-cell values aligned to
+  `art['ids']` (fluorescence from `art['fl'][ch]`, area from `art['area']`, band means
+  from the live `_explore_ops["band_means"]` callable). Because `ctx.get_data()` returns
+  `art['spectra'], art['ids']` in the same order, the variable vector `x` aligns row-for-row
+  with the spectra.
+- `_ask_run_correlate` calls `correlation.spearman_perm(spectra, x, direction, n_perm,
+  alpha, seed=0)` and renders the observed Spearman ρ spectrum (with the chosen
+  correction's significant wavenumbers marked) via the shared `_draw_diff_on` helper.
+- The single **Run** button now dispatches by template (`_run` → `_ask_run_correlate`
+  when the selector is `correlate`, else `_ask_run_compare`).
+- **Save** was made template-aware: a correlate result is persisted to
+  `_state["ask_results"]` with `template="correlate"`, the variable + direction, and
+  per-wavenumber `rho` / `p_raw` / `fwer_sig` / `fdr_sig` for both the preprocessed and
+  the co-primary raw test (plus the same git-commit + timestamp provenance stamp as
+  Compare).
+
+**Methodological decisions (affect the quantitative result).**
+- **Statistic = Spearman ρ** (Pearson on ranks) per wavenumber; **inference is
+  permutation-only** (the x-rank vector is shuffled without replacement and all
+  per-wavenumber ρ recomputed), with empirical p = (count+1)/(N+1) and the tail chosen
+  by the direction. Multiple-comparison control uses the *same* permutation null
+  (max-statistic FWER and permutation-FDR), so it stays valid under the L2-normalisation
+  induced negative dependence — the exact analog of the Compare/Group-Stats null. This is
+  all in the untouched pure module `correlation.py`.
+- **Co-primary raw crop matches Compare exactly.** The raw test re-pulls truly-raw
+  `band_results` spectra for the same cells and crops them to the identical preprocessed
+  wavenumber window using `np.searchsorted(raw_wn, wn.min())` … `searchsorted(..., wn.max(),
+  side="right")` — the same crop logic already used by `_ask_run_compare` and Group Stats
+  `_run`, so preprocessed and raw results are directly comparable.
+- Non-finite cells (missing fluorescence, all-NaN spectra) are dropped *inside*
+  `spearman_perm`; the getter simply passes the full aligned vector.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` → OK; offscreen import
+(`QT_QPA_PLATFORM=offscreen python -c "import napari_explorer"`) → OK; the untouched
+`correlation.py` unit tests (`pytest src/test_correlation.py`) → 7 passed. UI wiring
+reviewed by reading the diff (row present, combos populated from live data, dispatcher
+routes by template, save branch guarded).
+
+---
+
 ## 2026-07-05 — Results: persist Ask-tab Compare results in the session (Phase 1 complete)
 
 **Motivation.** The Ask tab's Compare template could run a comparison but its

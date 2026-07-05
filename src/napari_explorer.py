@@ -3576,11 +3576,25 @@ def main():
             cr.addWidget(_wd)
         cr.addStretch(1); lay.addWidget(crow)
 
-        # --- Correlate placeholder (disabled) -----------------------------------
-        corr_ph = QLabel("Correlate — coming next")
-        corr_ph.setStyleSheet("color:#999; font-style:italic;")
-        corr_ph.setVisible(False)
-        lay.addWidget(corr_ph)
+        # --- Correlate row -------------------------------------------------------
+        # Correlate the Raman spectrum, per wavenumber, against ONE continuous
+        # per-cell variable (fluorescence channel / area / band mean) via Spearman
+        # ρ with permutation inference (correlation.spearman_perm). The N=/α=/
+        # correction/Run/Save/status controls are SHARED with Compare (built above);
+        # this row only adds the variable + direction pickers.
+        korow = QWidget(); ko = QHBoxLayout(korow); ko.setContentsMargins(0, 0, 0, 0)
+        var_combo = QComboBox()
+        _art0 = (_explore_ops.get("get_art", lambda: None)() or {})
+        for _ch in ((_art0.get("fl") or {}).keys()):
+            var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
+        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+            var_combo.addItem(_vn, _vn)
+        dir_combo = QComboBox()
+        for _dn in ("increases", "decreases", "changes either way"):
+            dir_combo.addItem(_dn, _dn)
+        ko.addWidget(QLabel("As")); ko.addWidget(var_combo)
+        ko.addWidget(dir_combo); ko.addWidget(QLabel(", the Raman signal…"))
+        ko.addStretch(1); korow.setVisible(False); lay.addWidget(korow)
 
         status = QLabel("Pick two groups and press Run.")
         status.setWordWrap(True); status.setStyleSheet("color:#333;")
@@ -3606,12 +3620,42 @@ def main():
         def _on_template(*_a):
             is_cmp = tmpl_combo.currentData() == "compare"
             crow.setVisible(is_cmp)
-            corr_ph.setVisible(not is_cmp)
+            korow.setVisible(not is_cmp)
+            # Relabel the diff plots for the active template's meaning.
             if is_cmp:
+                mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+                diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+                raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
                 status.setText("Pick two groups and press Run.")
             else:
-                status.setText("Correlate template is coming in a later update.")
+                mean_plot.setLabel("left", "(no group means for correlation)",
+                                   **_label_css)
+                diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+                raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+                status.setText("Pick a variable + direction and press Run.")
+            save_btn.setEnabled(False)
         tmpl_combo.currentIndexChanged.connect(_on_template)
+
+        def _gs_corr_sig(res, corr):
+            """Significant-wavenumber bool for a correlation.CorrResult under `corr`
+            ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
+            return ((res.p_raw < res.alpha) if corr == "raw"
+                    else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
+
+        def _ask_variable_values(label):
+            """Per-cell values for the chosen continuous variable, aligned to
+            art['ids'] (== the Ask tab's `ids` from ctx.get_data())."""
+            art = _explore_ops.get("get_art", lambda: None)() or {}
+            if label == "Cell Area":
+                return np.asarray(art.get("area"), dtype=float)
+            if label in ("Band A mean", "Band B mean"):
+                bm = _explore_ops.get("band_means", lambda: (None, None))()
+                a, b = bm
+                return np.asarray(a if label == "Band A mean" else b, dtype=float)
+            if label.startswith("Fluorescence: "):
+                ch = label.split(": ", 1)[1]
+                return np.asarray((art.get("fl") or {}).get(ch), dtype=float)
+            return None
 
         def _ask_run_compare(*_a):
             if spec is None:
@@ -3711,16 +3755,89 @@ def main():
                                 "group_a": str(nameA), "group_b": str(nameB)}
             save_btn.setEnabled(True); run_btn.setEnabled(True)
 
+        def _ask_run_correlate(*_a):
+            import correlation as _corr
+            spec, ids = ctx.get_data() if ctx is not None else (None, None)
+            wn_a = np.asarray(ctx.wavenumbers) if (
+                ctx is not None and ctx.wavenumbers is not None) else None
+            if spec is None or wn_a is None:
+                status.setText("Load band results first."); return
+            dir_map = {"increases": "increase", "decreases": "decrease",
+                       "changes either way": "either"}
+            d = dir_map.get(dir_combo.currentText(), "either")
+            xv = _ask_variable_values(var_combo.currentText())
+            if xv is None or np.asarray(xv).size != np.asarray(spec).shape[0]:
+                status.setText("That variable has no values for these cells."); return
+            n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+            corr = corr_combo.currentData()
+            run_btn.setEnabled(False)
+            status.setText(f"Running {n_perm} permutations over {np.asarray(spec).shape[1]} "
+                           "wavenumbers…")
+            QApplication.processEvents()
+            try:
+                res = _corr.spearman_perm(np.asarray(spec), xv, direction=d,
+                                          n_perm=n_perm, alpha=alpha, seed=0)
+            except Exception as _e:
+                status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
+            # CO-PRIMARY raw: truly-raw band_results spectra for these cells, cropped
+            # to the SAME wavenumber window as the preprocessed spectra (identical
+            # searchsorted crop to _ask_run_compare / Group Stats _run).
+            res_raw = None; raw_wn = None
+            st = _targeting_shared.get("state") or {}
+            br = st.get("band_results")
+            if br is not None:
+                _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+                _rows = [_id2row.get(int(c)) for c in np.asarray(ids)]
+                if all(r is not None for r in _rows):
+                    raw_full = np.asarray(br.spectra)[_rows]
+                    raw_wn_full = np.asarray(br.wavenumbers)
+                    lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
+                    hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
+                    raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
+                    try:
+                        res_raw = _corr.spearman_perm(raw_X, xv, direction=d,
+                                                      n_perm=n_perm, alpha=alpha,
+                                                      seed=0)
+                    except Exception:
+                        res_raw = None; raw_wn = None
+            mean_plot.clear()   # no A/B means for a correlation; top plot stays empty
+            _draw_diff_on(diff_plot, wn_a, res.rho, _gs_corr_sig(res, corr),
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                          else None), Qt=Qt)
+            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+            if res_raw is not None:
+                _draw_diff_on(raw_diff_plot, raw_wn, res_raw.rho,
+                              _gs_corr_sig(res_raw, corr),
+                              fwer_threshold=(res_raw.fwer_threshold
+                                              if corr == "fwer" else None), Qt=Qt)
+                raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+            else:
+                raw_diff_plot.clear()
+            _msg = (f"{var_combo.currentText()} vs Raman ({d}): "
+                    f"{int(_gs_corr_sig(res, corr).sum())} sig")
+            if res_raw is not None:
+                _msg += f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig"
+            status.setText(_msg)
+            _last["payload"] = {"template": "correlate",
+                                "variable": var_combo.currentText(),
+                                "direction": d, "res": res, "res_raw": res_raw,
+                                "wn": wn_a, "raw_wn": raw_wn, "corr": corr,
+                                "alpha": alpha, "n_perm": n_perm}
+            save_btn.setEnabled(True); run_btn.setEnabled(True)
+
         def _run(*_a):
-            if tmpl_combo.currentData() == "compare":
+            if tmpl_combo.currentData() == "correlate":
+                _ask_run_correlate()
+            else:
                 _ask_run_compare()
         run_btn.clicked.connect(_run)
 
         def _ask_save(*_a):
-            """Persist the last Compare result as a provenance-stamped, JSON-friendly
+            """Persist the last Ask result as a provenance-stamped, JSON-friendly
             record appended to _state['ask_results'] (bundled into the next session
             save). Mirrors _build_group_stats_widget._save — same git-commit stamp,
-            same co-primary preprocessed + raw payload structure."""
+            same co-primary preprocessed + raw payload structure. Handles both the
+            Compare (delta / mean_B-mean_A) and Correlate (Spearman ρ) templates."""
             import datetime as _dt, os as _os_ask
             pay = _last["payload"]
             if pay is None:
@@ -3735,6 +3852,44 @@ def main():
                     stderr=_sp.DEVNULL).decode().strip() or "unknown"
             except Exception:
                 pass
+            if pay.get("template") == "correlate":
+                payload = {
+                    "template": "correlate",
+                    "variable": pay["variable"], "direction": pay["direction"],
+                    "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                    "rho": np.asarray(res.rho).tolist(),
+                    "p_raw": np.asarray(res.p_raw).tolist(),
+                    "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+                    "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                    "params": {"correction": pay["corr"], "n_perm": pay["n_perm"],
+                               "alpha": pay["alpha"], "n": res.n,
+                               "fwer_threshold": float(res.fwer_threshold),
+                               "test": "per-wavenumber Spearman ρ; permutation-only "
+                                       "inference (x-rank shuffle w/o replacement); "
+                                       "empirical (count+1)/(N+1) p; tail per "
+                                       "direction; corrections max-stat FWER / "
+                                       "permutation-FDR; CO-PRIMARY preprocessed + raw",
+                               "git_commit": _commit,
+                               "saved_at": _dt.datetime.now().isoformat(
+                                   timespec="seconds")},
+                }
+                _res_raw = pay.get("res_raw")
+                if _res_raw is not None:
+                    payload["raw"] = {
+                        "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
+                        "rho": np.asarray(_res_raw.rho).tolist(),
+                        "p_raw": np.asarray(_res_raw.p_raw).tolist(),
+                        "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
+                        "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                        "n": _res_raw.n,
+                        "fwer_threshold": float(_res_raw.fwer_threshold),
+                    }
+                _targeting_shared.setdefault("state", {})
+                _st = _targeting_shared.get("state")
+                _st.setdefault("ask_results", []).append(payload)
+                status.setText(status.text() +
+                               f"  ✓ saved to session (commit {_commit}).")
+                return
             payload = {
                 "template": "compare",
                 "group_a": pay["group_a"], "group_b": pay["group_b"],
