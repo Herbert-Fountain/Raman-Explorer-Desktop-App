@@ -13,6 +13,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Window paint polish: Results BF+tabs appear together; Explore BF no longer shakes
+
+Two follow-on paint-timing fixes after the Results-reuse change.
+
+**Issue A — Results tabs lag the BF on a rebuild.** On a genuine rebuild the central
+(BF) was shown first and the heavy analysis panel was populated a beat later, so the BF
+flashed in ahead of the charts. Root cause: `_populate_results_panel` is deliberately
+deferred to after the central is shown (building it earlier flashes the widgets as stray
+top-level windows on Windows), so the two sides revealed at different times. Fix: keep the
+deferred build but **reveal both sides together** — the BF's paints are held (a `hold`
+flag on `_res_orient`, released only by `_reveal_results`) and the panel holder's updates
+are disabled for the duration of the build (so the clustering build's `processEvents`
+can't paint half a panel either); after the panel is built, the holder is re-enabled and
+the BF revealed in the same step. A 700 ms backstop force-reveals the BF so it can never
+stay hidden if the build stalls. (Repeat switches already reuse the window and are
+unaffected.)
+
+**Issue B — Explore BF shakes on entry.** `_apply_explore_orient` ran
+`resetTransform()`+`rotate()` on *every* `sigResized`; re-entering Explore fires that
+several times while the layout settles, re-rotating around a moving viewport center → a
+visible shake. The Results BF already guards this with an orientation **signature** check;
+ported the same guard to Explore (`_ex_orient["sig"]`) so a re-entry with unchanged
+Mirror/Flip/Rotate skips the redundant transform entirely (the transform already persists
+on the reused view). Re-applied only when the orientation actually changes.
+
+**No data change** — paint/lifecycle timing only. `py_compile` + offscreen import pass;
+the visual result (both Results sides appearing together; no Explore shake) is a GUI check.
+
+---
+
 ## 2026-07-05 — Results: reuse the built window on switch (fix the per-entry delay)
 
 **Symptom (Herb).** Switching *into* Results was noticeably slow every time — not just the

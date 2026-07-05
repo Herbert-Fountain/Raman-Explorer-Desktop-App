@@ -11137,19 +11137,31 @@ def main():
 
         from qtpy.QtCore import QTimer as _QT_ex
 
+        _ex_orient = {"sig": None}
+
         def _apply_explore_orient():
             """Mirror the Explore BF view to match Targeting Setup's Mirror H /
             Flip V / Rotate (stored in the shared _state) so the BF looks the same
-            across windows. Baseline invertY=True (image origin top-left)."""
+            across windows. Baseline invertY=True (image origin top-left).
+
+            Guarded by the orientation signature: re-entering Explore fires this on
+            every sigResized, and re-running resetTransform()+rotate() around the
+            settling viewport center is what made the BF visibly shake on entry. Skip
+            when the orientation is unchanged (the transform already persists on the
+            reused view); re-apply only when Mirror/Flip/Rotate actually changed.
+            (Mirrors the Results BF's _res_orient signature guard.)"""
             _st = _targeting_shared.get("state") or {}
+            _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
+                  int(_st.get("view_rot") or 0) % 360)
+            if _s == _ex_orient["sig"]:
+                return
+            _ex_orient["sig"] = _s
             try:
                 _vb = bf_plot.getViewBox()
-                _vb.invertX(bool(_st.get("view_flip_h")))
-                _vb.invertY(not bool(_st.get("view_flip_v")))
+                _vb.invertX(_s[0]); _vb.invertY(not _s[1])
                 bf_plot.resetTransform()
-                _r = int(_st.get("view_rot") or 0) % 360
-                if _r:
-                    bf_plot.rotate(_r)
+                if _s[2]:
+                    bf_plot.rotate(_s[2])
             except Exception:
                 pass
         try:
@@ -13084,10 +13096,17 @@ def main():
         # POST-resize orient — so the wrong-orientation frame is never shown. The
         # `revealed` flag forces exactly ONE post-resize re-apply (same-sig calls
         # would otherwise be skipped, leaving the stale pre-show rotate).
-        _res_orient = {"sig": None, "revealed": False}
+        # `hold` keeps the BF paints suppressed until the heavy analysis panel has
+        # been built, so the BF and the tabs appear TOGETHER on a rebuild rather than
+        # the BF flashing in ahead of the charts. Starts held on every build; cleared
+        # by _reveal_results (called after _populate_results_panel, or by the backstop
+        # below so the BF can never stay permanently hidden).
+        _res_orient = {"sig": None, "revealed": False, "hold": True}
         def _apply_results_orient(reveal=False):
             """Match Targeting Setup's Mirror H / Flip V / Rotate (shared _state) so
-            the Results BF looks the same across windows. Baseline invertY=True."""
+            the Results BF looks the same across windows. Baseline invertY=True. The
+            transform is applied whenever it changes; the paint REVEAL waits for
+            `hold` to clear (panel built)."""
             _st = _targeting_shared.get("state") or {}
             _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
                   int(_st.get("view_rot") or 0) % 360)
@@ -13101,12 +13120,19 @@ def main():
                         bf_plot.rotate(_s[2])
                 except Exception:
                     pass
-            if reveal and not _res_orient["revealed"]:
+            if reveal and not _res_orient["revealed"] and not _res_orient["hold"]:
                 _res_orient["revealed"] = True
                 try:
                     bf_plot.setUpdatesEnabled(True)
                 except Exception:
                     pass
+
+        def _reveal_results():
+            """Release the hold and reveal/reapply the BF orientation — called once
+            the analysis panel is built (so BF + tabs show together)."""
+            _res_orient["hold"] = False
+            _apply_results_orient(reveal=True)
+
         try:
             from qtpy.QtWidgets import QGraphicsView as _QGV_rs
             bf_plot.setTransformationAnchor(
@@ -13116,8 +13142,10 @@ def main():
         bf_plot.getViewBox().sigResized.connect(
             lambda *a: _QT_rs.singleShot(
                 0, lambda: _apply_results_orient(reveal=True)))
-        _targeting_shared["reapply_results_orient"] = (
-            lambda: _apply_results_orient(reveal=True))
+        _targeting_shared["reapply_results_orient"] = _reveal_results
+        # Backstop: never leave the BF permanently held/hidden if the panel build is
+        # slow or fails — force the reveal after a short grace period.
+        _QT_rs.singleShot(700, _reveal_results)
 
         _bf_img = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         bf_plot.addItem(_bf_img)
@@ -13376,15 +13404,38 @@ def main():
             central = _open_results_window(rebuild=True)
             _results_state["token"] = _tok
         _show_central_override(central)
-        _ro_rs = _targeting_shared.get("reapply_results_orient")
-        if _ro_rs:
-            from qtpy.QtCore import QTimer as _QT_ror
-            _QT_ror.singleShot(0, _ro_rs)          # match Targeting flip/rotate
         _set_active_mode_style("Results")
-        if not _reuse:
-            # Build the heavy panel after the central widget is shown (avoids a
-            # stray top-level flash during construction).
-            QTimer.singleShot(0, _populate_results_panel)
+        _ro_rs = _targeting_shared.get("reapply_results_orient")
+        if _reuse:
+            # Panel already built — just reveal / reapply the orient on the existing BF.
+            if _ro_rs:
+                from qtpy.QtCore import QTimer as _QT_ror
+                _QT_ror.singleShot(0, _ro_rs)
+        else:
+            # Build the heavy panel (deferred, under the now-visible parent to avoid a
+            # stray top-level flash), THEN reveal the BF + the panel together — so the
+            # two sides appear at once instead of the BF flashing in ahead of the
+            # charts (or, because the clustering build pumps the event loop, the
+            # charts flashing in ahead of the BF). The holder's paints are suppressed
+            # during the build so that event-loop pumping can't paint half a panel.
+            def _populate_then_reveal():
+                holder = _results_state.get("holder")
+                if holder is not None:
+                    try:
+                        holder.setUpdatesEnabled(False)
+                    except Exception:
+                        pass
+                try:
+                    _populate_results_panel()
+                finally:
+                    if holder is not None:
+                        try:
+                            holder.setUpdatesEnabled(True)
+                        except Exception:
+                            pass
+                    if _ro_rs:
+                        _ro_rs()          # reveal the BF now the panel is ready
+            QTimer.singleShot(0, _populate_then_reveal)
 
     def _safe_open_results():
         import traceback as _tb
