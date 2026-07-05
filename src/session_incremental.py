@@ -1,0 +1,100 @@
+"""session_incremental.py — write a session .zip with hash-gated copy-forward.
+
+Pure zip/file I/O + hashing (no Qt) — unit-testable. Speeds up saving OVER an
+existing session by copying an unchanged big artifact's bytes forward from the prior
+zip instead of re-serializing it, and stores already-compressed binaries with no
+extra DEFLATE. See docs/superpowers/specs/2026-07-05-incremental-session-save-design.md.
+
+SAFETY (this is the point):
+  * fail safe toward re-saving — copy-forward ONLY when the prior manifest's stored
+    source-hash exactly matches this entry's source_hash AND the prior zip has the
+    entry; anything else (no prior, old-format, corrupt prior, mismatch) → produce().
+  * self-verifying — the decision compares a freshly-supplied source hash to the one
+    recorded at the last save, never a remembered "dirty" flag.
+  * atomic — writes to ``out_path + '.tmp'`` then ``os.replace`` over the target, so a
+    crash / a failing produce() leaves the previous session fully intact.
+"""
+from __future__ import annotations
+
+import json
+import os
+import zipfile
+
+
+def read_manifest_hashes(zip_path) -> dict:
+    """``{entry_name: source_hash}`` recorded in a session's manifest, or ``{}`` if
+    the file is missing / not a zip / an old-format session without ``entry_hashes``."""
+    try:
+        if not zip_path or not os.path.exists(zip_path):
+            return {}
+        with zipfile.ZipFile(zip_path) as z:
+            if "manifest.json" not in z.namelist():
+                return {}
+            man = json.loads(z.read("manifest.json").decode("utf-8"))
+        return dict(man.get("entry_hashes") or {})
+    except Exception:
+        return {}
+
+
+def _zinfo(name, ctype):
+    zi = zipfile.ZipInfo(name)            # default date_time (1980) → deterministic
+    zi.compress_type = ctype
+    return zi
+
+
+def write_zip_incremental(out_path, manifest, entries, prior_path=None) -> dict:
+    """Write ``out_path`` from ``entries`` (a list of dicts), atomically.
+
+    Each entry: ``{name, produce, source_hash, stored, copyforward}`` where
+    ``produce()`` returns the entry bytes (called only when we must serialize),
+    ``source_hash`` is a stable hash of the LOGICAL source (labels array, file bytes…)
+    used for the copy-forward decision, ``stored`` picks ZIP_STORED vs ZIP_DEFLATED,
+    and ``copyforward`` marks the entry eligible for copy-forward.
+
+    ``manifest`` (a dict) is written to ``manifest.json`` with ``entry_hashes`` added
+    (the copy-forward entries' source hashes). Returns ``{'copied': [...],
+    'written': [...]}``."""
+    prior_hashes = read_manifest_hashes(prior_path)
+    prior_names = set()
+    prior_zip = None
+    if prior_path and os.path.exists(prior_path):
+        try:
+            prior_zip = zipfile.ZipFile(prior_path)
+            prior_names = set(prior_zip.namelist())
+        except Exception:
+            prior_zip = None
+            prior_names = set()
+
+    manifest = dict(manifest)
+    manifest["entry_hashes"] = {e["name"]: e["source_hash"]
+                               for e in entries if e.get("copyforward")}
+    result = {"copied": [], "written": []}
+    tmp = str(out_path) + ".tmp"
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zout:
+            zout.writestr("manifest.json", json.dumps(manifest, indent=2))
+            for e in entries:
+                name = e["name"]
+                ctype = (zipfile.ZIP_STORED if e.get("stored")
+                         else zipfile.ZIP_DEFLATED)
+                can_copy = (e.get("copyforward") and prior_zip is not None
+                            and name in prior_names
+                            and prior_hashes.get(name) == e["source_hash"])
+                if can_copy:
+                    zout.writestr(_zinfo(name, ctype), prior_zip.read(name))
+                    result["copied"].append(name)
+                else:
+                    zout.writestr(_zinfo(name, ctype), e["produce"]())
+                    result["written"].append(name)
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        raise
+    finally:
+        if prior_zip is not None:
+            prior_zip.close()
+    os.replace(tmp, out_path)             # atomic: prior session intact until here
+    return result
