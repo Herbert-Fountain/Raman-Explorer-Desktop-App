@@ -13623,6 +13623,17 @@ def main():
     except Exception:
         pass
     napari.run()
+    # Clean exit: napari.run() returned normally (the user closed the window). Mark
+    # it so a real crash — a "session start" with no matching "session end" — is
+    # unambiguous in logs/crash.log, vs a normal close.
+    try:
+        if _CRASH_FH is not None:
+            import datetime as _dt_end
+            _CRASH_FH.write("===== session end (clean) "
+                            f"{_dt_end.datetime.now().isoformat()} =====\n")
+            _CRASH_FH.flush()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
