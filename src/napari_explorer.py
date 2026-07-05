@@ -10433,12 +10433,13 @@ def main():
         # Gating + grouping (NovoCyte-style polygon gate on the scatter).
         btn_gate = QPushButton("Polygon Gate")
         btn_clear_gate = QPushButton("Clear Gate")
-        btn_grp_a = QPushButton("Set Group A"); btn_grp_a.setStyleSheet("background:#f3c0c0;")
-        btn_grp_b = QPushButton("Set Group B"); btn_grp_b.setStyleSheet("background:#c0e8c8;")
+        from qtpy.QtWidgets import QLineEdit as _QLineEdit_g
+        grp_name_edit = _QLineEdit_g(); grp_name_edit.setPlaceholderText("group name e.g. live")
+        btn_name_group = QPushButton("Name this group")
         btn_reset_grp = QPushButton("Reset Groups")
         btn_clear_sel = QPushButton("Clear Selection")
         row_gate = _row(btn_gate, btn_clear_gate)
-        row_grp = _row(btn_grp_a, btn_grp_b)
+        row_grp = _row(grp_name_edit, btn_name_group)
         row_grp2 = _row(btn_reset_grp, btn_clear_sel)
         right_l.addWidget(row_gate)
         right_l.addWidget(row_grp)
@@ -10610,10 +10611,23 @@ def main():
         # windows; the re-entrancy guard prevents feedback loops.
         _sync = {"on": False}
         _sel = {"cid": None}
-        _groups = {}                 # cid -> "A" / "B"
+        _groups = {}                 # cid -> user-typed group name (e.g. "live")
         _gated = set()               # cids currently inside the polygon gate
         _gate = {"mode": "idle", "roi": None, "verts": [], "line": None, "dots": None}
-        _GRP = {"A": (220, 40, 40), "B": (40, 140, 60)}
+
+        def _group_color(name):
+            """Stable RGB for a group NAME, shared by the scatter points and the
+            BF fills so the two views always agree. Colors are assigned by the
+            name's rank among the currently-defined group names (sorted), cycling
+            through the cluster palette so an unlimited number of named groups
+            each get a distinct color."""
+            names = sorted(set(_groups.values()))
+            try:
+                idx = names.index(name)
+            except ValueError:
+                idx = len(names)
+            r, g, b, _a = _cluster_palette[idx % len(_cluster_palette)]
+            return (int(r), int(g), int(b))
         _axis_state = {"x": "band_a", "y": "band_b"}
         _heat = {"on": False, "name": "magma", "vmin": 0.0, "vmax": 1.0}
 
@@ -10629,7 +10643,7 @@ def main():
                 else:
                     g = _groups.get(ci)
                     if g:
-                        r, gg, bb = _GRP[g]
+                        r, gg, bb = _group_color(g)
                         out.append(_pg.mkBrush(r, gg, bb, 220))
                     else:
                         out.append(_pg.mkBrush(*base))
@@ -10651,9 +10665,10 @@ def main():
                 print(f"[Explore] colorbar level update failed: {_exc}", flush=True)
 
         def _redraw_bf_fills():
-            """Fill each measured cell's footprint on the BF. Default: green
-            (group A red / group B blue). Heatmap mode: color by Band A
-            intensity through the selected colormap, with a colorbar."""
+            """Fill each measured cell's footprint on the BF. Default: green;
+            each named group gets a distinct color from the cluster palette
+            (shared with the scatter via _group_color). Heatmap mode: color by
+            Band A intensity through the selected colormap, with a colorbar."""
             labels = (_targeting_shared.get("state") or {}).get("labels")
             if labels is None or art["ids"] is None or art["ids"].size == 0:
                 return
@@ -10691,30 +10706,28 @@ def main():
                 _update_colorbar()
                 return
 
-            status = _np.zeros(maxL + 1, dtype=_np.uint8)
+            # Per-cell RGBA LUT: background transparent, measured cells green,
+            # and each named group its own palette color (shared with the scatter
+            # via _group_color) so an unlimited number of groups render distinctly.
+            lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
             for cid in art["ids"]:
                 ci = int(cid)
                 if 0 < ci <= maxL:
-                    status[ci] = 1                      # measured (green)
+                    lut[ci] = (0, 110, 0, 150)          # measured — darker green
             for cid, g in _groups.items():
                 ci = int(cid)
                 if 0 < ci <= maxL:
-                    status[ci] = 2 if g == "A" else 3   # A red / B blue
+                    r, gg, bb = _group_color(g)
+                    lut[ci] = (r, gg, bb, 160)          # named group color
             # Cell mode (no Raman): color the FL-gate split — positives (gated) red,
             # the rest stay green — so the BF overlay tracks the threshold line.
             if art.get("spectra") is None:
                 for ci in _gated:
                     ci = int(ci)
                     if 0 < ci <= maxL:
-                        status[ci] = 2          # positive → red
-            status[0] = 0
-            colors = _np.array([
-                [0, 0, 0, 0],        # 0 background
-                [0, 110, 0, 150],    # 1 measured — darker green (cyan outline pops)
-                [180, 30, 30, 160],  # 2 group A  — red
-                [30, 70, 190, 160],  # 3 group B  — blue
-            ], dtype=_np.uint8)
-            _ex_cov.setImage(colors[status[lab]])
+                        lut[ci] = (180, 30, 30, 160)    # positive → red
+            lut[0] = (0, 0, 0, 0)                        # background transparent
+            _ex_cov.setImage(lut[lab])
             _ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
 
         def _set_selection_outline(ids):
@@ -11110,14 +11123,16 @@ def main():
             _spec_curve.setData([], []); _clear_pt_overlay()
             _recompute_scatter()           # reset dot colors
 
-        def _set_group(g):
+        def _set_group(name):
+            name = (name or "").strip()
+            if not name:
+                lbl_status.setText("Type a group name first."); return
             if not _gated:
-                lbl_status.setText("Gate some cells first, then set a group.")
-                return
+                lbl_status.setText("Gate some cells, then name the group."); return
             for cid in _gated:
-                _groups[int(cid)] = g
+                _groups[int(cid)] = name
             _redraw_bf_fills(); _recompute_scatter()
-            _msg = f"Assigned {len(_gated)} cells to Group {g}."
+            _msg = f"Assigned {len(_gated)} cells to group '{name}'."
             _fls = _group_fl_summary()          # exploratory Live/Dead per group
             if _fls:
                 _msg += "  " + _fls
@@ -11420,8 +11435,7 @@ def main():
 
         btn_gate.clicked.connect(_start_gate)
         btn_clear_gate.clicked.connect(lambda: (_clear_gate(), _clear_selection()))
-        btn_grp_a.clicked.connect(lambda: _set_group("A"))
-        btn_grp_b.clicked.connect(lambda: _set_group("B"))
+        btn_name_group.clicked.connect(lambda: _set_group(grp_name_edit.text()))
         btn_reset_grp.clicked.connect(_reset_groups)
         btn_clear_sel.clicked.connect(_clear_selection)
 

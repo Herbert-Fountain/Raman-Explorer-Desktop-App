@@ -13,6 +13,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Explore: name Raman-scatter groups instead of fixed A/B
+
+**Motivation.** The Two-Band Scatter gating in the Explore panel previously froze a
+polygon selection into one of exactly two groups, "A" or "B", via dedicated *Set Group
+A* / *Set Group B* buttons. Two groups is too restrictive for the biology — a scan can
+contain more than two populations worth separating (e.g. live / dead / debris, or
+several treatment classes) — so grouping is generalized to an unlimited number of
+user-named groups.
+
+**What was implemented (Explore panel in `src/napari_explorer.py`).**
+- Replaced the two fixed buttons with a **name field + one button**: a `QLineEdit`
+  (placeholder "group name e.g. live") and a *Name this group* button. *Reset Groups*
+  and *Clear Selection* are unchanged.
+- `_set_group(name)` now takes the typed name (trimmed): it refuses an empty name or an
+  empty gate with a status hint, otherwise assigns every gated cell id to that name in
+  the `_groups` dict (`cid -> name`). The existing exploratory Live/Dead readout
+  (`_group_fl_summary()`) and status styling are preserved verbatim.
+- Colors are now assigned per **distinct group name** by a single shared helper,
+  `_group_color(name)`, which ranks the name among the sorted set of current group names
+  and indexes the existing 8-entry `_cluster_palette` (cycling if there are ever more
+  than 8 groups). Both the BF fills (`_redraw_bf_fills`) and the scatter points
+  (`_point_brushes`) call this helper, so the two views always agree on a group's color.
+- `_redraw_bf_fills` was converted from a fixed 4-row status→color table (background /
+  green / A-red / B-blue) to a per-cell-id RGBA LUT: background transparent, measured
+  cells green, each grouped cell its `_group_color`. The rendering mechanism is
+  unchanged (overview-resolution striding of the label mask before the LUT lookup, then
+  `setImage` + `setRect` onto the full-res box) — only the color-selection logic
+  changed, preserving the earlier gigapixel-safe downsampling fix.
+
+**Methodological decisions / data impact.** This change is presentational and affects
+only how gated populations are labelled and colored; it does **not** touch how any
+quantitative value (fluorescence intensity, band means, cell area) is computed. Group
+membership is still an exact set of cell ids per name. The cell-mode FL-gate split
+(positives → red when there is no Raman) is preserved unchanged.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` → COMPILE_OK. Reviewed
+the full diff: the two A/B buttons and their `clicked.connect("A")/("B")` wiring are
+gone, replaced by the name field + single button wired to `_set_group(edit.text())`; the
+old `_GRP = {"A":…, "B":…}` map is removed and all group coloring routes through
+`_group_color`; `_reset_groups`, `_recompute_scatter`, and the FL-summary path are
+untouched.
+
+**Known follow-up (not in this change).** The Results tab seeds its own `_grp_a`/`_grp_b`
+sets from Explore's `_groups` with `_grp_a if g == "A" else _grp_b`, which still assumes
+the two fixed labels; with arbitrary names every non-"A" group collapses into "B" there.
+That downstream consumer should be generalized in a separate change.
+
 ## 2026-07-05 — Results: fix blank panel (QComboBox NameError) + BF orientation catch-up
 
 **Blank Results — root cause.** With the earlier no-Raman/ctx crash fixed, the analysis
