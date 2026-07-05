@@ -13,6 +13,25 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Heatmap: label the two colorbars (Raman intensity vs the sort variable)
+
+**Motivation.** The Heatmap tab shows two colorbars and it wasn't clear they describe
+different things: the magma bar is the big heatmap's Raman intensity, and the viridis bar
+is the thin left strip = the per-cell variable the rows are sorted by. The viridis bar was
+unlabeled, so the two looked redundant/confusing.
+
+**What changed.** The magma bar's label is now **"Raman intensity (a.u.)"** (was
+"Intensity (a.u.)"), and the viridis strip bar is labeled **live with the current sort
+variable** (e.g. "Fluorescence: Live/Dead", "Cell Area", "Band A mean") — updated whenever
+the sort changes; the strip + its bar are hidden in unsorted/acquisition order. Display
+labeling only; no data or scaling changed.
+
+**Verification.** `py_compile` + offscreen import clean; confirmed via a pyqtgraph probe
+that `ColorBarItem.setLabel` updates the axis label the constructor's `label=` sets. Needs
+Herb's visual confirmation in the Heatmap tab.
+
+---
+
 ## 2026-07-05 — Blanks added after "Compute Bands" were dropped from the export (data-integrity fix)
 
 **Motivation.** Herb reported that after placing **new** blank (background) spots into a

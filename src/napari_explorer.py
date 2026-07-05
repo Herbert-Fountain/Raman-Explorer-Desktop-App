@@ -3472,7 +3472,7 @@ def main():
         # Static colorbars: plain labeled scales, no draggable contrast handles.
         try:
             heat_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("magma"),
-                                        label="Intensity (a.u.)", interactive=False)
+                                        label="Raman intensity (a.u.)", interactive=False)
             heat_cbar.setImageItem(heat_img); heat_cbar.setLevels((_hlo, _hhi))
             glw.addItem(heat_cbar, row=0, col=2)
         except Exception:
@@ -3555,6 +3555,10 @@ def main():
                 strip_img.setRect(0.0, 0.0, 1.0, float(n_cells))
                 if strip_cbar is not None:
                     strip_cbar.setLevels((_lo, _hi))
+                    # Name the strip's colorbar after the variable it shows, so the two
+                    # colorbars are unambiguous: magma = "Raman intensity (a.u.)" for the
+                    # heatmap, viridis = e.g. "Fluorescence: Live/Dead" for this strip.
+                    strip_cbar.setLabel("left", str(label))
                 else:
                     strip_img.setLevels((_lo, _hi))
                 strip_p.getViewBox().setXRange(0.0, 1.0, padding=0.0)
