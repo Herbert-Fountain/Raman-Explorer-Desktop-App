@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Ghosted / doubled panels after the app is left idle: broaden the wake-repaint triggers
+
+**Motivation.** Herb reported that coming back to the app after being away for a while shows
+the panels **doubled / ghosted** (the whole Explore panel and the BF image drawn twice,
+offset). An existing wake-repaint handler already forced a synchronous `repaint()` of the
+window + all `QAbstractScrollArea` viewports (so it does reach the pyqtgraph plots), but it
+only fired on `WindowActivate` / `WindowStateChange` / `Show`.
+
+**Root cause.** Those three events cover minimize→restore and alt-tab, but NOT the actual
+"away for a while" case: when the **monitor sleeps/wakes** or the **session locks/unlocks**,
+the window stays active and un-minimized, so none of them fire and the forced repaint never
+runs — leaving Windows' stale backing-store pixels on screen. The signals that *do* fire in
+those cases are the window's `Expose` (re-exposure) and the app's `ApplicationStateChange`.
+
+**What changed.** Added an application-level event filter that kicks the repaint on
+`ApplicationStateChange` and on `Expose` of the main window's `QWindow`, in addition to the
+existing window-level filter. All triggers now feed a single **debounced** (~60 ms) repaint
+so a burst of wake/expose/resize events coalesces into one repaint *after* the window
+settles (repainting mid-resize would just leave a fresh stale frame). The repaint also now
+sweeps every `QAbstractScrollArea` viewport under the whole window (including docks) and
+nudges napari's vispy canvas.
+
+**Methodological note.** None — display refresh only; no data touched.
+
+**Verification.** `py_compile` + offscreen import clean; the `Expose` /
+`ApplicationStateChange` enums exist in this Qt build. This is a Windows/Qt backing-store
+timing issue that can't be reproduced headlessly, so it needs Herb's real-world
+confirmation (leave the app idle until the monitor sleeps, return → panels should repaint
+clean). If any ghosting survives, a manual "refresh display" action is the fallback.
+
+---
+
 ## 2026-07-05 — Second real crash found + fixed: numba/colorama init on the UMAP worker thread
 
 **The crash (second one captured in `logs/crash.log`, session 17:53).** A `Fatal Python

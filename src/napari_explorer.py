@@ -362,48 +362,86 @@ def main():
     try:
         from qtpy.QtCore import (QObject as _RObject, QEvent as _REvent,
                                  QTimer as _RTimer)
-        from qtpy.QtWidgets import QAbstractScrollArea as _RScroll
+        from qtpy.QtWidgets import (QAbstractScrollArea as _RScroll,
+                                    QApplication as _RApp)
+
+        # Coalesce a burst of wake/expose events into ONE synchronous repaint ~60 ms
+        # after the last one, so the window has finished re-exposing / resizing before
+        # we force pixels (repainting mid-resize would just leave a new stale frame).
+        _repaint_timer = _RTimer(); _repaint_timer.setSingleShot(True)
+        _repaint_timer.setInterval(60)
 
         def _full_repaint():
-            # Deferred + SYNCHRONOUS full repaint. The old async update() posts a
-            # paint that Qt can coalesce away, and it never reaches the child
-            # QGraphicsView / QScrollArea viewports (pyqtgraph is useOpenGL=False,
-            # so each viewport keeps its own raster backing store). repaint()
-            # forces real pixels over any stale backing store left after a
-            # minimize→restore or alt-tab return.
+            # SYNCHRONOUS full repaint over any stale backing store left after the
+            # monitor slept, the session locked, or a minimize / alt-tab return.
+            # update() can be coalesced away and never reaches the child QGraphicsView /
+            # QScrollArea viewports (pyqtgraph is useOpenGL=False, so each viewport keeps
+            # its own raster backing store), so repaint() forces real pixels.
             try:
                 _qtw = viewer.window._qt_window
                 _qtw.repaint()
                 cw = _qtw.centralWidget()
                 if cw is not None:
                     cw.repaint()
-                    # The left/right panels are QScrollArea and the image/plots
-                    # are pyqtgraph PlotWidgets — both are QAbstractScrollArea, so
-                    # repaint their viewports directly to clear stale traces.
-                    for _sa in cw.findChildren(_RScroll):
-                        try:
-                            _sa.viewport().repaint()
-                        except Exception:
-                            pass
+                # BF image + all plots are pyqtgraph GraphicsViews and the panels are
+                # QScrollAreas — both QAbstractScrollArea; repaint every viewport under
+                # the whole window (incl. docks) to clear stale/ghosted traces.
+                for _sa in _qtw.findChildren(_RScroll):
+                    try:
+                        _sa.viewport().repaint()
+                    except Exception:
+                        pass
+                # napari's vispy canvas keeps its own GL surface — nudge it too.
+                try:
+                    viewer.window.qt_viewer.canvas.native.update()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        _repaint_timer.timeout.connect(_full_repaint)
+
+        def _kick_repaint():
+            try:
+                _repaint_timer.start()
             except Exception:
                 pass
 
+        # Window-level: minimize→restore, alt-tab activate, show.
         class _RepaintOnWake(_RObject):
             def eventFilter(self, obj, ev):
                 try:
                     if ev.type() in (_REvent.Type.WindowActivate,
                                      _REvent.Type.WindowStateChange,
                                      _REvent.Type.Show):
-                        # Defer one event-loop turn so the window finishes its
-                        # state change / re-expose first, THEN repaint() forces a
-                        # synchronous, real redraw over any stale backing store.
-                        _RTimer.singleShot(0, _full_repaint)
+                        _kick_repaint()
                 except Exception:
                     pass
                 return False
 
         _repaint_on_wake = _RepaintOnWake()
         viewer.window._qt_window.installEventFilter(_repaint_on_wake)
+
+        # App-level: when the monitor sleeps/wakes or the session locks/unlocks, the
+        # window usually stays active + un-minimized, so NONE of the window events above
+        # fire — that "came back after being away → ghosted/doubled panels" case. Those
+        # do deliver an Expose to the window's QWindow and an ApplicationStateChange when
+        # focus returns; catch both application-wide (cheap — only two types act).
+        class _RepaintOnExpose(_RObject):
+            def eventFilter(self, obj, ev):
+                try:
+                    _t = ev.type()
+                    if _t == _REvent.Type.ApplicationStateChange:
+                        _kick_repaint()
+                    elif _t == _REvent.Type.Expose:
+                        _wh = viewer.window._qt_window.windowHandle()
+                        if _wh is not None and obj is _wh:
+                            _kick_repaint()
+                except Exception:
+                    pass
+                return False
+
+        _repaint_on_expose = _RepaintOnExpose()
+        _RApp.instance().installEventFilter(_repaint_on_expose)
     except Exception as _exc:
         print(f"[repaint] wake filter install failed: {_exc}", flush=True)
 
