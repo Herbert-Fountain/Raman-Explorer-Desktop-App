@@ -179,12 +179,14 @@ def write_merged_npz(res: MergedResult, path) -> None:
     the gate ``groups``, and the flattened per-point spectra — that
     :func:`read_merged_npz` round-trips. Lets a saved session rehydrate the banded
     analysis on reopen (parallel to how the pilot scan file round-trips)."""
-    pc, psub, prows = [], [], []
+    pc, psub, pkind, prows = [], [], [], []
     for (kind, cid), subs in (res.point_spectra or {}).items():
-        if kind != "cell":
-            continue
+        # Keep BOTH cells and blanks: the blank sub-points are the background points
+        # that enable background subtraction, so they MUST survive the session round-trip
+        # (dropping them left a reopened session with "no blanks collected"). The kind is
+        # stored alongside so read_merged_npz can rebuild the ('blank', id) keys.
         for s in sorted(subs.keys()):
-            pc.append(int(cid)); psub.append(int(s))
+            pc.append(int(cid)); psub.append(int(s)); pkind.append(str(kind))
             prows.append(np.asarray(subs[s], dtype=float))
     kw = dict(spectra=np.asarray(res.spectra), cell_ids=np.asarray(res.cell_ids),
               wavenumbers=np.asarray(res.wavenumbers))
@@ -194,13 +196,17 @@ def write_merged_npz(res: MergedResult, path) -> None:
     if prows:
         kw["point_cell_ids"] = np.asarray(pc, dtype=int)
         kw["point_sub"] = np.asarray(psub, dtype=int)
+        kw["point_kinds"] = np.asarray([str(k) for k in pkind])   # 'cell' | 'blank'
         kw["point_spectra"] = np.stack(prows)
     np.savez(path, **kw)
 
 
 def read_merged_npz(path) -> MergedResult:
     """Inverse of :func:`write_merged_npz` → a MergedResult (per-cell means,
-    per-point spectra keyed ``('cell', id)->{sub: spec}``, and gate groups)."""
+    per-point spectra keyed ``(kind, id)->{sub: spec}`` with ``kind`` in
+    ``{'cell','blank'}``, and gate groups). Blank sub-points are preserved so
+    background subtraction survives the round-trip; an OLD npz that predates the
+    ``point_kinds`` array reconstructs everything as ``'cell'`` (backward compatible)."""
     d = np.load(path, allow_pickle=False)
     groups = {}
     if "group_cell_ids" in d and "group_labels" in d:
@@ -208,12 +214,15 @@ def read_merged_npz(path) -> MergedResult:
                   for c, l in zip(d["group_cell_ids"], d["group_labels"])}
     point_spectra: dict = {}
     if all(k in d for k in ("point_cell_ids", "point_sub", "point_spectra")):
-        for cid, sub, row in zip(d["point_cell_ids"], d["point_sub"],
-                                 d["point_spectra"]):
-            point_spectra.setdefault(("cell", int(cid)), {})[int(sub)] = \
+        _kinds = d["point_kinds"] if "point_kinds" in d else None
+        for i, (cid, sub, row) in enumerate(zip(d["point_cell_ids"], d["point_sub"],
+                                                d["point_spectra"])):
+            kind = str(_kinds[i]) if _kinds is not None else "cell"
+            point_spectra.setdefault((kind, int(cid)), {})[int(sub)] = \
                 np.asarray(row, dtype=float)
+    n_blanks = sum(1 for k in point_spectra if k[0] == "blank")
     return MergedResult(
         spectra=np.asarray(d["spectra"], dtype=float),
         wavenumbers=np.asarray(d["wavenumbers"], dtype=float),
         cell_ids=np.asarray(d["cell_ids"], dtype=int),
-        groups=groups, point_spectra=point_spectra)
+        groups=groups, point_spectra=point_spectra, n_blanks=n_blanks)

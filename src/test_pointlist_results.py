@@ -156,9 +156,26 @@ def test_merged_npz_roundtrip(tmp_path):
     assert r.wavenumbers.tolist() == wn.tolist()
     assert r.spectra.tolist() == res.spectra.tolist()
     assert r.groups == {10: "live", 20: "dead"}
-    assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20)}  # blank dropped
+    # Blanks MUST survive the round-trip — they are the background points that enable
+    # background subtraction; dropping them left a reopened session with "no blanks".
+    assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20), ("blank", 7)}
     assert r.point_spectra[("cell", 10)][1].tolist() == [2., 2, 2, 2]
     assert r.point_spectra[("cell", 20)][0].tolist() == [3., 3, 3, 3]
+    assert r.point_spectra[("blank", 7)][0].tolist() == [9., 9, 9, 9]
+    assert r.n_blanks == 1
+
+
+def test_read_merged_npz_backward_compat_no_point_kinds(tmp_path):
+    # An OLD npz written before the point_kinds array (no blanks were ever stored) must
+    # still read: every point reconstructs as a 'cell', n_blanks == 0, no error.
+    p = tmp_path / "old.npz"
+    np.savez(p, spectra=np.array([[1., 2.]]), wavenumbers=np.array([10., 20.]),
+             cell_ids=np.array([5]),
+             point_cell_ids=np.array([5, 5]), point_sub=np.array([0, 1]),
+             point_spectra=np.array([[1., 2.], [3., 4.]]))
+    r = plr.read_merged_npz(str(p))
+    assert set(r.point_spectra.keys()) == {("cell", 5)}
+    assert r.n_blanks == 0
 
 
 def test_merge_seed_accumulates_new_bands():
@@ -213,7 +230,8 @@ def test_write_merged_npz_to_bytesio_roundtrips(tmp_path):
         spectra=np.array([[1., 2, 3, 4], [5, 6, 7, 8]]), wavenumbers=wn,
         cell_ids=np.array([10, 20]), groups={10: "live", 20: "dead"},
         point_spectra={("cell", 10): {0: np.ones(4), 1: np.full(4, 2.0)},
-                       ("cell", 20): {0: np.full(4, 3.0)}})
+                       ("cell", 20): {0: np.full(4, 3.0)},
+                       ("blank", 3): {0: np.full(4, 7.0)}})
     buf = io.BytesIO()
     plr.write_merged_npz(res, buf)                 # save side: serialize to bytes
     p = tmp_path / "band_results.npz"
@@ -223,5 +241,7 @@ def test_write_merged_npz_to_bytesio_roundtrips(tmp_path):
     assert r.wavenumbers.tolist() == wn.tolist()
     assert r.spectra.tolist() == res.spectra.tolist()
     assert r.groups == {10: "live", 20: "dead"}
-    assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20)}
+    # Blanks survive the bundled-in-zip session round-trip too (background subtraction).
+    assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20), ("blank", 3)}
+    assert r.point_spectra[("blank", 3)][0].tolist() == [7., 7, 7, 7]
     assert r.point_spectra[("cell", 10)][1].tolist() == [2., 2, 2, 2]

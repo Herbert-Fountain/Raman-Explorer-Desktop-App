@@ -13,6 +13,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Blanks vanished on session reload ("No blanks collected") — npz round-trip dropped them
+
+**Motivation.** Herb collected blank points but the Explore panel reported "No blanks
+collected yet — acquire blank points to enable background subtraction," with the *Subtract
+background* control disabled.
+
+**Root cause.** The blanks WERE collected (a fresh merge parses `blank_NNN` points into
+`point_spectra[('blank', id)]`, and the in-memory result is used on a fresh import). But
+`pointlist_results.write_merged_npz` — which serializes the banded result for the session
+bundle — **explicitly skipped every non-cell point** (`if kind != "cell": continue`), and
+`read_merged_npz` reconstructed everything as `('cell', …)`. So blanks never survived the
+save→reload round-trip: a *reopened* session had zero blank sub-points, and
+`background.mean_blank_spectrum` (which only sums `kind == "blank"` entries) returned None →
+"no blanks." The drop was even pinned by a test asserting `# blank dropped`.
+
+**What changed.** `write_merged_npz` now serializes ALL point sub-spectra and stores a
+parallel `point_kinds` array (`'cell'`/`'blank'`); `read_merged_npz` rebuilds the
+`(kind, id)` keys from it and recomputes `n_blanks`. An old npz without `point_kinds`
+reconstructs as all-cell (backward compatible). The two tests that asserted blanks were
+dropped now assert they're preserved, plus a new backward-compat test.
+
+**Data-integrity note.** This restores the *background points* to reloaded sessions, so
+blank-based background subtraction works after reopening — it affects the quantitative
+correction. **Existing sessions saved before this fix already have blank-free npz bundles;
+those blanks can't be recovered from the bundle — re-load the per-band WITec result files
+(a fresh merge re-parses the `blank_NNN` points) and re-save.** The session content-hash
+already iterated `point_spectra` with its kind, so bundle invalidation stays correct.
+
+**Verification.** Updated + new round-trip tests (incl. bundled-in-zip BytesIO path and
+old-npz backward compat); `pointlist_results` + `background` suites pass; full suite run.
+
+---
+
 ## 2026-07-05 — Ghosted / doubled panels after the app is left idle: broaden the wake-repaint triggers
 
 **Motivation.** Herb reported that coming back to the app after being away for a while shows
