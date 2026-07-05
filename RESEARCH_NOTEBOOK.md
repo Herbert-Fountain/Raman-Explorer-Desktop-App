@@ -13,6 +13,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: tab memory + auto-computed, saved UMAP/t-SNE embeddings
+
+**Motivation.** Two friction points in the Results panel: every Explore→Results switch
+reset the open tab (top-level and Clustering sub-tab) to the defaults, and UMAP/t-SNE only
+computed when their sub-tab was clicked — a 5–30 s main-thread freeze each. Herb wanted the
+panel to remember where he was and the embeddings to be ready without clicking.
+
+**What was implemented (`src/napari_explorer.py` + new `src/embed_precompute.py`).**
+- **Tab memory.** `_results_tab_state` (session-run scope) holds the last top-level Results
+  tab index and the last Clustering sub-tab index; the panel restores both when it rebuilds,
+  so switching away and back returns to the same view.
+- **Background precompute.** As soon as band data finishes loading
+  (`_build_from_band_results._apply`), `_precompute_embeddings` fits **UMAP then t-SNE** on
+  a single background worker thread (sequential, so the shared `results_embeddings_cache.npz`
+  has one writer) and caches each. The Clustering sub-tabs are unchanged in spirit — they
+  read the cache first, so once a fit lands the tab opens instantly; while a fit is still
+  running the tab shows "Computing … in the background…" and a persistent Qt signal (emitted
+  from the worker, delivered on the main thread) swaps in the scatter when it lands. No fit
+  ever runs on the UI thread from merely opening a tab.
+- **Single source of truth for params + fit.** `_embedding_params_str` / `_embedding_fit`
+  are now used by BOTH the on-demand `_build_umap`/`_build_tsne` and the precompute, so their
+  cache keys (`method__params__spectra-fingerprint`) and fits are byte-identical — the
+  precomputed coords are guaranteed found by the sub-tab that later opens (verified: a
+  save-under-precompute-key / load-under-build-key round-trip hits).
+- **Persistence.** No new mechanism — PCA already rides in the session `results_snapshot`
+  and UMAP/t-SNE in the bundled `results_embeddings_cache.npz`; auto-computing simply
+  guarantees all three are present (hence saved) without a click.
+
+**Methodological decisions (no change to the science).** The embeddings, their fixed
+parameters (UMAP `random_state=42`; t-SNE `random_state=42`, `perplexity=min(30,n−1)`), and
+the spectra they run on are unchanged — this only moves *when/where* they compute (background
+vs click, off the UI thread) and remembers UI state. Concurrency safety: the worker touches
+only numpy fits + the npz cache (never a Qt object); every cache write goes through a lock
+(single writer); a spectra-fingerprint token means new data recomputes while unchanged data
+no-ops; and the refresh signal is connected once to a dispatcher that forwards to the current
+Clustering widget (rebuilt widgets can't accumulate stale connections into deleted objects).
+
+**Verification.** New pure module `embed_precompute.py` with 7 tests pinning the
+compute/no-op decision (`embed_needs_compute`). `py_compile` + offscreen import pass; both
+`umap-learn` and `scikit-learn` present; cache-key round-trip confirmed. Full `pytest src/`
+= 251 passed (the 10 `test_targeting_docks` errors are the pre-existing headless-OpenGL
+ones). Interactive confirmation (embeddings appear without clicking; tab returns to last
+position; reload shows all three) still to be done in the GUI.
+
+---
+
 ## 2026-07-05 — Heatmap layout overhaul: strip flush to heatmap, static bars, Reset, contrast
 
 **Motivation.** Second interactive pass (Herb): the heatmap had gone dark, the colorbar

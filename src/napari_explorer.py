@@ -2814,6 +2814,9 @@ def main():
         return container
 
     # ----- Embedding cache (UMAP/t-SNE coords saved to disk) -------------
+    import threading as _emb_threading
+    _embed_cache_lock = _emb_threading.Lock()   # single writer for the shared npz
+
     def _embedding_cache_path(ctx=None):
         # Results (ctx populated) supplies its own cache path via ctx.cache_path()
         # — which may return None to disable on-disk caching for session-scoped
@@ -2848,24 +2851,130 @@ def main():
 
     def _cache_save_embedding(method, params, spec, coords, ctx=None):
         """Persist coords to the shared npz cache (keyed by method+params+fp).
-        Existing entries are preserved so multiple methods coexist."""
+        Existing entries are preserved so multiple methods coexist. Guarded by a
+        lock because the background precompute writes from a worker thread while the
+        on-demand builds may write from the main thread."""
         path = _embedding_cache_path(ctx)
         if path is None:
             return
         key = f"{method}__{params}__{_data_fingerprint(spec)}"
-        existing = {}
-        if path.exists():
+        with _embed_cache_lock:
+            existing = {}
+            if path.exists():
+                try:
+                    npz = np.load(path, allow_pickle=False)
+                    existing = {k: np.array(npz[k]) for k in npz.files}
+                except Exception:
+                    pass
+            existing[key] = coords.astype(np.float32)
             try:
-                npz = np.load(path, allow_pickle=False)
-                existing = {k: np.array(npz[k]) for k in npz.files}
+                path.parent.mkdir(parents=True, exist_ok=True)
+                np.savez(path, **existing)
+            except Exception as e:
+                print(f"[cache] failed to save embedding: {e}")
+
+    # ----- Embedding params + fit (single source of truth) --------------
+    # Both the on-demand _build_umap/_build_tsne AND the background precompute use
+    # these, so their cache keys (params_str) and fits are guaranteed identical —
+    # the precomputed coords are found by the sub-tab that later opens.
+    def _embedding_params_str(method, n):
+        if method == "umap":
+            return "n_neighbors=15_min_dist=0.1"
+        if method == "tsne":
+            return f"perplexity={int(min(30, max(2, n - 1)))}"
+        return ""
+
+    def _embedding_fit(method, spec):
+        """Compute 2-D coords for `method` on `spec`. Raises ImportError if the
+        backing library is missing (caller decides how to surface it). Pure numpy
+        in/out — safe to call on a worker thread."""
+        if method == "umap":
+            import umap
+            return umap.UMAP(n_components=2, random_state=42).fit_transform(spec)
+        if method == "tsne":
+            from sklearn.manifold import TSNE
+            perp = int(min(30, max(2, len(spec) - 1)))
+            return TSNE(n_components=2, random_state=42,
+                        perplexity=perp).fit_transform(spec)
+        raise ValueError(f"unknown embedding method: {method}")
+
+    # ----- Background embedding precompute ------------------------------
+    # Fit UMAP + t-SNE as soon as band data loads (ONE worker thread, sequential so
+    # the shared npz cache has a single writer) and cache them, so the Clustering
+    # sub-tabs open instantly instead of waiting for a click. A persistent signal
+    # lets any open "Computing…" sub-tab refresh when a method lands — emitted from
+    # the worker, delivered on the main thread (the worker never touches Qt).
+    from qtpy.QtCore import QObject as _EmbQObject, Signal as _EmbSignal
+
+    class _EmbedPrecomputeSignals(_EmbQObject):
+        done = _EmbSignal(str)          # method name just written to the cache
+
+    _embed_signals = _EmbedPrecomputeSignals()
+    _embed_precompute = {"token": None, "in_flight": False, "status": {}}
+    # The Clustering widget is rebuilt on every Results entry; rather than connect a
+    # new handler to the persistent signal each time (which would accumulate stale
+    # connections into deleted widgets), the signal is connected ONCE to a dispatcher
+    # that forwards to whatever the *current* Clustering widget registered here.
+    _embed_refresh = {"cb": None}
+
+    def _embed_dispatch(_method):
+        cb = _embed_refresh.get("cb")
+        if callable(cb):
+            try:
+                cb(_method)
             except Exception:
                 pass
-        existing[key] = coords.astype(np.float32)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            np.savez(path, **existing)
-        except Exception as e:
-            print(f"[cache] failed to save embedding: {e}")
+    _embed_signals.done.connect(_embed_dispatch)
+
+    def _precompute_embeddings(spec, ids=None):
+        """Kick off (if needed) a background fit of UMAP + t-SNE for `spec`, writing
+        to the Results embedding cache. No-op when the data is unchanged and a run is
+        already in flight, or when everything is already cached. Call on the main
+        thread (from the band-results build)."""
+        import embed_precompute as _ep
+        import types as _t_emb, threading as _t_thr
+        if spec is None:
+            return
+        spec = np.asarray(spec)
+        if spec.ndim != 2 or spec.shape[0] < 4:
+            return
+        token = _data_fingerprint(spec)
+        methods = ("umap", "tsne")
+        # Write to / read from the SAME file the Results Clustering tab uses.
+        _shim = _t_emb.SimpleNamespace(cache_path=_results_embcache_path)
+        cached = {m for m in methods
+                  if _cache_load_embedding(
+                      m, _embedding_params_str(m, spec.shape[0]), spec, _shim)
+                  is not None}
+        todo = _ep.embed_needs_compute(methods, cached, token,
+                                       _embed_precompute["token"],
+                                       _embed_precompute["in_flight"])
+        _embed_precompute["token"] = token
+        _embed_precompute["status"] = {m: "ready" for m in cached}
+        if not todo:
+            _embed_precompute["in_flight"] = False
+            return
+        _embed_precompute["in_flight"] = True
+        for _m in todo:
+            _embed_precompute["status"][_m] = "pending"
+
+        def _work():
+            for m in todo:
+                try:
+                    coords = _embedding_fit(m, spec)
+                    _cache_save_embedding(
+                        m, _embedding_params_str(m, spec.shape[0]), spec, coords,
+                        _shim)
+                    _embed_precompute["status"][m] = "ready"
+                except Exception:
+                    _embed_precompute["status"][m] = "error"
+                try:
+                    _embed_signals.done.emit(m)
+                except Exception:
+                    pass
+            _embed_precompute["in_flight"] = False
+
+        _t_thr.Thread(target=_work, daemon=True, name="embed-precompute").start()
 
     # ----- Clustering overlay (HDBSCAN / K-means on any embedding) -------
     def _add_clustering_overlay(entry, coords, container_layout, ctx=None):
@@ -3101,19 +3210,17 @@ def main():
         if spec is None or len(spec) < 4:
             return _placeholder("Need ≥ 4 in-Raman cells with valid spectra")
         # Try cache first (saves the ~5-30 sec UMAP fit on subsequent runs
-        # with the same data + params). Cache invalidates automatically
-        # when spectra change (re-segmentation alters the fingerprint).
-        params_str = "n_neighbors=15_min_dist=0.1"
+        # with the same data + params, incl. the background precompute). Cache
+        # invalidates automatically when spectra change (fingerprint differs).
+        params_str = _embedding_params_str("umap", len(spec))
         coords = _cache_load_embedding("umap", params_str, spec, ctx)
         if coords is None:
             try:
-                import umap
+                coords = _embedding_fit("umap", spec)
             except ImportError:
                 return _placeholder(
                     "UMAP needs umap-learn — pip install umap-learn"
                 )
-            reducer = umap.UMAP(n_components=2, random_state=42)
-            coords = reducer.fit_transform(spec)
             _cache_save_embedding("umap", params_str, spec, coords, ctx)
         scatter = _embedding_widget(coords, ids, "UMAP 1", "UMAP 2", ctx=ctx)
         entry = reg[-1]
@@ -3135,15 +3242,13 @@ def main():
             return _placeholder("Need ≥ 4 in-Raman cells with valid spectra")
         # Perplexity must be < n_samples; cap at 30 for typical datasets.
         perplexity = int(min(30, max(2, len(spec) - 1)))
-        params_str = f"perplexity={perplexity}"
+        params_str = _embedding_params_str("tsne", len(spec))
         coords = _cache_load_embedding("tsne", params_str, spec, ctx)
         if coords is None:
             try:
-                from sklearn.manifold import TSNE
+                coords = _embedding_fit("tsne", spec)
             except ImportError:
                 return _placeholder("t-SNE needs scikit-learn")
-            tsne = TSNE(n_components=2, random_state=42, perplexity=perplexity)
-            coords = tsne.fit_transform(spec)
             _cache_save_embedding("tsne", params_str, spec, coords, ctx)
         scatter = _embedding_widget(coords, ids, "t-SNE 1", "t-SNE 2", ctx=ctx)
         entry = reg[-1]
@@ -3162,42 +3267,69 @@ def main():
         return container
 
     def _build_clustering_widget(ctx=None):
-        """Inner-tabbed widget with 4 dimensionality-reduction methods.
-        Each tab is lazy-built on first activation — keeps the Clustering
-        tab snappy to open even when UMAP / t-SNE are slow."""
+        """Inner-tabbed widget with PCA / UMAP / t-SNE. Each tab is lazy-built on
+        first activation. UMAP + t-SNE are ALSO precomputed in the background as soon
+        as band data loads (see _precompute_embeddings): if the coords are cached the
+        tab opens instantly; if the background fit is still running the tab shows
+        'Computing…' and swaps in the scatter when it lands — it never kicks off a
+        blocking main-thread fit."""
         inner_tabs = QTabWidget()
         methods = [
-            ("PCA",    lambda: _build_pca(ctx)),
-            ("UMAP",   lambda: _build_umap(ctx)),
-            ("t-SNE",  lambda: _build_tsne(ctx)),
+            ("PCA",   None,   lambda: _build_pca(ctx)),
+            ("UMAP",  "umap", lambda: _build_umap(ctx)),
+            ("t-SNE", "tsne", lambda: _build_tsne(ctx)),
         ]
-        for name, build_fn in methods:
+        for name, key, build_fn in methods:
             ph = QWidget()
             ph_layout = QVBoxLayout(ph)
             ph_layout.addWidget(_placeholder(f"Click to load {name}…"))
             ph._build_fn = build_fn
             ph._built = False
+            ph._method = key
             ph._layout = ph_layout
             inner_tabs.addTab(ph, name)
 
+        def _swap(w, real):
+            while w._layout.count():
+                item = w._layout.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            w._layout.addWidget(real)
+
+        def _build_now(w):
+            w._built = True
+            # processEvents lets a placeholder paint before a (possibly slow) compute
+            # — but ONLY once on screen; pumping while unparented (the eager first
+            # build) flashes the half-built widget as a stray top-level window.
+            if inner_tabs.isVisible():
+                QApplication.processEvents()
+            _swap(w, w._build_fn())
+
         def _maybe_build(idx):
             w = inner_tabs.widget(idx)
-            if not getattr(w, "_built", True):
-                w._built = True
-                # Swap placeholder for the real widget. processEvents lets the
-                # "Loading…" placeholder paint before the (possibly slow) compute
-                # kicks off — but ONLY once the panel is actually on screen.
-                # Pumping the event loop while the tab widget is still unparented
-                # (the eager first build) makes Qt flash the half-built widget as
-                # a stray tiny top-level window, so skip it then.
-                if inner_tabs.isVisible():
-                    QApplication.processEvents()
-                real = w._build_fn()
-                while w._layout.count():
-                    item = w._layout.takeAt(0)
-                    if item.widget():
-                        item.widget().deleteLater()
-                w._layout.addWidget(real)
+            if getattr(w, "_built", True):
+                return
+            _method = getattr(w, "_method", None)
+            _st = _embed_precompute.get("status", {}).get(_method)
+            if _method and _embed_precompute.get("in_flight") and _st == "pending":
+                # Background fit still running — show progress, don't block. It is
+                # rebuilt by _on_embed_done when the coords land (or lazily on the
+                # next open, by then a cache hit).
+                _swap(w, _placeholder(
+                    f"Computing {inner_tabs.tabText(idx)} in the background…"))
+                return
+            _build_now(w)
+
+        def _on_embed_done(method):
+            # A background embedding landed in the cache — if its tab is on screen and
+            # still a 'Computing…' placeholder, rebuild it now (a cache hit → instant).
+            for i in range(inner_tabs.count()):
+                wtab = inner_tabs.widget(i)
+                if (getattr(wtab, "_method", None) == method
+                        and not getattr(wtab, "_built", True)
+                        and inner_tabs.currentIndex() == i):
+                    _build_now(wtab)
+        _embed_refresh["cb"] = _on_embed_done   # only the newest widget stays active
 
         def _on_inner_changed(idx):
             _results_tab_state["clustering"] = int(idx)   # remember for next open
@@ -12607,6 +12739,13 @@ def main():
                     + (f"  ({_nu} id(s) not in this segmentation — skipped)"
                        if _nu else ""))
                 lbl_status.setStyleSheet("color: black;")
+                # Spectra are ready → auto-compute UMAP/t-SNE in the background so
+                # the Clustering tab opens without a wait (no-op if already cached
+                # / in flight for this data).
+                try:
+                    _precompute_embeddings(art.get("spectra"), art.get("ids"))
+                except Exception:
+                    pass
                 # If more band data arrived mid-build, rebuild once more now.
                 if _build_busy.get("pending"):
                     _build_busy["pending"] = False
