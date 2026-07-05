@@ -57,10 +57,22 @@ after a wrong per-band add (re-pick the correct full set) — no separate reset 
 needed. (This resolves the review's data-integrity concern about first-wins dedup
 permanently keeping a wrongly-added band.)
 
+**Auto-open on session load.** A saved session that already contains Raman data opens
+the viewer automatically: entering Explore calls `_maybe_autobuild`, which sees the
+restored `band_results` and builds Raman mode (`_set_mode_raman` → viewer visible,
+toggle default on). One gap found by an adversarial trace: if the Explore panel was
+already open (from a prior session in the same run) when a new session is loaded,
+`_apply_session` did not re-trigger the rebuild, so it showed stale data until the
+user left and re-entered Explore. Closed by calling the Explore autobuild at the end
+of `_apply_session` (cheap no-op when nothing changed; skipped until Explore is first
+built), so the panel — and the auto-opened viewer — reflects the loaded session
+immediately regardless of the active view.
+
 **Verification.** 4 new `merge_band_results(seed=…)` tests + full pure-module suites
-pass (67/67 in the core set); `py_compile` passes; the wiring was adversarially
-reviewed. Interactive confirmation (viewer opens on band collection; toggle works;
-survives reopen) pending with Herb.
+pass (67/67 in the core set); `py_compile` passes; the wiring and the load→viewer
+auto-open path were adversarially reviewed. Interactive confirmation (viewer opens on
+band collection and on loading a Raman session; toggle works; survives reopen) pending
+with Herb.
 
 ---
 

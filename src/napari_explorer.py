@@ -9300,6 +9300,20 @@ def main():
                 _refresh_fit_accuracy()   # coords set via setText (no signal)
             except Exception:
                 pass
+            # Refresh the Explore panel to the just-loaded session NOW (if it was
+            # already built — e.g. it's the active view, or was opened earlier this
+            # run). Otherwise a session loaded while sitting in Explore would show
+            # stale data until you left and came back, and the spectral viewer would
+            # not auto-open. autobuild only rebuilds when the token changed (cheap
+            # no-op otherwise); it's absent until Explore is first built, in which
+            # case entering Explore builds it fresh anyway.
+            try:
+                _ab_r = _explore_ops.get("autobuild")
+                if _ab_r:
+                    _ab_r()
+            except Exception as _abre:
+                print(f"[session] Explore refresh after load skipped: {_abre}",
+                      flush=True)
             _res_note = " (incl. Results)" if "results.npz" in names else ""
             _log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
 
