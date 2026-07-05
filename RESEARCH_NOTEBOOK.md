@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: reuse the built window on switch (fix the per-entry delay)
+
+**Symptom (Herb).** Switching *into* Results was noticeably slow every time — not just the
+first — while Explore/Targeting switched instantly.
+
+**Root cause (traced, not guessed).** `_switch_to_explore` calls `_open_explore_window()`,
+which builds once and **reuses** the window on later switches. `_switch_to_results`, by
+contrast, always called `_open_results_window(rebuild=True)` (the `rebuild` flag bypasses
+the `if _results_windows and not rebuild: return` cache) and then rebuilt a **fresh**
+`_make_analysis_panel` via `_populate_results_panel` on *every* entry — re-rendering the BF
+overview + per-cell fills and all four tabs (Ask plots, Clustering's eager PCA compute, the
+full Heatmap image + two colorbars, Group Stats plots). That full rebuild was the delay;
+`autobuild(sync=True)` and `_show_central_override` are shared no-ops on both paths.
+
+**Fix.** `_switch_to_results` now reuses the already-built Results window when nothing it
+depends on changed, mirroring Explore's reuse + the `autobuild` token pattern. A
+`_results_token()` = `(art["built_from"], current named-groups map)` is stored at build; on
+switch, if a window exists, is fully built, and the token matches, the existing central
+widget is re-shown (instant) and the heavy `_populate_results_panel` is skipped. Only a
+changed token — new band / re-segmentation / re-gating — triggers a rebuild (unchanged
+path). Orientation reapply runs on both paths.
+
+**No data change** — lifecycle/caching only; a rebuild still happens whenever the data or
+gating actually change, so the view can never show stale results. `py_compile` + offscreen
+import pass; confirmation that repeat switches are now instant is a GUI check.
+
+---
+
 ## 2026-07-05 — Embedding precompute: review fixes (token-scoped bookkeeping + read lock)
 
 **Motivation.** Adversarial review of the auto-embedding feature found a reachable race

@@ -12933,7 +12933,7 @@ def main():
     # Holds the (empty) panel holder + ctx for the most recent Results build, so
     # _populate_results_panel can build the heavy panel into it AFTER the central
     # widget is shown (avoids a stray top-level flash during construction).
-    _results_state = {"holder": None, "ctx": None, "built": False}
+    _results_state = {"holder": None, "ctx": None, "built": False, "token": None}
 
     def _results_embcache_path():
         """Session-scoped cache for Results' UMAP/t-SNE coordinates. Bundled
@@ -13342,6 +13342,16 @@ def main():
             except Exception:
                 pass
 
+    def _results_token():
+        """Signature of everything the Results view is built from — the loaded art
+        (data) and the current named groups (BF fills + group displays). When this is
+        unchanged, the already-built Results window can be reused (fast); when it
+        differs (new band / re-segmentation / re-gating) the panel is rebuilt."""
+        art = _explore_ops.get("get_art", lambda: None)() or {}
+        grp = _explore_ops.get("get_groups", lambda: {})() or {}
+        return (art.get("built_from"),
+                tuple(sorted((int(k), str(v)) for k, v in grp.items())))
+
     def _switch_to_results():
         for d in _setup_docks:
             d.setVisible(False)
@@ -13353,16 +13363,28 @@ def main():
         ab = _explore_ops.get("autobuild")
         if ab:
             ab(sync=True)
-        central = _open_results_window(rebuild=True)
+        # REUSE the existing Results window when nothing it depends on changed —
+        # rebuilding the BF fills + all four analysis tabs (incl. PCA / the heatmap
+        # image) on every switch was the entry delay. Only rebuild when the data or
+        # gating actually changed (mirrors how Explore reuses its window).
+        _tok = _results_token()
+        _reuse = bool(_results_windows and _results_state.get("built")
+                      and _results_state.get("token") == _tok)
+        if _reuse:
+            central = _results_windows[0]
+        else:
+            central = _open_results_window(rebuild=True)
+            _results_state["token"] = _tok
         _show_central_override(central)
         _ro_rs = _targeting_shared.get("reapply_results_orient")
         if _ro_rs:
             from qtpy.QtCore import QTimer as _QT_ror
             _QT_ror.singleShot(0, _ro_rs)          # match Targeting flip/rotate
         _set_active_mode_style("Results")
-        # Build the heavy panel after the central widget is shown (avoids a
-        # stray top-level flash during construction).
-        QTimer.singleShot(0, _populate_results_panel)
+        if not _reuse:
+            # Build the heavy panel after the central widget is shown (avoids a
+            # stray top-level flash during construction).
+            QTimer.singleShot(0, _populate_results_panel)
 
     def _safe_open_results():
         import traceback as _tb
