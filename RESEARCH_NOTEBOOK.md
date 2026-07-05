@@ -13,6 +13,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: sortable Heatmap rows + a sort-variable strip
+
+**Motivation.** The Heatmap (cells × wavenumbers) drew one row per measured cell in
+fixed acquisition order, which carries no biological meaning. Ordering the rows by a
+per-cell variable — e.g. fluorescence (Live/Dead), most-stained at the top — turns a
+Raman trend that co-varies with staining into a visible top-to-bottom gradient, and lets
+one check whether Raman-defined groups fall into more- or less-stained cells.
+
+**What was implemented.**
+- New pure module `src/heatmap_sort.py` (`heatmap_sort_order`, 8 unit tests): returns the
+  integer row permutation that sorts a per-cell value array. NaN (missing readout) is
+  treated as the lowest value so those rows group at the least-valued end and are never
+  dropped. Because pyqtgraph draws image row 0 at the **bottom**, an ascending sort places
+  the largest value in the top row — so "most at top" needs no reversal; the permutation
+  is reversed only for "most at bottom".
+- `_build_heatmap_widget` (Results/`ctx` path) is now an interactive widget: a **Sort rows
+  by** dropdown (Acquisition order · each Fluorescence channel · Cell Area · Band A/B mean),
+  a **direction toggle** (default most-at-top), and a thin **value strip** beside the
+  heatmap — a viridis-colored column encoding the sort variable per row (gray = missing),
+  Y-linked so it scrolls with the heatmap. The legacy Analysis (`ctx is None`) heatmap is
+  unchanged (bare, fixed order).
+
+**Methodological decision — no data change.** This is a pure view control: the spectra
+values, preprocessing, and every downstream statistic are untouched — only the row order
+and an added color encoding change. **Alignment safety:** the sort variable is joined to
+the heatmap rows **by cell id** (not positional), and the single `order` permutation is
+applied identically to the image rows, the variable, and the strip, so spectra can never
+be mis-mapped to cells. No persistence (transient view state).
+
+**Verification.** `heatmap_sort.py`: 8 pure tests pass (ascending/descending, NaN-as-
+lowest at the correct end, permutation invariance, tie stability, round-trip). Widget:
+`py_compile` + offscreen import pass; an offscreen check confirmed the viridis LUT
+(256×3), the RGBA strip construction, and that the max value lands in the top row with NaN
+gray at the bottom. Full `pytest src/` = 244 passed (the 10 `test_targeting_docks` errors
+are the pre-existing headless-OpenGL ones). Interactive confirmation of the rendered strip
++ live re-sort still to be done in the GUI.
+
+---
+
 ## 2026-07-05 — Explore: band-results build runs off the UI thread (responsiveness)
 
 **Motivation.** Loading a newly acquired focal band froze the window for several

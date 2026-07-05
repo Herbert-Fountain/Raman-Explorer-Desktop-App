@@ -3213,6 +3213,7 @@ def main():
         Results (ctx populated) uses the context's own get_data() — which
         already returns the targeted-scan spectra in the same shape."""
         if ctx is None:
+            # Legacy Analysis path — unchanged: a bare, fixed-order heatmap.
             spec = artifacts.spectra
             if spec.size == 0:
                 lbl = QLabel("No spectra to display.")
@@ -3231,30 +3232,150 @@ def main():
                 return lbl
             img_data = np.nan_to_num(spec[rows], nan=0.0)
             wn = artifacts.wavenumbers
-        else:
-            spec, ids = ctx.get_data()
-            if spec is None or len(spec) == 0:
-                lbl = QLabel("No spectra to display.")
-                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                return lbl
-            img_data = np.nan_to_num(spec, nan=0.0)
-            wn = ctx.wavenumbers
+            plot = pg.PlotWidget()
+            plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+            plot.setLabel("left",   "Cell (in Raman area)", **_label_css)
+            plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
+            img = pg.ImageItem(img_data, axisOrder="row-major")
+            img.setRect(float(wn.min()), 0.0, float(wn.max() - wn.min()),
+                        float(img_data.shape[0]))
+            try:
+                img.setColorMap(pg.colormap.get("magma"))
+            except Exception:
+                pass
+            plot.addItem(img)
+            return plot
 
-        plot = pg.PlotWidget()
-        plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        plot.setLabel("left",   "Cell (in Raman area)", **_label_css)
-        plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
-        img = pg.ImageItem(img_data, axisOrder="row-major")
-        wn_min = float(wn.min())
-        wn_max = float(wn.max())
+        # Results path: interactive + sortable. Rows can be ordered by a per-cell
+        # variable (fluorescence / area / band mean), with a side strip encoding it.
+        import heatmap_sort as _hms
+        from qtpy.QtWidgets import (
+            QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel as _QLabel,
+            QPushButton)
+        spec, ids = ctx.get_data()
+        if spec is None or len(spec) == 0:
+            lbl = QLabel("No spectra to display.")
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            return lbl
+        img_data = np.nan_to_num(np.asarray(spec), nan=0.0)
+        wn = np.asarray(ctx.wavenumbers)
+        ids = np.asarray(ids)
         n_cells = int(img_data.shape[0])
-        img.setRect(wn_min, 0.0, wn_max - wn_min, float(n_cells))
+        wn_min = float(wn.min()); wn_max = float(wn.max())
+
+        w = QWidget(); lay = QVBoxLayout(w)
+        crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
+        sort_combo = QComboBox()
+        sort_combo.addItem("Acquisition order", None)
+        _art0 = (_explore_ops.get("get_art", lambda: None)() or {})
+        for _ch in ((_art0.get("fl") or {}).keys()):
+            sort_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
+        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+            sort_combo.addItem(_vn, _vn)
+        dir_btn = QPushButton("Most at top ▲")
+        dir_btn.setCheckable(True); dir_btn.setChecked(True)
+        dir_btn.setToolTip("Flip which end the highest values go to.")
+        cr.addWidget(_QLabel("Sort rows by:")); cr.addWidget(sort_combo)
+        cr.addWidget(dir_btn); cr.addStretch(1)
+        lay.addWidget(crow)
+
+        prow = QWidget(); pr = QHBoxLayout(prow)
+        pr.setContentsMargins(0, 0, 0, 0); pr.setSpacing(2)
+        strip_plot = pg.PlotWidget()
+        strip_plot.setMaximumWidth(34); strip_plot.setMinimumWidth(34)
+        strip_plot.getViewBox().setMouseEnabled(x=False, y=False)
+        strip_plot.hideAxis("bottom")
+        strip_plot.getPlotItem().layout.setContentsMargins(2, 10, 0, 10)
+        strip_plot.setToolTip("Sort variable, per cell (viridis; gray = missing).")
+        strip_img = pg.ImageItem(axisOrder="row-major")
+        strip_plot.addItem(strip_img)
+        heat_plot = pg.PlotWidget()
+        heat_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        heat_plot.setLabel("left",   "Cell (in Raman area)", **_label_css)
+        heat_plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
+        heat_img = pg.ImageItem(axisOrder="row-major")
         try:
-            img.setColorMap(pg.colormap.get("magma"))
+            heat_img.setColorMap(pg.colormap.get("magma"))
         except Exception:
             pass
-        plot.addItem(img)
-        return plot
+        heat_plot.addItem(heat_img)
+        strip_plot.setYLink(heat_plot)     # strip scrolls/zooms with the heatmap
+        pr.addWidget(strip_plot); pr.addWidget(heat_plot, 1)
+        lay.addWidget(prow, 1)
+
+        def _var_values(label):
+            """Per-cell sort value aligned to the heatmap `ids` BY CELL ID (NaN
+            where a cell has no readout), or None for acquisition order. Fetched
+            live from the Explore art so it reflects the current gating."""
+            if not label:
+                return None
+            art = _explore_ops.get("get_art", lambda: None)() or {}
+            art_ids = art.get("ids")
+            if label == "Cell Area":
+                src = art.get("area")
+            elif label in ("Band A mean", "Band B mean"):
+                _a, _b = _explore_ops.get("band_means", lambda: (None, None))()
+                src = _a if label == "Band A mean" else _b
+            elif label.startswith("Fluorescence: "):
+                src = (art.get("fl") or {}).get(label.split(": ", 1)[1])
+            else:
+                return None
+            if art_ids is None or src is None:
+                return None
+            art_ids = np.asarray(art_ids); src = np.asarray(src, dtype=float)
+            if src.size != art_ids.size:
+                return None
+            by_id = {int(i): float(x) for i, x in zip(art_ids, src)}
+            return np.array([by_id.get(int(c), np.nan) for c in ids], dtype=float)
+
+        def _strip_rgba(vals):
+            """(n,1,4) uint8 image: viridis over the finite range, gray for NaN."""
+            vals = np.asarray(vals, dtype=float)
+            finite = np.isfinite(vals)
+            out = np.full((vals.size, 1, 4), 255, dtype=np.ubyte)
+            rgb = np.full((vals.size, 3), 150, dtype=np.ubyte)      # gray default
+            if finite.any():
+                lo = float(np.min(vals[finite])); hi = float(np.max(vals[finite]))
+                rng = (hi - lo) or 1.0
+                norm = np.clip((np.where(finite, vals, lo) - lo) / rng, 0.0, 1.0)
+                idx = (norm * 255).astype(int)
+                try:
+                    lut = pg.colormap.get("viridis").getLookupTable(
+                        0.0, 1.0, 256)[:, :3]
+                    rgb_f = lut[idx]
+                except Exception:
+                    _g = (norm * 255).astype(np.ubyte)
+                    rgb_f = np.stack([_g, _g, _g], axis=1)
+                rgb[finite] = rgb_f[finite]
+            out[:, 0, :3] = rgb
+            return out
+
+        def _redraw(*_a):
+            label = sort_combo.currentData()
+            most_top = dir_btn.isChecked()
+            dir_btn.setText("Most at top ▲" if most_top else "Most at bottom ▼")
+            v = _var_values(label)
+            if v is None:
+                order = np.arange(n_cells)
+                heat_plot.setLabel("left", "Cell (in Raman area)", **_label_css)
+                strip_plot.setVisible(False)
+            else:
+                order = _hms.heatmap_sort_order(v, most_at_top=most_top)
+                _arrow = "▲" if most_top else "▼"
+                heat_plot.setLabel(
+                    "left", f"Cell — sorted by {label} {_arrow}", **_label_css)
+                strip_plot.setVisible(True)
+                strip_img.setImage(_strip_rgba(v[order]), autoLevels=False)
+                strip_img.setRect(0.0, 0.0, 1.0, float(n_cells))
+            heat_img.setImage(img_data[order], autoLevels=True)
+            heat_img.setRect(wn_min, 0.0, wn_max - wn_min, float(n_cells))
+            heat_plot.getViewBox().setRange(
+                xRange=(wn_min, wn_max), yRange=(0, n_cells), padding=0.0)
+
+        sort_combo.currentIndexChanged.connect(_redraw)
+        dir_btn.toggled.connect(_redraw)
+        _redraw()
+        return w
 
     def _build_group_stats_widget(ctx=None):
         """Results tab: compare two groups of per-cell spectra with a per-wavenumber
