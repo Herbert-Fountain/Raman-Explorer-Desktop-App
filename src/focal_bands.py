@@ -129,6 +129,35 @@ def band_index_field(grid_xy, surface, tolerance_um, z0_um, n_raw_bins):
     return idx, inh
 
 
+def bin_blanks_to_bands(band_idx, in_hull, band_cells):
+    """Group placed blanks into the bands that get exported.
+
+    ``band_idx`` (n,) is each blank's raw focal-bin index (from ``band_index_field``);
+    ``in_hull`` (n,) is whether that blank's Z was measured (True) or extrapolated
+    (False); ``band_cells`` is the collection of band indices that actually contain cells
+    (only those bands are ever exported). Returns ``(band_blanks, n_extrapolated)`` where
+
+        band_blanks   = {band_idx: [blank_idx, ...]}  in input order, ONLY for blanks
+                        landing in a cell-bearing band
+        n_extrapolated = how many of those binned blanks were out-of-hull
+
+    Out-of-hull blanks are kept (binned by their extrapolated Z), matching the cells'
+    ``include_extrapolated=True`` treatment — requiring in-hull would silently drop
+    blanks placed at substrate edges. This is pure so the "which blanks go to which
+    band" rule is unit-tested away from the GUI / coordinate transforms.
+    """
+    cells = {int(b) for b in band_cells}
+    band_blanks: dict = {}
+    n_extrap = 0
+    for i, (bi, inh) in enumerate(zip(np.asarray(band_idx).tolist(),
+                                      np.asarray(in_hull).tolist())):
+        if int(bi) in cells:
+            band_blanks.setdefault(int(bi), []).append(int(i))
+            if not inh:
+                n_extrap += 1
+    return band_blanks, n_extrap
+
+
 def identify_collected_band(cell_ids, cell_band):
     """Which band a loaded result file belongs to. `cell_ids` = source_label ints
     found in the file; `cell_band` = {cell_id: band_idx} from the current plan.

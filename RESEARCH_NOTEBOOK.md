@@ -13,6 +13,60 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Blanks added after "Compute Bands" were dropped from the export (data-integrity fix)
+
+**Motivation.** Herb reported that after placing **new** blank (background) spots into a
+focal band and exporting that band's WITec point-list, only the blank(s) that had already
+been in the band at compute time were written — the newly-placed blanks were silently
+missing. Blanks are the background points that make per-band background subtraction
+possible, so dropping them directly degrades the quantitative pipeline.
+
+**Root cause.** The blank→band assignment (`band_blanks`, mapping band index → the blank
+indices that fall in it) and the blank stage coordinates (`blank_stg`) were computed
+**once**, at "Compute Bands", from a snapshot of the placed-blank list, and stored in the
+band plan. `_export_one_band` read that frozen snapshot. Blanks placed *after* Compute
+Bands were never re-binned, so they never reached the export. (The same routine already
+used the *live* points-per-cell value rather than the compute-time snapshot — blanks
+simply never got the same live treatment.)
+
+**What changed.** Export now re-bins the **current** placed blanks at write time:
+- New pure, unit-tested helper `focal_bands.bin_blanks_to_bands(band_idx, in_hull,
+  band_cells)` encodes the "which blanks go to which band" rule — only blanks landing in a
+  cell-bearing band are exported, and out-of-hull blanks are kept (binned by their
+  extrapolated Z, matching the cells' `include_extrapolated=True`), returning the count of
+  extrapolated blanks for the log. (4 new tests.)
+- New `_live_band_blanks(bp)` re-projects `_state["blank_px"]` through the stored plan
+  geometry (transform, focus surface, tolerance, z0, raw-bin count, cell-bearing bands) —
+  none of which depends on the blank set — so the blank band indices stay consistent with
+  the cells'. `_export_one_band` uses this instead of the stored snapshot.
+- Band-compute's inline binning was refactored onto the same helper (its snapshot is now
+  only used for the compute-time log message and as a fallback).
+
+**Methodological decision / data-integrity note.** This changes **which background points
+are written to the acquisition list**, so it affects the data actually collected and hence
+background subtraction. The rule is unchanged (blank binned to the fixed-Z band its
+predicted focus Z falls in); only the *timing* moved from compute-time to export-time so
+the current blank set is always what gets exported. On any error in the live re-bin, export
+**falls back to the compute-time snapshot** rather than returning zero blanks — so the fix
+can never export *fewer* blanks than before for a user who did not add any. Blank naming is
+`blank_NNN` by live blank index and `kind="blank"`; the downstream collection / background
+pipeline keys on `kind`, not on the exact index, so re-indexing is safe.
+
+**Verification.** 4 new `bin_blanks_to_bands` unit tests + full suite 283 passed (10
+pre-existing headless-OpenGL errors unrelated); compile + offscreen import clean. A 3-lens
+adversarial review (correctness / regression / edge-cases) confirmed the drop-all-blanks-
+on-error worry was already handled (snapshot fallback + restored sessions rebuild the band
+plan with a live surface/transform) and surfaced two nits: (1) the export path discarded
+the out-of-hull warning that band-compute emits — **fixed** by returning the per-blank
+in-hull flags from `_live_band_blanks` and logging a per-band "N blank(s) outside the
+focus-surface hull" notice at export, restoring parity; (2) blank *names* are position-
+based, so removing a middle blank between exports renumbers later blanks — noted as a
+label/traceability quirk only (collection + background subtraction key on `kind="blank"`,
+not the name), left as-is. Needs Herb's interactive confirmation: place a new blank in an
+already-computed band, export it, and confirm the new blank now appears in the CSV.
+
+---
+
 ## 2026-07-05 — Results BF rotates on tab/mode switch (same sig-guard bug, now fixed)
 
 **Motivation.** Herb reported that switching among the Results sub-tabs (Ask / Clustering

@@ -118,3 +118,30 @@ def test_identify_collected_band_stragglers_use_majority():
 def test_identify_collected_band_no_match():
     b, nm, nu = fb.identify_collected_band([98, 99], {1: 0})
     assert b is None and nm == 0 and nu == 2
+
+
+def test_bin_blanks_to_bands_groups_only_cell_bearing_bands():
+    # 4 blanks in bins 0,1,0,2; bands 0 & 1 have cells, band 2 does NOT.
+    band_idx = [0, 1, 0, 2]
+    in_hull = [True, True, True, True]
+    band_blanks, n_extrap = fb.bin_blanks_to_bands(band_idx, in_hull, {0, 1})
+    assert band_blanks == {0: [0, 2], 1: [1]}   # blank idx 3 (band 2, no cells) dropped
+    assert n_extrap == 0
+
+
+def test_bin_blanks_to_bands_keeps_extrapolated_and_counts_them():
+    band_idx = [0, 0, 1]
+    in_hull = [True, False, False]              # blank 1 (band0) & blank 2 (band1) extrap
+    band_blanks, n_extrap = fb.bin_blanks_to_bands(band_idx, in_hull, [0, 1])
+    assert band_blanks == {0: [0, 1], 1: [2]}   # out-of-hull blanks are kept
+    assert n_extrap == 2
+
+
+def test_bin_blanks_to_bands_empty():
+    band_blanks, n_extrap = fb.bin_blanks_to_bands([], [], {0, 1})
+    assert band_blanks == {} and n_extrap == 0
+
+
+def test_bin_blanks_to_bands_no_cell_bands_drops_all():
+    band_blanks, n_extrap = fb.bin_blanks_to_bands([3, 4], [True, True], {0, 1})
+    assert band_blanks == {} and n_extrap == 0

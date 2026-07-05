@@ -7742,18 +7742,13 @@ def main():
                     _blank_stg = _bstg.tolist()
                     _bb_idx, _bb_inh = _fbx.band_index_field(
                         _bstg, surf, tol, float(plan.z_min_um), int(plan.n_raw_bins))
-                    # Bin every blank by its Z, INCLUDING out-of-hull blanks (which get
-                    # an extrapolated Z) — matching the cells' include_extrapolated=True
-                    # treatment in assign_bands. Requiring in-hull would silently drop
-                    # blanks placed at substrate edges (a common spot), leaving a band
-                    # with 0 blanks for no visible reason. Only into bins that actually
-                    # have cells (those are the bands that get exported).
-                    _n_extrap = 0
-                    for _bi_, (_bidx_, _inh_) in enumerate(zip(_bb_idx, _bb_inh)):
-                        if int(_bidx_) in band_cells:
-                            band_blanks.setdefault(int(_bidx_), []).append(int(_bi_))
-                            if not _inh_:
-                                _n_extrap += 1
+                    # Bin every blank by its Z into the cell-bearing bands, INCLUDING
+                    # out-of-hull blanks (extrapolated Z) — see bin_blanks_to_bands. This
+                    # is only the compute-time snapshot for the log; export re-bins the
+                    # LIVE blank set (_live_band_blanks) so blanks placed AFTER compute
+                    # are still exported.
+                    band_blanks, _n_extrap = _fbx.bin_blanks_to_bands(
+                        _bb_idx, _bb_inh, band_cells)
                     if _n_extrap:
                         _log(f"[bands] {_n_extrap} blank(s) outside the focus-surface "
                              "hull — binned by extrapolated Z (add landmarks near them "
@@ -7820,6 +7815,52 @@ def main():
             return True, (f"{plan.n_bands} bands · {note} · "
                           f"{len(plan.extrapolated_indices)} cells outside hull")
 
+        def _live_band_blanks(bp):
+            """Re-bin the CURRENT placed blanks (``_state['blank_px']``) into the stored
+            band plan and return ``(band_blanks {band_idx:[blank_idx]}, blank_stg
+            [[x_um, y_um], …] by blank idx)``.
+
+            Computed LIVE at call time — the ``band_blanks`` / ``blank_stg`` in ``bp``
+            are only the compute-time snapshot, so blanks placed AFTER Compute Bands
+            would be missing from any export that trusted the snapshot (the bug this
+            fixes). The stored plan geometry (z0, n_raw_bins, transform, surface,
+            tolerance, band_cells) does NOT depend on the blank set, so re-binning the
+            live blanks against it keeps the blank band indices consistent with the
+            cells'.
+
+            Returns ``(band_blanks, blank_stg, blank_in_hull)`` where ``blank_in_hull``
+            is a per-blank bool list (True = measured Z, False = out-of-hull /
+            extrapolated) aligned to ``blank_stg`` — so export can warn about
+            extrapolated blanks the same way band-compute does — or ``None`` on the
+            fallback path (the compute-time snapshot carries no hull info). On error it
+            FALLS BACK to bp's compute-time snapshot (never returns fewer blanks than the
+            old snapshot-only path, and never raises into export)."""
+            import numpy as _np_lb
+            import focal_bands as _fbx_lb
+            _snap = (bp.get("band_blanks") or {}, bp.get("blank_stg") or [], None)
+            _bpx = _state.get("blank_px") or []
+            if not _bpx:
+                # No blanks currently placed. If the user removed them since compute,
+                # exporting none is correct; the snapshot is empty too in the normal
+                # case, so return empty (do not resurrect removed blanks).
+                return {}, [], []
+            try:
+                from registration import apply_similarity as _apsim_lb
+                _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+                _bpix = _np_lb.array([[bx / _fac, by / _fac] for bx, by in _bpx],
+                                     dtype=float)
+                _bstg = _apsim_lb(bp["transform"], _bpix)
+                _bb_idx, _bb_inh = _fbx_lb.band_index_field(
+                    _bstg, bp["surface"], float(bp["tolerance_um"]),
+                    float(bp["z0_um"]), int(bp["n_raw_bins"]))
+                _bb, _ = _fbx_lb.bin_blanks_to_bands(
+                    _bb_idx, _bb_inh, bp.get("band_cells") or {})
+                return _bb, _bstg.tolist(), _np_lb.asarray(_bb_inh, dtype=bool).tolist()
+            except Exception as _lbe:
+                _log(f"[bands] live blank re-bin failed ({_lbe}); using the "
+                     "compute-time blank snapshot instead.", color="orange")
+                return _snap
+
         def _export_one_band(band_idx):
             """Write band `band_idx`'s cells as a WITec point-list CSV next to the
             Output CSV. Each cell expands to its sample points named
@@ -7862,11 +7903,13 @@ def main():
             tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
                         y_um=float(stg[j, 1]), kind="cell", source_label=rows[j][3])
                     for j in range(len(rows))]
-            # Append this band's blanks (distributed by Z at band-compute) so per-band
-            # acquisition collects background points → enables background subtraction.
-            _bblanks = (bp.get("band_blanks") or {}).get(int(band_idx), [])
-            _bstg = bp.get("blank_stg") or []
-            _nbk = 0
+            # Append this band's blanks so per-band acquisition collects background
+            # points → enables background subtraction. Re-binned LIVE from the current
+            # placed blanks (_live_band_blanks), NOT bp's compute-time snapshot, so
+            # blanks added AFTER Compute Bands are included in the export.
+            _bb_live, _bstg, _binh = _live_band_blanks(bp)
+            _bblanks = _bb_live.get(int(band_idx), [])
+            _nbk = 0; _n_out = 0
             for _bi in _bblanks:
                 if 0 <= int(_bi) < len(_bstg):
                     _bx, _by = _bstg[int(_bi)]
@@ -7874,6 +7917,16 @@ def main():
                                     x_um=float(_bx), y_um=float(_by),
                                     kind="blank", source_label=0))
                     _nbk += 1
+                    if (_binh is not None and int(_bi) < len(_binh)
+                            and not _binh[int(_bi)]):
+                        _n_out += 1
+            # Same visibility as band-compute: warn when a blank landed here by
+            # extrapolated (out-of-hull) Z, so an operator placing blanks after Compute
+            # Bands still sees it (compute-time blanks already got this notice).
+            if _n_out:
+                _log(f"[bands] band {band_idx}: {_n_out} blank(s) outside the "
+                     "focus-surface hull — binned by extrapolated Z (add landmarks near "
+                     "them for a measured Z).", color="orange")
             _setz = {b.index: b.set_z_um
                      for b in bp["plan"].bands}.get(int(band_idx), 0.0)
             out = (out_csv_edit.text().strip()
