@@ -11246,6 +11246,16 @@ def main():
             _refresh_export_summary()
             if finalize:                             # expensive BF recolor
                 _set_selection_outline(set())        # clear any single-cell outline
+                # Persist the split as named groups so the BF fills / group tools
+                # reflect the neg/pos names the user typed. Only finite-FL cells are
+                # labelled; non-finite FL cells are left ungrouped.
+                _neg = (neg_name_w.text().strip() or "negative")
+                _pos = (pos_name_w.text().strip() or "positive")
+                _groups.clear()
+                for c in ids[finite & ~pos]:
+                    _groups[int(c)] = _neg
+                for c in ids[pos]:
+                    _groups[int(c)] = _pos
                 _redraw_bf_fills()                   # positives → red fill on BF
                 # The '% stained' in the group summary is computed against this
                 # threshold, so refresh it when the threshold is moved (else it goes
