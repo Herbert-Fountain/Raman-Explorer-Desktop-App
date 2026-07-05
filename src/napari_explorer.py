@@ -23,6 +23,19 @@ CLI:
 from __future__ import annotations
 
 import os as _os
+
+# Disable numba's colorama-based error-message highlighting BEFORE numba is ever
+# imported (numba/core/errors.py reads this env var at import time). Without it, numba
+# takes its colorama path (ColorShell.__init__ -> colorama.init() -> a ctypes Windows
+# console API call). numba is imported lazily on the "embed-precompute" background
+# thread (UMAP), so that first-time init ran on a worker thread and, when a cyclic-GC
+# pass fired mid-winapi-call, produced a "Windows fatal exception: access violation"
+# that aborted the whole app (captured in logs/crash.log, 2026-07-05 17:53). With
+# highlighting off, numba uses NOPColorScheme and never touches colorama — verified:
+# type(numba.core.errors.termcolor()) becomes NOPColorScheme and ColorShell is never
+# defined. Highlighted numba tracebacks are a dev nicety we don't rely on.
+_os.environ.setdefault("NUMBA_DISABLE_ERROR_MESSAGE_HIGHLIGHTING", "1")
+
 import time as _time
 _T_START = _time.perf_counter()
 # Startup timing diagnostics are OFF by default (quiet logs). To re-profile the

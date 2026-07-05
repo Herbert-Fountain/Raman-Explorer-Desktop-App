@@ -13,6 +13,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Second real crash found + fixed: numba/colorama init on the UMAP worker thread
+
+**The crash (second one captured in `logs/crash.log`, session 17:53).** A `Fatal Python
+error: Aborted` / Windows access violation on the **`[embed-precompute]`** background
+thread, stack: `Garbage-collecting → colorama…win32._winapi_test ← colorama.init ←
+numba.core.errors ColorShell.__init__`. Distinct from the earlier band-region-drag scatter
+crash (already fixed); this one fires from the background embedding precompute.
+
+**Root cause.** The Clustering embeddings (UMAP, and t-SNE) are fit on a background worker
+thread. UMAP pulls in **numba**, which is therefore imported *for the first time on that
+worker thread*. numba's error module decides at IMPORT time (numba/core/errors.py:200,
+keyed on the `NUMBA_DISABLE_ERROR_MESSAGE_HIGHLIGHTING` env var) whether to use a
+colorama-backed highlight scheme — whose `ColorShell.__init__` calls `colorama.init()`,
+which makes a ctypes Windows-console API call. That first-time init running on a worker
+thread, when a cyclic-GC pass fired mid-winapi-call, produced the access violation and
+aborted the whole process. (The pre-warm thread warmed scikit-learn but not numba, so
+nothing initialized numba on the main thread first.)
+
+**Fix.** Set `NUMBA_DISABLE_ERROR_MESSAGE_HIGHLIGHTING=1` at the very top of
+`napari_explorer.py` (via `os.environ.setdefault`, before anything can import numba). With
+it set, numba uses `NOPColorScheme` and **never imports or initializes colorama** — the
+crashing code path is removed outright, not merely moved to the main thread. Verified: with
+the app imported, `type(numba.core.errors.termcolor())` is `NOPColorScheme` and `ColorShell`
+is never defined. The only thing lost is colorized numba *tracebacks* in the dev console — a
+nicety we don't rely on.
+
+**Verification.** New subprocess regression test `test_numba_no_colorama.py` (fresh
+interpreter, env var explicitly unset) asserts that importing the app forces numba's
+NOPColorScheme and no `ColorShell` — guarding against a future import-reorder reintroducing
+the colorama path. `py_compile` + offscreen import clean. Needs Herb's confirmation over
+time (open Results/Clustering repeatedly so the UMAP precompute runs → no crash).
+
+**Methodological note.** None — display/console behavior only; no data touched.
+
+---
+
 ## 2026-07-05 — Stable blank identifiers (so per-band exports never collide on a blank number) + Heatmap sort trimmed
 
 **Motivation.** Two requests. (1) Herb asked whether blank (background-point) naming needs
