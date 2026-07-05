@@ -16,9 +16,13 @@ assumption):
   * permutation-FDR — expected null rejections vs observed rejections at each
     threshold.
 
-The tests must be run on the SAME (preprocessed) spectra that are displayed;
-preprocessing is per-spectrum (blind to group), so labels stay exchangeable and the
-p-values are exact regardless of the normalization used.
+The permutation test is valid on ANY per-spectrum representation — raw or preprocessed
+— because per-spectrum preprocessing is blind to the group labels, so the labels stay
+exchangeable and the p-values are exact regardless of normalization. The app reports
+RAW and PREPROCESSED results as **co-primary** (the Live/Dead stain, Thermo Fixable
+Blue, is UV-excited and does NOT confound the 532 nm Raman, so raw carries no
+stain-fluorescence artifact), and adds a sensitivity analysis across preprocessing
+variants to show where the conclusion is robust.
 """
 from __future__ import annotations
 
