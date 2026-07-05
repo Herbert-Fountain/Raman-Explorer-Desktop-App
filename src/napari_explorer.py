@@ -3500,6 +3500,231 @@ def main():
         save_btn.clicked.connect(_save)
         return w
 
+    def _build_ask_widget(ctx=None):
+        """Results tab: a plain-language "Ask" front-end that picks the right test
+        and runs it. This task implements the **Compare** template only (Correlate
+        is a disabled placeholder built in a later task). Compare reuses the SAME
+        co-primary permutation test as the Group Stats tab — preprocessed spectra
+        vs. truly-raw band_results spectra, restricted to the identical wavenumber
+        window — so its result is directly comparable and identically corrected.
+        Groups come from the named-group map (gate + name cells in Explore)."""
+        import group_stats as _gsx
+        from qtpy.QtWidgets import (
+            QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QSpinBox,
+            QDoubleSpinBox, QCheckBox, QPushButton, QApplication)
+        w = QWidget(); lay = QVBoxLayout(w)
+
+        # Snapshot of data + groups at build time. Groups are re-read fresh on each
+        # run (see _ask_run_compare) so the latest gating is always used; the build-
+        # time copy only seeds the combos + the "Your groups" summary label.
+        try:
+            spec, ids = ctx.get_data() if ctx is not None else (None, None)
+        except Exception:
+            spec, ids = None, None
+        wn = None if ctx is None else getattr(ctx, "wavenumbers", None)
+        groups = _explore_ops.get("get_groups", lambda: {})() or {}
+
+        def _group_counts(grp):
+            """{name: n_cells} for the distinct named groups, sorted by name."""
+            out = {}
+            for _c, _L in (grp or {}).items():
+                out[str(_L)] = out.get(str(_L), 0) + 1
+            return out
+
+        counts = _group_counts(groups)
+        groups_lbl = QLabel(); groups_lbl.setWordWrap(True)
+        groups_lbl.setStyleSheet("color:#333;")
+        if counts:
+            groups_lbl.setText("Groups: " + " · ".join(
+                f"{_n} ({_k})" for _n, _k in sorted(counts.items())))
+        else:
+            groups_lbl.setText("No named groups yet — gate + name some cells in "
+                               "Explore.")
+        lay.addWidget(groups_lbl)
+
+        # Template selector. "compare" is implemented; "correlate" is present but
+        # its controls are a disabled placeholder for the next task.
+        trow = QWidget(); tr = QHBoxLayout(trow); tr.setContentsMargins(0, 0, 0, 0)
+        tmpl_combo = QComboBox()
+        tmpl_combo.addItem("Compare two groups", "compare")
+        tmpl_combo.addItem("Correlate with a variable", "correlate")
+        tr.addWidget(QLabel("Ask:")); tr.addWidget(tmpl_combo)
+        tr.addStretch(1); lay.addWidget(trow)
+
+        # --- Compare row ---------------------------------------------------------
+        crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
+        groupA_combo = QComboBox(); groupB_combo = QComboBox()
+        _names = sorted(counts.keys())
+        for _n in _names:
+            groupA_combo.addItem(_n, _n); groupB_combo.addItem(_n, _n)
+        if groupB_combo.count() > 1:
+            groupB_combo.setCurrentIndex(1)   # default B to a different name
+        nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
+        nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000)
+        nperm_spin.setPrefix("N=")
+        alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
+        alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01)
+        alpha_spin.setValue(0.05); alpha_spin.setPrefix("α=")
+        corr_combo = QComboBox()
+        for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
+                         ("Raw p", "raw")):
+            corr_combo.addItem(_cn, _cd)
+        run_btn = QPushButton("Run")
+        save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
+        for _wd in (QLabel("A:"), groupA_combo, QLabel("B:"), groupB_combo,
+                    nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+            cr.addWidget(_wd)
+        cr.addStretch(1); lay.addWidget(crow)
+
+        # --- Correlate placeholder (disabled) -----------------------------------
+        corr_ph = QLabel("Correlate — coming next")
+        corr_ph.setStyleSheet("color:#999; font-style:italic;")
+        corr_ph.setVisible(False)
+        lay.addWidget(corr_ph)
+
+        status = QLabel("Pick two groups and press Run.")
+        status.setWordWrap(True); status.setStyleSheet("color:#333;")
+        lay.addWidget(status)
+
+        mean_plot = pg.PlotWidget()
+        mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+        mean_plot.addLegend()
+        diff_plot = pg.PlotWidget()
+        diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+        diff_plot.setXLink(mean_plot)
+        raw_diff_plot = pg.PlotWidget()
+        raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+        raw_diff_plot.setXLink(mean_plot)
+        lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+        lay.addWidget(raw_diff_plot, 1)
+
+        _last = {"payload": None}
+
+        def _on_template(*_a):
+            is_cmp = tmpl_combo.currentData() == "compare"
+            crow.setVisible(is_cmp)
+            corr_ph.setVisible(not is_cmp)
+            if is_cmp:
+                status.setText("Pick two groups and press Run.")
+            else:
+                status.setText("Correlate template is coming in a later update.")
+        tmpl_combo.currentIndexChanged.connect(_on_template)
+
+        def _ask_run_compare(*_a):
+            if spec is None:
+                status.setText("Load band results, then set groups in Explore.")
+                return
+            # Re-read groups fresh so the latest Explore gating is reflected.
+            grp = _explore_ops.get("get_groups", lambda: {})() or {}
+            nameA = groupA_combo.currentData() or groupA_combo.currentText()
+            nameB = groupB_combo.currentData() or groupB_combo.currentText()
+            if not nameA or not nameB or str(nameA) == str(nameB):
+                status.setText("Pick two DIFFERENT named groups (gate + name them "
+                               "in Explore).")
+                return
+            a_set = {int(c) for c, L in grp.items() if str(L) == str(nameA)}
+            b_set = {int(c) for c, L in grp.items() if str(L) == str(nameB)}
+            if not a_set or not b_set:
+                status.setText("Each group needs ≥1 named cell — gate + name some "
+                               "cells in Explore.")
+                return
+            ids_arr = np.asarray(ids)
+            in_a = np.array([int(c) in a_set for c in ids_arr])
+            in_b = np.array([int(c) in b_set for c in ids_arr])
+            keep = in_a | in_b
+            if in_a.sum() < 1 or in_b.sum() < 1:
+                status.setText("Each group needs ≥1 cell WITH spectra (check the "
+                               "gate/name labels).")
+                return
+            X = np.asarray(spec)[keep]; mask_b = in_b[keep]
+            wn_a = np.asarray(wn)
+            n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+            corr = corr_combo.currentData()
+            run_btn.setEnabled(False)
+            status.setText(f"Running {n_perm} permutations over {X.shape[1]} "
+                           "wavenumbers…")
+            QApplication.processEvents()
+            try:
+                res = _gsx.permutation_test(X, mask_b, n_perm=n_perm,
+                                            alpha=alpha, seed=0)
+                # CO-PRIMARY raw test — truly-raw per-cell spectra for the SAME
+                # cells from band_results, cropped to the identical preprocessed
+                # wavenumber window. (Crop logic copied from
+                # _build_group_stats_widget._run so the two paths are identical.)
+                res_raw = None; raw_X = None; raw_wn = None
+                st = _targeting_shared.get("state") or {}
+                br = st.get("band_results")
+                if br is not None:
+                    _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+                    _rows = [_id2row.get(int(c)) for c in ids_arr[keep]]
+                    if all(r is not None for r in _rows):
+                        raw_full = np.asarray(br.spectra)[_rows]
+                        raw_wn_full = np.asarray(br.wavenumbers)
+                        if raw_wn_full.size and wn_a.size:
+                            lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
+                            hi = int(np.searchsorted(raw_wn_full, wn_a.max(),
+                                                     side="right"))
+                            raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
+                        else:
+                            raw_X = raw_full; raw_wn = raw_wn_full
+                        res_raw = _gsx.permutation_test(raw_X, mask_b,
+                                                        n_perm=n_perm,
+                                                        alpha=alpha, seed=0)
+            except Exception as _e:
+                status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
+
+            # Draw: mean±std (blue A / red B), then the two co-primary diff plots via
+            # the shared _draw_diff_on / _gs_sig_mask helpers (no duplicated logic).
+            mean_plot.clear()
+            for _mask, _name, _col in ((~mask_b, str(nameA), (31, 119, 180)),
+                                       (mask_b, str(nameB), (214, 39, 40))):
+                m = X[_mask].mean(0); s = X[_mask].std(0)
+                up = mean_plot.plot(wn_a, m + s, pen=None)
+                dn = mean_plot.plot(wn_a, m - s, pen=None)
+                mean_plot.addItem(pg.FillBetweenItem(up, dn, brush=(*_col, 40)))
+                mean_plot.plot(wn_a, m, pen=pg.mkPen(_col, width=2), name=_name)
+            _draw_diff_on(diff_plot, wn_a, res.delta, _gs_sig_mask(res, corr),
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                          else None), Qt=Qt)
+            raw_diff_plot.clear()
+            if res_raw is not None and raw_wn is not None:
+                _draw_diff_on(raw_diff_plot, raw_wn, res_raw.delta,
+                              _gs_sig_mask(res_raw, corr),
+                              fwer_threshold=(res_raw.fwer_threshold
+                                              if corr == "fwer" else None), Qt=Qt)
+
+            sig = _gs_sig_mask(res, corr)
+            msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
+            if res_raw is not None:
+                sig_r = _gs_sig_mask(res_raw, corr)
+                msg += f" · Raw {int(np.sum(sig_r))} sig"
+                if raw_wn is not None and raw_wn.shape == wn_a.shape \
+                        and np.allclose(raw_wn, wn_a):
+                    msg += f" · agree on {int(np.sum(sig & sig_r))}"
+            status.setText(msg)
+            _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
+                                "wn": wn_a, "corr": corr, "alpha": alpha,
+                                "n_perm": n_perm, "template": "compare",
+                                "group_a": str(nameA), "group_b": str(nameB)}
+            save_btn.setEnabled(True); run_btn.setEnabled(True)
+
+        def _run(*_a):
+            if tmpl_combo.currentData() == "compare":
+                _ask_run_compare()
+        run_btn.clicked.connect(_run)
+        # Save wiring is a later task; for now enable-on-run + store the payload.
+        save_btn.clicked.connect(lambda: None)
+
+        if spec is None:
+            run_btn.setEnabled(False)
+            status.setText("Load band results, then set groups in Explore.")
+
+        _on_template()
+        return w
+
     # Setup-mode dock list: which docks belong to the Setup view. Mode
     # switching hides everything in this list and shows analysis docks
     # (and vice versa). Image canvas stays visible in both modes.
@@ -3751,6 +3976,7 @@ def main():
                 _phl.addWidget(_lbl0); _phl.addStretch(1)
                 return _ph
         tabs = QTabWidget(parent)
+        tabs.addTab(_build_ask_widget(ctx), "Ask")
         tabs.addTab(_build_clustering_widget(ctx), "Clustering")
         tabs.addTab(_build_heatmap_widget(ctx),    "Heatmap")
         tabs.addTab(_build_group_stats_widget(ctx), "Group Stats")

@@ -13,6 +13,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Results: new "Ask" tab with a Compare-two-groups template
+
+**Motivation.** The Group Stats tab is powerful but front-loads statistical choices
+(grouping mode, reference/other, correction, permutation count) before the user has
+framed a *question*. The new **Ask** tab — placed first in the Results analysis panel —
+lets the user pick a plain-language template ("Compare two groups") and auto-runs the
+appropriate test, lowering the barrier to a first result. This task ships only the
+Compare template; a Correlate template follows and is shown as a disabled placeholder.
+
+**What was implemented (`_build_ask_widget` in `src/napari_explorer.py`).**
+- A new first tab, "Ask", added to `_make_analysis_panel` ahead of Clustering.
+- A "Your groups" summary label (`live (131) · dead (340)`, or a hint to gate + name
+  cells in Explore), a template `QComboBox` (Compare enabled; Correlate a disabled
+  placeholder label), and a Compare control row: group-A / group-B name combos, `N=`
+  permutation count, `α=`, a correction combo (Max-stat FWER / Permutation-FDR / Raw p),
+  a **Run** button, and a **Save → session** button (enabled after a run; its wiring is
+  a later task, so it currently stores the result payload and is otherwise a no-op).
+- Three stacked, X-linked pyqtgraph plots: group mean ± std, Δ preprocessed, Δ raw.
+
+**Methodological decisions (these touch the quantitative result).**
+- **The Compare template reuses the exact co-primary permutation test that Group Stats
+  runs — no new statistics were written.** It calls the same
+  `group_stats.permutation_test(X, mask_b, n_perm, alpha, seed=0)` on the PREPROCESSED
+  spectra, and independently on the truly-RAW `band_results` spectra for the *same*
+  cells, then reports both as co-primary. Significance masks come from the shared
+  `_gs_sig_mask` helper and both difference curves are drawn by the shared
+  `_draw_diff_on` helper, so correction semantics (FWER / FDR / raw-p) are identical to
+  Group Stats by construction.
+- **The raw co-primary spectra are cropped to the identical wavenumber window** used by
+  the preprocessed test, via `np.searchsorted(raw_wn, wn.min())` … `searchsorted(…,
+  wn.max(), side="right")`. This crop is copied verbatim from
+  `_build_group_stats_widget._run` so the two tabs cover exactly the same wavenumbers and
+  the "agree on N" count is well-defined. As before, raw carries no 532 nm
+  stain-fluorescence artifact (the Fixable Blue stain is UV-excited), so it is a valid
+  headline result.
+- Groups are the user's **named** groups (`_explore_ops["get_groups"]()`), re-read fresh
+  on every Run so the latest Explore gating is used; A ≠ B and each group non-empty are
+  required before a test runs.
+- `seed=0` is fixed (identical to Group Stats) so a given group pair + N + α is
+  reproducible.
+
+**Verification.** `python -m py_compile src/napari_explorer.py` → COMPILE_OK; offscreen
+import (`QT_QPA_PLATFORM=offscreen python -c "import napari_explorer"`) → `import ok`.
+Reviewed the diff: the Ask tab is first, Compare re-uses the shared permutation test /
+significance / diff-plot helpers and the verbatim raw-window crop, and Correlate is a
+disabled placeholder. `_build_group_stats_widget` was not modified.
+
 ## 2026-07-05 — Explore: name Raman-scatter groups instead of fixed A/B
 
 **Motivation.** The Two-Band Scatter gating in the Explore panel previously froze a
