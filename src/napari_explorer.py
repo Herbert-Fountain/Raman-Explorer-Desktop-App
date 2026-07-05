@@ -3186,6 +3186,13 @@ def main():
         sensitivity check — the Fixable Blue stain is UV-excited, so raw carries no
         532 nm stain-fluorescence artifact and is a valid headline result."""
         import group_stats as _gsx
+        # These Qt widgets are NOT in this nested scope by default (siblings import
+        # them locally, e.g. the flat-field method combo) — import them here so the
+        # Group Stats tab actually builds. (Was a latent NameError masked until the
+        # analysis panel built far enough to reach this third tab.)
+        from qtpy.QtWidgets import (
+            QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QSpinBox,
+            QDoubleSpinBox, QCheckBox, QPushButton, QApplication)
         w = QWidget(); lay = QVBoxLayout(w)
         _gg = None if ctx is None else getattr(ctx, "gate_group", None)
 
