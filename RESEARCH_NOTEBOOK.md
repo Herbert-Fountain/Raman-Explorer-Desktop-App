@@ -13,6 +13,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Blank-based background subtraction (whole-analysis) + session counters
+
+**Motivation.** The acquisition collects *blank* points (bare substrate / media /
+instrument background) alongside the cells. The preprocessor applies a *mathematical*
+baseline, but subtracting the *measured* blank removes the real background directly. Herb
+wanted a one-click Explore toggle to apply that across the whole analysis, plus a running
+count of how much has been measured this session.
+
+**Methodological decision (affects the quantitative spectra).**
+- **What is subtracted:** the **mean of every collected blank sub-point spectrum**
+  (`background.mean_blank_spectrum`), in raw CCD counts, subtracted per-wavenumber from
+  each cell's raw spectrum (and each retained per-point spectrum) **before** the existing
+  preprocessing (baseline → Savitzky-Golay → L2). It is a *measured-background removal*,
+  complementary to — not a replacement for — the mathematical baseline fit.
+- **Scope:** the whole analysis. When the Explore toggle *"Subtract background (blanks)"*
+  is on, `build_art_from_merged` receives the mean-blank vector and every downstream
+  output — the selected-cell viewer, the heatmap, Group Stats, Ask, and the (auto-
+  recomputed) embeddings — is computed on background-subtracted spectra.
+- **Co-primary "raw" also subtracted** (Herb's call): Group Stats / Ask crop the truly-raw
+  `band_results.spectra`; when the toggle is on they subtract the identical mean blank from
+  that raw crop (and the sensitivity analysis's full raw), so the "raw" and "preprocessed"
+  reports stay consistent rather than differing by the background.
+- **Off by default;** the flag is saved in the session (the mean blank is recomputed
+  deterministically from the restored band results, so it is not itself stored). A figure's
+  provenance is therefore unambiguous: the session records whether it was applied.
+- **No blanks → no-op with a message.** Turning the toggle on with no blanks collected
+  reverts it and tells the user to acquire blank points; a rebuild with the flag on but no
+  blanks present computes `background = None` (unchanged spectra).
+
+**What was implemented.**
+- `src/background.py` (pure, 7 tests): `mean_blank_spectrum(point_spectra)` (mean over all
+  `("blank", i)` sub-points; None if none) and `subtract_background(spectra, background)`
+  (broadcast subtract; passthrough on None; raises on a wavenumber-length mismatch so a
+  wrong background can never silently mis-subtract).
+- `analysis_ingest.build_art_from_merged(..., background=None)` subtracts it before
+  preprocessing (2 tests; `background=None` is byte-identical to the prior behavior).
+- Explore: the toggle + a live **"Cells imaged: N · Cell spectra: M"** readout (cell
+  spectra only — blanks excluded — per Herb) beside "Show spectral viewer". Toggling forces
+  the (threaded) rebuild.
+- **Cache-consistency (important):** background subtraction changes the spectra but not the
+  `band_results_token`, so the build signature folds in a `bg=0/1` flag
+  (`art["built_from"] = "<token>|bg=<0/1>"`); `_maybe_autobuild` and the Results-reuse
+  token compare the composite, and the embedding fingerprint is content-based — so no cache
+  (autobuild / Results reuse / embeddings) serves stale, un-subtracted data.
+- The mean-blank vector is stashed in `_state["background_spectrum"]` for the co-primary
+  raw path; the flag persists in the session display manifest and is restored before the
+  autobuild applies it.
+
+**Verification.** 16 pure tests (`test_background`, `test_analysis_ingest`) pass;
+`py_compile` + offscreen import pass. GUI confirmation pending: toggle on with blanks →
+spectra shift and every tab updates; no blanks → message; counters track band loads;
+reload session → flag restored.
+
+---
+
 ## 2026-07-05 — "Refresh from current scan" keeps the Raman viewer (band-results aware)
 
 **Symptom (Herb).** Clicking Explore's "Refresh from current scan" while working with

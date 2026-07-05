@@ -3773,6 +3773,14 @@ def main():
                     if all(r is not None for r in _rows):
                         _raw_full = np.asarray(br.spectra)[_rows]
                         _raw_wn_full = np.asarray(br.wavenumbers)
+                        # Background subtraction (co-primary raw): subtract the SAME mean
+                        # blank the preprocessed path used, so raw + preprocessed stay
+                        # consistent. Applied to the full raw before the crop, so the
+                        # sensitivity analysis (which crops itself) is also subtracted.
+                        _bgv = st.get("background_spectrum")
+                        if _bgv is not None:
+                            import background as _bgx
+                            _raw_full = _bgx.subtract_background(_raw_full, _bgv)
                         # Restrict the raw co-primary test to the SAME wavenumber window
                         # the preprocessed test uses (preprocessing CROPS, not resamples,
                         # e.g. 370–3100), so the two results cover identical wavenumbers —
@@ -4125,6 +4133,10 @@ def main():
                     if all(r is not None for r in _rows):
                         raw_full = np.asarray(br.spectra)[_rows]
                         raw_wn_full = np.asarray(br.wavenumbers)
+                        _bgv = st.get("background_spectrum")   # co-primary raw subtract
+                        if _bgv is not None:
+                            import background as _bgx
+                            raw_full = _bgx.subtract_background(raw_full, _bgv)
                         if raw_wn_full.size and wn_a.size:
                             lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
                             hi = int(np.searchsorted(raw_wn_full, wn_a.max(),
@@ -4209,6 +4221,10 @@ def main():
                 if all(r is not None for r in _rows):
                     raw_full = np.asarray(br.spectra)[_rows]
                     raw_wn_full = np.asarray(br.wavenumbers)
+                    _bgv = st.get("background_spectrum")   # co-primary raw subtract
+                    if _bgv is not None:
+                        import background as _bgx
+                        raw_full = _bgx.subtract_background(raw_full, _bgv)
                     lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
                     hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
                     raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
@@ -9597,6 +9613,9 @@ def main():
                 "view_flip_h": bool(_state.get("view_flip_h")),
                 "view_flip_v": bool(_state.get("view_flip_v")),
                 "view_rot": int(_state.get("view_rot") or 0),
+                # Blank-based background subtraction toggle — the mean blank itself is
+                # recomputed from the restored band results, so only the flag is saved.
+                "subtract_background": bool(_state.get("subtract_background")),
                 # Focal Z-banding: save the tolerance, whether bands were computed,
                 # and the show-bands toggle so a reopened session brings the bands
                 # back (recomputed on load — deterministic) without a manual click.
@@ -10288,6 +10307,10 @@ def main():
                     _apply_view_flip()
                     _state["view_rot"] = int(_disp.get("view_rot", 0) or 0) % 360
                     _apply_view_rot()
+                    # Background-subtraction toggle — restored into _state before the
+                    # Explore autobuild, which applies it via the build signature.
+                    _state["subtract_background"] = bool(
+                        _disp.get("subtract_background", False))
                     _on_bc_target_changed()
                     _apply_bc()
                     _on_toggle_layers()
@@ -11281,7 +11304,56 @@ def main():
         chk_show_spec.setChecked(True)
         chk_show_spec.setToolTip("Show the selected-cell Raman spectrum plot. "
                                  "Auto-opens whenever Raman data is loaded.")
-        right_l.addWidget(chk_show_spec)
+        # Background-subtraction toggle + session counters, on the same row, to the
+        # right of "Show spectral viewer".
+        chk_subtract_bg = QCheckBox("Subtract background (blanks)")
+        chk_subtract_bg.setToolTip(
+            "Subtract the mean of the collected blank spectra from every cell "
+            "(measured-background removal) across the whole analysis.")
+        chk_subtract_bg.blockSignals(True)
+        chk_subtract_bg.setChecked(
+            bool((_targeting_shared.get("state") or {}).get("subtract_background")))
+        chk_subtract_bg.blockSignals(False)
+        lbl_counts = QLabel(""); lbl_counts.setStyleSheet("color:#555;")
+
+        def _update_counts():
+            """Live 'Cells imaged: N · Cell spectra: M' from the band results (blanks
+            excluded from the spectra count, per the design)."""
+            st = _targeting_shared.get("state") or {}
+            _br = st.get("band_results")
+            if _br is None:
+                lbl_counts.setText(""); return
+            _nc = int(_np.asarray(getattr(_br, "cell_ids", [])).size)
+            _ps = getattr(_br, "point_spectra", None) or {}
+            _ns = sum(len(_subs) for (_k, _cid), _subs in _ps.items() if _k == "cell")
+            lbl_counts.setText(f"Cells imaged: {_nc} · Cell spectra: {_ns}")
+
+        def _on_subtract_bg(_checked):
+            st = _targeting_shared.get("state") or {}
+            if _checked:
+                import background as _bgm
+                _br = st.get("band_results")
+                _mb = (_bgm.mean_blank_spectrum(getattr(_br, "point_spectra", None))
+                       if _br is not None else None)
+                if _mb is None:                    # nothing to subtract → revert + tell
+                    chk_subtract_bg.blockSignals(True)
+                    chk_subtract_bg.setChecked(False)
+                    chk_subtract_bg.blockSignals(False)
+                    lbl_status.setText("No blanks collected yet — acquire blank points "
+                                       "to enable background subtraction.")
+                    lbl_status.setStyleSheet("color:#b00;")
+                    return
+            st["subtract_background"] = bool(_checked)
+            _build_from_band_results()             # rebuild so all analysis reflects it
+        chk_subtract_bg.toggled.connect(_on_subtract_bg)
+
+        from qtpy.QtWidgets import QHBoxLayout as _QHB_sv, QWidget as _QW_sv
+        _sv_row = _QW_sv(); _sv_l = _QHB_sv(_sv_row)
+        _sv_l.setContentsMargins(0, 0, 0, 0)
+        _sv_l.addWidget(chk_show_spec); _sv_l.addWidget(chk_subtract_bg)
+        _sv_l.addStretch(1); _sv_l.addWidget(lbl_counts)
+        right_l.addWidget(_sv_row)
+        _update_counts()
         spec_lbl = QLabel("Selected-Cell Spectra")
         right_l.addWidget(spec_lbl)
         spec_plot = _pg.PlotWidget()
@@ -12729,7 +12801,11 @@ def main():
                 _build_busy["pending"] = True
                 return
             _build_busy["on"] = True
-            _token = st.get("band_results_token")
+            # Background subtraction changes the spectra but NOT band_results_token, so
+            # fold it into the build signature — else the Results-reuse / autobuild
+            # caches would serve stale (un-subtracted) data.
+            _bg_on = bool(st.get("subtract_background"))
+            _token = f"{st.get('band_results_token')}|bg={int(_bg_on)}"
             _umpp = st.get("um_per_px")
             _mcells = st.get("mosaic_cells") or []
             _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
@@ -12765,6 +12841,9 @@ def main():
                 art["point_spectra"] = out["point_spectra"]   # per-point retained
                 art["gate_group"] = out["gate_group"]
                 art["built_from"] = _token
+                # Stash the mean-blank vector (or None) so the co-primary RAW path in
+                # Group Stats / Ask subtracts the same background when the toggle is on.
+                st["background_spectrum"] = payload.get("background")
                 if payload["ch_fl"]:
                     art["fl"] = payload["fl"]; _sync_fl_combo(payload["ch_fl"])
                 else:
@@ -12783,6 +12862,7 @@ def main():
                     + (f"  ({_nu} id(s) not in this segmentation — skipped)"
                        if _nu else ""))
                 lbl_status.setStyleSheet("color: black;")
+                _update_counts()
                 # Spectra are ready → auto-compute UMAP/t-SNE in the background so
                 # the Clustering tab opens without a wait (no-op if already cached
                 # / in flight for this data).
@@ -12805,10 +12885,16 @@ def main():
                 # touch a widget or pyqtgraph item (runs on a worker thread when
                 # async). Returns the payload dict, or the Exception on failure.
                 try:
+                    import background as _bgm
                     _pre = preprocessor_from_config(cfg)
+                    # Mean blank (raw) subtracted before preprocessing when the toggle
+                    # is on; None (no blanks / off) is unchanged behavior.
+                    _bg = (_bgm.mean_blank_spectrum(res.point_spectra)
+                           if _bg_on else None)
                     out = _ai.build_art_from_merged(
                         res.cell_ids, res.wavenumbers, res.spectra,
-                        res.point_spectra, res.groups, labels, _umpp, _pre)
+                        res.point_spectra, res.groups, labels, _umpp, _pre,
+                        background=_bg)
                     H, W = int(bf.shape[0]), int(bf.shape[1])
                     ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
                     ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
@@ -12834,7 +12920,8 @@ def main():
                     else:
                         fl = {}
                     return {"out": out, "ov": ov, "lo": lo, "hi": hi, "ds": ds,
-                            "H": H, "W": W, "fl": fl, "ch_fl": _ch_fl}
+                            "H": H, "W": W, "fl": fl, "ch_fl": _ch_fl,
+                            "background": _bg}
                 except Exception as e:
                     return e
 
@@ -12859,8 +12946,13 @@ def main():
             Results-mode entry); the default is the responsive async build."""
             st = _targeting_shared.get("state") or {}
             if st.get("band_results") is not None:     # active source; wins over scan
-                if st.get("band_results_token") != art.get("built_from"):
+                # Composite signature includes the background-subtraction flag so a
+                # toggle (which changes the spectra, not the token) triggers a rebuild.
+                _expect = (f"{st.get('band_results_token')}"
+                           f"|bg={int(bool(st.get('subtract_background')))}")
+                if _expect != art.get("built_from"):
                     _build_from_band_results(sync=sync)
+                _update_counts()
                 return
             scan = st.get("scan_path")
             if scan:
