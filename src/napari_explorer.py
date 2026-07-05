@@ -3247,7 +3247,9 @@ def main():
             return plot
 
         # Results path: interactive + sortable. Rows can be ordered by a per-cell
-        # variable (fluorescence / area / band mean), with a side strip encoding it.
+        # variable (fluorescence / area / band mean), shown as a color strip pinned
+        # to the heatmap's left edge, with static (non-draggable) colorbars for both
+        # the sort variable and the Raman intensity.
         import heatmap_sort as _hms
         from qtpy.QtWidgets import (
             QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel as _QLabel,
@@ -3262,6 +3264,12 @@ def main():
         ids = np.asarray(ids)
         n_cells = int(img_data.shape[0])
         wn_min = float(wn.min()); wn_max = float(wn.max())
+        # Robust intensity range (1st–99th pct) so a rare bright peak doesn't wash
+        # the whole map to black; reordering rows never changes the value range, so
+        # this is computed once and held fixed.
+        _hlo, _hhi = (float(_x) for _x in np.percentile(img_data, [1, 99]))
+        if _hhi <= _hlo:
+            _hhi = _hlo + 1.0
 
         w = QWidget(); lay = QVBoxLayout(w)
         crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
@@ -3275,47 +3283,40 @@ def main():
         dir_btn = QPushButton("Most at top ▲")
         dir_btn.setCheckable(True); dir_btn.setChecked(True)
         dir_btn.setToolTip("Flip which end the highest values go to.")
+        reset_btn = QPushButton("Reset")
+        reset_btn.setToolTip("Back to acquisition order, most-at-top, and refit the "
+                             "view.")
+        status_lbl = _QLabel(""); status_lbl.setStyleSheet("color:#555;")
         cr.addWidget(_QLabel("Sort rows by:")); cr.addWidget(sort_combo)
-        cr.addWidget(dir_btn); cr.addStretch(1)
+        cr.addWidget(dir_btn); cr.addWidget(reset_btn)
+        cr.addStretch(1); cr.addWidget(status_lbl)
         lay.addWidget(crow)
 
-        prow = QWidget(); pr = QHBoxLayout(prow)
-        pr.setContentsMargins(0, 0, 0, 0); pr.setSpacing(2)
-        strip_plot = pg.PlotWidget()
-        # Wide enough for the thin per-cell color column PLUS its value colorbar.
-        strip_plot.setMaximumWidth(96); strip_plot.setMinimumWidth(96)
-        strip_plot.getViewBox().setMouseEnabled(x=False, y=False)
-        # Hide the strip's own axes: the heatmap's Y axis already shows the cell
-        # scale, and a tick column here would eat the whole width and hide the color.
-        strip_plot.hideAxis("bottom"); strip_plot.hideAxis("left")
-        strip_plot.getPlotItem().layout.setContentsMargins(2, 10, 0, 10)
-        strip_plot.setToolTip("Sort variable, per cell (viridis; scale at right).")
+        # One GraphicsLayout so the strip sits flush against the heatmap and both
+        # share the cell (Y) scale:  [Cell axis + strip] [heatmap] [intensity bar]
+        # [variable bar].
+        glw = pg.GraphicsLayoutWidget()
+        strip_p = glw.addPlot(row=0, col=0)
+        strip_p.setLabel("left", "Cell (in Raman area)", **_label_css)
+        strip_p.hideAxis("bottom")
+        strip_p.getViewBox().setMouseEnabled(x=False, y=False)
+        strip_p.setMenuEnabled(False)
         strip_img = pg.ImageItem(axisOrder="row-major")
-        strip_plot.addItem(strip_img)
+        strip_p.addItem(strip_img)
         strip_img.setImage(np.zeros((n_cells, 1), dtype=float), autoLevels=False)
-        try:                              # a colorbar giving the sort variable a scale
-            strip_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("viridis"))
-            strip_cbar.setImageItem(strip_img, insert_in=strip_plot.getPlotItem())
-        except Exception:
-            strip_cbar = None
-
-        heat_plot = pg.PlotWidget()
-        heat_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        heat_plot.setLabel("left",   "Cell (in Raman area)", **_label_css)
-        heat_plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
+        heat_p = glw.addPlot(row=0, col=1)
+        heat_p.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        heat_p.hideAxis("left")
         heat_img = pg.ImageItem(axisOrder="row-major")
-        heat_plot.addItem(heat_img)
+        heat_p.addItem(heat_img)
         heat_img.setImage(img_data, autoLevels=False)
-        # Fixed intensity levels (reordering rows never changes the value range) +
-        # a magma colorbar so the heatmap colors carry a numeric intensity scale.
-        _hlo = float(np.min(img_data)); _hhi = float(np.max(img_data))
-        if _hhi <= _hlo:
-            _hhi = _hlo + 1.0
+        strip_p.setYLink(heat_p)           # strip scrolls/zooms with the heatmap
+        # Static colorbars: plain labeled scales, no draggable contrast handles.
         try:
             heat_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("magma"),
-                                        label="Intensity (a.u.)")
-            heat_cbar.setImageItem(heat_img, insert_in=heat_plot.getPlotItem())
-            heat_cbar.setLevels((_hlo, _hhi))
+                                        label="Intensity (a.u.)", interactive=False)
+            heat_cbar.setImageItem(heat_img); heat_cbar.setLevels((_hlo, _hhi))
+            glw.addItem(heat_cbar, row=0, col=2)
         except Exception:
             heat_cbar = None
             try:
@@ -3323,9 +3324,17 @@ def main():
             except Exception:
                 pass
             heat_img.setLevels((_hlo, _hhi))
-        strip_plot.setYLink(heat_plot)     # strip scrolls/zooms with the heatmap
-        pr.addWidget(strip_plot); pr.addWidget(heat_plot, 1)
-        lay.addWidget(prow, 1)
+        try:
+            strip_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("viridis"),
+                                         interactive=False)
+            strip_cbar.setImageItem(strip_img)
+            glw.addItem(strip_cbar, row=0, col=3)
+        except Exception:
+            strip_cbar = None
+        _glay = glw.ci.layout
+        _glay.setColumnFixedWidth(0, 78)   # Cell axis + a ~30 px color strip
+        _glay.setColumnStretchFactor(1, 1)  # heatmap absorbs the remaining width
+        lay.addWidget(glw, 1)
 
         def _var_values(label):
             """Per-cell sort value aligned to the heatmap `ids` BY CELL ID (NaN
@@ -3352,6 +3361,11 @@ def main():
             by_id = {int(i): float(x) for i, x in zip(art_ids, src)}
             return np.array([by_id.get(int(c), np.nan) for c in ids], dtype=float)
 
+        def _set_strip_visible(vis):
+            strip_img.setVisible(vis)
+            if strip_cbar is not None:
+                strip_cbar.setVisible(vis)
+
         def _redraw(*_a):
             label = sort_combo.currentData()
             most_top = dir_btn.isChecked()
@@ -3359,14 +3373,14 @@ def main():
             v = _var_values(label)
             if v is None:
                 order = np.arange(n_cells)
-                heat_plot.setLabel("left", "Cell (in Raman area)", **_label_css)
-                strip_plot.setVisible(False)
+                strip_p.setLabel("left", "Cell (in Raman area)", **_label_css)
+                _set_strip_visible(False)
+                status_lbl.setText(f"{n_cells} cells · acquisition order")
             else:
                 order = _hms.heatmap_sort_order(v, most_at_top=most_top)
                 _arrow = "▲" if most_top else "▼"
-                heat_plot.setLabel(
-                    "left", f"Cell — sorted by {label} {_arrow}", **_label_css)
-                strip_plot.setVisible(True)
+                strip_p.setLabel("left", f"Cell — sorted {_arrow}", **_label_css)
+                _set_strip_visible(True)
                 _vs = v[order].astype(float)
                 _fin = np.isfinite(_vs)
                 if _fin.any():
@@ -3383,14 +3397,26 @@ def main():
                     strip_cbar.setLevels((_lo, _hi))
                 else:
                     strip_img.setLevels((_lo, _hi))
-                strip_plot.getViewBox().setXRange(0.0, 1.0, padding=0.0)
+                strip_p.getViewBox().setXRange(0.0, 1.0, padding=0.0)
+                _nmiss = int((~_fin).sum())
+                status_lbl.setText(
+                    f"{n_cells} cells · sorted by {label} {_arrow}"
+                    + (f" · {_nmiss} missing" if _nmiss else ""))
             heat_img.setImage(img_data[order], autoLevels=False)
             heat_img.setRect(wn_min, 0.0, wn_max - wn_min, float(n_cells))
-            heat_plot.getViewBox().setRange(
+            heat_p.getViewBox().setRange(
                 xRange=(wn_min, wn_max), yRange=(0, n_cells), padding=0.0)
+
+        def _reset(*_a):
+            sort_combo.blockSignals(True); sort_combo.setCurrentIndex(0)
+            sort_combo.blockSignals(False)
+            dir_btn.blockSignals(True); dir_btn.setChecked(True)
+            dir_btn.blockSignals(False)
+            _redraw()
 
         sort_combo.currentIndexChanged.connect(_redraw)
         dir_btn.toggled.connect(_redraw)
+        reset_btn.clicked.connect(_reset)
         _redraw()
         return w
 

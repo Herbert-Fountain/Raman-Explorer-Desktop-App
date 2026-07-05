@@ -13,6 +13,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-05 — Heatmap layout overhaul: strip flush to heatmap, static bars, Reset, contrast
+
+**Motivation.** Second interactive pass (Herb): the heatmap had gone dark, the colorbar
+level handles were confusing ("I don't get the sliders"), the strip was stranded far to
+the left of the heatmap, and there was no way to reset.
+
+**What changed (`_build_heatmap_widget`, Results path).**
+- **Contrast.** Intensity levels are now the **1st–99th percentile** of the data (held
+  fixed across reorders) instead of raw min–max. Raw min–max let a single bright peak set
+  the top of the scale and pushed the whole map to black; the percentile range restores
+  the vivid magma contrast.
+- **Static colorbars.** Both colorbars are now `interactive=False` — plain labeled scales
+  with **no draggable handles**. The handles were pyqtgraph level controls (drag to change
+  which value maps to darkest/brightest); they read as mysterious sliders, so they're gone.
+- **Layout.** Rebuilt on a single `GraphicsLayoutWidget` so the color strip sits **flush
+  against the heatmap's left edge** sharing the cell (Y) axis: `[Cell axis + strip] |
+  [heatmap] | [Intensity bar] | [variable bar]`. The long "sorted by …" text moved to a
+  status label in the control row (`N cells · sorted by <var> ▲ · M missing`), keeping the
+  strip narrow.
+- **Reset button** — returns to acquisition order, most-at-top, and refits the view.
+
+**No data change** — contrast, layout, and controls only; spectra and ordering math
+unchanged.
+
+**Verification.** `py_compile` + offscreen import pass; an offscreen replica of the full
+build→sort→acquisition→reset cycle runs clean (max cell lands at top, acquisition order is
+identity, percentile levels held). GUI confirmation of the rendered result pending.
+
+---
+
 ## 2026-07-05 — Heatmap follow-up: strip made visible + colorbars added
 
 **Motivation.** Interactive check (Herb) of the sortable heatmap: the sort-variable
