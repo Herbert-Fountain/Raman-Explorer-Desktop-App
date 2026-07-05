@@ -5581,7 +5581,11 @@ def main():
             if xy.shape[0] < 6:
                 return None, f"need >=6 focus-Z landmarks, have {xy.shape[0]}"
             try:
-                surf = _ffs(_np_fs.column_stack([xy, z]))
+                # Hand-typed landmark Z are DELIBERATE measurements — use all of
+                # them (outlier_k huge = no autofocus-style rejection, which would
+                # otherwise drop good points and shrink the trustworthy hull). A
+                # genuinely bad value shows up as a high RMS the user can see + fix.
+                surf = _ffs(_np_fs.column_stack([xy, z]), outlier_k=1e9)
             except Exception as _e:
                 return None, f"surface fit failed: {_e}"
             return surf, (f"surface: {surf.n_used}/{xy.shape[0]} landmarks used, "
@@ -5670,6 +5674,8 @@ def main():
                 "cell_ids": ids.tolist(), "cell_band": cell_band,
                 "band_cells": band_cells, "cells": cells,
             }
+            _state["band_field"] = None      # invalidate cached overlay field
+            _state["selected_band"] = None
             return True, (f"{plan.n_bands} bands · {note} · "
                           f"{len(plan.extrapolated_indices)} cells outside hull")
 
@@ -8466,10 +8472,13 @@ def main():
             [200, 180, 0], [120, 120, 120],
         ], dtype=_np.uint8)
 
-        def _build_band_overlay_rgba():
-            """RGBA (H,W,4) tinting each in-hull pixel by its focal-band colour;
-            Z-gaps (no cells) + out-of-hull left transparent; collected bands greyed.
-            Coarse grid + nearest-upsample. None if no band plan / no BF."""
+        def _ensure_band_field():
+            """Evaluate the coarse band-index field ONCE per plan and cache it in
+            _state['band_field']. The surface eval is the only expensive part;
+            recolouring on click/collect reuses this cache so it stays snappy."""
+            fld = _state.get("band_field")
+            if fld is not None:
+                return fld
             import numpy as _np_bo
             import focal_bands as _fbx
             from registration import apply_similarity as _apsim
@@ -8478,7 +8487,7 @@ def main():
             if bp is None or bf is None:
                 return None
             H, W = int(bf.shape[0]), int(bf.shape[1])
-            G = 256
+            G = 400
             mx, my = _np_bo.meshgrid(_np_bo.linspace(0, W - 1, G),
                                      _np_bo.linspace(0, H - 1, G))
             # image (col=x, row=y) -> stage via the same calibration the export uses
@@ -8486,10 +8495,25 @@ def main():
                          _np_bo.column_stack([mx.ravel(), my.ravel()]))
             idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
                                              bp["z0_um"], bp["n_raw_bins"])
+            fld = {"idx": idx, "inh": inh, "G": int(G), "W": W, "H": H}
+            _state["band_field"] = fld
+            return fld
+
+        def _build_band_overlay_rgba():
+            """Coarse (G,G,4) RGBA from the CACHED field + current highlight — pure
+            numpy, so clicking band-to-band is instant. Returns (rgba, (W, H)) for
+            setRect scaling, or (None, None)."""
+            import numpy as _np_bo
+            fld = _ensure_band_field()
+            bp = _state.get("band_plan")
+            if fld is None or bp is None:
+                return None, None
+            idx = fld["idx"]; inh = fld["inh"]; G = fld["G"]
             band_cells = bp["band_cells"]
             collected = _state.get("bands_collected") or set()
-            in_band = _np_bo.array([b in band_cells for b in idx])
-            is_coll = _np_bo.array([b in collected for b in idx])
+            _bc = _np_bo.array(sorted(band_cells.keys()) or [-1])
+            in_band = _np_bo.isin(idx, _bc)              # vectorised membership
+            is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
             rgba = _np_bo.zeros((idx.size, 4), dtype=_np_bo.uint8)
             live = inh & in_band & ~is_coll
             rgba[live, :3] = _BAND_PALETTE[idx[live] % len(_BAND_PALETTE)]
@@ -8497,26 +8521,26 @@ def main():
             grey = inh & in_band & is_coll
             rgba[grey] = _np_bo.array([150, 150, 150, 40], dtype=_np_bo.uint8)
             sel = _state.get("selected_band")
-            if sel is not None:                       # highlight the chosen band
-                _dim = live & (idx != int(sel))       # fade the rest
+            if sel is not None:                          # highlight the chosen band
+                _dim = live & (idx != int(sel))          # fade the rest
                 rgba[_dim, 3] = 45
                 _selm = inh & in_band & (idx == int(sel))
                 rgba[_selm, :3] = _BAND_PALETTE[int(sel) % len(_BAND_PALETTE)]
                 rgba[_selm, 3] = 210
-            rgba = rgba.reshape(G, G, 4)
-            yi = _np_bo.clip(_np_bo.arange(H) * G // max(H, 1), 0, G - 1)
-            xi = _np_bo.clip(_np_bo.arange(W) * G // max(W, 1), 0, G - 1)
-            return rgba[yi][:, xi]
+            return rgba.reshape(G, G, 4), (fld["W"], fld["H"])
 
         def _refresh_band_overlay():
             if not chk_show_bands.isChecked():
                 _band_overlay_item.setVisible(False)
                 return
-            rgba = _build_band_overlay_rgba()
+            rgba, wh = _build_band_overlay_rgba()
             if rgba is None:
                 _band_overlay_item.setVisible(False)
                 return
+            from qtpy.QtCore import QRectF as _QRectF_b
             _band_overlay_item.setImage(rgba, levels=(0, 255))
+            _band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(wh[0]),
+                                                 float(wh[1])))
             _band_overlay_item.setVisible(True)
 
         def _build_coverage_rgba(labels, measured, target, present):

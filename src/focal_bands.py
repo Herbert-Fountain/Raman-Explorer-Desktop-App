@@ -116,8 +116,14 @@ def band_index_field(grid_xy, surface, tolerance_um, z0_um, n_raw_bins):
         raise ValueError("n_raw_bins must be >= 1")
     width = 2.0 * tol
     xy = np.asarray(grid_xy, dtype=float).reshape(-1, 2)
-    z = np.array([float(surface.predict_one(float(x), float(y))) for x, y in xy])
-    inh = np.array([bool(surface.contains(float(x), float(y))) for x, y in xy])
+    _pm = getattr(surface, "predict_many", None)
+    _cm = getattr(surface, "contains_many", None)
+    if _pm is not None and _cm is not None:        # vectorised (real FocusSurface)
+        z = np.asarray(_pm(xy), dtype=float).reshape(-1)
+        inh = np.asarray(_cm(xy), dtype=bool).reshape(-1)
+    else:                                          # per-point fallback (test stubs)
+        z = np.array([float(surface.predict_one(float(x), float(y))) for x, y in xy])
+        inh = np.array([bool(surface.contains(float(x), float(y))) for x, y in xy])
     idx = np.floor((z - float(z0_um)) / width).astype(int)
     idx = np.clip(idx, 0, int(n_raw_bins) - 1)
     return idx, inh

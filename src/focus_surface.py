@@ -51,6 +51,20 @@ class FocusSurface:
             return False
         return bool(self._tri.find_simplex(np.array([[float(x), float(y)]]))[0] >= 0)
 
+    def predict_many(self, xy) -> np.ndarray:
+        """Predicted focus Z (µm) at many (x, y) at once — vectorised
+        (RBFInterpolator evaluates a whole (N,2) batch in one call)."""
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        return np.asarray(self._rbf(xy), dtype=float).reshape(-1)
+
+    def contains_many(self, xy) -> np.ndarray:
+        """Boolean mask over (N,2) points: inside the fit's convex hull —
+        vectorised (Delaunay.find_simplex handles a whole batch)."""
+        xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+        if self._tri is None:
+            return np.zeros(xy.shape[0], dtype=bool)
+        return self._tri.find_simplex(xy) >= 0
+
 
 def _loocv_rms(xy, z, smoothing) -> float:
     """Leave-one-out cross-validation RMS -- an honest reliability metric. The
