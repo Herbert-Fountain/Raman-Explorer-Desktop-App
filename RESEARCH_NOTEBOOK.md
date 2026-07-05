@@ -13,6 +13,54 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-04 — Sample-point preview cache (memoized + session-persisted)
+
+**Motivation.** The "Preview sample points" overlay recomputed every cell's
+in-cell Raman sample points from scratch on every toggle (show/hide, gate-colour,
+band-scope, Points/cell change), which is slow over thousands of cells and forced a
+loading spinner each time. The per-cell points are a deterministic pure function of
+the cell outline, centroid, and Points/cell, so they can be cached and even
+persisted — but only if the cache can never show points belonging to a *different*
+segmentation.
+
+**What.** New pure module `src/sample_pts_cache.py` (15 unit tests): memoizes the
+per-cell points keyed by `(N, cell_id)`, stores them **full-res** (so the display's
+÷overview-factor is irrelevant to the cache), evicts the least-recently-used N-layer
+beyond a small cap, and serializes/deserializes the current-N layer for the session
+bundle. `napari_explorer.py` routes the preview through the cache and persists it in
+the session manifest; first preview at a given Points/cell computes, every later
+toggle is a pure cache hit.
+
+**Methodological decisions (data-integrity relevant).**
+- **The cache must never display points from a stale segmentation.** Cell ids are
+  re-numbered 1..N on every segmentation, so a reused id could otherwise map to a
+  different cell's geometry. Guard: the in-memory cache is cleared **wholesale and
+  unconditionally** at the two — and only two — places the cell list is replaced
+  (re-segmentation and session load), independent of any display state. The preview
+  geometry itself is scope/colour/exclusion/zoom independent, so those never
+  invalidate (that is what makes the cache worthwhile).
+- **Persistence is validated by a segmentation signature.** The saved cache carries
+  a signature over each cell's id, centroid, area, exclusion, and full outline; on
+  restore it is reused only if the signature still matches the loaded segmentation,
+  else it is discarded and recomputed lazily. The signature rounds geometry to the
+  **same precision the session CSV persists** (centroid 1 dp, outline 2 dp) so the
+  save-time signature (over raw floats) equals the restore-time signature (over
+  CSV-truncated floats) — a coarser digest double-rounds and would reject ~every
+  reopened cache. It fails **safe** in every ambiguous case: a mismatch, a missing
+  blob, or malformed data all yield an empty cache (recompute), never wrong points.
+
+**Verification.** `src/test_sample_pts_cache.py` (pytest, 15 tests): signature
+determinism/order-independence, sensitivity to every geometry/exclusion edit,
+stability across the 2-decimal outline CSV round-trip, full-outline (not just
+endpoint) coverage, memoization (compute-once), N-keying, id-less bypass, LRU
+eviction, and serialize/deserialize round-trip + signature-guard rejection. The
+design and the napari wiring were each adversarially reviewed by agent workflows;
+the wiring review caught the outline-rounding mismatch above (persisted cache
+almost always rejected) and an LRU/FIFO eviction nit, both fixed here. GUI
+behaviour (OpenGL) is left for manual confirmation.
+
+---
+
 ## 2026-07-04 — Acquisition metadata + integration-time budget estimate
 
 **Motivation.** Before committing to a multi-band Raman run the operator needs to

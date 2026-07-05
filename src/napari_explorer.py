@@ -4792,7 +4792,8 @@ def main():
             "only. >1 spreads points across the cell (centre + radial spokes for "
             "compact cells, along the spine for spindly ones) so you can measure "
             "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
-        grp4_layout.addRow("Points/cell:", pts_per_cell_spin)
+        # NOTE: this spinner is added to the right-panel "Acquisition & time
+        # estimate" form (under Accumulations), not here — see that section.
 
         # Focal-plane XY tiling and the old "export as bands" checkbox are
         # superseded by the interactive focal Z-banding on the right panel
@@ -4908,6 +4909,22 @@ def main():
             "included cell (cyan). Recomputes when you change Points/cell or bands. "
             "Off = hidden.")
 
+        def _invalidate_sample_pts_cache():
+            """Drop all cached preview geometry. Call on any mosaic_cells swap
+            (re-segmentation or session load): cell ids are re-numbered from
+            scratch, so old cached points would be reused for new geometry."""
+            _state["sample_pts_cache"] = {}
+
+        def _cached_sample_points(cell, n):
+            """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
+            points keyed by (N, cell_id). First preview at a given N pays the
+            compute; every later toggle (exclude, gate colour, band scope, show/hide)
+            is a pure cache hit + the cheap ÷fac / brush re-apply."""
+            import sample_pts_cache as _spc
+            return _spc.cached_points(
+                _state.setdefault("sample_pts_cache", {}),
+                cell, n, _sample_points_for_cell)
+
         def _update_sample_preview(*_a):
             try:
                 if not chk_preview_pts.isChecked():
@@ -4956,7 +4973,7 @@ def main():
                     for _c in _cells:
                         _b = _brush_for(_gcol.get(
                             _cgroup.get(int(_c.get("id", -1))), (0, 220, 255)))
-                        for _x, _y in _sample_points_for_cell(_c, _n):
+                        for _x, _y in _cached_sample_points(_c, _n):
                             _xs.append(_x / _fac)
                             _ys.append(_y / _fac)
                             _brs.append(_b)
@@ -5025,19 +5042,67 @@ def main():
         accum_spin.setValue(1)
         accum_spin.setToolTip("Accumulations averaged per spot.")
         _acq_form.addRow("Accumulations:", accum_spin)
+        # Points/cell lives here (moved from the left "Pipeline parameters" group)
+        # so the spot-count driver sits right beside the time it drives. Same
+        # widget object → all its existing wiring (export, bands, preview) is intact.
+        _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         grp_acq_l.addLayout(_acq_form)
         lbl_acq_total = QLabel("Enter integration time to estimate.")
         lbl_acq_total.setWordWrap(True)
         lbl_acq_total.setStyleSheet("font-weight: bold;")
         grp_acq_l.addWidget(lbl_acq_total)
-        lbl_acq_bands = QLabel("")
-        lbl_acq_bands.setWordWrap(True)
-        lbl_acq_bands.setStyleSheet("font-family: monospace; color: #333;")
-        grp_acq_l.addWidget(lbl_acq_bands)
-        lbl_acq_sens = QLabel("")
-        lbl_acq_sens.setWordWrap(True)
-        lbl_acq_sens.setStyleSheet("font-family: monospace; color: #333;")
-        grp_acq_l.addWidget(lbl_acq_sens)
+
+        from qtpy.QtWidgets import (QTableWidget as _QTW, QTableWidgetItem as _QTWI,
+                                    QHeaderView as _QHV, QAbstractItemView as _QAIV)
+
+        def _acq_make_table(headers):
+            """A compact, read-only, non-scrolling results table. Sized to its
+            content by _acq_fit_table so the OUTER panel scrolls (no
+            scroll-inside-a-scroll), matching the band work list."""
+            t = _QTW(0, len(headers))
+            t.setHorizontalHeaderLabels(headers)
+            t.verticalHeader().setVisible(False)
+            t.setEditTriggers(_QAIV.NoEditTriggers)
+            t.setSelectionMode(_QAIV.NoSelection)
+            t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            t.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            t.horizontalHeader().setSectionResizeMode(_QHV.ResizeToContents)
+            t.horizontalHeader().setStretchLastSection(True)
+            t.setAlternatingRowColors(True)
+            return t
+
+        def _acq_fit_table(t):
+            # Uniform row height; use sizeHintForRow as a fallback because rowHeight
+            # can be 0 before the table is first laid out/shown.
+            _rows = t.rowCount()
+            _rh = t.rowHeight(0) or t.sizeHintForRow(0) or 24
+            t.setFixedHeight(t.horizontalHeader().height()
+                             + _rows * _rh + 2 * t.frameWidth() + 2)
+
+        def _acq_cell(t, r, c, text, *, bold=False, right=False):
+            it = _QTWI(str(text))
+            if bold:
+                _f = it.font(); _f.setBold(True); it.setFont(_f)
+            if right:
+                it.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                    | Qt.AlignmentFlag.AlignVCenter)
+            t.setItem(r, c, it)
+
+        # Per-band breakdown (proper table, sized to fit all bands).
+        tbl_acq_bands = _acq_make_table(["Band", "Z (µm)", "Cells", "Spots", "Time"])
+        grp_acq_l.addWidget(tbl_acq_bands)
+        lbl_acq_bands_note = QLabel("")          # shown in place of the empty table
+        lbl_acq_bands_note.setWordWrap(True)
+        lbl_acq_bands_note.setStyleSheet("color: gray;")
+        grp_acq_l.addWidget(lbl_acq_bands_note)
+
+        # Points/cell sensitivity (proper table; the current row is bold).
+        lbl_acq_sens_hdr = QLabel("Points/cell → whole-sample time:")
+        lbl_acq_sens_hdr.setStyleSheet("color: #333;")
+        grp_acq_l.addWidget(lbl_acq_sens_hdr)
+        tbl_acq_sens = _acq_make_table(["Points/cell", "Time"])
+        grp_acq_l.addWidget(tbl_acq_sens)
+
         lbl_acq_note = QLabel(
             "Spectrometer integration time only — excludes stage/readout/refocus "
             "overhead. Spots ≈ cells × points/cell.")
@@ -5072,45 +5137,63 @@ def main():
                 accum = int(accum_spin.value())
                 ppc = int(pts_per_cell_spin.value())
                 total_cells, bands = _acq_cells_and_bands()
+                tbl_acq_bands.setRowCount(0)
+                tbl_acq_sens.setRowCount(0)
                 if integ <= 0:
                     lbl_acq_total.setText("Enter integration time to estimate.")
-                    lbl_acq_bands.setText("")
-                    lbl_acq_sens.setText("")
+                    tbl_acq_bands.setVisible(False)
+                    lbl_acq_bands_note.setVisible(False)
+                    lbl_acq_sens_hdr.setVisible(False)
+                    tbl_acq_sens.setVisible(False)
                     return
                 tps = _at.time_per_spot_s(integ, accum)
                 if bands is not None:
                     est = _at.estimate(bands, ppc, integ, accum)
                     # "gated, in-hull" flags that this counts only the banded cells
-                    # (FL-gated + inside the landmark hull), which is a subset of
-                    # the pre-band "all included cells" total below.
+                    # (FL-gated + inside the landmark hull), a subset of the pre-band
+                    # "all included cells" total.
                     lbl_acq_total.setText(
                         f"Whole sample (gated, in-hull): {est.total_spots} spots × "
                         f"{tps:g} s → {_at.format_duration(est.total_seconds)}")
                     if est.per_band:
-                        _lines = ["Per band (set-Z · cells · spots · time):"]
-                        for _b in est.per_band:
-                            _lines.append(
-                                f"  b{_b.index}  z={_b.set_z_um:+.1f}µm  "
-                                f"{_b.n_cells}c  {_b.n_spots}sp  "
-                                f"{_at.format_duration(_b.seconds)}")
-                        lbl_acq_bands.setText("\n".join(_lines))
+                        tbl_acq_bands.setRowCount(len(est.per_band))
+                        for _r, _b in enumerate(est.per_band):
+                            _acq_cell(tbl_acq_bands, _r, 0, f"b{_b.index}")
+                            _acq_cell(tbl_acq_bands, _r, 1,
+                                      f"{_b.set_z_um:+.1f}", right=True)
+                            _acq_cell(tbl_acq_bands, _r, 2, _b.n_cells, right=True)
+                            _acq_cell(tbl_acq_bands, _r, 3, _b.n_spots, right=True)
+                            _acq_cell(tbl_acq_bands, _r, 4,
+                                      _at.format_duration(_b.seconds), right=True)
+                        _acq_fit_table(tbl_acq_bands)
+                        tbl_acq_bands.setVisible(True)
+                        lbl_acq_bands_note.setVisible(False)
                     else:
-                        lbl_acq_bands.setText("(no cells in the band plan)")
+                        tbl_acq_bands.setVisible(False)
+                        lbl_acq_bands_note.setText("(no cells in the band plan)")
+                        lbl_acq_bands_note.setVisible(True)
                 else:
                     _sec = _at.total_seconds(total_cells, ppc, integ, accum)
                     lbl_acq_total.setText(
                         f"Whole sample (all {total_cells} included cells): "
                         f"{total_cells * ppc} spots × {tps:g} s → "
                         f"{_at.format_duration(_sec)}")
-                    lbl_acq_bands.setText(
+                    tbl_acq_bands.setVisible(False)
+                    lbl_acq_bands_note.setText(
                         "Compute bands to gate + get the per-band breakdown "
                         "(the total then counts only gated, in-hull cells).")
+                    lbl_acq_bands_note.setVisible(True)
+                # sensitivity table (always, once integration is set)
                 _sens = _at.sensitivity(total_cells, [1, 2, 3, 5, 10], integ, accum)
-                _sl = ["Points/cell → whole-sample time:"]
-                for _p, _s in _sens:
-                    _mark = "  ← current" if _p == ppc else ""
-                    _sl.append(f"  {_p:>2} → {_at.format_duration(_s)}{_mark}")
-                lbl_acq_sens.setText("\n".join(_sl))
+                tbl_acq_sens.setRowCount(len(_sens))
+                for _r, (_p, _s) in enumerate(_sens):
+                    _cur = (_p == ppc)
+                    _acq_cell(tbl_acq_sens, _r, 0, _p, bold=_cur, right=True)
+                    _acq_cell(tbl_acq_sens, _r, 1,
+                              _at.format_duration(_s), bold=_cur, right=True)
+                _acq_fit_table(tbl_acq_sens)
+                lbl_acq_sens_hdr.setVisible(True)
+                tbl_acq_sens.setVisible(True)
             except Exception as _e:
                 print(f"[acq-time] estimate failed: {_e}", flush=True)
 
@@ -7127,6 +7210,7 @@ def main():
 
             def _finish_ok(cells):
                 _state["mosaic_cells"] = cells
+                _invalidate_sample_pts_cache()   # ids re-numbered → old points stale
                 # New cell IDs → manual excludes are gone, but the spatial gates
                 # (include/exclude polygons) still apply; re-derive them.
                 _recompute_spatial_gates()
@@ -7890,6 +7974,10 @@ def main():
             else:
                 _fl_path = None
 
+            import sample_pts_cache as _spc_s
+            _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig
+                _state.get("sample_pts_cache") or {},
+                int(pts_per_cell_spin.value()), _state.get("mosaic_cells"))
             display_manifest = {
                 "bf_visible": bool(tgl_bf.isChecked()),
                 "fl_visible": bool(tgl_fl.isChecked()),
@@ -7907,6 +7995,9 @@ def main():
                 "focal_band_tolerance_um": float(band_tol_spin.value()),
                 "focal_bands_computed": _state.get("band_plan") is not None,
                 "show_bands": bool(chk_show_bands.isChecked()),
+                # Sample-point preview cache (current-N layer only, signature-tagged)
+                # so a reopened session shows the preview without recomputing it.
+                "sample_pts_cache": _sample_pts_blob,
                 # band lifecycle + acquisition timeline (for tracking assembly time)
                 "bands_exported": sorted(
                     int(i) for i in (_state.get("bands_exported") or set())),
@@ -8379,6 +8470,11 @@ def main():
             # 10. Segmentation cells
             if bundle.get("cells") is not None:
                 _state["mosaic_cells"] = bundle["cells"]
+                # UNCONDITIONAL: clear the in-memory preview cache the instant the
+                # cell list is replaced, independent of whether a display manifest
+                # exists — otherwise a session with no "display" block would reuse
+                # the previous session's points against these (id-reused) cells.
+                _invalidate_sample_pts_cache()
                 try:
                     _show_mosaic_cells()
                 except Exception:
@@ -8432,6 +8528,17 @@ def main():
 
             # 15. Display settings
             _disp = manifest.get("display") or {}
+            # Sample-point preview cache: repopulate ONLY if the persisted geometry
+            # still matches the loaded segmentation (deserialize guards by signature
+            # and returns {} on absence / mismatch / malformed data → lazy recompute,
+            # never wrong points). mosaic_cells was set + the cache cleared in step 10.
+            try:
+                import sample_pts_cache as _spc_r
+                _state["sample_pts_cache"] = _spc_r.deserialize(
+                    _disp.get("sample_pts_cache"), _state.get("mosaic_cells"))
+            except Exception as _spce:
+                print(f"[session] sample-pts cache restore skipped: {_spce}",
+                      flush=True)
             if _disp:
                 try:
                     _bcv = _disp.get("bc") or {}
