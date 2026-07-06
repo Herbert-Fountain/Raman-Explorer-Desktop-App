@@ -4106,6 +4106,7 @@ def main():
         tmpl_combo = QComboBox()
         tmpl_combo.addItem("Compare two groups", "compare")
         tmpl_combo.addItem("Correlate with a variable", "correlate")
+        tmpl_combo.addItem("Nuclear vs cytoplasm", "nuc_cyt")
         tr.addWidget(QLabel("Ask:")); tr.addWidget(tmpl_combo)
         tr.addStretch(1); lay.addWidget(trow)
 
@@ -4220,9 +4221,12 @@ def main():
         _last = {"payload": None}
 
         def _on_template(*_a):
-            is_cmp = tmpl_combo.currentData() == "compare"
+            _mode = tmpl_combo.currentData()
+            is_cmp = _mode == "compare"
+            is_nuc = _mode == "nuc_cyt"
             crow.setVisible(is_cmp)
-            korow.setVisible(not is_cmp)
+            korow.setVisible(_mode == "correlate")
+            raw_diff_plot.setVisible(not is_nuc)   # no raw per-point axis
             header.setText(""); wn_note.setText("")   # clear stale interpretation
             means_lbl.setText(""); means_box.setVisible(False)
             # Relabel the diff plots for the active template's meaning.
@@ -4231,6 +4235,12 @@ def main():
                 diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
                 raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
                 status.setText("Pick two groups and press Run.")
+            elif is_nuc:
+                mean_plot.setLabel("left", "Region mean (nuclear/cytoplasm)",
+                                   **_label_css)
+                diff_plot.setLabel("left", "Δ = nuclear − cytoplasm", **_label_css)
+                status.setText("Press Run to compare nuclear vs cytoplasm "
+                               "(needs a nucleus mask + per-point spectra).")
             else:
                 mean_plot.setLabel("left", "(no group means for correlation)",
                                    **_label_css)
@@ -4581,9 +4591,70 @@ def main():
             means_lbl.setText("  ".join(_cparts))
             means_box.setVisible(True)
 
+        def _ask_run_nuc_cyt(*_a):
+            import nucleus_points as _ncp
+            st = _targeting_shared.get("state") or {}
+            mask = st.get("nucleus_mask")
+            if mask is None:
+                status.setText("Segment nuclei first (Targeting Setup → "
+                               "Segment nuclei), then Run.")
+                save_btn.setEnabled(False); return
+            psp = _explore_ops.get("get_point_spectra", lambda: None)() or {}
+            if not psp:
+                status.setText("No per-point spectra — import banded results first.")
+                save_btn.setEnabled(False); return
+            art = _explore_ops.get("get_art", lambda: None)() or {}
+            wn = np.asarray(art.get("wn"), dtype=float)
+            cells = st.get("mosaic_cells") or []
+            cells_by_id = {int(c["id"]): c for c in cells
+                           if c.get("id") is not None}
+            positions = _ncp.reconstruct_point_positions(cells_by_id, psp)
+            labels = _ncp.label_points(positions, mask)
+            deltas, cell_ids, counts = _ncp.paired_cell_deltas(psp, labels)
+            if len(cell_ids) < 2:
+                status.setText("Not enough cells with BOTH a nuclear and a "
+                               f"cytoplasm point (need ≥2; have {len(cell_ids)}).")
+                save_btn.setEnabled(False); return
+            n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+            corr = corr_combo.currentData()
+            res = _gsx.paired_permutation_test(deltas, n_perm=n_perm,
+                                               alpha=alpha, seed=0)
+            nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
+            mean_plot.clear()
+            if nm.size:
+                mean_plot.plot(wn, nm, pen=pg.mkPen((200, 30, 200), width=2),
+                               name="nuclear")
+            if cm.size:
+                mean_plot.plot(wn, cm, pen=pg.mkPen((0, 170, 200), width=2),
+                               name="cytoplasm")
+            sig = _gs_sig_mask(res, corr)
+            _draw_diff_on(diff_plot, wn, res.delta, sig,
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                          else None), Qt=Qt)
+            n_sig = int(np.asarray(sig).sum())
+            header.setText(f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
+                           f"{n_sig} significant wavenumber(s) ({str(corr).upper()}).")
+            status.setText(
+                f"{counts['n_paired_cells']} cells paired · "
+                f"{counts['n_nuclear_points']} nuclear pts · "
+                f"{counts['n_cytoplasm_points']} cytoplasm pts · "
+                f"{counts['n_excluded_cells']} cells excluded (single-region).")
+            # Overlay the labeled points on the Targeting Setup BF (cross-scope).
+            disp = [(positions[k][0], positions[k][1], labels[k])
+                    for k in positions if k in labels]
+            _targeting_shared.get("show_nucleus_points", lambda *_a: None)(disp)
+            _last["payload"] = {"template": "nuc_cyt", "res": res,
+                                "wn": wn, "n_perm": n_perm, "alpha": alpha,
+                                "corr": corr, "counts": counts,
+                                "cell_ids": list(cell_ids)}
+            save_btn.setEnabled(True)
+
         def _run(*_a):
-            if tmpl_combo.currentData() == "correlate":
+            _m = tmpl_combo.currentData()
+            if _m == "correlate":
                 _ask_run_correlate()
+            elif _m == "nuc_cyt":
+                _ask_run_nuc_cyt()
             else:
                 _ask_run_compare()
         run_btn.clicked.connect(_run)
