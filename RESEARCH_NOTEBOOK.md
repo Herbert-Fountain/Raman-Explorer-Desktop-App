@@ -76,6 +76,18 @@ timing issue that can't be reproduced headlessly, so it needs Herb's real-world
 confirmation (leave the app idle until the monitor sleeps, return → panels should repaint
 clean). If any ghosting survives, a manual "refresh display" action is the fallback.
 
+**Follow-up (2026-07-06) — it recurred, so strengthened + added a guaranteed escape hatch.**
+The doubled/ghosted Explore panels came back after an idle period despite the broadened
+triggers, so three changes: (1) `_full_repaint` now toggles `setUpdatesEnabled(False/True)`
+on the window + central widget BEFORE `repaint()` — a plain repaint can just blit the stale
+backing store, whereas the toggle marks the whole tree dirty so it is truly re-rendered;
+(2) added `Resize` + `Move` to the window-level triggers (a monitor wake often resizes/moves
+the window, leaving the old frame) and a SECOND repaint pass ~300 ms after the trigger (the
+window can re-expose in stages); (3) added a **guaranteed manual F5 "refresh display"**
+shortcut (`QShortcut`) that force-repaints immediately — so if a ghost ever slips past the
+automatic triggers the user clears it with one key. F5 also diagnoses the failure mode: if
+it clears the ghost, it is a stale-buffer paint issue (not a leaked duplicate widget).
+
 ---
 
 ## 2026-07-06 — Explore two-band scatter: smooth again at ~2000 cells (brush caching)

@@ -370,28 +370,34 @@ def main():
         # we force pixels (repainting mid-resize would just leave a new stale frame).
         _repaint_timer = _RTimer(); _repaint_timer.setSingleShot(True)
         _repaint_timer.setInterval(60)
+        # A SECOND, later pass: a monitor wake / DPI change can re-expose the window in
+        # stages, so a single 60 ms repaint can land while it is still settling and leave
+        # the ghost. Repainting again ~300 ms later catches that.
+        _repaint_timer2 = _RTimer(); _repaint_timer2.setSingleShot(True)
+        _repaint_timer2.setInterval(300)
 
         def _full_repaint():
-            # SYNCHRONOUS full repaint over any stale backing store left after the
-            # monitor slept, the session locked, or a minimize / alt-tab return.
-            # update() can be coalesced away and never reaches the child QGraphicsView /
-            # QScrollArea viewports (pyqtgraph is useOpenGL=False, so each viewport keeps
-            # its own raster backing store), so repaint() forces real pixels.
+            # Force a full, SYNCHRONOUS re-render over any stale backing store left after
+            # the monitor slept, the session locked, the window moved between monitors, or
+            # a minimize / alt-tab return — which can leave DOUBLED / GHOSTED panels. A
+            # plain repaint() can just blit the stale buffer, so toggle updates-enabled
+            # first (marks the whole widget tree dirty → truly re-rendered), THEN repaint
+            # the window, the central widget, every scroll/graphics viewport, and the
+            # vispy canvas. (pyqtgraph is useOpenGL=False → each viewport keeps its own
+            # raster backing store, so the viewports are repainted explicitly.)
             try:
                 _qtw = viewer.window._qt_window
+                _qtw.setUpdatesEnabled(False); _qtw.setUpdatesEnabled(True)
                 _qtw.repaint()
                 cw = _qtw.centralWidget()
                 if cw is not None:
+                    cw.setUpdatesEnabled(False); cw.setUpdatesEnabled(True)
                     cw.repaint()
-                # BF image + all plots are pyqtgraph GraphicsViews and the panels are
-                # QScrollAreas — both QAbstractScrollArea; repaint every viewport under
-                # the whole window (incl. docks) to clear stale/ghosted traces.
                 for _sa in _qtw.findChildren(_RScroll):
                     try:
                         _sa.viewport().repaint()
                     except Exception:
                         pass
-                # napari's vispy canvas keeps its own GL surface — nudge it too.
                 try:
                     viewer.window.qt_viewer.canvas.native.update()
                 except Exception:
@@ -399,20 +405,24 @@ def main():
             except Exception:
                 pass
         _repaint_timer.timeout.connect(_full_repaint)
+        _repaint_timer2.timeout.connect(_full_repaint)
 
         def _kick_repaint():
             try:
-                _repaint_timer.start()
+                _repaint_timer.start(); _repaint_timer2.start()
             except Exception:
                 pass
 
-        # Window-level: minimize→restore, alt-tab activate, show.
+        # Window-level triggers: minimize→restore, alt-tab activate, show, AND geometry
+        # changes (resize / move — the case where a monitor wake resizes/moves the window
+        # and leaves the old frame behind, i.e. the doubled panels).
         class _RepaintOnWake(_RObject):
             def eventFilter(self, obj, ev):
                 try:
                     if ev.type() in (_REvent.Type.WindowActivate,
                                      _REvent.Type.WindowStateChange,
-                                     _REvent.Type.Show):
+                                     _REvent.Type.Show, _REvent.Type.Resize,
+                                     _REvent.Type.Move):
                         _kick_repaint()
                 except Exception:
                     pass
@@ -442,6 +452,21 @@ def main():
 
         _repaint_on_expose = _RepaintOnExpose()
         _RApp.instance().installEventFilter(_repaint_on_expose)
+
+        # GUARANTEED manual escape hatch: F5 forces the full repaint immediately, so if a
+        # ghost/double ever slips past every automatic trigger the user can clear it with
+        # one key. (Also a diagnostic: if F5 clears it, it's a stale-buffer paint issue.)
+        try:
+            from qtpy.QtGui import QKeySequence
+            try:
+                from qtpy.QtGui import QShortcut          # Qt6 / PySide6
+            except Exception:
+                from qtpy.QtWidgets import QShortcut      # older bindings
+            _refresh_shortcut = QShortcut(QKeySequence("F5"),
+                                          viewer.window._qt_window)
+            _refresh_shortcut.activated.connect(_full_repaint)
+        except Exception:
+            pass
     except Exception as _exc:
         print(f"[repaint] wake filter install failed: {_exc}", flush=True)
 
