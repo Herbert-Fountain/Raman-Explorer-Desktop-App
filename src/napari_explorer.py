@@ -10019,6 +10019,20 @@ def main():
                     return _lb.getvalue()
                 _add("labels.npz", _produce_labels, _lab_h, stored=True,
                      copyforward=True)
+            # nucleus mask (bool): same copy-forward win as labels — hash cheap,
+            # savez_compressed only when it actually changed.
+            if data.get("nucleus_mask") is not None:
+                _nm = _np.ascontiguousarray(data["nucleus_mask"])
+                _nm_h = _hashlib.sha256(
+                    _nm.tobytes() + repr(_nm.shape).encode()
+                    + repr(_nm.dtype).encode()).hexdigest()
+
+                def _produce_nucleus(_m=_nm):
+                    _mb = _io.BytesIO()
+                    _np.savez_compressed(_mb, nucleus_mask=_m)
+                    return _mb.getvalue()
+                _add("nucleus_mask.npz", _produce_nucleus, _nm_h, stored=True,
+                     copyforward=True)
             # Text/CSV → always fresh (cheap; DEFLATE compresses text well).
             if data.get("point_list_path"):
                 _add("point_list.csv",
@@ -10348,6 +10362,7 @@ def main():
                 "bf_path": bf_path, "bf_stored": bf_stored,
                 "fl_path": _fl_path, "fl_stored": fl_stored,
                 "labels": _state.get("labels"),
+                "nucleus_mask": _state.get("nucleus_mask"),
                 "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
                 "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
                 "exclusions_log_path": (_exclusions_log_path()
@@ -10473,6 +10488,16 @@ def main():
                             bundle["labels"] = _np.load(_buf)["labels"]
                     except Exception as _e:
                         print(f"[session] labels read skipped: {_e}", flush=True)
+
+                # Nucleus mask (optional).
+                bundle["nucleus_mask"] = None
+                if "nucleus_mask.npz" in names:
+                    try:
+                        with _io.BytesIO(z.read("nucleus_mask.npz")) as _nbuf:
+                            bundle["nucleus_mask"] = _np.load(_nbuf)["nucleus_mask"]
+                    except Exception as _ne:
+                        print(f"[session] nucleus_mask read skipped: {_ne}",
+                              flush=True)
 
                 # Point list + scan: extract to temp files (read on disk later).
                 bundle["point_list_path"] = None
@@ -10739,6 +10764,16 @@ def main():
             # 5. Labels
             if bundle.get("labels") is not None:
                 _state["labels"] = bundle["labels"]
+
+            # 5b. Nucleus mask (optional) — restore + redraw overlay.
+            if bundle.get("nucleus_mask") is not None:
+                _state["nucleus_mask"] = bundle["nucleus_mask"]
+                try:
+                    _show_nucleus_overlay(_state["nucleus_mask"])
+                    _nucleus_overlay_item.setVisible(chk_show_nuclei.isChecked())
+                except Exception as _nre:
+                    print(f"[session] nucleus overlay redraw skipped: {_nre}",
+                          flush=True)
 
             # 6. Point list (path only; no stale overlay — gate workflow draws its own)
             if bundle.get("point_list_path"):
