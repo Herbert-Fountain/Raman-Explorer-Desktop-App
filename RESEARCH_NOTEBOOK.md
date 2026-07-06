@@ -78,6 +78,38 @@ clean). If any ghosting survives, a manual "refresh display" action is the fallb
 
 ---
 
+## 2026-07-06 — Explore two-band scatter: smooth again at ~2000 cells (brush caching)
+
+**Motivation.** With ~2000 cells the Explore two-band scatter (and dragging the FL threshold
+line, selecting, gating) had become noticeably less smooth.
+
+**Root cause (measured, not guessed).** An offscreen micro-benchmark of the 2000-point
+scatter isolated the cost: rebuilding the per-point colors — `_point_brushes` called
+`pg.mkBrush(...)` once per cell — cost **~6.7 ms of pure Python per refresh**, larger than
+the ~3.5 ms repaint itself. Every FL-threshold-line drag fires `sigPositionChanged` →
+`_recompute_scatter` on *each* pixel (the code comment even called the recolor "cheap"), so
+each drag pixel rebuilt 2000 QBrush objects → ~10 ms/pixel → visible lag. The benchmark also
+showed per-point brushes cost ~1.2 ms/frame in paint vs a single brush, and that a cached
+brush lookup is ~0.08 ms (≈ 80× cheaper than fresh `mkBrush`).
+
+**What changed.** (1) `_point_brushes` now reuses one `QBrush` object per distinct color via
+a small cache (`_brush` helper) — colors are stable (base grey/green, per-group colors, red
+= selected), so the cache stays tiny and pyqtgraph's symbol atlas dedupes on it. Recolor
+cost drops ~6.7 ms → ~0.08 ms per refresh. (2) `antialias=False` on the `_scat` cloud (the
+8-px dots look the same; line plots keep the global antialias) trims per-frame paint so
+pan/zoom stays smooth. No debounce was needed — the recompute is now light enough to stay
+live during a threshold drag.
+
+**Methodological note.** None — rendering performance only; identical data, colors, and
+positions. No change to any analysis.
+
+**Verification.** Micro-benchmark quantified each lever (brush build 6.7→0.08 ms; single vs
+per-point paint 2.3 vs 3.5 ms). `py_compile` + offscreen import clean; full suite run.
+Needs Herb's interactive confirmation (drag the threshold, pan/zoom the scatter with ~2000
+cells → smooth).
+
+---
+
 ## 2026-07-05 — Second real crash found + fixed: numba/colorama init on the UMAP worker thread
 
 **The crash (second one captured in `logs/crash.log`, session 17:53).** A `Fatal Python
