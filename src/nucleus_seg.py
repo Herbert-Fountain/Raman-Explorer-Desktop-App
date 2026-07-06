@@ -86,3 +86,115 @@ def points_in_mask(points_xy, mask):
     out = np.zeros(len(pts), dtype=bool)
     out[inb] = np.asarray(mask, dtype=bool)[y[inb], x[inb]]
     return out
+
+
+# --------------------------------------------------------------------------
+# Model layer (aiSEGcell — optional dependency, imported lazily)
+# --------------------------------------------------------------------------
+# ETH Research Collection bitstream for the aiSEGcell nucleus checkpoint
+# (~158 MB, best-f1-epoch377-step239651.ckpt).
+CHECKPOINT_URL = (
+    "https://www.research-collection.ethz.ch/server/api/core/bitstreams/"
+    "44277865-5ac5-49e6-909a-7bc2e85fee93/content"
+)
+# A truncated download or an HTML error page is far smaller than the real
+# 158 MB checkpoint; reject anything under this floor.
+CHECKPOINT_MIN_BYTES = 100_000_000
+
+
+def aisegcell_available():
+    """True iff aiSEGcell and torch can be found, without importing them
+    (cheap: no torch load). Never raises."""
+    import importlib.util
+    try:
+        return all(importlib.util.find_spec(m) is not None
+                   for m in ("aisegcell", "torch"))
+    except Exception:
+        return False
+
+
+def default_checkpoint_path():
+    """Per-user cache location for the nucleus checkpoint."""
+    return (Path.home() / ".raman_cell_explorer" / "models"
+            / "aisegcell_nucleus.ckpt")
+
+
+def download_checkpoint(dest, url=CHECKPOINT_URL, progress=None):
+    """Download the checkpoint to ``dest`` atomically.
+
+    Writes to a ``.part`` sibling, verifies the size floor, then os.replace()s
+    into place so a failed download never leaves a corrupt checkpoint.
+    ``progress`` (if given) is called with a 0..1 fraction. Returns ``dest``.
+    """
+    import os
+    import urllib.request
+
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "raman-cell-explorer"})
+    with urllib.request.urlopen(req) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        with open(tmp, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                if progress and total:
+                    progress(got / total)
+    size = tmp.stat().st_size
+    if size < CHECKPOINT_MIN_BYTES:
+        tmp.unlink(missing_ok=True)
+        raise IOError(
+            f"Downloaded checkpoint is only {size} bytes (< "
+            f"{CHECKPOINT_MIN_BYTES}); download failed or URL changed."
+        )
+    os.replace(tmp, dest)
+    return dest
+
+
+def segment_nuclei_bf(img, checkpoint, device=None, tile=1024, overlap=128,
+                      lo=0.5, hi=99.5, progress=None):
+    """Segment nuclei from a brightfield image -> boolean (H, W) mask.
+
+    Imports torch/aiSEGcell INSIDE the function (optional dependency; raises
+    ImportError if absent, for the caller to handle). Normalizes with
+    ``normalize_bf`` (native resolution — rescaling hurt in the sweep), runs
+    aiSEGcell's LitUnet on each tile with the model's own /255 transform and a
+    0.5 probability threshold, then stitches the tiles. Each tile is padded up
+    to a multiple of 32 for the U-Net and cropped back before stitching.
+    ``progress`` (if given) is called with a 0..1 fraction after each tile.
+    Safe to call from a worker thread (numpy + torch only, no Qt).
+    """
+    import torch
+    from aisegcell.models.unet import LitUnet
+
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    u8 = normalize_bf(img, lo, hi)
+    H, W = u8.shape[:2]
+    model = LitUnet.load_from_checkpoint(
+        str(checkpoint), map_location=device).eval().to(device)
+    coords = tile_coords((H, W), tile=tile, overlap=overlap)
+
+    masks = []
+    m = 32
+    with torch.no_grad():
+        for i, (y0, x0, y1, x1) in enumerate(coords):
+            crop = u8[y0:y1, x0:x1]
+            ph, pw = crop.shape
+            H2 = ((ph + m - 1) // m) * m
+            W2 = ((pw + m - 1) // m) * m
+            padded = np.zeros((H2, W2), dtype=np.float32)
+            padded[:ph, :pw] = crop.astype(np.float32)
+            t = torch.from_numpy(padded[None, None]).to(device) / 255.0
+            out = model(t)
+            prob = out[0, 0, :ph, :pw].cpu().numpy()
+            masks.append(prob >= 0.5)
+            if progress:
+                progress((i + 1) / len(coords))
+    return stitch(masks, coords, (H, W))

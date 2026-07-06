@@ -1,4 +1,8 @@
+from pathlib import Path
+
 import numpy as np
+
+import nucleus_seg
 from nucleus_seg import normalize_bf, tile_coords, stitch, points_in_mask
 
 
@@ -98,3 +102,15 @@ def test_points_in_mask_empty():
     got = points_in_mask(np.zeros((0, 2)), mask)
     assert got.shape == (0,)
     assert got.dtype == bool
+
+
+# ---- model layer ----
+def test_default_checkpoint_path_shape():
+    p = nucleus_seg.default_checkpoint_path()
+    assert isinstance(p, Path)
+    assert p.name == "aisegcell_nucleus.ckpt"
+
+
+def test_aisegcell_available_returns_bool():
+    # Never raises regardless of whether aiSEGcell is installed.
+    assert isinstance(nucleus_seg.aisegcell_available(), bool)
