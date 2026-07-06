@@ -11774,12 +11774,22 @@ def main():
             for i in measured:                      # measured (overrides above)
                 if 0 < i <= maxL:
                     status[i] = 1
+            # Excluded cells (override everything): manual click-exclude = purple,
+            # any other exclusion (region / outside-include / out-of-bounds) = grey.
+            for _c in (_state.get("mosaic_cells") or []):
+                if not _c.get("excluded"):
+                    continue
+                _cid = int(_c.get("id", 0))
+                if 0 < _cid <= maxL:
+                    status[_cid] = 4 if _c.get("excl_reason") == "manual" else 5
             status[0] = 0
             colors = _np.array([
                 [0, 0, 0, 0],          # 0 background — transparent
                 [0, 180, 0, 110],      # 1 measured — green
                 [224, 40, 40, 110],    # 2 remaining — red
                 [150, 150, 150, 60],   # 3 not targeted — gray
+                [170, 40, 220, 120],   # 4 manually excluded — purple
+                [150, 150, 150, 120],  # 5 auto excluded — grey
             ], dtype=_np.uint8)
             return colors[status[lab]]
 
