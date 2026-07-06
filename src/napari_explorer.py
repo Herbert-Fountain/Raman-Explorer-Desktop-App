@@ -7328,7 +7328,7 @@ def main():
                     return
                 _state["nucleus_mask"] = res
                 _show_nucleus_overlay(res)
-                _nucleus_overlay_item.setVisible(chk_show_nuclei.isChecked())
+                _apply_layer_display()
                 frac_nuc = 100.0 * float(res.sum()) / float(max(1, res.size))
                 _nuc_status.setText(
                     f"Done — {frac_nuc:.1f}% of the image is nuclear.")
@@ -7362,23 +7362,24 @@ def main():
 
         def _refresh_nucleus_points(disp=None):
             """Draw the acquired points colored by nuclear/cytoplasm on the BF.
-            `disp` is a list of (x_full, y_full, label) in full-res BF pixels;
-            when given it replaces the stored set. Coords are ÷overview_factor to
-            match _sample_pts_item / the green centroids. Called cross-scope by
-            the Ask 'Nuclear vs cytoplasm' run via _targeting_shared."""
+            Colors, dot size, and visibility come from the Display-layers settings
+            (raman_points). Coords are ÷overview_factor to match the sample-point
+            preview / centroids."""
+            import layer_display as _lds
             if disp is not None:
                 _state["nucleus_point_disp"] = list(disp)
             d = _state.get("nucleus_point_disp") or []
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            _bn = _pg_setup.mkBrush(230, 30, 230, 220)    # nuclear = magenta
-            _bc = _pg_setup.mkBrush(0, 190, 210, 220)     # cytoplasm = cyan
+            rp = (_state.get("layer_display") or _lds.default_settings())["raman_points"]
+            _bn = _pg_setup.mkBrush(*rp["color_nuclear"], 220)     # nuclear
+            _bc = _pg_setup.mkBrush(*rp["color_cytoplasm"], 220)   # cytoplasm
             _xs, _ys, _brs = [], [], []
             for _x, _y, _lab in d:
                 _xs.append(float(_x) / fac); _ys.append(float(_y) / fac)
                 _brs.append(_bn if _lab == "nuclear" else _bc)
-            _nucleus_points_item.setData(_xs, _ys, brush=_brs)
-            _nucleus_points_item.setVisible(
-                chk_show_nuc_points.isChecked() and bool(d))
+            _nucleus_points_item.setData(_xs, _ys, brush=_brs,
+                                         size=int(rp["size"]))
+            _nucleus_points_item.setVisible(bool(rp["visible"]) and bool(d))
 
         chk_show_nuc_points.toggled.connect(lambda *_a: _refresh_nucleus_points())
         _targeting_shared["show_nucleus_points"] = _refresh_nucleus_points
@@ -10915,7 +10916,7 @@ def main():
                 _state["nucleus_mask"] = bundle["nucleus_mask"]
                 try:
                     _show_nucleus_overlay(_state["nucleus_mask"])
-                    _nucleus_overlay_item.setVisible(chk_show_nuclei.isChecked())
+                    _apply_layer_display()
                 except Exception as _nre:
                     print(f"[session] nucleus overlay redraw skipped: {_nre}",
                           flush=True)
