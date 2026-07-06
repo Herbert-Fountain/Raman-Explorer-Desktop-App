@@ -108,6 +108,17 @@ per-point paint 2.3 vs 3.5 ms). `py_compile` + offscreen import clean; full suit
 Needs Herb's interactive confirmation (drag the threshold, pan/zoom the scatter with ~2000
 cells → smooth).
 
+**Follow-up (same day) — the FL-threshold drag specifically.** A second benchmark isolated
+the post-fix costs: pure pan/zoom repaint 1.9 ms (fine), a full `setData` refresh 3.4 ms,
+recolor-only 2.9 ms. But `_apply_threshold(False)` also ran on EVERY drag pixel and, beyond
+the recolor, rebuilt the FL-gate-config dict (`_write_fl_gate_config`) and refreshed the
+export summary (`_refresh_export_summary`) — non-visual work with no per-pixel benefit. Two
+changes: (1) those two calls now run only on RELEASE (`finalize`), not per pixel; (2) the
+live recolor is THROTTLED to ~60 fps (a 16 ms single-shot timer coalesces the
+`sigPositionChanged` burst; the line still follows the cursor natively; the full split — BF
+recolor, groups, gate config — applies once on `sigPositionChangeFinished`). So dragging the
+threshold on ~2000 cells can no longer pile recolors up behind the cursor.
+
 ---
 
 ## 2026-07-05 — Second real crash found + fixed: numba/colorama init on the UMAP worker thread

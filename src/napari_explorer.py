@@ -12794,9 +12794,12 @@ def main():
                 f"{nneg} {neg_name_w.text().strip() or 'negative'}  /  "
                 f"{npos} {pos_name_w.text().strip() or 'positive'}   "
                 f"(line = {t:.1f})")
-            _write_fl_gate_config(t)
-            _refresh_export_summary()
             if finalize:                             # expensive BF recolor
+                # Persist the gate config + refresh the export summary only on RELEASE.
+                # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
+                # for no visible benefit — only the final threshold matters.
+                _write_fl_gate_config(t)
+                _refresh_export_summary()
                 _set_selection_outline(set())        # clear any single-cell outline
                 # Persist the split as named groups so the BF fills / group tools
                 # reflect the neg/pos names the user typed. Only finite-FL cells are
@@ -13010,8 +13013,18 @@ def main():
 
         # FL threshold gate wiring (cell mode). Live recolor on drag; the heavy
         # BF outline + a final config write happen when the drag finishes.
-        _thr_line.sigPositionChanged.connect(lambda: _apply_threshold(False))
-        _thr_line.sigPositionChangeFinished.connect(lambda: _apply_threshold(True))
+        # Throttle the live recolor to ~60 fps while dragging the threshold line: coalesce
+        # the rapid sigPositionChanged bursts so the scatter recolor can't pile up behind
+        # the cursor on a big cell set (the line itself follows the cursor natively). The
+        # full split (BF recolor, gate config, groups) is applied once on release.
+        from qtpy.QtCore import QTimer as _QT_thr
+        _thr_throttle = _QT_thr(); _thr_throttle.setSingleShot(True)
+        _thr_throttle.setInterval(16)
+        _thr_throttle.timeout.connect(lambda: _apply_threshold(False))
+        _thr_line.sigPositionChanged.connect(
+            lambda: None if _thr_throttle.isActive() else _thr_throttle.start())
+        _thr_line.sigPositionChangeFinished.connect(
+            lambda: (_thr_throttle.stop(), _apply_threshold(True)))
         fl_combo.currentTextChanged.connect(
             lambda _=None: (_recompute_scatter(), _position_threshold()))
 
