@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Display-layer controls (mask-editing sub-project A)
+
+**Motivation.** Segmentation needs manual review/correction; the first step is letting the
+user control how each highlight layer draws and persist those choices. This is sub-project A
+of a three-part effort (A display controls → B manual cell editing → C manual nucleus editing).
+
+**What was implemented.** A "Display layers" panel (Cells / Nuclei sections) giving per-layer
+toggle + opacity + color/thickness/size over the five Targeting-canvas highlight layers (cell
+fills, outlines, centroids, nucleus overlay, Raman points), backed by a pure validated settings
+model (`src/layer_display.py`) persisted as `layer_display.json`. The coverage overlay was
+extended into a unified per-cell status fill (measured=green, remaining=red, manually
+excluded=purple, auto-excluded=grey). The nucleus overlay now renders as a contour
+(`skimage.measure.find_contours`, adjustable thickness) plus its translucent fill. The three
+pre-existing show-checkboxes were consolidated (reparented) into the panel as the single source
+of truth, with a panel-resync so restored settings update the controls too.
+
+**Methodological decisions.** These are display-only — no quantitative Raman/statistics output
+changes. Opacity is a `setOpacity` dimmer (100% = the prior look), so no scientific rendering
+is altered. Excluded-cell fill colors mirror the existing purple(manual)/grey(auto) exclusion
+semantics. The nucleus contour is extracted from the same boolean mask that drives the
+analysis; it is a visualization only.
+
+**Verification.** `src/test_layer_display.py` (defaults shape, opacity/thickness/size clamps,
+color validation, unknown-key drops, JSON round-trip) — 5 tests pass; full suite green apart
+from the pre-existing headless-OpenGL dock errors. GUI checked by `py_compile` + static scope
+checks on `_show_nucleus_overlay` / `_apply_layer_display` / the session-restore refs, plus a
+manual smoke test (toggle/opacity/color/thickness/size on each layer; excluded cells fill
+purple/grey; nucleus contour draws; save/reopen round-trip).
+
+---
+
 ## 2026-07-06 — Nuclear-vs-cytoplasm Raman (Phase 2)
 
 **Motivation.** Phase 1 produces a brightfield nucleus mask. Phase 2 uses it to label
