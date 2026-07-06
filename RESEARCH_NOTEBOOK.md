@@ -13,6 +13,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Brightfield nucleus segmentation (aiSEGcell), Phase 1
+
+**Motivation.** The app segmented whole *cells* (Cellpose) but had no way to find
+*nuclei* without a DAPI channel; our data is brightfield-only. A validated test on
+Session 20 showed aiSEGcell — a U-Net trained on brightfield→nucleus pairs — recovers
+nuclei from label-free brightfield where generalist models (SAM/µSAM, stock Cellpose)
+return whole cells. This is the enabling step for later splitting Raman spectra into
+nuclear vs cytoplasmic (Phase 2).
+
+**What was implemented.** A new pure module `src/nucleus_seg.py` (percentile
+normalization, overlap tiling, mask stitching, point-in-mask) plus an import-guarded
+aiSEGcell wrapper `segment_nuclei_bf` and checkpoint download/cache helpers. A "Segment
+nuclei (brightfield, aiSEGcell)" section was added to the Targeting Setup panel next to
+"Segment cells": it runs segmentation tiled on a background thread, renders the result as
+a translucent magenta pyqtgraph overlay (the same overview-RGBA + `setRect` mechanism as
+the cell-coverage and focal-band overlays, so pan/zoom never re-downsamples a gigapixel
+RGBA), stores the mask in `_state["nucleus_mask"]`, and saves/restores it in the session
+zip as `nucleus_mask.npz` (hash-gated copy-forward, exactly like `labels.npz`). aiSEGcell
+is an OPTIONAL dependency — when it is absent the button is disabled with an install hint
+and the rest of the app is unaffected.
+
+**Methodological decisions (affect the data).**
+- **Contrast normalization = p0.5–99.5 percentile stretch to 8-bit.** This scored best in
+  a contrast/scale sweep (per-cell recall 52%→63%); it is the fixed default so nucleus
+  masks are reproducible across images.
+- **Native resolution, no rescaling.** Rescaling the brightfield before the model hurt
+  recall in the sweep, so tiles are fed at native pixel scale (1024-px tiles, 128-px
+  overlap; each padded to a multiple of 32 for the U-Net and cropped back).
+- **Probability threshold 0.5**, aiSEGcell's own `/255` input transform, and logical OR on
+  tile overlaps (a nucleus found in either overlapping tile is kept).
+- The mask labels *pixels*; per-Raman-point nuclear/cytoplasm assignment is deliberately
+  deferred to Phase 2 (the pure `points_in_mask` helper lands now but is not yet wired to
+  the acquired point list).
+
+**Verification.** `src/test_nucleus_seg.py` covers the pure logic — normalization rails +
+outlier clipping + degenerate (constant-image) guard; full tiling coverage of a
+non-multiple-size image with fixed-size interior tiles; stitch round-trip and overlap-OR;
+point-in-mask inside/outside/out-of-bounds/boundary — 12 tests pass. The full suite is
+302 passed (the 10 `test_targeting_docks.py` errors are a pre-existing headless-OpenGL
+context failure, present identically at the pre-feature commit, unrelated to this change).
+The GUI free-variable scope was checked statically (every name the new handler/overlay
+references resolves on the real closure chain). Model wiring was validated earlier against
+the Session-20 tile (aiSEGcell finds nuclei at cell centres); the interactive
+segment→overlay→toggle and save/reopen-session round-trip are Herb's manual smoke tests
+(the 158 MB checkpoint is already seeded at the default cache path). A pre-feature session
+still loads — `nucleus_mask.npz` is simply absent and the mask stays `None`.
+
+---
+
 ## 2026-07-05 — Blanks vanished on session reload ("No blanks collected") — npz round-trip dropped them
 
 **Motivation.** Herb collected blank points but the Explore panel reported "No blanks
