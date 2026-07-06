@@ -11854,6 +11854,142 @@ def main():
             _xs, _ys = _nucleus_contour_xy(mask)
             _nucleus_outline_item.setData(_xs, _ys)
 
+        # ---- Display layers panel (Sub-project A) --------------------------------
+        import layer_display as _lds
+        _state.setdefault("layer_display", _lds.default_settings())
+        _ld_resyncers = []
+
+        def _apply_layer_display():
+            """Push _state['layer_display'] onto every controlled item. Single source
+            of truth for visibility/opacity/color/thickness/size of the five layers."""
+            ld = _state.get("layer_display") or _lds.default_settings()
+            cf = ld["cell_fills"]
+            _coverage_item.setOpacity(float(cf["opacity"]))
+            _coverage_item.setVisible(bool(cf["visible"]))
+            co = ld["cell_outlines"]; _wid = float(co["thickness"])
+            _mosaic_outlines_item.setPen(_pg_setup.mkPen(tuple(co["color"]), width=_wid))
+            _mosaic_excl_outlines_item.setPen(_pg_setup.mkPen(_EXCL_PURPLE, width=_wid))
+            _mosaic_region_outlines_item.setPen(_pg_setup.mkPen(_REGION_GREY, width=_wid))
+            for _it in (_mosaic_outlines_item, _mosaic_excl_outlines_item,
+                        _mosaic_region_outlines_item):
+                _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
+            cc = ld["cell_centroids"]
+            _mosaic_cells_item.setBrush(_pg_setup.mkBrush(*cc["color"], 180))
+            _mosaic_cells_item.setSize(int(cc["size"]))
+            _mosaic_cells_item.setOpacity(float(cc["opacity"]))
+            _mosaic_cells_item.setVisible(bool(cc["visible"]))
+            no = ld["nucleus_overlay"]
+            _have = _state.get("nucleus_mask") is not None
+            if _have:
+                _nucleus_overlay_item.setImage(
+                    _build_nucleus_rgba(_state["nucleus_mask"], color=tuple(no["color"])))
+            _nucleus_overlay_item.setOpacity(float(no["opacity"]))
+            _nucleus_overlay_item.setVisible(bool(no["visible"]) and _have)
+            _nucleus_outline_item.setPen(
+                _pg_setup.mkPen(tuple(no["color"]), width=float(no["thickness"])))
+            _nucleus_outline_item.setOpacity(float(no["opacity"]))
+            _nucleus_outline_item.setVisible(bool(no["visible"]) and _have)
+            _refresh_nucleus_points()   # colors/size/visibility from raman_points
+
+        def _resync_layer_panel():
+            """Set every panel control from _state['layer_display'] (after a restore)."""
+            for _f in _ld_resyncers:
+                try:
+                    _f()
+                except Exception:
+                    pass
+
+        def _mk_color_btn(layer, field):
+            from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
+            from qtpy.QtGui import QColor as _QColor
+            btn = _QPB(); btn.setFixedWidth(28)
+
+            def _paint():
+                c = _state["layer_display"][layer][field]
+                btn.setStyleSheet(
+                    f"background-color: rgb({c[0]},{c[1]},{c[2]}); border:1px solid #555;")
+            _paint(); _ld_resyncers.append(_paint)
+
+            def _pick():
+                c = _state["layer_display"][layer][field]
+                col = _QCD.getColor(_QColor(c[0], c[1], c[2]), central, "Layer color")
+                if col.isValid():
+                    _state["layer_display"][layer][field] = [col.red(), col.green(),
+                                                             col.blue()]
+                    _paint(); _apply_layer_display()
+            btn.clicked.connect(_pick)
+            return btn
+
+        def _mk_slider(layer, field, lo, hi, scale):
+            from qtpy.QtWidgets import QSlider as _QSl
+            from qtpy.QtCore import Qt as _QtS
+            sld = _QSl(_QtS.Orientation.Horizontal)
+            sld.setRange(lo, hi); sld.setFixedWidth(90)
+
+            def _resync():
+                cur = _state["layer_display"][layer][field]
+                sld.blockSignals(True)
+                sld.setValue(int(round(cur / scale)))
+                sld.blockSignals(False)
+            _resync(); _ld_resyncers.append(_resync)
+
+            def _changed(v):
+                _state["layer_display"][layer][field] = (
+                    v * scale if scale != 1 else int(v))
+                _apply_layer_display()
+            sld.valueChanged.connect(_changed)
+            return sld
+
+        def _mk_row(parent_layout, layer, label, chk, controls):
+            from qtpy.QtWidgets import (QWidget as _QW, QHBoxLayout as _QHB,
+                                        QLabel as _QL, QCheckBox as _QChk)
+            row = _QW(); h = _QHB(row); h.setContentsMargins(0, 0, 0, 0)
+            if chk is None:
+                chk = _QChk()
+                chk.setChecked(bool(_state["layer_display"][layer]["visible"]))
+            h.addWidget(chk)
+
+            def _on_vis(on):
+                _state["layer_display"][layer]["visible"] = bool(on)
+                _apply_layer_display()
+            chk.toggled.connect(_on_vis)
+
+            def _resync_chk(_c=chk, _lyr=layer):
+                _c.blockSignals(True)
+                _c.setChecked(bool(_state["layer_display"][_lyr]["visible"]))
+                _c.blockSignals(False)
+            _ld_resyncers.append(_resync_chk)
+            h.addWidget(_QL(label)); h.addStretch(1)
+            for c in controls:
+                h.addWidget(c)
+            parent_layout.addWidget(row)
+            return chk
+
+        grp_ld = QGroupBox("Display layers")
+        _ld_l = QVBoxLayout(grp_ld)
+        _ld_l.addWidget(QLabel("<b>Cells</b>"))
+        _mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
+                [QLabel("opacity"), _mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
+        _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
+                [QLabel("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
+                 QLabel("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
+                 _mk_color_btn("cell_outlines", "color")])
+        _mk_row(_ld_l, "cell_centroids", "Centroids", None,
+                [QLabel("op"), _mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
+                 QLabel("size"), _mk_slider("cell_centroids", "size", 1, 40, 1),
+                 _mk_color_btn("cell_centroids", "color")])
+        _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
+        _mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
+                [QLabel("op"), _mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
+                 QLabel("thick"), _mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
+                 _mk_color_btn("nucleus_overlay", "color")])
+        _mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
+                [QLabel("size"), _mk_slider("raman_points", "size", 1, 40, 1),
+                 _mk_color_btn("raman_points", "color_nuclear"),
+                 _mk_color_btn("raman_points", "color_cytoplasm")])
+        left_layout.addWidget(grp_ld)
+        _apply_layer_display()
+
         def _apply_scan_from_path(path):
             """Classify + render coverage for the scan file at `path`. Shared by
             the 'Load Raman scan file' button and session-load. Returns True on
