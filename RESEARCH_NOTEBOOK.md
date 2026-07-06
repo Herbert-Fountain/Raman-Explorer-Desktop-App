@@ -13,6 +13,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Nuclear-vs-cytoplasm Raman (Phase 2)
+
+**Motivation.** Phase 1 produces a brightfield nucleus mask. Phase 2 uses it to label
+each acquired Raman point nuclear or cytoplasm by its spatial position and test whether
+the nuclear Raman signal differs from the cytoplasmic signal — a within-cell subcellular
+comparison over the point-resolved spectra we already collect, retroactively and going
+forward.
+
+**What was implemented.** A new pure module `src/nucleus_points.py` reconstructs each
+acquired point's full-resolution brightfield position (the deterministic acquisition
+sampler, `cell_sampling.points_for_outline`, with N inferred per cell as max(sub_idx)+1),
+labels it against the nucleus mask (`nucleus_seg.points_in_mask`), and builds per-cell
+nuclear − cytoplasm mean-spectra differences. `group_stats.paired_permutation_test` runs a
+within-cell paired sign-flip permutation test. A new "Nuclear vs cytoplasm" template in the
+Ask tab runs it and renders the Δ plus the pooled region means; the acquired points are
+overlaid on the Targeting Setup brightfield colored by region (magenta = nuclear,
+cyan = cytoplasm), toggleable.
+
+**Methodological decisions (affect the data).**
+- **Within-cell paired test, one cell = one independent unit.** Points inside a cell are
+  correlated, so we do NOT pool all nuclear vs all cytoplasm points (that would
+  pseudo-replicate and inflate significance). Instead each cell contributes one paired
+  difference `mean(nuclear) − mean(cytoplasm)`, tested by sign-flip permutation. Only cells
+  with ≥1 point in BOTH regions contribute; single-region cells are excluded and counted.
+- **Sign convention Δ = nuclear − cytoplasm** (green = higher in the nucleus, red = higher
+  in the cytoplasm).
+- **Same corrections as the per-cell test** — max-stat FWER and permutation-FDR (the
+  FWER/FDR finalize step is now a shared `_finalize` helper used by both tests).
+- Preprocessed per-point spectra are used (the same preprocessing as the per-cell means);
+  a raw co-primary per-point axis is intentionally deferred.
+- Positions are reconstructed in the full-resolution brightfield frame — the same frame as
+  the nucleus mask — so no overview-factor conversion enters the labeling (only display,
+  where points are drawn ÷overview_factor to match the existing preview scatter).
+
+**Verification.** `src/test_nucleus_points.py` (reconstruction reproduces the sampler;
+labeling inside/outside/out-of-bounds; paired-delta excludes single-region cells and counts
+points; pooled means) and new `src/test_group_stats.py` cases (paired test flags a planted
+per-cell bump under FWER, stays quiet on symmetric null Δ, seed-deterministic) pass — 17
+pure-logic tests green; the `_finalize` refactor leaves the existing per-cell permutation
+tests green. GUI wiring was checked by `py_compile` + a static free-variable scope check on
+both new closures (every referenced name resolves on the real closure chain). The interactive
+Run → diff/means/counts, the Targeting-Setup point overlay + toggle, and a save/reopen
+round-trip are Herb's manual smoke tests.
+
+---
+
 ## 2026-07-06 — Brightfield nucleus segmentation (aiSEGcell), Phase 1
 
 **Motivation.** The app segmented whole *cells* (Cellpose) but had no way to find
