@@ -44,6 +44,35 @@ class PermResult:
     alpha: float
 
 
+def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
+              n_a, n_b) -> PermResult:
+    """Assemble a PermResult from the accumulated permutation statistics.
+
+    obs : (n_wn,) signed observed statistic. count_ge : per-wn #{|perm| >= |obs|}.
+    null_max : (n_perm,) per-perm max |delta| (FWER). null_exceed : per-threshold
+    total #{|perm| >= thr} over all permutations (FDR). Shared by
+    permutation_test and paired_permutation_test."""
+    n_wn = int(obs.size)
+    abs_obs = np.abs(obs)
+    p_raw = (count_ge + 1.0) / (n_perm + 1.0)
+    fwer_threshold = float(np.quantile(null_max, 1.0 - alpha))
+    fwer_sig = abs_obs > fwer_threshold
+    sorted_abs = np.sort(abs_obs)
+    exp_v = null_exceed / float(n_perm)
+    r_obs = n_wn - np.searchsorted(sorted_abs, thr, side="left")
+    fdr = np.minimum(1.0, exp_v / np.maximum(r_obs, 1))
+    ok = np.where(fdr <= alpha)[0]
+    if ok.size:
+        tstar = thr[ok[0]]
+        fdr_sig = abs_obs >= tstar
+    else:
+        fdr_sig = np.zeros(n_wn, dtype=bool)
+    return PermResult(delta=obs, p_raw=p_raw, fwer_sig=fwer_sig,
+                      fwer_threshold=fwer_threshold, fdr_sig=fdr_sig,
+                      n_a=int(n_a), n_b=int(n_b), n_perm=int(n_perm),
+                      alpha=float(alpha))
+
+
 def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
                      seed: int = 0) -> PermResult:
     """Two-tailed permutation test per wavenumber.
@@ -77,28 +106,8 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
         ds = np.sort(d)
         null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
 
-    p_raw = (count_ge + 1.0) / (n_perm + 1.0)
-
-    # max-statistic FWER
-    fwer_threshold = float(np.quantile(null_max, 1.0 - alpha))
-    fwer_sig = abs_obs > fwer_threshold
-
-    # permutation-FDR: at each candidate threshold t, expected null rejections
-    # E[V(t)] = mean over permutations of #{|perm| >= t}; observed R(t)=#{|obs|>=t}.
-    sorted_abs = np.sort(abs_obs)
-    exp_v = null_exceed / float(n_perm)
-    r_obs = n_wn - np.searchsorted(sorted_abs, thr, side="left")
-    fdr = np.minimum(1.0, exp_v / np.maximum(r_obs, 1))
-    ok = np.where(fdr <= alpha)[0]
-    if ok.size:
-        tstar = thr[ok[0]]                   # smallest threshold meeting FDR → most rejections
-        fdr_sig = abs_obs >= tstar
-    else:
-        fdr_sig = np.zeros(n_wn, dtype=bool)
-
-    return PermResult(delta=obs, p_raw=p_raw, fwer_sig=fwer_sig,
-                      fwer_threshold=fwer_threshold, fdr_sig=fdr_sig,
-                      n_a=n_a, n_b=n_b, n_perm=int(n_perm), alpha=float(alpha))
+    return _finalize(obs, count_ge, null_max, null_exceed, thr,
+                     n_perm, alpha, n_a, n_b)
 
 
 def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
@@ -139,3 +148,42 @@ def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
     else:
         agreement = np.zeros(0, dtype=bool)
     return {"variants": results, "agreement": agreement}
+
+
+def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
+                            seed: int = 0) -> PermResult:
+    """Within-cell paired (one-sample) sign-flip permutation test per wavenumber.
+
+    ``deltas`` is ``(n_cells, n_wn)`` per-cell (nuclear − cytoplasm) mean-spectra
+    differences. H0: each cell's difference vector is sign-symmetric. Observed
+    statistic is ``mean(deltas, axis=0)``; each permutation flips every cell's
+    sign independently. Two-tailed via |mean|, with the SAME max-stat FWER and
+    permutation-FDR as ``permutation_test``. Deterministic given ``seed``.
+    Returns a PermResult with ``delta`` = observed mean paired difference and
+    ``n_a = n_b = n_cells``. Requires >= 2 cells."""
+    deltas = np.asarray(deltas, dtype=float)
+    if deltas.ndim != 2:
+        raise ValueError("deltas must be (n_cells, n_wn)")
+    n_cells, n_wn = deltas.shape
+    if n_cells < 2:
+        raise ValueError("need at least 2 paired cells")
+
+    obs = deltas.mean(0)
+    abs_obs = np.abs(obs)
+    thr = np.unique(abs_obs)
+
+    rng = np.random.default_rng(seed)
+    count_ge = np.zeros(n_wn)
+    null_max = np.empty(int(n_perm))
+    null_exceed = np.zeros(thr.size)
+    signs_pool = np.array([-1.0, 1.0])
+    for i in range(int(n_perm)):
+        signs = rng.choice(signs_pool, size=n_cells)
+        d = np.abs((signs[:, None] * deltas).mean(0))
+        count_ge += d >= abs_obs
+        null_max[i] = d.max()
+        ds = np.sort(d)
+        null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
+
+    return _finalize(obs, count_ge, null_max, null_exceed, thr,
+                     n_perm, alpha, n_a=n_cells, n_b=n_cells)

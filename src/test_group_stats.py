@@ -110,3 +110,32 @@ def test_sensitivity_agreement_is_intersection_across_variants():
     agree = out["agreement"]
     assert agree[6]                       # planted band robust across variants
     assert not agree[15]
+
+
+# ---- paired_permutation_test (nuclear vs cytoplasm, Phase 2) ----
+def test_paired_permutation_detects_planted_signal():
+    rng = np.random.default_rng(0)
+    n_cells, n_wn = 20, 8
+    deltas = rng.normal(0, 0.01, size=(n_cells, n_wn))
+    deltas[:, 3] += 1.0                       # every cell: strong +bump at wn 3
+    res = gs.paired_permutation_test(deltas, n_perm=2000, alpha=0.05, seed=0)
+    assert res.fwer_sig[3]                     # planted bump survives FWER
+    assert res.fwer_sig.sum() >= 1
+    assert np.allclose(res.delta, deltas.mean(0))
+    assert res.n_a == n_cells and res.n_b == n_cells
+
+
+def test_paired_permutation_null_is_quiet():
+    rng = np.random.default_rng(1)
+    deltas = rng.normal(0, 1.0, size=(30, 10))   # symmetric, mean ~0
+    res = gs.paired_permutation_test(deltas, n_perm=2000, alpha=0.05, seed=0)
+    assert res.fwer_sig.sum() == 0               # nothing significant under FWER
+
+
+def test_paired_permutation_seed_deterministic():
+    d = np.random.default_rng(2).normal(0, 1, size=(15, 6))
+    r1 = gs.paired_permutation_test(d, n_perm=1000, seed=0)
+    r2 = gs.paired_permutation_test(d, n_perm=1000, seed=0)
+    assert np.array_equal(r1.p_raw, r2.p_raw)
+    assert np.array_equal(r1.fwer_sig, r2.fwer_sig)
+    assert np.array_equal(r1.fdr_sig, r2.fdr_sig)
