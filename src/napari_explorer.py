@@ -5516,6 +5516,13 @@ def main():
             size=4, symbol='o', pxMode=True)
         _sample_pts_item.setZValue(7)
         plot.addItem(_sample_pts_item)
+        # Nuclear/cytoplasm point-label overlay (Phase 2). Populated when the Ask
+        # "Nuclear vs cytoplasm" template runs; magenta = nuclear, cyan = cytoplasm.
+        _nucleus_points_item = _pg_setup.ScatterPlotItem(
+            pen=None, size=5, symbol='o', pxMode=True)
+        _nucleus_points_item.setZValue(8)
+        _nucleus_points_item.setVisible(False)
+        plot.addItem(_nucleus_points_item)
         # Yellow cell outlines (Cellpose boundaries), drawn BELOW the green dots
         # so the centroids stay visible. One curve holds every cell polygon,
         # NaN-separated (connect='finite' skips the gaps) for a single fast draw.
@@ -7128,6 +7135,12 @@ def main():
                 bool(on) and _state.get("nucleus_mask") is not None)
         chk_show_nuclei.toggled.connect(_toggle_nuclei)
         grp_nuc_layout.addWidget(chk_show_nuclei)
+        chk_show_nuc_points = QCheckBox("Show nuclear/cytoplasm points")
+        chk_show_nuc_points.setChecked(True)
+        chk_show_nuc_points.setToolTip(
+            "After running Ask → 'Nuclear vs cytoplasm', overlay each acquired "
+            "point colored by region (magenta = nuclear, cyan = cytoplasm).")
+        grp_nuc_layout.addWidget(chk_show_nuc_points)
         _nuc_status = QLabel("")
         _nuc_status.setWordWrap(True)
         _nuc_status.setStyleSheet("color: gray;")
@@ -7237,6 +7250,29 @@ def main():
                              name="nucleus-seg").start()
 
         btn_segment_nuclei.clicked.connect(_on_segment_nuclei)
+
+        def _refresh_nucleus_points(disp=None):
+            """Draw the acquired points colored by nuclear/cytoplasm on the BF.
+            `disp` is a list of (x_full, y_full, label) in full-res BF pixels;
+            when given it replaces the stored set. Coords are ÷overview_factor to
+            match _sample_pts_item / the green centroids. Called cross-scope by
+            the Ask 'Nuclear vs cytoplasm' run via _targeting_shared."""
+            if disp is not None:
+                _state["nucleus_point_disp"] = list(disp)
+            d = _state.get("nucleus_point_disp") or []
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _bn = _pg_setup.mkBrush(230, 30, 230, 220)    # nuclear = magenta
+            _bc = _pg_setup.mkBrush(0, 190, 210, 220)     # cytoplasm = cyan
+            _xs, _ys, _brs = [], [], []
+            for _x, _y, _lab in d:
+                _xs.append(float(_x) / fac); _ys.append(float(_y) / fac)
+                _brs.append(_bn if _lab == "nuclear" else _bc)
+            _nucleus_points_item.setData(_xs, _ys, brush=_brs)
+            _nucleus_points_item.setVisible(
+                chk_show_nuc_points.isChecked() and bool(d))
+
+        chk_show_nuc_points.toggled.connect(lambda *_a: _refresh_nucleus_points())
+        _targeting_shared["show_nucleus_points"] = _refresh_nucleus_points
 
         # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
         from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
