@@ -5476,6 +5476,15 @@ def main():
         _band_overlay_item.setZValue(4)
         _band_overlay_item.setVisible(False)
         plot.addItem(_band_overlay_item)
+        # Nucleus-segmentation overlay (aiSEGcell). Same overview-RGBA + setRect
+        # mechanism as _coverage_item/_band_overlay_item so pan/zoom never
+        # re-downsamples a gigapixel RGBA. Above coverage (z=5) so nuclei read
+        # on top of cell-status tints. Hidden until a mask is computed.
+        _nucleus_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
+                                                    autoDownsample=False)
+        _nucleus_overlay_item.setZValue(6)
+        _nucleus_overlay_item.setVisible(False)
+        plot.addItem(_nucleus_overlay_item)
         # Selected-band outline: a smooth, thick vector line drawn over the fill
         # (fast to update per click; antialiased, so it reads as a clean edge).
         _band_sel_edge_item = _pg_setup.PlotCurveItem(
@@ -11481,6 +11490,26 @@ def main():
             _coverage_item.setImage(_build_coverage_rgba(labels, measured,
                                                          target, present))
             _coverage_item.setRect(_QRectF_cov(0.0, 0.0, float(_w), float(_h)))
+
+        def _build_nucleus_rgba(mask):
+            """Translucent-magenta RGBA of the nucleus mask, built at OVERVIEW
+            resolution (bool strided down before allocation) so the overlay
+            stays small and pan/zoom never re-downsamples it. Mirrors
+            _build_coverage_rgba."""
+            ds = max(1, int(_np.ceil(max(mask.shape[0], mask.shape[1]) / 5000.0)))
+            m = mask[::ds, ::ds] if ds > 1 else mask
+            rgba = _np.zeros((m.shape[0], m.shape[1], 4), dtype=_np.uint8)
+            rgba[m.astype(bool)] = (200, 0, 200, 120)   # magenta, ~47% alpha
+            return rgba
+
+        def _show_nucleus_overlay(mask):
+            """Push a full-res boolean nucleus mask into the overlay ImageItem,
+            mapped onto the full-res coordinate box via setRect (aligns with the
+            BF, which is mapped the same way)."""
+            from qtpy.QtCore import QRectF as _QRectF_nuc
+            _h, _w = int(mask.shape[0]), int(mask.shape[1])
+            _nucleus_overlay_item.setImage(_build_nucleus_rgba(mask))
+            _nucleus_overlay_item.setRect(_QRectF_nuc(0.0, 0.0, float(_w), float(_h)))
 
         def _apply_scan_from_path(path):
             """Classify + render coverage for the scan file at `path`. Shared by
