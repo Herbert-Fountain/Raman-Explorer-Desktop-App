@@ -11862,16 +11862,34 @@ def main():
             _state["nucleus_contours"] = (xs, ys)
             return xs, ys
 
+        def _nucleus_cell_footprint():
+            """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
+            if there are no cells. Used to hide auto-nuclei outside cell borders."""
+            labs = _ensure_blank_labels()
+            if labs is None:
+                return None
+            try:
+                return _np.asarray(labs) > 0
+            except Exception:
+                return None
+
         def _show_nucleus_overlay(mask):
-            """Push a full-res boolean nucleus mask into the fill ImageItem AND the
-            contour curve, mapped onto the full-res coordinate box. Colors/thickness
-            are then applied by _apply_layer_display."""
+            """Push the in-cell portion of a full-res nucleus mask into the fill
+            ImageItem AND the contour curve. Auto-nuclei that fall entirely outside
+            any cell border (aiSEGcell debris false-positives) are hidden — the raw
+            mask in _state['nucleus_mask'] is untouched (the analysis only tests
+            points inside cells, so it is unaffected)."""
             from qtpy.QtCore import QRectF as _QRectF_nuc
+            _m = _np.asarray(mask, dtype=bool)
+            _foot = _nucleus_cell_footprint()
+            if _foot is not None and _foot.shape == _m.shape:
+                _m = _m & _foot
+            _state["nucleus_mask_disp"] = _m
             _state["nucleus_contours"] = None     # force re-extract for the new mask
-            _h, _w = int(mask.shape[0]), int(mask.shape[1])
-            _nucleus_overlay_item.setImage(_build_nucleus_rgba(mask))
+            _h, _w = int(_m.shape[0]), int(_m.shape[1])
+            _nucleus_overlay_item.setImage(_build_nucleus_rgba(_m))
             _nucleus_overlay_item.setRect(_QRectF_nuc(0.0, 0.0, float(_w), float(_h)))
-            _xs, _ys = _nucleus_contour_xy(mask)
+            _xs, _ys = _nucleus_contour_xy(_m)
             _nucleus_outline_item.setData(_xs, _ys)
 
         # ---- Display layers panel (Sub-project A) --------------------------------
@@ -11900,9 +11918,12 @@ def main():
             _mosaic_cells_item.setVisible(bool(cc["visible"]))
             no = ld["nucleus_overlay"]
             _have = _state.get("nucleus_mask") is not None
-            if _have:
+            _dispm = _state.get("nucleus_mask_disp")
+            if _dispm is None and _have:
+                _dispm = _state["nucleus_mask"]
+            if _dispm is not None:
                 _nucleus_overlay_item.setImage(
-                    _build_nucleus_rgba(_state["nucleus_mask"], color=tuple(no["color"])))
+                    _build_nucleus_rgba(_dispm, color=tuple(no["color"])))
             _nucleus_overlay_item.setOpacity(float(no["opacity"]))
             _nucleus_overlay_item.setVisible(bool(no["visible"]) and _have)
             _nucleus_outline_item.setPen(
