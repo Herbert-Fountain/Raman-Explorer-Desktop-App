@@ -11965,7 +11965,7 @@ def main():
             from qtpy.QtWidgets import QSlider as _QSl
             from qtpy.QtCore import Qt as _QtS
             sld = _QSl(_QtS.Orientation.Horizontal)
-            sld.setRange(lo, hi); sld.setFixedWidth(64)
+            sld.setRange(lo, hi); sld.setFixedWidth(84)
 
             def _resync():
                 cur = _state["layer_display"][layer][field]
@@ -11984,14 +11984,23 @@ def main():
         def _mk_row(parent_layout, layer, label, chk, controls):
             from qtpy.QtWidgets import (QWidget as _QW, QHBoxLayout as _QHB,
                                         QLabel as _QL, QCheckBox as _QChk)
-            row = _QW(); h = _QHB(row); h.setContentsMargins(0, 0, 0, 0)
-            h.setSpacing(4)
+            # Line 1: checkbox + layer name.
+            top = _QW(); th = _QHB(top)
+            th.setContentsMargins(0, 0, 0, 0); th.setSpacing(4)
             if chk is None:
                 chk = _QChk()
                 chk.setChecked(bool(_state["layer_display"][layer]["visible"]))
-            chk.setText("")          # reparented checkboxes keep old text → drop it,
-            chk.setToolTip(label)    # the row QLabel is the single label
-            h.addWidget(chk)
+            chk.setText(""); chk.setToolTip(label)   # reparented boxes keep old text
+            th.addWidget(chk); th.addWidget(_QL(label)); th.addStretch(1)
+            parent_layout.addWidget(top)
+            # Line 2: the controls, indented under the name (so they always fit).
+            if controls:
+                bot = _QW(); bh = _QHB(bot)
+                bh.setContentsMargins(24, 0, 0, 6); bh.setSpacing(4)
+                for c in controls:
+                    bh.addWidget(c)
+                bh.addStretch(1)
+                parent_layout.addWidget(bot)
 
             def _on_vis(on):
                 _state["layer_display"][layer]["visible"] = bool(on)
@@ -12003,10 +12012,6 @@ def main():
                 _c.setChecked(bool(_state["layer_display"][_lyr]["visible"]))
                 _c.blockSignals(False)
             _ld_resyncers.append(_resync_chk)
-            h.addWidget(_QL(label)); h.addStretch(1)
-            for c in controls:
-                h.addWidget(c)
-            parent_layout.addWidget(row)
             return chk
 
         grp_ld = QGroupBox("Display layers")
