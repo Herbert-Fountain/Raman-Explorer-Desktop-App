@@ -10228,7 +10228,8 @@ def main():
                                   ("include_polys.json", "include_polys"),
                                   ("blank_px.json", "blank_px"),
                                   ("blank_ids.json", "blank_ids"),
-                                  ("blank_seq.json", "blank_seq")):
+                                  ("blank_seq.json", "blank_seq"),
+                                  ("layer_display.json", "layer_display")):
                 if data.get(_jkey):
                     _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
                     _add(_jname, (lambda _b=_jb: _b))
@@ -10526,6 +10527,7 @@ def main():
                 "blank_ids": (list(_state.get("blank_ids")) if _state.get("blank_ids")
                               else None),
                 "blank_seq": (int(_state.get("blank_seq", 0)) or None),
+                "layer_display": _state.get("layer_display") or None,
                 "results_emb_path": results_emb_path,
                 "results_snapshot": results_snapshot,
                 "results_csv": results_csv,
@@ -10811,6 +10813,15 @@ def main():
                         bundle["blank_seq"] = int(_json.loads(z.read("blank_seq.json").decode()))
                     except Exception as _bse:
                         print(f"[session] blank_seq parse skipped: {_bse}", flush=True)
+                bundle["layer_display"] = None
+                if "layer_display.json" in names:
+                    try:
+                        import layer_display as _lds_r
+                        bundle["layer_display"] = _lds_r.from_json(
+                            z.read("layer_display.json").decode())
+                    except Exception as _lde:
+                        print(f"[session] layer_display parse skipped: {_lde}",
+                              flush=True)
 
                 # ---- Join the parallel image decodes + finalize the bundle ----
                 _t_bf.join()
@@ -11004,6 +11015,15 @@ def main():
                     _state["blank_ids"] = _ids0; _state["blank_seq"] = _seq0
                 _refresh_blank_overlay()
                 _log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
+
+            if bundle.get("layer_display") is not None:
+                import layer_display as _lds_a
+                _state["layer_display"] = _lds_a.sanitize(bundle["layer_display"])
+                try:
+                    _resync_layer_panel()
+                    _apply_layer_display()
+                except Exception as _lae:
+                    print(f"[session] layer_display apply skipped: {_lae}", flush=True)
 
             # 14. FL image (after cells so restored readouts survive).
             if bundle.get("fl") is not None:
