@@ -7108,6 +7108,136 @@ def main():
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
 
+        # ---- Nucleus segmentation (brightfield, aiSEGcell) --------------------
+        import nucleus_seg as _nuc
+        grp_nuc = QGroupBox("Segment nuclei (brightfield, aiSEGcell)")
+        grp_nuc_layout = QVBoxLayout(grp_nuc)
+        btn_segment_nuclei = QPushButton("Segment nuclei")
+        btn_segment_nuclei.setToolTip(
+            "Detect cell nuclei from the loaded Bright Field image using the "
+            "aiSEGcell nucleus model (no DAPI needed). Runs tiled on a "
+            "background thread; the first run downloads a ~158 MB model.")
+        grp_nuc_layout.addWidget(btn_segment_nuclei)
+        chk_show_nuclei = QCheckBox("Show nuclei overlay")
+        chk_show_nuclei.setChecked(True)
+        chk_show_nuclei.setToolTip("Draw the magenta nucleus overlay over the "
+                                   "Bright Field image.")
+
+        def _toggle_nuclei(on):
+            _nucleus_overlay_item.setVisible(
+                bool(on) and _state.get("nucleus_mask") is not None)
+        chk_show_nuclei.toggled.connect(_toggle_nuclei)
+        grp_nuc_layout.addWidget(chk_show_nuclei)
+        _nuc_status = QLabel("")
+        _nuc_status.setWordWrap(True)
+        _nuc_status.setStyleSheet("color: gray;")
+        grp_nuc_layout.addWidget(_nuc_status)
+
+        # Optional dependency gate: no aiSEGcell -> disabled button + install hint.
+        if not _nuc.aisegcell_available():
+            btn_segment_nuclei.setEnabled(False)
+            _nuc_status.setText(
+                "Install aiSEGcell to enable brightfield nucleus segmentation:\n"
+                "pip install aisegcell")
+
+        left_layout.addWidget(grp_nuc)
+
+        from qtpy.QtCore import QObject as _QObjectNuc, Signal as _SignalNuc
+
+        class _NucSegSignals(_QObjectNuc):
+            progress = _SignalNuc(float)     # 0..1 fraction
+            done = _SignalNuc(object)        # bool mask ndarray, or Exception
+
+        def _on_segment_nuclei():
+            import threading
+            bf = _state.get("bf_img")
+            if bf is None:
+                _log("Load a Bright Field image first.", color="orange")
+                return
+            if _state.get("_nuc_seg_running"):
+                _log("Nucleus segmentation already running — please wait.",
+                     color="orange")
+                return
+            if not _nuc.aisegcell_available():
+                _log("aiSEGcell is not installed. Run: pip install aisegcell",
+                     color="red")
+                return
+
+            ckpt = _nuc.default_checkpoint_path()
+            need_download = not ckpt.exists()
+            if need_download:
+                from qtpy.QtWidgets import QMessageBox as _QMB
+                ans = _QMB.question(
+                    central, "Download nucleus model?",
+                    "The aiSEGcell nucleus model (~158 MB) is not downloaded "
+                    "yet. Download it now? (one-time)")
+                if ans != _QMB.StandardButton.Yes:
+                    return
+                _log("Downloading aiSEGcell nucleus model (~158 MB)…")
+
+            from qtpy.QtWidgets import QProgressDialog as _QPDnuc
+            _state["_nuc_seg_running"] = True
+            _nuc_status.setText("Segmenting nuclei…")
+            dlg = _QPDnuc("Segmenting nuclei…", None, 0, 100, central)
+            dlg.setWindowTitle("Nucleus segmentation")
+            dlg.setCancelButton(None)
+            dlg.setMinimumDuration(0)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setValue(0)
+
+            sig = _NucSegSignals()
+            _state["_nuc_seg_sig"] = sig     # keep a ref so it isn't GC'd
+
+            def _on_prog(frac):
+                dlg.setValue(max(0, min(100, int(frac * 100))))
+
+            def _on_done(res):
+                _state["_nuc_seg_running"] = False
+                try:
+                    dlg.reset(); dlg.close(); dlg.deleteLater()
+                except Exception:
+                    pass
+                if isinstance(res, Exception):
+                    _nuc_status.setText("Nucleus segmentation failed (see log).")
+                    import traceback
+                    traceback.print_exception(type(res), res, res.__traceback__)
+                    _log(f"ERROR during nucleus segmentation: {res}", color="red")
+                    return
+                _state["nucleus_mask"] = res
+                _show_nucleus_overlay(res)
+                _nucleus_overlay_item.setVisible(chk_show_nuclei.isChecked())
+                frac_nuc = 100.0 * float(res.sum()) / float(max(1, res.size))
+                _nuc_status.setText(
+                    f"Done — {frac_nuc:.1f}% of the image is nuclear.")
+                _log(f"✓ Nucleus segmentation done — {frac_nuc:.1f}% of the "
+                     f"Bright Field is nuclear.")
+
+            try:
+                sig.progress.connect(_on_prog, Qt.QueuedConnection)
+                sig.done.connect(_on_done, Qt.QueuedConnection)
+            except Exception:
+                sig.progress.connect(_on_prog)
+                sig.done.connect(_on_done)
+
+            def _work():
+                try:
+                    if need_download:
+                        _nuc.download_checkpoint(ckpt)
+                    mask = _nuc.segment_nuclei_bf(
+                        bf, ckpt,
+                        progress=lambda f: sig.progress.emit(float(f)))
+                    r = mask
+                except Exception as e:
+                    r = e
+                sig.done.emit(r)
+
+            dlg.show()
+            threading.Thread(target=_work, daemon=True,
+                             name="nucleus-seg").start()
+
+        btn_segment_nuclei.clicked.connect(_on_segment_nuclei)
+
         # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
         from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
         import fl_channels as _flc
