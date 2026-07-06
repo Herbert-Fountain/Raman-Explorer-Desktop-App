@@ -11944,7 +11944,7 @@ def main():
             from qtpy.QtWidgets import QSlider as _QSl
             from qtpy.QtCore import Qt as _QtS
             sld = _QSl(_QtS.Orientation.Horizontal)
-            sld.setRange(lo, hi); sld.setFixedWidth(90)
+            sld.setRange(lo, hi); sld.setFixedWidth(64)
 
             def _resync():
                 cur = _state["layer_display"][layer][field]
@@ -11964,9 +11964,12 @@ def main():
             from qtpy.QtWidgets import (QWidget as _QW, QHBoxLayout as _QHB,
                                         QLabel as _QL, QCheckBox as _QChk)
             row = _QW(); h = _QHB(row); h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(4)
             if chk is None:
                 chk = _QChk()
                 chk.setChecked(bool(_state["layer_display"][layer]["visible"]))
+            chk.setText("")          # reparented checkboxes keep old text → drop it,
+            chk.setToolTip(label)    # the row QLabel is the single label
             h.addWidget(chk)
 
             def _on_vis(on):
