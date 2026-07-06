@@ -4717,6 +4717,37 @@ def main():
                 status.setText(status.text() +
                                f"  ✓ saved to session (commit {_commit}).")
                 return
+            if pay.get("template") == "nuc_cyt":
+                res = pay["res"]
+                payload = {
+                    "template": "nuc_cyt",
+                    "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                    "delta": np.asarray(res.delta).tolist(),
+                    "p_raw": np.asarray(res.p_raw).tolist(),
+                    "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+                    "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                    "params": {"correction": pay["corr"], "n_perm": pay["n_perm"],
+                               "alpha": pay["alpha"],
+                               "n_paired_cells": pay["counts"]["n_paired_cells"],
+                               "n_excluded_cells": pay["counts"]["n_excluded_cells"],
+                               "n_nuclear_points": pay["counts"]["n_nuclear_points"],
+                               "n_cytoplasm_points": pay["counts"]["n_cytoplasm_points"],
+                               "cell_ids": pay["cell_ids"],
+                               "fwer_threshold": float(res.fwer_threshold),
+                               "test": "within-cell paired sign-flip permutation; "
+                                       "delta=mean(nuclear)-mean(cytoplasm) per cell; "
+                                       "empirical (count+1)/(N+1) p; corrections "
+                                       "max-stat FWER / permutation-FDR",
+                               "git_commit": _commit,
+                               "saved_at": _dt.datetime.now().isoformat(
+                                   timespec="seconds")},
+                }
+                _targeting_shared.setdefault("state", {})
+                _targeting_shared.get("state").setdefault(
+                    "ask_results", []).append(payload)
+                status.setText(status.text() +
+                               f"  ✓ saved to session (commit {_commit}).")
+                return
             payload = {
                 "template": "compare",
                 "group_a": pay["group_a"], "group_b": pay["group_b"],
