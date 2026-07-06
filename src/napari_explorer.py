@@ -36,6 +36,13 @@ import os as _os
 # defined. Highlighted numba tracebacks are a dev nicety we don't rely on.
 _os.environ.setdefault("NUMBA_DISABLE_ERROR_MESSAGE_HIGHLIGHTING", "1")
 
+# Pin the Qt binding to PySide6 BEFORE qtpy is imported. The app is built and tested on
+# PySide6, but qtpy auto-selects PyQt5 first when it is present — and an unrelated package
+# (e.g. micro-sam / napari plugins) can pull PyQt5 into the environment, which would then
+# hijack the binding and can break napari + this app. Pinning here makes the choice
+# deterministic regardless of what else is installed. (setdefault → a user override wins.)
+_os.environ.setdefault("QT_API", "pyside6")
+
 import time as _time
 _T_START = _time.perf_counter()
 # Startup timing diagnostics are OFF by default (quiet logs). To re-profile the
