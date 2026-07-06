@@ -5587,6 +5587,13 @@ def main():
         _nucleus_overlay_item.setZValue(6)
         _nucleus_overlay_item.setVisible(False)
         plot.addItem(_nucleus_overlay_item)
+        # Nucleus contour (outline) drawn over the fill; thickness/color come from
+        # the Display-layers settings. One NaN-separated curve holds all boundaries.
+        _nucleus_outline_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((200, 0, 200), width=1.5), connect='finite')
+        _nucleus_outline_item.setZValue(7)
+        _nucleus_outline_item.setVisible(False)
+        plot.addItem(_nucleus_outline_item)
         # Selected-band outline: a smooth, thick vector line drawn over the fill
         # (fast to update per click; antialiased, so it reads as a clean edge).
         _band_sel_edge_item = _pg_setup.PlotCurveItem(
@@ -11804,25 +11811,47 @@ def main():
                                                          target, present))
             _coverage_item.setRect(_QRectF_cov(0.0, 0.0, float(_w), float(_h)))
 
-        def _build_nucleus_rgba(mask):
-            """Translucent-magenta RGBA of the nucleus mask, built at OVERVIEW
-            resolution (bool strided down before allocation) so the overlay
-            stays small and pan/zoom never re-downsamples it. Mirrors
-            _build_coverage_rgba."""
+        def _build_nucleus_rgba(mask, color=(200, 0, 200), alpha=120):
+            """Translucent RGBA of the nucleus mask at OVERVIEW resolution (bool
+            strided down before allocation). `color` (r,g,b) + `alpha` set the fill."""
             ds = max(1, int(_np.ceil(max(mask.shape[0], mask.shape[1]) / 5000.0)))
             m = mask[::ds, ::ds] if ds > 1 else mask
             rgba = _np.zeros((m.shape[0], m.shape[1], 4), dtype=_np.uint8)
-            rgba[m.astype(bool)] = (200, 0, 200, 120)   # magenta, ~47% alpha
+            rgba[m.astype(bool)] = (int(color[0]), int(color[1]), int(color[2]),
+                                    int(alpha))
             return rgba
 
+        def _nucleus_contour_xy(mask):
+            """Full-res (x, y) NaN-separated polyline of every nucleus boundary,
+            cached in _state['nucleus_contours']. skimage-guarded: returns ([],[])
+            if scikit-image is unavailable (fill still renders, outline skipped)."""
+            cached = _state.get("nucleus_contours")
+            if cached is not None:
+                return cached
+            xs, ys = [], []
+            try:
+                from skimage import measure as _skm
+                for c in _skm.find_contours(_np.asarray(mask, dtype=float), 0.5):
+                    # find_contours returns (row, col) = (y, x)
+                    xs.extend(list(c[:, 1]) + [_np.nan])
+                    ys.extend(list(c[:, 0]) + [_np.nan])
+            except Exception as _ce:
+                print(f"[nucleus] contour extraction skipped: {_ce}", flush=True)
+                xs, ys = [], []
+            _state["nucleus_contours"] = (xs, ys)
+            return xs, ys
+
         def _show_nucleus_overlay(mask):
-            """Push a full-res boolean nucleus mask into the overlay ImageItem,
-            mapped onto the full-res coordinate box via setRect (aligns with the
-            BF, which is mapped the same way)."""
+            """Push a full-res boolean nucleus mask into the fill ImageItem AND the
+            contour curve, mapped onto the full-res coordinate box. Colors/thickness
+            are then applied by _apply_layer_display."""
             from qtpy.QtCore import QRectF as _QRectF_nuc
+            _state["nucleus_contours"] = None     # force re-extract for the new mask
             _h, _w = int(mask.shape[0]), int(mask.shape[1])
             _nucleus_overlay_item.setImage(_build_nucleus_rgba(mask))
             _nucleus_overlay_item.setRect(_QRectF_nuc(0.0, 0.0, float(_w), float(_h)))
+            _xs, _ys = _nucleus_contour_xy(mask)
+            _nucleus_outline_item.setData(_xs, _ys)
 
         def _apply_scan_from_path(path):
             """Classify + render coverage for the scan file at `path`. Shared by
