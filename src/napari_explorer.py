@@ -10338,7 +10338,8 @@ def main():
                                   ("blank_px.json", "blank_px"),
                                   ("blank_ids.json", "blank_ids"),
                                   ("blank_seq.json", "blank_seq"),
-                                  ("layer_display.json", "layer_display")):
+                                  ("layer_display.json", "layer_display"),
+                                  ("nucleus_cell_status.json", "nucleus_cell_status")):
                 if data.get(_jkey):
                     _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
                     _add(_jname, (lambda _b=_jb: _b))
@@ -10637,6 +10638,10 @@ def main():
                               else None),
                 "blank_seq": (int(_state.get("blank_seq", 0)) or None),
                 "layer_display": _state.get("layer_display") or None,
+                "nucleus_cell_status": ({str(k): v for k, v in
+                                        _state["nucleus_cell_status"].items()}
+                                        if _state.get("nucleus_cell_status")
+                                        else None),
                 "results_emb_path": results_emb_path,
                 "results_snapshot": results_snapshot,
                 "results_csv": results_csv,
@@ -10931,6 +10936,16 @@ def main():
                     except Exception as _lde:
                         print(f"[session] layer_display parse skipped: {_lde}",
                               flush=True)
+                bundle["nucleus_cell_status"] = None
+                if "nucleus_cell_status.json" in names:
+                    try:
+                        _ncs = _json.loads(
+                            z.read("nucleus_cell_status.json").decode())
+                        bundle["nucleus_cell_status"] = {int(k): str(v)
+                                                         for k, v in _ncs.items()}
+                    except Exception as _ncse:
+                        print(f"[session] nucleus_cell_status parse skipped: "
+                              f"{_ncse}", flush=True)
 
                 # ---- Join the parallel image decodes + finalize the bundle ----
                 _t_bf.join()
@@ -11133,6 +11148,14 @@ def main():
                     _apply_layer_display()
                 except Exception as _lae:
                     print(f"[session] layer_display apply skipped: {_lae}", flush=True)
+            if bundle.get("nucleus_cell_status") is not None:
+                _state["nucleus_cell_status"] = dict(bundle["nucleus_cell_status"])
+                try:
+                    _btn_excl_nonuc.setEnabled(
+                        any(v == "none"
+                            for v in _state["nucleus_cell_status"].values()))
+                except Exception:
+                    pass
 
             # 14. FL image (after cells so restored readouts survive).
             if bundle.get("fl") is not None:
