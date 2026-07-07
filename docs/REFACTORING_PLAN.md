@@ -313,9 +313,11 @@ to the audit's extraction units.
 
 ### Phase 0 — Safety net & tooling  *(do first; no `_state` dependency)*
 
-- [ ] **E2 · Test tooling.** Add `pytest-cov` + `pyproject.toml`/`pytest.ini` + a `conftest.py`
-  centralizing the repeated `sys.path.insert(HERE)` and the offscreen/software-GL env setup.
-  *Verify:* `pytest src --cov` runs; baseline coverage recorded. *Risk:* trivial.
+- [x] **E2 · Test tooling.** *(2026-07-07)* Added `pytest.ini` (`testpaths = src`) + `src/conftest.py`
+  centralizing the `sys.path.insert(HERE)` boilerplate (14 files) and the headless
+  `QT_QPA_PLATFORM=offscreen` default. Coverage left **opt-in** (`pip install pytest-cov` then
+  `pytest --cov=src src`) so the suite runs without the plugin. *Verified:* `pytest` (no args) →
+  341 passed, 10 skipped — identical baseline.
 - [ ] **E10 · Logging infrastructure.** Introduce a real `logging` logger (module-level) usable from
   pure modules; keep the in-app HTML `_log` as one handler/sink. Do **not** mass-rewrite the 287
   bare-excepts yet — just make the logger exist so later steps can downgrade `except: pass` to
@@ -558,6 +560,8 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **E2 done.** Added `pytest.ini` + `src/conftest.py` (centralized sys.path + headless
+  Qt). Suite unchanged: 341 passed, 10 skipped. Coverage opt-in. First Phase-0 milestone complete.
 - 2026-07-07 — Open decisions resolved (Herb): #1 state = stdlib `@dataclass`; #2 UI = presenter
   split (pure fn + thin glue); #4 workers = one `qt_worker.py` helper; #10 sequencing = interleave
   (leaves + safety net first, then type `_state`). The six downstream decisions (#3, #5–#9) stay
