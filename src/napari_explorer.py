@@ -7333,6 +7333,7 @@ def main():
                     _log(f"ERROR during nucleus segmentation: {res}", color="red")
                     return
                 _state["nucleus_mask"] = res
+                _state["acquired_points_disp"] = None   # relabel points vs new nuclei
                 _show_nucleus_overlay(res)
                 _apply_layer_display()
                 frac_nuc = 100.0 * float(res.sum()) / float(max(1, res.size))
@@ -7390,7 +7391,15 @@ def main():
                         _cbi = {int(c["id"]): c for c in cells
                                 if c.get("id") is not None}
                         pos = _ncp.reconstruct_point_positions(_cbi, by_cell)
-                        out = [(pos[k][0], pos[k][1], None) for k in pos]
+                        _mask = _state.get("nucleus_mask")
+                        if _mask is not None:
+                            # Label each acquired point nuclear/cytoplasm against the
+                            # current nucleus mask, so points recolor as soon as nuclei
+                            # are segmented (no need to run the Ask analysis first).
+                            _labs = _ncp.label_points(pos, _mask)
+                            out = [(pos[k][0], pos[k][1], _labs.get(k)) for k in pos]
+                        else:
+                            out = [(pos[k][0], pos[k][1], None) for k in pos]
                     except Exception as _ape:
                         print(f"[points] acquired-point reconstruct skipped: {_ape}",
                               flush=True)
