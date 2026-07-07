@@ -129,3 +129,31 @@ def test_stitch_prob_max_on_overlap():
     assert out.dtype == np.float32
     assert abs(float(out[10, 1014]) - 0.9) < 1e-6
     assert abs(float(out.max()) - 0.9) < 1e-6
+
+
+def test_coverage_two_pass_auto_relaxed_none():
+    from nucleus_seg import coverage_two_pass
+    labels = np.zeros((40, 30), dtype=np.int32)
+    labels[2:12, 2:12] = 1        # cell 1
+    labels[2:12, 15:25] = 2       # cell 2
+    labels[20:30, 2:12] = 3       # cell 3
+    prob = np.zeros((40, 30), dtype=np.float32)
+    prob[5:8, 5:8] = 0.9          # cell 1: high-conf blob  -> auto
+    prob[5:8, 18:21] = 0.35       # cell 2: only mid-conf   -> relaxed
+    # cell 3: nothing                                        -> none
+    mask, status = coverage_two_pass(prob, labels, [1, 2, 3], hi=0.5, lo=0.3)
+    assert status == {1: "auto", 2: "relaxed", 3: "none"}
+    assert mask[6, 6]            # cell 1 pass-1 pixel present
+    assert mask[6, 19]           # cell 2 relaxed pixel present
+    assert not mask[25, 6]       # cell 3 nothing
+    assert (mask & (prob < 0.5)).any()                       # some relaxed added
+    assert not (mask & (labels == 0)).any()                  # nothing in background
+
+
+def test_coverage_two_pass_empty_cellids():
+    from nucleus_seg import coverage_two_pass
+    labels = np.zeros((10, 10), dtype=np.int32)
+    prob = np.zeros((10, 10), dtype=np.float32)
+    mask, status = coverage_two_pass(prob, labels, [], hi=0.5, lo=0.3)
+    assert status == {}
+    assert not mask.any()

@@ -218,3 +218,41 @@ def segment_nuclei_bf(img, checkpoint, device=None, tile=1024, overlap=128,
     prob = segment_nuclei_prob(img, checkpoint, device=device, tile=tile,
                                overlap=overlap, lo=lo, hi=hi, progress=progress)
     return prob >= threshold
+
+
+def coverage_two_pass(prob, labels, cell_ids, hi=0.5, lo=0.3):
+    """Two-pass nucleus mask + per-cell coverage status.
+
+    prob   : (H, W) float probability map (0..1).
+    labels : (H, W) int cell-footprint labels (0 = background, else cell id).
+    cell_ids : iterable of int cell ids to evaluate.
+    hi/lo  : primary and relaxed thresholds.
+
+    Pass 1: mask = prob >= hi. For every cell with no pass-1 pixel, Pass 2 adds
+    (prob >= lo) & (labels == cell). Returns (mask, status) where
+    status[cell_id] is 'auto' (found at hi) / 'relaxed' (only found at lo) /
+    'none' (nothing even at lo).
+    """
+    from scipy import ndimage as _ndi
+    prob = np.asarray(prob, dtype=np.float32)
+    labels = np.asarray(labels)
+    ids = [int(c) for c in cell_ids]
+    mask = prob >= float(hi)
+    status = {}
+    if not ids:
+        return mask, status
+    hit1 = np.atleast_1d(_ndi.sum(mask, labels, ids))      # per-cell pass-1 hits
+    missed = []
+    for cid, h in zip(ids, hit1):
+        if float(h) > 0:
+            status[cid] = "auto"
+        else:
+            missed.append(cid)
+    if missed:
+        in_missed = np.isin(labels, missed)
+        relaxed = in_missed & (prob >= float(lo))
+        mask = mask | relaxed
+        hit2 = np.atleast_1d(_ndi.sum(relaxed, labels, missed))
+        for cid, h in zip(missed, hit2):
+            status[cid] = "relaxed" if float(h) > 0 else "none"
+    return mask, status
