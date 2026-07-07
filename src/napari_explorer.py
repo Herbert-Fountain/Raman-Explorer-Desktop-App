@@ -10358,6 +10358,19 @@ def main():
                     return _mb.getvalue()
                 _add("nucleus_mask.npz", _produce_nucleus, _nm_h, stored=True,
                      copyforward=True)
+            # Hand-drawn nucleus mask (bool, sub-project C part 2): same scheme.
+            if data.get("nucleus_manual_mask") is not None:
+                _mm = _np.ascontiguousarray(data["nucleus_manual_mask"])
+                _mm_h = _hashlib.sha256(
+                    _mm.tobytes() + repr(_mm.shape).encode()
+                    + repr(_mm.dtype).encode()).hexdigest()
+
+                def _produce_nuc_manual(_m=_mm):
+                    _mb = _io.BytesIO()
+                    _np.savez_compressed(_mb, nucleus_manual_mask=_m)
+                    return _mb.getvalue()
+                _add("nucleus_manual_mask.npz", _produce_nuc_manual, _mm_h,
+                     stored=True, copyforward=True)
             # Text/CSV → always fresh (cheap; DEFLATE compresses text well).
             if data.get("point_list_path"):
                 _add("point_list.csv",
@@ -10692,6 +10705,7 @@ def main():
                 "fl_path": _fl_path, "fl_stored": fl_stored,
                 "labels": _state.get("labels"),
                 "nucleus_mask": _state.get("nucleus_mask"),
+                "nucleus_manual_mask": _state.get("nucleus_manual_mask"),
                 "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
                 "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
                 "exclusions_log_path": (_exclusions_log_path()
@@ -10832,6 +10846,15 @@ def main():
                             bundle["nucleus_mask"] = _np.load(_nbuf)["nucleus_mask"]
                     except Exception as _ne:
                         print(f"[session] nucleus_mask read skipped: {_ne}",
+                              flush=True)
+                bundle["nucleus_manual_mask"] = None
+                if "nucleus_manual_mask.npz" in names:
+                    try:
+                        with _io.BytesIO(z.read("nucleus_manual_mask.npz")) as _mbuf:
+                            bundle["nucleus_manual_mask"] = _np.load(
+                                _mbuf)["nucleus_manual_mask"]
+                    except Exception as _me:
+                        print(f"[session] nucleus_manual_mask read skipped: {_me}",
                               flush=True)
 
                 # Point list + scan: extract to temp files (read on disk later).
@@ -11131,7 +11154,9 @@ def main():
             if bundle.get("labels") is not None:
                 _state["labels"] = bundle["labels"]
 
-            # 5b. Nucleus mask (optional) — restore + redraw overlay.
+            # 5b. Nucleus mask (optional) — restore + redraw overlay. Restore the
+            # hand-drawn (manual) mask first so the cyan overlay rebuilds with it.
+            _state["nucleus_manual_mask"] = bundle.get("nucleus_manual_mask")
             if bundle.get("nucleus_mask") is not None:
                 _state["nucleus_mask"] = bundle["nucleus_mask"]
                 try:
