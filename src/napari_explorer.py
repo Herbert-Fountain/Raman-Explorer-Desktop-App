@@ -5595,6 +5595,17 @@ def main():
         _nucleus_outline_item.setZValue(7)
         _nucleus_outline_item.setVisible(False)
         plot.addItem(_nucleus_outline_item)
+        # Manual (hand-drawn) nuclei: a cyan outline drawn on top of the magenta
+        # all-nuclei path so hand-edited nuclei read distinctly (provenance).
+        _nucleus_manual_item = _QGPath()
+        _nucleus_manual_item.setZValue(9)
+        _nucleus_manual_item.setVisible(False)
+        plot.addItem(_nucleus_manual_item)
+        # Selected-nucleus highlight (bright white) shown while Edit-nuclei is on.
+        _nuc_sel_item = _QGPath()
+        _nuc_sel_item.setZValue(10)
+        _nuc_sel_item.setVisible(False)
+        plot.addItem(_nuc_sel_item)
         # Selected-band outline: a smooth, thick vector line drawn over the fill
         # (fast to update per click; antialiased, so it reads as a clean edge).
         _band_sel_edge_item = _pg_setup.PlotCurveItem(
@@ -12123,6 +12134,24 @@ def main():
                 print(f"[nucleus] contour path skipped: {_ce}", flush=True)
             _nucleus_outline_item.setPath(_path)
             _nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
+            # Manual (hand-drawn) nuclei -> cyan outline on top of the magenta path.
+            _mm = _state.get("nucleus_manual_mask")
+            _mpath = _QPP()
+            try:
+                if _mm is not None:
+                    _mmb = _np.asarray(_mm, dtype=bool)
+                    if _foot is not None and _foot.shape == _mmb.shape:
+                        _mmb = _mmb & _foot
+                    if _mmb.any():
+                        from skimage import measure as _skm2
+                        for _c in _skm2.find_contours(_mmb.astype(float), 0.5):
+                            _mpath.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                            for _k in range(1, len(_c)):
+                                _mpath.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                            _mpath.closeSubpath()
+            except Exception as _mce:
+                print(f"[nucleus] manual contour skipped: {_mce}", flush=True)
+            _nucleus_manual_item.setPath(_mpath)
 
         # ---- Display layers panel (Sub-project A) --------------------------------
         import layer_display as _lds
@@ -12177,6 +12206,20 @@ def main():
             _nucleus_outline_item.setBrush(_QBr_n(_QC_n(_nc[0], _nc[1], _nc[2], 120)))
             _nucleus_outline_item.setOpacity(float(no["opacity"]))
             _nucleus_outline_item.setVisible(bool(no["visible"]) and _have)
+            # Hand-drawn nuclei: cyan outline (fixed color = provenance), following
+            # the nucleus layer's thickness/opacity/visibility. No fill (reads as an
+            # edge over the magenta path). Same cyan as manual cell outlines.
+            _mpen = _QPen_n(_QC_n(0, 220, 220))
+            _mpen.setWidthF(float(no["thickness"])); _mpen.setCosmetic(True)
+            _nucleus_manual_item.setPen(_mpen)
+            _nucleus_manual_item.setOpacity(float(no["opacity"]))
+            _have_manual = _state.get("nucleus_manual_mask") is not None
+            _nucleus_manual_item.setVisible(bool(no["visible"]) and _have and _have_manual)
+            # Selected-nucleus highlight: bright white, thicker; visibility is driven
+            # by the edit handlers (only shown while a nucleus is selected).
+            _spen = _QPen_n(_QC_n(255, 255, 255))
+            _spen.setWidthF(max(2.0, float(no["thickness"]) + 1.0)); _spen.setCosmetic(True)
+            _nuc_sel_item.setPen(_spen)
             _refresh_nucleus_points()   # colors/size/visibility from raman_points
 
         def _resync_layer_panel():
