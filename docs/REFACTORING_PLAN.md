@@ -335,11 +335,17 @@ to the audit's extraction units.
   gate/group/selection stay consistent (this exercises the `_do_resegment` `nonlocal` cluster that
   no current test touches, and must pass before any downstream extraction). *Risk:* medium.
 - [ ] **Quick win · Preprocessing params in result provenance** *(the one CONFIRMED live bug — §3.3)*.
-  Add `preprocessor_from_config(cfg).get_params()` (baseline λ/method, crop range, SG window,
-  normalization) as `params["preprocessing"]` in the Group-Stats save (@~4037) and all three Ask
-  saves (@~4701, ~4743, ~4768) — currently absent, so a saved result is **not reproducible from its
-  own stamp** (feeds paper methods). Tiny, standalone, methods-grade. **Add a `RESEARCH_NOTEBOOK.md`
-  entry.** *Depends:* none. *(May already be committed ahead of this roadmap — check the notebook.)*
+  Saved Group-Stats (`_save` @~4037) + all three Ask (`_ask_save` @~4701, ~4743, ~4768) stamps omit
+  the preprocessing config that determines which wavenumbers are significant, so a saved result is
+  **not reproducible from its own stamp** (feeds paper methods). `cfg` is in scope in each builder
+  closure, so `params["preprocessing"] = preprocessor_from_config(cfg).get_params()` is mechanically
+  easy. **BUT there's a real methods decision to make first (needs Herb):** Group-Stats runs a
+  *sensitivity analysis across preprocessing variants* (arpls+L2 / arpls no-L2 / poly+L2, built in
+  `_variant_factories` @3804 from the base `cfg`) under the RAW+PREPROCESSED co-primary methodology —
+  so decide whether to record (a) just the base `cfg` params, (b) the per-variant params, and (c) a
+  note for the raw arm. Record enough that a reader can reproduce the exact significant bands.
+  **Add a `RESEARCH_NOTEBOOK.md` entry** (quantitative-provenance change). *Depends:* the methods
+  decision above. *Risk:* low (additive metadata; changes the saved-result JSON shape).
 - [ ] **Quick win · Surface skipped session fields.** In `_read_session`/`_apply_session`, accumulate
   the names of optional fields whose read try/except fired and emit one orange
   `_log("⚠ N field(s) could not be restored: …")` after "✓ Loaded session" — so a corrupt/schema-
