@@ -1,0 +1,39 @@
+"""Audit-log schema + migration for cell-exclusion / region-gate events. Pure — no Qt/IO.
+
+The app keeps an append-only ``exclusions_log.csv`` (bundled in the session) recording every
+exclude/restore and gate event so a scientist can audit who removed what and when. This module
+owns the column schema and the in-place migration that upgrades a log written by an older
+version (fewer columns) without losing rows, so the file never goes ragged.
+"""
+
+HEADER = ["timestamp", "cell_id", "x_px", "y_px", "area_px",
+          "action", "excl_reason", "was_measured", "user"]
+
+
+def _looks_like_header(row):
+    return bool(row) and str(row[0]).strip().lower() == "timestamp"
+
+
+def migrate_rows(rows):
+    """Rewrite all CSV ``rows`` (including any header) to the current :data:`HEADER`.
+
+    Returns the current header followed by every data row right-padded (or truncated) to the
+    header width. An older, narrower log is upgraded without losing data; an already-current
+    or empty log round-trips cleanly. Reason-agnostic and idempotent.
+    """
+    rows = [list(r) for r in (rows or [])]
+    w = len(HEADER)
+    if rows and (rows[0] == HEADER or _looks_like_header(rows[0])):
+        data = rows[1:]
+    else:
+        data = rows                       # no recognizable header -> treat all as data
+    out = [list(HEADER)]
+    for r in data:
+        out.append((list(r) + [""] * w)[:w])
+    return out
+
+
+def needs_migration(rows):
+    """True if ``rows`` is missing or does not already start with the current header."""
+    rows = list(rows or [])
+    return not (rows and list(rows[0]) == HEADER)

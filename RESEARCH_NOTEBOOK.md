@@ -13,6 +13,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-07 — Excluding a cell removes its Raman from all analysis (post-acquisition, traceable)
+
+**Motivation.** A segmented artifact that had already been measured on the instrument could be
+click-excluded, but only its outline turned purple: the status fill stayed green, its acquired
+Raman dots stayed on the canvas, and — most importantly — its spectra still entered every
+analysis. For scientific validity a scientist must be able to remove such a cell *after*
+acquisition and have its data disappear from every viewer and statistic, with the removal
+recorded for audit.
+
+**What was implemented.** A single analysis choke-point: `analysis_ingest.build_art_from_merged`
+gained an `excluded_ids` argument and drops those ids from the `keep` mask, so an excluded cell
+vanishes from `ids/spectra/point_spectra/gate_group` at once — clearing it from Group Stats, the
+Ask tab (compare/correlate/nuclear-vs-cytoplasm), Explore scatter + FL gating + named groups,
+Results clustering, and the heatmap simultaneously. The Explore build passes the excluded set
+(read from the same `mosaic_cells` list the exclude toggle mutates). The exclude/restore toggle
+now does a full canvas resync (status fill → purple, acquired dots dropped — nulling *both* point
+caches) and rebuilds the analysis dataset so the change takes effect immediately; the coverage
+tally subtracts excluded cells too. The audit log gained `excl_reason`, `was_measured` (whether
+the cell had acquired Raman at removal time — i.e. a post-acquisition removal), and the OS `user`,
+with timezone-aware timestamps; it is append-only and bundled in the session, and older logs
+auto-migrate. Schema + migration live in a pure, tested `exclusion_log.py`.
+
+**Methodological decisions (affect the data).** Exclusion is reason-agnostic for *dropping*: any
+cell flagged excluded (manual click, region/include polygon, or auto no-nucleus) is removed from
+analysis; `excl_reason` is retained only for the audit trail and to govern which cells a manual
+"restore" may re-admit. Restore is symmetric — un-excluding re-admits the cell's spectra via the
+same rebuild — and if a restore leaves the cell still gated out by a region/include polygon the
+audit row is written as `restored_but_gated` rather than falsely claiming `restored`. Exclusion
+does **not** delete any raw data; it filters at ingest, so the underlying spectra remain in the
+band results and a restore fully recovers them. Caveat recorded for future work: the exclude flag
+is keyed by segmentation label id, so re-running segmentation (which renumbers labels) would not
+carry exclusions forward — re-segmentation should reconcile the excluded set.
+
+**Verification.** New pure tests: `test_analysis_ingest.py` (+4: an excluded id is absent from
+every array; `excluded_ids=None` is byte-identical to before; exclude-all → clean empty art;
+excluding an id absent from the mask is a no-op) and `test_exclusion_log.py` (+5: schema,
+old→new migration pads rows without data loss, idempotence, empty/header-only, over-wide
+truncation). Full suite green (341 passed, 10 skipped). The GUI wiring was checked by
+`py_compile` + a static scope check, and hardened by an adversarial multi-agent review of the
+diff whose three confirmed findings were all fixed: a second point-cache (`nucleus_point_disp`,
+the Ask nuc-vs-cyt overlay) that shadowed the filtered dots is now also nulled on exclude; the
+`restored_but_gated` audit-truth fix above; and the coverage tally now recomputes against
+currently-excluded ids. The review confirmed no excluded cell's spectra reach any analysis path.
+
 ## 2026-07-07 — Vector cell status fills + a movable/rotatable scale bar
 
 **Motivation.** Two figure-quality issues on the Targeting canvas. (1) The per-cell

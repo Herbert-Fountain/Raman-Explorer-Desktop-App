@@ -135,6 +135,55 @@ def test_all_unmatched_returns_clean_empty_art():
     assert art["point_spectra"] == {} and art["gate_group"] == {}
 
 
+def test_excluded_ids_drop_cell_from_every_array():
+    # A cell flagged excluded (e.g. a segmented artifact whose Raman was measured)
+    # must vanish from ids/spectra/point_spectra/gate_group — the analysis choke-point.
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre(),
+                                   excluded_ids={1})
+    assert art["ids"].tolist() == [2]                 # cell 1 gone
+    assert art["spectra"].shape == (1, wn.size)
+    assert art["spectra"][0, 0] == 2.0                # survivor row unchanged
+    assert set(art["point_spectra"].keys()) == {2}    # cell 1 points gone
+    assert art["gate_group"] == {2: "dead"}
+    assert art["n_excluded"] == 1
+    assert art["n_unmatched"] == 0
+
+
+def test_excluded_ids_none_matches_default():
+    ids, wn, spectra, ps, groups = _merged()
+    a1 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                  um_per_px=None, preprocessor=_StubPre())
+    a2 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                  um_per_px=None, preprocessor=_StubPre(),
+                                  excluded_ids=None)
+    assert a1["ids"].tolist() == a2["ids"].tolist()
+    assert np.allclose(a1["spectra"], a2["spectra"])
+    assert a2.get("n_excluded", 0) == 0
+
+
+def test_excluded_all_returns_clean_empty_art():
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre(),
+                                   excluded_ids={1, 2})
+    assert art["ids"].size == 0
+    assert art["spectra"].shape == (0, wn.size)
+    assert art["point_spectra"] == {} and art["gate_group"] == {}
+    assert art["n_excluded"] == 2
+
+
+def test_excluded_id_absent_from_mask_is_noop():
+    # excluding an id that isn't in the label mask changes nothing (already unmatched).
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre(),
+                                   excluded_ids={999})
+    assert art["ids"].tolist() == [1, 2]
+    assert art["n_excluded"] == 0
+
+
 def test_real_preprocessor_crop_applies_to_cells_and_points():
     # Uses the REAL RamanPreprocessor with only crop enabled: both the per-cell
     # means and the per-point spectra must be cropped to the same wavenumber axis.

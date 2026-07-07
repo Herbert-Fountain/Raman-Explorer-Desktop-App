@@ -4607,7 +4607,7 @@ def main():
             wn = np.asarray(art.get("wn"), dtype=float)
             cells = st.get("mosaic_cells") or []
             cells_by_id = {int(c["id"]): c for c in cells
-                           if c.get("id") is not None}
+                           if c.get("id") is not None and not c.get("excluded")}
             positions = _ncp.reconstruct_point_positions(cells_by_id, psp)
             labels = _ncp.label_points(positions, mask)
             deltas, cell_ids, counts = _ncp.paired_cell_deltas(psp, labels)
@@ -7550,8 +7550,10 @@ def main():
                 if by_cell:
                     try:
                         import nucleus_points as _ncp
+                        # Excluded cells' acquired points are not shown (they are also
+                        # dropped from all analysis at the ingest choke-point).
                         _cbi = {int(c["id"]): c for c in cells
-                                if c.get("id") is not None}
+                                if c.get("id") is not None and not c.get("excluded")}
                         pos = _ncp.reconstruct_point_positions(_cbi, by_cell)
                         _mask = _state.get("nucleus_mask")
                         if _mask is not None:
@@ -9450,46 +9452,81 @@ def main():
             return _osx.path.join(
                 _tf.gettempdir(), f"raman_explorer_exclusions_log_{_osx.getpid()}.csv")
 
+        import exclusion_log as _elog
+
+        def _exclusion_log_user():
+            try:
+                import getpass as _gp
+                return _gp.getuser()
+            except Exception:
+                return ""
+
+        def _exclusion_log_now():
+            import datetime as _dtx
+            try:                                    # timezone-aware, so events from
+                return _dtx.datetime.now().astimezone().isoformat(timespec="seconds")
+            except Exception:
+                return _dtx.datetime.now().isoformat(timespec="seconds")
+
+        def _ensure_exclusion_log(path):
+            """Make `path` exist with the current header. If it holds an older, narrower
+            header (a session saved before these columns existed), migrate it in place
+            (schema + migration live in exclusion_log.py) so the file never goes ragged."""
+            import os as _osx, csv as _csvx
+            if not _osx.path.exists(path):
+                with open(path, "w", newline="", encoding="utf-8") as _f:
+                    _csvx.writer(_f).writerow(_elog.HEADER)
+                return
+            try:
+                with open(path, "r", newline="", encoding="utf-8") as _f:
+                    rows = list(_csvx.reader(_f))
+                if not _elog.needs_migration(rows):
+                    return                              # already current
+                with open(path, "w", newline="", encoding="utf-8") as _f:
+                    _csvx.writer(_f).writerows(_elog.migrate_rows(rows))
+            except Exception as _e:
+                print(f"[exclusions] header migrate skipped: {_e}", flush=True)
+
         def _append_exclusion_log(cell, action):
-            """Append one timestamped exclude/restore event to exclusions_log.csv
-            (created with a header on first write). Append-only audit trail."""
-            import os as _osx, csv as _csvx, datetime as _dtx
+            """Append one timestamped exclude/restore event to exclusions_log.csv.
+            Records was_measured (whether the cell had acquired Raman at removal time —
+            i.e. a POST-acquisition removal), the reason, and the OS user, so a later
+            scientist can audit who removed what and when. Append-only; auto-migrates
+            an older narrower log."""
+            import os as _osx, csv as _csvx
             try:
                 path = _exclusions_log_path()
                 _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
-                _new = not _osx.path.exists(path)
+                _ensure_exclusion_log(path)
+                _meas = bool(cell.get("id") in (_state.get("measured_ids") or set()))
                 with open(path, "a", newline="", encoding="utf-8") as _f:
-                    _w = _csvx.writer(_f)
-                    if _new:
-                        _w.writerow(["timestamp", "cell_id", "x_px", "y_px",
-                                     "area_px", "action"])
-                    _w.writerow([_dtx.datetime.now().isoformat(timespec="seconds"),
-                                 cell.get("id"), f"{cell['x']:.1f}",
-                                 f"{cell['y']:.1f}", cell.get("area_px", ""), action])
+                    _csvx.writer(_f).writerow([
+                        _exclusion_log_now(), cell.get("id"),
+                        f"{cell['x']:.1f}", f"{cell['y']:.1f}",
+                        cell.get("area_px", ""), action,
+                        cell.get("excl_reason", "") or "",
+                        "true" if _meas else "false", _exclusion_log_user()])
             except Exception as _e:
                 _log(f"[exclusions] could not write log: {_e}", color="red")
 
         def _append_region_log(action, verts):
-            """Append a timestamped gate-polygon event (include/exclude region
-            added or cleared) to the same append-only exclusions_log.csv audit
-            trail, so every gate is scientifically trackable."""
-            import os as _osx, csv as _csvx, datetime as _dtx
+            """Append a timestamped gate-polygon event (include/exclude region added or
+            cleared) to the same append-only exclusions_log.csv audit trail, so every
+            gate is scientifically trackable. Shares the exclusion log's columns."""
+            import os as _osx, csv as _csvx
             try:
                 path = _exclusions_log_path()
                 _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
-                _new = not _osx.path.exists(path)
+                _ensure_exclusion_log(path)
                 note = action
                 if verts:
                     xs = [p[0] for p in verts]; ys = [p[1] for p in verts]
                     note = (f"{action} ({len(verts)} pts, bbox "
                             f"{min(xs):.0f},{min(ys):.0f}-{max(xs):.0f},{max(ys):.0f})")
                 with open(path, "a", newline="", encoding="utf-8") as _f:
-                    _w = _csvx.writer(_f)
-                    if _new:
-                        _w.writerow(["timestamp", "cell_id", "x_px", "y_px",
-                                     "area_px", "action"])
-                    _w.writerow([_dtx.datetime.now().isoformat(timespec="seconds"),
-                                 "", "", "", "", note])
+                    _csvx.writer(_f).writerow([
+                        _exclusion_log_now(), "", "", "", "", note, "", "",
+                        _exclusion_log_user()])
             except Exception as _e:
                 _log(f"[audit] could not write region log: {_e}", color="red")
 
@@ -9565,11 +9602,34 @@ def main():
             # A restore may leave the cell still gated out by a region/include
             # polygon — recompute so composition stays correct.
             _recompute_spatial_gates()
+            # Keep the audit trail truthful: if a "restore" left the cell still gated
+            # out (region/include polygon), don't claim it was fully restored.
+            if action == "restored" and target.get("excluded"):
+                action = "restored_but_gated"
             _append_exclusion_log(target, action)
             _show_mosaic_cells()
+            # Repaint the canvas so the exclusion is visible immediately: the status
+            # fill flips to purple (or the cell vanishes if the Excluded toggle is off)
+            # and the cell's acquired Raman dots disappear. Mirrors the cell-edit resync.
+            # Null BOTH point caches: acquired_points_disp (unlabeled) AND
+            # nucleus_point_disp (the Ask nuc-vs-cyt labeled overlay, which otherwise
+            # shadows the filtered fallback and keeps the excluded cell's dots painted).
+            _state["acquired_points_disp"] = None
+            _state["nucleus_point_disp"] = None
+            _refresh_nucleus_points()                  # redraw dots (now filtered)
+            _rerender_coverage()                       # rebuild status fills
+            _refresh_cov_counts()                      # keep the tally consistent
+            _apply_layer_display()                     # honor the Excluded-cells toggle
+            # Rebuild the analysis dataset so EVERY viewer/statistic drops (or re-admits,
+            # on restore) this cell's spectra — but only when acquired data exists.
+            if _state.get("band_results") is not None:
+                try:
+                    _build_from_band_results()
+                except Exception as _bre:
+                    print(f"[exclude] analysis rebuild skipped: {_bre}", flush=True)
             _n = sum(1 for c in cells if c.get("excluded"))
             _log(f"Cell {target.get('id')} {action} — {_n} excluded "
-                 f"(purple; left out of the point list).")
+                 f"(purple; dropped from the point list and all analysis).")
 
         def _redraw_region_inprog():
             st = _state.get("stitch") or {}
@@ -12205,6 +12265,35 @@ def main():
             if _a:
                 _show_coverage_image(*_a)
 
+        def _refresh_cov_counts():
+            """Recompute the section-5 'Measured / Remaining / …' tally from the cached
+            coverage args, subtracting currently-excluded cells so the numbers stay
+            consistent with the (filtered) analysis after a post-acquisition exclusion.
+            No-op until a scan/coverage has populated _cov_args."""
+            _a = _state.get("_cov_args")
+            if not _a:
+                return
+            _labels, _measured, _target, _present = _a
+            _excl = {int(c["id"]) for c in (_state.get("mosaic_cells") or [])
+                     if c.get("excluded") and c.get("id") is not None}
+            measured = set(int(v) for v in _measured) - _excl
+            target = set(int(v) for v in _target) - _excl
+            present = set(int(v) for v in _present) - _excl
+            n_target = len(target)
+            n_done = len(measured & target)
+            n_remaining = n_target - n_done
+            n_not_targeted = len(present - target)
+            n_extra = len(measured - target)
+            pct = (100.0 * n_done / n_target) if n_target else 0.0
+            _msg = (f"Measured: {n_done} / {n_target} targets ({pct:.0f}%)\n"
+                    f"Remaining: {n_remaining}\n"
+                    f"Segmented, not targeted: {n_not_targeted}")
+            if n_extra:
+                _msg += f"\n(+{n_extra} measured not in target list)"
+            lbl_cov_counts.setText(_msg)
+            lbl_cov_counts.setStyleSheet("color: black;")
+            btn_export_remaining.setEnabled(n_remaining > 0)
+
         def _build_nucleus_rgba(mask, color=(200, 0, 200), alpha=120):
             """Translucent RGBA of the nucleus mask at OVERVIEW resolution (bool
             strided down before allocation). `color` (r,g,b) + `alpha` set the fill."""
@@ -13020,22 +13109,11 @@ def main():
             _cells_item.setVisible(False)
             _blanks_item.setVisible(False)
 
-            n_target = len(target)
-            n_done = len(measured & target)
-            n_remaining = n_target - n_done
-            n_not_targeted = len(present - target)
-            n_extra = len(measured - target)
-            pct = (100.0 * n_done / n_target) if n_target else 0.0
-            _msg = (f"Measured: {n_done} / {n_target} targets ({pct:.0f}%)\n"
-                    f"Remaining: {n_remaining}\n"
-                    f"Segmented, not targeted: {n_not_targeted}")
-            if n_extra:
-                _msg += f"\n(+{n_extra} measured not in target list)"
-            lbl_cov_counts.setText(_msg)
-            lbl_cov_counts.setStyleSheet("color: black;")
-            btn_export_remaining.setEnabled(n_remaining > 0)
+            _refresh_cov_counts()   # tally from _cov_args, minus excluded cells
+            _n_target = len(target); _n_done = len(measured & target)
+            _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
             _log(f"Loaded scan: {_os.path.basename(path)} — "
-                 f"{n_done}/{n_target} targets measured ({pct:.0f}%).")
+                 f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
             return True
 
         def _load_scan_file():
@@ -14931,10 +15009,15 @@ def main():
                     # is on; None (no blanks / off) is unchanged behavior.
                     _bg = (_bgm.mean_blank_spectrum(res.point_spectra)
                            if _bg_on else None)
+                    # Drop user-excluded cells (artifacts, bad regions, etc.) at the
+                    # single analysis choke-point, so their Raman never reaches ANY
+                    # viewer/statistic — even if it was already acquired.
+                    _excl_ids = {int(_c["id"]) for _c in _mcells
+                                 if _c.get("excluded") and _c.get("id") is not None}
                     out = _ai.build_art_from_merged(
                         res.cell_ids, res.wavenumbers, res.spectra,
                         res.point_spectra, res.groups, labels, _umpp, _pre,
-                        background=_bg)
+                        background=_bg, excluded_ids=_excl_ids)
                     H, W = int(bf.shape[0]), int(bf.shape[1])
                     ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
                     ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf

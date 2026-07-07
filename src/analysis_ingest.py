@@ -22,12 +22,19 @@ import numpy as np
 
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
-                          labels, um_per_px, preprocessor, background=None):
+                          labels, um_per_px, preprocessor, background=None,
+                          excluded_ids=None):
     """Build analysis ``art`` arrays from a merged banded result.
 
     ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
     per-cell mean AND per-point spectrum BEFORE preprocessing — a measured-background
     removal from the collected blanks. ``None`` (default) is exactly the prior behavior.
+
+    ``excluded_ids`` (optional set/iterable of cell ids) are dropped from EVERY output
+    array here — the single analysis choke-point. A cell the user has excluded (a
+    segmented artifact, a bad region, etc.) therefore never reaches any downstream
+    viewer or statistic, even if its Raman was already acquired. ``None`` (default) is
+    exactly the prior behavior. Reason-agnostic: any excluded cell is dropped.
 
     Parameters
     ----------
@@ -55,8 +62,12 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     labels = np.asarray(labels)
 
     present = set(int(v) for v in np.unique(labels) if int(v) != 0)
-    keep = np.array([int(c) in present for c in cell_ids], dtype=bool)
-    n_unmatched = int((~keep).sum())
+    excluded = set(int(x) for x in (excluded_ids or ()))
+    in_present = np.array([int(c) in present for c in cell_ids], dtype=bool)
+    is_excluded = np.array([int(c) in excluded for c in cell_ids], dtype=bool)
+    keep = in_present & ~is_excluded
+    n_unmatched = int((~in_present).sum())         # id not in this segmentation
+    n_excluded = int((in_present & is_excluded).sum())   # dropped BY exclusion
 
     ids = cell_ids[keep].astype(int)
     means_raw = spectra[keep]
@@ -71,7 +82,8 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size)),
                 "xs": np.zeros(0), "ys": np.zeros(0), "area": np.zeros(0),
                 "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
-                "point_spectra": {}, "gate_group": {}, "n_unmatched": n_unmatched}
+                "point_spectra": {}, "gate_group": {}, "n_unmatched": n_unmatched,
+                "n_excluded": n_excluded}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
@@ -118,5 +130,5 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
         "point_spectra": pspec, "gate_group": gate_group,
-        "n_unmatched": n_unmatched,
+        "n_unmatched": n_unmatched, "n_excluded": n_excluded,
     }
