@@ -5758,6 +5758,23 @@ def main():
         _err_circle.setZValue(9)
         _err_circle.setVisible(False)
         plot.addItem(_err_circle)
+        # Movable physical scale bar: a zero-height ROI (thick pen = a horizontal
+        # bar) the user drags, plus a "N µm" label. Length = µm / pixel_size_um.
+        _scalebar_roi = _pg_setup.ROI([0, 0], [100, 0], movable=True,
+                                      pen=_pg_setup.mkPen((255, 255, 255), width=6))
+        try:
+            while _scalebar_roi.handles:
+                _scalebar_roi.removeHandle(0)
+        except Exception:
+            pass
+        _scalebar_roi.setZValue(11)
+        _scalebar_roi.setVisible(False)
+        plot.addItem(_scalebar_roi)
+        _scalebar_text = _pg_setup.TextItem("", color=(255, 255, 255),
+                                            anchor=(0.5, 1.2))
+        _scalebar_text.setZValue(11)
+        _scalebar_text.setVisible(False)
+        plot.addItem(_scalebar_text)
         # Draggable laser-spot circle: diameter = diffraction-limited Airy disk
         # (1.22·λ/NA) for the chosen objective. Green to read as the 532 nm
         # laser; hidden until 'Show laser spot'. Drag it over a cell to compare
@@ -10367,7 +10384,8 @@ def main():
                                   ("blank_ids.json", "blank_ids"),
                                   ("blank_seq.json", "blank_seq"),
                                   ("layer_display.json", "layer_display"),
-                                  ("nucleus_cell_status.json", "nucleus_cell_status")):
+                                  ("nucleus_cell_status.json", "nucleus_cell_status"),
+                                  ("scale_bar.json", "scale_bar")):
                 if data.get(_jkey):
                     _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
                     _add(_jname, (lambda _b=_jb: _b))
@@ -10671,6 +10689,7 @@ def main():
                                         _state["nucleus_cell_status"].items()}
                                         if _state.get("nucleus_cell_status")
                                         else None),
+                "scale_bar": _state.get("scale_bar") or None,
                 "results_emb_path": results_emb_path,
                 "results_snapshot": results_snapshot,
                 "results_csv": results_csv,
@@ -10978,6 +10997,15 @@ def main():
                     except Exception as _ncse:
                         print(f"[session] nucleus_cell_status parse skipped: "
                               f"{_ncse}", flush=True)
+                bundle["scale_bar"] = None
+                if "scale_bar.json" in names:
+                    try:
+                        import scale_bar as _sb_r
+                        bundle["scale_bar"] = _sb_r.from_json(
+                            z.read("scale_bar.json").decode())
+                    except Exception as _sbe:
+                        print(f"[session] scale_bar parse skipped: {_sbe}",
+                              flush=True)
 
                 # ---- Join the parallel image decodes + finalize the bundle ----
                 _t_bf.join()
@@ -11188,6 +11216,19 @@ def main():
                             for v in _state["nucleus_cell_status"].values()))
                 except Exception:
                     pass
+            if bundle.get("scale_bar") is not None:
+                import scale_bar as _sb_a
+                _state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
+                try:
+                    _chk_scalebar.blockSignals(True)
+                    _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))
+                    _chk_scalebar.blockSignals(False)
+                    _sb_um.blockSignals(True)
+                    _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
+                    _sb_um.blockSignals(False)
+                    _refresh_scale_bar()
+                except Exception as _sbre:
+                    print(f"[session] scale_bar apply skipped: {_sbre}", flush=True)
 
             # 14. FL image (after cells so restored readouts survive).
             if bundle.get("fl") is not None:
@@ -12408,6 +12449,73 @@ def main():
         for _b in (_btn_draw_cell, _btn_redraw_cell, _btn_delete_cell):
             _cbh.addWidget(_b)
         _ld_l.addWidget(_cell_btn_row)
+
+        # --- Scale bar (movable, physical size) -------------------------------
+        import scale_bar as _sb
+        _state.setdefault("scale_bar", _sb.default_settings())
+
+        def _refresh_scale_bar():
+            sb = _state.get("scale_bar") or _sb.default_settings()
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _px = pxsz_spin.value() if pxsz_spin.value() > 0 else 0.0
+            _Lfull = _sb.bar_length_px(sb.get("length_um", 50.0), _px)
+            if not (bool(sb.get("visible")) and _Lfull > 0):
+                _scalebar_roi.setVisible(False)
+                _scalebar_text.setVisible(False)
+                return
+            _pos = sb.get("pos")
+            if _pos is None and _state.get("bf_img") is not None:
+                _h, _w = _state["bf_img"].shape[:2]
+                _pos = [float(_w) * 0.5, float(_h) * 0.5]   # image centre
+                _state["scale_bar"]["pos"] = _pos
+            if _pos is None:
+                _pos = [0.0, 0.0]
+            _dx, _dy = _pos[0] / fac, _pos[1] / fac
+            _scalebar_roi.blockSignals(True)
+            _scalebar_roi.setSize([_Lfull / fac, 0.0])
+            _scalebar_roi.setPos([_dx, _dy])
+            _scalebar_roi.blockSignals(False)
+            _scalebar_roi.setVisible(True)
+            _scalebar_text.setText(f"{sb.get('length_um', 50.0):g} µm")
+            _scalebar_text.setPos(_dx + (_Lfull / fac) / 2.0, _dy)
+            _scalebar_text.setVisible(True)
+
+        def _on_scalebar_moved():
+            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _p = _scalebar_roi.pos()
+            _sz = _scalebar_roi.size()
+            _state.setdefault("scale_bar", _sb.default_settings())["pos"] = [
+                float(_p.x()) * fac, float(_p.y()) * fac]
+            _scalebar_text.setPos(float(_p.x()) + float(_sz.x()) / 2.0,
+                                  float(_p.y()))
+        _scalebar_roi.sigRegionChanged.connect(_on_scalebar_moved)
+        pxsz_spin.valueChanged.connect(lambda *_a: _refresh_scale_bar())
+
+        _sb_row = QWidget(); _sbh = QHBoxLayout(_sb_row)
+        _sbh.setContentsMargins(0, 0, 0, 0); _sbh.setSpacing(4)
+        _chk_scalebar = QCheckBox("Scale bar")
+        _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))
+        _chk_scalebar.setToolTip("Draggable bar of a known physical size "
+                                 "(needs the pixel size set).")
+        _sb_um = QDoubleSpinBox()
+        _sb_um.setRange(0.1, 100000.0); _sb_um.setDecimals(1)
+        _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
+        _sb_um.setSuffix(" µm"); _sb_um.setKeyboardTracking(False)
+        _sb_um.setFixedWidth(96)
+
+        def _on_sb_vis(on):
+            _state["scale_bar"]["visible"] = bool(on)
+            _refresh_scale_bar()
+
+        def _on_sb_len(v):
+            _state["scale_bar"]["length_um"] = float(v)
+            _refresh_scale_bar()
+        _chk_scalebar.toggled.connect(_on_sb_vis)
+        _sb_um.valueChanged.connect(_on_sb_len)
+        _sbh.addWidget(_chk_scalebar); _sbh.addStretch(1)
+        _sbh.addWidget(QLabel("length")); _sbh.addWidget(_sb_um)
+        _ld_l.addWidget(_sb_row)
+        _refresh_scale_bar()
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
                 [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
