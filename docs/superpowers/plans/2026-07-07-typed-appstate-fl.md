@@ -70,7 +70,7 @@ The 3 default-shape literals to replace: `napari_explorer.py:7540`, `:11303`, `:
 
 ---
 
-## Task A — `app_state.py`: `FLState` + `sanitize_gates` + `AppState.fl`  *(additive, zero-risk)*
+## Task A — `app_state.py`: `FLState` + `sanitize_gates` + `AppState.fl`  *(additive, zero-risk)*  ✓ DONE 2026-07-07 (test_app_state.py: 12 passed)
 
 **Files:**
 - Modify: `src/app_state.py` (add `sanitize_gates`, `FLState`; add `fl` field to `AppState`)
@@ -239,7 +239,7 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task B — Route the FL save/restore boundary through `FLState`
+## Task B — Route the FL save/restore boundary through `FLState`  ✓ CODE DONE 2026-07-07 (suite 419; **awaiting Herb launch-verify at B8**)
 
 **Files:** Modify `src/napari_explorer.py` — save fl manifest (`~10628-10643`), gates key (`~10811`),
 default literals (`7540`, `11303`, `11386`), restore gates (`~11302-11305`), restore fl image

@@ -416,7 +416,14 @@ to the audit's extraction units.
     view_flip_h/v/view_rot/subtract_background routed through DisplayState (suite 412; awaiting a
     launch-verify save/reopen). Task C (full dict-view shim) DEFERRED as over-engineering for 6
     trivial keys — revisit the shim vs. typed-accessor choice on a high-value concern.)*
-  - [ ] `FLState` (replaces the nested `_state["fl"]` mini-dict).
+  - [x] `FLState` (replaces the nested `_state["fl"]` mini-dict). *(2026-07-07 — sub-plan
+    `docs/superpowers/plans/2026-07-07-typed-appstate-fl.md`. Task A: `FLState` (rot/channel_names/
+    orig_name/gates) + module-level `sanitize_gates` + `new_state_dict()` factory + `AppState.fl`,
+    `test_app_state.py` 5→12. Task B: both FL serialization surfaces — the fl manifest
+    (rot % 4 + channel_names) and `fl_gates.json` (sanitized gates) — routed through FLState on save
+    & restore; the 3 duplicated `{stack:None,rot:0,channels:[]}` default literals (7540/11303/11386)
+    collapse to `FLState.new_state_dict()`. Suite 419. Model + serialization only; dict-view shim
+    DEFERRED as for DisplayState. **Awaiting a launch-verify** save/reopen.)*
   - [ ] `AnalysisState` (the Raman payload; wrap `band_field`/`band_fill_rgba` behind `invalidate()`).
   - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
     highest-fan-in hubs — ~40 and ~50 read sites). **Introduce a single `SegmentationResult`
@@ -589,6 +596,19 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **E11 slice 2 (FLState) — model + serialization DONE.** Sub-plan
+  `docs/superpowers/plans/2026-07-07-typed-appstate-fl.md`. Task A (additive, zero-risk): `FLState`
+  dataclass + module-level `sanitize_gates` (the nested `{ch:{thresholds,groups}}` shape) +
+  `FLState.new_state_dict()` factory + `AppState.fl`; `test_app_state.py` 5→12, green. Task B
+  (serialization boundary): built one typed `FLState.to_dict()` on save and drove **both** FL
+  on-disk surfaces from it — the fl manifest (`rot % 4` + `channel_names`) and the `fl_gates.json`
+  key (sanitized gates); restore rebuilds `rot`/`channel_names`/`orig_name` via `FLState.from_dict`
+  and sanitizes restored gates. The `{stack:None,rot:0,channels:[]}` default literal duplicated at
+  napari_explorer.py:7540/11303/11386 now comes from `FLState.new_state_dict()` (the skeptic's
+  P1 default-drift item, closed). Behaviour-preserving on well-formed data (gate types already match
+  the sanitizer). Suite 419 passed, 10 skipped; commit per task. **Expert call:** dict-view shim
+  DEFERRED as for DisplayState (revisit on a high-fan-in concern). **Awaiting a launch-verify:** load
+  BF+FL, name a channel + set a gate + rotate FL, Save Session, reopen → confirm all restore.
 - 2026-07-07 — **E11 slice 1 (DisplayState) — model + serialization DONE.** Task B routed the
   display save/restore scalars through `DisplayState` (suite 412 passed, 10 skipped). **Awaiting a
   launch-verify** (save with flips/rotation/bg-subtract → reopen). **Expert decision:** deferred the
