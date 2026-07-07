@@ -9744,6 +9744,29 @@ def main():
         btn_clear_includes.clicked.connect(_clear_include_polys)
 
         def _on_segment_mosaic():
+            # Guard: re-segmenting renumbers every cell, so it BREAKS the link between
+            # already-acquired Raman and cells (spectra are keyed to this run's label
+            # ids). If Raman has been collected, require an explicit confirmation —
+            # this is not a recoverable operation for the measured data.
+            _has_raman = (_state.get("band_results") is not None
+                          or bool(_state.get("measured_ids")))
+            if _has_raman:
+                from qtpy.QtWidgets import QMessageBox as _QMB
+                _n_meas = len(_state.get("measured_ids") or ())
+                _resp = _QMB.warning(
+                    central, "Re-segment after Raman was collected?",
+                    "Raman data has already been collected for the current "
+                    "segmentation"
+                    + (f" ({_n_meas} measured cell(s))" if _n_meas else "")
+                    + ".\n\nRe-segmenting renumbers every cell, which BREAKS the link "
+                    "between the acquired spectra and the cells: the measured Raman can "
+                    "no longer be matched to the new cells, and all manual exclusions "
+                    "are discarded. This cannot be undone.\n\nRe-segment anyway?",
+                    _QMB.StandardButton.Yes | _QMB.StandardButton.No,
+                    _QMB.StandardButton.No)
+                if _resp != _QMB.StandardButton.Yes:
+                    _log("Re-segmentation cancelled — acquired Raman data preserved.")
+                    return
             _prev_exc = sum(1 for c in (_state.get("mosaic_cells") or [])
                             if c.get("excluded"))
             if _prev_exc:

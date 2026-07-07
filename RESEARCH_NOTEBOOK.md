@@ -42,9 +42,15 @@ analysis; `excl_reason` is retained only for the audit trail and to govern which
 same rebuild — and if a restore leaves the cell still gated out by a region/include polygon the
 audit row is written as `restored_but_gated` rather than falsely claiming `restored`. Exclusion
 does **not** delete any raw data; it filters at ingest, so the underlying spectra remain in the
-band results and a restore fully recovers them. Caveat recorded for future work: the exclude flag
-is keyed by segmentation label id, so re-running segmentation (which renumbers labels) would not
-carry exclusions forward — re-segmentation should reconcile the excluded set.
+band results and a restore fully recovers them. Re-segmentation caveat: the exclude flag (and the
+whole acquired-Raman↔cell join) is keyed by segmentation label id, so re-running segmentation
+renumbers cells and would invalidate both. Rather than build speculative id reconciliation (which
+is ambiguous under cell split/merge and would not make post-acquisition re-segmentation valid
+anyway), re-segmentation is now guarded: if Raman has already been collected (band results or
+measured cells present) the "Segment cells" action raises a **blocking confirmation** spelling
+out that renumbering breaks the spectra↔cell mapping and discards exclusions, defaulting to
+Cancel. Durable, re-segmentation-proof exclusions remain available via the region-exclude
+**polygon** gates, which `_recompute_spatial_gates` re-applies spatially to any new segmentation.
 
 **Verification.** New pure tests: `test_analysis_ingest.py` (+4: an excluded id is absent from
 every array; `excluded_ids=None` is byte-identical to before; exclude-all → clean empty art;
