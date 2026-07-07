@@ -5587,10 +5587,11 @@ def main():
         _nucleus_overlay_item.setZValue(6)
         _nucleus_overlay_item.setVisible(False)
         plot.addItem(_nucleus_overlay_item)
-        # Nucleus contour (outline) drawn over the fill; thickness/color come from
-        # the Display-layers settings. One NaN-separated curve holds all boundaries.
-        _nucleus_outline_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((200, 0, 200), width=1.5), connect='finite')
+        # Nucleus fill + outline as ONE vector path (fill and outline share the exact
+        # same full-res contour, so they always coincide at any zoom — unlike a
+        # downsampled ImageItem fill). Pen/brush/opacity come from Display-layers.
+        from qtpy.QtWidgets import QGraphicsPathItem as _QGPath
+        _nucleus_outline_item = _QGPath()
         _nucleus_outline_item.setZValue(7)
         _nucleus_outline_item.setVisible(False)
         plot.addItem(_nucleus_outline_item)
@@ -11874,23 +11875,31 @@ def main():
                 return None
 
         def _show_nucleus_overlay(mask):
-            """Push the in-cell portion of a full-res nucleus mask into the fill
-            ImageItem AND the contour curve. Auto-nuclei that fall entirely outside
-            any cell border (aiSEGcell debris false-positives) are hidden — the raw
-            mask in _state['nucleus_mask'] is untouched (the analysis only tests
-            points inside cells, so it is unaffected)."""
-            from qtpy.QtCore import QRectF as _QRectF_nuc
+            """Draw the in-cell nucleus regions as a single filled+outlined vector
+            path — fill and outline share the exact same full-res boundary, so they
+            always coincide at any zoom. Auto-nuclei that fall entirely outside any
+            cell border (aiSEGcell debris false-positives) are hidden; the raw mask
+            in _state['nucleus_mask'] is untouched (analysis only tests in-cell
+            points, so it is unaffected)."""
+            from qtpy.QtGui import QPainterPath as _QPP
             _m = _np.asarray(mask, dtype=bool)
             _foot = _nucleus_cell_footprint()
             if _foot is not None and _foot.shape == _m.shape:
                 _m = _m & _foot
             _state["nucleus_mask_disp"] = _m
-            _state["nucleus_contours"] = None     # force re-extract for the new mask
-            _h, _w = int(_m.shape[0]), int(_m.shape[1])
-            _nucleus_overlay_item.setImage(_build_nucleus_rgba(_m))
-            _nucleus_overlay_item.setRect(_QRectF_nuc(0.0, 0.0, float(_w), float(_h)))
-            _xs, _ys = _nucleus_contour_xy(_m)
-            _nucleus_outline_item.setData(_xs, _ys)
+            _path = _QPP()
+            try:
+                from skimage import measure as _skm
+                for _c in _skm.find_contours(_m.astype(float), 0.5):
+                    # _c is (row, col) = (y, x) in full-res pixel coords
+                    _path.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                    for _k in range(1, len(_c)):
+                        _path.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                    _path.closeSubpath()
+            except Exception as _ce:
+                print(f"[nucleus] contour path skipped: {_ce}", flush=True)
+            _nucleus_outline_item.setPath(_path)
+            _nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
 
         # ---- Display layers panel (Sub-project A) --------------------------------
         import layer_display as _lds
@@ -11918,16 +11927,14 @@ def main():
             _mosaic_cells_item.setVisible(bool(cc["visible"]))
             no = ld["nucleus_overlay"]
             _have = _state.get("nucleus_mask") is not None
-            _dispm = _state.get("nucleus_mask_disp")
-            if _dispm is None and _have:
-                _dispm = _state["nucleus_mask"]
-            if _dispm is not None:
-                _nucleus_overlay_item.setImage(
-                    _build_nucleus_rgba(_dispm, color=tuple(no["color"])))
-            _nucleus_overlay_item.setOpacity(float(no["opacity"]))
-            _nucleus_overlay_item.setVisible(bool(no["visible"]) and _have)
-            _nucleus_outline_item.setPen(
-                _pg_setup.mkPen(tuple(no["color"]), width=float(no["thickness"])))
+            _nucleus_overlay_item.setVisible(False)      # replaced by the vector path
+            from qtpy.QtGui import (QColor as _QC_n, QPen as _QPen_n,
+                                    QBrush as _QBr_n)
+            _nc = tuple(int(v) for v in no["color"])
+            _pen = _QPen_n(_QC_n(_nc[0], _nc[1], _nc[2]))
+            _pen.setWidthF(float(no["thickness"])); _pen.setCosmetic(True)
+            _nucleus_outline_item.setPen(_pen)
+            _nucleus_outline_item.setBrush(_QBr_n(_QC_n(_nc[0], _nc[1], _nc[2], 120)))
             _nucleus_outline_item.setOpacity(float(no["opacity"]))
             _nucleus_outline_item.setVisible(bool(no["visible"]) and _have)
             _refresh_nucleus_points()   # colors/size/visibility from raman_points
