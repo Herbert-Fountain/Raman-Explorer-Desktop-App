@@ -48,8 +48,75 @@ class DisplayState:
         )
 
 
+def sanitize_gates(gates: dict | None) -> dict:
+    """Coerce the nested FL-gate structure to its canonical shape.
+
+    ``{ch_name: {"thresholds": [float, ...],
+                 "groups": [{"name": str, "exclude": bool, "target": bool}, ...]}}``
+
+    Well-formed gates (as built in the Gate dialog) pass through unchanged; malformed channel
+    entries are dropped and scalar types are coerced, so a hand-edited / schema-drifted session can
+    never inject an invalid gate shape."""
+    out: dict = {}
+    for ch, g in (gates or {}).items():
+        if not isinstance(g, dict):
+            continue
+        thresholds = [float(t) for t in (g.get("thresholds") or [])]
+        groups = []
+        for grp in (g.get("groups") or []):
+            if not isinstance(grp, dict):
+                continue
+            groups.append({
+                "name": str(grp.get("name", "")),
+                "exclude": bool(grp.get("exclude", False)),
+                "target": bool(grp.get("target", False)),
+            })
+        out[str(ch)] = {"thresholds": thresholds, "groups": groups}
+    return out
+
+
+@dataclass
+class FLState:
+    """Persisted fluorescence concern. Models the four fields of ``_state['fl']`` that round-trip
+    through a session; the runtime-only members (``stack`` ndarray, ``channels`` Qt-widget refs,
+    ``combine_export``) stay plain ``_state['fl']`` keys — see the E11 slice-2 sub-plan."""
+    rot: int = 0
+    channel_names: list = field(default_factory=list)
+    orig_name: str | None = None
+    gates: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "rot": int(self.rot) % 4,
+            "channel_names": [str(n) for n in self.channel_names],
+            "orig_name": (str(self.orig_name) if self.orig_name is not None else None),
+            "gates": sanitize_gates(self.gates),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "FLState":
+        d = d or {}
+        _orig = d.get("orig_name")
+        return cls(
+            rot=int(d.get("rot") or 0) % 4,
+            channel_names=[str(n) for n in (d.get("channel_names") or [])],
+            orig_name=(str(_orig) if _orig is not None else None),
+            gates=sanitize_gates(d.get("gates")),
+        )
+
+    @staticmethod
+    def new_state_dict() -> dict:
+        """The canonical default runtime ``_state['fl']`` dict (a fresh copy each call).
+
+        Replaces the ``{"stack": None, "rot": 0, "channels": []}`` literal duplicated at
+        napari_explorer.py:7540 / :11303 / :11386."""
+        return {"stack": None, "rot": 0, "channels": []}
+
+
 @dataclass
 class AppState:
-    """Aggregate typed application state. Slice 1 holds only ``display``; later slices add the
-    other concerns and a dict-view shim over the legacy ``_state`` keys."""
+    """Aggregate typed application state. Slices so far: ``display`` (slice 1), ``fl`` (slice 2);
+    later slices add analysis / image / segmentation and a dict-view shim over the legacy
+    ``_state`` keys."""
     display: DisplayState = field(default_factory=DisplayState)
+    fl: FLState = field(default_factory=FLState)
