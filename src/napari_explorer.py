@@ -5641,6 +5641,17 @@ def main():
         )
         _mosaic_outlines_item.setZValue(5)
         plot.addItem(_mosaic_outlines_item)
+        # Hand-edited (manual-provenance) cell outlines render CYAN so they stand
+        # out from the yellow auto (Cellpose) outlines.
+        _mosaic_manual_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((0, 220, 220), width=1), connect='finite')
+        _mosaic_manual_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_manual_outlines_item)
+        # Selected-cell highlight (white, thick) for the Edit-cells mode.
+        _cell_sel_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 255, 255), width=3))
+        _cell_sel_item.setZValue(9)
+        plot.addItem(_cell_sel_item)
         # Excluded cells (artifacts the user clicked to remove) render PURPLE —
         # dot + outline — so they're clearly marked and reversible; they are
         # omitted from the WITec point list. Same z-levels as the included items.
@@ -9286,7 +9297,10 @@ def main():
                                            [c["y"] / fac for c in exc])
             _mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
                                              [c["y"] / fac for c in exr])
-            _mosaic_outlines_item.setData(*_outline_xy(inc))
+            _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
+            _inc_man = [c for c in inc if c.get("provenance") == "manual"]
+            _mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
+            _mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
             _mosaic_excl_outlines_item.setData(*_outline_xy(exc))
             _mosaic_region_outlines_item.setData(*_outline_xy(exr))
             _n_exc = sum(1 for c in cells if c.get("excluded"))
@@ -10580,7 +10594,7 @@ def main():
                 _mcb = _io.StringIO()
                 _wm = _csv_mc.writer(_mcb)
                 _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                              "excluded", "excl_reason", "fl"])
+                              "excluded", "excl_reason", "fl", "provenance"])
                 for _c in _mc:
                     _ol = _c.get("outline")
                     _ol_s = _json_mc.dumps(
@@ -10592,7 +10606,8 @@ def main():
                                   _ol_s,
                                   "true" if _c.get("excluded") else "false",
                                   _c.get("excl_reason", ""),
-                                  _fl_s])
+                                  _fl_s,
+                                  _c.get("provenance", "auto")])
                 mosaic_cells_csv = _mcb.getvalue()
 
             # Results snapshot (small arrays; computed on the main thread).
@@ -10878,6 +10893,9 @@ def main():
                                     cell["fl"] = _json_mc2.loads(_flstr)
                                 except Exception:
                                     pass
+                            _prov = (r.get("provenance") or "").strip().lower()
+                            cell["provenance"] = (_prov if _prov in
+                                                  ("auto", "manual") else "auto")
                             return cell
                         bundle["cells"] = [_row_to_cell(i, r)
                                            for i, r in enumerate(_rows)]
@@ -12077,7 +12095,9 @@ def main():
             _mosaic_outlines_item.setPen(_cos_pen(tuple(co["color"]), _wid))
             _mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
             _mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
-            for _it in (_mosaic_outlines_item, _mosaic_region_outlines_item):
+            _mosaic_manual_outlines_item.setPen(_cos_pen((0, 220, 220), _wid))
+            for _it in (_mosaic_outlines_item, _mosaic_manual_outlines_item,
+                        _mosaic_region_outlines_item):
                 _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
             # Manually-excluded (purple) outlines + dots are ALSO gated by the
             # separate 'Excluded cells' toggle, so you can keep the good outlines.
