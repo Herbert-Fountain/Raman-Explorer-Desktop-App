@@ -410,10 +410,12 @@ to the audit's extraction units.
 
 - [ ] **E11 · Typed `AppState` dataclasses.** Replace the string-keyed `_state` dict with one
   `@dataclass` per concern under an `AppState` aggregate — **leaf-first migration order:**
-  - [~] `DisplayState`, `BlankState`, `CalibrationState` (module-backed defaults already exist).
-    *(DisplayState in progress — sub-plan `docs/superpowers/plans/2026-07-07-typed-appstate-display.md`;
-    Task A DONE 2026-07-07: `app_state.py` `DisplayState`+`AppState` defined & tested. Next: Task B
-    routes save/restore through it — needs a launch-verify; Task C adds the dict-view shim.)*
+  - [x] `DisplayState` (model + serialization) — `BlankState`, `CalibrationState` next.
+    *(2026-07-07 — sub-plan `docs/superpowers/plans/2026-07-07-typed-appstate-display.md`. Task A:
+    `app_state.py` `DisplayState`+`AppState` defined & tested (5). Task B: session save/restore of
+    view_flip_h/v/view_rot/subtract_background routed through DisplayState (suite 412; awaiting a
+    launch-verify save/reopen). Task C (full dict-view shim) DEFERRED as over-engineering for 6
+    trivial keys — revisit the shim vs. typed-accessor choice on a high-value concern.)*
   - [ ] `FLState` (replaces the nested `_state["fl"]` mini-dict).
   - [ ] `AnalysisState` (the Raman payload; wrap `band_field`/`band_fill_rgba` behind `invalidate()`).
   - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
@@ -587,6 +589,12 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **E11 slice 1 (DisplayState) — model + serialization DONE.** Task B routed the
+  display save/restore scalars through `DisplayState` (suite 412 passed, 10 skipped). **Awaiting a
+  launch-verify** (save with flips/rotation/bg-subtract → reopen). **Expert decision:** deferred the
+  full dict-view shim (Task C) — replacing the core `_state` object for 6 trivial keys is high-risk /
+  low-reward; revisit the shim vs. typed-accessor approach when migrating an entangled concern
+  (FLState next). Pattern proven on the safe leaf.
 - 2026-07-07 — **E11 started (keystone) — sub-plan written + slice 1A done.** Sub-plan for the
   DisplayState concern at `docs/superpowers/plans/2026-07-07-typed-appstate-display.md` (3 tasks:
   A define type / B serialization / C dict-view shim). **Task A done:** `app_state.py` with

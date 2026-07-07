@@ -10648,6 +10648,10 @@ def main():
             _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig
                 _state.get("sample_pts_cache") or {},
                 int(pts_per_cell_spin.value()), _state.get("mosaic_cells"))
+            import app_state as _app_state
+            # The display orientation + bg-subtract flags round-trip through the typed
+            # DisplayState (one place for the view_rot % 360 + bool normalization).
+            _disp_state = _app_state.DisplayState.from_dict(_state)
             display_manifest = {
                 "bf_visible": bool(tgl_bf.isChecked()),
                 "fl_visible": bool(tgl_fl.isChecked()),
@@ -10656,12 +10660,12 @@ def main():
                 "bc": {"bf": list(_bc_vals["bf"]), "fl": list(_bc_vals["fl"])},
                 "flatfield": bool(chk_flatfield.isChecked()),
                 "flatfield_method": ff_method_combo.currentData() or "local",
-                "view_flip_h": bool(_state.get("view_flip_h")),
-                "view_flip_v": bool(_state.get("view_flip_v")),
-                "view_rot": int(_state.get("view_rot") or 0),
+                "view_flip_h": _disp_state.view_flip_h,
+                "view_flip_v": _disp_state.view_flip_v,
+                "view_rot": _disp_state.view_rot,
                 # Blank-based background subtraction toggle — the mean blank itself is
                 # recomputed from the restored band results, so only the flag is saved.
-                "subtract_background": bool(_state.get("subtract_background")),
+                "subtract_background": _disp_state.subtract_background,
                 # Focal Z-banding: save the tolerance, whether bands were computed,
                 # and the show-bands toggle so a reopened session brings the bands
                 # back (recomputed on load — deterministic) without a manual click.
@@ -11490,21 +11494,23 @@ def main():
                     chk_flatfield.blockSignals(True)
                     chk_flatfield.setChecked(bool(_disp.get("flatfield", False)))
                     chk_flatfield.blockSignals(False)
-                    # View mirroring (display-only orientation aid).
-                    _fh = bool(_disp.get("view_flip_h", False))
-                    _fv = bool(_disp.get("view_flip_v", False))
+                    # View mirroring + bg-subtract (display-only) via typed DisplayState:
+                    # one place for the view_rot % 360 + bool normalization.
+                    import app_state as _app_state
+                    _disp_state = _app_state.DisplayState.from_dict(_disp)
+                    _fh = _disp_state.view_flip_h
+                    _fv = _disp_state.view_flip_v
                     _state["view_flip_h"] = _fh
                     _state["view_flip_v"] = _fv
                     for _b, _v in ((btn_flip_h, _fh), (btn_flip_v, _fv)):
                         _b.blockSignals(True); _b.setChecked(_v)
                         _b.blockSignals(False)
                     _apply_view_flip()
-                    _state["view_rot"] = int(_disp.get("view_rot", 0) or 0) % 360
+                    _state["view_rot"] = _disp_state.view_rot
                     _apply_view_rot()
                     # Background-subtraction toggle — restored into _state before the
                     # Explore autobuild, which applies it via the build signature.
-                    _state["subtract_background"] = bool(
-                        _disp.get("subtract_background", False))
+                    _state["subtract_background"] = _disp_state.subtract_background
                     _on_bc_target_changed()
                     _apply_bc()
                     _on_toggle_layers()

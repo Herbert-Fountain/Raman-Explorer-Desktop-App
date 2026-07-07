@@ -170,7 +170,23 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task C — Dict-view shim: make `_state.display` the home of the display keys
+## Task B — ✓ DONE 2026-07-07
+Routed the four display scalars (`view_flip_h/v`, `view_rot`, `subtract_background`) through
+`DisplayState.from_dict` on both save (manifest build) and restore, centralizing the
+`view_rot % 360` + bool normalization. `layer_display`/`scale_bar` already round-trip via their own
+sidecars, so they were left as-is. Behaviour-preserving; suite 412 passed, 10 skipped. **Launch-verify
+(Herb): set a view flip + 90° rotation + toggle background-subtract → Save Session → reopen → all
+three restore.**
+
+## Task C — DEFERRED (expert call 2026-07-07)
+Building a full `MutableMapping` shim to replace the core `_state` object is high-risk and
+GUI-only-verifiable, and for the display concern (6 mostly-trivial keys, two already module-backed)
+the payoff is ~nil. The shim decision is **revisited when migrating a high-value, entangled concern**
+(FLState / AnalysisState) where typed runtime access genuinely pays off — at which point we choose
+between the full shim vs. a lighter typed-accessor-at-boundaries approach. DisplayState is considered
+migrated at the model + serialization level, which is the valuable, low-risk part.
+
+## (superseded) Task C — Dict-view shim: make `_state.display` the home of the display keys
 
 **Files:** Modify `src/app_state.py` (add the `MutableMapping` shim), `src/napari_explorer.py`
 (construct `_state = AppState()`), `src/test_app_state.py` (shim tests).
