@@ -376,7 +376,8 @@ to the audit's extraction units.
 
 ### Phase 1 — Zero-capture leaf extractions  *(momentum; depends only on Phase 0 tooling)*
 
-- [~] **E1 · bootstrap extraction.** *(2026-07-07, partial — awaiting a GUI-launch confirm.)*
+- [x] **E1 · bootstrap extraction.** *(2026-07-07 — GUI-launch CONFIRMED: a real open/close wrote a
+  paired `session start` + `session end (clean)` to logs/crash.log after the extraction.)*
   Extracted the self-contained **crash-logging cluster** (`_CRASH_FH` + write/wrap/install) to a
   new `crash_logging.py` (`install_crash_logging`/`wrap_excepthook`/`write_session_end`); the
   monolith imports it under the old aliases and no longer touches `_CRASH_FH` directly. **The
@@ -581,11 +582,10 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
-- 2026-07-07 — **E1 (partial): crash-logging cluster extracted → `crash_logging.py`.** First
-  structural cut into the monolith preamble; behaviour-preserving (imports aliased to old names).
-  `test_crash_logging.py` (5) + `import napari_explorer` OK; suite 402 passed, 10 skipped. The
-  order-sensitive env/UTF-8/timing setup deliberately left in place. **Needs a one-time GUI launch**
-  to confirm `logs/crash.log` still records session start/end.
+- 2026-07-07 — **E1 DONE (GUI-confirmed).** crash-logging cluster extracted → `crash_logging.py`;
+  a real app open/close logged a paired `session start` + `session end (clean)` to logs/crash.log
+  after the extraction → behaviour-preserving verified live. First structural cut into the monolith
+  complete. Next structural step: E10 (logging infra) → then E11 (typed `AppState`, the keystone).
 - 2026-07-07 — **Phase 0 safety-net (coverage-first track) COMPLETE; checkpoint.** 6 milestones this
   run: E2 (tooling) + characterization tests for bands, preprocess, registration, raman_io,
   segment_mosaic (56 new tests; suite 341→397 passed, 10 skipped, always green, one commit each).
