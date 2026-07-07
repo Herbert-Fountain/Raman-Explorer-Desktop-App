@@ -358,13 +358,21 @@ to the audit's extraction units.
     *(2026-07-07 — 17 tests: Whitaker-Hayes despike math, crop/fit validation, the full
     transform pipeline, L2/zero-row handling, config filtering, and pickle round-trip = the
     model-persistence contract.)*
-  - [ ] `test_registration.py` — similarity fit + warp round-trips.
+  - [x] `test_registration.py` — similarity fit + warp round-trips. *(2026-07-07 — 12 tests: fit
+    recovery, apply/analytic-inverse identity, flip conventions, mirror fit, warp identity/flip,
+    overlay. Flagged a latent bug: `warp_image_into_target_frame` unpacks `W, H = source_size`
+    while `fit_similarity`/`_apply_flip` unpack `H, W` — opposite order; only bites non-square
+    images with a flip. Characterized-with-NOTE, not fixed. → see Deferred issues.)*
   - [x] `test_bands.py` — `band_integral` (defines chemistry-image intensities). *(2026-07-07 — 7
     characterization tests: inclusive window / no off-by-one, linear-baseline removal, peak-area
     recovery, edge clamping, keyword-only `subtract_bg` default. `subtract_bg` already keyword-only,
     so no signature change needed.)*
-  - [ ] `test_raman_io.py` — WITEC ASCII parse (format change breaks everything).
-  - [ ] `test_segment_mosaic.py` — seam-dedup (pure, untested).
+  - [x] `test_raman_io.py` — WITEC ASCII parse (format change breaks everything). *(2026-07-07 —
+    10 tests: parse shapes/dtypes/values, header coercion, error cases, to_grid, interim round-trip.)*
+  - [x] `test_segment_mosaic.py` — seam-dedup (pure, untested). *(2026-07-07 — 11 tests: core-block
+    partitioning, array reader, seam-straddling cells counted once, half-open centroid rule,
+    choose_block_size CPU/GPU clamping, cells_to_stage. Cellpose not invoked.)*
+  - **Coverage-first leaf track COMPLETE** (bands, preprocess, registration, raman_io, segment_mosaic).
 
 ### Phase 1 — Zero-capture leaf extractions  *(momentum; depends only on Phase 0 tooling)*
 
@@ -566,8 +574,16 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **Coverage-first leaf track COMPLETE.** `test_registration.py` (12), `test_raman_io.py`
+  (10), `test_segment_mosaic.py` (11) added (drafted in parallel by subagents, each verified against
+  the real module + reviewed). Suite now ~391 passed, 10 skipped. **Deferred issue found:**
+  `registration.warp_image_into_target_frame` unpacks `source_size` as `W, H` while the rest of the
+  module uses `H, W` — a latent transposition that only affects non-square images with a mirror flip.
+  Characterized-with-NOTE (test locks current behaviour); fix separately after confirming the warp
+  path's live callers (it may be legacy).
 - 2026-07-07 — **`test_bands.py` done** (coverage-first leaf). 7 characterization tests pin
   `band_integral` (the #1 audit-flagged behaviour). Additive/pure → suite now 348 passed, 10 skipped.
+- 2026-07-07 — **`test_preprocess.py` done** — 17 tests pin the preprocessing transform.
 - 2026-07-07 — **E2 done.** Added `pytest.ini` + `src/conftest.py` (centralized sys.path + headless
   Qt). Suite unchanged: 341 passed, 10 skipped. Coverage opt-in. First Phase-0 milestone complete.
 - 2026-07-07 — Open decisions resolved (Herb): #1 state = stdlib `@dataclass`; #2 UI = presenter

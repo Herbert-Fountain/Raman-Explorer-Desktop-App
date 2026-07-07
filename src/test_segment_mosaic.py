@@ -1,0 +1,309 @@
+"""Characterization tests for ``segment_mosaic``.
+
+These tests LOCK the module's CURRENT behavior so a future refactor can't
+change it silently. They exercise only the pure, Cellpose-free pieces:
+
+* ``iter_core_blocks``  -- the tiling / core-vs-read geometry,
+* ``make_array_reader`` -- the in-memory crop reader,
+* ``segment_mosaic`` / ``segment_mosaic_iter`` -- the seam-dedup engine
+  (driven by a threshold "mock" segmenter, never real Cellpose),
+* ``choose_block_size`` -- the block-size heuristic + clamping, and
+* ``cells_to_stage``    -- the pixel->stage / area augmentation.
+
+Cellpose-dependent helpers (``make_cellpose_runner``, ``autotune_block``,
+``gpu_free_bytes``) are intentionally NOT invoked.
+
+Golden numbers below were computed by actually running the functions.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from scipy import ndimage as ndi
+
+from segment_mosaic import (
+    iter_core_blocks,
+    make_array_reader,
+    segment_mosaic,
+    segment_mosaic_iter,
+    choose_block_size,
+    cells_to_stage,
+)
+
+
+# --------------------------------------------------------------------------- #
+# Helpers: a deterministic threshold "mock" segmenter (NOT Cellpose).
+# --------------------------------------------------------------------------- #
+def _mock_seg(img):
+    """Connected-component label of the bright pixels — a stand-in for a real
+    segmenter so we can characterize the mosaic engine without Cellpose."""
+    lab, _ = ndi.label(np.asarray(img) > 15000)
+    return lab
+
+
+def _canvas_reader(canvas):
+    def read_block(x0, y0, x1, y1):
+        return canvas[y0:y1, x0:x1]
+    return read_block
+
+
+def _place_disks(W, H, centers, radius=12):
+    """Paint disjoint bright disks; return (canvas, truth[(cx,cy),...])."""
+    canvas = np.zeros((H, W), np.uint16)
+    yy, xx = np.ogrid[:H, :W]
+    placed, truth = [], []
+    for (cy, cx) in centers:
+        if any((cy - py) ** 2 + (cx - px) ** 2 < (2 * radius) ** 2
+               for py, px in placed):
+            continue
+        placed.append((cy, cx))
+        canvas[(yy - cy) ** 2 + (xx - cx) ** 2 <= radius ** 2] = 30000
+        truth.append((cx, cy))
+    return canvas, truth
+
+
+# --------------------------------------------------------------------------- #
+# iter_core_blocks: tiling geometry
+# --------------------------------------------------------------------------- #
+def test_iter_core_blocks_partition_and_read_superset():
+    """The CORE rectangles tile the image exactly once (a partition), and each
+    READ region is a superset of its core, clamped to the image bounds."""
+    W, H, block, margin = 100, 100, 50, 10
+    blocks = list(iter_core_blocks(W, H, block, margin))
+
+    # 2x2 grid of 50-px cores over a 100x100 image.
+    assert len(blocks) == 4
+
+    # Cores partition the whole image: every pixel covered exactly once.
+    cover = np.zeros((H, W), int)
+    for rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1 in blocks:
+        cover[cy0:cy1, cx0:cx1] += 1
+    assert cover.min() == 1 and cover.max() == 1
+
+    # Read region contains its core and stays inside the image.
+    for rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1 in blocks:
+        assert rx0 <= cx0 and ry0 <= cy0 and rx1 >= cx1 and ry1 >= cy1
+        assert 0 <= rx0 and 0 <= ry0 and rx1 <= W and ry1 <= H
+
+    # Exact geometry of the first (top-left) block: core padded by margin,
+    # clamped at 0 on the left/top.
+    assert blocks[0] == (0, 0, 60, 60, 0, 0, 50, 50)
+
+
+def test_iter_core_blocks_edge_cases_single_block_and_zero_margin():
+    """block >= both dimensions yields exactly one full-image block; margin 0
+    makes the read region identical to the core."""
+    # Single oversized block covers the whole (non-square) image.
+    big = list(iter_core_blocks(30, 40, 64, 8))
+    assert big == [(0, 0, 30, 40, 0, 0, 30, 40)]
+
+    # margin == 0 -> read == core for every block.
+    zero = list(iter_core_blocks(20, 20, 10, 0))
+    assert zero  # non-empty
+    for rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1 in zero:
+        assert (rx0, ry0, rx1, ry1) == (cx0, cy0, cx1, cy1)
+
+    # Non-divisible dimensions: last row/col cores are the ragged remainder,
+    # and the final read region is still clamped to (W, H).
+    ragged = list(iter_core_blocks(105, 105, 50, 10))
+    assert len(ragged) == 9  # 3 cols x 3 rows (0,50,100)
+    assert ragged[-1] == (90, 90, 105, 105, 100, 100, 105, 105)
+
+
+# --------------------------------------------------------------------------- #
+# make_array_reader
+# --------------------------------------------------------------------------- #
+def test_make_array_reader_crop_and_contiguity():
+    arr = np.arange(100).reshape(10, 10).astype(np.uint16)
+    rb = make_array_reader(arr)
+    crop = rb(2, 3, 5, 7)  # (x0,y0,x1,y1)
+
+    # Crop matches numpy [y0:y1, x0:x1] slicing and is C-contiguous.
+    assert crop.shape == (4, 3)
+    assert crop.flags["C_CONTIGUOUS"]
+    assert np.array_equal(crop, arr[3:7, 2:5])
+
+    # Float coordinates are truncated to int before slicing.
+    assert np.array_equal(rb(2.9, 3.9, 5.1, 7.1), arr[3:7, 2:5])
+
+
+def test_make_array_reader_rejects_non_2d():
+    with pytest.raises(ValueError):
+        make_array_reader(np.zeros((3, 3, 3)))
+
+
+# --------------------------------------------------------------------------- #
+# segment_mosaic: the seam-dedup engine (mock segmenter, no Cellpose)
+# --------------------------------------------------------------------------- #
+def test_segment_mosaic_counts_seam_straddling_disks_exactly_once():
+    """Disks placed across block seams are each detected exactly once, matched
+    within 3 px of ground truth, with contiguous ids 1..N and area == disk px.
+    This mirrors the module's own self-test invariant."""
+    W = H = 1000
+    centers = [(120, 130), (500, 500), (512, 512), (90, 900), (905, 95),
+               (950, 950), (512, 100), (100, 512), (700, 512)]
+    canvas, truth = _place_disks(W, H, centers, radius=12)
+
+    # block 512, margin 64 -> the x=512 / y=512 seams split several disks.
+    cells = segment_mosaic(_canvas_reader(canvas), W, H, _mock_seg,
+                           block=512, margin=64)
+
+    # Every truth disk matched by exactly one detected cell (no misses/dupes).
+    for tx, ty in truth:
+        matches = [c for c in cells
+                   if abs(c["x"] - tx) < 3 and abs(c["y"] - ty) < 3]
+        assert len(matches) == 1, (tx, ty, len(matches))
+    assert len(cells) == len(truth)
+
+    # ids are a contiguous 1..N run in insertion order.
+    assert [c["id"] for c in cells] == list(range(1, len(cells) + 1))
+
+    # A radius-12 disk on this grid has 441 px (computed by running the code).
+    for c in cells:
+        assert c["area_px"] == 441
+
+    # Each cell exposes exactly the base keys (no outline unless requested).
+    assert set(cells[0]) == {"id", "x", "y", "area_px"}
+
+
+def test_segment_mosaic_centroid_in_core_is_half_open():
+    """A cell whose centroid sits exactly on a seam (x == block boundary) is
+    assigned to the RIGHT core, because the keep rule is half-open
+    ``cx0 <= gx < cx1``. It is therefore counted once, not zero or twice."""
+    W = H = 100
+    canvas = np.zeros((H, W), np.uint16)
+    yy, xx = np.ogrid[:H, :W]
+    # Symmetric disk centered at x=50 (the seam for block=50) -> centroid x=50.0.
+    canvas[(yy - 30) ** 2 + (xx - 50) ** 2 <= 8 ** 2] = 30000
+
+    cells = segment_mosaic(_canvas_reader(canvas), W, H, _mock_seg,
+                           block=50, margin=20)
+
+    assert len(cells) == 1
+    assert cells[0]["x"] == pytest.approx(50.0)
+    assert cells[0]["y"] == pytest.approx(30.0)
+
+
+def test_segment_mosaic_empty_and_none_segmentation():
+    """Background-only and ``run_seg -> None`` blocks produce no cells and do
+    not crash; the progress callback still fires once per block with (done,
+    total) counting up to the block total."""
+    W = H = 100
+
+    def rb(x0, y0, x1, y1):
+        return np.zeros((y1 - y0, x1 - x0), np.uint16)
+
+    # All-background labels.
+    seen = []
+    cells = segment_mosaic(rb, W, H, lambda img: np.zeros_like(img, np.int32),
+                           block=50, margin=10,
+                           progress=lambda d, t: seen.append((d, t)))
+    assert cells == []
+    assert seen == [(1, 4), (2, 4), (3, 4), (4, 4)]
+
+    # run_seg returning None is tolerated (no cells, no exception).
+    assert segment_mosaic(rb, W, H, lambda img: None,
+                          block=50, margin=10) == []
+
+
+def test_segment_mosaic_iter_yields_progress_and_returns_cells():
+    """The generator yields ``(done, total)`` per block and delivers the final
+    cell list via ``StopIteration.value``; the synchronous wrapper returns that
+    same list."""
+    def rb(x0, y0, x1, y1):
+        a = np.zeros((y1 - y0, x1 - x0), np.uint16)
+        a[2:5, 2:5] = 1
+        return a
+
+    seg_id = lambda img: img.astype(np.int32)
+
+    gen = segment_mosaic_iter(rb, 10, 10, seg_id, block=64, margin=8)
+    ticks = []
+    try:
+        while True:
+            ticks.append(next(gen))
+    except StopIteration as stop:
+        result = stop.value
+
+    # Single 64-px block over a 10x10 image -> one tick, one cell.
+    assert ticks == [(1, 1)]
+    assert result == [{"x": 3.0, "y": 3.0, "area_px": 9, "id": 1}]
+
+    # The synchronous wrapper reproduces the generator's return value.
+    assert segment_mosaic(rb, 10, 10, seg_id, block=64, margin=8) == result
+
+
+# --------------------------------------------------------------------------- #
+# choose_block_size: heuristic + clamping
+# --------------------------------------------------------------------------- #
+def test_choose_block_size_cpu_and_clamping():
+    """On CPU the side is the fixed 3072 default (already a 512-multiple),
+    clamped into [min_block, min(max_block, img_max)]."""
+    # Large image, plenty of headroom -> the 3072 CPU default.
+    assert choose_block_size(10000, 10000, gpu=False) == 3072
+
+    # GPU requested but no free_bytes -> falls through to the CPU branch.
+    assert choose_block_size(10000, 10000, gpu=True, free_bytes=None) == 3072
+
+    # NOTE: current behavior -- min_block wins over a smaller image. With the
+    # default min_block=1024, a 500x700 image still yields 1024 even though the
+    # image is smaller than that. The clamp order is max(min_block, min(side,
+    # max_block, img_max)), so min_block is applied last.
+    assert choose_block_size(500, 700, gpu=False) == 1024
+
+    # Lower the floor and img_max clamps the block down to the image size.
+    assert choose_block_size(500, 700, gpu=False, min_block=256) == 700
+
+
+def test_choose_block_size_gpu_scales_and_snaps_to_512():
+    """On GPU the side scales with free VRAM, snaps down to a 512 multiple, and
+    stays within [min_block, max_block] (and <= image)."""
+    # Ample VRAM on a large image: raw side ~4290 snaps to 4096 (a 512-multiple)
+    # and stays below max_block=6144.
+    assert choose_block_size(10000, 10000, gpu=True,
+                             free_bytes=24 * 1024 ** 3) == 4096
+
+    # Tiny VRAM would compute a sub-min side -> floored to min_block.
+    assert choose_block_size(10000, 10000, gpu=True,
+                             free_bytes=1 * 1024 ** 2) == 1024
+
+    # Result is always a multiple of 512 across a sweep of VRAM sizes.
+    for gb in (2, 4, 8, 12, 16, 32):
+        side = choose_block_size(20000, 20000, gpu=True,
+                                 free_bytes=gb * 1024 ** 3)
+        assert side % 512 == 0
+        assert 1024 <= side <= 6144
+
+
+# --------------------------------------------------------------------------- #
+# cells_to_stage
+# --------------------------------------------------------------------------- #
+def test_cells_to_stage_maps_coords_and_optional_area():
+    """Each cell gains stage_x_um/stage_y_um from ``pixel_to_stage`` and, only
+    when a truthy ``um_per_px`` is given, area_um2 = area_px * um_per_px**2.
+    Input dicts are not mutated (fresh dicts are returned)."""
+    cells = [
+        {"id": 1, "x": 10.0, "y": 20.0, "area_px": 100},
+        {"id": 2, "x": 0.0, "y": 0.0, "area_px": 50},
+    ]
+    to_stage = lambda x, y: (x * 2.0 + 1.0, y * 3.0 - 5.0)
+
+    out = cells_to_stage(cells, to_stage)
+    assert out[0]["stage_x_um"] == pytest.approx(21.0)
+    assert out[0]["stage_y_um"] == pytest.approx(55.0)
+    assert out[1]["stage_x_um"] == pytest.approx(1.0)
+    assert out[1]["stage_y_um"] == pytest.approx(-5.0)
+    # Without um_per_px there is no area_um2 key.
+    assert "area_um2" not in out[0]
+
+    with_um = cells_to_stage(cells, to_stage, um_per_px=0.5)
+    assert with_um[0]["area_um2"] == pytest.approx(100 * 0.5 ** 2)
+    assert with_um[1]["area_um2"] == pytest.approx(50 * 0.5 ** 2)
+
+    # um_per_px == 0 is falsy -> no area_um2 (current behavior).
+    zero_um = cells_to_stage(cells, to_stage, um_per_px=0)
+    assert all("area_um2" not in c for c in zero_um)
+
+    # Originals untouched.
+    assert "stage_x_um" not in cells[0]
+    assert "area_um2" not in cells[0]
