@@ -5569,7 +5569,26 @@ def main():
         # which is what made the BF sluggish once acquired data populated the fills.
         _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=False)
         _coverage_item.setZValue(5)
+        _coverage_item.setVisible(False)   # superseded by the vector status fills below
         plot.addItem(_coverage_item)
+        # Vector status fills: one filled QGraphicsPathItem per status colour, built
+        # from each cell's stored outline polygon (see _render_cell_fills). Unlike the
+        # legacy overview-RGBA ImageItem these hug the outline exactly and stay crisp
+        # at any zoom — same idea as the nucleus fill. z=5 (above BF, below markers).
+        import cell_fill as _cfill
+        from qtpy.QtGui import (QColor as _QC_cf, QBrush as _QBr_cf, QPen as _QPen_cf)
+        from qtpy.QtWidgets import QGraphicsPathItem as _QGP_cf
+        from qtpy.QtCore import Qt as _Qt_cf
+        _cell_fill_items = {}
+        for _s, _rgba in _cfill.STATUS_COLORS.items():
+            _cfi = _QGP_cf()
+            _cfi.setBrush(_QBr_cf(_QC_cf(int(_rgba[0]), int(_rgba[1]),
+                                         int(_rgba[2]), int(_rgba[3]))))
+            _cfi.setPen(_QPen_cf(_Qt_cf.NoPen))
+            _cfi.setZValue(5)
+            _cfi.setVisible(False)
+            plot.addItem(_cfi)
+            _cell_fill_items[_s] = _cfi
         # Focal-band overlay: iso-Z bands from the fitted focus surface (toggle).
         # autoDownsample=False for the same reason — the band fill is an overview-
         # resolution RGBA mapped via setRect in _refresh_band_overlay.
@@ -5769,15 +5788,60 @@ def main():
         _err_circle.setZValue(9)
         _err_circle.setVisible(False)
         plot.addItem(_err_circle)
-        # Movable physical scale bar: a zero-height ROI (thick pen = a horizontal
-        # bar) the user drags, plus a "N µm" label. Length = µm / pixel_size_um.
-        _scalebar_roi = _pg_setup.ROI([0, 0], [100, 0], movable=True,
-                                      pen=_pg_setup.mkPen((255, 255, 255), width=6))
+        # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
+        # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
+        # line via the pen, pad the boundingRect + fatten shape() so it's easy to drag,
+        # and add a rotate handle. Length stays physical (no scale handles).
+        class _ScaleBarROI(_pg_setup.ROI):
+            def _bar_len(self):
+                try:
+                    return float(self.state['size'][0])
+                except Exception:
+                    return 0.0
+
+            def boundingRect(self):
+                from qtpy.QtCore import QRectF as _QRF_sb
+                _w = self._bar_len()
+                _pad = max(_w * 0.06, 10.0)   # vertical grab margin (local coords)
+                _hm = 2.0
+                # The pen is cosmetic (constant device thickness); its extent in DATA
+                # units grows as you zoom out. Pad the rect by the stroke's data-space
+                # half-width so a zoomed-out bar never leaves a 1px repaint trail.
+                try:
+                    _ph = self.pixelHeight(); _pw = self.pixelWidth()
+                    if _ph:
+                        _pad = max(_pad, 8.0 * float(_ph))
+                    if _pw:
+                        _hm = max(_hm, 6.0 * float(_pw))
+                except Exception:
+                    pass
+                return _QRF_sb(-_hm, -_pad, _w + 2.0 * _hm, 2.0 * _pad)
+
+            def shape(self):
+                from qtpy.QtGui import (QPainterPath as _QPP_sb,
+                                        QPainterPathStroker as _QPPS_sb)
+                from qtpy.QtCore import QPointF as _QPt_sb
+                _w = self._bar_len()
+                _p = _QPP_sb()
+                _p.moveTo(_QPt_sb(0.0, 0.0)); _p.lineTo(_QPt_sb(_w, 0.0))
+                _st = _QPPS_sb(); _st.setWidth(max(_w * 0.08, 12.0))
+                return _st.createStroke(_p)
+
+            def paint(self, p, *args):
+                from qtpy.QtCore import QPointF as _QPt_sb2
+                p.setPen(getattr(self, 'currentPen', self.pen))
+                _w = self._bar_len()
+                p.drawLine(_QPt_sb2(0.0, 0.0), _QPt_sb2(_w, 0.0))
+        _sb_pen = _pg_setup.mkPen((255, 255, 255), width=6)
         try:
-            while _scalebar_roi.handles:
-                _scalebar_roi.removeHandle(0)
+            _sb_pen.setCosmetic(True)   # constant on-screen thickness at any zoom
         except Exception:
             pass
+        # resizable=False + no scale handles => the physical length can't be dragged
+        # out of calibration; only the rotate handle (below) and body-drag move it.
+        _scalebar_roi = _ScaleBarROI([0, 0], [100, 0], movable=True, resizable=False,
+                                     pen=_sb_pen)
+        _scalebar_roi.addRotateHandle([1.0, 0.5], [0.5, 0.5])  # rotate about midpoint
         _scalebar_roi.setZValue(11)
         _scalebar_roi.setVisible(False)
         plot.addItem(_scalebar_roi)
@@ -8609,7 +8673,7 @@ def main():
                     _target = set(int(k) for k in bp["cell_band"].keys())
                     _measured = _state.get("measured_ids") or set()
                     _show_coverage_image(_labels, _measured, _target, _present)
-                    _coverage_item.setVisible(True)
+                    _apply_layer_display()   # show the vector fills per the toggle
             except Exception:
                 pass
             # Auto-feed the Explore Raman analysis: merge this band's spectra into the
@@ -8922,6 +8986,13 @@ def main():
 
             # New BF → any prior coverage overlay is stale; restore the plain dots.
             _coverage_item.clear()
+            try:
+                from qtpy.QtGui import QPainterPath as _QPP_clr
+                for _cfi_clr in _cell_fill_items.values():
+                    _cfi_clr.setPath(_QPP_clr())   # drop stale vector status fills
+            except Exception:
+                pass
+            _state["_cov_args"] = None
             _state["measured_ids"] = None
             _state["scan_path"] = None
             _cells_item.setVisible(True)
@@ -11276,6 +11347,9 @@ def main():
                     _sb_um.blockSignals(True)
                     _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
                     _sb_um.blockSignals(False)
+                    _sb_font.blockSignals(True)
+                    _sb_font.setValue(int(_state["scale_bar"].get("font_size", 12)))
+                    _sb_font.blockSignals(False)
                     _refresh_scale_bar()
                 except Exception as _sbre:
                     print(f"[session] scale_bar apply skipped: {_sbre}", flush=True)
@@ -11475,7 +11549,7 @@ def main():
                                    if _bp_cov else set())
                     _show_coverage_image(_labels_cov, _meas_cov, _target_cov,
                                          _present_cov)
-                    _coverage_item.setVisible(True)
+                    _apply_layer_display()   # show the vector fills per the toggle
             except Exception as _cove:
                 print(f"[session] coverage redraw skipped: {_cove}", flush=True)
 
@@ -12087,20 +12161,45 @@ def main():
             ], dtype=_np.uint8)
             return colors[status[lab]]
 
+        def _render_cell_fills(measured, target, present):
+            """Fill each cell's stored outline polygon by coverage status, as one
+            vector QGraphicsPathItem per status colour. Crisp at any zoom (hugs the
+            outline exactly), unlike the legacy strided-down RGBA overlay. Manual-
+            excluded (purple, status 4) is always built; its visibility follows the
+            'Excluded cells' toggle in _apply_layer_display."""
+            from qtpy.QtGui import QPainterPath as _QPP_cf, QPolygonF as _QPoly_cf
+            from qtpy.QtCore import QPointF as _QPt_cf
+            _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _ms = set(int(v) for v in (measured or ()))
+            _tg = set(int(v) for v in (target or ()))
+            _pr = set(int(v) for v in (present or ()))
+            _paths = {_s: _QPP_cf() for _s in _cfill.STATUS_COLORS}
+            for _c in (_state.get("mosaic_cells") or []):
+                _poly = _c.get("outline")
+                if not _poly or len(_poly) < 3:
+                    continue
+                _s = _cfill.cell_status(int(_c.get("id", 0)),
+                                        bool(_c.get("excluded")),
+                                        _c.get("excl_reason"), _ms, _tg, _pr)
+                if _s == 0:
+                    continue
+                _qp = _QPoly_cf([_QPt_cf(float(x) / _fac, float(y) / _fac)
+                                 for x, y in _poly])
+                _paths[_s].addPolygon(_qp)   # addPolygon auto-closes for the fill
+            for _s, _it in _cell_fill_items.items():
+                _it.setPath(_paths[_s])
+
         def _show_coverage_image(labels, measured, target, present):
-            """Render the section-5 coverage overlay at overview resolution mapped
-            onto the full-res box, so zoom/pan never re-downsamples it (mirrors the
-            Explore canvas fix). Both coverage call sites go through here so the
-            overview build + setRect stay in one place."""
-            from qtpy.QtCore import QRectF as _QRectF_cov
+            """Render the section-5 coverage status fills. Cached args let the
+            'Excluded cells' toggle rebuild without recomputing the id sets. Kept the
+            name + (labels, measured, target, present) signature so every call site is
+            unchanged; `labels` is retained only for the cached-arg contract."""
             _state["_cov_args"] = (labels, measured, target, present)
-            _h, _w = int(labels.shape[0]), int(labels.shape[1])
-            _coverage_item.setImage(_build_coverage_rgba(labels, measured,
-                                                         target, present))
-            _coverage_item.setRect(_QRectF_cov(0.0, 0.0, float(_w), float(_h)))
+            _render_cell_fills(measured, target, present)
+            _coverage_item.setVisible(False)   # legacy raster overlay stays hidden
 
         def _rerender_coverage():
-            """Rebuild the coverage overlay from the last args — used when the
+            """Rebuild the coverage fills from the last args — used when the
             'Excluded cells' toggle changes which excluded cells are filled."""
             _a = _state.get("_cov_args")
             if _a:
@@ -12202,8 +12301,17 @@ def main():
             of truth for visibility/opacity/color/thickness/size of the five layers."""
             ld = _state.get("layer_display") or _lds.default_settings()
             cf = ld["cell_fills"]
-            _coverage_item.setOpacity(float(cf["opacity"]))
-            _coverage_item.setVisible(bool(cf["visible"]))
+            _coverage_item.setVisible(False)   # legacy raster overlay never shown
+            # Vector status fills: opacity/visibility from the Cell-fills layer; the
+            # manual-excluded (purple, status 4) fill is ALSO gated by the separate
+            # 'Excluded cells' toggle so you can hide just those.
+            _cf_exc_vis = bool((ld.get("excluded_cells") or {}).get("visible", True))
+            for _sfill, _itfill in _cell_fill_items.items():
+                _itfill.setOpacity(float(cf["opacity"]))
+                _vis = bool(cf["visible"])
+                if _sfill == 4:
+                    _vis = _vis and _cf_exc_vis
+                _itfill.setVisible(_vis)
             co = ld["cell_outlines"]; _wid = float(co["thickness"])
 
             def _cos_pen(_col, _w):
@@ -12365,8 +12473,9 @@ def main():
 
         def _on_excl_vis(on):
             _state["layer_display"]["excluded_cells"]["visible"] = bool(on)
+            # The purple (manual-excluded) fill path is always built; _apply_layer_display
+            # toggles its visibility, so no coverage rebuild is needed here.
             _apply_layer_display()
-            _rerender_coverage()
         _chk_excl.toggled.connect(_on_excl_vis)
 
         def _resync_excl():
@@ -12700,23 +12809,44 @@ def main():
             if _pos is None:
                 _pos = [0.0, 0.0]
             _dx, _dy = _pos[0] / fac, _pos[1] / fac
+            _Ldisp = _Lfull / fac
             _scalebar_roi.blockSignals(True)
-            _scalebar_roi.setSize([_Lfull / fac, 0.0])
+            _scalebar_roi.setSize([_Ldisp, 0.0])
             _scalebar_roi.setPos([_dx, _dy])
+            _scalebar_roi.setAngle(float(sb.get("angle", 0.0)))
             _scalebar_roi.blockSignals(False)
             _scalebar_roi.setVisible(True)
+            from qtpy.QtGui import QFont as _QFont_sb
+            _fnt = _QFont_sb(); _fnt.setPointSize(int(sb.get("font_size", 12)))
+            _scalebar_text.setFont(_fnt)
             _scalebar_text.setText(f"{sb.get('length_um', 50.0):g} µm")
-            _scalebar_text.setPos(_dx + (_Lfull / fac) / 2.0, _dy)
+            _place_scalebar_text(_Ldisp)
             _scalebar_text.setVisible(True)
+
+        def _place_scalebar_text(_Ldisp):
+            """Put the label at the bar's (possibly rotated) midpoint. Text stays
+            horizontal for readability regardless of the bar angle."""
+            from qtpy.QtCore import QPointF as _QPt_txt
+            try:
+                _mid = _scalebar_roi.mapToParent(_QPt_txt(float(_Ldisp) / 2.0, 0.0))
+                _scalebar_text.setPos(float(_mid.x()), float(_mid.y()))
+            except Exception:
+                pass
 
         def _on_scalebar_moved():
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             _p = _scalebar_roi.pos()
-            _sz = _scalebar_roi.size()
-            _state.setdefault("scale_bar", _sb.default_settings())["pos"] = [
-                float(_p.x()) * fac, float(_p.y()) * fac]
-            _scalebar_text.setPos(float(_p.x()) + float(_sz.x()) / 2.0,
-                                  float(_p.y()))
+            _sbst = _state.setdefault("scale_bar", _sb.default_settings())
+            _sbst_pos = [float(_p.x()) * fac, float(_p.y()) * fac]
+            _sbst["pos"] = _sbst_pos
+            try:
+                _sbst["angle"] = float(_scalebar_roi.angle())
+            except Exception:
+                pass
+            try:
+                _place_scalebar_text(float(_scalebar_roi.size()[0]))
+            except Exception:
+                pass
         _scalebar_roi.sigRegionChanged.connect(_on_scalebar_moved)
         pxsz_spin.valueChanged.connect(lambda *_a: _refresh_scale_bar())
 
@@ -12724,13 +12854,21 @@ def main():
         _sbh.setContentsMargins(0, 0, 0, 0); _sbh.setSpacing(4)
         _chk_scalebar = QCheckBox("Scale bar")
         _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))
-        _chk_scalebar.setToolTip("Draggable bar of a known physical size "
-                                 "(needs the pixel size set).")
+        _chk_scalebar.setToolTip("Draggable, rotatable bar of a known physical size "
+                                 "(needs the pixel size set). Drag the body to move, "
+                                 "the end handle to rotate.")
         _sb_um = QDoubleSpinBox()
         _sb_um.setRange(0.1, 100000.0); _sb_um.setDecimals(1)
         _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
         _sb_um.setSuffix(" µm"); _sb_um.setKeyboardTracking(False)
-        _sb_um.setFixedWidth(96)
+        _sb_um.setFixedWidth(88)
+        from qtpy.QtWidgets import QSpinBox as _QSpin_sb
+        _sb_font = _QSpin_sb()
+        _sb_font.setRange(4, 96)
+        _sb_font.setValue(int(_state["scale_bar"].get("font_size", 12)))
+        _sb_font.setSuffix(" pt"); _sb_font.setKeyboardTracking(False)
+        _sb_font.setToolTip("Scale-bar label font size")
+        _sb_font.setFixedWidth(64)
 
         def _on_sb_vis(on):
             _state["scale_bar"]["visible"] = bool(on)
@@ -12739,10 +12877,16 @@ def main():
         def _on_sb_len(v):
             _state["scale_bar"]["length_um"] = float(v)
             _refresh_scale_bar()
+
+        def _on_sb_font(v):
+            _state["scale_bar"]["font_size"] = int(v)
+            _refresh_scale_bar()
         _chk_scalebar.toggled.connect(_on_sb_vis)
         _sb_um.valueChanged.connect(_on_sb_len)
+        _sb_font.valueChanged.connect(_on_sb_font)
         _sbh.addWidget(_chk_scalebar); _sbh.addStretch(1)
-        _sbh.addWidget(QLabel("length")); _sbh.addWidget(_sb_um)
+        _sbh.addWidget(QLabel("len")); _sbh.addWidget(_sb_um)
+        _sbh.addWidget(QLabel("font")); _sbh.addWidget(_sb_font)
         _ld_l.addWidget(_sb_row)
         _refresh_scale_bar()
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
@@ -12862,6 +13006,7 @@ def main():
             _state["scan_path"] = path
 
             _show_coverage_image(labels, measured, target, present)
+            _apply_layer_display()   # show the vector status fills per the toggle
             # The colored fills replace the plain target dots while reviewing.
             _cells_item.setVisible(False)
             _blanks_item.setVisible(False)

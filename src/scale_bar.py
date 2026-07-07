@@ -21,7 +21,8 @@ def bar_length_px(length_um, pixel_size_um):
 
 
 def default_settings():
-    return {"visible": False, "length_um": 50.0, "pos": None}
+    return {"visible": False, "length_um": 50.0, "pos": None,
+            "angle": 0.0, "font_size": 12}
 
 
 def sanitize(settings):
@@ -41,6 +42,16 @@ def sanitize(settings):
             d["pos"] = [float(p[0]), float(p[1])]
         except (TypeError, ValueError):
             pass
+    try:
+        d["angle"] = float(settings.get("angle", d["angle"]))
+    except (TypeError, ValueError):
+        pass
+    try:
+        _fs = int(settings.get("font_size", d["font_size"]))
+        if _fs > 0:
+            d["font_size"] = _fs
+    except (TypeError, ValueError):
+        pass
     return d
 
 

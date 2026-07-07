@@ -13,6 +13,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-07 — Vector cell status fills + a movable/rotatable scale bar
+
+**Motivation.** Two figure-quality issues on the Targeting canvas. (1) The per-cell
+coverage-status fill (green = measured, red = remaining, gray = not targeted, purple =
+manually excluded, grey = otherwise excluded) was visibly pixelated. (2) The physical
+scale bar could not be moved or rotated and its label font size was fixed.
+
+**What was implemented.** (1) The status fill is now drawn as vectors: each cell's stored
+outline polygon is filled into one of five `QGraphicsPathItem`s (one per status colour),
+mirroring how the nucleus fill hugs its outline. This replaces the previous overview-RGBA
+`ImageItem` overlay. (2) The scale bar became a `pg.ROI` subclass with a grabbable hit
+area and a rotate handle at fixed physical length; the label font size is user-settable,
+and position + angle + font size persist in the session.
+
+**Methodological decisions (affect the figure, not the measured data).** The old fill was
+built at "overview" resolution — the label mask was strided down to ≤5000 px and stretched
+back over the full-resolution image (nearest-neighbour), which is what produced the blocky
+edges. The vector fill instead rasterises nothing: it fills the exact segmentation outline
+polygons, so the coloured region now coincides with the drawn cell outline at any zoom.
+The status decision (precedence: excluded → measured → remaining → not-targeted; manual
+exclusion = purple, any other reason = grey) is unchanged and now lives in a pure,
+unit-tested `cell_fill.py`; the colour palette and per-status alpha are byte-for-byte the
+same as before, so only sharpness changed, not which cell reads as which status. The
+scale bar's length stays locked to `length_um / pixel_size_um` (the ROI has no scale
+handles and `resizable=False`), so dragging/rotating can never change the encoded physical
+length; the label is kept horizontal for readability regardless of bar angle.
+
+**Verification.** New pure tests: `src/test_cell_fill.py` (status precedence + exclusion
+override + colour-table coverage) and extended `src/test_scale_bar.py` (angle/font_size
+defaults, sanitisation, JSON round-trip). Full suite green (332 passed, 10 skipped, only
+the known headless-OpenGL dock skips). GUI paths checked by `py_compile`, a static
+free-variable scope check on the new/changed handlers, and a headless pyqtgraph smoke test
+of the scale-bar ROI (rotate-only handle set, padded bounding rect, correct rotated-
+midpoint geometry). An adversarial multi-agent review of the diff raised three items;
+after independent verification the "length can be dragged out of calibration" concern was
+found unreachable (no scale handles) but hardened anyway with `resizable=False`, a
+redundant coverage rebuild on the excluded-cells toggle was removed, and the bar's
+bounding rect was made device-pixel-aware to avoid a repaint fringe when zoomed far out.
+
 ## 2026-07-06 — Per-nucleus manual editing (mask-editing sub-project C, part 2)
 
 **Motivation.** Some nuclei are still wrong (bad blobs) or missing after the relaxed retry; the
