@@ -62,6 +62,36 @@ CONFIG = ROOT / "configs" / "config.yaml"
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+
+def _gl_context_available() -> bool:
+    """True iff Qt can actually create an OpenGL context on this box.
+
+    napari/vispy's canvas needs a real GL context. The Windows ``offscreen`` QPA
+    plugin refuses to create one — even with PySide6's bundled software Mesa GL
+    (``opengl32sw.dll``) — so napari canvas init dies with ``GLError 1282``
+    (``glGetIntegerv(GL_MAX_TEXTURE_SIZE)`` on a null context). Probe windowlessly
+    (no top-level window is ever shown) so the fixture can skip cleanly instead of
+    erroring 10x. Uses ``QApplication`` (not a bare ``QGuiApplication``) so that on
+    a GL-capable machine napari reuses this very instance rather than colliding
+    with a wrong-typed singleton.
+    """
+    try:
+        from qtpy.QtWidgets import QApplication
+        from qtpy.QtGui import QOffscreenSurface, QOpenGLContext
+        QApplication.instance() or QApplication([])
+        surface = QOffscreenSurface()
+        surface.create()
+        ctx = QOpenGLContext()
+        if not ctx.create():
+            return False
+        ok = bool(ctx.makeCurrent(surface))
+        if ok:
+            ctx.doneCurrent()   # don't leave the probe context bound
+        return ok
+    except Exception:
+        return False
+
+
 Ctx = namedtuple(
     "Ctx",
     ["viewer", "qt_window", "menubar", "napari_central", "startup_active_targeting"],
@@ -114,6 +144,13 @@ def _has_groupbox(widget, title_prefix: str) -> bool:
 def ctx():
     if not CONFIG.exists():
         pytest.skip(f"config not found, cannot build explorer: {CONFIG}")
+    if not _gl_context_available():
+        pytest.skip(
+            "no OpenGL context under this Qt platform "
+            f"(QT_QPA_PLATFORM={os.environ.get('QT_QPA_PLATFORM')!r}); napari's "
+            "GL canvas can't init headlessly here — run on a real display, or in "
+            "CI with QT_QPA_PLATFORM=windows + QT_OPENGL=software (see module docstring)"
+        )
 
     import napari
     import napari_explorer as ne
