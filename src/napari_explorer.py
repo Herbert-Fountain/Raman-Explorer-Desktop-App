@@ -9167,6 +9167,20 @@ def main():
                 if _state["bf_img"] is None:
                     _log("Load a BF image first.")
                     return
+                # Cell-edit mode (takes priority): draw a new/replacement outline
+                # (click adds a vertex, double-click closes) or click to select.
+                if _state.get("cell_edit_mode"):
+                    _vpc = plot.plotItem.vb.mapSceneToView(event.scenePos())
+                    _cxe, _cye = float(_vpc.x()), float(_vpc.y())
+                    if _state.get("cell_draw_active"):
+                        if event.double():
+                            _commit_cell_draw(_cxe, _cye)
+                        else:
+                            _region_inprog["verts"].append([_cxe, _cye])
+                            _redraw_region_inprog()
+                    else:
+                        _select_cell_at(_cxe, _cye)
+                    return
                 # Region-exclude polygon: click adds a vertex, double-click closes
                 # it and excludes the cells inside/touching it (grey).
                 if _state.get("region_poly_mode"):
@@ -12239,6 +12253,161 @@ def main():
             _chk_excl.blockSignals(False)
         _ld_resyncers.append(_resync_excl)
         _ld_l.addWidget(_exc_row)
+
+        # --- Manual cell editing (sub-project B) ------------------------------
+        import cell_edit as _ce
+
+        def _pick_cell(x, y):
+            from matplotlib.path import Path as _MPc
+            _cs = _state.get("mosaic_cells") or []
+            _near = None; _nd = None
+            for _c in _cs:
+                _dx = _c["x"] - x; _dy = _c["y"] - y; _d2 = _dx * _dx + _dy * _dy
+                if _nd is None or _d2 < _nd:
+                    _nd = _d2; _near = _c
+                _poly = _c.get("outline")
+                if _poly and len(_poly) >= 3:
+                    _xs = [p[0] for p in _poly]; _ys = [p[1] for p in _poly]
+                    if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
+                            and _MPc(_poly).contains_point((x, y))):
+                        return _c
+            return _near if (_nd is not None and _nd <= 40 * 40) else None
+
+        def _draw_cell_selection():
+            _sel = _state.get("cell_edit_selected")
+            _tgt = next((c for c in (_state.get("mosaic_cells") or [])
+                         if int(c.get("id", -1)) == _sel), None)
+            _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
+            if _tgt and _tgt.get("outline"):
+                _p = _tgt["outline"]
+                _cell_sel_item.setData(
+                    [q[0] / _fac for q in _p] + [_p[0][0] / _fac],
+                    [q[1] / _fac for q in _p] + [_p[0][1] / _fac])
+            else:
+                _cell_sel_item.setData([], [])
+
+        def _resync_after_cell_edit():
+            try:
+                from fl_channels import outlines_to_labels as _o2l
+                if _state.get("bf_img") is not None:
+                    _state["labels"] = _o2l(_state.get("mosaic_cells") or [],
+                                            _state["bf_img"].shape[:2])
+            except Exception as _re:
+                print(f"[cell-edit] labels rebuild skipped: {_re}", flush=True)
+            try:
+                _invalidate_sample_pts_cache()
+            except Exception:
+                pass
+            _state["acquired_points_disp"] = None
+            _recompute_spatial_gates()
+            _show_mosaic_cells()
+            _draw_cell_selection()
+            _apply_layer_display()
+            try:
+                _rerender_coverage()
+            except Exception:
+                pass
+
+        def _select_cell_at(x, y):
+            _c = _pick_cell(x, y)
+            _state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
+            _draw_cell_selection()
+            if _c:
+                _log(f"Selected cell {_c['id']} "
+                     f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
+            else:
+                _log("No cell there — click inside a cell to select it.")
+
+        def _commit_cell_draw(dx=None, dy=None):
+            _verts = list(_region_inprog["verts"])
+            if dx is not None and _verts:
+                _lx, _ly = _verts[-1]
+                if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                    _verts = _verts[:-1]      # drop the double-click's extra vertex
+            _region_inprog["verts"] = []
+            _redraw_region_inprog()
+            _state["cell_draw_active"] = False
+            if len(_verts) < 3:
+                _log("A cell outline needs at least 3 points "
+                     "(double-click to close).")
+                return
+            _cells = _state.setdefault("mosaic_cells", [])
+            if _state.get("cell_draw_purpose") == "redraw":
+                _sel = _state.get("cell_edit_selected")
+                _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
+                if _tgt is None:
+                    _log("No selected cell to redraw."); return
+                _tgt["outline"] = [[float(x), float(y)] for x, y in _verts]
+                _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
+                _tgt["area_px"] = _ce.polygon_area(_verts)
+                _tgt["provenance"] = "manual"
+                _log(f"Redrew cell {_sel} (now manual).")
+            else:
+                _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
+                _cells.append(_nc)
+                _state["cell_edit_selected"] = _nc["id"]
+                _log(f"Added manual cell {_nc['id']} "
+                     f"({len(_cells)} cells total).")
+            _resync_after_cell_edit()
+
+        def _start_cell_draw(purpose):
+            if purpose == "redraw" and _state.get("cell_edit_selected") is None:
+                _log("Select a cell first, then Redraw."); return
+            _state["cell_edit_mode"] = True
+            chk_cell_edit.setChecked(True)
+            _state["cell_draw_active"] = True
+            _state["cell_draw_purpose"] = purpose
+            _region_inprog["verts"] = []
+            _redraw_region_inprog()
+            _log("Click to add outline points; double-click to close.")
+
+        def _on_delete_cell():
+            _sel = _state.get("cell_edit_selected")
+            _cells = _state.get("mosaic_cells") or []
+            _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
+            if _tgt is None:
+                _log("Select a cell first (click it in edit mode), then Delete.")
+                return
+            _cells.remove(_tgt)
+            _state["cell_edit_selected"] = None
+            _resync_after_cell_edit()
+            _log(f"Deleted cell {_sel}.")
+
+        chk_cell_edit = QCheckBox("Edit cells (click to select)")
+        chk_cell_edit.setToolTip(
+            "When ON, click a cell to select it (highlighted white), then use "
+            "Redraw or Delete. Draw new adds a cell. A single click never "
+            "deletes.")
+
+        def _toggle_cell_edit(on):
+            _state["cell_edit_mode"] = bool(on)
+            if on:
+                for _m in (chk_exclude_mode, chk_region_mode, chk_include_mode,
+                           chk_blank_mode):
+                    try:
+                        _m.setChecked(False)
+                    except Exception:
+                        pass
+            else:
+                _state["cell_draw_active"] = False
+                _state["cell_edit_selected"] = None
+                _region_inprog["verts"] = []
+                _redraw_region_inprog()
+                _draw_cell_selection()
+        chk_cell_edit.toggled.connect(_toggle_cell_edit)
+        _ld_l.addWidget(chk_cell_edit)
+
+        _cell_btn_row = QWidget(); _cbh = QHBoxLayout(_cell_btn_row)
+        _cbh.setContentsMargins(24, 0, 0, 6); _cbh.setSpacing(4)
+        _btn_draw_cell = QPushButton("Draw new")
+        _btn_redraw_cell = QPushButton("Redraw selected")
+        _btn_delete_cell = QPushButton("Delete selected")
+        _btn_draw_cell.clicked.connect(lambda: _start_cell_draw("new"))
+        _btn_redraw_cell.clicked.connect(lambda: _start_cell_draw("redraw"))
+        _btn_delete_cell.clicked.connect(_on_delete_cell)
+        for _b in (_btn_draw_cell, _btn_redraw_cell, _btn_delete_cell):
+            _cbh.addWidget(_b)
+        _ld_l.addWidget(_cell_btn_row)
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
                 [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
