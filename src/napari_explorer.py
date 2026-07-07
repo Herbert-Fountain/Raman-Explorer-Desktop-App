@@ -12820,16 +12820,25 @@ def main():
             _fnt = _QFont_sb(); _fnt.setPointSize(int(sb.get("font_size", 12)))
             _scalebar_text.setFont(_fnt)
             _scalebar_text.setText(f"{sb.get('length_um', 50.0):g} µm")
-            _place_scalebar_text(_Ldisp)
-            _scalebar_text.setVisible(True)
+            _scalebar_text.setVisible(True)   # visible BEFORE placing: TextItem's
+            _place_scalebar_text(_Ldisp)      # updateTransform no-ops while hidden
 
         def _place_scalebar_text(_Ldisp):
-            """Put the label at the bar's (possibly rotated) midpoint. Text stays
-            horizontal for readability regardless of the bar angle."""
+            """Put the label at the bar's (rotated) midpoint and align its orientation to
+            the bar. Uses TextItem.rotateAxis (aligns to the bar's data-space direction
+            vector) rather than setAngle, so the label tracks the bar's ON-SCREEN
+            direction exactly — robust to the view's Y/X inversion and non-square aspect,
+            where a bare setAngle(angle) would counter-rotate or skew."""
             from qtpy.QtCore import QPointF as _QPt_txt
             try:
-                _mid = _scalebar_roi.mapToParent(_QPt_txt(float(_Ldisp) / 2.0, 0.0))
+                _L = float(_Ldisp)
+                _p0 = _scalebar_roi.mapToParent(_QPt_txt(0.0, 0.0))
+                _p1 = _scalebar_roi.mapToParent(_QPt_txt(_L, 0.0))
+                _mid = _scalebar_roi.mapToParent(_QPt_txt(_L / 2.0, 0.0))
                 _scalebar_text.setPos(float(_mid.x()), float(_mid.y()))
+                _scalebar_text.rotateAxis = _pg_setup.Point(
+                    float(_p1.x() - _p0.x()), float(_p1.y() - _p0.y()))
+                _scalebar_text.setAngle(0.0)   # forces updateTransform -> align to axis
             except Exception:
                 pass
 

@@ -38,7 +38,10 @@ unit-tested `cell_fill.py`; the colour palette and per-status alpha are byte-for
 same as before, so only sharpness changed, not which cell reads as which status. The
 scale bar's length stays locked to `length_um / pixel_size_um` (the ROI has no scale
 handles and `resizable=False`), so dragging/rotating can never change the encoded physical
-length; the label is kept horizontal for readability regardless of bar angle.
+length; the label rotates with the bar so their orientations always match — implemented via
+`TextItem.rotateAxis` (aligns the label to the bar's on-screen direction vector) rather than a
+bare `setAngle`, which was verified to counter-rotate under the canvas's `invertY` (and optional
+`invertX`) view and to skew under a non-square aspect ratio.
 
 **Verification.** New pure tests: `src/test_cell_fill.py` (status precedence + exclusion
 override + colour-table coverage) and extended `src/test_scale_bar.py` (angle/font_size
