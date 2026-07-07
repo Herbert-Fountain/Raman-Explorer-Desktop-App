@@ -12036,7 +12036,12 @@ def main():
                 [QLabel("size"), _mk_slider("raman_points", "size", 1, 40, 1),
                  _mk_color_btn("raman_points", "color_nuclear"),
                  _mk_color_btn("raman_points", "color_cytoplasm")])
-        left_layout.addWidget(grp_ld)
+        # Place the panel ABOVE the Status/log section (insert before its header).
+        _ld_idx = left_layout.indexOf(lbl_status_hdr)
+        if _ld_idx >= 0:
+            left_layout.insertWidget(_ld_idx, grp_ld)
+        else:
+            left_layout.addWidget(grp_ld)
         _apply_layer_display()
 
         def _apply_scan_from_path(path):
