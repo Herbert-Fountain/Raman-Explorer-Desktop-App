@@ -7537,7 +7537,8 @@ def main():
         # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
         from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
         import fl_channels as _flc
-        _state.setdefault("fl", {"stack": None, "rot": 0, "channels": []})
+        import app_state as _app_state
+        _state.setdefault("fl", _app_state.FLState.new_state_dict())
 
         grp_fl = QGroupBox("Fluorescence channels (optional)")
         grp_fl_layout = QVBoxLayout(grp_fl)
@@ -10626,6 +10627,18 @@ def main():
             bf_stored = "bright_field" + bf_ext
 
             _fl_path = (_state.get("fl") or {}).get("path")
+            import app_state as _app_state
+            # The persisted FL concern (rot / channel_names / orig_name / gates) round-trips
+            # through the typed FLState — one place for the rot % 4 + gate-shape normalization.
+            # Built unconditionally so the gates key below is typed even when no FL image path
+            # exists (gates persist independently of the image).
+            _fl_typed = _app_state.FLState(
+                rot=int((_state.get("fl") or {}).get("rot", 0)),
+                channel_names=[ch["name_w"].text().strip()
+                               for ch in (_state.get("fl") or {}).get("channels", [])],
+                orig_name=(_os.path.basename(_fl_path) if _fl_path else None),
+                gates=(_state.get("fl") or {}).get("gates"),
+            ).to_dict()
             fl_stored = None; fl_manifest = None
             if _fl_path and _os.path.exists(_fl_path):
                 _fl_ext = _os.path.splitext(_fl_path)[1].lower() or ".tif"
@@ -10635,9 +10648,8 @@ def main():
                     "filename": _os.path.basename(_fl_path),
                     "stored_as": fl_stored,
                     "sha256": None,                 # filled by the worker
-                    "rot": int(_state["fl"].get("rot", 0)),
-                    "channel_names": [ch["name_w"].text().strip()
-                                      for ch in _state["fl"].get("channels", [])],
+                    "rot": _fl_typed["rot"],
+                    "channel_names": _fl_typed["channel_names"],
                     "shape": (list(_fl_stack.shape)
                               if _fl_stack is not None else None),
                 }
@@ -10808,7 +10820,7 @@ def main():
                                 if (_state.get("stitch")
                                     and _state["stitch"].get("plan")) else None),
                 "mosaic_cells_csv": mosaic_cells_csv,
-                "gates": (_state.get("fl") or {}).get("gates") or None,
+                "gates": _fl_typed["gates"] or None,
                 "region_polys": _state.get("region_polys") or None,
                 "include_polys": _state.get("include_polys") or None,
                 "blank_px": ([[float(x), float(y)] for x, y in _bpx] if _bpx else None),
@@ -11300,8 +11312,9 @@ def main():
 
             # 11/12/13. Gates / region polys / blanks
             if bundle.get("gates") is not None:
-                _state.setdefault("fl", {"stack": None, "rot": 0, "channels": []})
-                _state["fl"]["gates"] = bundle["gates"]
+                import app_state as _app_state
+                _state.setdefault("fl", _app_state.FLState.new_state_dict())
+                _state["fl"]["gates"] = _app_state.sanitize_gates(bundle["gates"])
                 _log(f"  restored {len(bundle['gates'])} FL gate(s)")
             if bundle.get("region_polys") is not None:
                 _state["region_polys"] = bundle["region_polys"]
@@ -11383,16 +11396,21 @@ def main():
             # 14. FL image (after cells so restored readouts survive).
             if bundle.get("fl") is not None:
                 try:
-                    _state.setdefault("fl", {"stack": None, "rot": 0,
-                                             "channels": []})
-                    _state["fl"]["rot"] = int(bundle.get("fl_rot", 0))
+                    import app_state as _app_state
+                    _fl_r = _app_state.FLState.from_dict({
+                        "rot": bundle.get("fl_rot", 0),
+                        "channel_names": bundle.get("fl_channel_names") or [],
+                        "orig_name": bundle.get("fl_orig_name"),
+                    })
+                    _state.setdefault("fl", _app_state.FLState.new_state_dict())
+                    _state["fl"]["rot"] = _fl_r.rot
                     if _apply_fl_loaded(bundle["fl"], announce=False,
                                         clear_readouts=False):
                         for _ch, _nm in zip(
                                 _state["fl"].get("channels", []),
-                                bundle.get("fl_channel_names") or []):
+                                _fl_r.channel_names):
                             _ch["name_w"].setText(_nm)
-                        _state["fl"]["orig_name"] = bundle.get("fl_orig_name")
+                        _state["fl"]["orig_name"] = _fl_r.orig_name
                         _refresh_fl_status()
                         _log("  restored fluorescence image")
                 except Exception as _fe:
