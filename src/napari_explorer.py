@@ -11433,6 +11433,9 @@ def main():
                     _sb_font.blockSignals(True)
                     _sb_font.setValue(int(_state["scale_bar"].get("font_size", 12)))
                     _sb_font.blockSignals(False)
+                    _sb_thick.blockSignals(True)
+                    _sb_thick.setValue(int(_state["scale_bar"].get("thickness", 6)))
+                    _sb_thick.blockSignals(False)
                     _refresh_scale_bar()
                 except Exception as _sbre:
                     print(f"[session] scale_bar apply skipped: {_sbre}", flush=True)
@@ -12927,6 +12930,13 @@ def main():
             _scalebar_roi.setPos([_dx, _dy])
             _scalebar_roi.setAngle(float(sb.get("angle", 0.0)))
             _scalebar_roi.blockSignals(False)
+            _sbpen = _pg_setup.mkPen((255, 255, 255),
+                                     width=int(sb.get("thickness", 6)))
+            try:
+                _sbpen.setCosmetic(True)   # constant on-screen thickness at any zoom
+            except Exception:
+                pass
+            _scalebar_roi.setPen(_sbpen)
             _scalebar_roi.setVisible(True)
             from qtpy.QtGui import QFont as _QFont_sb
             _fnt = _QFont_sb(); _fnt.setPointSize(int(sb.get("font_size", 12)))
@@ -12971,25 +12981,39 @@ def main():
         _scalebar_roi.sigRegionChanged.connect(_on_scalebar_moved)
         pxsz_spin.valueChanged.connect(lambda *_a: _refresh_scale_bar())
 
-        _sb_row = QWidget(); _sbh = QHBoxLayout(_sb_row)
-        _sbh.setContentsMargins(0, 0, 0, 0); _sbh.setSpacing(4)
+        from qtpy.QtWidgets import (QSpinBox as _QSpin_sb, QFormLayout as _QForm_sb)
+        _sb_row = QWidget(); _sbv = QVBoxLayout(_sb_row)
+        _sbv.setContentsMargins(0, 0, 0, 0); _sbv.setSpacing(2)
         _chk_scalebar = QCheckBox("Scale bar")
-        _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))
+        _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))   # off by default
         _chk_scalebar.setToolTip("Draggable, rotatable bar of a known physical size "
                                  "(needs the pixel size set). Drag the body to move, "
                                  "the end handle to rotate.")
+        _sbv.addWidget(_chk_scalebar)
+        # Controls stacked under the toggle (spelled-out, aligned labels).
+        _sb_form_w = QWidget(); _sb_form = _QForm_sb(_sb_form_w)
+        _sb_form.setContentsMargins(20, 0, 0, 0); _sb_form.setSpacing(3)
         _sb_um = QDoubleSpinBox()
         _sb_um.setRange(0.1, 100000.0); _sb_um.setDecimals(1)
         _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
         _sb_um.setSuffix(" µm"); _sb_um.setKeyboardTracking(False)
-        _sb_um.setFixedWidth(88)
-        from qtpy.QtWidgets import QSpinBox as _QSpin_sb
+        _sb_um.setFixedWidth(100)
+        _sb_thick = _QSpin_sb()
+        _sb_thick.setRange(1, 40)
+        _sb_thick.setValue(int(_state["scale_bar"].get("thickness", 6)))
+        _sb_thick.setSuffix(" px"); _sb_thick.setKeyboardTracking(False)
+        _sb_thick.setToolTip("Scale-bar line thickness (screen pixels)")
+        _sb_thick.setFixedWidth(100)
         _sb_font = _QSpin_sb()
         _sb_font.setRange(4, 96)
         _sb_font.setValue(int(_state["scale_bar"].get("font_size", 12)))
         _sb_font.setSuffix(" pt"); _sb_font.setKeyboardTracking(False)
         _sb_font.setToolTip("Scale-bar label font size")
-        _sb_font.setFixedWidth(64)
+        _sb_font.setFixedWidth(100)
+        _sb_form.addRow("Length", _sb_um)
+        _sb_form.addRow("Thickness", _sb_thick)
+        _sb_form.addRow("Font", _sb_font)
+        _sbv.addWidget(_sb_form_w)
 
         def _on_sb_vis(on):
             _state["scale_bar"]["visible"] = bool(on)
@@ -12999,15 +13023,17 @@ def main():
             _state["scale_bar"]["length_um"] = float(v)
             _refresh_scale_bar()
 
+        def _on_sb_thick(v):
+            _state["scale_bar"]["thickness"] = int(v)
+            _refresh_scale_bar()
+
         def _on_sb_font(v):
             _state["scale_bar"]["font_size"] = int(v)
             _refresh_scale_bar()
         _chk_scalebar.toggled.connect(_on_sb_vis)
         _sb_um.valueChanged.connect(_on_sb_len)
+        _sb_thick.valueChanged.connect(_on_sb_thick)
         _sb_font.valueChanged.connect(_on_sb_font)
-        _sbh.addWidget(_chk_scalebar); _sbh.addStretch(1)
-        _sbh.addWidget(QLabel("len")); _sbh.addWidget(_sb_um)
-        _sbh.addWidget(QLabel("font")); _sbh.addWidget(_sb_font)
         _ld_l.addWidget(_sb_row)
         _refresh_scale_bar()
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,

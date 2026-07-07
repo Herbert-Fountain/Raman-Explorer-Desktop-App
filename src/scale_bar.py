@@ -22,7 +22,7 @@ def bar_length_px(length_um, pixel_size_um):
 
 def default_settings():
     return {"visible": False, "length_um": 50.0, "pos": None,
-            "angle": 0.0, "font_size": 12}
+            "angle": 0.0, "font_size": 12, "thickness": 6}
 
 
 def sanitize(settings):
@@ -50,6 +50,12 @@ def sanitize(settings):
         _fs = int(settings.get("font_size", d["font_size"]))
         if _fs > 0:
             d["font_size"] = _fs
+    except (TypeError, ValueError):
+        pass
+    try:
+        _th = int(settings.get("thickness", d["thickness"]))
+        if _th > 0:
+            d["thickness"] = _th
     except (TypeError, ValueError):
         pass
     return d
