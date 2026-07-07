@@ -354,7 +354,10 @@ to the audit's extraction units.
   drifted partial load is visible in the GUI (today it only `print`s to a console the scientist
   isn't watching). Keeps the intentional don't-abort resilience. *Depends:* none. *Risk:* low.
 - [ ] **Coverage-first for scientific leaves** *(parallel track, independent of the Qt work):*
-  - [ ] `test_preprocess.py` — despike / baseline / normalize (these set reported intensities).
+  - [x] `test_preprocess.py` — despike / baseline / normalize (these set reported intensities).
+    *(2026-07-07 — 17 tests: Whitaker-Hayes despike math, crop/fit validation, the full
+    transform pipeline, L2/zero-row handling, config filtering, and pickle round-trip = the
+    model-persistence contract.)*
   - [ ] `test_registration.py` — similarity fit + warp round-trips.
   - [x] `test_bands.py` — `band_integral` (defines chemistry-image intensities). *(2026-07-07 — 7
     characterization tests: inclusive window / no off-by-one, linear-baseline removal, peak-area
