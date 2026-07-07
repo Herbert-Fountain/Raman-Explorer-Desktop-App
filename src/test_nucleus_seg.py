@@ -114,3 +114,18 @@ def test_default_checkpoint_path_shape():
 def test_aisegcell_available_returns_bool():
     # Never raises regardless of whether aiSEGcell is installed.
     assert isinstance(nucleus_seg.aisegcell_available(), bool)
+
+
+def test_stitch_prob_max_on_overlap():
+    from nucleus_seg import stitch_prob, tile_coords
+    H, W = 1024, 1200
+    coords = tile_coords((H, W), tile=1024, overlap=128)
+    assert len(coords) >= 2
+    tiles = [np.zeros((y1 - y0, x1 - x0), dtype=np.float32)
+             for (y0, x0, y1, x1) in coords]
+    # a high value in tile 0's overlap band; tile 1 has 0 there -> max keeps it
+    tiles[0][10, 1014] = 0.9
+    out = stitch_prob(tiles, coords, (H, W))
+    assert out.dtype == np.float32
+    assert abs(float(out[10, 1014]) - 0.9) < 1e-6
+    assert float(out.max()) == 0.9

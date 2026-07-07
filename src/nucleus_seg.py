@@ -69,6 +69,18 @@ def stitch(tiles, coords, shape):
     return out
 
 
+def stitch_prob(tiles, coords, shape):
+    """Combine per-tile FLOAT probability tiles into one (H, W) float32 map by
+    taking the MAX on overlaps (a nucleus predicted with higher confidence in
+    either overlapping tile keeps that confidence). Mirrors ``stitch``'s OR."""
+    out = np.zeros((int(shape[0]), int(shape[1])), dtype=np.float32)
+    for tile, (y0, x0, y1, x1) in zip(tiles, coords):
+        out[y0:y1, x0:x1] = np.maximum(
+            out[y0:y1, x0:x1],
+            np.asarray(tile[: y1 - y0, : x1 - x0], dtype=np.float32))
+    return out
+
+
 def points_in_mask(points_xy, mask):
     """(N, 2) xy points -> (N,) bool: is each point inside a True mask pixel?
 
@@ -156,18 +168,18 @@ def download_checkpoint(dest, url=CHECKPOINT_URL, progress=None):
     return dest
 
 
-def segment_nuclei_bf(img, checkpoint, device=None, tile=1024, overlap=128,
-                      lo=0.5, hi=99.5, progress=None):
-    """Segment nuclei from a brightfield image -> boolean (H, W) mask.
+def segment_nuclei_prob(img, checkpoint, device=None, tile=1024, overlap=128,
+                        lo=0.5, hi=99.5, progress=None):
+    """Segment nuclei from a brightfield image -> full-res FLOAT probability map
+    (0..1). Same tiling/inference as ``segment_nuclei_bf``; the caller thresholds
+    (see ``segment_nuclei_bf`` and ``coverage_two_pass``).
 
     Imports torch/aiSEGcell INSIDE the function (optional dependency; raises
-    ImportError if absent, for the caller to handle). Normalizes with
-    ``normalize_bf`` (native resolution — rescaling hurt in the sweep), runs
-    aiSEGcell's LitUnet on each tile with the model's own /255 transform and a
-    0.5 probability threshold, then stitches the tiles. Each tile is padded up
-    to a multiple of 32 for the U-Net and cropped back before stitching.
-    ``progress`` (if given) is called with a 0..1 fraction after each tile.
-    Safe to call from a worker thread (numpy + torch only, no Qt).
+    ImportError if absent). Normalizes with ``normalize_bf`` (native resolution —
+    rescaling hurt in the sweep), runs aiSEGcell's LitUnet on each tile with the
+    model's own /255 transform; each tile is padded up to a multiple of 32 for the
+    U-Net and cropped back before the max-stitch. ``progress`` (if given) is called
+    with a 0..1 fraction after each tile. Safe on a worker thread (numpy + torch).
     """
     import torch
     from aisegcell.models.unet import LitUnet
@@ -181,7 +193,7 @@ def segment_nuclei_bf(img, checkpoint, device=None, tile=1024, overlap=128,
         str(checkpoint), map_location=device).eval().to(device)
     coords = tile_coords((H, W), tile=tile, overlap=overlap)
 
-    masks = []
+    probs = []
     m = 32
     with torch.no_grad():
         for i, (y0, x0, y1, x1) in enumerate(coords):
@@ -193,8 +205,16 @@ def segment_nuclei_bf(img, checkpoint, device=None, tile=1024, overlap=128,
             padded[:ph, :pw] = crop.astype(np.float32)
             t = torch.from_numpy(padded[None, None]).to(device) / 255.0
             out = model(t)
-            prob = out[0, 0, :ph, :pw].cpu().numpy()
-            masks.append(prob >= 0.5)
+            probs.append(out[0, 0, :ph, :pw].cpu().numpy().astype(np.float32))
             if progress:
                 progress((i + 1) / len(coords))
-    return stitch(masks, coords, (H, W))
+    return stitch_prob(probs, coords, (H, W))
+
+
+def segment_nuclei_bf(img, checkpoint, device=None, tile=1024, overlap=128,
+                      lo=0.5, hi=99.5, progress=None, threshold=0.5):
+    """Boolean (H, W) nucleus mask = the probability map thresholded at
+    ``threshold`` (0.5 by default). Thin wrapper over ``segment_nuclei_prob``."""
+    prob = segment_nuclei_prob(img, checkpoint, device=device, tile=tile,
+                               overlap=overlap, lo=lo, hi=hi, progress=progress)
+    return prob >= threshold
