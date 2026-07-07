@@ -318,10 +318,12 @@ to the audit's extraction units.
   `QT_QPA_PLATFORM=offscreen` default. Coverage left **opt-in** (`pip install pytest-cov` then
   `pytest --cov=src src`) so the suite runs without the plugin. *Verified:* `pytest` (no args) →
   341 passed, 10 skipped — identical baseline.
-- [ ] **E10 · Logging infrastructure.** Introduce a real `logging` logger (module-level) usable from
-  pure modules; keep the in-app HTML `_log` as one handler/sink. Do **not** mass-rewrite the 287
-  bare-excepts yet — just make the logger exist so later steps can downgrade `except: pass` to
-  `logger.exception(...)` without going dark. *Depends:* none. *Risk:* low.
+- [x] **E10 · Logging infrastructure.** *(2026-07-07 — added `app_logging.py`: `get_logger(name)`
+  returns the shared `raman` logger (or a child), configured once with a stdout handler (stdout is
+  already captured to app_log.txt); `add_sink()` lets the in-app `_log` attach later. Additive/pure,
+  no `napari_explorer` change → no launch needed. `test_app_logging.py` (5) green.)* Did **not**
+  mass-rewrite the 287 bare-excepts — those downgrade to `logger.exception(...)` incrementally as
+  each region is extracted.
 - [ ] **P0 · Session round-trip golden.** Check in a real fixture `.session` zip; assert
   `read → manifest/artifacts` equals a frozen golden (hash-stable npz, field-exact JSON). Locks the
   on-disk contract before E6 touches the serializer. *Risk:* medium (must capture a representative
