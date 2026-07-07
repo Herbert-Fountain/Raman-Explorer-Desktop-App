@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Nucleus coverage via relaxed retry (mask-editing sub-project C, part 1)
+
+**Motivation.** aiSEGcell misses a nucleus in a large fraction of cells. Rather than fabricate
+nuclei, give the model a second, more sensitive look inside cells it missed, and honestly flag
+cells that still have none so they can be excluded before imaging.
+
+**What was implemented.** The model wrapper now exposes the probability map
+(`segment_nuclei_prob`; `segment_nuclei_bf` thresholds it). A pure `coverage_two_pass` thresholds
+at 0.5, then for each cell with no nucleus adds the model's own `prob ≥ 0.3` pixels *within that
+cell only*, returning the combined mask plus a per-cell status (auto / relaxed / none). The
+Segment-nuclei worker runs this (worker returns the probability map; the two-pass runs on the
+main thread with the cell-footprint labels), reports "A of M cells found (R via relaxed retry);
+N have none," and an "Exclude cells with no nucleus" button marks the empties excluded
+(`excl_reason=no_nucleus`, preserved across gate recomputes). Per-cell status persists as
+`nucleus_cell_status.json`.
+
+**Methodological decisions (affect the data).** The relaxed pass is the model's own lower-
+confidence output at a fixed 0.3 threshold (vs 0.5 primary), restricted to the footprint of a
+cell that had no nucleus — no synthetic/invented boundaries. Cells with no nucleus even at 0.3
+are recorded as "none" and are candidates for exclusion, not filled. The auto/relaxed/none tag
+is the accountability record. Relaxed retry applies on a fresh Segment-nuclei run (a saved bool
+mask discarded its probabilities).
+
+**Verification.** `src/test_nucleus_seg.py` (`stitch_prob` max-on-overlap; `coverage_two_pass`
+auto/relaxed/none classification, relaxed pixels confined to the missed cell, empty cell-ids) —
+15 tests pass; full suite green apart from the pre-existing headless-OpenGL dock errors. GUI
+checked by py_compile + a static scope check on the exclude handler, plus a manual smoke test
+(segment → coverage report → exclude no-nucleus → save/reopen).
+
+---
+
 ## 2026-07-06 — Display-layer controls (mask-editing sub-project A)
 
 **Motivation.** Segmentation needs manual review/correction; the first step is letting the
