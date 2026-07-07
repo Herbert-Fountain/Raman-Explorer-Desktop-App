@@ -1,0 +1,559 @@
+# Raman Cell Explorer — Refactoring & Scaling Roadmap
+
+> **Status: living document.** Picked up and put down across many sessions. The checkboxes are
+> the source of truth. Do not mark a box `[x]` until `pytest src` is green and the change is
+> committed. See **How to use this document** below.
+>
+> Created 2026-07-07. Grounded in a six-agent architectural audit + two adversarial perspective
+> re-maps (skeptical developer; big-data/analysis-systems) + confirmed industry standards
+> (sources in the appendix). Evidence lives in `src/napari_explorer.py` and the sibling modules.
+
+---
+
+## 0. Why this document exists
+
+The app works and its science-bearing logic is well tested — but ~60% of the code (**15,927
+lines**) sits in a single function, `napari_explorer.py::main()` (starts line 191), containing
+**~503 nested functions + 14 nested classes** that share an **untyped `_state` dict** (~724
+references, no schema) and three bridge dicts. This is the dominant maintainability risk: it is
+hard to navigate, nearly impossible to unit-test, and every edit carries silent-breakage risk
+(287 bare `except` clauses swallow errors; there is no `logging`, only 103 `print`s).
+
+This roadmap fixes that **safely and incrementally** — never a big-bang rewrite — while setting
+up the data model for the project's real future: **ML on Raman spectra and much larger,
+multi-batch datasets.** It is sequenced so the app stays fully working and fully tested after
+every milestone.
+
+**Two hard constraints, always:**
+1. **Behaviour-preserving.** A refactor must not change any scientific result. We pin behaviour
+   with characterization (golden-master) tests *before* moving code.
+2. **Always green.** Every milestone ends with `pytest src` passing (the 10 headless-OpenGL dock
+   skips are expected) and a commit.
+
+---
+
+## How to use this document (multi-session, resumable)
+
+- **Checkboxes are the source of truth.** `- [ ]` not started · `- [~]` in progress (add a note)
+  · `- [x]` done **and** verified (tests green + committed). Never `[x]` until both hold.
+- **Phases are dependency-ordered; work top-to-bottom within a phase.** Each milestone lists its
+  dependencies — do not start one whose dependencies are unchecked.
+- **One milestone = one or a few commits, always green.** If a milestone is too big for one
+  sitting, split it in place with sub-checkboxes.
+- **Before executing a milestone, write a detailed sub-plan** with the `superpowers:writing-plans`
+  skill into `docs/superpowers/plans/YYYY-MM-DD-<milestone>.md`. *This* document gives the WHAT,
+  WHY, dependencies, and acceptance criteria; the sub-plan gives the bite-sized HOW for that one
+  milestone. (Writing exhaustive step-code for milestone E16 today would be premature — the code
+  will have moved by the time we reach it.)
+- **Resume protocol for a fresh session:**
+  1. Read this file top-to-bottom.
+  2. `pytest src -q` → confirm a green baseline (expect `... passed, 10 skipped`).
+  3. Find the first unchecked milestone whose dependencies are all `[x]`.
+  4. Write/open its sub-plan; execute it (characterization test first).
+  5. Tick the box; append a one-line entry to the **Progress log** at the bottom.
+
+---
+
+## 1. Guiding principles (the method — non-negotiable)
+
+From established practice (sources in the appendix). These are the safety rails.
+
+1. **Strangler Fig, never big-bang.** Carve one cohesive region out of the monolith at a time,
+   behind a stable seam; keep old + new coexisting until the new is proven; then delete the old.
+   The app stays working after every step. We **shrink** `napari_explorer.py`; we never rewrite it.
+2. **Characterization tests FIRST.** Before touching a region, pin its *current* behaviour with a
+   golden-master test. Extract SECOND. If it can't be tested, make a seam so it can, then test,
+   then move. A refactor is "safe" only once the target is covered.
+3. **Always green + commit per milestone** (notebook entry when the change is scientific).
+4. **Separate decisions from Qt (presenter split).** Business logic moves into pure functions /
+   classes holding **no Qt reference**, operating on a typed state slice → unit-testable without a
+   viewer. The View becomes thin signal/slot wiring. This is already the house idiom
+   (`layer_display.py`); we formalize it.
+5. **Push pure logic down — keep doing what works.** ~35 sibling modules are already pure + tested.
+   Every extraction continues this: logic → tested module, Qt → thin view.
+6. **Type the state.** Replace the string-keyed `_state` dict with dataclasses at the core and
+   validated loading at the session/config edge. Migrate incrementally behind a dict-view shim so
+   both forms coexist during the transition.
+7. **Model analysis data as observations × features (AnnData-shaped).** One decision fixes three
+   problems: dict sprawl, out-of-core scaling, and the ML feature matrix. Design for it now.
+8. **Reproducibility is a feature.** Seed every stochastic step; keep preprocessing inside ML
+   cross-validation folds; record run manifests linking results → exact inputs + params.
+9. **Reversibility.** Small commits; a branch/worktree per risky milestone; never delete data;
+   keep the legacy path until the replacement is verified.
+
+---
+
+## 2. Current architecture (the map)
+
+**`main()` is not one flat closure** — it is four co-equal window-builder mega-functions (siblings
+at indent-4), a legacy napari-canvas explorer (largely superseded), and a mode-switch shell, wired
+by three bridge dicts.
+
+**The four window builders** (direct children of `main()`):
+
+| Builder | Line | Role | Owns |
+|---|---|---|---|
+| `_make_analysis_panel` | 5057 | Analysis tabs (PCA/UMAP/tSNE/Clustering/Heatmap/Group Stats/Ask/Help) | — |
+| `_open_targeting_setup_window` | 5432 | Targeting Setup | **`_state`** (init @5451, published @5477) |
+| `_open_explore_window` | 13225 | Explore (BF + scatter + FL-gate) | **`art`**, publishes `_explore_ops` |
+| `_open_results_window` | 15339 | Results (reuses Analysis via `ctx`) | — |
+
+**Bridges:** `_targeting_shared` (@5338; `["state"] = _state` @5477 — the *same object*, read live by
+Explore/Results and occasionally written back); `_explore_ops` (@5340, op registry); `art` (@13708,
+rebuilt from `_state["band_results"]`).
+
+**Key anchors:** click hub `_on_plot_mouse_clicked` @9262 · session `_write_session_zip`/`_read_session`/
+`_apply_session` @10443–11712 (`_apply_session` @11241 is 420 lines touching every panel) ·
+`_build_from_band_results` @14930 · `_build_busy`/`sync=True` spin-wait @14893–15109 · `_um_to_xy`
+@10255 **and duplicated @10388**.
+
+**24-region map** (line ranges for orientation; full detail in the audit): Regions 0–2 bootstrap +
+napari viewer (GL gate @305); 3–8 **legacy napari-canvas explorer** (~510–2598, likely dead vs the
+current flow — verify then delete); 9–11 Analysis (embedding cache @2599 is the best-factored region;
+tab builders @3245); 12 mode-switch shell + bridge decls; 13–22 Targeting Setup (scaffold, bands,
+fit, FL, landmarks/click hub, mosaic segmentation, **session I/O**, overlays/display-layers, manual
+editing); 23 Explore + `art` build; 24 Results + top-level mode switches.
+
+### 2.1 What is already GOOD (keep-doing — do NOT re-solve)
+
+- **The hard part is already done: pure logic lives in ~35 tested sibling modules.** This refactor
+  is a **Qt-decomposition problem, not an algorithm-extraction problem.** What's trapped in the
+  closure is widget construction, event wiring, and state orchestration — not numerics.
+- **Exemplar pattern already in-repo:** `layer_display.py` = pure model → `sanitize()`/validate →
+  `to_json`/`from_json`, zero Qt; `test_layer_display.py` drives it viewer-free. **This is the
+  template for every extraction.**
+- Display-side **gigapixel handling is solved** (overview downsampling, LOD, overview-resolution
+  overlays; coverage is *vector* via `cell_fill.py`, not raster).
+- **Tiled, VRAM-aware, streaming mosaic segmentation exists** (`segment_mosaic.py`) — just not wired
+  into the interactive setup path.
+- **Gigapixel stitch is memmap-based** (~one-tile peak RAM, `stitch_montage.py`).
+- **Session save is incremental, hash-gated, atomic, verify-before-commit** (`session_incremental.py`).
+- **Picklable preprocessor** (`preprocess.py`, `joblib.dump`) — the model-persistence precedent.
+- `float32` downcasts already applied; clean import DAG, no cycles.
+
+---
+
+## 3. Perspective feedback
+
+Two adversarial re-maps of the same code, to surface what a neutral audit understates. *(Filled from
+the perspectives audit — see Progress log.)*
+
+### 3.1 Skeptical senior developer — risks & de-risking
+
+The critical read. Of 38 test files only 2 import `napari_explorer`, and the one exercising
+`main()` checks widget structure, not analysis behaviour → **~15,700 lines are behaviourally
+uncharacterized.** `_state` declares 7 keys but ~80+ are written lazily; 287 `except Exception`
+(116 are `except: pass`); 275 `.get(...)` fallbacks. The dominant risk mode is **silent wrong
+results, not crashes** — for a packaged scientific GUI that is worse than a crash.
+
+**The strongest argument *against* the naive plan (honest pushback — heeded in the sequencing):**
+"Extract the closure into presenters" is where this refactor is most likely to *cause*
+regressions. The closure's ~500 functions share outer locals by free-variable capture, and only
+**two** `nonlocal` sites (@2158–2159, in `_do_resegment`) rebind the core arrays — a weak-but-real
+invariant ("exactly two places swap the arrays"). Extracting functions and passing state
+explicitly **multiplies** the holders of those arrays; each becomes a staleness bug after a
+re-segment, and the current structural-only test net **cannot catch it.** ⟹ **Therefore this
+roadmap gates all class-extraction on (a) characterization tests and (b) typed state introduced as
+a shim — never naive function-lifting first.**
+
+**P1 — landmines that bite *during* the refactor (all folded into the phase plan):**
+- **`_do_resegment` `nonlocal` cluster (@2158–2159)** rebinds 6 core locals (max_label, scatter
+  arrays, id maps). Introduce a single `SegmentationResult` object and pass *it* before extracting
+  anything downstream, so staleness becomes a type-visible mutation. Characterize load→resegment→
+  assert scatter/gate/group consistency first. *(→ handled in E11/E13 sequencing + Phase-0 test.)*
+- **Boolean busy-guards live in mutable `_state`, cleared only in the success callback** (`_bf_loading`
+  @9066/9072, `_fl_loading`, `_nuc_seg_running`, `_saving`, `_restoring`). A worker that dies before
+  `emit`, or a GC'd signal, **wedges the flag forever → all future loads blocked with "please wait,"
+  no reset.** Fix: reset in `finally` via a `BusyGuard` context manager; don't move these piecemeal
+  (GC-ref lifetime is coupled to the closure). *(→ Phase 5 / E9; add BusyGuard there.)*
+- **`processEvents()` (16 sites) interleaved with `_state` mutation** (e.g. @2181 mid-`_do_resegment`)
+  re-enters the loop while arrays are half-updated → non-deterministic corruption invisible to
+  headless tests. Treat every `processEvents` in a mutator as a re-entrancy point; prefer
+  worker+queued-signal. *(→ Phase 5 / E18.)*
+- **Definition-order dependence:** `except NameError` (8×) and the `_state.setdefault("fl", {...})`
+  nested-default shape **duplicated at 4 sites** (@7604/11363/11446/12411) that will drift; @7667
+  `KeyError`s if @7604 hasn't run. Fix: a typed `FLState` built once at init. *(→ E11.)*
+
+**P2 — smells that will drift (cheap, high-value early wins):**
+- **Point-in-polygon reimplemented 3× and already inconsistent** — `MplPath(...).contains_points`
+  at @707–708 (region), @1483–1492 (scatter gate; ANDs with `finite`), and the include path (does
+  not). This *is* the exported-target definition. Extract a tested `cells_in_polygon(centroids,
+  verts) -> set[int]` and replace all three. **Small, safe, high-value — a good first leaf
+  extraction.** *(→ add to Phase 1.)*
+- **Op-registry `lambda: None` fallbacks hide missing wiring** — `_explore_ops.get("get_art",
+  lambda: None)()` etc.; an unregistered data-producing op silently returns `None`/persists a stale
+  snapshot. Use a typed protocol populated at construction; never `lambda: None` a data op. *(→ E12.)*
+- **`print`-to-invisible-console is the primary error channel** (116 `except: pass`). *(→ E10.)*
+
+**P0 — potential scientific-integrity issues (VERIFIED before inclusion):** see **§3.3**.
+
+### 3.2 Big-data / analysis-systems computer scientist — data model, scaling, ML
+
+Verdict up front: the pure-logic layer is genuinely good (small, tested, Qt-free; permutation
+stats done correctly), but **the data model is an untyped in-RAM dict with no on-disk analysis
+store, the pipeline assumes everything fits in memory and runs single-threaded, and the ML pipeline
+does not exist as committed code.** The three themes below are the backbone of Phases 6–8.
+
+**(a) Data model — `art` dict → an AnnData-shaped core.** `art` (a plain dict @13708) is mutated
+field-by-field on the main thread with **hand-maintained row-alignment** across `ids/spectra/xs/
+area/fl[ch]` — one missed alignment = silently mismatched cells in a statistic. It is an
+observations×features matrix and its layers, reinvented. Adopt the scverse domain standard
+(literal mapping): `spectra`→`.layers["preprocessed"]`, raw means→`.layers["raw"]` (**co-primary
+raw/preprocessed becomes free, not recomputed in the Group-Stats worker**), `wn`→`.var`,
+`ids`→`.obs_names`, `xs/ys/area/gate_group/fl[ch]`→`.obs`, `point_spectra`→a second point-level
+dataset, embeddings→`.obsm`, preprocessing params + git commit + exclusions→`.uns["provenance"]`.
+Strangler seam: a `SpectralDataset` (thin dataclass over AnnData) built *by*
+`build_art_from_merged`, with an `.as_art()` shim so all ~15 consumers migrate one at a time.
+*(→ E17 / Phase 6.)*
+
+**(b) Scaling — where it breaks, in priority order.** Spectra are **not** the bottleneck (tens of
+MB today); **images and the study dimension are:**
+- **FATAL — the whole gigapixel BF stays in RAM** (`_state["bf_img"]` @8965, ~3.2 GB at 800 Mpx,
+  re-read whole on save). Display is correctly downsampled, but the full float32 array is live all
+  session → at 10× area = 30 GB and the app dies. Fix: memmap / pyramidal OME-Zarr backing; only
+  overview + current tile live. The LOD machinery already exists — it needs a lazy store. *(→ Phase 7.)*
+- **FATAL at study scale — one session = one sample, one process.** No sample/batch axis; `art`/
+  `_state`/`band_results` are single-sample singletons. **This is the biggest gap for where the
+  science is going (multi-batch live/dead ML).** Fix: `sample_id`/`batch_id` as first-class `.obs`
+  columns; per-sample AnnData under one study directory. *(→ Phase 6/7; prerequisite for Phase 8.)*
+- **SERIOUS — single-threaded per-spectrum Python preprocessing** (`whitaker_hayes_despike` loop
+  @preprocess.py:62; per-spectrum arPLS @222–224). Tens of minutes at 250k+ spectra on one core.
+  Fix: vectorize despike across the batch + `joblib.Parallel` the baseline (10–50× win, behind the
+  existing fit/transform API). *(→ Phase 7 — self-contained, high ROI.)*
+- **SERIOUS — npz/zip isn't lazy** (`write_merged_npz` full `np.stack` in RAM). Move the analysis
+  store to h5ad/Zarr (chunked, Blosc/Zstd, backed partial reads); keep the zip as a portable export.
+- **Credit — already mitigated (do not re-solve):** overview+LOD, float32, and the hash-gated
+  incremental atomic save (`session_incremental.py`) is genuinely well-engineered.
+
+**(c) ML systems — greenfield; build it leakage-safe from day one.** Grep of `src/` for `roc_auc`,
+`cross_val`, `train_test`, `GroupKFold`, `Pipeline`, `.predict` → **nothing**; the AUC~0.69/ρ~0.42
+live-dead baseline is exploratory, never committed. When built (Phase 8): **split by BATCH not
+cell** (`StratifiedGroupKFold(group=sample_id)` — cells in one sample are correlated; random
+cell-split leaks and inflates AUC; the single-batch ~0.69 can't estimate generalization);
+**preprocessing INSIDE the CV fold** via an sklearn `Pipeline` (`RamanPreprocessor` is already
+fit/transform/get_params/picklable — currently leakage-free *by luck* because its steps are
+per-spectrum, but any future cross-cell step would leak); **seed everything**; **persist the fitted
+Pipeline stamped with feature-set + preprocessing params + training sample_ids + git commit + seed
++ library versions**; inference writes to `.obs["viability_pred"]`. New pure `ml_pipeline.py`,
+Qt-free + unit-tested, mirroring `group_stats.py`.
+
+### 3.3 Correctness findings from the audit (verified against the code)
+
+The skeptic flagged four "scientific-integrity" P0 items and the big-data pass flagged one
+reproducibility gap. Because "your data may be wrong" is a serious claim, each was **adversarially
+verified against the real code** before inclusion (checking reachability from the *current*
+workflow, since much of the flagged code lives in the legacy explorer).
+
+**Result: only one is a genuine live issue.** Most alarming claims were false in the live path —
+the flagged code is largely in the dead legacy explorer. This is why the verification pass exists:
+a false "your data is wrong" alarm is itself a harm.
+
+| Flagged claim | Verdict | Live-data impact | Disposition |
+|---|---|---|---|
+| Background-subtract toggle silently no-ops | **REFUTED** | None — toggle + rebuild share the same persistent `_state`; the `or {}` throwaway only fires when no data is loaded (build is a no-op then anyway). | Note only |
+| Dual `um_per_px` → two cell areas | **DEAD CODE** | None — the config-derived area (`fl_um_per_px`) lives only in the legacy explorer; the live Explore axis + target export use landmark-fit `um_per_px` (`abs(cal.transform.a)`) exclusively. | Delete legacy region (Phase 9) |
+| `band_integral` untested / bad default / off-by-one | **SMELL, not a bug** | None — the slice math is correct (inclusive window `i0:i1+1`, no double-count); the *production* intensity path is `cell_data.band_mean_per_cell`, which **is** tested; every caller passes `subtract_bg` explicitly. | Add `test_bands.py` + make `subtract_bg` keyword-only (preventive) |
+| Session load silently degrades | **INTENTIONAL, improvable** | Low — a normal save→load loses nothing and announces each restore in the GUI; the only gap is that a *corrupt/schema-drifted optional* field is skipped with a stdout-only `print` (invisible in-GUI). The "alters background subtraction" claim is **false** (bg-subtract reads `kind=="blank"` acquired spectra, not restored `blank_px`/`blank_ids`). | Small fix: surface skipped fields as one orange `_log` warning |
+| **Saved results omit preprocessing params** | **CONFIRMED LIVE BUG** | **Real reproducibility gap** — Group-Stats + all 3 Ask templates stamp grouping/correction/n_perm/git_commit but **not** the preprocessing config (baseline λ/method, crop, SG window, normalization) that determines which wavenumbers are significant. A saved result can't be reproduced from its own stamp — and these feed paper methods. | **Fix soon** (Phase-0 quick win) + notebook entry |
+
+**Bottom line: no current quantitative result the user sees — Explore cell areas, band intensities,
+background subtraction — is being computed wrong.** The single genuine live gap is reproducibility
+*metadata* on saved results (the last row); #4 is a small robustness nicety; the top three are
+roadmap notes / dead-code cleanup, not data problems.
+
+### 3.4 Cross-cutting agreements (both perspectives, independently — highest confidence)
+
+1. **Characterize before you refactor.** Both open with a behaviour-locking-tests-first gate
+   (skeptic: `test_bands`, session round-trip, resegment-consistency, `cells_in_polygon`; big-data:
+   golden `build_art_from_merged` + a full Group-Stats/Ask fixture run). Do both — different seams.
+2. **Band math is load-bearing and under-tested** — the single highest-value characterization test.
+3. **The untyped mutable state is the root defect at two layers** (`_state` dict *and* `art` dict,
+   both with hand-maintained alignment). Same cure: typed dataclass at the core, pydantic at the
+   persistence edge, introduced as a Strangler shim.
+4. **Persistence must move to a validated schema** with loud failure (silent partial load + missing
+   save-side params); keep the zip as export only.
+5. **Silent failure is the dominant risk mode** — route errors to a visible sink; fail loudly on
+   data-producing paths.
+6. **Reproducibility gaps are `RESEARCH_NOTEBOOK.md`-worthy** (dual `um_per_px`, band math, session
+   load, missing preprocessing params in provenance) per CLAUDE.md.
+
+No direct disagreements between the two reviews; every overlap is reinforcing.
+
+---
+
+## 4. Testing & safety-net strategy
+
+The single biggest risk is **silently changing a scientific result.** Defenses, in build order:
+
+- **Golden-master fixtures first.** Capture current outputs on a small fixture session and assert
+  equality after each refactor: (P0) session save→load→save round-trip; (P1) the µm↔pixel inverse
+  transform; (P2) `analysis_ingest` frozen `art`; (P3) rendering-decision arrays; (P4) blank/band
+  placement. These encode "what it does today" — exactly what a behaviour-preserving refactor must
+  not change.
+- **Grow pure-logic unit tests** as logic is extracted (existing pattern).
+- **Presenter tests without Qt** once logic is separated: call the controller with a fake state,
+  assert the decision.
+- **pytest-qt integration smokes** for thin views (headless/offscreen), plus the existing
+  offscreen skip-guard for the GL-dependent napari canvas; wire an opt-in software-GL CI job so the
+  10 dock tests actually run somewhere.
+- **Keep every new test headless** so the whole net runs unattended in CI.
+
+**Untested scientific leaves to cover before touching them** (root of the data graph — every
+quantitative result flows through): `registration`, `preprocess`, `bands`, `raman_io`,
+`segment_mosaic` (seam-dedup). These are independent of the Qt refactor — do them in parallel.
+
+---
+
+## 5. The roadmap (phased milestones)
+
+Sequencing rationale: **do the zero-`_state`-capture leaf extractions + the safety net FIRST** (they
+buy momentum and coverage without touching the god-dict), then **type `_state` (E11) as the gate**
+for the window-builder class work, then the **data-model + scaling + ML tracks.** IDs (E1–E18) map
+to the audit's extraction units.
+
+### Phase 0 — Safety net & tooling  *(do first; no `_state` dependency)*
+
+- [ ] **E2 · Test tooling.** Add `pytest-cov` + `pyproject.toml`/`pytest.ini` + a `conftest.py`
+  centralizing the repeated `sys.path.insert(HERE)` and the offscreen/software-GL env setup.
+  *Verify:* `pytest src --cov` runs; baseline coverage recorded. *Risk:* trivial.
+- [ ] **E10 · Logging infrastructure.** Introduce a real `logging` logger (module-level) usable from
+  pure modules; keep the in-app HTML `_log` as one handler/sink. Do **not** mass-rewrite the 287
+  bare-excepts yet — just make the logger exist so later steps can downgrade `except: pass` to
+  `logger.exception(...)` without going dark. *Depends:* none. *Risk:* low.
+- [ ] **P0 · Session round-trip golden.** Check in a real fixture `.session` zip; assert
+  `read → manifest/artifacts` equals a frozen golden (hash-stable npz, field-exact JSON). Locks the
+  on-disk contract before E6 touches the serializer. *Risk:* medium (must capture a representative
+  session).
+- [ ] **P1 · µm↔pixel inverse extraction.** Extract `_um_to_xy` (@10255 **and** @10388 — dedup the
+  two copies) → `landmark_fit.stage_um_to_pixel`; golden-test as exact inverse of
+  `registration.apply_similarity` (pixel→stage→pixel ≈ identity, all flip/rot cases). *Depends:* E2.
+  *Risk:* medium — scientifically load-bearing (overlay positions); the dedup is itself a bugfix.
+- [ ] **P2 · `analysis_ingest` frozen-art golden.** Upgrade one test to a frozen `.npz` `art` from a
+  fixed merged-npz input, pinning ids/wn/spectra/point_spectra/centroids/area/gate_group. Extend to
+  a **full Group-Stats + Ask run on the fixture** (big-data ask), so the whole data path is pinned.
+- [ ] **P5 · Re-segment consistency golden.** Load a fixture session → re-segment → assert scatter/
+  gate/group/selection stay consistent (this exercises the `_do_resegment` `nonlocal` cluster that
+  no current test touches, and must pass before any downstream extraction). *Risk:* medium.
+- [ ] **Quick win · Preprocessing params in result provenance** *(the one CONFIRMED live bug — §3.3)*.
+  Add `preprocessor_from_config(cfg).get_params()` (baseline λ/method, crop range, SG window,
+  normalization) as `params["preprocessing"]` in the Group-Stats save (@~4037) and all three Ask
+  saves (@~4701, ~4743, ~4768) — currently absent, so a saved result is **not reproducible from its
+  own stamp** (feeds paper methods). Tiny, standalone, methods-grade. **Add a `RESEARCH_NOTEBOOK.md`
+  entry.** *Depends:* none. *(May already be committed ahead of this roadmap — check the notebook.)*
+- [ ] **Quick win · Surface skipped session fields.** In `_read_session`/`_apply_session`, accumulate
+  the names of optional fields whose read try/except fired and emit one orange
+  `_log("⚠ N field(s) could not be restored: …")` after "✓ Loaded session" — so a corrupt/schema-
+  drifted partial load is visible in the GUI (today it only `print`s to a console the scientist
+  isn't watching). Keeps the intentional don't-abort resilience. *Depends:* none. *Risk:* low.
+- [ ] **Coverage-first for scientific leaves** *(parallel track, independent of the Qt work):*
+  - [ ] `test_preprocess.py` — despike / baseline / normalize (these set reported intensities).
+  - [ ] `test_registration.py` — similarity fit + warp round-trips.
+  - [ ] `test_bands.py` — `band_integral` (defines chemistry-image intensities).
+  - [ ] `test_raman_io.py` — WITEC ASCII parse (format change breaks everything).
+  - [ ] `test_segment_mosaic.py` — seam-dedup (pure, untested).
+
+### Phase 1 — Zero-capture leaf extractions  *(momentum; depends only on Phase 0 tooling)*
+
+- [ ] **E1 · `app_bootstrap.py`.** Move Region 0/1 (crash/UTF-8 utils, splash) — already top-level,
+  zero closure capture. **Safest possible first move.** Watch the napari excepthook re-wrap ordering
+  (@142–158). *Verify:* app still starts; crash log still writes.
+- [ ] **E1b · `cells_in_polygon(centroids, verts) -> set[int]`.** Extract the point-in-polygon
+  membership reimplemented 3× and **already inconsistent** (@707–708 region vs @1483–1492 scatter-
+  gate ANDs with `finite` vs the include path); replace all three sites. This is the exported-target
+  definition — small, safe, high value. *Depends:* a golden pinning each site's current output first
+  (the inconsistency means "current output" differs per site — capture each, then unify deliberately
+  and note the behaviour change if any). *Risk:* low-medium (it defines the target set).
+- [ ] **E3 · `embedding_cache.py`.** Extract the embedding cache/fit region (2599–3244): `_embedding_fit`,
+  `_data_fingerprint`, `_cache_load/save_embedding`. Near-pure; touches only `spectra` + a disk path.
+  Best-bounded high-value win. *Verify:* golden the cache key + a fit on fixed input.
+- [ ] **E4 · `results_snapshot.py`.** Extract `_compute_results_snapshot` / `_results_snapshot_csv`.
+- [ ] **E7 · `overlay_render.py`.** Extract the *array-producing* half of the rendering-decision
+  functions (`_build_coverage_rgba` @12200, `_render_cell_fills` @12250, `_build_nucleus_rgba` @12323,
+  `_nucleus_contour_xy` @12333, `_nucleus_cell_footprint` @12353); leave the pyqtgraph `setImage`/
+  `setPath` calls in the thin view. *Depends:* P3 goldens (write them here). *Risk:* medium (visual).
+- [ ] **E8 · blank/band-plan pure logic.** Extract `_build_blank_targets` @11845, `_auto_pick_blanks`
+  @11812, `_compute_band_plan` → modules (mirror `blank_ids`). *Depends:* P4 goldens.
+
+### Phase 2 — Type the state  *(the master unblock for the class work)*
+
+- [ ] **E11 · Typed `AppState` dataclasses.** Replace the string-keyed `_state` dict with one
+  `@dataclass` per concern under an `AppState` aggregate — **leaf-first migration order:**
+  - [ ] `DisplayState`, `BlankState`, `CalibrationState` (module-backed defaults already exist).
+  - [ ] `FLState` (replaces the nested `_state["fl"]` mini-dict).
+  - [ ] `AnalysisState` (the Raman payload; wrap `band_field`/`band_fill_rgba` behind `invalidate()`).
+  - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
+    highest-fan-in hubs — ~40 and ~50 read sites). **Introduce a single `SegmentationResult`
+    object first** and route the `_do_resegment` `nonlocal` cluster (@2158–2159: max_label, the
+    scatter arrays, the id maps) through it, so a re-segment replaces one reference and staleness
+    becomes a type-visible mutation instead of six free-variable rebinds. (Requires the P5
+    re-segment golden.)
+  - Keep `AppState` **dict-like (shim)** during the transition so the bridge and save/restore mapper
+    migrate incrementally. Separate a `RuntimeFlags`/glue object for QThread refs, dialog handles,
+    async flags, and the smuggled `_update_acq_estimate` callback — these are **not** domain state.
+  *Hazards to preserve (do not regress):* in-place mutation is load-bearing (mutable dataclass
+  fields, not frozen); `measured_ids` is used as both `None` and `set()`; the bridge publishes the
+  identical object; scattered manual cache invalidation → move behind `invalidate()`; `band_plan`
+  vs `stitch["plan"]` name collision — type as distinct. *Depends:* P0 (save/restore must migrate in
+  lockstep). *Risk:* high — the keystone; do it in the leaf-first sub-steps above, each green.
+
+### Phase 3 — Window builders → controller classes  *(depends: E11)*
+
+- [ ] **E12 · Typed bridge interfaces.** Replace `_targeting_shared`/`_explore_ops` with
+  `TargetingBridge` / `ExploreDataSource` types (a stable surface the panels take in their
+  constructor). *Depends:* E11.
+- [ ] **E13 · Four window builders → classes.** `_make_analysis_panel`, `_open_targeting_setup_window`,
+  `_open_explore_window`, `_open_results_window` → controller classes (they are already siblings at
+  indent-4 → no de-nesting). Each exposes a `rehydrate(state_slice)` method (used by E16). *Depends:*
+  E11 + E12.
+- [ ] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
+  `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
+  that holds the four controllers. *Depends:* E13.
+- [ ] **E15 · `CanvasClickDispatcher`.** Extract `_on_plot_mouse_clicked` (@9262) into a dispatcher
+  keyed by `state.mode`, with grouped per-mode handler sets. *Depends:* E11 (typed `mode`).
+
+### Phase 4 — Session I/O hardening  *(depends: E11, E13)*
+
+- [ ] **E6 · `session_io.py`.** Extract `_write_session_zip`/`_read_session` and the produce/decode
+  helpers. *Depends:* P0 golden. *Risk:* high (data integrity).
+- [ ] **Schema versioning.** `_SESSION_SCHEMA_VERSION = 3` is **written but never read.** Add a
+  `schema_version` **read** + an explicit migration-dispatch chain before any artifact-*layout*
+  change; keep presence-checks for additive files. *Depends:* E6.
+- [ ] **Enforce the `point_spectra` parallel-array invariant** on read (checksum/length assert) — a
+  partial write currently corrupts id↔spectrum alignment silently (`pointlist_results.py:177–228`).
+- [ ] **E16 · `_apply_session` → per-panel `rehydrate(slice)`.** Decompose the 420-line
+  cross-cutting `_apply_session` (@11241) into per-panel rehydrate methods. **The last extraction,
+  not the first.** *Depends:* E13 (panels expose `rehydrate`), E6.
+
+### Phase 5 — Concurrency correctness  *(depends: E13 for callers)*
+
+- [ ] **E9 · `qt_worker.py`.** One thin worker helper (`QThreadPool`+`QRunnable` or a single
+  `QObject`+`Signal(object)` result-or-exception carrier) replacing the **4 hand-rolled signal
+  carriers + 11 raw `threading.Thread` starts.** Removes the manual-GC footgun. *Risk:* medium.
+- [ ] **E18 · Kill the `sync=True` spin-wait.** Remove the `_build_busy`/`sync=True`
+  `QApplication.processEvents()` busy-loop (@14893–15109) — it **re-enters arbitrary slots while
+  `art` is half-populated** (the sharpest re-entrancy hazard in the app). *Depends:* E9 + E17 (callers
+  stop needing synchronous `art`). *Risk:* high — the most dangerous single site; characterize the
+  Results-mode-entry path first.
+
+### Phase 6 — Analysis data model → `RamanDataset`  *(depends: E11; enables scaling + ML)*
+
+- [ ] **E17 · `RamanDataset` abstraction.** Lift `art` (@13708) + `_build_from_band_results` (@14930)
+  out of the Qt closure into a typed, **AnnData-shaped** dataset: `.ids / .wn / .X (lazy) / .obs
+  (per-cell: area, FL, gate, excluded, nuc/cyto) / .var (per-wavenumber) / .layers (raw vs
+  preprocessed) / .obsm (embeddings) / .point_index`, plus `.to_feature_matrix(split=…)` that
+  respects **cell-grouping** (points within a cell must not straddle a split — leakage). This single
+  refactor makes `art` reachable/testable outside the GUI, and is the ML attach point. *Depends:*
+  E11. *Risk:* high (touches every analysis consumer — do behind the choke-point that already exists
+  in `analysis_ingest`).
+
+### Phase 7 — Scaling track  *(depends: E17; design now, adopt as datasets grow)*
+
+- [ ] **Out-of-core imagery.** Replace resident `bf_img`/`labels`/masks with a chunked store
+  (zarr / tiled BigTIFF + dask). Precedent: `np.memmap` stitch, `make_tile_reader` block streaming.
+  4+ full-frame arrays currently co-resident ≈ 10+ GB at 30k².
+- [ ] **Wire interactive segmentation onto the tiled path.** Route setup segmentation through the
+  existing `segment_mosaic_iter` (returns per-cell outlines, no full int32 mask) + enable GPU.
+  *Note:* downstream readers assume a full `labels` mask exists — reconcile with the lazy-rebuild.
+- [ ] **Columnar spectra store.** Promote `cells.parquet` + `per_cell_spectra.npz` (already emitted)
+  to the primary store: parquet/Arrow per-cell scalars + chunked **zarr** spectra cube keyed by
+  `cell_id` → band projection, gate row-selection, lazy load. Replaces whole-npz loads.
+- [ ] **Stop the `point_spectra` double-residency** (raw + preprocessed both held ≈ 3.2 GB each at
+  50k×5×1600) — preprocess lazily/streamed; keep the picklable `RamanPreprocessor` contract.
+- [ ] **Streaming / vectorized preprocessing.** Batch despike/baseline over chunks (multiprocessing
+  or vectorized arPLS) — currently a per-spectrum Python loop, single core.
+- [ ] **Scale the stats.** Vectorize the permutation loops (batch relabelings → matmul) or GPU;
+  approximate/UMAP-only above ~50k cells (t-SNE is O(N²)).
+- [ ] **Session save at scale.** Avoid full-`.tobytes()` hashing of multi-GB masks on every save
+  (chunk-hash or store-by-reference).
+
+### Phase 8 — ML track  *(depends: E17; greenfield — no supervised ML in-app today)*
+
+- [ ] **Leakage-safe `Pipeline`.** Wrap preprocessing + model in a `sklearn.Pipeline` so
+  preprocessing is fit **inside** each CV fold (today the preprocessor is fit on all cells — a
+  leakage risk). Split **by batch/sample, not by cell**, and never let a cell's points straddle
+  train/test.
+- [ ] **Reproducibility.** Seed every stochastic step (splits, KMeans, UMAP, model) via a single run
+  config; emit a run manifest linking result → inputs + preprocessing params + seed (methods grade).
+- [ ] **Model + feature-set versioning + batch inference.** Extend the `joblib.dump` precedent to
+  persist `(preprocessor, model, feature_spec)`; add a batch-inference entry mapping a fitted pair
+  over the streamed store.
+- [ ] **Bring the live/dead viability baseline in-app** as the first supervised model on
+  `RamanDataset` (continuous FL-score regression per the existing research finding).
+
+### Phase 9 — Cleanup  *(confirm-dead-then-delete; low urgency)*
+
+- [ ] **Legacy napari-canvas explorer (Regions 3–8, ~510–2598).** Confirm the Targeting→Explore→
+  Results flow fully supersedes it; delete (~2,100 closure lines + the `selected_cell_ids`/`group_a/b`
+  selection globals). Keep behind a feature flag for one release if uncertain.
+- [ ] **`cell_explorer.py` (1,146 lines)** — second parallel matplotlib UI, only referenced by
+  `_smoke_*`. Confirm dead → delete.
+- [ ] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — isolate or remove.
+- [ ] **`stitch_montage.py` (975)** — split into parse / plan / write / blend once touched.
+
+---
+
+## 6. Open decisions (recommended default + tradeoff)
+
+Resolve these as you reach the relevant phase. Defaults chosen to minimize risk + new dependencies.
+
+1. **State container** — *Default: stdlib `@dataclass`* (zero dep, `asdict`/`from_dict` for
+   save/restore, mutable fields preserve load-bearing in-place mutation; validation lives in a
+   `sanitize()` method à la `layer_display`). Pydantic only if you want schema-version migration +
+   validation in one place (cost: heavy dep in the hot path).
+2. **UI architecture** — *Default: the presenter split already native here* (pure fn + dumb glue).
+   Lowest ceremony; don't adopt framework MVC over 15k lines of working glue.
+3. **State through workers** — *Default: snapshot immutable slices on the main thread, pass into the
+   worker* (already done @14976–14978); keep `AppState` separate from `RuntimeFlags`.
+4. **Worker unification** — *Default: one `qt_worker.py` (`QThreadPool`+`QRunnable`, `Signal(object)`)*;
+   `napari.thread_worker` gives free cancel/progress but couples every worker to napari internals.
+5. **Session versioning** — *Default: read `schema_version` + explicit migration chain* before any
+   layout change; presence-checks for additive files.
+6. **Out-of-core store** — *Default: zarr for chunked arrays (imagery + spectra cube) + parquet for
+   per-cell scalars* (aligns with existing `cells.parquet`); HDF5 is simpler single-file bundling but
+   worse for concurrent/partial writes. Decide per-artifact.
+7. **`point_spectra` double-residency** — *Default: preprocess lazily, stop retaining raw once `art`
+   is built* — but gate on whether the RAW+PREPROCESSED co-primary methodology needs both resident.
+8. **cellpose GPU + tiled interactive path** — *Default: wire onto `segment_mosaic_iter` + GPU*;
+   reconcile downstream readers that assume a full `labels` mask.
+9. **Legacy explorer + `cell_explorer.py`** — *Default: confirm-dead-then-delete* (feature-flag one
+   release if uncertain).
+10. **Sequencing** — *Default: interleave* — leaf extractions + safety net first (independent of
+    `_state`), then type `_state` (E11) as the gate for the class work.
+
+---
+
+## 7. Standards appendix (confirmed, with sources)
+
+- **Strangler Fig pattern** — incremental modernization, one seam at a time, legacy as fallback.
+  Fowler (2004); [Microsoft Azure Architecture Center](https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig);
+  [AWS Prescriptive Guidance](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/strangler-fig.html);
+  [Shopify Engineering](https://shopify.engineering/refactoring-legacy-code-strangler-fig-pattern).
+- **Characterization tests + seams** — Michael Feathers, *Working Effectively with Legacy Code*
+  ([summary](https://understandlegacycode.com/blog/key-points-of-working-effectively-with-legacy-code/)).
+- **MVP/MVVM for Qt** — Presenter holds no Qt ref → testable logic
+  ([PyQt MVP](https://medium.com/@mark_huber/a-clean-architecture-for-a-pyqt-gui-using-the-mvp-pattern-78ecbc8321c0)).
+- **Zarr vs HDF5, xarray + dask** — chunked/parallel/out-of-core large arrays
+  ([xarray/dask](https://docs.xarray.dev/en/stable/user-guide/dask.html);
+  [Zarr](https://www.earthmover.io/blog/what-is-zarr);
+  [I/O comparison, arXiv 2207.09503](https://arxiv.org/pdf/2207.09503)).
+- **AnnData / scanpy / scverse** — observations×features + layers + backed (out-of-core) mode +
+  h5ad/zarr; the domain-standard model for cell×feature analysis
+  ([anndata](https://anndata.scverse.org/en/stable/);
+  [Scanpy, Genome Biology 2018](https://genomebiology.biomedcentral.com/articles/10.1186/s13059-017-1382-0)).
+- **scikit-learn Pipeline & common pitfalls** — split-before-preprocess, no leakage, seed everything
+  ([sklearn](https://scikit-learn.org/stable/common_pitfalls.html)).
+- **dataclasses vs pydantic** — dataclasses at core, pydantic at edges
+  ([discussion](https://news.ycombinator.com/item?id=40861397)).
+- **pytest-qt** — headless Qt testing with `qtbot` ([docs](https://pytest-qt.readthedocs.io/en/latest/intro.html)).
+
+---
+
+## 8. Progress log (append-only — newest first)
+
+- 2026-07-07 — Roadmap authored. Grounded in: a six-agent architectural map (regions/state/deps/
+  fragility/scaling/testability), two perspective re-maps (skeptical developer §3.1; big-data/
+  analysis-systems §3.2), a five-claim correctness verification (§3.3 — 1 confirmed live bug
+  [saved-result preprocessing provenance], 1 improvable [session-load visibility], 3 non-issues
+  in the live path), and confirmed industry standards (§7). No milestones executed yet — this is
+  the plan. First actionable items: Phase 0 (test tooling, logging, the two quick-win fixes,
+  characterization goldens) + the coverage-first scientific-leaf tests.
