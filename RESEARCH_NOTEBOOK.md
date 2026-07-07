@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Manual cell editing + provenance (mask-editing sub-project B)
+
+**Motivation.** Cellpose makes mistakes — missed cells, wrong boundaries, spurious blobs. The
+user needs to draw, redraw, and delete cell outlines by hand, with a saved record of which cells
+were hand-edited vs auto-detected.
+
+**What was implemented.** A pure `src/cell_edit.py` (polygon area/centroid, next id, and a
+manual-cell dict). An "Edit cells" click mode in the Targeting canvas (reusing the region-polygon
+draw flow and the outline/centroid click-picker): Draw new (polygon, double-click to close),
+click-to-select (single click never deletes — the accidental-delete safeguard), Redraw selected,
+Delete selected — as buttons in the Display panel's Cells section. Every edit rebuilds
+`_state["labels"]` from the outlines (via `fl_channels.outlines_to_labels`) so coverage, the
+nucleus in-cell filter, and the per-cell analysis stay in sync. Provenance (`auto`/`manual`) is a
+new `mosaic_cells.csv` column, and hand-edited cells' outlines render in cyan.
+
+**Methodological decisions (affect the data).** Manually drawn/redrawn cells are tagged `manual`
+and colored distinctly for accountability; the label mask (which feeds area, coverage, and the
+nuclear-vs-cytoplasm analysis) is rebuilt from the edited outlines so downstream results reflect
+the correction. A new cell gets `max(id)+1` so ids never collide; nothing is renumbered.
+
+**Verification.** `src/test_cell_edit.py` (shoelace area incl. <3-pt guard; polygon centroid incl.
+degenerate → vertex mean; next id; manual-cell shape/provenance) — 4 tests pass; full suite green
+apart from the pre-existing headless-OpenGL dock errors. GUI checked by py_compile + a static
+scope check on the edit handlers, plus a manual smoke test (draw/select/redraw/delete +
+save/reopen provenance).
+
+---
+
 ## 2026-07-06 — Nucleus coverage via relaxed retry (mask-editing sub-project C, part 1)
 
 **Motivation.** aiSEGcell misses a nucleus in a large fraction of cells. Rather than fabricate
