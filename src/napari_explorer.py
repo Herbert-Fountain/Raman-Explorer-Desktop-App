@@ -9209,6 +9209,20 @@ def main():
                     else:
                         _select_cell_at(_cxe, _cye)
                     return
+                # Nucleus-edit mode (also priority): draw a new/replacement nucleus
+                # (click adds a vertex, double-click closes) or click to select one.
+                if _state.get("nucleus_edit_mode"):
+                    _vpn = plot.plotItem.vb.mapSceneToView(event.scenePos())
+                    _nxe, _nye = float(_vpn.x()), float(_vpn.y())
+                    if _state.get("nuc_draw_active"):
+                        if event.double():
+                            _commit_nuc_draw(_nxe, _nye)
+                        else:
+                            _region_inprog["verts"].append([_nxe, _nye])
+                            _redraw_region_inprog()
+                    else:
+                        _select_nucleus_at(_nxe, _nye)
+                    return
                 # Region-exclude polygon: click adds a vertex, double-click closes
                 # it and excludes the cells inside/touching it (grey).
                 if _state.get("region_poly_mode"):
@@ -12457,6 +12471,153 @@ def main():
             _resync_after_cell_edit()
             _log(f"Deleted cell {_sel}.")
 
+        # --- Manual nucleus editing (sub-project C part 2) --------------------
+        import nucleus_edit as _nue
+
+        def _nuc_mask_shape():
+            """(H, W) for nucleus masks: the existing nucleus_mask, else the BF."""
+            _nm = _state.get("nucleus_mask")
+            if _nm is not None:
+                return _np.asarray(_nm).shape[:2]
+            _bf = _state.get("bf_img")
+            if _bf is not None:
+                return _bf.shape[:2]
+            return None
+
+        def _nuc_manual_store():
+            """The (H, W) bool hand-drawn-nucleus mask, lazily created to match the
+            nucleus/BF shape. None if there is no image yet."""
+            _shp = _nuc_mask_shape()
+            if _shp is None:
+                return None
+            _mm = _state.get("nucleus_manual_mask")
+            if _mm is None or tuple(_np.asarray(_mm).shape[:2]) != tuple(_shp):
+                _mm = _np.zeros(_shp, dtype=bool)
+                _state["nucleus_manual_mask"] = _mm
+            return _mm
+
+        def _draw_nuc_selection():
+            """White outline of the currently selected nucleus component (or clear)."""
+            from qtpy.QtGui import QPainterPath as _QPP2
+            _sel = _state.get("nucleus_sel_mask")
+            _has_sel = _sel is not None and _np.asarray(_sel, dtype=bool).any()
+            _sp = _QPP2()
+            try:
+                if _has_sel:
+                    _selb = _np.asarray(_sel, dtype=bool)
+                    from skimage import measure as _skm3
+                    for _c in _skm3.find_contours(_selb.astype(float), 0.5):
+                        _sp.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                        for _k in range(1, len(_c)):
+                            _sp.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                        _sp.closeSubpath()
+            except Exception as _se:
+                print(f"[nuc-edit] selection contour skipped: {_se}", flush=True)
+            _nuc_sel_item.setPath(_sp)
+            _nuc_sel_item.setVisible(bool(_has_sel))
+
+        def _resync_after_nuc_edit():
+            """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
+            points against the edited mask, and redraw the selection."""
+            _state["acquired_points_disp"] = None
+            if _state.get("nucleus_mask") is not None:
+                _show_nucleus_overlay(_state["nucleus_mask"])
+            _apply_layer_display()      # also calls _refresh_nucleus_points()
+            _draw_nuc_selection()
+
+        def _select_nucleus_at(x, y):
+            _nm = _state.get("nucleus_mask")
+            if _nm is None:
+                _state["nucleus_sel_mask"] = None
+                _draw_nuc_selection()
+                _log("No nuclei yet — segment or Draw new first.")
+                return
+            _comp = _nue.component_at(_nm, x, y)
+            if _comp.any():
+                _state["nucleus_sel_mask"] = _comp
+                _draw_nuc_selection()
+                _log("Selected a nucleus. Redraw or Delete it "
+                     "(a single click never deletes).")
+            else:
+                _state["nucleus_sel_mask"] = None
+                _draw_nuc_selection()
+                _log("No nucleus there — click on a nucleus to select it.")
+
+        def _commit_nuc_draw(dx=None, dy=None):
+            _verts = list(_region_inprog["verts"])
+            if dx is not None and _verts:
+                _lx, _ly = _verts[-1]
+                if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                    _verts = _verts[:-1]      # drop the double-click's extra vertex
+            _region_inprog["verts"] = []
+            _redraw_region_inprog()
+            _state["nuc_draw_active"] = False
+            if len(_verts) < 3:
+                _log("A nucleus outline needs at least 3 points "
+                     "(double-click to close).")
+                return
+            _shp = _nuc_mask_shape()
+            if _shp is None:
+                _log("Load a BF image first."); return
+            _poly = _nue.rasterize_polygon(_verts, _shp)
+            if not _poly.any():
+                _log("Drawn nucleus was empty (outside image?)."); return
+            _redraw = _state.get("nuc_draw_purpose") == "redraw"
+            if _redraw:      # remove the selected component first
+                _sel = _state.get("nucleus_sel_mask")
+                if _sel is not None:
+                    _selb = _np.asarray(_sel, dtype=bool)
+                    _nm0 = _state.get("nucleus_mask")
+                    if _nm0 is not None:
+                        _nm0 = _np.asarray(_nm0, dtype=bool).copy()
+                        _nm0[_selb] = False
+                        _state["nucleus_mask"] = _nm0
+                    _mm0 = _nuc_manual_store()
+                    if _mm0 is not None:
+                        _mm0[_selb] = False
+                _state["nucleus_sel_mask"] = None
+            _nm = _state.get("nucleus_mask")
+            _nm = (_np.zeros(_shp, dtype=bool) if _nm is None
+                   else _np.asarray(_nm, dtype=bool).copy())
+            _nm[_poly] = True
+            _state["nucleus_mask"] = _nm
+            _mm = _nuc_manual_store()
+            _mm[_poly] = True
+            _log("Redrew the selected nucleus (now manual)." if _redraw
+                 else "Added a manual nucleus.")
+            _resync_after_nuc_edit()
+
+        def _start_nuc_draw(purpose):
+            if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:
+                _log("Select a nucleus first, then Redraw."); return
+            if _nuc_mask_shape() is None:
+                _log("Load a BF image first."); return
+            _state["nucleus_edit_mode"] = True
+            chk_nuc_edit.setChecked(True)
+            _state["nuc_draw_active"] = True
+            _state["nuc_draw_purpose"] = purpose
+            _region_inprog["verts"] = []
+            _redraw_region_inprog()
+            _log("Click to add nucleus outline points; double-click to close.")
+
+        def _on_delete_nucleus():
+            _sel = _state.get("nucleus_sel_mask")
+            if _sel is None or not _np.asarray(_sel, dtype=bool).any():
+                _log("Select a nucleus first (click it in edit mode), then Delete.")
+                return
+            _selb = _np.asarray(_sel, dtype=bool)
+            _nm = _state.get("nucleus_mask")
+            if _nm is not None:
+                _nm = _np.asarray(_nm, dtype=bool).copy()
+                _nm[_selb] = False
+                _state["nucleus_mask"] = _nm
+            _mm = _nuc_manual_store()
+            if _mm is not None:
+                _mm[_selb] = False
+            _state["nucleus_sel_mask"] = None
+            _resync_after_nuc_edit()
+            _log("Deleted the selected nucleus.")
+
         chk_cell_edit = QCheckBox("Edit cells (click to select)")
         chk_cell_edit.setToolTip(
             "When ON, click a cell to select it (highlighted white), then use "
@@ -12467,7 +12628,7 @@ def main():
             _state["cell_edit_mode"] = bool(on)
             if on:
                 for _m in (chk_exclude_mode, chk_region_mode, chk_include_mode,
-                           chk_blank_mode):
+                           chk_blank_mode, chk_nuc_edit):
                     try:
                         _m.setChecked(False)
                     except Exception:
@@ -12576,6 +12737,42 @@ def main():
                 [_ctl_lbl("size"), _mk_slider("raman_points", "size", 1, 40, 1),
                  _mk_color_btn("raman_points", "color_nuclear"),
                  _mk_color_btn("raman_points", "color_cytoplasm")])
+        # Manual nucleus editing (sub-project C part 2): mirrors the cell editor.
+        chk_nuc_edit = QCheckBox("Edit nuclei (click to select)")
+        chk_nuc_edit.setToolTip(
+            "When ON, click a nucleus to select it (highlighted white), then use "
+            "Redraw or Delete. Draw new adds a nucleus (cyan = hand-drawn). A "
+            "single click never deletes.")
+
+        def _toggle_nuc_edit(on):
+            _state["nucleus_edit_mode"] = bool(on)
+            if on:
+                for _m in (chk_exclude_mode, chk_region_mode, chk_include_mode,
+                           chk_blank_mode, chk_cell_edit):
+                    try:
+                        _m.setChecked(False)
+                    except Exception:
+                        pass
+            else:
+                _state["nuc_draw_active"] = False
+                _state["nucleus_sel_mask"] = None
+                _region_inprog["verts"] = []
+                _redraw_region_inprog()
+                _draw_nuc_selection()
+        chk_nuc_edit.toggled.connect(_toggle_nuc_edit)
+        _ld_l.addWidget(chk_nuc_edit)
+
+        _nuc_btn_row = QWidget(); _nbh = QHBoxLayout(_nuc_btn_row)
+        _nbh.setContentsMargins(24, 0, 0, 6); _nbh.setSpacing(4)
+        _btn_draw_nuc = QPushButton("Draw new")
+        _btn_redraw_nuc = QPushButton("Redraw selected")
+        _btn_delete_nuc = QPushButton("Delete selected")
+        _btn_draw_nuc.clicked.connect(lambda: _start_nuc_draw("new"))
+        _btn_redraw_nuc.clicked.connect(lambda: _start_nuc_draw("redraw"))
+        _btn_delete_nuc.clicked.connect(_on_delete_nucleus)
+        for _b in (_btn_draw_nuc, _btn_redraw_nuc, _btn_delete_nuc):
+            _nbh.addWidget(_b)
+        _ld_l.addWidget(_nuc_btn_row)
         # Place the panel ABOVE the Status/log section (insert before its header).
         _ld_idx = left_layout.indexOf(lbl_status_hdr)
         if _ld_idx >= 0:
