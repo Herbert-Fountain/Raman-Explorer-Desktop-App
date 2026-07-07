@@ -12014,26 +12014,31 @@ def main():
             _ld_resyncers.append(_resync_chk)
             return chk
 
+        def _ctl_lbl(text):
+            """Fixed-width control label so the slider columns line up across rows."""
+            _l = QLabel(text); _l.setFixedWidth(42)
+            return _l
+
         grp_ld = QGroupBox("Display layers")
         _ld_l = QVBoxLayout(grp_ld)
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
         _mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
-                [QLabel("opacity"), _mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
+                [_ctl_lbl("op"), _mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
-                [QLabel("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
-                 QLabel("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
+                [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
+                 _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
                  _mk_color_btn("cell_outlines", "color")])
         _mk_row(_ld_l, "cell_centroids", "Centroids", None,
-                [QLabel("op"), _mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
-                 QLabel("size"), _mk_slider("cell_centroids", "size", 1, 40, 1),
+                [_ctl_lbl("op"), _mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
+                 _ctl_lbl("size"), _mk_slider("cell_centroids", "size", 1, 40, 1),
                  _mk_color_btn("cell_centroids", "color")])
         _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
         _mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
-                [QLabel("op"), _mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
-                 QLabel("thick"), _mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
+                [_ctl_lbl("op"), _mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
+                 _ctl_lbl("thick"), _mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
                  _mk_color_btn("nucleus_overlay", "color")])
         _mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
-                [QLabel("size"), _mk_slider("raman_points", "size", 1, 40, 1),
+                [_ctl_lbl("size"), _mk_slider("raman_points", "size", 1, 40, 1),
                  _mk_color_btn("raman_points", "color_nuclear"),
                  _mk_color_btn("raman_points", "color_cytoplasm")])
         # Place the panel ABOVE the Status/log section (insert before its header).
