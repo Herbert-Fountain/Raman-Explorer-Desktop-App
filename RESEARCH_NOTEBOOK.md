@@ -13,6 +13,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Per-nucleus manual editing (mask-editing sub-project C, part 2)
+
+**Motivation.** Some nuclei are still wrong (bad blobs) or missing after the relaxed retry; the
+user needs to delete, draw, and redraw individual nuclei, with a record of which were hand-drawn.
+
+**What was implemented.** A pure `src/nucleus_edit.py` (`rasterize_polygon`, `component_at`). An
+"Edit nuclei" click mode in the Nuclei section (mirroring cell editing, reusing the polygon-draw
+flow): click selects the connected component under the cursor (single click never deletes),
+Delete removes it from the mask, Draw new rasterizes a polygon into the mask, Redraw removes the
+selected blob then draws a replacement. Hand-drawn pixels are recorded in a companion
+`nucleus_manual_mask`, rendered as a cyan outline on top of the magenta nuclei and persisted as
+`nucleus_manual_mask.npz`. After every edit the overlay rebuilds and the Raman points relabel
+nuclear/cytoplasm against the edited mask.
+
+**Methodological decisions (affect the data).** Nuclei keep a single boolean mask; "which
+nucleus" is resolved on demand by connected component (no persistent instance array), so the
+representation can't desync. Manual edits change the mask, overlay, and point labels but do NOT
+recompute the auto/relaxed/none coverage status — that remains the record of the segmentation
+pass. Hand-drawn nuclei are colored + persisted distinctly for accountability.
+
+**Verification.** `src/test_nucleus_edit.py` (polygon rasterization incl. <3-vert / off-image
+guards; connected-component pick incl. background/out-of-bounds → empty) — 3 tests pass; full
+suite green (329 passed) apart from the pre-existing headless-OpenGL dock errors. GUI checked by
+`py_compile` + a static free-variable scope check on the edit handlers.
+
 ## 2026-07-06 — Movable physical scale bar
 
 **Motivation.** Distances in the brightfield are known (the pixel size is calibrated), so a
