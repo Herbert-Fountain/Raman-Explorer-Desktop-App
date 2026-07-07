@@ -356,7 +356,10 @@ to the audit's extraction units.
 - [ ] **Coverage-first for scientific leaves** *(parallel track, independent of the Qt work):*
   - [ ] `test_preprocess.py` — despike / baseline / normalize (these set reported intensities).
   - [ ] `test_registration.py` — similarity fit + warp round-trips.
-  - [ ] `test_bands.py` — `band_integral` (defines chemistry-image intensities).
+  - [x] `test_bands.py` — `band_integral` (defines chemistry-image intensities). *(2026-07-07 — 7
+    characterization tests: inclusive window / no off-by-one, linear-baseline removal, peak-area
+    recovery, edge clamping, keyword-only `subtract_bg` default. `subtract_bg` already keyword-only,
+    so no signature change needed.)*
   - [ ] `test_raman_io.py` — WITEC ASCII parse (format change breaks everything).
   - [ ] `test_segment_mosaic.py` — seam-dedup (pure, untested).
 
@@ -560,6 +563,8 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **`test_bands.py` done** (coverage-first leaf). 7 characterization tests pin
+  `band_integral` (the #1 audit-flagged behaviour). Additive/pure → suite now 348 passed, 10 skipped.
 - 2026-07-07 — **E2 done.** Added `pytest.ini` + `src/conftest.py` (centralized sys.path + headless
   Qt). Suite unchanged: 341 passed, 10 skipped. Coverage opt-in. First Phase-0 milestone complete.
 - 2026-07-07 — Open decisions resolved (Herb): #1 state = stdlib `@dataclass`; #2 UI = presenter
