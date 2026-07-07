@@ -410,7 +410,10 @@ to the audit's extraction units.
 
 - [ ] **E11 · Typed `AppState` dataclasses.** Replace the string-keyed `_state` dict with one
   `@dataclass` per concern under an `AppState` aggregate — **leaf-first migration order:**
-  - [ ] `DisplayState`, `BlankState`, `CalibrationState` (module-backed defaults already exist).
+  - [~] `DisplayState`, `BlankState`, `CalibrationState` (module-backed defaults already exist).
+    *(DisplayState in progress — sub-plan `docs/superpowers/plans/2026-07-07-typed-appstate-display.md`;
+    Task A DONE 2026-07-07: `app_state.py` `DisplayState`+`AppState` defined & tested. Next: Task B
+    routes save/restore through it — needs a launch-verify; Task C adds the dict-view shim.)*
   - [ ] `FLState` (replaces the nested `_state["fl"]` mini-dict).
   - [ ] `AnalysisState` (the Raman payload; wrap `band_field`/`band_fill_rgba` behind `invalidate()`).
   - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
@@ -584,6 +587,14 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **E11 started (keystone) — sub-plan written + slice 1A done.** Sub-plan for the
+  DisplayState concern at `docs/superpowers/plans/2026-07-07-typed-appstate-display.md` (3 tasks:
+  A define type / B serialization / C dict-view shim). **Task A done:** `app_state.py` with
+  `DisplayState` (layer_display, scale_bar, view_flip_h/v, view_rot, subtract_background) +
+  `AppState` skeleton, `test_app_state.py` (5) green. Additive/pure — no launch needed. Task B
+  (route session save/restore through DisplayState) is the next step and is behaviour-touching →
+  needs a Herb launch-verify (set flips/rotation/bg-subtract, save, reopen, confirm).
+- 2026-07-07 — **E10 done.** `app_logging.py` shared logger (additive). suite +5.
 - 2026-07-07 — **E1 DONE (GUI-confirmed).** crash-logging cluster extracted → `crash_logging.py`;
   a real app open/close logged a paired `session start` + `session end (clean)` to logs/crash.log
   after the extraction → behaviour-preserving verified live. First structural cut into the monolith
