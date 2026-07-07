@@ -115,77 +115,13 @@ def _sample_points_for_cell(cell, n):
 
 
 # --- Crash capture -----------------------------------------------------------
-# The app has closed unexpectedly a few times with no trace. Almost always a
-# silent close in a Qt/napari app is a NATIVE crash (a segfault, an abort, or a
-# "wrapped C/C++ object deleted" fatal) that a Python `except` can never catch —
-# faulthandler is the only thing that leaves a traceback for those. A logging
-# excepthook additionally records unhandled Python exceptions (and, on some Qt
-# builds, keeps a slot error from aborting the whole app). Everything is written
-# to <repo>/logs/crash.log so the trace survives a double-click launch with no
-# console and Herb can send the file over.
-_CRASH_FH = None   # module-global: keep the log handle alive for the process
-
-
-def _crash_log_write(prefix, exc_type, exc, tb):
-    fh = _CRASH_FH
-    if fh is None:
-        return
-    import datetime as _dt, traceback as _tb
-    try:
-        fh.write(f"\n----- {prefix} {_dt.datetime.now().isoformat()} -----\n")
-        _tb.print_exception(exc_type, exc, tb, file=fh)
-        fh.flush()
-    except Exception:
-        pass
-
-
-def _wrap_excepthook():
-    """Chain crash-log capture on top of the CURRENT sys.excepthook. Called at
-    install time and again just before napari.run() — napari replaces the hook
-    with its GUI error-notifier during Viewer construction, so re-wrapping keeps
-    both the file log and napari's popup working."""
-    import sys as _sys
-    _prev = _sys.excepthook
-    if getattr(_prev, "_crash_wrapped", False):
-        return
-    def _hook(exc_type, exc, tb):
-        _crash_log_write("unhandled exception", exc_type, exc, tb)
-        try:
-            _prev(exc_type, exc, tb)
-        except Exception:
-            pass
-    _hook._crash_wrapped = True
-    _sys.excepthook = _hook
-
-
-def _install_crash_logging():
-    """Install faulthandler + a logging excepthook. Safe to call once, early."""
-    global _CRASH_FH
-    if _CRASH_FH is not None:
-        return None
-    import faulthandler, threading as _thr, os as _os, tempfile as _tf
-    import datetime as _dt
-    try:
-        log_dir = Path(__file__).resolve().parent.parent / "logs"
-        log_dir.mkdir(exist_ok=True)
-    except Exception:
-        log_dir = Path(_tf.gettempdir())
-    crash_path = log_dir / "crash.log"
-    _fh = open(crash_path, "a", buffering=1, encoding="utf-8")
-    _CRASH_FH = _fh
-    _fh.write(f"\n===== session start {_dt.datetime.now().isoformat()} "
-              f"pid={_os.getpid()} =====\n")
-    _fh.flush()
-    # Native crashes (segfault / abort / fatal) — dump a C-level traceback.
-    faulthandler.enable(file=_fh, all_threads=True)
-    # Unhandled Python exceptions (main thread + worker threads).
-    _wrap_excepthook()
-    try:
-        _thr.excepthook = lambda a: _crash_log_write(
-            "thread exception", a.exc_type, a.exc_value, a.exc_traceback)
-    except Exception:
-        pass
-    return crash_path
+# Native crashes (segfault / abort / "wrapped C/C++ object deleted" fatal) that a
+# Python `except` can never catch, plus unhandled Python exceptions, are logged to
+# <repo>/logs/crash.log so a trace survives a double-click launch with no console.
+# Implementation extracted to crash_logging.py (behaviour unchanged).
+from crash_logging import (install_crash_logging as _install_crash_logging,
+                           wrap_excepthook as _wrap_excepthook,
+                           write_session_end as _write_session_end)
 
 
 def main():
@@ -15914,11 +15850,7 @@ def main():
     # it so a real crash — a "session start" with no matching "session end" — is
     # unambiguous in logs/crash.log, vs a normal close.
     try:
-        if _CRASH_FH is not None:
-            import datetime as _dt_end
-            _CRASH_FH.write("===== session end (clean) "
-                            f"{_dt_end.datetime.now().isoformat()} =====\n")
-            _CRASH_FH.flush()
+        _write_session_end()
     except Exception:
         pass
 

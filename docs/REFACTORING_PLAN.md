@@ -376,9 +376,16 @@ to the audit's extraction units.
 
 ### Phase 1 — Zero-capture leaf extractions  *(momentum; depends only on Phase 0 tooling)*
 
-- [ ] **E1 · `app_bootstrap.py`.** Move Region 0/1 (crash/UTF-8 utils, splash) — already top-level,
-  zero closure capture. **Safest possible first move.** Watch the napari excepthook re-wrap ordering
-  (@142–158). *Verify:* app still starts; crash log still writes.
+- [~] **E1 · bootstrap extraction.** *(2026-07-07, partial — awaiting a GUI-launch confirm.)*
+  Extracted the self-contained **crash-logging cluster** (`_CRASH_FH` + write/wrap/install) to a
+  new `crash_logging.py` (`install_crash_logging`/`wrap_excepthook`/`write_session_end`); the
+  monolith imports it under the old aliases and no longer touches `_CRASH_FH` directly. **The
+  order-sensitive preamble stays put by design** (numba / `QT_API` / UTF-8 / timing at lines ~27–95
+  MUST run before qtpy/numba import — moving it risks unverifiable startup breakage). *Verified
+  headless:* `import napari_explorer` OK; `test_crash_logging.py` (5) green; suite 402 passed.
+  **Pending: launch the app once** and confirm `logs/crash.log` still logs a "session start" (and a
+  "session end (clean)" on normal close). *(Splash/`_t_mark`/`_force_utf8_stdio` left in place — a
+  later E1b can move `_sample_points_for_cell` if desired.)*
 - [ ] **E1b · `cells_in_polygon(centroids, verts) -> set[int]`.** Extract the point-in-polygon
   membership reimplemented 3× and **already inconsistent** (@707–708 region vs @1483–1492 scatter-
   gate ANDs with `finite` vs the include path); replace all three sites. This is the exported-target
@@ -574,6 +581,11 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — **E1 (partial): crash-logging cluster extracted → `crash_logging.py`.** First
+  structural cut into the monolith preamble; behaviour-preserving (imports aliased to old names).
+  `test_crash_logging.py` (5) + `import napari_explorer` OK; suite 402 passed, 10 skipped. The
+  order-sensitive env/UTF-8/timing setup deliberately left in place. **Needs a one-time GUI launch**
+  to confirm `logs/crash.log` still records session start/end.
 - 2026-07-07 — **Phase 0 safety-net (coverage-first track) COMPLETE; checkpoint.** 6 milestones this
   run: E2 (tooling) + characterization tests for bands, preprocess, registration, raman_io,
   segment_mosaic (56 new tests; suite 341→397 passed, 10 skipped, always green, one commit each).
