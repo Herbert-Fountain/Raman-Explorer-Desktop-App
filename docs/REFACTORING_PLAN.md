@@ -362,7 +362,7 @@ to the audit's extraction units.
     recovery, apply/analytic-inverse identity, flip conventions, mirror fit, warp identity/flip,
     overlay. Flagged a latent bug: `warp_image_into_target_frame` unpacks `W, H = source_size`
     while `fit_similarity`/`_apply_flip` unpack `H, W` — opposite order; only bites non-square
-    images with a flip. Characterized-with-NOTE, not fixed. → see Deferred issues.)*
+    images with a flip. Characterized-with-NOTE, not fixed. → see the 2026-07-07 progress-log entry.)*
   - [x] `test_bands.py` — `band_integral` (defines chemistry-image intensities). *(2026-07-07 — 7
     characterization tests: inclusive window / no off-by-one, linear-baseline removal, peak-area
     recovery, edge clamping, keyword-only `subtract_bg` default. `subtract_bg` already keyword-only,
@@ -573,6 +573,17 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 ---
 
 ## 8. Progress log (append-only — newest first)
+
+- 2026-07-07 — **Phase 0 safety-net (coverage-first track) COMPLETE; checkpoint.** 6 milestones this
+  run: E2 (tooling) + characterization tests for bands, preprocess, registration, raman_io,
+  segment_mosaic (56 new tests; suite 341→397 passed, 10 skipped, always green, one commit each).
+  **Next = structural extraction (E1+), which modifies `main()`'s startup/structure and can only be
+  fully verified by LAUNCHING the app (needs an OpenGL display the headless suite lacks).** Finding
+  for E1: the numba/`QT_API`/UTF-8/timing setup at the top of `napari_explorer.py` (lines ~27–95) is
+  order-sensitive and must NOT move; only the self-contained crash-logging cluster (`_CRASH_FH` +
+  `_crash_log_write`/`_wrap_excepthook`/`_install_crash_logging`, ~117–188) is safely relocatable
+  (→ `crash_logging.py`), verified via `import napari_explorer` + a unit test. Begin structural work
+  with a GUI-launch verification loop.
 
 - 2026-07-07 — **Coverage-first leaf track COMPLETE.** `test_registration.py` (12), `test_raman_io.py`
   (10), `test_segment_mosaic.py` (11) added (drafted in parallel by subagents, each verified against
