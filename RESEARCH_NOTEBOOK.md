@@ -13,6 +13,29 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-06 — Movable physical scale bar
+
+**Motivation.** Distances in the brightfield are known (the pixel size is calibrated), so a
+scale bar communicates physical scale directly on the image and in exported figures.
+
+**What was implemented.** A "Scale bar" toggle + a length control (in µm) in the Display panel.
+When on, a draggable horizontal bar and a "N µm" label appear on the brightfield; the user drags
+it anywhere. The bar's pixel length is `length_µm / pixel_size_um`, so it is always physically
+accurate and recomputes if either the length or the pixel size changes. Position, length, and
+on/off persist in the session (`scale_bar.json`). Pure `src/scale_bar.py` holds the µm↔px
+conversion + settings model (`src/test_scale_bar.py`).
+
+**Methodological decisions.** The bar is a true physical length tied to the calibrated pixel
+size — not a fixed screen size — so it scales with the image and reads as the stated µm at any
+zoom. No quantitative Raman/analysis output is affected (display only).
+
+**Verification.** `src/test_scale_bar.py` (µm→px conversion incl. unknown-scale → 0; settings
+sanitize; JSON round-trip) passes; full suite green apart from the pre-existing headless-OpenGL
+dock errors. GUI checked by py_compile + a static scope check, plus a manual smoke test
+(toggle on, set a length, drag the bar, save/reopen).
+
+---
+
 ## 2026-07-06 — Manual cell editing + provenance (mask-editing sub-project B)
 
 **Motivation.** Cellpose makes mistakes — missed cells, wrong boundaries, spurious blobs. The
