@@ -128,4 +128,4 @@ def test_stitch_prob_max_on_overlap():
     out = stitch_prob(tiles, coords, (H, W))
     assert out.dtype == np.float32
     assert abs(float(out[10, 1014]) - 0.9) < 1e-6
-    assert float(out.max()) == 0.9
+    assert abs(float(out.max()) - 0.9) < 1e-6
