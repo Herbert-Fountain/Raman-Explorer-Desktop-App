@@ -6,7 +6,7 @@ session persists it as layer_display.json.
 """
 import json
 
-LAYER_KEYS = ("cell_fills", "cell_outlines", "cell_centroids",
+LAYER_KEYS = ("cell_fills", "excluded_cells", "cell_outlines", "cell_centroids",
               "nucleus_overlay", "raman_points")
 
 _OPACITY = (0.0, 1.0)
@@ -19,6 +19,7 @@ def default_settings():
     layer's current hue (semantic layers carry no color field)."""
     return {
         "cell_fills":      {"visible": True, "opacity": 1.0},
+        "excluded_cells":  {"visible": True},
         "cell_outlines":   {"visible": True, "opacity": 1.0,
                             "color": [255, 255, 0], "thickness": 1.0},
         "cell_centroids":  {"visible": True, "opacity": 1.0,

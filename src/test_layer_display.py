@@ -7,6 +7,7 @@ def test_defaults_have_all_layers_with_own_fields():
     d = default_settings()
     assert set(d.keys()) == set(LAYER_KEYS)
     assert set(d["cell_fills"]) == {"visible", "opacity"}
+    assert set(d["excluded_cells"]) == {"visible"}
     assert set(d["cell_outlines"]) == {"visible", "opacity", "color", "thickness"}
     assert set(d["cell_centroids"]) == {"visible", "opacity", "color", "size"}
     assert set(d["nucleus_overlay"]) == {"visible", "opacity", "color", "thickness"}

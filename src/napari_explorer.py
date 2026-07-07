@@ -11805,12 +11805,18 @@ def main():
                     status[i] = 1
             # Excluded cells (override everything): manual click-exclude = purple,
             # any other exclusion (region / outside-include / out-of-bounds) = grey.
+            # The 'Excluded cells' display toggle hides the manual (purple) fills.
+            _show_excl = bool(((_state.get("layer_display") or {}).get(
+                "excluded_cells") or {}).get("visible", True))
             for _c in (_state.get("mosaic_cells") or []):
                 if not _c.get("excluded"):
                     continue
                 _cid = int(_c.get("id", 0))
                 if 0 < _cid <= maxL:
-                    status[_cid] = 4 if _c.get("excl_reason") == "manual" else 5
+                    if _c.get("excl_reason") == "manual":
+                        status[_cid] = 4 if _show_excl else 0   # 0 = hidden
+                    else:
+                        status[_cid] = 5
             status[0] = 0
             colors = _np.array([
                 [0, 0, 0, 0],          # 0 background — transparent
@@ -11828,10 +11834,18 @@ def main():
             Explore canvas fix). Both coverage call sites go through here so the
             overview build + setRect stay in one place."""
             from qtpy.QtCore import QRectF as _QRectF_cov
+            _state["_cov_args"] = (labels, measured, target, present)
             _h, _w = int(labels.shape[0]), int(labels.shape[1])
             _coverage_item.setImage(_build_coverage_rgba(labels, measured,
                                                          target, present))
             _coverage_item.setRect(_QRectF_cov(0.0, 0.0, float(_w), float(_h)))
+
+        def _rerender_coverage():
+            """Rebuild the coverage overlay from the last args — used when the
+            'Excluded cells' toggle changes which excluded cells are filled."""
+            _a = _state.get("_cov_args")
+            if _a:
+                _show_coverage_image(*_a)
 
         def _build_nucleus_rgba(mask, color=(200, 0, 200), alpha=120):
             """Translucent RGBA of the nucleus mask at OVERVIEW resolution (bool
@@ -11927,9 +11941,14 @@ def main():
             _mosaic_outlines_item.setPen(_cos_pen(tuple(co["color"]), _wid))
             _mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
             _mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
-            for _it in (_mosaic_outlines_item, _mosaic_excl_outlines_item,
-                        _mosaic_region_outlines_item):
+            for _it in (_mosaic_outlines_item, _mosaic_region_outlines_item):
                 _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
+            # Manually-excluded (purple) outlines + dots are ALSO gated by the
+            # separate 'Excluded cells' toggle, so you can keep the good outlines.
+            _exc_vis = bool((ld.get("excluded_cells") or {}).get("visible", True))
+            _mosaic_excl_outlines_item.setOpacity(float(co["opacity"]))
+            _mosaic_excl_outlines_item.setVisible(bool(co["visible"]) and _exc_vis)
+            _mosaic_excl_dots_item.setVisible(_exc_vis)
             cc = ld["cell_centroids"]
             _mosaic_cells_item.setBrush(_pg_setup.mkBrush(*cc["color"], 180))
             _mosaic_cells_item.setSize(int(cc["size"]))
@@ -12041,6 +12060,29 @@ def main():
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
         _mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
                 [_ctl_lbl("op"), _mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
+        # Separate toggle to hide the manually-excluded (purple) outlines + fills.
+        _exc_row = QWidget(); _exc_h = QHBoxLayout(_exc_row)
+        _exc_h.setContentsMargins(0, 0, 0, 0); _exc_h.setSpacing(4)
+        _chk_excl = QCheckBox()
+        _chk_excl.setChecked(
+            bool(_state["layer_display"]["excluded_cells"]["visible"]))
+        _chk_excl.setToolTip("Show manually-excluded cells (purple outlines + fill).")
+        _exc_h.addWidget(_chk_excl)
+        _exc_h.addWidget(QLabel("Excluded cells")); _exc_h.addStretch(1)
+
+        def _on_excl_vis(on):
+            _state["layer_display"]["excluded_cells"]["visible"] = bool(on)
+            _apply_layer_display()
+            _rerender_coverage()
+        _chk_excl.toggled.connect(_on_excl_vis)
+
+        def _resync_excl():
+            _chk_excl.blockSignals(True)
+            _chk_excl.setChecked(
+                bool(_state["layer_display"]["excluded_cells"]["visible"]))
+            _chk_excl.blockSignals(False)
+        _ld_resyncers.append(_resync_excl)
+        _ld_l.addWidget(_exc_row)
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
                 [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
