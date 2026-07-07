@@ -6711,6 +6711,11 @@ def main():
             _state["band_results_token"] = (
                 f"bandresults:live:{_state['band_results_gen']}:"
                 f"{res.spectra.shape[0]}")
+            _state["acquired_points_disp"] = None    # new points → recompute overlay
+            try:
+                _refresh_nucleus_points()
+            except Exception:
+                pass
             _ab = _explore_ops.get("autobuild")   # refresh Explore if already built
             if _ab:
                 try:
@@ -7361,23 +7366,58 @@ def main():
 
         btn_segment_nuclei.clicked.connect(_on_segment_nuclei)
 
+        def _acquired_points_disp():
+            """The Raman points actually acquired per cell, reconstructed from the
+            band results (cell outline + sub-point index -> full-res BF position),
+            as (x, y, None) with no nuclear/cytoplasm label yet. Cached in
+            _state['acquired_points_disp']; returns [] if no band results."""
+            cached = _state.get("acquired_points_disp")
+            if cached is not None:
+                return cached
+            out = []
+            br = _state.get("band_results")
+            cells = _state.get("mosaic_cells") or []
+            psp = getattr(br, "point_spectra", None) or {}
+            if psp and cells:
+                by_cell = {}
+                for _k, _subs in psp.items():
+                    _kind, _cid = (_k if isinstance(_k, tuple) else ("cell", _k))
+                    if _kind == "cell":
+                        by_cell.setdefault(int(_cid), {}).update(_subs)
+                if by_cell:
+                    try:
+                        import nucleus_points as _ncp
+                        _cbi = {int(c["id"]): c for c in cells
+                                if c.get("id") is not None}
+                        pos = _ncp.reconstruct_point_positions(_cbi, by_cell)
+                        out = [(pos[k][0], pos[k][1], None) for k in pos]
+                    except Exception as _ape:
+                        print(f"[points] acquired-point reconstruct skipped: {_ape}",
+                              flush=True)
+            _state["acquired_points_disp"] = out
+            return out
+
         def _refresh_nucleus_points(disp=None):
-            """Draw the acquired points colored by nuclear/cytoplasm on the BF.
-            Colors, dot size, and visibility come from the Display-layers settings
-            (raman_points). Coords are ÷overview_factor to match the sample-point
-            preview / centroids."""
+            """Draw the acquired Raman points on the BF. If the Ask 'Nuclear vs
+            cytoplasm' analysis has run, points are colored by region; otherwise the
+            acquired points are shown in the nuclear color (unlabeled). Colors, dot
+            size, and visibility come from the Display-layers (raman_points) settings;
+            coords are ÷overview_factor to match the sample-point preview / centroids."""
             import layer_display as _lds
             if disp is not None:
                 _state["nucleus_point_disp"] = list(disp)
-            d = _state.get("nucleus_point_disp") or []
+            d = _state.get("nucleus_point_disp")
+            if not d:                                  # no labels yet -> show acquired
+                d = _acquired_points_disp()
+            d = d or []
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             rp = (_state.get("layer_display") or _lds.default_settings())["raman_points"]
-            _bn = _pg_setup.mkBrush(*rp["color_nuclear"], 220)     # nuclear
+            _bn = _pg_setup.mkBrush(*rp["color_nuclear"], 220)     # nuclear/unlabeled
             _bc = _pg_setup.mkBrush(*rp["color_cytoplasm"], 220)   # cytoplasm
             _xs, _ys, _brs = [], [], []
             for _x, _y, _lab in d:
                 _xs.append(float(_x) / fac); _ys.append(float(_y) / fac)
-                _brs.append(_bn if _lab == "nuclear" else _bc)
+                _brs.append(_bc if _lab == "cytoplasm" else _bn)
             _nucleus_points_item.setData(_xs, _ys, brush=_brs,
                                          size=int(rp["size"]))
             _nucleus_points_item.setVisible(bool(rp["visible"]) and bool(d))
@@ -11100,6 +11140,11 @@ def main():
             if _res_r is not None:
                 _state["band_results"] = _res_r
                 _state["band_results_token"] = _br_tok
+                _state["acquired_points_disp"] = None   # restored points → recompute
+                try:
+                    _refresh_nucleus_points()
+                except Exception:
+                    pass
             # Sample-point preview cache: repopulate ONLY if the persisted geometry
             # still matches the loaded segmentation (deserialize guards by signature
             # and returns {} on absence / mismatch / malformed data → lazy recompute,
