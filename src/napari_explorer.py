@@ -7332,15 +7332,41 @@ def main():
                     traceback.print_exception(type(res), res, res.__traceback__)
                     _log(f"ERROR during nucleus segmentation: {res}", color="red")
                     return
-                _state["nucleus_mask"] = res
+                # `res` is the full-res probability map. Two-pass: threshold 0.5,
+                # then recover missed cells at a relaxed 0.3 within their footprint.
+                _prob = res
+                _labels = _ensure_blank_labels()
+                _cells = _state.get("mosaic_cells") or []
+                _cids = [int(c["id"]) for c in _cells if c.get("id") is not None]
+                if _labels is not None and _cids:
+                    _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
+                                                           hi=0.5, lo=0.3)
+                else:
+                    _mask = _prob >= 0.5
+                    _cstat = {}
+                _state["nucleus_mask"] = _mask
+                _state["nucleus_cell_status"] = _cstat
                 _state["acquired_points_disp"] = None   # relabel points vs new nuclei
-                _show_nucleus_overlay(res)
+                _show_nucleus_overlay(_mask)
                 _apply_layer_display()
-                frac_nuc = 100.0 * float(res.sum()) / float(max(1, res.size))
-                _nuc_status.setText(
-                    f"Done — {frac_nuc:.1f}% of the image is nuclear.")
-                _log(f"✓ Nucleus segmentation done — {frac_nuc:.1f}% of the "
-                     f"Bright Field is nuclear.")
+                _n_auto = sum(1 for v in _cstat.values() if v == "auto")
+                _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
+                _n_none = sum(1 for v in _cstat.values() if v == "none")
+                _frac_nuc = 100.0 * float(_mask.sum()) / float(max(1, _mask.size))
+                if _cstat:
+                    _n_have = _n_auto + _n_relax
+                    _nuc_status.setText(
+                        f"{_n_have} of {len(_cstat)} cells have a nucleus "
+                        f"({_n_relax} via relaxed retry); {_n_none} have none.")
+                    _log(f"✓ Nuclei: {_n_have}/{len(_cstat)} cells found "
+                         f"({_n_relax} relaxed, {_n_none} none). "
+                         f"{_frac_nuc:.1f}% of the BF is nuclear.")
+                    _btn_excl_nonuc.setEnabled(_n_none > 0)
+                else:
+                    _nuc_status.setText(
+                        f"Done — {_frac_nuc:.1f}% of the image is nuclear.")
+                    _log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
+                         f"Bright Field is nuclear.")
 
             try:
                 sig.progress.connect(_on_prog, Qt.QueuedConnection)
@@ -7353,10 +7379,10 @@ def main():
                 try:
                     if need_download:
                         _nuc.download_checkpoint(ckpt)
-                    mask = _nuc.segment_nuclei_bf(
+                    prob = _nuc.segment_nuclei_prob(
                         bf, ckpt,
                         progress=lambda f: sig.progress.emit(float(f)))
-                    r = mask
+                    r = prob
                 except Exception as e:
                     r = e
                 sig.done.emit(r)
