@@ -502,15 +502,16 @@ to the audit's extraction units.
 
 Resolve these as you reach the relevant phase. Defaults chosen to minimize risk + new dependencies.
 
-1. **State container** — *Default: stdlib `@dataclass`* (zero dep, `asdict`/`from_dict` for
+1. **State container** — ✓ **DECIDED 2026-07-07: stdlib `@dataclass`** (Herb). *Default: stdlib `@dataclass`* (zero dep, `asdict`/`from_dict` for
    save/restore, mutable fields preserve load-bearing in-place mutation; validation lives in a
    `sanitize()` method à la `layer_display`). Pydantic only if you want schema-version migration +
    validation in one place (cost: heavy dep in the hot path).
-2. **UI architecture** — *Default: the presenter split already native here* (pure fn + dumb glue).
+2. **UI architecture** — ✓ **DECIDED 2026-07-07: presenter split (pure fn + thin glue)** (Herb). *Default: the presenter split already native here* (pure fn + dumb glue).
    Lowest ceremony; don't adopt framework MVC over 15k lines of working glue.
 3. **State through workers** — *Default: snapshot immutable slices on the main thread, pass into the
    worker* (already done @14976–14978); keep `AppState` separate from `RuntimeFlags`.
-4. **Worker unification** — *Default: one `qt_worker.py` (`QThreadPool`+`QRunnable`, `Signal(object)`)*;
+4. **Worker unification** — ✓ **DECIDED 2026-07-07: one `qt_worker.py` helper** (Herb).
+   *Default: one `qt_worker.py` (`QThreadPool`+`QRunnable`, `Signal(object)`)*;
    `napari.thread_worker` gives free cancel/progress but couples every worker to napari internals.
 5. **Session versioning** — *Default: read `schema_version` + explicit migration chain* before any
    layout change; presence-checks for additive files.
@@ -523,7 +524,8 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
    reconcile downstream readers that assume a full `labels` mask.
 9. **Legacy explorer + `cell_explorer.py`** — *Default: confirm-dead-then-delete* (feature-flag one
    release if uncertain).
-10. **Sequencing** — *Default: interleave* — leaf extractions + safety net first (independent of
+10. **Sequencing** — ✓ **DECIDED 2026-07-07: interleave** (Herb).
+    *Default: interleave* — leaf extractions + safety net first (independent of
     `_state`), then type `_state` (E11) as the gate for the class work.
 
 ---
@@ -556,6 +558,10 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-07 — Open decisions resolved (Herb): #1 state = stdlib `@dataclass`; #2 UI = presenter
+  split (pure fn + thin glue); #4 workers = one `qt_worker.py` helper; #10 sequencing = interleave
+  (leaves + safety net first, then type `_state`). The six downstream decisions (#3, #5–#9) stay
+  defaulted and are decided when their phase is reached.
 - 2026-07-07 — Roadmap authored. Grounded in: a six-agent architectural map (regions/state/deps/
   fragility/scaling/testability), two perspective re-maps (skeptical developer §3.1; big-data/
   analysis-systems §3.2), a five-claim correctness verification (§3.3 — 1 confirmed live bug
