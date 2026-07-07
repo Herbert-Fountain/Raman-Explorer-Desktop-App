@@ -11914,9 +11914,19 @@ def main():
             _coverage_item.setOpacity(float(cf["opacity"]))
             _coverage_item.setVisible(bool(cf["visible"]))
             co = ld["cell_outlines"]; _wid = float(co["thickness"])
-            _mosaic_outlines_item.setPen(_pg_setup.mkPen(tuple(co["color"]), width=_wid))
-            _mosaic_excl_outlines_item.setPen(_pg_setup.mkPen(_EXCL_PURPLE, width=_wid))
-            _mosaic_region_outlines_item.setPen(_pg_setup.mkPen(_REGION_GREY, width=_wid))
+
+            def _cos_pen(_col, _w):
+                # Cosmetic pen: width in SCREEN px, so a wide outline over 6000+
+                # polygons doesn't force slow data-space stroking on every frame.
+                _p = _pg_setup.mkPen(_col, width=_w)
+                try:
+                    _p.setCosmetic(True)
+                except Exception:
+                    pass
+                return _p
+            _mosaic_outlines_item.setPen(_cos_pen(tuple(co["color"]), _wid))
+            _mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
+            _mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
             for _it in (_mosaic_outlines_item, _mosaic_excl_outlines_item,
                         _mosaic_region_outlines_item):
                 _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
