@@ -427,7 +427,16 @@ to the audit's extraction units.
     Herb; the gate path proven against his real saved session (`fl_gates.json` written + restore
     round-trips losslessly). Surfaced a pre-existing gate gap (name-keyed gates orphan on channel
     rename; no gate indicator) → follow-up: re-key gates by channel index.)*
-  - [ ] `AnalysisState` (the Raman payload; wrap `band_field`/`band_fill_rgba` behind `invalidate()`).
+  - [~] `AnalysisState` + **the dict-view shim (keystone)**. *(2026-07-08 — spec
+    `docs/superpowers/specs/2026-07-08-typed-appstate-shim-design.md`, plan
+    `docs/superpowers/plans/2026-07-08-typed-appstate-shim.md`. Model+serialization landed earlier
+    (slice 3A). This session built the shim: `AppState` is now a `collections.abc.MutableMapping`
+    routing the 8 AnalysisState keys onto `self.analysis` and everything else to a permissive
+    `_extra`; `_state` constructs via `AppState.from_runtime(...)` and is published by identity;
+    the 5 scattered `band_field`/`band_fill_rgba = None` sites are wrapped behind
+    `invalidate(fill_only=)` (preserving the verified asymmetry). De-risked by a 746-site discovery
+    workflow + a 4-lens adversarial review of the diff (zero findings, SAFE TO LAUNCH). Suite 443
+    passed, 10 skipped; commits per step. **AWAITING Herb launch-verify** — then `[x]`.)*
   - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
     highest-fan-in hubs — ~40 and ~50 read sites). **Introduce a single `SegmentationResult`
     object first** and route the `_do_resegment` `nonlocal` cluster (@2158–2159: max_label, the
@@ -599,6 +608,28 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E11 dict-view shim (the keystone) — headless-DONE, awaiting launch-verify.** Spec
+  `docs/superpowers/specs/2026-07-08-typed-appstate-shim-design.md`, plan
+  `docs/superpowers/plans/2026-07-08-typed-appstate-shim.md`. De-risked (as the FL sweep taught) by a
+  **746-site discovery workflow** (12 agents + a completeness critic) that proved the whole-`_state`
+  mapping surface is *closed* — only `[]`/`.get`/`setdefault`/truthiness/`isinstance(dict)`, no
+  iterate/keys/items/update/copy/pop/del/`==`/`dict()`/`**` — one construction site (`:5387`), **no
+  rebind** (mutate-in-place holds), one identity-preserving bridge publish (`:5413`), and the exact,
+  *asymmetric* band-cache invalidations (`band_field`=None once at `:8395`; `band_fill_rgba`=None 4×).
+  **Design call:** `AppState(collections.abc.MutableMapping)` with typed sub-objects + a permissive
+  `_extra` — chosen over a `dict` subclass because a dict subclass that routes keys away hits
+  CPython's `dict.get`/`setdefault` C-level bypass and would silently orphan the
+  `setdefault("ask_results",…).append` path; MutableMapping's mixins route through our methods with
+  no bypass, at the cost of one explicit `isinstance→MutableMapping` widen (`:14849`) + `__bool__`.
+  **Shim A+B** (pure, additive): `invalidate(fill_only=)` (asymmetry) + `AppState` shim routing the 8
+  AnalysisState keys; `test_app_state.py` 20→29. **Shim C+D** (app wiring): `_state` built via
+  `AppState.from_runtime(...)`, published by identity; the 5 invalidations routed through
+  `invalidate()`. A **4-lens adversarial review** of the C+D diff (serialization round-trip /
+  bridge+cross-window aliasing / invalidation asymmetry / shim faithfulness) returned **zero
+  findings, SAFE TO LAUNCH**. Suite 434→443 passed, 10 skipped; one commit per step (docs / A+B /
+  C+D). Glue stays untyped in `_extra` (no `RuntimeFlags` extraction — deferred). DisplayState/FL/
+  image/seg runtime routing = clean follow-ons. **Launch-verify pending (Herb): band overlay
+  re-tint on select/export/recompute; FL combine-export toggle; Explore cross-window reads.**
 - 2026-07-08 — **FL channel stable-identity refactor — Phases 1 & 2 DONE (headless).** Follow-up to
   the E11-slice-2 launch-verify finding (gates keyed by the mutable channel name orphan on rename).
   Spec `docs/superpowers/specs/2026-07-08-fl-channel-stable-id-design.md`, plan
