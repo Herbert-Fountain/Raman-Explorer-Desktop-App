@@ -120,6 +120,25 @@ def apply_similarity(t: Similarity, pts: np.ndarray) -> np.ndarray:
     return np.column_stack([w.real, w.imag])
 
 
+def apply_inverse_similarity(t: Similarity, pts: np.ndarray) -> np.ndarray:
+    """Map (N,2) TARGET points -> (N,2) SOURCE points — the exact inverse of
+    :func:`apply_similarity`.
+
+    Forward is ``target = a·mirror(source) + b`` (the mirror = :func:`_apply_flip` is applied on the
+    SOURCE side, BEFORE the complex map). So the inverse is ``mirror(source) = (target − b)/a``
+    followed by un-mirroring; because a mirror is its own inverse, un-mirror is the SAME
+    ``_apply_flip``. Reusing it keeps a single flip convention shared with the forward path
+    (``source_size`` = ``(H, W)``), so the round-trip is exact by construction.
+
+    Replaces the ``_um_to_xy`` stage-µm→pixel inverse that was reimplemented identically at two
+    napari_explorer.py closure sites (roadmap P1)."""
+    pts = np.asarray(pts, float)
+    w = pts[:, 0] + 1j * pts[:, 1]
+    z = (w - t.b) / t.a
+    src_f = np.column_stack([z.real, z.imag])
+    return _apply_flip(src_f, t.flip_axis, t.source_size)
+
+
 def residuals(t: Similarity, src_pts: np.ndarray, dst_pts: np.ndarray) -> np.ndarray:
     """Per-landmark distance between (transform(src)) and dst, in target pixels."""
     mapped = apply_similarity(t, src_pts)

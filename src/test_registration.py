@@ -16,6 +16,7 @@ from registration import (
     Similarity,
     fit_similarity,
     apply_similarity,
+    apply_inverse_similarity,
     residuals,
     warp_image_into_target_frame,
     make_alpha_overlay,
@@ -239,3 +240,45 @@ def test_overlay_gradient_is_clipped_and_shaped():
     assert out.max() == pytest.approx(0.85, abs=1e-9)
     # Base is copied, not modified in place.
     assert (base == 0.5).all()
+
+
+# ---------------------------------------------------------------------------
+# apply_inverse_similarity: the exact inverse of apply_similarity (roadmap P1)
+# ---------------------------------------------------------------------------
+
+def test_apply_inverse_similarity_is_exact_inverse_all_flips():
+    """stage->pixel->stage (and pixel->stage->pixel) round-trips to identity for every
+    flip_axis and a spread of rotation/scale/translation — pins the inverse as exact."""
+    pts = np.array([[0.0, 0.0], [10.0, 3.0], [4.5, 9.0], [7.0, 7.0]])
+    size = (12, 20)   # (H, W), numpy shape convention (matches _apply_flip)
+    for flip in (None, "x", "y"):
+        for a in (1.0 + 0j, 0.5 * np.exp(1j * 0.7), 2.0 * np.exp(1j * np.pi)):
+            t = Similarity(a=a, b=complex(3.0, -4.0), flip_axis=flip,
+                           source_size=(size if flip else None))
+            fwd = apply_similarity(t, pts)
+            back = apply_inverse_similarity(t, fwd)
+            np.testing.assert_allclose(back, pts, atol=1e-9)
+            np.testing.assert_allclose(
+                apply_similarity(t, apply_inverse_similarity(t, fwd)), fwd, atol=1e-9)
+
+
+def test_apply_inverse_similarity_matches_the_old_closure_formula():
+    """Behaviour-lock: reproduces the exact per-point result the two _um_to_xy closures
+    produced — z=(w-b)/a then unflip with H, W = source_size."""
+    t = Similarity(a=0.8 * np.exp(1j * 0.3), b=complex(5.0, 2.0),
+                   flip_axis="y", source_size=(15, 25))
+    x_um, y_um = 11.0, -6.0
+    z = (complex(x_um, y_um) - t.b) / t.a
+    H, W = t.source_size
+    exp = np.array([z.real, (H - 1) - z.imag])   # the closure's inline 'y' flip
+    got = apply_inverse_similarity(t, np.array([[x_um, y_um]]))[0]
+    np.testing.assert_allclose(got, exp, atol=1e-9)
+
+
+def test_apply_inverse_similarity_requires_size_for_flip_and_preserves_shape():
+    t = Similarity(a=1 + 0j, b=0 + 0j, flip_axis="x", source_size=None)
+    with pytest.raises(ValueError):
+        apply_inverse_similarity(t, np.array([[1.0, 2.0]]))   # mirrors _apply_flip's guard
+    out = apply_inverse_similarity(Similarity(a=1 + 0j, b=0 + 0j),
+                                   np.array([[1.0, 2.0], [3.0, 4.0]]))
+    assert out.shape == (2, 2)
