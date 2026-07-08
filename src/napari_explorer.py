@@ -10250,26 +10250,13 @@ def main():
             try:
                 _fwd = cal.transform  # pixel → stage µm
 
+                from registration import apply_inverse_similarity as _apinv
+
                 def _um_to_xy(x_um, y_um):
-                    # Forward (with flip): stage = a * flip(pixel) + b  (complex)
-                    # So:               flip(pixel) = (stage - b) / a
-                    # Then unflip to get pixel coords back.
-                    z_stage = complex(x_um, y_um)
-                    z_pix_f = (z_stage - _fwd.b) / _fwd.a
-                    px_f = _np.array([[z_pix_f.real, z_pix_f.imag]])
-                    if _fwd.flip_axis is None:
-                        px = px_f
-                    else:
-                        # Mirror the flipped axis around (size-1) midpoint.
-                        # source_size is (H, W); flip 'y' touches col 1 (y),
-                        # flip 'x' touches col 0 (x).
-                        H, W = _fwd.source_size
-                        px = px_f.copy()
-                        if _fwd.flip_axis == "y":
-                            px[:, 1] = (H - 1) - px[:, 1]
-                        elif _fwd.flip_axis == "x":
-                            px[:, 0] = (W - 1) - px[:, 0]
-                    return (float(px[0, 0]), float(px[0, 1]))  # (x, y) for pyqtgraph
+                    # Inverse of apply_similarity (stage µm → BF pixel), computed
+                    # algebraically from the forward Similarity (mirror included).
+                    px = _apinv(_fwd, [[x_um, y_um]])[0]
+                    return (float(px[0]), float(px[1]))  # (x, y) for pyqtgraph
 
                 cell_xs, cell_ys = [], []
                 blank_xs, blank_ys = [], []
@@ -10383,20 +10370,11 @@ def main():
 
             # Inverse map (stage µm → BF pixel), same algebra as the Run path.
             _fwd = cal.transform
+            from registration import apply_inverse_similarity as _apinv
+
             def _um_to_xy(x_um, y_um):
-                z_stage = complex(x_um, y_um)
-                z_pix_f = (z_stage - _fwd.b) / _fwd.a
-                px_f = _np.array([[z_pix_f.real, z_pix_f.imag]])
-                if _fwd.flip_axis is None:
-                    px = px_f
-                else:
-                    H, W = _fwd.source_size
-                    px = px_f.copy()
-                    if _fwd.flip_axis == "y":
-                        px[:, 1] = (H - 1) - px[:, 1]
-                    elif _fwd.flip_axis == "x":
-                        px[:, 0] = (W - 1) - px[:, 0]
-                return (float(px[0, 0]), float(px[0, 1]))
+                px = _apinv(_fwd, [[x_um, y_um]])[0]
+                return (float(px[0]), float(px[1]))
 
             cell_xs, cell_ys, blank_xs, blank_ys = [], [], [], []
             try:
