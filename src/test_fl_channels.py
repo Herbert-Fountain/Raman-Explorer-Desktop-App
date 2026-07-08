@@ -371,6 +371,60 @@ def test_cells_in_polygon_degenerate():
     assert fl.cells_in_polygon([{"id": 1, "x": 1, "y": 1}], [[0, 0], [1, 1]]) == set()
 
 
+# ---- stable channel id: normalizer + key-agnostic invariant + migration ----
+
+def test_cid_normalizes_to_decimal_string():
+    assert fl.cid(0) == "0" and fl.cid(3) == "3"
+    assert fl.cid("2") == "2"          # idempotent on an already-id string
+    assert fl.cid(1.0) == "1"          # tolerate float index
+
+
+def test_resolve_and_cap_are_key_agnostic_under_id_keys():
+    # Same scenario as the name-keyed cap test, but gates + c["fl"] keyed by id "0".
+    cells = [{"id": i, "fl": ({"0": v} if v is not None else {})}
+             for i, v in [(1, 100), (2, 90), (3, 80), (4, 5), (5, 4)]]
+    gates = {"0": {"thresholds": [50], "groups": [
+        {"name": "negative", "exclude": False, "target": True, "limit": 0},
+        {"name": "positive", "exclude": False, "target": True, "limit": 2}]}}
+    _, targets = fl.resolve_gates(cells, gates)
+    capped = fl.cap_gate_targets(cells, gates, targets)
+    assert capped["0:positive"] == [1, 2]              # id label, top-2 highest
+    assert fl.gate_rank_direction(gates, "0:positive") == "highest"
+    assert fl.gate_rank_direction(gates, "0:negative") == "lowest"
+
+
+def test_migrate_fl_identity_exact_name_match():
+    out = fl.migrate_fl_identity({"DAPI": 1.0, "GFP": 2.0}, ["DAPI", "GFP"])
+    assert out == {"0": 1.0, "1": 2.0}
+
+
+def test_migrate_fl_identity_ch_fallback_and_already_id():
+    assert fl.migrate_fl_identity({"ch0": 5.0}, [""]) == {"0": 5.0}    # blank name -> chN fallback
+    assert fl.migrate_fl_identity({"1": 9.0}, ["a", "b"]) == {"1": 9.0}  # already id, idempotent
+
+
+def test_migrate_fl_identity_single_channel_recovers_renamed():
+    # Herb's real case: readouts/gate keyed "Live/Dead", channel later renamed "Live&Dead".
+    out = fl.migrate_fl_identity({"Live/Dead": 42.0}, ["Live&Dead"])
+    assert out == {"0": 42.0}                          # single-channel fallback recovers it
+
+
+def test_migrate_fl_identity_unmappable_multi_channel_reports():
+    # 2 channels, a stale key matching neither name nor chN -> reported, not silently kept.
+    out, unmapped = fl.migrate_fl_identity(
+        {"StaleName": 7.0, "GFP": 8.0}, ["DAPI", "GFP"], report=True)
+    assert out == {"1": 8.0}                            # GFP -> index 1
+    assert unmapped == ["StaleName"]                    # surfaced to caller for a GUI warning
+
+
+def test_migrate_fl_identity_gates_shape_roundtrips():
+    gates = {"Live/Dead": {"thresholds": [22873.9],
+                           "groups": [{"name": "negative", "exclude": False, "target": False}]}}
+    out = fl.migrate_fl_identity(gates, ["Live&Dead"])
+    assert list(out.keys()) == ["0"]
+    assert out["0"]["thresholds"] == [22873.9]         # values untouched
+
+
 def test_pick_blank_pixels_even_avoids_cells_and_edges():
     from targeting import pick_blank_pixels
     labels = np.zeros((100, 100), dtype=int)

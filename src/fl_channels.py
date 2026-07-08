@@ -264,6 +264,48 @@ def gate_rank_direction(gates, label):
     return "lowest" if gi == 0 else "highest"
 
 
+def cid(index) -> str:
+    """Canonical FL channel id: the stack plane index as a decimal string ("0", "1", ...).
+
+    The stable identity key for per-cell readouts (``c["fl"]``) and gates. It is a STRING because
+    those dicts round-trip through JSON (mosaic_cells.csv / fl_gates.json), which stringifies keys;
+    keeping the canonical type a string avoids int-vs-str equality misses in :func:`resolve_gates`."""
+    return str(int(index))
+
+
+def migrate_fl_identity(name_keyed, channel_names, report=False):
+    """Migrate an old NAME-keyed FL dict (per-cell readouts or a gates dict) to id-keyed.
+
+    ``channel_names`` is the ordered index->name list (the manifest 'channel_names'). Each key is
+    mapped, in order, by: (a) already a decimal id in range -> kept; (b) exact name match in
+    ``channel_names`` -> its index; (c) ``ch<N>`` fallback -> N; (d) SINGLE-channel fallback -> "0"
+    (recovers a renamed single-stain session, e.g. gate keyed "Live/Dead" after the channel was
+    renamed "Live&Dead"); otherwise unmapped. Values are copied verbatim (gate configs unchanged).
+
+    Returns the id-keyed dict, or ``(dict, unmapped_keys)`` when ``report=True`` — it never silently
+    drops a key without surfacing it to the caller (so the GUI can warn on data it couldn't map)."""
+    n = len(channel_names or [])
+    name_to_id = {}
+    for i, nm in enumerate(channel_names or []):
+        name_to_id.setdefault(nm, str(i))           # first index wins on duplicate names
+    out, unmapped = {}, []
+    for k, v in (name_keyed or {}).items():
+        ks = str(k)
+        if ks.isdigit() and int(ks) < n:            # (a) already an id
+            cid_ = ks
+        elif ks in name_to_id:                      # (b) exact current name
+            cid_ = name_to_id[ks]
+        elif ks.startswith("ch") and ks[2:].isdigit() and int(ks[2:]) < n:  # (c) chN fallback
+            cid_ = str(int(ks[2:]))
+        elif n == 1:                                # (d) single-channel: unambiguous
+            cid_ = "0"
+        else:
+            unmapped.append(k)
+            continue
+        out[cid_] = v
+    return (out, unmapped) if report else out
+
+
 def estimate_flatfield(image, cell_mask=None, method="local", order=2, grid=24,
                        stride=4, sigma=80, dark_pct=2.0):
     """Estimate a multiplicative illumination field from an image's own
