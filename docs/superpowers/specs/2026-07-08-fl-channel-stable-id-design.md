@@ -74,6 +74,61 @@ input (idempotent). Always-green per step; GUI launch-verify per phase (behaviou
 This is **groundwork** for E17: RamanDataset models FL readouts as stable-id `.obs` columns with a
 separate display-name mapping — exactly this identity model. Not throwaway; a down payment.
 
+## Critic corrections (folded in — from the 74-site adversarial sweep, 2026-07-08)
+
+A parallel discovery workflow mapped **74** name-as-key sites (not 9) and adversarially critiqued the
+design. Five corrections are now part of the design — each prevents a *silent* wrong-data outcome:
+
+1. **Canonical id type = decimal STRING `"0"`, `"1"` — everywhere.** Three independent stringifiers
+   (`mosaic_cells.csv` JSON `:10779/:11080`, `fl_gates.json` JSON `:10823/:11096`, and
+   `sanitize_gates`' `out[str(ch)]` `app_state.py:74`) coerce keys through JSON to strings. If runtime
+   used int `0` but a loaded value is `"0"`, `resolve_gates`' `fl.get(chan)` equality
+   (`fl_channels.py:190`) silently misses → gate matches nothing. So the id is `str(int(index))` and
+   every `c["fl"]`/gate write+read normalizes to it.
+2. **`fl_channels.py` stays fully id-INTERNAL; translate to name only at the final display string.**
+   `resolve_gates` is already key-agnostic (it emits `"{key}:{group}"` and re-reads `c["fl"][key]`),
+   and `cap_gate_targets`/`gate_rank_direction` re-parse the key back out of the label. So gates keys,
+   readout keys, and emitted labels must ALL be ids — the module needs no signature change. The
+   **caller** maps `"{id}:{group}"` → `"{name}:{group}"` for human-facing export filenames/target
+   names as the last step. (Emitting name-labels while keeping gates id-keyed would silently disable
+   the per-group top-N cap and mis-report rank direction.)
+3. **`channel_names` (id→name) persisted into `_state["fl"]` independently of the FL-image restore.**
+   The image-restore block (`:11397`) is skipped when the FL file is missing, but gates + readouts
+   (id-keyed) still restore — leaving no id→name map. FLState carries the names list; restore lands
+   it regardless of whether the image loads, so `art["fl"]` + the Explore combo can always resolve.
+4. **`schema_version` is bumped AND finally read.** It is currently written (`:10726`,
+   `_SESSION_SCHEMA_VERSION` `:10378`) but never read. Migration branches on the version — no
+   key-shape sniffing (which is ambiguous when a channel is literally named `"0"`).
+5. **Guard the plane-index identity against FL-stack replacement (the single biggest risk).**
+   `_apply_fl_loaded` clears readouts (`:7708`) but not gates; loading a *different/reordered* FL
+   would silently apply old id-keyed gates to a different stain. So on a genuinely-new interactive FL
+   load (`clear_readouts=True`) we **clear gates too**; session-restore (`clear_readouts=False`)
+   keeps them. Plane-count/order change ⇒ clear (or hard-warn).
+
+**Migration robustness** (`migrate_fl_identity`, pure + tested): map each name-key via (a) exact
+`channel_names` name→index, (b) `f"ch{N}"` fallback → parse `N`, (c) already-a-decimal-id →
+idempotent, (d) **single-channel fallback** → the one unmatched key maps to `"0"` (recovers Herb's
+real `Live/Dead`/`Live&Dead` session and the single-stain workflow), (e) otherwise **loud orange
+`_log` warning** listing unmapped keys — never a silent drop.
+
+**Other folded-in details:** the Explore FL combo (`_sync_fl_combo :14301`) carries the id as
+`itemData` so selection is id-exact (fixes duplicate/blank-name misgating); art cache tokens
+(`:14575`, `:15107`) include a current-names hash so a rename still invalidates the cache
+(ids alone wouldn't change).
+
+## Revised phasing (4 always-green phases)
+
+1. **Pure foundation (headless, zero GUI risk):** `migrate_fl_identity` + `str(int)` id-normalizer in
+   `fl_channels.py`; add key-agnostic tests to `test_fl_channels.py` proving `resolve_gates`/`cap`/
+   `rank` behave identically under id keys; migration tests incl. Herb's real case. Commit.
+2. **Runtime source-of-truth id-keying + display translation:** readout write, both gate writers
+   (dialog + Explore), all gate reads, the 3 export consumers (translate id→name labels), combo
+   `itemData`, art build resolves id→name, token names-hash, gate-clear on new FL. Launch-verify.
+3. **Persistence + migration + schema:** id-keyed `mosaic_cells.csv`/`fl_gates.json` on write;
+   `migrate_fl_identity` on read; `channel_names` in FLState restored independently; schema bump +
+   read. Launch-verify against Herb's real old session. Commit.
+4. **Rename handler + FL-stack-replacement guard (+ optional gate indicator).** Launch-verify.
+
 ## Non-goals
 
 - Not re-keying the `art`/Explore/analysis display layer (stays name-based by design).
