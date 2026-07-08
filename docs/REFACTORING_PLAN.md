@@ -599,6 +599,22 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **FL channel stable-identity refactor — Phases 1 & 2 DONE (headless).** Follow-up to
+  the E11-slice-2 launch-verify finding (gates keyed by the mutable channel name orphan on rename).
+  Spec `docs/superpowers/specs/2026-07-08-fl-channel-stable-id-design.md`, plan
+  `docs/superpowers/plans/2026-07-08-fl-channel-stable-id.md`. De-risked by a 74-site discovery
+  workflow + adversarial critic (caught 5 silent-data-corruption traps → folded into the design:
+  canonical STRING id, module-stays-id-internal, channel_names persisted independently, schema read,
+  FL-stack-replacement guard). **P1** (`fl_channels.cid` + `migrate_fl_identity`, key-agnostic
+  invariant locked by tests). **P2** (runtime flip: readouts + gates keyed by cid; both gate writers
+  + all readers; 3 export consumers translate cid→name labels after cap; art stays name-keyed +
+  `art["fl_cid"]` map + combo itemData; gate-clear on new FL). A second adversarial review of the P2
+  diff confirmed a HIGH regression (old session + recompute → stale-value read) → **Phase-3 restore
+  migration pulled forward** (idempotent `migrate_fl_identity` on restored readouts + gates), and a
+  slice-2 `sanitize_gates` `limit`-drop regression fixed. Suite 427 passed, 10 skipped; one commit
+  per phase. **Awaiting launch-verify** (fresh-session rename robustness + real old-session
+  open/recompute). Remaining: Phase-3 schema-read gate + FLState.channel_names persistence; Phase 4
+  rename handler; pre-existing Finding 2 (pointlist mosaic export uncapped — Herb's intent call).
 - 2026-07-07 — **E11 slice 2 (FLState) — model + serialization DONE.** Sub-plan
   `docs/superpowers/plans/2026-07-07-typed-appstate-fl.md`. Task A (additive, zero-risk): `FLState`
   dataclass + module-level `sanitize_gates` (the nested `{ch:{thresholds,groups}}` shape) +
