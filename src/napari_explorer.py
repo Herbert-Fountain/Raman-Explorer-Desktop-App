@@ -10079,6 +10079,11 @@ def main():
                     # group cell-id lists (only if some group is marked 'target').
                     _gates = (_state.get("fl") or {}).get("gates") or {}
                     _g_excl, _g_targets = _flc.resolve_gates(_cells, _gates)
+                    # Honor each group's per-group top-N 'limit' cap, consistent with
+                    # _export_gated_targets — both export paths now emit the SAME capped cell set
+                    # for the same gate (labels stay cid-prefixed here; translated to the channel
+                    # name only in the export loop below, after the cap's internal cid re-parse).
+                    _g_targets = _flc.cap_gate_targets(_cells, _gates, _g_targets)
                     if _g_excl:
                         _cells = [c for c in _cells if c.get("id") not in _g_excl]
                     if not _cells:
