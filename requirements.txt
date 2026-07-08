@@ -4,7 +4,13 @@
 # pinned to the versions in the environment that runs the app.
 # Python: 3.14.3  (recorded 2026-07-05)
 #
-# Install:  python -m pip install -r requirements.txt
+# Install (pip):  python -m pip install -r requirements.txt
+# Install (uv, recommended — fast + cached across worktrees):
+#   powershell scripts/setup-uv-env.ps1
+#   That script installs the CUDA torch build FIRST from the PyTorch index, then this
+#   file. Do NOT `uv pip install -r requirements.txt` on its own: torch==2.11.0 here is
+#   the CUDA build (2.11.0+cu128, see below) which is NOT on PyPI, so a plain install
+#   silently pulls the CPU wheel — which will not run on a Blackwell GPU (RTX 5090).
 #
 # This is a REPRODUCIBILITY record: it fixes the versions that produced the
 # quantitative results, so a library update can't silently change the science.
@@ -23,6 +29,9 @@ matplotlib==3.10.8
 numpy==2.4.4
 scipy==1.17.1
 pandas==2.3.3
+pyarrow==23.0.1          # pandas parquet engine for raman_io.save/load_interim (.parquet);
+                         # an IMPLICIT dep (pandas imports it, not the app) the direct-import
+                         # scan missed — a fresh clean-room env fails without it.
 PyYAML==6.0.3
 
 # ---- Imaging / segmentation ----
