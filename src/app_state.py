@@ -8,6 +8,7 @@ working during the migration.
 """
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 
 import layer_display as _ld
@@ -136,11 +137,17 @@ class AnalysisState:
     band_fill_rgba: object = None       # cached smoothed fill (np.ndarray | None)
     background_spectrum: object = None  # co-primary RAW background (np.ndarray | None)
 
-    def invalidate(self) -> None:
-        """Clear the derived band-image cache (call on band-selection / exported-status / source
-        change). One place instead of the ~5 scattered ``_state["band_field"|"band_fill_rgba"]``
-        assignments to ``None``."""
-        self.band_field = None
+    def invalidate(self, *, fill_only: bool = False) -> None:
+        """Clear the derived band-image cache. One place instead of the 5 scattered
+        ``_state["band_field"|"band_fill_rgba"] = None`` assignments.
+
+        Preserves the verified asymmetry (napari_explorer.py :8395 drops both, vs
+        :6094/:8601/:8656 drop the fill only): the smoothed fill (``band_fill_rgba``) re-tints
+        whenever the collected/exported set changes, but the coarse index field (``band_field``)
+        only needs rebuilding when the plan/transform changes — so a status-only change passes
+        ``fill_only=True`` and keeps the (expensive) field."""
+        if not fill_only:
+            self.band_field = None
         self.band_fill_rgba = None
 
     def to_dict(self) -> dict:
@@ -165,10 +172,77 @@ class AnalysisState:
 
 
 @dataclass
-class AppState:
-    """Aggregate typed application state. Slices so far: ``display`` (slice 1), ``fl`` (slice 2),
-    ``analysis`` (slice 3); later slices add image / segmentation and a dict-view shim over the
-    legacy ``_state`` keys."""
+class AppState(MutableMapping):
+    """Aggregate typed application state, exposed as a **mutable mapping** — the roadmap-E11
+    dict-view shim.
+
+    A routing table (:attr:`_ROUTED`) maps a small allow-list of top-level string keys onto a typed
+    sub-object field of the same name; every other key — nested containers (``fl``/``mosaic_cells``/
+    ``stitch``/…), image arrays, glue/runtime flags, and un-migrated scalars — falls through to a
+    permissive ``_extra`` dict. This lets the ~750 legacy ``_state[...]`` accesses keep working
+    unchanged while a typed sub-object becomes the runtime **source of truth** for its concern,
+    migrated one concern at a time.
+
+    This slice routes ONLY the AnalysisState concern (the first consumer, :meth:`AnalysisState.
+    invalidate`). No typed field ever holds glue — glue lives only in ``_extra``. Because it
+    subclasses :class:`collections.abc.MutableMapping`, ``get``/``setdefault``/``pop``/``update``/
+    ``keys``/``items``/``values`` are provided in terms of the five methods below and therefore
+    always honor the routing (no ``dict`` C-level bypass).
+    """
     display: DisplayState = field(default_factory=DisplayState)
     fl: FLState = field(default_factory=FLState)
     analysis: AnalysisState = field(default_factory=AnalysisState)
+    _extra: dict = field(default_factory=dict)
+
+    # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
+    # (DisplayState scalars, image/segmentation, … are follow-ons); today only AnalysisState routes.
+    _ROUTED = {k: "analysis" for k in (
+        "band_field", "band_fill_rgba", "selected_band", "band_results_token",
+        "group_stats_result", "ask_results", "band_results", "background_spectrum")}
+
+    @classmethod
+    def from_runtime(cls, initial: dict | None = None) -> "AppState":
+        """Build the runtime state from the legacy seed dict (napari_explorer.py :5387). Each key
+        routes through ``__setitem__`` — none of the current seed keys are routed, so they land in
+        ``_extra``; the AppState instance is then published by identity to the bridge (:5413)."""
+        s = cls()
+        for k, v in (initial or {}).items():
+            s[k] = v
+        return s
+
+    # --- MutableMapping surface (routes the analysis keys; everything else -> _extra) ---
+    def __getitem__(self, key):
+        sub = self._ROUTED.get(key)
+        if sub is not None:
+            return getattr(getattr(self, sub), key)   # routed keys are always present (never KeyError)
+        return self._extra[key]
+
+    def __setitem__(self, key, value):
+        sub = self._ROUTED.get(key)
+        if sub is not None:
+            setattr(getattr(self, sub), key, value)
+        else:
+            self._extra[key] = value
+
+    def __delitem__(self, key):
+        if key in self._ROUTED:
+            raise KeyError(f"routed key {key!r} cannot be deleted")   # no del-site exists (verified)
+        del self._extra[key]
+
+    def __contains__(self, key):
+        return key in self._ROUTED or key in self._extra
+
+    def __iter__(self):
+        yield from self._ROUTED
+        for k in self._extra:
+            if k not in self._ROUTED:
+                yield k
+
+    def __len__(self):
+        return len(self._ROUTED) + sum(1 for k in self._extra if k not in self._ROUTED)
+
+    def __bool__(self):
+        # An AppState is never the empty / "missing" case that the ~20 `_targeting_shared.get(
+        # "state") or {}` sites guard against (that idiom is really a None-check). Always truthy, so
+        # a populated live state is never silently swapped for a throwaway {} (hazard H1).
+        return True

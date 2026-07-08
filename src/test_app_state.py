@@ -1,4 +1,6 @@
 """Tests for app_state.py — typed application state (roadmap E11). Slice 1 = DisplayState."""
+import collections.abc as _abc
+
 import app_state
 import layer_display
 import scale_bar
@@ -165,3 +167,109 @@ def test_analysis_from_dict_tolerates_none_and_coerces():
 def test_appstate_has_analysis():
     s = app_state.AppState()
     assert isinstance(s.analysis, app_state.AnalysisState)
+
+
+def test_analysis_invalidate_fill_only_keeps_the_field():
+    # Verified asymmetry (napari_explorer :8395 drops both vs :6094/:8601/:8656 drop the fill only):
+    # a collected/exported-status change re-tints the fill but must NOT force a field rebuild.
+    a = app_state.AnalysisState()
+    a.band_field = "FIELD"; a.band_fill_rgba = "RGBA"
+    a.invalidate(fill_only=True)
+    assert a.band_field == "FIELD"       # field survives a status-only change
+    assert a.band_fill_rgba is None      # only the fill drops
+    a.band_fill_rgba = "RGBA2"
+    a.invalidate()                       # default (plan/transform change) still clears both
+    assert a.band_field is None and a.band_fill_rgba is None
+
+
+# --- E11 dict-view shim: AppState as a MutableMapping -----------------------
+
+_ANALYSIS_KEYS = {"band_field", "band_fill_rgba", "selected_band", "band_results_token",
+                  "group_stats_result", "ask_results", "band_results", "background_spectrum"}
+
+
+def test_appstate_is_a_mutable_mapping_and_truthy():
+    s = app_state.AppState()
+    assert isinstance(s, _abc.MutableMapping)      # H2: passes the widened isinstance gate
+    assert bool(s) is True                         # H1: never the "missing" case behind `or {}`
+    assert (s or {}) is s                          # the exact `_targeting_shared.get("state") or {}` idiom
+
+
+def test_appstate_extra_key_roundtrip_and_get_default():
+    s = app_state.AppState()
+    s["bf_img"] = "IMG"
+    assert s["bf_img"] == "IMG" and s.get("bf_img") == "IMG"
+    assert s.get("missing") is None
+    assert s.get("view_rot", 0) == 0               # H7: non-None default honored for an absent key
+    assert "bf_img" in s and "missing" not in s
+
+
+def test_appstate_routes_analysis_keys_to_the_typed_field_both_ways():
+    s = app_state.AppState()
+    s["band_field"] = "FLD"                         # dict-write -> typed field
+    assert s.analysis.band_field == "FLD"
+    s.analysis.band_fill_rgba = "RGBA"              # typed-write -> dict-read
+    assert s["band_fill_rgba"] == "RGBA" and s.get("band_fill_rgba") == "RGBA"
+    assert _ANALYSIS_KEYS <= set(s)                 # routed keys are always present
+    # routed keys never KeyError even before first write (every app read uses .get anyway)
+    assert app_state.AppState()["band_field"] is None
+    assert "band_field" in s
+
+
+def test_appstate_invalidate_visible_through_the_mapping():
+    s = app_state.AppState()
+    s["band_field"] = "FLD"; s["band_fill_rgba"] = "RGBA"
+    s.analysis.invalidate(fill_only=True)
+    assert s["band_field"] == "FLD" and s.get("band_fill_rgba") is None
+    s["band_fill_rgba"] = "RGBA2"
+    s.analysis.invalidate()
+    assert s.get("band_field") is None and s.get("band_fill_rgba") is None
+
+
+def test_appstate_setdefault_returns_the_live_object():
+    s = app_state.AppState()
+    # H4/H5: extra-key mutable default — chained append must persist to the same object
+    lst = s.setdefault("landmarks", [])
+    lst.append({"label": "x"})
+    assert s["landmarks"] == [{"label": "x"}]
+    # routed list (ask_results) — setdefault returns the SAME list; appends land on analysis
+    got = s.setdefault("ask_results", [])
+    got.append({"q": 1})
+    assert s.analysis.ask_results == [{"q": 1}] and s["ask_results"] is s.analysis.ask_results
+
+
+def test_appstate_nested_fl_dict_stays_a_plain_dict():
+    s = app_state.AppState()
+    fl = s.setdefault("fl", app_state.FLState.new_state_dict())
+    assert isinstance(fl, dict)                     # H2/H13: the runtime fl value is a plain dict
+    fl.setdefault("gates", {})["0"] = {"thresholds": [1.0], "groups": []}
+    assert s["fl"]["gates"]["0"]["thresholds"] == [1.0]   # in-place nested mutation persists
+
+
+def test_appstate_from_runtime_seeds_extra_and_preserves_landmarks():
+    seed = {"bf_img": None, "landmarks": [{"label": "TL"}], "active_landmark": None,
+            "view_flip_h": False, "view_rot": 0}
+    s = app_state.AppState.from_runtime(seed)
+    assert s["landmarks"] == [{"label": "TL"}]      # seeded non-empty
+    assert s.get("view_rot") == 0
+    assert isinstance(s, _abc.MutableMapping) and bool(s) is True
+
+
+def test_appstate_is_usable_by_displaystate_from_dict():
+    # H14: DisplayState.from_dict(_state) is .get-only; must work on the shim
+    s = app_state.AppState.from_runtime({"view_flip_h": True, "view_rot": 90})
+    d = app_state.DisplayState.from_dict(s)
+    assert d.view_flip_h is True and d.view_rot == 90
+
+
+def test_appstate_routed_key_cannot_be_deleted_but_extra_can():
+    s = app_state.AppState()
+    s["bf_img"] = "IMG"
+    del s["bf_img"]
+    assert "bf_img" not in s
+    try:
+        del s["band_field"]              # routed key delete is a programmer error (no such site)
+    except KeyError:
+        pass
+    else:
+        raise AssertionError("deleting a routed key should raise KeyError")
