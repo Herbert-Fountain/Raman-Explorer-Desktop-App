@@ -112,3 +112,56 @@ def test_sanitize_gates_drops_malformed_entries_and_tolerates_none():
 def test_appstate_has_fl():
     s = app_state.AppState()
     assert isinstance(s.fl, app_state.FLState)
+
+
+# --- Slice 3: AnalysisState -------------------------------------------------
+
+def test_analysis_defaults():
+    a = app_state.AnalysisState()
+    assert a.band_results_token is None
+    assert a.group_stats_result is None
+    assert a.ask_results == []
+    assert a.selected_band is None
+    assert a.band_field is None and a.band_fill_rgba is None
+
+
+def test_analysis_invalidate_clears_only_the_derived_cache():
+    a = app_state.AnalysisState(
+        band_results_token="tok", selected_band=2,
+        group_stats_result={"p": 1}, ask_results=[{"q": 2}])
+    a.band_field = "FIELD"; a.band_fill_rgba = "RGBA"   # stand-ins for ndarrays
+    a.invalidate()
+    assert a.band_field is None and a.band_fill_rgba is None   # cache cleared
+    assert a.band_results_token == "tok" and a.selected_band == 2
+    assert a.group_stats_result == {"p": 1} and a.ask_results == [{"q": 2}]
+
+
+def test_analysis_to_from_dict_roundtrip():
+    a = app_state.AnalysisState(band_results_token="t1", selected_band=3,
+                                group_stats_result={"result": [1, 2]},
+                                ask_results=[{"a": 1}, {"b": 2}])
+    back = app_state.AnalysisState.from_dict(a.to_dict())
+    assert back.to_dict() == a.to_dict()
+    assert back.band_results_token == "t1" and back.selected_band == 3
+    assert back.group_stats_result == {"result": [1, 2]}
+    assert back.ask_results == [{"a": 1}, {"b": 2}]
+
+
+def test_analysis_to_dict_excludes_runtime_cache():
+    a = app_state.AnalysisState(selected_band=1)
+    a.band_field = "F"; a.band_fill_rgba = "R"
+    d = a.to_dict()
+    assert "band_field" not in d and "band_fill_rgba" not in d   # cache never serialized
+    assert set(d) == {"band_results_token", "group_stats_result",
+                      "ask_results", "selected_band"}
+
+
+def test_analysis_from_dict_tolerates_none_and_coerces():
+    assert app_state.AnalysisState.from_dict(None).to_dict() == app_state.AnalysisState().to_dict()
+    a = app_state.AnalysisState.from_dict({"selected_band": "4"})
+    assert a.selected_band == 4 and isinstance(a.selected_band, int)
+
+
+def test_appstate_has_analysis():
+    s = app_state.AppState()
+    assert isinstance(s.analysis, app_state.AnalysisState)

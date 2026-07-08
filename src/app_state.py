@@ -119,9 +119,56 @@ class FLState:
 
 
 @dataclass
+class AnalysisState:
+    """Raman analysis payload. The derived band-image cache (``band_field``, ``band_fill_rgba``) is
+    runtime-only and cleared via :meth:`invalidate` — replacing the scattered
+    ``_state["band_*"] = None`` invalidations; the results (token / group-stats / ask / selected
+    band) round-trip via ``to_dict``/``from_dict``. ``band_results`` (npz-rehydrated) and
+    ``background_spectrum`` stay runtime fields, NOT serialized here."""
+    # persisted results
+    band_results_token: str | None = None
+    group_stats_result: dict | None = None
+    ask_results: list = field(default_factory=list)
+    selected_band: int | None = None
+    # runtime-only (never serialized)
+    band_results: object = None         # the source dict, rehydrated from the merged npz
+    band_field: object = None           # cached overlay field (np.ndarray | None)
+    band_fill_rgba: object = None       # cached smoothed fill (np.ndarray | None)
+    background_spectrum: object = None  # co-primary RAW background (np.ndarray | None)
+
+    def invalidate(self) -> None:
+        """Clear the derived band-image cache (call on band-selection / exported-status / source
+        change). One place instead of the ~5 scattered ``_state["band_field"|"band_fill_rgba"]``
+        assignments to ``None``."""
+        self.band_field = None
+        self.band_fill_rgba = None
+
+    def to_dict(self) -> dict:
+        _sb = self.selected_band
+        return {
+            "band_results_token": self.band_results_token,
+            "group_stats_result": self.group_stats_result,
+            "ask_results": list(self.ask_results),
+            "selected_band": (int(_sb) if _sb is not None else None),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "AnalysisState":
+        d = d or {}
+        _sb = d.get("selected_band")
+        return cls(
+            band_results_token=d.get("band_results_token"),
+            group_stats_result=d.get("group_stats_result"),
+            ask_results=list(d.get("ask_results") or []),
+            selected_band=(int(_sb) if _sb is not None else None),
+        )
+
+
+@dataclass
 class AppState:
-    """Aggregate typed application state. Slices so far: ``display`` (slice 1), ``fl`` (slice 2);
-    later slices add analysis / image / segmentation and a dict-view shim over the legacy
-    ``_state`` keys."""
+    """Aggregate typed application state. Slices so far: ``display`` (slice 1), ``fl`` (slice 2),
+    ``analysis`` (slice 3); later slices add image / segmentation and a dict-view shim over the
+    legacy ``_state`` keys."""
     display: DisplayState = field(default_factory=DisplayState)
     fl: FLState = field(default_factory=FLState)
+    analysis: AnalysisState = field(default_factory=AnalysisState)
