@@ -5383,8 +5383,13 @@ def main():
             return _targeting_setup_windows[0][0]
 
         import landmarks as _lmk
+        import app_state as _app_state
         # ---- State ----------------------------------------------------------
-        _state = {
+        # The runtime state is an AppState mapping (roadmap E11 dict-view shim): it behaves like the
+        # legacy dict for every _state[...] access, but the AnalysisState concern is now a typed
+        # source of truth (see app_state.AppState). Seeded here with the initial keys; the other
+        # ~77 keys grow lazily. Published by identity to the Explore/Results bridge just below.
+        _state = _app_state.AppState.from_runtime({
             "bf_img": None,          # (H, W) float grayscale numpy array
             "bf_path": None,         # str path
             # Calibration landmarks: a growing list of
@@ -5407,9 +5412,10 @@ def main():
             # Display-only view rotation in degrees (0 / 90 / 180 / 270),
             # applied to the pyqtgraph viewport (not the data).
             "view_rot": 0,
-        }
-        # Publish the live state dict so the Explore panel can read the
-        # currently loaded BF / labels / scan.
+        })
+        # Publish the live state object so the Explore panel can read the
+        # currently loaded BF / labels / scan. Identity matters: the AppState
+        # instance itself is shared (never a snapshot).
         _targeting_shared["state"] = _state
         _CORNER_LABELS = _lmk.CORNER_LABELS   # legacy alias (a few log lines)
 
@@ -6091,7 +6097,7 @@ def main():
                     if b.index not in done and b.index not in exp]
             for _bi in todo:
                 _log("[bands] " + _export_one_band(_bi))
-            _state["band_fill_rgba"] = None
+            _state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
             _refresh_band_list()
             _refresh_band_overlay()
             _log(f"[bands] exported {len(todo)} remaining band(s).")
@@ -8392,8 +8398,7 @@ def main():
                 "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
                 "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
             }
-            _state["band_field"] = None      # invalidate cached overlay field
-            _state["band_fill_rgba"] = None  # + the cached smoothed fill
+            _state.analysis.invalidate()     # plan/transform changed → drop field + fill cache
             _state["selected_band"] = None
             return True, (f"{plan.n_bands} bands · {note} · "
                           f"{len(plan.extrapolated_indices)} cells outside hull")
@@ -8598,7 +8603,7 @@ def main():
             destroyed mid-click."""
             _state["selected_band"] = int(band_idx)
             _msg = _export_one_band(band_idx)
-            _state["band_fill_rgba"] = None       # re-tint (exported status changed)
+            _state.analysis.invalidate(fill_only=True)   # re-tint (exported status changed)
             _refresh_band_overlay()
             _log("[bands] " + _msg)
             _reveal_folder(_state.get("point_list_path"))
@@ -8653,7 +8658,7 @@ def main():
                     _now = _dt_lb.now().isoformat(timespec="seconds")
                     _state.setdefault("band_timestamps", {})[int(_bi)] = _now
                     _note = f" → band {_bi} COMPLETE ({_nm_} cells) @ {_now}"
-            _state["band_fill_rgba"] = None
+            _state.analysis.invalidate(fill_only=True)   # collected-status changed → re-tint fill only
             try:                                   # refresh section-5 coverage green
                 _labels = _state.get("labels")
                 if _labels is not None and bp is not None:
@@ -14845,8 +14850,11 @@ def main():
         def _on_combine_toggled(checked):
             # Export-time preference (not part of the gate math); stash on the
             # shared state so the Targeting-side exporter can read it.
+            import collections.abc as _cabc
             st = _targeting_shared.get("state")
-            if isinstance(st, dict):
+            # _state is now an AppState (a MutableMapping, not a dict) — the check must accept both
+            # (a plain dict too, for the pre-publish defensive-placeholder case). E11 dict-view shim.
+            if isinstance(st, _cabc.MutableMapping):
                 st.setdefault("fl", {})["combine_export"] = bool(checked)
             _refresh_export_summary()
         chk_combine.toggled.connect(_on_combine_toggled)
