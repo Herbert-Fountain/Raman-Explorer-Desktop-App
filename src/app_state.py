@@ -66,10 +66,15 @@ def sanitize_gates(gates: dict | None) -> dict:
         for grp in (g.get("groups") or []):
             if not isinstance(grp, dict):
                 continue
+            try:
+                _limit = int(grp.get("limit") or 0)      # per-group top-N cap (0 = no cap)
+            except (TypeError, ValueError):
+                _limit = 0
             groups.append({
                 "name": str(grp.get("name", "")),
                 "exclude": bool(grp.get("exclude", False)),
                 "target": bool(grp.get("target", False)),
+                "limit": _limit,
             })
         out[str(ch)] = {"thresholds": thresholds, "groups": groups}
     return out

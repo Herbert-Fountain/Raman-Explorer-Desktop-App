@@ -86,8 +86,20 @@ def test_sanitize_gates_coerces_nested_shape_and_types():
     out = app_state.sanitize_gates(raw)
     assert out["ch0"]["thresholds"] == [3.0, 4.0]
     g = out["ch0"]["groups"][0]
-    assert g == {"name": "lo", "exclude": True, "target": False}
+    assert g == {"name": "lo", "exclude": True, "target": False, "limit": 0}
     assert isinstance(g["exclude"], bool) and isinstance(out["ch0"]["thresholds"][0], float)
+
+
+def test_sanitize_gates_preserves_group_limit():
+    # The Explore dot-plot gate sets a per-group top-N 'limit'; it MUST survive save/restore
+    # (dropping it silently disabled the cap — a real regression).
+    raw = {"0": {"thresholds": [5.0], "groups": [
+        {"name": "negative", "exclude": False, "target": True, "limit": 0},
+        {"name": "positive", "exclude": False, "target": True, "limit": 50}]}}
+    out = app_state.sanitize_gates(raw)
+    assert out["0"]["groups"][0]["limit"] == 0
+    assert out["0"]["groups"][1]["limit"] == 50
+    assert isinstance(out["0"]["groups"][1]["limit"], int)
 
 
 def test_sanitize_gates_drops_malformed_entries_and_tolerates_none():

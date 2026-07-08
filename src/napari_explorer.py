@@ -7624,8 +7624,7 @@ def main():
                 _ch = {"index": _i, "name_w": _name, "mode_w": _mode}
                 _state["fl"]["channels"].append(_ch)
                 _gate_btn.clicked.connect(
-                    (lambda ch: lambda: _open_gate_dialog(
-                        ch["name_w"].text().strip() or f"ch{ch['index']}"))(_ch))
+                    (lambda ch: lambda: _open_gate_dialog(ch["index"]))(_ch))
 
         def _refresh_fl_status():
             stack = _state["fl"]["stack"]
@@ -7706,6 +7705,12 @@ def main():
             if clear_readouts:
                 for _c in (_state.get("mosaic_cells") or []):
                     _c.pop("fl", None)        # old readouts are stale for a new FL
+                # A genuinely-new FL may map plane indices to different stains, so id-keyed
+                # gates from the previous FL are stale — drop them. (Session restore passes
+                # clear_readouts=False and keeps its restored gates.) Guards the plane-index
+                # identity against silently applying an old gate to a different stain.
+                if (_state.get("fl") or {}).get("gates"):
+                    _state["fl"]["gates"] = {}
             _state["fl"]["stack"] = stack
             _state["fl"]["path"] = path
             _state["fl"]["orig_name"] = None   # restore overrides with the real name
@@ -7859,6 +7864,42 @@ def main():
                 lbl_readouts.setText("readouts not computed yet")
                 lbl_readouts.setStyleSheet("color: gray;")
 
+        def _fl_name_for_index(idx):
+            """Current display NAME for FL channel plane ``idx`` — widget text, else the persisted
+            channel_names map, else the ``ch{idx}`` fallback. The stable KEY is ``_flc.cid(idx)``;
+            the name is display-only (axis labels, dialog titles, export target names)."""
+            for _ch in (_state.get("fl") or {}).get("channels", []):
+                if _ch.get("index") == idx:
+                    _nm = _ch["name_w"].text().strip()
+                    if _nm:
+                        return _nm
+                    break
+            _names = (_state.get("fl") or {}).get("channel_names") or []
+            if 0 <= idx < len(_names) and str(_names[idx]).strip():
+                return str(_names[idx]).strip()
+            return f"ch{idx}"
+
+        def _fl_cid_to_name():
+            """``{cid: current display name}`` for every FL channel plane. The id->name map that
+            keeps art['fl'], Explore axis labels and export target names name-based on top of
+            id-keyed storage. Falls back to the persisted channel_names when no widgets exist yet."""
+            out = {}
+            _chs = (_state.get("fl") or {}).get("channels", [])
+            if _chs:
+                for _ch in _chs:
+                    out[_flc.cid(_ch["index"])] = _fl_name_for_index(_ch["index"])
+            else:
+                for _i, _nm in enumerate((_state.get("fl") or {}).get("channel_names") or []):
+                    out[_flc.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+            return out
+
+        def _fl_label_to_name(label):
+            """Translate a resolve_gates ``'{cid}:{group}'`` label to ``'{name}:{group}'`` for the
+            human-facing export tag / filename. Call ONLY after cap_gate_targets/gate_rank_direction
+            (which re-parse the cid out of the label) — never before, or their id lookups break."""
+            _c, _sep, _grp = str(label).partition(":")
+            return f"{_fl_cid_to_name().get(_c, _c)}{_sep}{_grp}"
+
         def _on_compute_readouts():
             cells = _state.get("mosaic_cells") or []
             stack = _state["fl"]["stack"]
@@ -7904,7 +7945,10 @@ def main():
                             _log(f"Channel '{name}': flat-field skipped — too "
                                  "little background.", color="orange")
                     for c in cells:
-                        c.setdefault("fl", {})[name] = readouts.get(c.get("id"))
+                        # Key per-cell readouts by the STABLE channel id (plane index), not the
+                        # mutable name, so a later rename never orphans them. `name` is kept for
+                        # the log lines / flat-field messages only.
+                        c.setdefault("fl", {})[_flc.cid(idx)] = readouts.get(c.get("id"))
                     vals = [v for v in readouts.values() if v == v]  # drop NaN
                     if vals:
                         _log(f"Channel '{name}': readout range "
@@ -7917,23 +7961,26 @@ def main():
                 _hide_loading()
             _refresh_readouts_indicator()
 
-        def _open_gate_dialog(ch_name):
+        def _open_gate_dialog(ch_index):
             """Histogram + one draggable threshold splitting a channel's per-cell
             readouts into two named groups (e.g. negative/positive), each with
-            exclude/target. Writes _state['fl']['gates'][ch_name] =
-            {'thresholds': [t], 'groups': [g0, g1]}. The continuous readout
-            cell['fl'][ch_name] is never modified — gating only derives labels."""
+            exclude/target. Writes _state['fl']['gates'][cid] where cid = the stable
+            channel id (plane index) — NOT the mutable name — so the gate survives a
+            rename. The channel name is used only for the dialog title / messages. The
+            continuous readout cell['fl'][cid] is never modified — gating derives labels."""
             from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
                                         QCheckBox as _QCB)
+            _cid = _flc.cid(ch_index)
+            ch_name = _fl_name_for_index(ch_index)
             cells = _state.get("mosaic_cells") or []
-            vals = [c["fl"][ch_name] for c in cells
-                    if c.get("fl") and c["fl"].get(ch_name) is not None
-                    and c["fl"][ch_name] == c["fl"][ch_name]]   # drop NaN
+            vals = [c["fl"][_cid] for c in cells
+                    if c.get("fl") and c["fl"].get(_cid) is not None
+                    and c["fl"][_cid] == c["fl"][_cid]]   # drop NaN
             if not vals:
                 _log(f"Compute readouts for '{ch_name}' first.", color="red")
                 return
             varr = _np.asarray(vals, dtype=float)
-            prev = (_state["fl"].get("gates") or {}).get(ch_name)
+            prev = (_state["fl"].get("gates") or {}).get(_cid)
             dlg = QDialog(central)
             dlg.setWindowTitle(f"Gate channel: {ch_name}")
             dlg.resize(540, 460)
@@ -7998,7 +8045,7 @@ def main():
                       {"name": g1["name"].text().strip() or "positive",
                        "exclude": g1["exclude"].isChecked(),
                        "target": g1["target"].isChecked()}]
-            _state["fl"].setdefault("gates", {})[ch_name] = {
+            _state["fl"].setdefault("gates", {})[_cid] = {
                 "thresholds": [float(line.value())], "groups": groups}
             _excl = [g["name"] for g in groups if g["exclude"]]
             _tgt = [g["name"] for g in groups if g["target"]]
@@ -8210,8 +8257,10 @@ def main():
                     g_capped = g_targets
                 _keep = set()
                 for _label, _ids in g_capped.items():
+                    # Translate the '{cid}:{group}' label back to the channel NAME for the
+                    # exported group tag (after capping, which needs the cid label).
                     _safe = _re_gc.sub(r"[^A-Za-z0-9]+", "_",
-                                       str(_label)).strip("_")
+                                       _fl_label_to_name(_label)).strip("_")
                     for _cid in _ids:
                         cell_group[int(_cid)] = _safe
                         _keep.add(int(_cid))
@@ -10062,11 +10111,13 @@ def main():
                         _total = 0
                         for _label, _ids in _g_targets.items():
                             _subset = [_by_id[i] for i in _ids if i in _by_id]
-                            _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _label).strip("_")
+                            # '{cid}:{group}' -> '{name}:{group}' for the on-disk filename/label.
+                            _disp = _fl_label_to_name(_label)
+                            _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _disp).strip("_")
                             _gpath = f"{_base}_{_safe}{_ext}"
                             _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
                             _total += _n
-                            _log(f"[pointlist_export] {_label}: {_n} cells → {_gpath}")
+                            _log(f"[pointlist_export] {_disp}: {_n} cells → {_gpath}")
                         _state["point_list_path"] = out_path
                         _log(f"[pointlist_export] wrote {_total} targeted cell(s) "
                              f"across {len(_g_targets)} group(s); dropped "
@@ -11299,6 +11350,25 @@ def main():
             # 10. Segmentation cells
             if bundle.get("cells") is not None:
                 _state["mosaic_cells"] = bundle["cells"]
+                # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
+                # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
+                # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
+                # later recompute can't leave a stale name-keyed value that resolve_gates reads.
+                import fl_channels as _flc_mig
+                _fl_names_mig = bundle.get("fl_channel_names") or []
+                _all_fl_keys = set()
+                for _c in _state["mosaic_cells"]:
+                    if _c.get("fl"):
+                        _all_fl_keys |= set(_c["fl"].keys())
+                if _all_fl_keys:
+                    _, _unmapped = _flc_mig.migrate_fl_identity(
+                        {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
+                    if _unmapped:
+                        _log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
+                             f"a channel id and were dropped: {_unmapped}", color="orange")
+                    for _c in _state["mosaic_cells"]:
+                        if _c.get("fl"):
+                            _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
                 # UNCONDITIONAL: clear the in-memory preview cache the instant the
                 # cell list is replaced, independent of whether a display manifest
                 # exists — otherwise a session with no "display" block would reuse
@@ -11313,8 +11383,13 @@ def main():
             # 11/12/13. Gates / region polys / blanks
             if bundle.get("gates") is not None:
                 import app_state as _app_state
+                import fl_channels as _flc_mig2
                 _state.setdefault("fl", _app_state.FLState.new_state_dict())
-                _state["fl"]["gates"] = _app_state.sanitize_gates(bundle["gates"])
+                # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
+                # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
+                _gm = _app_state.sanitize_gates(bundle["gates"])
+                _state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
+                    _gm, bundle.get("fl_channel_names") or [])
                 _log(f"  restored {len(bundle['gates'])} FL gate(s)")
             if bundle.get("region_polys") is not None:
                 _state["region_polys"] = bundle["region_polys"]
@@ -11997,7 +12072,9 @@ def main():
                     # run.
                     items, parts = [], []
                     for label, ids in g_capped.items():
-                        safe = _rex2.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
+                        # '{cid}:{group}' -> '{name}:{group}' for the labeled point prefix.
+                        safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
+                                         _fl_label_to_name(label)).strip("_")
                         subset = [by_id[i] for i in ids if i in by_id]
                         items.extend((f"{safe}_", c) for c in subset)
                         parts.append(f"{len(subset)} {label.split(':')[-1]}")
@@ -12014,7 +12091,8 @@ def main():
                 parts = []
                 for label, ids in g_capped.items():
                     subset = [by_id[i] for i in ids if i in by_id]
-                    safe = _rex2.sub(r"[^A-Za-z0-9]+", "_", label).strip("_")
+                    safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
+                                     _fl_label_to_name(label)).strip("_")
                     gpath = f"{base}_{safe}{ext}"
                     n = _exp(subset, gpath, prefix=f"{safe}_")
                     parts.append(f"{n} pts → {_osx2.path.basename(gpath)}")
@@ -14298,23 +14376,52 @@ def main():
             except (TypeError, ValueError):
                 return float("nan")
 
+        def _fl_cid_to_name_expl():
+            """``{cid: current display name}`` for FL channels, read from the bridged targeting
+            state (widgets if present, else the persisted channel_names). Used on the MAIN thread
+            to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
+            import fl_channels as _flc_e
+            _fl = (_targeting_shared.get("state") or {}).get("fl") or {}
+            out = {}
+            _chs = _fl.get("channels") or []
+            if _chs:
+                for _ch in _chs:
+                    _nm = (_ch["name_w"].text().strip()
+                           if _ch.get("name_w") else "") or f"ch{_ch['index']}"
+                    out[_flc_e.cid(_ch["index"])] = _nm
+            else:
+                for _i, _nm in enumerate(_fl.get("channel_names") or []):
+                    out[_flc_e.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+            return out
+
         def _sync_fl_combo(names):
             fl_combo.blockSignals(True)
             fl_combo.clear()
+            _fc = art.get("fl_cid") or {}
             for n in names:
-                fl_combo.addItem(n)
+                fl_combo.addItem(n, _fc.get(n))     # itemData = stable channel id (cid)
             fl_combo.blockSignals(False)
 
         def _current_fl_channel():
+            """The current FL channel's DISPLAY NAME (art['fl'] is name-keyed)."""
             return fl_combo.currentText().strip() if fl_combo.count() else None
 
+        def _current_fl_cid():
+            """The current FL channel's STABLE id (cid) from the combo itemData — the key for
+            _state['fl']['gates']. id-exact (survives renames; unambiguous for duplicate names)."""
+            if not fl_combo.count():
+                return None
+            _d = fl_combo.currentData()
+            return str(_d) if _d is not None else None
+
         def _saved_stain_threshold(ch):
-            """The Live/Dead stain threshold the user set on the FL gate for channel
-            `ch` (persisted in _state['fl']['gates']), or None if none set. Used only
-            for the exploratory '% stained' readout in _group_fl_summary."""
+            """The Live/Dead stain threshold the user set on the FL gate for the current channel
+            (persisted in _state['fl']['gates'] keyed by cid), or None if none set. Used only for
+            the exploratory '% stained' readout in _group_fl_summary."""
             try:
+                _cid = _current_fl_cid()
                 _g = (((_targeting_shared.get("state") or {}).get("fl") or {})
-                      .get("gates") or {}).get(ch) or {}
+                      .get("gates") or {}).get(_cid) or {}
                 _t = _g.get("thresholds")
                 return float(_t[0]) if _t else None
             except Exception:
@@ -14342,8 +14449,8 @@ def main():
             reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
             if _axis_state["y"] != "fluor":
                 return
-            ch = _current_fl_channel()
-            if not ch:
+            _cid = _current_fl_cid()
+            if not _cid:
                 return
             if t is None:
                 t = float(_thr_line.value())
@@ -14355,7 +14462,8 @@ def main():
             # Single-stain workflow: keep exactly ONE active FL gate, so merely
             # browsing the channel dropdown can't leave stale per-channel gates
             # that the Run pipeline would all apply. (Revisit for multi-channel.)
-            fl_state["gates"] = {ch: {"thresholds": [float(t)], "groups": [
+            # Keyed by the STABLE channel id (cid) so a rename never orphans it.
+            fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
                 {"name": neg_name_w.text().strip() or "negative",
                  "exclude": neg_excl_w.isChecked(),
                  "target": neg_tgt_w.isChecked(),
@@ -14424,11 +14532,11 @@ def main():
             widgets for the current channel from the saved gate config, so a user's
             gate is remembered across rebuilds / tab switches / session reloads.
             Returns the saved threshold, or None if there is no saved gate."""
-            ch = _current_fl_channel()
-            if not ch:
+            _cid = _current_fl_cid()
+            if not _cid:
                 return None
             st = _targeting_shared.get("state") or {}
-            g = ((st.get("fl") or {}).get("gates") or {}).get(ch)
+            g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
             if not g or not g.get("thresholds"):
                 return None
             groups = g.get("groups") or []
@@ -14482,7 +14590,7 @@ def main():
             if _view_mode.get("mode") != "raman":
                 _axis_state["x"] = "band_a"; _axis_state["y"] = "band_b"
             _view_mode["mode"] = "raman"
-            art["fl"] = {}; _sync_fl_combo([])   # stale FL must not leak into Raman
+            art["fl"] = {}; art["fl_cid"] = {}; _sync_fl_combo([])  # stale FL must not leak into Raman
             hdr.setText("Explore — targeted Raman")
             scat_lbl.setText("Two-Band Scatter")
             # Raman data present → the spectral viewer is available. Show its toggle;
@@ -14565,16 +14673,23 @@ def main():
             else:
                 art["area"] = area_px
                 art["area_label"] = "Cell Area (px²)"
-            ch_names = sorted({k for c in cells for k in (c.get("fl") or {})})
-            art["fl"] = {ch: _np.array([_as_float((c.get("fl") or {}).get(ch))
-                                        for c in cells]) for ch in ch_names}
+            # c["fl"] is keyed by the stable channel id (cid); translate to a NAME-keyed
+            # art["fl"] for display and keep art["fl_cid"] = {name: cid} for id-exact gating.
+            _c2n = _fl_cid_to_name_expl()
+            _cids = sorted({k for c in cells for k in (c.get("fl") or {})})
+            art["fl"], art["fl_cid"] = {}, {}
+            for _cid in _cids:
+                _nm = _c2n.get(_cid, _cid)
+                art["fl"][_nm] = _np.array([_as_float((c.get("fl") or {}).get(_cid))
+                                            for c in cells])
+                art["fl_cid"][_nm] = _cid
             art["ids"] = ids; art["xs"] = xs; art["ys"] = ys
             art["spectra"] = None; art["wn"] = None
-            # Token includes the FL channel set so returning here AFTER computing
-            # readouts (cell count unchanged) still triggers a rebuild.
-            art["built_from"] = f"cells:{len(cells)}:{','.join(ch_names)}"
+            # Token uses the stable cids (matches _maybe_autobuild, which derives from the same
+            # c["fl"] keys) so returning here AFTER computing readouts still triggers a rebuild.
+            art["built_from"] = f"cells:{len(cells)}:{','.join(_cids)}"
             art["point_spectra"] = None; art["gate_group"] = None   # no per-point here
-            _sync_fl_combo(ch_names)
+            _sync_fl_combo(list(art["fl"].keys()))
             _axis_state["x"] = "cell_area"
             _axis_state["y"] = "fluor"
             _sel["cid"] = None
@@ -14971,10 +15086,15 @@ def main():
                 # Stash the mean-blank vector (or None) so the co-primary RAW path in
                 # Group Stats / Ask subtracts the same background when the toggle is on.
                 st["background_spectrum"] = payload.get("background")
-                if payload["ch_fl"]:
-                    art["fl"] = payload["fl"]; _sync_fl_combo(payload["ch_fl"])
-                else:
-                    art["fl"] = {}
+                # payload["fl"] is keyed by cid (computed off-thread); translate to a NAME-keyed
+                # art["fl"] here on the MAIN thread (widget reads) + keep the fl_cid map.
+                _c2n = _fl_cid_to_name_expl()
+                art["fl"], art["fl_cid"] = {}, {}
+                for _cid in (payload["ch_fl"] or []):
+                    _nm = _c2n.get(_cid, _cid)
+                    art["fl"][_nm] = payload["fl"][_cid]
+                    art["fl_cid"][_nm] = _cid
+                _sync_fl_combo(list(art["fl"].keys()))
                 _sel["cid"] = None
                 _groups.clear(); _gated.clear(); _clear_gate()
                 _redraw_bf_fills()

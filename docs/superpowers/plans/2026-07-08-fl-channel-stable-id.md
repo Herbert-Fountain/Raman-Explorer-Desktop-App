@@ -139,6 +139,17 @@ feat(fl): stable channel id + migrate_fl_identity (name->index), key-agnostic (s
 
 ---
 
+> **Execution note (2026-07-08):** Phases 2 + the Phase-3 restore-migration were implemented
+> together and adversarially reviewed (`phase2-fl-id-review` workflow). The review confirmed one
+> HIGH regression — an old (name-keyed) session recomputed under Phase-2 cid-writes produced a mixed
+> `c["fl"]` that `resolve_gates` misread — so **Phase 3.3 (migrate on read) was pulled forward** into
+> the Phase-2 commit (idempotent `migrate_fl_identity` on restored readouts + gates via
+> `bundle["fl_channel_names"]`). Also fixed: `sanitize_gates` was dropping the group `limit` field
+> (a slice-2 regression) → now preserved. Remaining Phase-3 polish (deferred): `schema_version`
+> read-gate (migration is currently unconditional but idempotent), FLState `channel_names`
+> persistence for the no-widgets/no-image case. Pre-existing, intent-dependent Finding 2 (pointlist
+> mosaic export doesn't `cap_gate_targets`) surfaced to Herb — not changed.
+
 ## Phase 2 — Runtime source-of-truth id-keying + display translation  *(launch-verify)*
 
 **File:** `src/napari_explorer.py`. Convert the RUNTIME source of truth to id keys; keep `art`/Explore
