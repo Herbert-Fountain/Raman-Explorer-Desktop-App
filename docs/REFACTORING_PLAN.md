@@ -612,9 +612,10 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   diff confirmed a HIGH regression (old session + recompute → stale-value read) → **Phase-3 restore
   migration pulled forward** (idempotent `migrate_fl_identity` on restored readouts + gates), and a
   slice-2 `sanitize_gates` `limit`-drop regression fixed. Suite 427 passed, 10 skipped; one commit
-  per phase. **Awaiting launch-verify** (fresh-session rename robustness + real old-session
-  open/recompute). Remaining: Phase-3 schema-read gate + FLState.channel_names persistence; Phase 4
-  rename handler; pre-existing Finding 2 (pointlist mosaic export uncapped — Herb's intent call).
+  per phase. **Launch-verified 2026-07-08** (Herb: fresh-session rename robustness + real old-session
+  open/recompute → gate re-associates). Remaining (deferred, optional hardening): Phase-3 schema-read
+  gate + FLState.channel_names persistence; Phase 4 rename handler; pre-existing Finding 2 (pointlist
+  mosaic export uncapped — Herb's intent call, tracked as a task).
 - 2026-07-07 — **E11 slice 2 (FLState) — model + serialization DONE.** Sub-plan
   `docs/superpowers/plans/2026-07-07-typed-appstate-fl.md`. Task A (additive, zero-risk): `FLState`
   dataclass + module-level `sanitize_gates` (the nested `{ch:{thresholds,groups}}` shape) +
