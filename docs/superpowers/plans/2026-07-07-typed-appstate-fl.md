@@ -239,7 +239,17 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 
 ---
 
-## Task B — Route the FL save/restore boundary through `FLState`  ✓ CODE DONE 2026-07-07 (suite 419; **awaiting Herb launch-verify at B8**)
+## Task B — Route the FL save/restore boundary through `FLState`  ✓ DONE 2026-07-08 (suite 419; launch-verified — see B8)
+
+> **B8 launch-verify CONFIRMED 2026-07-08.** Herb confirmed FL image + rotation + channel-name
+> restore. The gate path was then verified against Herb's *real* saved session
+> (`data/targeting/sessions/Save_Session_21_Date_7_7_26.zip`): `fl_gates.json` was written with the
+> gate intact (save side proven by the artifact), and re-running the restore code
+> (`app_state.sanitize_gates`) on that file round-trips losslessly (restore side proven by
+> reproduction). Herb's "gate didn't save" observation was traced to a *pre-existing* gate-feature
+> gap — gates are keyed by the mutable channel-name string (saved key `"Live/Dead"` vs renamed
+> channel `"Live&Dead"`) so a renamed channel orphans its gate, and gates have no visible indicator.
+> NOT caused by this refactor. Follow-up: re-key gates by channel index (separate work).
 
 **Files:** Modify `src/napari_explorer.py` — save fl manifest (`~10628-10643`), gates key (`~10811`),
 default literals (`7540`, `11303`, `11386`), restore gates (`~11302-11305`), restore fl image

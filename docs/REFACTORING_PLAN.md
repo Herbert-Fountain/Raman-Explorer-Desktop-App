@@ -423,7 +423,10 @@ to the audit's extraction units.
     (rot % 4 + channel_names) and `fl_gates.json` (sanitized gates) — routed through FLState on save
     & restore; the 3 duplicated `{stack:None,rot:0,channels:[]}` default literals (7540/11303/11386)
     collapse to `FLState.new_state_dict()`. Suite 419. Model + serialization only; dict-view shim
-    DEFERRED as for DisplayState. **Awaiting a launch-verify** save/reopen.)*
+    DEFERRED as for DisplayState. **Launch-verified 2026-07-08** — FL image/rotation/channel-name by
+    Herb; the gate path proven against his real saved session (`fl_gates.json` written + restore
+    round-trips losslessly). Surfaced a pre-existing gate gap (name-keyed gates orphan on channel
+    rename; no gate indicator) → follow-up: re-key gates by channel index.)*
   - [ ] `AnalysisState` (the Raman payload; wrap `band_field`/`band_fill_rgba` behind `invalidate()`).
   - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
     highest-fan-in hubs — ~40 and ~50 read sites). **Introduce a single `SegmentationResult`
