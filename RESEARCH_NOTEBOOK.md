@@ -13,6 +13,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-08 — Single tested inverse for the stage-µm↔pixel overlay transform
+
+**Motivation.** After a targeting export, the app overlays each exported point back onto the
+brightfield image by mapping its stage coordinate (µm) to a BF pixel — the visual check that the
+calibration and target placement are correct. That inverse map was **reimplemented by hand at two
+separate places** (the export "Run" path and the point-list load/preview path) with identical
+algebra. Two hand-maintained copies of a scientifically load-bearing transform are a latent
+drift hazard: a future edit to one and not the other would silently misplace the overlay for one
+workflow only.
+
+**What was implemented.** A single pure function `registration.apply_inverse_similarity(t, pts)` —
+the exact inverse of the existing forward calibration `apply_similarity` — and both overlay sites
+now call it. The forward map is `stage = a·mirror(pixel) + b` (a complex scale+rotation, with an
+optional source-side mirror flip for opposite-handedness instruments); the inverse is
+`mirror(pixel) = (stage − b)/a` followed by un-mirroring. Because a mirror is its own inverse, the
+un-mirror reuses the *same* `_apply_flip` helper the forward fit uses, so there is now exactly one
+flip convention (`source_size` interpreted as numpy `(H, W)`) instead of two independent inline
+copies.
+
+**Methodological decisions (transform correctness / reproducibility).**
+- **Behaviour-preserving:** the two old closures already used this exact algebra and the same
+  `(H, W)` flip convention, so exported-overlay dot positions are unchanged — this is a
+  de-duplication that hardens the code, not a change to any computed coordinate.
+- **Now provably exact:** golden tests pin `apply_inverse_similarity` as the exact inverse of
+  `apply_similarity` — round-tripping stage→pixel→stage (and pixel→stage→pixel) to numerical
+  identity across every flip case (none / mirror-x / mirror-y) and a spread of rotation, scale, and
+  translation — plus a behaviour-lock reproducing the old closures' per-point formula and a guard
+  that a mirror flip without `source_size` raises rather than mis-transforming.
+- **Left untouched, flagged:** the *image*-warp routine `warp_image_into_target_frame` unpacks
+  `source_size` as `(W, H)` — the opposite order from `_apply_flip` and this inverse. That affects
+  only non-square images with a mirror flip and is a separate, previously-characterized item; it is
+  **not** the point-overlay path fixed here and was deliberately left for its own task so this
+  change stays behaviour-preserving.
+
+**Verification.** New golden tests in `src/test_registration.py` (exact-inverse both directions ×
+all flips; behaviour-lock vs the old closure; flip-requires-size guard); full suite green
+(443 → 446 passed, 10 skipped). GUI overlay rendering is exercised only by the offscreen-skipped
+dock tests, so the transform math itself is the golden-covered contract; a visual pass on a real
+export remains a nice-to-have.
+
+---
+
 ## 2026-07-07 — Excluding a cell removes its Raman from all analysis (post-acquisition, traceable)
 
 **Motivation.** A segmented artifact that had already been measured on the instrument could be

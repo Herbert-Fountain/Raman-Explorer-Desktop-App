@@ -328,10 +328,19 @@ to the audit's extraction units.
   `read → manifest/artifacts` equals a frozen golden (hash-stable npz, field-exact JSON). Locks the
   on-disk contract before E6 touches the serializer. *Risk:* medium (must capture a representative
   session).
-- [ ] **P1 · µm↔pixel inverse extraction.** Extract `_um_to_xy` (@10255 **and** @10388 — dedup the
-  two copies) → `landmark_fit.stage_um_to_pixel`; golden-test as exact inverse of
-  `registration.apply_similarity` (pixel→stage→pixel ≈ identity, all flip/rot cases). *Depends:* E2.
-  *Risk:* medium — scientifically load-bearing (overlay positions); the dedup is itself a bugfix.
+- [x] **P1 · µm↔pixel inverse extraction.** *(2026-07-08 — plan
+  `docs/superpowers/plans/2026-07-08-um-pixel-inverse-extraction.md`; notebook entry same date.)*
+  Extracted the stage-µm→pixel inverse (reimplemented identically at the two `_um_to_xy` closures,
+  the export "Run" path and the load/preview path) into a single pure
+  **`registration.apply_inverse_similarity(t, pts)`** — deviating from the suggested
+  `landmark_fit.stage_um_to_pixel` because the inverse of `apply_similarity` needs the
+  registration-private `_apply_flip` and belongs beside its forward twin (one flip convention,
+  `(H, W)`). Golden-tested as the exact inverse (pixel→stage→pixel ≈ identity, all flip/rot cases,
+  both directions) + a behaviour-lock vs the old closure formula. Both closures now call it;
+  behaviour-preserving (same algebra + `(H, W)` flip). Suite 443→446 passed, 10 skipped; commit
+  per task (A registration primitive / B napari dedup). **Note (separate, still open):**
+  `warp_image_into_target_frame` unpacks `source_size` as `(W, H)` — the previously-characterized
+  image-warp transposition — deliberately NOT touched here (different function, own task).
 - [ ] **P2 · `analysis_ingest` frozen-art golden.** Upgrade one test to a frozen `.npz` `art` from a
   fixed merged-npz input, pinning ids/wn/spectra/point_spectra/centroids/area/gate_group. Extend to
   a **full Group-Stats + Ask run on the fixture** (big-data ask), so the whole data path is pinned.
@@ -608,6 +617,15 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **P1 µm↔pixel inverse extraction + dedup DONE.** Phase-0 safety-net item, done after
+  the E11 shim as independent headless work (touches `registration.py` + two `napari_explorer.py`
+  closures only — no dependency on the still-unverified shim). Extracted the stage-µm→pixel inverse
+  (identically reimplemented at the two `_um_to_xy` closures) into one pure
+  `registration.apply_inverse_similarity`, reusing `_apply_flip` so mirror uses a single `(H, W)`
+  convention shared with the forward `apply_similarity`. Golden-tested as the exact inverse (both
+  directions, all flip/rot cases) + behaviour-locked vs the old closure formula. Behaviour-preserving
+  dedup; suite 443→446 passed, 10 skipped; commit per task + notebook entry. Left the separate
+  `warp_image_into_target_frame` `(W, H)` transposition untouched (flagged, own task).
 - 2026-07-08 — **E11 dict-view shim (the keystone) — headless-DONE, awaiting launch-verify.** Spec
   `docs/superpowers/specs/2026-07-08-typed-appstate-shim-design.md`, plan
   `docs/superpowers/plans/2026-07-08-typed-appstate-shim.md`. De-risked (as the FL sweep taught) by a
