@@ -590,13 +590,23 @@ to the audit's extraction units.
   injected; every one caught — the visible-before-place reorder initially slipped past a state assertion
   offscreen, so TC18 pins the call ORDER directly). Behaviour proven identical to the closures by a
   code-normalized diff vs `git HEAD`. main() now delegates to the class; suite 512→530.
-  **Remaining for E14 (the ModeRouter layer, builds on this core):** a declarative Mode registry
-  {name, action, kind=dock|central, docks, central_provider, enter_hooks, dirty_token}; data-driven
-  `_set_active_mode_style` (iterate name→action instead of 6 hardcoded setText lines — the map has the
-  exact label strings); the two dock lists; per-mode post-show hooks (reapply-orient via QTimer,
-  `_explore_source.autobuild`, deferred heavy-panel builds); the Results reuse-token cache. Two cheap
-  pure sub-extractions available: `_set_active_mode_style` and `_toggle_hidden_menus` (both QAction-only,
-  offscreen-testable). *Depends:* E13.
+  **APPSHELL SLICE DONE — `ModeStyler` + `toggle_hidden_menus` + `ModeRouter` (`src/app_shell.py`):**
+  built on the tested swapper. (a) `ModeStyler` — data-driven active-mode marker (name→action loop
+  replacing the 6 hardcoded setText ternaries); proven behaviourally identical to the original for all 8
+  active values × 6 labels. (b) `toggle_hidden_menus` — the File▸Show/Hide escape hatch, pure QAction
+  flip; identical for both start states (the print stays in the main() closure). (c) `ModeRouter` — a
+  name→enter dispatch registry owning the swapper + styler and tracking `current` mode (the seam E15's
+  canvas-click dispatcher keys off). Each mode's `enter` is the *verbatim* `_switch_to_*` closure — the
+  router does NOT impose a generic step order, because the modes have genuinely different sequences
+  (Analysis's lazy dock+`raise_`, Explore's `autobuild` after styling, Results' reuse-token cache), so a
+  one-template router would silently reorder coupled ops. Every dispatch entry point (6 menubar actions,
+  the `_safe_open_*` wrappers, startup landing, load-session) now goes through `switch(name)`; the CORE
+  `_switch_to_*` are registered (never the `_safe_open_*` wrappers — that would recurse). 10 offscreen
+  tests; adversarial review (call-site/recursion/ordering/faithfulness) clean; suite 530→540.
+  **Remaining for E14 (deferred — the coupled orchestration):** folding each `_switch_to_*` body itself
+  into a declarative Mode spec (kind=dock|central, docks, central_provider, enter_hooks) — this reorders
+  live-viewer/dock operations and is NOT offscreen-verifiable, so it's best done with interactive
+  verification, on top of this now-centralized dispatch. *Depends:* E13.
 - [ ] **E15 · `CanvasClickDispatcher`.** Extract `_on_plot_mouse_clicked` (@9262) into a dispatcher
   keyed by `state.mode`, with grouped per-mode handler sets. *Depends:* E11 (typed `mode`).
 
@@ -763,6 +773,26 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **E14 AppShell slice — `ModeStyler` + `toggle_hidden_menus` + `ModeRouter`
+  (`src/app_shell.py`).** Built the mode layer on top of the tested `CentralWidgetSwapper`, in
+  risk-tiered order. First the two pure, offscreen-testable pieces the swap map flagged as cheap wins:
+  `ModeStyler` (the active-mode menubar marker, now a data-driven name→action loop instead of 6
+  hardcoded `setText` ternaries) and `toggle_hidden_menus` (the legacy-menu escape hatch). Both proven
+  behaviourally identical to the originals by an exhaustive equivalence check (ModeStyler across all 8
+  active values × 6 labels; toggle across both start states). Then `ModeRouter` — a name→enter dispatch
+  registry that owns the swapper + styler and tracks the `current` mode. Deliberately NOT a generic
+  step-ordering router: the six `_switch_to_*` have genuinely different sequences (Analysis's lazy
+  dock+`raise_`, Explore's `autobuild` *after* styling, Results' reuse-token cache), so forcing one
+  template would silently reorder coupled live-viewer operations I can't GUI-verify. Instead each mode's
+  `enter` is the *verbatim* closure, and the router just looks it up, calls it, and records `current` —
+  behaviour-identical to a direct call. Wired every dispatch entry point (6 menubar actions, the
+  `_safe_open_*` wrappers, the startup landing, load-session) through `switch(name)`, registering the
+  CORE `_switch_to_*` (never the `_safe_open_*` wrappers, which call `switch` and would recurse).
+  Verified: 10 offscreen tests + an adversarial review (every `switch(name)` matches a `register(name)`;
+  no recursion; no use-before-construction; no dropped try/except; no bypassed callers) + the equivalence
+  checks. Suite 530→540. Deferred: folding each `_switch_to_*` body into a declarative Mode spec — that
+  reorders coupled dock/hook operations and needs interactive verification, so it sits on top of this
+  centralized dispatch rather than being forced now.
 - 2026-07-09 — **E14 FOUNDATION — `CentralWidgetSwapper` harness (built harness-first, per Herb).**
   Before starting E14, Herb asked for "a small harness around the swap logic first" — because the central
   swap machinery (`_stash`/`_show_central_override`/`_restore_napari_central` + `_central_swap` +

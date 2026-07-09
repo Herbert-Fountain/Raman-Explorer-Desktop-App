@@ -4981,19 +4981,11 @@ def main():
         _h.layout().addWidget(_make_analysis_panel(parent=_h))
 
     def _set_active_mode_style(active):
-        """Prepend a ● to the active menubar action. setFont(bold) is
-        unreliable on QMenuBar (system style overrides), so we mark the
-        active mode by mutating the label text instead — works everywhere.
-        The leading `&` preserves the Alt+S / Alt+A keyboard accelerator."""
-        _setup_action.setText("● &Setup" if active == "Setup" else "&Setup")
-        _analysis_action.setText("● &Analysis" if active == "Analysis" else "&Analysis")
-        _targeting_setup_action.setText(
-            "● &Targeting Setup" if active == "Targeting Setup" else "&Targeting Setup")
-        _explore_action.setText(
-            "● &Explore" if active == "Explore" else "&Explore")
-        _results_action.setText(
-            "● &Results" if active == "Results" else "&Results")
-        _help_action.setText("● &Help" if active == "Help" else "&Help")
+        """Thin delegator to ModeStyler (roadmap E14). setFont(bold) is unreliable on QMenuBar, so the
+        active mode is marked by prefixing a ● bullet to its label (the ``&`` preserves the Alt
+        accelerator). The styler is built once the six mode actions exist (just below); this closure
+        resolves it at call time."""
+        return _mode_styler.set_active(active)
 
     # E14 foundation: the central-widget swap machinery is now the CentralWidgetSwapper class
     # (src/central_swapper.py) — a verbatim lift, injected with the app's single live QMainWindow so it
@@ -5092,8 +5084,20 @@ def main():
         _menubar.addAction(_explore_action)
         _menubar.addAction(_results_action)
 
-    _setup_action.triggered.connect(_switch_to_setup)
-    _analysis_action.triggered.connect(_switch_to_analysis)
+    # E14: the active-mode menubar styling is now ModeStyler (src/app_shell.py); the
+    # _set_active_mode_style closure above delegates to it. Built here, once the six mode actions exist.
+    import app_shell as _ash
+    _mode_styler = _ash.ModeStyler([
+        ("Setup", _setup_action, "&Setup"),
+        ("Analysis", _analysis_action, "&Analysis"),
+        ("Targeting Setup", _targeting_setup_action, "&Targeting Setup"),
+        ("Explore", _explore_action, "&Explore"),
+        ("Results", _results_action, "&Results"),
+        ("Help", _help_action, "&Help"),
+    ])
+
+    _setup_action.triggered.connect(lambda: _mode_router.switch("Setup"))
+    _analysis_action.triggered.connect(lambda: _mode_router.switch("Analysis"))
 
     # Pre-warm the analysis imports (scikit-learn) in a background thread at
     # startup. The first time these are imported, Python does a few seconds of
@@ -5144,7 +5148,7 @@ def main():
             op()
 
     def _menu_load_session():
-        _switch_to_targeting_setup()         # build + show the panel, then load
+        _mode_router.switch("Targeting Setup")   # build + show the panel, then load
         op = _targeting_session_ops.get("load")
         if op:
             op()
@@ -5452,7 +5456,7 @@ def main():
         import traceback as _tb
         print("[Results] action triggered — switching to panel…", flush=True)
         try:
-            _switch_to_results()
+            _mode_router.switch("Results")
             print("[Results] switch call returned.", flush=True)
         except Exception as _exc:
             print(f"[Results] ERROR: {_exc}", flush=True)
@@ -5467,7 +5471,7 @@ def main():
         if _act.menu() and _act.text().replace("&", "").strip().lower() == "help":
             _napari_help_action = _act
             break
-    _help_action.triggered.connect(_switch_to_help)
+    _help_action.triggered.connect(lambda: _mode_router.switch("Help"))
     if _napari_help_action is not None:
         _menubar.insertAction(_napari_help_action, _help_action)
         _napari_help_action.setVisible(False)
@@ -5481,7 +5485,7 @@ def main():
         import traceback as _tb
         print("[Targeting Setup] action triggered — switching to panel…", flush=True)
         try:
-            _switch_to_targeting_setup()
+            _mode_router.switch("Targeting Setup")
             print("[Targeting Setup] switch call returned.", flush=True)
         except Exception as _exc:
             print(f"[Targeting Setup] ERROR: {_exc}", flush=True)
@@ -5491,7 +5495,7 @@ def main():
         import traceback as _tb
         print("[Explore] action triggered — switching to panel…", flush=True)
         try:
-            _switch_to_explore()
+            _mode_router.switch("Explore")
             print("[Explore] switch call returned.", flush=True)
         except Exception as _exc:
             print(f"[Explore] ERROR: {_exc}", flush=True)
@@ -5502,6 +5506,20 @@ def main():
     _targeting_setup_action.triggered.connect(_safe_open_targeting_setup)
     _explore_action.triggered.connect(_safe_open_explore)
     _results_action.triggered.connect(_safe_open_results)  # Results mode (after Explore)
+
+    # E14: centralized mode dispatch (src/app_shell.py). Each mode's enter is the verbatim _switch_to_*
+    # closure above; the router just looks it up, calls it, and records the current mode (the seam E15's
+    # canvas-click dispatcher keys off). ALL entry points below (menubar lambdas, the _safe_open_*
+    # wrappers, startup, load-session) dispatch through switch(), so `current` is always accurate.
+    # Registered with the CORE _switch_to_* — NEVER the _safe_open_* wrappers, which call router.switch
+    # and would otherwise recurse.
+    _mode_router = _ash.ModeRouter(swapper=_central_swapper, styler=_mode_styler)
+    _mode_router.register("Setup", _switch_to_setup)
+    _mode_router.register("Analysis", _switch_to_analysis)
+    _mode_router.register("Help", _switch_to_help)
+    _mode_router.register("Targeting Setup", _switch_to_targeting_setup)
+    _mode_router.register("Explore", _switch_to_explore)
+    _mode_router.register("Results", _switch_to_results)
 
     # Extend the selection-refresh cascade once more: after image / spectra /
     # scatter update, also re-style every live embedding scatter so selected
@@ -5568,11 +5586,7 @@ def main():
     # menu's prune-on-show (_prune_file_menu) keeps it visible.
     if _file_menu is not None and _hidden_menu_actions:
         def _toggle_hidden_menus():
-            _make_visible = not _hidden_menu_actions[0].isVisible()
-            for _act in _hidden_menu_actions:
-                _act.setVisible(_make_visible)
-            _unhide_act.setText(
-                "Hide Extra Menus" if _make_visible else "Show Hidden Menus")
+            _make_visible = _ash.toggle_hidden_menus(_hidden_menu_actions, _unhide_act)
             print(f"[menu-cleanup] legacy menus "
                   f"{'shown' if _make_visible else 'hidden'}.", flush=True)
         _unhide_sep = _file_menu.addSeparator()
@@ -5586,7 +5600,7 @@ def main():
 
     # Land on Targeting Setup at startup (instead of the default Setup view).
     try:
-        _switch_to_targeting_setup()
+        _mode_router.switch("Targeting Setup")
     except Exception as _exc:
         print(f"[startup] could not open Targeting Setup: {_exc}", flush=True)
 
