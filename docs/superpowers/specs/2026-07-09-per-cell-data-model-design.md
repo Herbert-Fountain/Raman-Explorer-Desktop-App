@@ -23,10 +23,12 @@ never re-plumb.**
 | `cell_id` | int | acquisition | segmentation label id |
 | `sub_idx` | int | `cell_sampling` | 0 = the centre/nucleus-proxy point |
 | `role` | enum | `cell_sampling` | `centre` \| `spoke_k` \| `axial_k` — stable within-cell direction label |
-| `xy` | float[2] | **actual measured** | source of truth / provenance — **never an ML input** (batch-varying) |
+| `xy` | float[2] | **actual measured (WITec, calibrated per acquisition)** | source of truth / provenance — **never an ML input** (batch-varying) |
 | `d1` | float | derived | distance to nucleus centre |
 | `d2` | float | derived | distance to boundary in the *opposite* direction |
-| `r_ella` | float | derived | `d1/(d1+d2)` ∈ [0,1]; 0 = nucleus centre, 1 = membrane (ELLA) |
+| `r_ella` | float | derived | `d1/(d1+d2)` ∈ [0,1]; 0 = nucleus centre, 1 = membrane (ELLA) — robust for ALL cell shapes |
+| `s_axial` | float | derived (skeleton) | arc-length position along the cell medial axis (0→1); meaningful for spindly cells |
+| `t_lateral` | float | derived (skeleton) | signed normalized lateral offset from the medial axis; PSICIC-style |
 | `region` | enum | `points_in_mask` | `nucleus` \| `cytoplasm` |
 | `dist_to_nucleus_edge` | float | derived | signed (− inside nucleus, + in cytoplasm) |
 | `fl_at_point` | {channel: float} | FL images | neighborhood-median FL at `xy`, per channel — the FL-gradient value |
@@ -99,7 +101,10 @@ For now these are typed structures inside `RamanDataset`; `from_art`/`as_art` re
 
 ## Non-goals / explicitly deferred
 
-- No angular/θ scalar committed now (unstable for round Huh7 cells — raw landmarks kept instead).
+- No *single fixed* angular/θ scalar (unstable for round cells). Instead the design is **morphology-
+  adaptive**: `d′₁` (radial, all shapes) + `(s_axial, t_lateral)` (medial-axis frame) are BOTH computed,
+  and per-cell **elongation** is the trust signal — so the one representation serves round Huh7 AND
+  spindly pHDFs (and other geometries). Raw landmarks kept for any further derivation.
 - No ML built now (baseline + fusion are a later phase; the model just makes their inputs available).
 - No full AnnData/zarr migration now (P2); the model is AnnData-*shaped* but implemented as typed structs.
 - EFD/Zernike morphometrics are extensible slots, not required in the first build.

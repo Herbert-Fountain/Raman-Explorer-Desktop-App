@@ -12,17 +12,21 @@ step; refuse-and-explain over silent failure. Tick `[ ]` → `[x]` as items land
 
 ## Phase 0 — prep + seams *(small, unblocks the rest)*
 
-- [ ] **Confirm the per-point position source.** Determine whether the WITec result export / SDK reports
-  the *actual measured* (x,y) per point, or only the commanded/planned position from `cell_sampling`.
-  Record the best-available position as `xy` and set a `pos_source` field (`measured` | `planned`).
-  Planned is our known-good fallback (it's what we command); actual is captured if exposed. *(Answers the
-  one open plumbing question from brainstorming.)*
+- [ ] **Wire the actual measured (x,y) as primary.** CONFIRMED (Herb): WITec reports the real per-point
+  position, calibrated before every acquisition — so capture that as `xy` (source of truth). Keep the
+  planned `cell_sampling` position only as a labeled degenerate fallback (`pos_source = measured |
+  planned`) for the rare case a measured position is missing.
 - [ ] **Create `src/cell_geometry.py`** (Qt-free) + `src/test_cell_geometry.py` skeletons.
 
 ## Phase A — the data model *(first build: model + provenance + derived scalars, per Herb)*
 
 - [ ] **A1 · Pure geometry functions in `cell_geometry.py`** (numpy only, unit-tested with planted refs):
   - `radial_ella(point_xy, nucleus_centroid, cell_mask) -> (d1, d2, r_ella)` — ELLA `d′₁ = d1/(d1+d2)`.
+  - `medial_axis_coords(point_xy, cell_mask) -> (s_axial, t_lateral)` — arc-length + signed lateral offset
+    from the cell skeleton; reuse `cell_sampling`'s skeleton/medial-axis + distance-transform machinery.
+    Store per-cell `elongation` as the trust signal (morphology-adaptive: robust for spindly pHDFs,
+    degenerate-but-harmless for round Huh7). Tests: a synthetic elongated mask (known axis) → monotone
+    `s_axial` along it; a disk → low elongation flag.
   - `region_and_nucleus_dist(point_xy, nucleus_mask) -> (region, signed_dist_to_edge)` — reuse
     `nucleus_seg.points_in_mask` + a distance transform.
   - `fl_at_point(point_xy, fl_images, k=3) -> {channel: median}` — neighborhood-median FL per channel.

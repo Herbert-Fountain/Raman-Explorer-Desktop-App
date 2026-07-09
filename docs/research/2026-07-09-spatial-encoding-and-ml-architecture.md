@@ -30,14 +30,17 @@ same nucleus-distance" ambiguity is *not* resolved by radius alone. Resolving it
 **medial-axis/skeleton axis or an angular coordinate**: PSICIC's pole-to-pole midline (long-axis
 position) + non-intersecting width lines (lateral position) form a pseudo-Cartesian intrinsic frame that
 carries direction. [PSICIC]
-- **Scope caveat (important for us):** PSICIC's two-pole/midline frame is designed for elongated/rod
-  cells and "would require modification for round cells lacking a clear major axis." Our Huh7 single
-  cells are roughly round → an angle-against-major-axis is unstable and would mostly be noise.
-- **Actionable:** store the raw landmarks (nucleus centroid, cell centroid, major axis + elongation) and
-  the sampling **spoke/role index** (a stable within-cell direction label our `cell_sampling` already
-  produces), and **defer** committing to a single angular scalar until it is shown to carry signal. This
-  keeps every directional encoding derivable later — including data-driven ones (e.g. direction along the
-  FL gradient).
+- **Scope caveat → morphology-adaptive design (we run BOTH geometries).** PSICIC's medial-axis frame is
+  built for elongated cells and "requires modification for round cells lacking a clear major axis." The
+  platform measures **both** roughly-round Huh7 **and** long/spindly primary human dermal fibroblasts
+  (pHDFs), so a single fixed convention is wrong.
+- **Actionable — compute both, weight by shape.** Compute for every point BOTH the always-robust radial
+  `d′₁` AND a medial-axis intrinsic frame `(s_axial, t_lateral)` — arc-length along the cell skeleton +
+  signed lateral offset, from the `cell_sampling` skeleton machinery — and store **elongation** (aspect
+  ratio) as the *trust signal*: the axial frame is meaningful for spindly cells (pHDFs) and degenerate
+  for round ones (Huh7), so downstream a model/analysis weights it by elongation. Also keep the raw
+  landmarks (nucleus + cell centroids, major/medial axis) so any other directional encoding — including
+  data-driven ones (e.g. along the FL gradient) — is derivable later. No single θ scalar is hard-committed.
 
 **Finding (high, 3-0).** Rotation/reflection-invariant morphology encodings come from either a learned
 **O(2)-invariant autoencoder (O2-VAE)** or engineered **rotation/resolution-invariant contour
@@ -83,11 +86,13 @@ biorxiv.org/content/10.64898/2026.02.26.708284v1.full]
 
 ## What this means for us (the recommendation)
 
-- **Per Raman point, store:** actual `xy` (source of truth, provenance only — never an ML input);
-  `d1`, `d2` → `d′₁` (ELLA radial, 0=nucleus centre → 1=membrane); `region` (nucleus|cytoplasm) +
-  signed `dist_to_nucleus_edge`; `fl_at_point[channel]` (neighborhood-median FL where the point was
-  taken); `focal_z`; sampling `role`/spoke index; and the raw landmarks needed to derive any directional
-  encoding later. Do **not** commit to a single angular θ scalar (unstable for round cells).
+- **Per Raman point, store:** actual measured `xy` (from WITec — calibrated per acquisition — source of
+  truth, provenance only, *never* an ML input); `d1`, `d2` → `d′₁` (ELLA radial, robust for all shapes);
+  `s_axial`, `t_lateral` (medial-axis intrinsic frame, meaningful for spindly cells); `region`
+  (nucleus|cytoplasm) + signed `dist_to_nucleus_edge`; `fl_at_point[channel]` (neighborhood-median FL);
+  `focal_z`; sampling `role`/spoke index; plus the raw landmarks. The directional frame is
+  morphology-adaptive — weighted by per-cell **elongation** — so the same representation serves round
+  (Huh7) and spindly (pHDF) cells; no single θ scalar is hard-committed.
 - **Per cell, store:** separate engineered morphometrics (area, aspect-ratio/elongation, solidity,
   circularity; EFD/Zernike extensible) — alongside, not baked into, the position fields.
 - **ML plan (not built now):** random-forest/gradient-boosting **spectrum-only** interpretable baseline
