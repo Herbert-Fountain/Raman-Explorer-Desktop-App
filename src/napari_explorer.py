@@ -11815,21 +11815,14 @@ def main():
                 _state["_blank_diag"] = "no blanks placed"
                 return []
             try:
-                from registration import apply_similarity as _apsimb
-                from targeting import TargetPoint as _TPb
+                import targeting as _tg
                 fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-                bpix = _np.array([[bx / fac, by / fac] for bx, by in bpx],
-                                 dtype=float)
-                bstg = _apsimb(cal_transform, bpix)
-                _state["_blank_diag"] = f"{len(bpx)} blanks"
-                import blank_ids as _bid_t   # stable ids so names match the band exports
-                _ids_t, _seq_t = _bid_t.synced(_state.get("blank_ids") or [], len(bpx),
-                                               int(_state.get("blank_seq", 0)))
+                targets, _ids_t, _seq_t = _tg.build_blank_targets(
+                    bpx, cal_transform, fac,
+                    _state.get("blank_ids") or [], int(_state.get("blank_seq", 0)))
                 _state["blank_ids"] = _ids_t; _state["blank_seq"] = _seq_t
-                return [_TPb(name=f"blank_{int(_ids_t[i]):03d}",
-                             x_um=float(bstg[i, 0]), y_um=float(bstg[i, 1]),
-                             kind="blank", source_label=0)
-                        for i in range(len(bpx))]
+                _state["_blank_diag"] = f"{len(bpx)} blanks"
+                return targets
             except Exception as _be:
                 import traceback as _tb; _tb.print_exc()
                 _state["_blank_diag"] = f"blank error: {_be}"

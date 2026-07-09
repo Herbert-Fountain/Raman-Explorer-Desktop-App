@@ -451,8 +451,16 @@ to the audit's extraction units.
   as harmless Qt plumbing. Suite unchanged (dead → no test touched them). **P3 (rendering-decision
   golden) is moot** — the arrays it would have pinned no longer exist; the live vector path's status
   logic is already tested via `cell_fill.py`.
-- [ ] **E8 · blank/band-plan pure logic.** Extract `_build_blank_targets` @11845, `_auto_pick_blanks`
-  @11812, `_compute_band_plan` → modules (mirror `blank_ids`). *Depends:* P4 goldens.
+- [x] **E8 · blank/band-plan pure logic.** *(2026-07-08.)* **Reframed:** the numerics these functions
+  targeted are ALREADY in sibling modules (`focal_bands.assign_bands`/`band_index_field`/
+  `bin_blanks_to_bands`, `blank_ids.synced/assign_fresh`, `targeting.pick_blank_pixels`,
+  `registration.apply_similarity`), so `_compute_band_plan` + `_auto_pick_blanks` are Qt/`_state`
+  orchestration glue with no clean pure core left to extract. The one genuine remaining pure core —
+  the **export blank-target definition** — was extracted: `targeting.build_blank_targets(blank_px,
+  cal_transform, fac, blank_ids, blank_seq) -> (targets, ids, seq)` (parallel to E1b's
+  `cells_inside_hull`), with `_build_blank_targets` now a thin `_state`-glue wrapper. 4 golden tests
+  (mapping/name/kind, fac scaling, empty no-op, id reuse). Behaviour-preserving; suite 488→492.
+  *(The `_compute_band_plan`/`_auto_pick_blanks` glue only decomposes further via the E13 class work.)*
 
 ### Phase 2 — Type the state  *(the master unblock for the class work)*
 
@@ -691,6 +699,13 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E8 blank/band-plan — export blank-target core extracted; E8 done.** Reframed like E7:
+  the numerics are already in sibling modules (focal_bands/blank_ids/targeting/registration), so
+  `_compute_band_plan`/`_auto_pick_blanks` are irreducible Qt/state glue. Extracted the one genuine
+  pure core — `targeting.build_blank_targets` (the export blank-target definition) — with the closure
+  now a thin `_state` wrapper. 4 golden tests; behaviour-preserving; suite 488→492. **Phase-1 leaf
+  track is now COMPLETE** (E1/E1b/E3/E4/E7/E8) — the safely-blind-extractable pure logic is all in
+  modules. Further `main()` decomposition = E13 (builders→classes), which needs GUI verification.
 - 2026-07-08 — **E12 typed bridge interfaces — Phase 2 (consumer migration) DONE; E12 complete.** All
   bridge-dict consumer reads migrated onto the typed facades: every `_explore_ops.get(name, …)()`
   (22 data-op + 5 autobuild + set_selection) → `_explore_source.*`; ~32 `_targeting_shared.get("state")`

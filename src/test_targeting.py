@@ -4,7 +4,7 @@ import pytest
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from targeting import TargetPoint, build_target_list
+from targeting import TargetPoint, build_target_list, build_blank_targets
 from landmark_fit import fit_pixel_to_stage
 
 
@@ -101,3 +101,38 @@ def test_target_names_alphanumeric():
     import re
     for t in targets:
         assert re.fullmatch(r'[A-Za-z0-9_]+', t.name), f"Bad name: {t.name!r}"
+
+
+# ---- build_blank_targets: the export blank-target definition (E8) ----
+
+def test_build_blank_targets_maps_names_and_kind():
+    cal = _identity_calibration()   # identity: stage == pixel
+    targets, ids, seq = build_blank_targets([(10.0, 20.0), (30.0, 40.0)],
+                                            cal.transform, 1.0, [], 0)
+    assert [t.kind for t in targets] == ["blank", "blank"]
+    assert targets[0].x_um == pytest.approx(10.0) and targets[0].y_um == pytest.approx(20.0)
+    assert targets[1].x_um == pytest.approx(30.0) and targets[1].y_um == pytest.approx(40.0)
+    assert all(t.source_label == 0 for t in targets)
+    assert len(ids) == 2 and seq == 2                       # two fresh ids assigned
+    assert targets[0].name == f"blank_{int(ids[0]):03d}"
+
+
+def test_build_blank_targets_respects_fac():
+    cal = _identity_calibration()
+    targets, ids, seq = build_blank_targets([(20.0, 40.0)], cal.transform, 2.0, [], 0)
+    assert targets[0].x_um == pytest.approx(10.0) and targets[0].y_um == pytest.approx(20.0)  # /fac
+
+
+def test_build_blank_targets_empty_is_noop():
+    cal = _identity_calibration()
+    targets, ids, seq = build_blank_targets([], cal.transform, 1.0, [5, 6], 7)
+    assert targets == [] and ids == [5, 6] and seq == 7         # unchanged
+
+
+def test_build_blank_targets_reuses_existing_ids():
+    cal = _identity_calibration()
+    targets, ids, seq = build_blank_targets([(1.0, 1.0), (2.0, 2.0)],
+                                            cal.transform, 1.0, [3], 4)
+    # first id kept (3); second freshly assigned as seq+1 (assign_fresh starts at seq+1)
+    assert ids[0] == 3 and ids[1] == 5 and seq == 5
+    assert targets[0].name == "blank_003"

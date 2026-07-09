@@ -255,3 +255,28 @@ def pick_blank_pixels(labels, roi_mask, blank_count, edge_margin_px=None):
     sel = order[keep]
     sel = sel[np.argsort(-cl[sel])][:int(blank_count)]    # best-clearance cells, capped
     return [(float(xs[i]), float(ys[i])) for i in sel]
+
+
+def build_blank_targets(blank_px, cal_transform, fac, blank_ids, blank_seq):
+    """Convert placed blank pixel positions to stage-coordinate blank ``TargetPoint``s for export.
+
+    ``blank_px`` = ``[(x, y), ...]`` in overview*``fac`` pixels (as placed in Targeting Setup);
+    ``cal_transform`` = the pixel→stage :class:`registration.Similarity`; ``fac`` = the overview
+    downsample factor; ``blank_ids`` / ``blank_seq`` = the current stable-id state, reconciled via
+    :func:`blank_ids.synced` so blank names match the per-band exports. Returns
+    ``(targets, new_blank_ids, new_blank_seq)``; empty ``blank_px`` → ``([], blank_ids, blank_seq)``
+    unchanged. Extracted from napari_explorer.main() (roadmap E8) — the pure export blank-target
+    definition (the Qt/``_state`` glue + diagnostics stay in the caller)."""
+    import blank_ids as _bid
+    ids = list(blank_ids or [])
+    seq = int(blank_seq or 0)
+    if not blank_px:
+        return [], ids, seq
+    bpix = np.array([[bx / fac, by / fac] for bx, by in blank_px], dtype=float)
+    bstg = apply_similarity(cal_transform, bpix)
+    ids, seq = _bid.synced(ids, len(blank_px), seq)
+    targets = [TargetPoint(name=f"blank_{int(ids[i]):03d}",
+                           x_um=float(bstg[i, 0]), y_um=float(bstg[i, 1]),
+                           kind="blank", source_label=0)
+               for i in range(len(blank_px))]
+    return targets, list(ids), int(seq)
