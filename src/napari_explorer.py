@@ -8186,12 +8186,7 @@ def main():
             cells = [c for c in cells_all if not c.get("excluded")]
             _hull = _lmk.convex_hull_polygon(_corner_pts())
             if _hull is not None and cells:
-                from matplotlib.path import Path as _HPath
-                _hp = _HPath([(float(v[0]), float(v[1])) for v in _hull])
-                _ins = _hp.contains_points(
-                    _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
-                                 dtype=float))
-                cells = [c for c, ok in zip(cells, _ins) if ok]
+                cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
             gates = (_state.get("fl") or {}).get("gates") or {}
             g_excl, g_targets = _flcx.resolve_gates(cells, gates)
             cells = [c for c in cells if c.get("id") not in g_excl]
@@ -11887,13 +11882,7 @@ def main():
             _n_out_hull = 0
             _hull = _lmk.convex_hull_polygon(_corner_pts())
             if _hull is not None and cells:
-                from matplotlib.path import Path as _HPath
-                _hp = _HPath([(float(v[0]), float(v[1])) for v in _hull])
-                _cxy = _np.array([[c["x"] / fac, c["y"] / fac] for c in cells],
-                                 dtype=float)
-                _ins = _hp.contains_points(_cxy)
-                _n_out_hull = int((~_ins).sum())
-                cells = [c for c, ok in zip(cells, _ins) if ok]
+                cells, _n_out_hull = _lmk.cells_inside_hull(cells, _hull, fac)
                 if not cells:
                     return ("ERROR: no cells fall inside the landmark convex "
                             "hull — add landmarks that enclose the cells.")

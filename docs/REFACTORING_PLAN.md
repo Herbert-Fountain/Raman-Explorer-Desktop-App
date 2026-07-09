@@ -398,12 +398,20 @@ to the audit's extraction units.
   **Pending: launch the app once** and confirm `logs/crash.log` still logs a "session start" (and a
   "session end (clean)" on normal close). *(Splash/`_t_mark`/`_force_utf8_stdio` left in place — a
   later E1b can move `_sample_points_for_cell` if desired.)*
-- [ ] **E1b · `cells_in_polygon(centroids, verts) -> set[int]`.** Extract the point-in-polygon
-  membership reimplemented 3× and **already inconsistent** (@707–708 region vs @1483–1492 scatter-
-  gate ANDs with `finite` vs the include path); replace all three sites. This is the exported-target
-  definition — small, safe, high value. *Depends:* a golden pinning each site's current output first
-  (the inconsistency means "current output" differs per site — capture each, then unify deliberately
-  and note the behaviour change if any). *Risk:* low-medium (it defines the target set).
+- [x] **E1b · point-in-polygon audit + export hull-filter dedup.** *(2026-07-08 — plan
+  `docs/superpowers/plans/2026-07-08-e1b-hull-filter-unify.md`.)* **Reframed after investigation:** the
+  audit's `cells_in_polygon` **already exists** (`fl_channels.py`, outline-aware) and is the unified
+  region/include gate (`:9482/:9487`) — the named goal was already done; the audit's "3 inconsistent
+  sites" (@707/@1483/include) are in the **legacy napari-canvas explorer** (Phase-9 delete). The other
+  live point-in-polygon uses are genuinely different and left alone (Explore scatter-ROI gate `:14217`,
+  click hit-tests `:9519`/`:11728`, a diagnostic dot-count). **The real remaining duplication — the
+  export hull-filter** (keep cells whose centroid is inside the landmark hull, the no-targets-beyond-
+  fiducials rule), copied identically at `:8189`/`:11890` — was extracted to
+  `landmarks.cells_inside_hull` and both copies replaced (guards kept → byte-identical control flow).
+  Behaviour-preserving (golden behaviour-lock + a focused adversarial review confirmed the exported
+  cell set is unchanged). Suite 460→464 passed, 10 skipped; commit per task. *(Minor follow-up: the
+  `:9519`/`:11728` point-in-cell hit-test is a second small duplication, left because `:9519` is
+  entangled with the nearest-centroid fallback.)*
 - [~] **E3 · `embedding_cache.py`.** *(2026-07-08 — plan
   `docs/superpowers/plans/2026-07-08-embedding-cache-extraction.md`; site-mapped by a subagent first.)*
   Extracted the near-pure embedding logic to `src/embedding_cache.py`: `data_fingerprint` (cache key),
@@ -641,6 +649,16 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E1b point-in-polygon audit + export hull-filter dedup DONE.** Investigation reframed
+  the milestone: `cells_in_polygon` already existed + unified the region gate (named goal pre-done);
+  the audit's "3 sites" are legacy-explorer (Phase 9). The real live duplication was the export
+  hull-filter (`:8189`/`:11890`, identical), extracted to `landmarks.cells_inside_hull` and both
+  copies replaced with guards kept (byte-identical control flow). Behaviour-preserving — golden
+  behaviour-lock + a focused adversarial review confirmed the exported cell set is unchanged (this is
+  export-critical and un-GUI-verified, so the review stood in for a human check). Semantically
+  different p-in-p uses (scatter-ROI gate, click hit-tests, diagnostic) left alone. Suite 460→464
+  passed, 10 skipped; one commit per task. Marked `[x]` (behaviour-preserving, no GUI behaviour to
+  verify).
 - 2026-07-08 — **E4 results_snapshot.py extraction — headless-DONE, awaiting launch-verify.** Second
   Phase-1 leaf this run. `_compute_results_snapshot`'s pure core (finite filter → PCA → KMeans(3) →
   snap dict) + `_results_snapshot_csv` extracted verbatim to `src/results_snapshot.py`; the closure
