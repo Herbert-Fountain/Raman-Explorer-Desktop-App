@@ -105,9 +105,11 @@ significant wavenumbers with no error and no log.
   closed: the polygon lasso + FL-threshold split now live in a pure, tested `gating.py`
   (`select_in_polygon` / `threshold_split`, 9 tests), delegated from `explore_window` with call sites
   unchanged. The other listed targets were already pure: clustering/PCA in the shared Results/Explore
-  builders; exclusion→ingest at the `analysis_ingest` choke-point (`excluded_ids`, tested). **Residual:**
-  `_gated_cells_for_banding` (band-export selection) is entangled with hull-clip + stage-transform
-  orchestration — tracked under Phase B1 decomposition, not left as untested inline science.
+  builders; exclusion→ingest at the `analysis_ingest` choke-point (`excluded_ids`, tested). **Band-export
+  selection** (`_gated_cells_for_banding`) was checked and is NOT inline science — every scientific piece
+  it uses is already pure (`fl_channels.resolve_gates`/`cap_gate_targets`, `landmarks.cells_inside_hull`,
+  `registration.apply_similarity`); the closure is orchestration glue, so it belongs to the B2
+  decomposition (closure→method), not P0-3. The P0-3 risk (untested science in closures) is fully closed.
 - [ ] **Commit a tiny synthetic session fixture (a few cells, downsampled images) + wire `RAMAN_GUI_GOLDEN`
   into CI; add 2–3 interaction scenarios pinning downstream values.** *(M · high)* e.g. gate slider →
   selection count; segment → exclude → ingest count. Today the safety net runs only on Herb's machine.
