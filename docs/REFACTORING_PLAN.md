@@ -865,6 +865,18 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **Adversarial review of E11-tail + E18 (5-lens fan-out → 3-vote refutation panel).**
+  Multi-agent review workflow over both changes: 5 independent finder lenses (E18 async-correctness,
+  E18 concurrency/data-race, E11 routing-semantics across all of `src/`, E11 mosaic-default/session
+  round-trip, tests+claim-accuracy), each raw finding then judged by a 3-vote refute-by-default panel
+  (majority-real to survive). **4 of 5 lenses found zero defects** — the async-supersede's generation
+  guard, the "race-free by construction" claim, the ~90-site routing semantic shifts (KeyError→None /
+  always-present / setdefault / iteration), and the `default_factory=list` + zip round-trip were all
+  probed and refuted. **One minor docs-only finding survived (3/3):** the `AppState` class docstring's
+  fall-through example list still named `mosaic_cells`/"image arrays" as `_extra` keys after routing
+  moved them — fixed (swapped to genuinely-unrouted `fl`/`stitch`/`landmarks`/`view_*` examples). This
+  closes the E1–E18 core refactor backbone with an independent-verification capstone.
+
 - 2026-07-09 — **E18 — killed the `sync=True` `processEvents` spin-wait (build-generation
   supersede).** The roadmap's "sharpest re-entrancy hazard": `_build_from_band_results(sync=True)`, when
   an async build was mid-flight, pumped `QApplication.processEvents()` + `time.sleep(0.005)` up to 4000×
