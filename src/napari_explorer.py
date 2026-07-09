@@ -2538,12 +2538,11 @@ def main():
     # on the image immediately without first selecting the layer.
     _activate_cells_layer()
 
-    # ===== Analysis: single tabbed window, opened from a menubar action ===
-    # Top-level menubar entry behaves like a button (no dropdown) — single
-    # click opens the Analysis window containing PCA / Heatmap tabs.
-    from qtpy.QtWidgets import QMainWindow, QTabWidget
-
-    _analysis_windows = []   # keep refs alive — Qt GCs unreferenced windows
+    # ===== Shared analysis-panel builders ================================
+    # PCA / Clustering / Heatmap / Group-Stats / Ask tab builders, shared by the
+    # live Results mode (see _make_analysis_panel below). These were also the
+    # content of the old hidden Analysis dock mode, now removed.
+    from qtpy.QtWidgets import QTabWidget
 
     # ----- Shared helpers for Clustering sub-tabs -------------------------
     def _placeholder(msg):
@@ -4968,36 +4967,6 @@ def main():
         """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
         return _analysis_panel.build(ctx, parent)
 
-    _analysis_holder = {"holder": None, "built": False}
-
-    def _ensure_analysis_dock():
-        """Create the Analysis dock *shell* (an empty docked holder). Called
-        once at startup while the main window is still hidden, so the
-        add_dock_widget() doesn't flash as a floating window the first time
-        the user switches to Analysis. The heavy clustering/heatmap content is
-        built lazily on first entry (see _populate_analysis_dock)."""
-        if _analysis_windows:
-            return _analysis_windows[0]
-        holder = QWidget()
-        _hl = QVBoxLayout(holder)
-        _hl.setContentsMargins(0, 0, 0, 0)
-        holder.setMinimumWidth(720)
-        dock = viewer.window.add_dock_widget(
-            holder, area="right", name="Analysis",
-        )
-        _analysis_holder["holder"] = holder
-        _analysis_windows.append(dock)
-        return dock
-
-    def _populate_analysis_dock():
-        """Build the clustering/heatmap panel into the dock shell on first
-        entry — keeps cold start fast for users who never open Analysis."""
-        if _analysis_holder["built"]:
-            return
-        _analysis_holder["built"] = True
-        _h = _analysis_holder["holder"]
-        _h.layout().addWidget(_make_analysis_panel(parent=_h))
-
     def _set_active_mode_style(active):
         """Thin delegator to ModeStyler (roadmap E14). setFont(bold) is unreliable on QMenuBar, so the
         active mode is marked by prefixing a ● bullet to its label (the ``&`` preserves the Alt
@@ -5033,8 +5002,6 @@ def main():
 
     def _switch_to_help():
         for d in _setup_docks:
-            d.setVisible(False)
-        for d in _analysis_windows:
             d.setVisible(False)
         if _help_holder["widget"] is None:
             _help_holder["widget"] = _build_help_widget()
@@ -5245,8 +5212,6 @@ def main():
     def _switch_to_targeting_setup():
         for d in _setup_docks:
             d.setVisible(False)
-        for d in _analysis_windows:
-            d.setVisible(False)
         central = _open_targeting_setup_window()   # builds + registers on first call
         _show_central_override(central)
         # Re-apply the view orientation: the reparent/re-show resets the viewport
@@ -5260,8 +5225,6 @@ def main():
 
     def _switch_to_explore():
         for d in _setup_docks:
-            d.setVisible(False)
-        for d in _analysis_windows:
             d.setVisible(False)
         central = _open_explore_window()           # builds on first call
         _show_central_override(central)
@@ -5387,8 +5350,6 @@ def main():
 
     def _switch_to_results():
         for d in _setup_docks:
-            d.setVisible(False)
-        for d in _analysis_windows:
             d.setVisible(False)
         # Results reads the Explore tab's `art`; make sure it's built first.
         # sync=True so a just-loaded band is fully processed before Results builds.
