@@ -629,8 +629,15 @@ to the audit's extraction units.
 
 ### Phase 4 — Session I/O hardening  *(depends: E11, E13)*
 
-- [ ] **E6 · `session_io.py`.** Extract `_write_session_zip`/`_read_session` and the produce/decode
-  helpers. *Depends:* P0 golden. *Risk:* high (data integrity).
+- [x] **E6 · `session_io.py`. DONE** *(2026-07-09.)* Extracted the two Qt-free halves — `_write_session_zip`
+  (1 capture: `_np`) and `_read_session` (5 captures: `_np` + 4 helper closures injected as kwargs) — from
+  `targeting_window.py` into `src/session_io.py`, verbatim. `symtable` gave the exact capture surface; the
+  indent-12→4 dedent was **byte-verified** (re-indent == original), so the moved ~500 lines are
+  byte-identical; thin delegators keep both call sites unchanged. `test_session_io.py` (4): module
+  contract + a real read of a minimal session zip (manifest + labels decoded through the real path, the
+  injected BF decoder invoked, missing optionals graceful). targeting-panel build test still passes; suite
+  562→566. The full write→read round-trip over a real BF bundle is P0 (next). *Risk was high (data
+  integrity) — mitigated by byte-identity + injected deps + the read test.*
 - [ ] **Schema versioning.** `_SESSION_SCHEMA_VERSION = 3` is **written but never read.** Add a
   `schema_version` **read** + an explicit migration-dispatch chain before any artifact-*layout*
   change; keep presence-checks for additive files. *Depends:* E6.
