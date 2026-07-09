@@ -359,9 +359,11 @@ to the audit's extraction units.
   `params["preprocessing"] = preprocessor_from_config(cfg).get_params()` via a small tested `provenance.py`;
   Group-Stats also records the co-primary raw-arm note + the per-variant preprocessing behind the
   sensitivity agreement. Methods scope = maximal provenance (base preprocessed arm + raw note + variant
-  params). Incidental finding: the `poly+L2` sensitivity variant uses `baseline_method="poly"` (not a
-  supported method) so it's silently dropped — sensitivity has been on 2 variants, not 3 (flagged, not
-  fixed here). `test_provenance.py` (7); notebook entry added; suite 548→555. *(Original diagnosis:)*
+  params). **Also fixed (surfaced by this work):** the `poly+L2` sensitivity variant used
+  `baseline_method="poly"` (not a supported method) so it was silently dropped — the sensitivity had run
+  on 2 variants, not 3. Changed to `imodpoly` (per Herb), verified to construct + fit/transform, so a
+  genuine third polynomial-baseline arm now runs. `test_provenance.py` (7); notebook entry added; suite
+  548→555. *(Original diagnosis:)*
   Saved Group-Stats (`_save` @~4037) + all three Ask (`_ask_save` @~4701, ~4743, ~4768) stamps omit
   the preprocessing config that determines which wavenumbers are significant, so a saved result is
   **not reproducible from its own stamp** (feeds paper methods). `cfg` is in scope in each builder

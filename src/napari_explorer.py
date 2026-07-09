@@ -3707,7 +3707,7 @@ def main():
                         normalize_enabled=_nz, norm_method="l2")
                 return _f
             cand = [("arpls+L2", mk("arpls", True)), ("arpls, no-L2", mk("arpls", False)),
-                    ("poly+L2", mk("poly", True))]
+                    ("imodpoly+L2", mk("imodpoly", True))]   # was "poly" (unsupported → silently dropped)
             ok = []
             for nm, f in cand:                     # keep only variants that construct
                 try:

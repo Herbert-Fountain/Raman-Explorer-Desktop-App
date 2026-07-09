@@ -41,12 +41,16 @@ This is the maximal-provenance choice: recording more is strictly safer for repr
 value is read from the real config (nothing fabricated). The saved-result JSON shape gains these
 additive fields; nothing existing changed.
 
-*Incidental finding.* The Group Stats sensitivity variant list includes a `"poly+L2"` entry built with
-`baseline_method="poly"`, which is **not** a supported method (valid: airpls/arpls/asls/aspls/imodpoly/
-modpoly). `_variant_factories` wraps construction in try/except, so that variant is **silently dropped**
-— the sensitivity analysis has been running on 2 variants (arpls+L2, arpls no-L2), not 3. The new
-provenance faithfully records only the variants that ran, so this is now visible in the stamp. Flagged
-for a separate decision (likely `poly` → `modpoly`).
+*Incidental finding — now fixed (affects the quantitative sensitivity analysis).* The Group Stats
+sensitivity variant list included a `"poly+L2"` entry built with `baseline_method="poly"`, which is
+**not** a supported method (valid: airpls/arpls/asls/aspls/imodpoly/modpoly). `_variant_factories` wraps
+construction in try/except, so that variant was **silently dropped** — the preprocessing sensitivity
+analysis had been running on only 2 variants (arpls+L2, arpls no-L2), not the 3 it appeared to. Per
+Herb's decision the third variant was changed to **`imodpoly`** (Improved Modified Polynomial,
+`"imodpoly+L2"`), chosen for robustness; verified to construct **and** fit/transform cleanly on a
+synthetic spectrum (finite output), so it is not dropped and the sensitivity now runs a genuine third
+polynomial-baseline arm. The provenance change above also makes the actual variant set visible in every
+saved stamp, so a silent drop like this would be caught in future.
 
 **Verification.** `src/test_provenance.py` (7 tests) pins the helpers: params reflect the cfg, the full
 param set is recorded, JSON-serializable, defaults for empty cfg, per-variant capture, and best-effort
