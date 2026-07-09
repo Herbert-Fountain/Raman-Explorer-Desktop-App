@@ -3890,6 +3890,7 @@ def main():
 
         def _save(*_a):
             import datetime as _dt, os as _os_gs
+            import provenance as _prov
             pay = _last["payload"]
             if pay is None:
                 return
@@ -3910,7 +3911,8 @@ def main():
                 "p_raw": np.asarray(res.p_raw).tolist(),
                 "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
                 "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
-                "params": {"grouping": pay["grouping"], "group_a": pay["group_a"],
+                "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                           "grouping": pay["grouping"], "group_a": pay["group_a"],
                            "group_b": pay["group_b"], "correction": pay["corr"],
                            "n_perm": pay["n_perm"], "alpha": pay["alpha"],
                            "n_a": res.n_a, "n_b": res.n_b,
@@ -3933,9 +3935,13 @@ def main():
                     "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
                     "fwer_threshold": float(_res_raw.fwer_threshold),
                 }
+                payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
             if pay["sens"] is not None:
                 payload["sensitivity_agreement"] = \
                     np.asarray(pay["sens"]["agreement"]).astype(int).tolist()
+                # Per-variant preprocessing behind the sensitivity agreement (arpls+L2 / arpls no-L2 /
+                # poly+L2 that construct), so the sensitivity arm is reproducible too.
+                payload["sensitivity_variants"] = _prov.variant_preprocessing(_variant_factories)
             _st = _targeting_bridge.state
             if _st is not None:
                 _st["group_stats_result"] = payload   # bundled into the next session save
@@ -4553,6 +4559,7 @@ def main():
             same co-primary preprocessed + raw payload structure. Handles both the
             Compare (delta / mean_B-mean_A) and Correlate (Spearman ρ) templates."""
             import datetime as _dt, os as _os_ask
+            import provenance as _prov
             pay = _last["payload"]
             if pay is None:
                 return
@@ -4575,7 +4582,8 @@ def main():
                     "p_raw": np.asarray(res.p_raw).tolist(),
                     "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
                     "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
-                    "params": {"correction": pay["corr"], "n_perm": pay["n_perm"],
+                    "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                               "correction": pay["corr"], "n_perm": pay["n_perm"],
                                "alpha": pay["alpha"], "n": res.n,
                                "fwer_threshold": float(res.fwer_threshold),
                                "test": "per-wavenumber Spearman ρ; permutation-only "
@@ -4598,6 +4606,7 @@ def main():
                         "n": _res_raw.n,
                         "fwer_threshold": float(_res_raw.fwer_threshold),
                     }
+                    payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
                 _targeting_shared.setdefault("state", {})
                 _st = _targeting_bridge.state
                 _st.setdefault("ask_results", []).append(payload)
@@ -4613,7 +4622,8 @@ def main():
                     "p_raw": np.asarray(res.p_raw).tolist(),
                     "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
                     "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
-                    "params": {"correction": pay["corr"], "n_perm": pay["n_perm"],
+                    "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                               "correction": pay["corr"], "n_perm": pay["n_perm"],
                                "alpha": pay["alpha"],
                                "n_paired_cells": pay["counts"]["n_paired_cells"],
                                "n_excluded_cells": pay["counts"]["n_excluded_cells"],
@@ -4643,7 +4653,8 @@ def main():
                 "p_raw": np.asarray(res.p_raw).tolist(),
                 "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
                 "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
-                "params": {"correction": pay["corr"], "n_perm": pay["n_perm"],
+                "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                           "correction": pay["corr"], "n_perm": pay["n_perm"],
                            "alpha": pay["alpha"], "n_a": res.n_a, "n_b": res.n_b,
                            "fwer_threshold": float(res.fwer_threshold),
                            "test": "two-tailed permutation (without replacement); "
@@ -4665,6 +4676,7 @@ def main():
                     "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
                     "fwer_threshold": float(_res_raw.fwer_threshold),
                 }
+                payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
             _targeting_shared.setdefault("state", {})
             _st = _targeting_bridge.state
             _st.setdefault("ask_results", []).append(payload)

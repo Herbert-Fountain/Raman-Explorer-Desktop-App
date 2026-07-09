@@ -13,6 +13,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Saved analysis results now record their preprocessing provenance
+
+**Motivation.** A correctness audit (roadmap §3.3) flagged the one *confirmed live* reproducibility
+gap: every saved statistical result — Group Stats and all three Ask templates (compare groups,
+correlate, nuclear-vs-cytoplasm) — stamped the grouping, correction, `n_perm`, `alpha`, and git commit,
+but **not** the preprocessing configuration that produced the spectra. Since baseline method/λ, crop
+range, Savitzky–Golay window, and normalization directly determine *which wavenumbers come out
+significant*, a saved result was **not reproducible from its own stamp** — a real problem because these
+stamps feed the methods section of the paper.
+
+**What was implemented.** A small, tested `provenance.py` builds the preprocessing provenance from the
+app config (`preprocessing_params(cfg)` = `preprocessor_from_config(cfg).get_params()`), and all four
+save stamps now record it under `params["preprocessing"]`. The stored config is the full preprocessing
+parameter set (despike, crop, baseline method/λ/poly-order/asls-p, SG window/polyorder, normalization),
+i.e. everything that fixes the significant-band result.
+
+**Methodological decisions (this touches the quantitative provenance).** The analysis is run under the
+**RAW + PREPROCESSED co-primary** methodology, and Group Stats additionally runs a *preprocessing
+sensitivity analysis* across variants. To make each arm reproducible, the stamp records all three:
+- the **base-cfg preprocessing** for the PREPROCESSED (primary) arm — recorded on every stamp;
+- a **`RAW_ARM_NOTE`** ("none — raw intensities") on each co-primary `raw` block, since that arm uses no
+  preprocessing;
+- the **per-variant preprocessing** behind Group Stats' sensitivity agreement
+  (`sensitivity_variants`), one entry per variant that actually constructs.
+This is the maximal-provenance choice: recording more is strictly safer for reproducibility, and every
+value is read from the real config (nothing fabricated). The saved-result JSON shape gains these
+additive fields; nothing existing changed.
+
+*Incidental finding.* The Group Stats sensitivity variant list includes a `"poly+L2"` entry built with
+`baseline_method="poly"`, which is **not** a supported method (valid: airpls/arpls/asls/aspls/imodpoly/
+modpoly). `_variant_factories` wraps construction in try/except, so that variant is **silently dropped**
+— the sensitivity analysis has been running on 2 variants (arpls+L2, arpls no-L2), not 3. The new
+provenance faithfully records only the variants that ran, so this is now visible in the stamp. Flagged
+for a separate decision (likely `poly` → `modpoly`).
+
+**Verification.** `src/test_provenance.py` (7 tests) pins the helpers: params reflect the cfg, the full
+param set is recorded, JSON-serializable, defaults for empty cfg, per-variant capture, and best-effort
+tolerance of a failing variant. Wiring confirmed at all four stamps (grep: 4× `preprocessing_params`,
+3× `RAW_ARM_NOTE` — nuclear/cytoplasm has no raw block —, 1× `sensitivity_variants`). Ran against the
+real `configs/config.yaml` to confirm the stamp now carries meaningful values (arpls, λ=1e6, crop
+370–3100, SG window 9, L2). Full suite 548→555 passed.
+
+---
+
 ## 2026-07-08 — Two FL/analysis data-integrity fixes (channel name-collision + stale cache token)
 
 **Motivation.** Mapping the analysis `art` dict (for the RamanDataset work) surfaced two real

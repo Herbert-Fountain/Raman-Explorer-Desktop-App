@@ -354,7 +354,14 @@ to the audit's extraction units.
 - [ ] **P5 · Re-segment consistency golden.** Load a fixture session → re-segment → assert scatter/
   gate/group/selection stay consistent (this exercises the `_do_resegment` `nonlocal` cluster that
   no current test touches, and must pass before any downstream extraction). *Risk:* medium.
-- [ ] **Quick win · Preprocessing params in result provenance** *(the one CONFIRMED live bug — §3.3)*.
+- [x] **Quick win · Preprocessing params in result provenance** *(the one CONFIRMED live bug — §3.3)*.
+  **DONE 2026-07-09.** All four save stamps (Group-Stats `_save` + the three Ask templates) now record
+  `params["preprocessing"] = preprocessor_from_config(cfg).get_params()` via a small tested `provenance.py`;
+  Group-Stats also records the co-primary raw-arm note + the per-variant preprocessing behind the
+  sensitivity agreement. Methods scope = maximal provenance (base preprocessed arm + raw note + variant
+  params). Incidental finding: the `poly+L2` sensitivity variant uses `baseline_method="poly"` (not a
+  supported method) so it's silently dropped — sensitivity has been on 2 variants, not 3 (flagged, not
+  fixed here). `test_provenance.py` (7); notebook entry added; suite 548→555. *(Original diagnosis:)*
   Saved Group-Stats (`_save` @~4037) + all three Ask (`_ask_save` @~4701, ~4743, ~4768) stamps omit
   the preprocessing config that determines which wavenumbers are significant, so a saved result is
   **not reproducible from its own stamp** (feeds paper methods). `cfg` is in scope in each builder
