@@ -124,6 +124,27 @@ def test_read_session_warns_on_newer_schema(tmp_path):
     assert any("newer than this app" in w for w in bundle["warnings"])   # forward-incompat flagged
 
 
+def test_read_session_records_a_corrupt_optional_field_as_skipped(tmp_path):
+    # A present-but-undecodable optional dataset must be recorded in bundle["skipped"] (surfaced to the
+    # user), not silently dropped.
+    zp = tmp_path / "corrupt.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"X")
+        z.writestr("labels.npz", b"NOT-A-VALID-NPZ")     # np.load will raise → skipped
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["labels"] is None
+    assert any("labels" in s for s in bundle["skipped"])
+
+
+def test_read_session_clean_load_skips_nothing(tmp_path):
+    zp = tmp_path / "clean.zip"
+    _minimal_session_zip(zp, labels=np.array([[0, 1], [1, 0]], dtype=np.int32))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["skipped"] == []
+
+
 def test_read_session_without_labels_is_fine(tmp_path):
     zp = tmp_path / "s2.zip"
     _minimal_session_zip(zp, labels=None)

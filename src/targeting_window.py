@@ -5431,10 +5431,15 @@ class TargetingWindow:
             manifest = bundle["manifest"]; names = bundle["names"]
             path = bundle["path"]
 
-            # Surface any load warnings session_io accumulated (e.g. a forward-incompatible schema
-            # version) rather than failing silently, so the user knows something may be incomplete.
+            # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
+            # schema version, or an optional dataset that failed to decode) rather than failing silently,
+            # so the user knows the session loaded but something may be incomplete.
             for _w in bundle.get("warnings", []):
                 _log(_w, color="orange")
+            _skipped = bundle.get("skipped", [])
+            if _skipped:
+                _log("Session loaded, but these could not be restored: "
+                     + ", ".join(_skipped), color="orange")
 
             # 1. BF (resets corners + view + invalidates FL, like a fresh load).
             _apply_bf_loaded(bundle["bf"])

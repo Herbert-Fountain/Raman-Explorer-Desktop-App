@@ -377,11 +377,13 @@ to the audit's extraction units.
   note for the raw arm. Record enough that a reader can reproduce the exact significant bands.
   **Add a `RESEARCH_NOTEBOOK.md` entry** (quantitative-provenance change). *Depends:* the methods
   decision above. *Risk:* low (additive metadata; changes the saved-result JSON shape).
-- [ ] **Quick win · Surface skipped session fields.** In `_read_session`/`_apply_session`, accumulate
-  the names of optional fields whose read try/except fired and emit one orange
-  `_log("⚠ N field(s) could not be restored: …")` after "✓ Loaded session" — so a corrupt/schema-
-  drifted partial load is visible in the GUI (today it only `print`s to a console the scientist
-  isn't watching). Keeps the intentional don't-abort resilience. *Depends:* none. *Risk:* low.
+- [x] **Quick win · Surface skipped session fields. DONE** *(2026-07-09.)* `session_io.read_session` now
+  accumulates every optional field whose read try/except fired into `bundle["skipped"]` (all 18 read-side
+  datasets — labels, masks, band results, FL image, cells, gates, polys, blanks, layer display, scale
+  bar, …), and `_apply_session` emits one orange `_log("Session loaded, but these could not be restored:
+  …")`. So a corrupt / schema-drifted partial load is now visible in the GUI, not just a console `print`
+  the scientist isn't watching. Keeps the don't-abort resilience. 2 tests (corrupt labels → skipped;
+  clean load → nothing skipped). Suite→574.
 - [ ] **Coverage-first for scientific leaves** *(parallel track, independent of the Qt work):*
   - [x] `test_preprocess.py` — despike / baseline / normalize (these set reported intensities).
     *(2026-07-07 — 17 tests: Whitaker-Hayes despike math, crop/fit validation, the full

@@ -236,7 +236,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
     safe on a worker thread (no Qt, no _state mutation)."""
     import json as _json, os as _os, io as _io
     import zipfile as _zip, tempfile as _tf
-    bundle = {"path": path, "warnings": []}
+    bundle = {"path": path, "warnings": [], "skipped": []}
     with _zip.ZipFile(path, "r") as z:
         names = set(z.namelist())
         bundle["names"] = names
@@ -304,6 +304,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 with _io.BytesIO(z.read("labels.npz")) as _buf:
                     bundle["labels"] = _np.load(_buf)["labels"]
             except Exception as _e:
+                bundle["skipped"].append("labels (segmentation)")
                 print(f"[session] labels read skipped: {_e}", flush=True)
 
         # Nucleus mask (optional).
@@ -313,6 +314,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 with _io.BytesIO(z.read("nucleus_mask.npz")) as _nbuf:
                     bundle["nucleus_mask"] = _np.load(_nbuf)["nucleus_mask"]
             except Exception as _ne:
+                bundle["skipped"].append("nucleus mask")
                 print(f"[session] nucleus_mask read skipped: {_ne}",
                       flush=True)
         bundle["nucleus_manual_mask"] = None
@@ -322,6 +324,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                     bundle["nucleus_manual_mask"] = _np.load(
                         _mbuf)["nucleus_manual_mask"]
             except Exception as _me:
+                bundle["skipped"].append("hand-drawn nucleus mask")
                 print(f"[session] nucleus_manual_mask read skipped: {_me}",
                       flush=True)
 
@@ -353,6 +356,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 with open(_rcp, "wb") as _rf:
                     _rf.write(z.read("results_embeddings.npz"))
             except Exception as _re:
+                bundle["skipped"].append("results embedding cache")
                 print(f"[session] results cache restore skipped: {_re}",
                       flush=True)
 
@@ -366,6 +370,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 _tmpbr.write(z.read("band_results.npz")); _tmpbr.close()
                 bundle["band_results_npz_path"] = _tmpbr.name
             except Exception as _bre:
+                bundle["skipped"].append("band results (Raman spectra)")
                 print(f"[session] band-results extract skipped: {_bre}",
                       flush=True)
 
@@ -392,6 +397,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                             int(_k): tuple(_v)
                             for _k, _v in _sj["positions"].items()})
                     except Exception as _pe:
+                        bundle["skipped"].append("refined positions")
                         print(f"[session] refined positions skip: {_pe}",
                               flush=True)
                 bundle["stitch"] = {
@@ -406,6 +412,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 }
                 bundle["stitch_ntiles"] = len(_tnames)
             except Exception as _se:
+                bundle["skipped"].append("stitch")
                 print(f"[session] stitch restore skipped: {_se}", flush=True)
 
         # Full-mosaic segmentation cells (optional).
@@ -449,6 +456,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["cells"] = [_row_to_cell(i, r)
                                    for i, r in enumerate(_rows)]
             except Exception as _ce:
+                bundle["skipped"].append("cells")
                 print(f"[session] cells parse skipped: {_ce}", flush=True)
 
         # Gates / region polys / blank spots (small JSON).
@@ -457,6 +465,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
             try:
                 bundle["gates"] = _json.loads(z.read("fl_gates.json").decode())
             except Exception as _ge:
+                bundle["skipped"].append("fl gates")
                 print(f"[session] fl gates parse skipped: {_ge}", flush=True)
         bundle["region_polys"] = None
         if "region_polys.json" in names:
@@ -464,6 +473,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["region_polys"] = _json.loads(
                     z.read("region_polys.json").decode())
             except Exception as _rpe:
+                bundle["skipped"].append("region polys")
                 print(f"[session] region polys parse skipped: {_rpe}",
                       flush=True)
         bundle["include_polys"] = None
@@ -472,6 +482,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["include_polys"] = _json.loads(
                     z.read("include_polys.json").decode())
             except Exception as _ipe:
+                bundle["skipped"].append("include polys")
                 print(f"[session] include polys parse skipped: {_ipe}",
                       flush=True)
         bundle["blank_px"] = None
@@ -481,6 +492,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                     (float(p[0]), float(p[1])) for p in
                     _json.loads(z.read("blank_px.json").decode())]
             except Exception as _bpe:
+                bundle["skipped"].append("blank px")
                 print(f"[session] blank_px parse skipped: {_bpe}", flush=True)
         bundle["blank_ids"] = None; bundle["blank_seq"] = None
         if "blank_ids.json" in names:
@@ -488,11 +500,13 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["blank_ids"] = [int(v) for v in
                                        _json.loads(z.read("blank_ids.json").decode())]
             except Exception as _bie:
+                bundle["skipped"].append("blank ids")
                 print(f"[session] blank_ids parse skipped: {_bie}", flush=True)
         if "blank_seq.json" in names:
             try:
                 bundle["blank_seq"] = int(_json.loads(z.read("blank_seq.json").decode()))
             except Exception as _bse:
+                bundle["skipped"].append("blank seq")
                 print(f"[session] blank_seq parse skipped: {_bse}", flush=True)
         bundle["layer_display"] = None
         if "layer_display.json" in names:
@@ -501,6 +515,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["layer_display"] = _lds_r.from_json(
                     z.read("layer_display.json").decode())
             except Exception as _lde:
+                bundle["skipped"].append("layer display")
                 print(f"[session] layer_display parse skipped: {_lde}",
                       flush=True)
         bundle["nucleus_cell_status"] = None
@@ -511,6 +526,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["nucleus_cell_status"] = {int(k): str(v)
                                                  for k, v in _ncs.items()}
             except Exception as _ncse:
+                bundle["skipped"].append("nucleus cell status")
                 print(f"[session] nucleus_cell_status parse skipped: "
                       f"{_ncse}", flush=True)
         bundle["scale_bar"] = None
@@ -520,6 +536,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
                 bundle["scale_bar"] = _sb_r.from_json(
                     z.read("scale_bar.json").decode())
             except Exception as _sbe:
+                bundle["skipped"].append("scale bar")
                 print(f"[session] scale_bar parse skipped: {_sbe}",
                       flush=True)
 
@@ -548,6 +565,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
             bundle["fl_channel_names"] = _flm.get("channel_names") or []
             bundle["fl_orig_name"] = _flm.get("filename")
         elif _fl_tmp is not None and "fl_err" in _dec:
+            bundle["skipped"].append("FL image")
             print(f"[session] FL image read skipped: {_dec['fl_err']}",
                   flush=True)
     return bundle
