@@ -188,13 +188,17 @@ def test_warp_identity_reproduces_source():
 
 
 def test_warp_flip_x_mirrors_columns():
-    """A pure 'x' mirror warp is left-right flip. NOTE: warp_image_into_target_frame
-    unpacks `W, H = t.source_size`, whereas fit_similarity/_apply_flip unpack
-    `H, W = source_size` — the two use OPPOSITE tuple orders. This test locks
-    the warp side's behavior in ITS own convention (source_size given as (W, H)).
-    # NOTE: possible bug — source_size ordering is inconsistent between warp
-    # (W,H) and fit/apply (H,W); a Similarity fit with a flip cannot be passed
-    # straight to warp without swapping source_size. Characterized, not fixed."""
+    """A pure 'x' mirror warp is left-right flip.
+
+    CONVENTION (investigated 2026-07-08, NOT a live-app bug): warp_image_into_target_frame unpacks
+    `W, H = t.source_size` — the OPPOSITE order from fit_similarity/_apply_flip/apply_inverse_similarity
+    (`H, W = source_size`). But warp's ONLY callers are the standalone CLIs overlay.py and
+    register_landmarks.py, and register_landmarks.py:244 BUILDS the Similarity with source_size=(W, H)
+    to match — so warp is self-consistent with its callers. The live desktop app never calls warp;
+    its overlay path uses apply_similarity / apply_inverse_similarity with the (H, W) convention.
+    Therefore: do NOT "fix" warp to (H, W) in isolation — it would break those two CLIs. Normalize the
+    whole legacy-CLI ecosystem together during Phase-9 cleanup. This test locks warp's actual (W, H)
+    convention."""
     src_img = np.arange(4 * 5, dtype=float).reshape(4, 5)  # H=4, W=5
     # warp convention: source_size = (W, H) = (5, 4).
     t = Similarity(a=1 + 0j, b=0 + 0j, flip_axis="x", source_size=(5, 4))

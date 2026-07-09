@@ -552,7 +552,13 @@ to the audit's extraction units.
   selection globals). Keep behind a feature flag for one release if uncertain.
 - [ ] **`cell_explorer.py` (1,146 lines)** — second parallel matplotlib UI, only referenced by
   `_smoke_*`. Confirm dead → delete.
-- [ ] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — isolate or remove.
+- [ ] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — isolate or remove. *(Note:
+  `overlay.py` + `register_landmarks.py`'s `do_fit_and_save` are the ONLY callers of
+  `registration.warp_image_into_target_frame`, and they build the `Similarity` with
+  `source_size=(W, H)` to match warp's `(W, H)` unpacking — self-consistent, NOT a live-app bug (the
+  desktop app never calls warp). If these CLIs are kept rather than deleted, normalize the whole
+  ecosystem to the module-standard `(H, W)` in one change — never "fix" `warp` in isolation, which
+  would break them. Investigated 2026-07-08.)*
 - [ ] **`stitch_montage.py` (975)** — split into parse / plan / write / blend once touched.
 
 ---

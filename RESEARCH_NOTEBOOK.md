@@ -41,11 +41,16 @@ copies.
   identity across every flip case (none / mirror-x / mirror-y) and a spread of rotation, scale, and
   translation — plus a behaviour-lock reproducing the old closures' per-point formula and a guard
   that a mirror flip without `source_size` raises rather than mis-transforming.
-- **Left untouched, flagged:** the *image*-warp routine `warp_image_into_target_frame` unpacks
-  `source_size` as `(W, H)` — the opposite order from `_apply_flip` and this inverse. That affects
-  only non-square images with a mirror flip and is a separate, previously-characterized item; it is
-  **not** the point-overlay path fixed here and was deliberately left for its own task so this
-  change stays behaviour-preserving.
+- **Left untouched — investigated, and confirmed NOT a live bug:** the *image*-warp routine
+  `warp_image_into_target_frame` unpacks `source_size` as `(W, H)`, the opposite order from
+  `_apply_flip` / this inverse (`(H, W)`). Tracing its callers showed this is a self-consistent
+  convention, not a defect: warp's only callers are the standalone CLIs `overlay.py` and
+  `register_landmarks.py`, and the latter *builds* the transform with `source_size=(W, H)` to match.
+  The live desktop app never calls warp (its overlay uses `apply_similarity` /
+  `apply_inverse_similarity` with `(H, W)`), so no quantitative result is affected. "Fixing" warp in
+  isolation would break those two CLIs, so it is deliberately left as-is; the convention should be
+  normalized across the whole legacy-CLI ecosystem together if/when those CLIs are refactored
+  (roadmap Phase 9). The point-overlay dedup above is independent of this.
 
 **Verification.** New golden tests in `src/test_registration.py` (exact-inverse both directions ×
 all flips; behaviour-lock vs the old closure; flip-requires-size guard); full suite green
