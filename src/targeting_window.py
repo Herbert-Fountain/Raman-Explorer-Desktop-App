@@ -27,6 +27,8 @@ so all call sites are unchanged.
 """
 from __future__ import annotations
 
+import targeting_geometry as _tgeo
+
 
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
 # These seven were proven self-contained by ``symtable`` (zero free variables — they read
@@ -2897,15 +2899,7 @@ class TargetingWindow:
         def _next_landmark_to_place():
             """Index whose pixel the next image-click fills: the armed landmark
             (if still missing a pixel), else the first landmark without a pixel."""
-            lms = _state["landmarks"]
-            ac = _state.get("active_landmark")
-            if (ac is not None and 0 <= ac < len(lms)
-                    and lms[ac].get("pixel") is None):
-                return ac
-            for i, lm in enumerate(lms):
-                if lm.get("pixel") is None:
-                    return i
-            return None
+            return _tgeo.next_landmark_to_place(_state["landmarks"], _state.get("active_landmark"))
 
         def _lm_stage_from_fields(x_w, y_w):
             xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
@@ -5966,15 +5960,7 @@ class TargetingWindow:
 
         def _point_on_cell(x, y):
             """True if (x, y) full-res px falls inside any cell outline."""
-            from matplotlib.path import Path as _MplPath
-            for c in (_state.get("mosaic_cells") or []):
-                poly = c.get("outline")
-                if poly and len(poly) >= 3:
-                    _xs = [p[0] for p in poly]; _ys = [p[1] for p in poly]
-                    if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
-                            and _MplPath(poly).contains_point((x, y))):
-                        return True
-            return False
+            return _tgeo.point_on_cell(_state.get("mosaic_cells") or [], x, y)
 
         def _update_blank_count_label():
             try:
@@ -6728,20 +6714,7 @@ class TargetingWindow:
         import cell_edit as _ce
 
         def _pick_cell(x, y):
-            from matplotlib.path import Path as _MPc
-            _cs = _state.get("mosaic_cells") or []
-            _near = None; _nd = None
-            for _c in _cs:
-                _dx = _c["x"] - x; _dy = _c["y"] - y; _d2 = _dx * _dx + _dy * _dy
-                if _nd is None or _d2 < _nd:
-                    _nd = _d2; _near = _c
-                _poly = _c.get("outline")
-                if _poly and len(_poly) >= 3:
-                    _xs = [p[0] for p in _poly]; _ys = [p[1] for p in _poly]
-                    if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
-                            and _MPc(_poly).contains_point((x, y))):
-                        return _c
-            return _near if (_nd is not None and _nd <= 40 * 40) else None
+            return _tgeo.pick_cell(_state.get("mosaic_cells") or [], x, y)
 
         def _draw_cell_selection():
             _sel = _state.get("cell_edit_selected")

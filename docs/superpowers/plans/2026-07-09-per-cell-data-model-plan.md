@@ -77,6 +77,14 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     7279→7220 lines; 240→233 closures; the three with real logic get 11 characterization tests in
     `test_targeting_window_helpers.py` (importable with **no Qt** — every Qt import lives inside `open()`).
     Golden 10/10 + suite 607 pass. CI ceiling ratcheted 7279→7220.
+  - [x] **B2.1 · Extract the pure click→cell/landmark geometry via *delegation*** *(2026-07-09)* — the
+    `_state`-only closures `_point_on_cell`, `_pick_cell`, `_next_landmark_to_place` were pure compute over
+    cell/landmark primitives. New Qt-free `targeting_geometry.py` (`point_on_cell` / `pick_cell` /
+    `next_landmark_to_place`, 13 tests in `test_targeting_geometry.py`) holds the logic; the closures shrink
+    to one-line delegations that read `_state` and forward the primitives — so **call sites are unchanged**
+    (delegation, not relocation → zero call-site risk) and behaviour is identical. `open()` 7220→7191. CI
+    ceiling ratcheted 7220→7191. *Method note: the `_state`-only tier splits ~pure-compute vs
+    Qt-coupled-through-widgets-stored-in-`_state`; only the pure ones extract cleanly by delegation.*
 - [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
   `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
   god-method can't silently regrow. Ratcheted DOWN with each B2 increment.
