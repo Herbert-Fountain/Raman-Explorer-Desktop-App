@@ -57,15 +57,29 @@ step; refuse-and-explain over silent failure. Tick `[ ]` → `[x]` as items land
 *Rationale: A1/A2 already drain the provenance + FL-readout science out of `targeting_window` — Phase B
 continues that pattern until the file is thin.*
 
+**Method — evidence over guessing (2026-07-09).** `symtable` was run on `open()` to rank its 240 nested
+closures by *free-variable count* (how much of the 7k-line scope each reads). This overturned B2's
+original guess ("start with the largest self-contained ones"): the *largest* closures
+(`_run_cellpose_setup`, `_save_session`, `_on_run`) are the *most* entangled, not self-contained. The
+genuinely decoupled units are small leaf helpers. So the order is now: **lift the provably-independent
+leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on the entangled clusters.**
+
 - [ ] **B1 · Extract the remaining compute into pure, tested modules** (no Qt): FL-readout math,
   exclusion→ingest selection, band-export cell selection, segmentation orchestration. Each becomes a
   Qt-free function with unit tests; `targeting_window` calls them.
 - [ ] **B2 · Convert the drained closures → thin `TargetingWindow` methods:** promote shared closure
   locals to instance attributes; delegate serialization to `session_io`, masks to segmentation; keep only
-  layer/signal wiring inline. Cluster by cluster, behind the golden. Start with the largest self-contained
-  ones (`_run_cellpose_setup`, `_save_session`, `_on_run`).
-- [ ] **B3 · CI guard metrics:** a test that fails if the `art[`/`_state[` subscript count or the
-  longest-function length in `src/` *rises* — the guardrail so the god-method can't silently regrow.
+  layer/signal wiring inline. Cluster by cluster, behind the golden.
+  - [x] **B2.0 · Lift the 7 zero-free-var leaf helpers to module scope** *(2026-07-09)* — `symtable`
+    proved `_acq_fit_table`, `_lm_num`, `_band_of_index`, `_reveal_folder`, `_exclusions_log_path`,
+    `_exclusion_log_user`, `_exclusion_log_now` read *nothing* from `open()`'s scope, so they move out with
+    no call-site change (closures still resolve them as module globals) and no behaviour change. `open()`
+    7279→7220 lines; 240→233 closures; the three with real logic get 11 characterization tests in
+    `test_targeting_window_helpers.py` (importable with **no Qt** — every Qt import lives inside `open()`).
+    Golden 10/10 + suite 607 pass. CI ceiling ratcheted 7279→7220.
+- [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
+  `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
+  god-method can't silently regrow. Ratcheted DOWN with each B2 increment.
 
 ## Cross-cutting P0 *(interleave with A/B)*
 

@@ -13,7 +13,8 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 7279        # targeting_window.open() — the god-method being decomposed (Phase B)
+MAX_FN_LINES = 7220        # targeting_window.open() — the god-method being decomposed (Phase B).
+                           # 7279→7220: lifted 7 self-contained leaf helpers to module scope.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

@@ -28,6 +28,82 @@ so all call sites are unchanged.
 from __future__ import annotations
 
 
+# --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
+# These seven were proven self-contained by ``symtable`` (zero free variables — they read
+# nothing from ``open()``'s 7k-line scope, only their arguments + module globals), so they move
+# to module scope with no behaviour change: the closures inside ``open()`` still resolve them as
+# module globals exactly as before. Lifting them shrinks the god-method and makes the genuinely
+# testable ones (``_lm_num`` the messy-paste parser, ``_band_of_index``) unit-testable in
+# isolation without a Qt environment. See ``test_targeting_window_helpers.py``.
+
+def _acq_fit_table(t):
+    # Uniform row height; use sizeHintForRow as a fallback because rowHeight
+    # can be 0 before the table is first laid out/shown.
+    _rows = t.rowCount()
+    _rh = t.rowHeight(0) or t.sizeHintForRow(0) or 24
+    t.setFixedHeight(t.horizontalHeader().height()
+                     + _rows * _rh + 2 * t.frameWidth() + 2)
+
+
+def _lm_num(text):
+    """Extract a numeric value from possibly-messy field/clipboard text
+    (stray space/comma/newline, or a label like 'P6 13.78'). Prefers a
+    decimal token, else an integer; None if there is no number. Shared by
+    the stage X/Y and focus Z fields so a paste with stray characters
+    still parses (a QDoubleValidator would reject the whole paste)."""
+    import re as _re_n
+    t = (text or "").strip()
+    if not t:
+        return None
+    m = _re_n.search(r"[-+]?\d+\.\d+", t) or _re_n.search(r"[-+]?\d+", t)
+    return float(m.group(0)) if m else None
+
+
+def _band_of_index(plan, i):
+    """Band.index that input target i was assigned to (None if dropped)."""
+    for _b in plan.bands:
+        if i in _b.target_indices:
+            return _b.index
+    return None
+
+
+def _reveal_folder(path):
+    """Open the folder containing `path` in the file manager (Windows)."""
+    try:
+        import os as _os_rf
+        _d = _os_rf.path.dirname(str(path)) or "."
+        if _os_rf.path.isdir(_d):
+            _os_rf.startfile(_d)
+    except Exception:
+        pass
+
+
+def _exclusions_log_path():
+    """Working path for the exclusions audit trail. Kept in a neutral,
+    per-process temp file — NOT the WITec output folder — and bundled into
+    the session zip on save (the session, not the export folder, is where
+    this audit trail belongs); restored from the zip on session load."""
+    import os as _osx, tempfile as _tf
+    return _osx.path.join(
+        _tf.gettempdir(), f"raman_explorer_exclusions_log_{_osx.getpid()}.csv")
+
+
+def _exclusion_log_user():
+    try:
+        import getpass as _gp
+        return _gp.getuser()
+    except Exception:
+        return ""
+
+
+def _exclusion_log_now():
+    import datetime as _dtx
+    try:                                    # timezone-aware, so events from
+        return _dtx.datetime.now().astimezone().isoformat(timespec="seconds")
+    except Exception:
+        return _dtx.datetime.now().isoformat(timespec="seconds")
+
+
 class TargetingWindow:
     """Builds the Targeting Setup central widget. Singleton via the injected ``targeting_setup_windows``
     registry: the first ``open()`` builds + registers ``(central, plot)``; later calls return the same
@@ -51,8 +127,10 @@ class TargetingWindow:
 
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
-        # verbatim body below (213 nested closures + 3 nested classes) resolves them exactly as the
-        # original _open_targeting_setup_window did. All 12 are read-only here, never shadowed. ---
+        # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
+        # _open_targeting_setup_window did. All 12 are read-only here, never shadowed. Phase-B
+        # decomposition has begun: 7 provably self-contained leaf helpers were lifted to module scope
+        # (they read nothing from this scope), so the body is no longer byte-for-byte the original. ---
         cfg = self._cfg
         root = self._root
         viewer = self._viewer
@@ -1728,14 +1806,6 @@ class TargetingWindow:
             t.setAlternatingRowColors(True)
             return t
 
-        def _acq_fit_table(t):
-            # Uniform row height; use sizeHintForRow as a fallback because rowHeight
-            # can be 0 before the table is first laid out/shown.
-            _rows = t.rowCount()
-            _rh = t.rowHeight(0) or t.sizeHintForRow(0) or 24
-            t.setFixedHeight(t.horizontalHeader().height()
-                             + _rows * _rh + 2 * t.frameWidth() + 2)
-
         def _acq_cell(t, r, c, text, *, bold=False, right=False):
             it = _QTWI(str(text))
             if bold:
@@ -2837,19 +2907,6 @@ class TargetingWindow:
                     return i
             return None
 
-        def _lm_num(text):
-            """Extract a numeric value from possibly-messy field/clipboard text
-            (stray space/comma/newline, or a label like 'P6 13.78'). Prefers a
-            decimal token, else an integer; None if there is no number. Shared by
-            the stage X/Y and focus Z fields so a paste with stray characters
-            still parses (a QDoubleValidator would reject the whole paste)."""
-            import re as _re_n
-            t = (text or "").strip()
-            if not t:
-                return None
-            m = _re_n.search(r"[-+]?\d+\.\d+", t) or _re_n.search(r"[-+]?\d+", t)
-            return float(m.group(0)) if m else None
-
         def _lm_stage_from_fields(x_w, y_w):
             xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
             if xv is None or yv is None:
@@ -2877,13 +2934,6 @@ class TargetingWindow:
                           f"RMS {surf.rms_residual_um:.2f} µm")
 
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _band_of_index(plan, i):
-            """Band.index that input target i was assigned to (None if dropped)."""
-            for _b in plan.bands:
-                if i in _b.target_indices:
-                    return _b.index
-            return None
-
         def _gated_cells_for_banding():
             """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
             CURRENT gated selection — the SAME cells the gated export would produce:
@@ -3226,16 +3276,6 @@ class TargetingWindow:
             if not bool(inh[0]):
                 return None
             return int(idx[0])
-
-        def _reveal_folder(path):
-            """Open the folder containing `path` in the file manager (Windows)."""
-            try:
-                import os as _os_rf
-                _d = _os_rf.path.dirname(str(path)) or "."
-                if _os_rf.path.isdir(_d):
-                    _os_rf.startfile(_d)
-            except Exception:
-                pass
 
         def _apply_band_row_highlight():
             """Reflect selected_band in the row backgrounds — synchronous, touching
@@ -4095,30 +4135,7 @@ class TargetingWindow:
             if _acb:
                 _acb()
 
-        def _exclusions_log_path():
-            """Working path for the exclusions audit trail. Kept in a neutral,
-            per-process temp file — NOT the WITec output folder — and bundled into
-            the session zip on save (the session, not the export folder, is where
-            this audit trail belongs); restored from the zip on session load."""
-            import os as _osx, tempfile as _tf
-            return _osx.path.join(
-                _tf.gettempdir(), f"raman_explorer_exclusions_log_{_osx.getpid()}.csv")
-
         import exclusion_log as _elog
-
-        def _exclusion_log_user():
-            try:
-                import getpass as _gp
-                return _gp.getuser()
-            except Exception:
-                return ""
-
-        def _exclusion_log_now():
-            import datetime as _dtx
-            try:                                    # timezone-aware, so events from
-                return _dtx.datetime.now().astimezone().isoformat(timespec="seconds")
-            except Exception:
-                return _dtx.datetime.now().isoformat(timespec="seconds")
 
         def _ensure_exclusion_log(path):
             """Make `path` exist with the current header. If it holds an older, narrower
