@@ -12,7 +12,7 @@ Status codes (0 is never drawn):
   5 otherwise excluded (grey)
 """
 
-# RGBA fill per status. Mirrors the legacy _build_coverage_rgba palette so the look
+# RGBA fill per status. Mirrors the legacy raster coverage palette so the look
 # is unchanged — only the rendering (raster -> vector) differs.
 STATUS_COLORS = {
     1: (0, 180, 0, 110),      # measured — green

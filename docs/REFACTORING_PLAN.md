@@ -441,10 +441,16 @@ to the audit's extraction units.
   session-save path. Behaviour-preserving; 7 tests (incl. the n=2 PCA-clamp edge quirk). Suite
   453→460 passed, 10 skipped; commit per task. **AWAITING launch-verify** (batch with shim/E3): save a
   session with a targeted scan → the results_snapshot + CSV persist and reopen identically.
-- [ ] **E7 · `overlay_render.py`.** Extract the *array-producing* half of the rendering-decision
-  functions (`_build_coverage_rgba` @12200, `_render_cell_fills` @12250, `_build_nucleus_rgba` @12323,
-  `_nucleus_contour_xy` @12333, `_nucleus_cell_footprint` @12353); leave the pyqtgraph `setImage`/
-  `setPath` calls in the thin view. *Depends:* P3 goldens (write them here). *Risk:* medium (visual).
+- [x] **E7 · overlay rendering — RECLASSIFIED to dead-code deletion.** *(2026-07-08.)* Investigation
+  found the *array-producing* targets are **dead**: `_build_coverage_rgba`, `_build_nucleus_rgba`, and
+  `_nucleus_contour_xy` are defined but have **zero call sites** (grep across all `src/`, incl. tests) —
+  the rendering moved to VECTOR paths (`_render_cell_fills` builds `QPainterPath`s using the already-
+  extracted `cell_fill.py`; `_show_nucleus_overlay` uses a `QPainterPath` fill+outline). So there was
+  nothing pure left to extract into `overlay_render.py`. Deleted the 3 dead functions (~77 lines) and
+  fixed two stale comments; the `_coverage_item` raster overlay stays (created but permanently hidden)
+  as harmless Qt plumbing. Suite unchanged (dead → no test touched them). **P3 (rendering-decision
+  golden) is moot** — the arrays it would have pinned no longer exist; the live vector path's status
+  logic is already tested via `cell_fill.py`.
 - [ ] **E8 · blank/band-plan pure logic.** Extract `_build_blank_targets` @11845, `_auto_pick_blanks`
   @11812, `_compute_band_plan` → modules (mirror `blank_ids`). *Depends:* P4 goldens.
 
@@ -656,6 +662,12 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E7 reclassified to dead-code deletion.** The array-producing render functions the
+  milestone meant to extract (`_build_coverage_rgba`/`_build_nucleus_rgba`/`_nucleus_contour_xy`) are
+  DEAD — zero call sites across all `src/` (rendering moved to vector `QPainterPath` + `cell_fill.py`).
+  Deleted the 3 dead functions (~77 lines, monolith-shrinking) + fixed 2 stale comments; suite
+  unchanged (uncalled → nothing broke). P3 rendering golden is moot. Confirm-dead-then-delete done
+  early because these were trivially confirmable (unlike the legacy explorer, still Phase 9).
 - 2026-07-08 — **P2 analysis_ingest golden DONE (mostly pre-covered).** Found the field-level
   frozen-art pinning already present across `test_analysis_ingest.py` (13 tests) + `test_group_stats`
   / `test_ask_summary`; added the one missing piece — an end-to-end `build_art_from_merged` →

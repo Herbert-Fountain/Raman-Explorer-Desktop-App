@@ -5447,11 +5447,10 @@ def main():
         # Collection-coverage overlay: an RGBA image (same size as the BF) that
         # tints each cell's footprint by status (measured / remaining / not
         # targeted). Sits above the BF but below the corner/target markers.
-        # autoDownsample MUST stay False: the coverage RGBA is built at OVERVIEW
-        # resolution and mapped onto the full-res box via setRect (see
-        # _show_coverage_image / _build_coverage_rgba), so pyqtgraph never
-        # re-downsamples a full-res (up to gigapixel) RGBA on every zoom/pan frame —
-        # which is what made the BF sluggish once acquired data populated the fills.
+        # This raster overlay is now legacy — kept but permanently hidden
+        # (setVisible(False) below), superseded by the vector status fills; its
+        # overview-RGBA producer (_build_coverage_rgba) was removed as dead code.
+        # autoDownsample stays False for consistency with the other overview overlays.
         _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=False)
         _coverage_item.setZValue(5)
         _coverage_item.setVisible(False)   # superseded by the vector status fills below
@@ -12155,56 +12154,6 @@ def main():
             _band_overlay_item.setVisible(True)
             _update_band_sel_edge()
 
-        def _build_coverage_rgba(labels, measured, target, present):
-            """RGBA overlay tinting each cell footprint by status: measured=green,
-            targeted-but-remaining=red, segmented-but-not-targeted=gray,
-            background=transparent.
-
-            Built at OVERVIEW resolution — the label mask is strided down (same ``ds``
-            the Explore fills use) BEFORE the LUT lookup, so the RGBA stays overview-
-            sized instead of full/gigapixel and every allocation is cheap. The caller
-            (:func:`_show_coverage_image`) maps it onto the full-res box with setRect;
-            paired with ``autoDownsample=False`` this stops pyqtgraph re-downsampling
-            the overlay on every zoom/pan frame. Mirrors ``_redraw_bf_fills``.
-            """
-            maxL = int(labels.max())                # status sized from full-res ids
-            ds = max(1, int(_np.ceil(max(labels.shape[0], labels.shape[1]) / 5000.0)))
-            lab = labels[::ds, ::ds] if ds > 1 else labels
-            status = _np.zeros(maxL + 1, dtype=_np.uint8)
-            for i in present:                       # default: segmented (gray)
-                if 0 < i <= maxL:
-                    status[i] = 3
-            for i in target:                        # targeted but not measured
-                if 0 < i <= maxL:
-                    status[i] = 2
-            for i in measured:                      # measured (overrides above)
-                if 0 < i <= maxL:
-                    status[i] = 1
-            # Excluded cells (override everything): manual click-exclude = purple,
-            # any other exclusion (region / outside-include / out-of-bounds) = grey.
-            # The 'Excluded cells' display toggle hides the manual (purple) fills.
-            _show_excl = bool(((_state.get("layer_display") or {}).get(
-                "excluded_cells") or {}).get("visible", True))
-            for _c in (_state.get("mosaic_cells") or []):
-                if not _c.get("excluded"):
-                    continue
-                _cid = int(_c.get("id", 0))
-                if 0 < _cid <= maxL:
-                    if _c.get("excl_reason") == "manual":
-                        status[_cid] = 4 if _show_excl else 0   # 0 = hidden
-                    else:
-                        status[_cid] = 5
-            status[0] = 0
-            colors = _np.array([
-                [0, 0, 0, 0],          # 0 background — transparent
-                [0, 180, 0, 110],      # 1 measured — green
-                [224, 40, 40, 110],    # 2 remaining — red
-                [150, 150, 150, 60],   # 3 not targeted — gray
-                [170, 40, 220, 120],   # 4 manually excluded — purple
-                [150, 150, 150, 120],  # 5 auto excluded — grey
-            ], dtype=_np.uint8)
-            return colors[status[lab]]
-
         def _render_cell_fills(measured, target, present):
             """Fill each cell's stored outline polygon by coverage status, as one
             vector QGraphicsPathItem per status colour. Crisp at any zoom (hugs the
@@ -12277,36 +12226,6 @@ def main():
             lbl_cov_counts.setText(_msg)
             lbl_cov_counts.setStyleSheet("color: black;")
             btn_export_remaining.setEnabled(n_remaining > 0)
-
-        def _build_nucleus_rgba(mask, color=(200, 0, 200), alpha=120):
-            """Translucent RGBA of the nucleus mask at OVERVIEW resolution (bool
-            strided down before allocation). `color` (r,g,b) + `alpha` set the fill."""
-            ds = max(1, int(_np.ceil(max(mask.shape[0], mask.shape[1]) / 5000.0)))
-            m = mask[::ds, ::ds] if ds > 1 else mask
-            rgba = _np.zeros((m.shape[0], m.shape[1], 4), dtype=_np.uint8)
-            rgba[m.astype(bool)] = (int(color[0]), int(color[1]), int(color[2]),
-                                    int(alpha))
-            return rgba
-
-        def _nucleus_contour_xy(mask):
-            """Full-res (x, y) NaN-separated polyline of every nucleus boundary,
-            cached in _state['nucleus_contours']. skimage-guarded: returns ([],[])
-            if scikit-image is unavailable (fill still renders, outline skipped)."""
-            cached = _state.get("nucleus_contours")
-            if cached is not None:
-                return cached
-            xs, ys = [], []
-            try:
-                from skimage import measure as _skm
-                for c in _skm.find_contours(_np.asarray(mask, dtype=float), 0.5):
-                    # find_contours returns (row, col) = (y, x)
-                    xs.extend(list(c[:, 1]) + [_np.nan])
-                    ys.extend(list(c[:, 0]) + [_np.nan])
-            except Exception as _ce:
-                print(f"[nucleus] contour extraction skipped: {_ce}", flush=True)
-                xs, ys = [], []
-            _state["nucleus_contours"] = (xs, ys)
-            return xs, ys
 
         def _nucleus_cell_footprint():
             """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
