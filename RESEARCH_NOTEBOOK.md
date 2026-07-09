@@ -13,6 +13,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Removed the obsolete "Setup/Analysis" viewer and the legacy per-map data model
+
+**Motivation.** The application had grown a second, older user interface — the "Setup" and "Analysis"
+modes — that operated on a *pre-processed, per-map* dataset loaded from disk at every launch. That
+workflow was superseded some time ago by the current session-based flow (Targeting Setup → Explore →
+Results), and the old modes had already been hidden from the menu bar. They were kept only behind a
+"Show Hidden Menus" escape hatch. Carrying ~2,200 lines of unreachable UI made the main module hard to
+navigate and forced every launch to read a processed-data directory that the live app no longer uses.
+
+**What was implemented.** The hidden Setup/Analysis modes and the entire legacy data model behind them
+were deleted: the old bright-field/cell-overlay canvas, its interactive re-segmentation panel, the
+docked spectra/scatter/grouping tools, and the `load_cell_artifacts(...)`/`map_id` load that fed them.
+`napari_explorer.py` shrank from 5,612 to 3,401 lines. The shared analysis-plot builders that the *live*
+Results mode reuses were preserved unchanged (their now-dead "no-context" fallback branches — the only
+part that touched the old data — were removed).
+
+**Methodological decisions — no effect on the quantitative/scientific data.** This removes a code path,
+not a computation. The live analysis (Explore/Results) has always sourced its spectra from the
+acquisition session via the internal data bridge, **not** from the deleted `artifacts` object; nothing
+about how spectra are preprocessed, how per-cell means or band intensities are computed, how
+fluorescence is read, or how clustering/statistics run was touched. One scientifically-relevant
+observation surfaced during the dependency analysis and is worth recording: the deleted re-segmentation
+panel could re-segment an *already-acquired* dataset and rewrite its per-cell spectra — behavior that
+contradicts the project's current data-integrity rule (re-segmentation after acquisition is blocked, so
+a measured cell's Raman is never silently reassigned). Removing that panel makes the codebase consistent
+with that rule. Interactive cell segmentation itself is unaffected — it remains available in Targeting
+Setup (Cellpose on the bright-field image).
+
+**Verification.** Done as four staged deletions, each checked before proceeding. The offscreen GUI
+regression suite — which launches the real application against a saved session and renders every mode —
+passed identically at every stage (the four live modes are pixel-for-pixel unchanged), and it caught two
+genuine dependencies that had to be preserved (a scroll-area and a spin-box widget the deleted code had
+imported but the surviving Help and clustering panels still use). The full unit-test suite stayed green
+(580 passed) throughout, and a text search confirmed no remaining reference to any removed symbol. The
+in-app Help text still describes some of the removed tools and is flagged for a separate rewrite; it is
+inert descriptive text, not executable code.
+
 ## 2026-07-09 — Removed a UI busy-wait when building the analysis from band results (no data change)
 
 **Motivation.** When the Explore/Results view builds its analysis table (`art`) from loaded banded

@@ -789,9 +789,25 @@ to the audit's extraction units.
 
 ### Phase 9 — Cleanup  *(confirm-dead-then-delete; low urgency)*
 
-- [ ] **Legacy napari-canvas explorer (Regions 3–8, ~510–2598).** Confirm the Targeting→Explore→
-  Results flow fully supersedes it; delete (~2,100 closure lines + the `selected_cell_ids`/`group_a/b`
-  selection globals). Keep behind a feature flag for one release if uncertain.
+- [x] **Legacy napari-canvas explorer (Regions 3–8) + the Setup/Analysis hidden modes + the legacy
+  `artifacts`/`map_id` data model — DELETED.** *(2026-07-09, Herb-approved, 4 golden-verified stages.)*
+  A read-only dependency-mapping workflow (4 lenses → synthesis) confirmed the Targeting→Explore→
+  Results flow fully supersedes it, then a leaf-first deletion: (1) cut Setup/Analysis reachability
+  (menubar actions, ModeRouter/ModeStyler entries, switches, hide wiring) + the obsolete `napari_canvas`
+  GUI-golden scenario; (2) the Analysis dock-shell trio + `_analysis_windows`; (3) the ~2,100-line Setup
+  UI body (base napari layers, selection/gates, spectra dock, two-band scatter dock, group overlays +
+  bind_key handlers, the Segmentation-Tuning dock incl. `_do_resegment`/`_lazy_load_raman` + the
+  `max_label`/`scatter_*` nonlocal cluster) + `_setup_docks` + the startup selection cascade — HOISTING
+  the shared Qt/pyqtgraph imports + `_tick_font`/`_label_css` to `main()` scope first (a GUI golden
+  caught a missed `QScrollArea`; a static deleted-import cross-check caught `QSpinBox`), and collapsing
+  every `ctx is None` fallback arm (live Results always passes a real ctx); (4) the `artifacts`/`map_id`/
+  `load_cell_artifacts` load head + `_get_analysis_data` + `--map-id` + the now-unused
+  cell_data/cell_extraction/registration/json imports. `napari_explorer.py`: **5,612 → 3,401 lines
+  (−2,211)**. Verified every stage: full suite 580 passed / 20 skipped + all 10 GUI goldens render
+  identically; `test_targeting_docks.py` reworked from "dock modes restore the canvas" to "the four live
+  central modes swap the central widget". The stale in-app Help text (documents the removed Setup UI) is
+  flagged as a follow-up (a spawned task) — it is inert prose, not broken code (no `{map_id}`/`{artifacts}`
+  interpolation). The `SegmentationResult` sub-item (E11-tail) is now moot — its target went with the body.
 - [ ] **`cell_explorer.py` (1,146 lines)** — second parallel matplotlib UI, only referenced by
   `_smoke_*`. Confirm dead → delete.
 - [ ] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — isolate or remove. *(Note:
@@ -864,6 +880,23 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 ---
 
 ## 8. Progress log (append-only — newest first)
+
+- 2026-07-09 — **Phase 9 (partial) — DELETED the Setup/Analysis hidden modes + the entire legacy
+  napari-canvas Setup UI body + the `artifacts`/`map_id` data model (−2,211 lines).** Herb approved
+  removing the dead code under the hidden tabs ("if you delete code current features depend on, replace
+  with a cleaner fix"). De-risked by a 4-lens dependency-mapping workflow (→ synthesis into a leaf-first
+  plan) + a re-segment-liveness probe (confirmed live cellpose segmentation survives in
+  `targeting_window.py::_on_segment_mosaic`, so the deleted dock's re-segment is not a capability loss —
+  only unreachable extras like watershed / BF+DAPI cellpose / the post-acquisition Raman-relink that
+  contradicts the current data-integrity model go away). Executed in 4 golden-verified stages (commits
+  e88bbb1 / e5910f0 / 24eb25a / this): reachability → Analysis dock shell → the ~2,100-line Setup body
+  (imports hoisted first; `ctx is None` arms collapsed) → the artifacts load head. The GUI goldens are
+  the launch-verification net (they run `main()` in a subprocess), and they earned their keep — caught a
+  missed `QScrollArea` hoist; a static deleted-import cross-check caught `QSpinBox`. Also removed the
+  obsolete `napari_canvas` golden scenario (it reached the bare canvas via the deleted Setup mode) and
+  reworked `test_targeting_docks.py`. Suite 580 passed / 20 skipped throughout; 10 GUI goldens green;
+  zero residual code refs to any deleted name. Stale in-app Help prose flagged as a follow-up (spawned
+  task) — inert text, not broken code. See the Phase-9 checkbox for the full inventory.
 
 - 2026-07-09 — **Adversarial review of E11-tail + E18 (5-lens fan-out → 3-vote refutation panel).**
   Multi-agent review workflow over both changes: 5 independent finder lenses (E18 async-correctness,

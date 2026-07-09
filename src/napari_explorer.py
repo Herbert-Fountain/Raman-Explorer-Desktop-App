@@ -18,7 +18,7 @@ Reuses the existing analytical pipeline ENTIRELY unchanged:
   - Same configs/config.yaml
 
 CLI:
-    python src/napari_explorer.py --config configs/config.yaml [--map-id <id>]
+    python src/napari_explorer.py --config configs/config.yaml
 """
 from __future__ import annotations
 
@@ -62,7 +62,6 @@ def _t_mark(msg):
 
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -87,10 +86,7 @@ import numpy as np
 import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
-from cell_data import load_cell_artifacts
-from cell_extraction import scan_polygon_in_fl
-from registration import Similarity
-from register_landmarks import resolve_paths, load_image
+from register_landmarks import resolve_paths
 
 _t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 
@@ -139,7 +135,6 @@ def main():
         pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/config.yaml")
-    ap.add_argument("--map-id", default=None)
     args = ap.parse_args()
 
     cfg_path = Path(args.config).resolve()
@@ -147,7 +142,6 @@ def main():
     with cfg_path.open(encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
     paths = resolve_paths(cfg, root)
-    map_id = args.map_id or paths["map_id"]
 
     # ---- App identity (BEFORE the first window) ------------------------------
     # Windows groups taskbar buttons by AppUserModelID and shows THAT identity's
@@ -219,21 +213,6 @@ def main():
     except Exception as _exc:
         print(f"[splash] early splash skipped: {_exc}", flush=True)
         _splash = None
-
-    _t_mark("config parsed; loading data artifacts")
-    print(f"[napari_explorer] loading artifacts for {map_id}...")
-    artifacts = load_cell_artifacts(root / cfg["paths"]["processed_dir"], map_id)
-    fl_bf = load_image(paths["fl_bf"])
-    fl_dapi = load_image(paths["fl_dapi"])
-    reg = json.loads(
-        (root / cfg["paths"]["interim_dir"] / map_id / "registration.json").read_text()
-    )
-    transform = Similarity.from_dict(reg["similarity"])
-
-    # Scan polygon — convert from (x, y) ordering (registration.py convention)
-    # to (row, col) = (y, x), which is what Napari Shapes layers expect.
-    scan_xy = scan_polygon_in_fl(transform)              # (4, 2) [x, y]
-    scan_yx = scan_xy[:, [1, 0]]                          # (4, 2) [y, x]
 
     # ----- Napari viewer setup ----------------------------------------------
     # Import here so the rest of the file is testable without Qt installed.
@@ -453,26 +432,6 @@ def main():
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         return lbl
 
-    def _get_analysis_data():
-        """Return (spec_matrix, cell_ids) for cells that are in the Raman
-        scan area AND have all-finite spectra. Used as the input matrix
-        for every dimensionality-reduction method."""
-        df = artifacts.cells_df
-        in_scan = df["scan_class"].isin(["full", "partial"]).to_numpy()
-        in_scan_ids = df.loc[in_scan, "cell_id"].astype(int).to_numpy()
-        id_map = {int(c): k for k, c in enumerate(artifacts.cell_ids)}
-        rows = []
-        keep_ids = []
-        for cid in in_scan_ids:
-            if cid in id_map:
-                r = id_map[cid]
-                if np.isfinite(artifacts.spectra[r]).all():
-                    rows.append(r)
-                    keep_ids.append(cid)
-        if not rows:
-            return None, None
-        return artifacts.spectra[rows], np.array(keep_ids, dtype=int)
-
     def _color_for_cid(cid_int, ctx=None):
         """Group/selection palette (same as main scatter).
 
@@ -512,9 +471,6 @@ def main():
         return f"<span style='color: {color}; font-weight: bold;'>● {word}</span>"
 
     # All live embedding scatters — list of dicts {"dots", "base_spots", "ids"}.
-    # Populated when a sub-tab is built; iterated on every selection change
-    # so all open embedding plots show selected cells cyan-outlined.
-    _embedding_scatters = []
 
     def _apply_selection_to_scatter(entry, ctx=None):
         """Re-render one embedding scatter with cyan pen + larger size on
@@ -744,12 +700,9 @@ def main():
     _embed_cache_lock = _emb_threading.Lock()   # single writer for the shared npz
 
     def _embedding_cache_path(ctx=None):
-        # Results (ctx populated) supplies its own cache path via ctx.cache_path()
-        # — which may return None to disable on-disk caching for session-scoped
-        # targeted scans. Analysis (ctx is None) caches under the map_id dir.
-        if ctx is not None:
-            return ctx.cache_path()
-        return root / cfg["paths"]["processed_dir"] / map_id / "embeddings_cache.npz"
+        # Results supplies its own cache path via ctx.cache_path() — which may return
+        # None to disable on-disk caching for session-scoped targeted scans.
+        return ctx.cache_path() if ctx is not None else None
 
     _data_fingerprint = _ec.data_fingerprint   # extracted -> embedding_cache (E3)
 
@@ -1034,9 +987,9 @@ def main():
         representation, not just the 2D scatter coords — more info for the
         clustering algorithm than what's visible. The 2D scatter is for
         visualization only."""
-        get_data = _get_analysis_data if ctx is None else ctx.get_data
-        wavenumbers = artifacts.wavenumbers if ctx is None else ctx.wavenumbers
-        reg = _embedding_scatters if ctx is None else ctx.scatters
+        get_data = ctx.get_data
+        wavenumbers = ctx.wavenumbers
+        reg = ctx.scatters
         try:
             from sklearn.decomposition import PCA
         except ImportError:
@@ -1084,8 +1037,8 @@ def main():
 
 
     def _build_umap(ctx=None):
-        get_data = _get_analysis_data if ctx is None else ctx.get_data
-        reg = _embedding_scatters if ctx is None else ctx.scatters
+        get_data = ctx.get_data
+        reg = ctx.scatters
         spec, ids = get_data()
         if spec is None or len(spec) < 4:
             return _placeholder("Need ≥ 4 in-Raman cells with valid spectra")
@@ -1115,8 +1068,8 @@ def main():
         return container
 
     def _build_tsne(ctx=None):
-        get_data = _get_analysis_data if ctx is None else ctx.get_data
-        reg = _embedding_scatters if ctx is None else ctx.scatters
+        get_data = ctx.get_data
+        reg = ctx.scatters
         spec, ids = get_data()
         if spec is None or len(spec) < 4:
             return _placeholder("Need ≥ 4 in-Raman cells with valid spectra")
@@ -1231,43 +1184,8 @@ def main():
         and would render as solid black rows — filtering them out makes
         the rendered range meaningful (one row per cell with real data).
 
-        Analysis (ctx is None) derives rows from the area-scan artifacts;
         Results (ctx populated) uses the context's own get_data() — which
-        already returns the targeted-scan spectra in the same shape."""
-        if ctx is None:
-            # Legacy Analysis path — unchanged: a bare, fixed-order heatmap.
-            spec = artifacts.spectra
-            if spec.size == 0:
-                lbl = QLabel("No spectra to display.")
-                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                return lbl
-            df = artifacts.cells_df
-            in_scan_mask = df["scan_class"].isin(["full", "partial"])
-            in_scan_ids = df.loc[in_scan_mask, "cell_id"].astype(int).to_numpy()
-            id_map = {int(c): k for k, c in enumerate(artifacts.cell_ids)}
-            rows = np.array(
-                [id_map[c] for c in in_scan_ids if c in id_map], dtype=int,
-            )
-            if len(rows) == 0:
-                lbl = QLabel("No cells in Raman scan area.")
-                lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                return lbl
-            img_data = np.nan_to_num(spec[rows], nan=0.0)
-            wn = artifacts.wavenumbers
-            plot = pg.PlotWidget()
-            plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-            plot.setLabel("left",   "Cell (in Raman area)", **_label_css)
-            plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
-            img = pg.ImageItem(img_data, axisOrder="row-major")
-            img.setRect(float(wn.min()), 0.0, float(wn.max() - wn.min()),
-                        float(img_data.shape[0]))
-            try:
-                img.setColorMap(pg.colormap.get("magma"))
-            except Exception:
-                pass
-            plot.addItem(img)
-            return plot
-
+        returns the targeted-scan spectra."""
         # Results path: interactive + sortable. Rows can be ordered by a per-cell
         # variable (fluorescence / area / band mean), shown as a color strip pinned
         # to the heatmap's left edge, with static (non-draggable) colorbars for both
@@ -1543,10 +1461,7 @@ def main():
         _last = {"payload": None}
 
         def _spec_ids_wn():
-            if ctx is None:
-                spec, ids = _get_analysis_data(); wn = artifacts.wavenumbers
-            else:
-                spec, ids = ctx.get_data(); wn = ctx.wavenumbers
+            spec, ids = ctx.get_data(); wn = ctx.wavenumbers
             return spec, ids, wn
 
         def _populate_groups(*_a):
