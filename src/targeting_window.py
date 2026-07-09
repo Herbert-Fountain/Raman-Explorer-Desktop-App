@@ -28,6 +28,12 @@ so all call sites are unchanged.
 from __future__ import annotations
 
 import targeting_geometry as _tgeo
+from app_logging import get_logger as _get_logger
+
+# Module-level logger. NOT named `_log`: open() defines a GUI-status closure `_log(msg, color=)`
+# that would shadow it inside the builder, so the loud swallow sites use `_logger`
+# (raman.targeting) - the Qt-free app-logging sink, safe from any closure or worker thread.
+_logger = _get_logger("targeting")
 
 
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
@@ -77,7 +83,7 @@ def _reveal_folder(path):
         if _os_rf.path.isdir(_d):
             _os_rf.startfile(_d)
     except Exception:
-        pass
+        _logger.debug("folder reveal in file manager failed", exc_info=True)
 
 
 def _exclusions_log_path():
@@ -504,7 +510,7 @@ class TargetingWindow:
             while _err_circle.handles:           # make it move-only (no resize)
                 _err_circle.removeHandle(0)
         except Exception:
-            pass
+            _logger.debug("removing resize handles from error circle failed", exc_info=True)
         _err_circle.setZValue(9)
         _err_circle.setVisible(False)
         plot.addItem(_err_circle)
@@ -534,7 +540,7 @@ class TargetingWindow:
                     if _pw:
                         _hm = max(_hm, 6.0 * float(_pw))
                 except Exception:
-                    pass
+                    _logger.debug("scale bar repaint padding computation failed", exc_info=True)
                 return _QRF_sb(-_hm, -_pad, _w + 2.0 * _hm, 2.0 * _pad)
 
             def shape(self):
@@ -556,7 +562,7 @@ class TargetingWindow:
         try:
             _sb_pen.setCosmetic(True)   # constant on-screen thickness at any zoom
         except Exception:
-            pass
+            _logger.debug("scale bar pen cosmetic styling failed", exc_info=True)
         # resizable=False + no scale handles => the physical length can't be dragged
         # out of calibration; only the rotate handle (below) and body-drag move it.
         _scalebar_roi = _ScaleBarROI([0, 0], [100, 0], movable=True, resizable=False,
@@ -581,7 +587,7 @@ class TargetingWindow:
             while _laser_circle.handles:         # make it move-only (no resize)
                 _laser_circle.removeHandle(0)
         except Exception:
-            pass
+            _logger.debug("removing resize handles from laser spot circle failed", exc_info=True)
         _laser_circle.setZValue(9)
         _laser_circle.setVisible(False)
         plot.addItem(_laser_circle)
@@ -674,7 +680,7 @@ class TargetingWindow:
                     try:
                         _cm.setChecked(False)
                     except Exception:
-                        pass
+                        _logger.debug("unchecking other click-mode checkboxes failed", exc_info=True)
         chk_band_click.toggled.connect(_toggle_band_click)
         grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
         band_list = _QLW()
@@ -970,7 +976,7 @@ class TargetingWindow:
                 vb.invertX(bool(_state.get("view_flip_h")))
                 vb.invertY(not bool(_state.get("view_flip_v")))
             except Exception:
-                pass
+                _logger.debug("applying view flip to viewbox failed", exc_info=True)
         btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
         btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
                               "objective. Display only — does not change recorded "
@@ -998,7 +1004,7 @@ class TargetingWindow:
         try:
             plot.setTransformationAnchor(_QGV.ViewportAnchor.AnchorViewCenter)
         except Exception:
-            pass
+            _logger.debug("setting viewport rotation anchor failed", exc_info=True)
 
         def _apply_view_rot():
             try:
@@ -1007,7 +1013,7 @@ class TargetingWindow:
                 if _r:
                     plot.rotate(_r)
             except Exception:
-                pass
+                _logger.debug("applying view rotation failed", exc_info=True)
 
         def _on_rotate():
             _state["view_rot"] = (int(_state.get("view_rot", 0)) + 90) % 360
@@ -1090,7 +1096,7 @@ class TargetingWindow:
                 elif getattr(_fl_item, "image", None) is not None:
                     _fl_item.setLevels(lv)
             except Exception:
-                pass
+                _logger.debug("brightness/contrast display level update skipped", exc_info=True)
 
         def _on_bc_slider(_=None):
             which = _bc_target()
@@ -1347,12 +1353,12 @@ class TargetingWindow:
                 lbl_fit_accuracy.setToolTip(
                     f"Per-landmark residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
             except Exception:
-                pass
+                _logger.debug("fit-accuracy per-landmark tooltip update skipped", exc_info=True)
             _update_err_circle()
             try:                                  # laser spot shares the µm/px
                 _refresh_laser_label(); _update_laser_circle()
             except Exception:
-                pass
+                _logger.debug("laser spot label and circle refresh skipped", exc_info=True)
 
         def _update_err_circle():
             r = _state.get("_fit_worst_px")
@@ -1538,7 +1544,7 @@ class TargetingWindow:
             try:
                 _refresh_nucleus_points()
             except Exception:
-                pass
+                _logger.debug("nucleus points overlay refresh skipped", exc_info=True)
             try:                                  # refresh Explore if already built
                 _explore_source.autobuild()
             except Exception as _abe:
@@ -1564,7 +1570,7 @@ class TargetingWindow:
                     _laser = float((cfg.get("maps") or [{}])[0].get(
                         "laser_nm", 532))
                 except Exception:
-                    pass
+                    _logger.debug("laser wavelength parse from config failed, using 532", exc_info=True)
                 res = _plr.merge_band_results(list(paths), laser_nm=_laser)
             except Exception as exc:
                 return f"ERROR: merge failed — {exc}"
@@ -1684,7 +1690,7 @@ class TargetingWindow:
                     _show_loading(f"Placing {_n} points/cell over "
                                   f"{len(_cells)} cells…")
                 except Exception:
-                    pass
+                    _logger.debug("sample-points loading indicator display skipped", exc_info=True)
                 try:
                     # Display is in overview coords (÷fac), same as the green
                     # centroids — divide our cell-frame points to match.
@@ -1717,7 +1723,7 @@ class TargetingWindow:
                     try:
                         _hide_loading()
                     except Exception:
-                        pass
+                        _logger.debug("loading indicator hide skipped", exc_info=True)
             except Exception as _e:
                 print(f"[preview] sample points failed: {_e}", flush=True)
         chk_preview_pts.toggled.connect(_update_sample_preview)
@@ -1850,7 +1856,7 @@ class TargetingWindow:
                     zmap = {int(_b.index): float(_b.set_z_um)
                             for _b in bp["plan"].bands}
                 except Exception:
-                    pass
+                    _logger.debug("band set-z map parse for acquisition estimate skipped", exc_info=True)
                 bands = [(int(_bi), zmap.get(int(_bi), float("nan")), len(_cids))
                          for _bi, _cids in band_cells.items()]
                 total = sum(len(_cids) for _cids in band_cells.values())
@@ -2094,13 +2100,13 @@ class TargetingWindow:
             try:
                 _invalidate_sample_pts_cache()
             except Exception:
-                pass
+                _logger.warning("sample points cache not invalidated after excluding no-nucleus cells", exc_info=True)
             _show_mosaic_cells()
             _apply_layer_display()
             try:
                 _rerender_coverage()
             except Exception:
-                pass
+                _logger.debug("coverage re-render after no-nucleus exclusion skipped", exc_info=True)
             _nuc_status.setText(f"Excluded {_n} cell(s) with no nucleus.")
             _log(f"Excluded {_n} cell(s) with no detectable nucleus "
                  f"(reason=no_nucleus).")
@@ -2173,7 +2179,7 @@ class TargetingWindow:
                 try:
                     dlg.reset(); dlg.close(); dlg.deleteLater()
                 except Exception:
-                    pass
+                    _logger.debug("nucleus segmentation progress dialog cleanup failed", exc_info=True)
                 if isinstance(res, Exception):
                     _nuc_status.setText("Nucleus segmentation failed (see log).")
                     import traceback
@@ -3345,7 +3351,7 @@ class TargetingWindow:
                     if _p.kind == "cell":
                         ids.append(int(_p.cell_id))
                 except ValueError:
-                    pass
+                    _logger.debug("unparseable point name skipped while collecting cell ids", exc_info=True)
             _state["measured_ids"] = (set(_state.get("measured_ids") or set())
                                       | set(ids))
             bp = _state.get("band_plan")
@@ -3370,7 +3376,7 @@ class TargetingWindow:
                     _show_coverage_image(_labels, _measured, _target, _present)
                     _apply_layer_display()   # show the vector fills per the toggle
             except Exception:
-                pass
+                _logger.debug("section-5 coverage image refresh after band load skipped", exc_info=True)
             # Auto-feed the Explore Raman analysis: merge this band's spectra into the
             # running band_results (seed=existing) so the spectral viewer lights up as
             # bands are collected — no separate "Load band results…" step needed. Reuse
@@ -3398,7 +3404,7 @@ class TargetingWindow:
                     _log(f"[bands] composite assembly: {len(_ts)} bands over "
                          f"{_span} ({_vals[0]} → {_vals[-1]})")
                 except Exception:
-                    pass
+                    _logger.debug("composite assembly time-span logging skipped", exc_info=True)
             return f"loaded {len(ids)} cells{_note}"
 
         def _rebuild_landmark_table():
@@ -3602,7 +3608,7 @@ class TargetingWindow:
                     try:
                         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
                     except Exception:
-                        pass
+                        _logger.debug("progress dialog application-modality not set", exc_info=True)
                     import napari_explorer as _ne_cap
                     _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
                     _state["_load_dlg"] = dlg
@@ -3628,7 +3634,7 @@ class TargetingWindow:
                     dlg.close()
                     dlg.deleteLater()
             except Exception:
-                pass
+                _logger.debug("load dialog dismissal and destruction failed", exc_info=True)
 
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
         def _read_bf_arrays(path):
@@ -3688,7 +3694,7 @@ class TargetingWindow:
                 for _cfi_clr in _cell_fill_items.values():
                     _cfi_clr.setPath(_QPP_clr())   # drop stale vector status fills
             except Exception:
-                pass
+                _logger.debug("clearing stale vector status fills on cells failed", exc_info=True)
             _state["_cov_args"] = None
             _state["measured_ids"] = None
             _state["scan_path"] = None
@@ -5488,7 +5494,7 @@ class TargetingWindow:
                 try:
                     _lod_update()
                 except Exception:
-                    pass
+                    _logger.debug("level-of-detail zoom refresh for restored stitched mosaic failed", exc_info=True)
                 _log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
                      f"tiles) → full-detail zoom enabled")
 
@@ -5523,7 +5529,7 @@ class TargetingWindow:
                 try:
                     _show_mosaic_cells()
                 except Exception:
-                    pass
+                    _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
                 _log(f"  restored {len(bundle['cells'])} segmented cells")
 
         def _restore_gates_and_overlays(bundle, manifest, names, path):
@@ -5594,7 +5600,7 @@ class TargetingWindow:
                         any(v == "none"
                             for v in _state["nucleus_cell_status"].values()))
                 except Exception:
-                    pass
+                    _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
             if bundle.get("scale_bar") is not None:
                 import scale_bar as _sb_a
                 _state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
@@ -5701,7 +5707,7 @@ class TargetingWindow:
                 try:
                     _refresh_nucleus_points()
                 except Exception:
-                    pass
+                    _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
             # Sample-point preview cache: repopulate ONLY if the persisted geometry
             # still matches the loaded segmentation (deserialize guards by signature
             # and returns {} on absence / mismatch / malformed data → lazy recompute,
@@ -5828,7 +5834,7 @@ class TargetingWindow:
             try:
                 _refresh_fit_accuracy()   # coords set via setText (no signal)
             except Exception:
-                pass
+                _logger.debug("refreshing registration fit-accuracy readout failed", exc_info=True)
             # Refresh the Explore panel to the just-loaded session NOW (if it was
             # already built — e.g. it's the active view, or was opened earlier this
             # run). Otherwise a session loaded while sitting in Explore would show
@@ -5961,7 +5967,7 @@ class TargetingWindow:
                     roi[rr, cc] = True
                     return roi
                 except Exception:
-                    pass
+                    _logger.warning("blank roi polygon rasterization failed, fell back to whole image", exc_info=True)
             return _np.ones(shape, dtype=bool)
 
         def _point_on_cell(x, y):
@@ -6344,7 +6350,7 @@ class TargetingWindow:
             try:                                  # bilinear upscale -> smooth edges
                 rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
             except Exception:
-                pass
+                _logger.debug("bilinear upscale of band-fill overlay for smooth edges failed", exc_info=True)
             cached = (rgba, (fld["W"], fld["H"]))
             _state["band_fill_rgba"] = cached
             return cached
@@ -6551,7 +6557,7 @@ class TargetingWindow:
                 try:
                     _p.setCosmetic(True)
                 except Exception:
-                    pass
+                    _logger.debug("cosmetic pen flag on cell outline pen failed", exc_info=True)
                 return _p
             _mosaic_outlines_item.setPen(_cos_pen(tuple(co["color"]), _wid))
             _mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
@@ -6605,7 +6611,7 @@ class TargetingWindow:
                 try:
                     _f()
                 except Exception:
-                    pass
+                    _logger.debug("layer panel control resync failed", exc_info=True)
 
         def _mk_color_btn(layer, field):
             from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
@@ -6746,7 +6752,7 @@ class TargetingWindow:
             try:
                 _invalidate_sample_pts_cache()
             except Exception:
-                pass
+                _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
             _state["acquired_points_disp"] = None
             _recompute_spatial_gates()
             _show_mosaic_cells()
@@ -6755,7 +6761,7 @@ class TargetingWindow:
             try:
                 _rerender_coverage()
             except Exception:
-                pass
+                _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
 
         def _select_cell_at(x, y):
             _c = _pick_cell(x, y)
@@ -6983,7 +6989,7 @@ class TargetingWindow:
                     try:
                         _m.setChecked(False)
                     except Exception:
-                        pass
+                        _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
             else:
                 _state["cell_draw_active"] = False
                 _state["cell_edit_selected"] = None
@@ -7037,7 +7043,7 @@ class TargetingWindow:
             try:
                 _sbpen.setCosmetic(True)   # constant on-screen thickness at any zoom
             except Exception:
-                pass
+                _logger.debug("cosmetic pen flag on scale bar pen failed", exc_info=True)
             _scalebar_roi.setPen(_sbpen)
             _scalebar_roi.setVisible(True)
             from qtpy.QtGui import QFont as _QFont_sb
@@ -7064,7 +7070,7 @@ class TargetingWindow:
                     float(_p1.x() - _p0.x()), float(_p1.y() - _p0.y()))
                 _scalebar_text.setAngle(0.0)   # forces updateTransform -> align to axis
             except Exception:
-                pass
+                _logger.debug("scale bar label placement failed", exc_info=True)
 
         def _on_scalebar_moved():
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
@@ -7075,11 +7081,11 @@ class TargetingWindow:
             try:
                 _sbst["angle"] = float(_scalebar_roi.angle())
             except Exception:
-                pass
+                _logger.debug("scale bar angle capture on move failed", exc_info=True)
             try:
                 _place_scalebar_text(float(_scalebar_roi.size()[0]))
             except Exception:
-                pass
+                _logger.debug("scale bar label reposition on move failed", exc_info=True)
         _scalebar_roi.sigRegionChanged.connect(_on_scalebar_moved)
         pxsz_spin.valueChanged.connect(lambda *_a: _refresh_scale_bar())
 
@@ -7170,7 +7176,7 @@ class TargetingWindow:
                     try:
                         _m.setChecked(False)
                     except Exception:
-                        pass
+                        _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
             else:
                 _state["nuc_draw_active"] = False
                 _state["nucleus_sel_mask"] = None

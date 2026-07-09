@@ -96,10 +96,15 @@ significant wavenumbers with no error and no log.
   *In progress (2026-07-09):* **`session_io` is the first adopter** — all ~24 session save/load `print`
   diagnostics now route through `raman.session` (`_log.warning`), the one genuinely-silent load swallow
   (exclusions-log restore) is now loud, and the two optional per-field parses log at `debug`. Pattern
-  established (module-level `_log = get_logger("<area>")`; drop the `[area]` prefix; keep `bundle[
-  "skipped"]` tracking). **Remaining:** segmentation (`segment_mosaic`), the god-file swallows
-  (`targeting_window` 63 / `napari_explorer` 52 / `explore_window` 19 — each needs per-site judgment:
-  cosmetic/cleanup stay silent, data/science paths go loud).
+  established (module-level logger via `get_logger("<area>")`; drop the `[area]` prefix; keep `bundle[
+  "skipped"]` tracking). **`targeting_window` is the second adopter** — all **43** genuinely-silent
+  `except: pass` sites are now loud: a parallel classification pass graded each by consequence, so 4
+  data/session/science swallows log at `warning` (sample-points cache not invalidated after exclude/edit;
+  restored segmentation failed to draw on load; blank-ROI rasterization fell back to whole image) and the
+  39 cosmetic ones (repaints, pen styling, dialog teardown, checkbox syncing) log at `debug` — every
+  swallow discoverable, none silent, zero added noise at the default INFO level. (`_logger`, not `_log`:
+  the builder's GUI `_log(msg, color=)` closure would shadow it.) **Remaining:** `napari_explorer` (52)
+  + `explore_window` (19) swallows; `segment_mosaic`'s prints are CLI/self-test, not the app path.
 - [x] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
   *(L · high)* *(2026-07-09)* The P0-3 **risk** — cell-selection science untested inside Qt closures — is
   closed: the polygon lasso + FL-threshold split now live in a pure, tested `gating.py`
