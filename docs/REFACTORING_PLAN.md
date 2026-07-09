@@ -655,9 +655,17 @@ to the audit's extraction units.
   partial write that mismatched them previously `zip`-truncated and silently mis-aligned id↔spectrum.
   Mismatches now raise a clear `ValueError` instead. 3 tests (mismatched cell_ids / point arrays /
   point_kinds); round-trip + backward-compat tests unaffected. Suite→572.
-- [ ] **E16 · `_apply_session` → per-panel `rehydrate(slice)`.** Decompose the 420-line
-  cross-cutting `_apply_session` (@11241) into per-panel rehydrate methods. **The last extraction,
-  not the first.** *Depends:* E13 (panels expose `rehydrate`), E6.
+- [x] **E16 · `_apply_session` decomposed. DONE** *(2026-07-09.)* Decomposed the ~460-line
+  `_apply_session` into 11 self-contained sibling `_restore_*(bundle, manifest, names, path)` helpers
+  (bf / landmarks / params / labels / point_list / scan / stitch / cells / gates_and_overlays / fl /
+  display); `_apply_session` is now a thin orchestrator calling them in the original order. (In practice
+  `_apply_session` is all Targeting restore — the panels have no separate session slices — so the
+  decomposition is into logical restore steps, not literal per-panel `rehydrate(slice)`; that seam stays
+  the E13 stubs.) Bodies moved VERBATIM (no re-indent — siblings live at the same indent-8 and take the
+  4 shared locals as args), byte-verified by the script. **Verified end-to-end with the GUI harness:** the
+  golden suite loads the real session THROUGH the decomposed `_apply_session` and every panel + the
+  canvas renders byte-identically to the goldens (11 golden tests pass). Full suite 577. *Was flagged
+  high-risk-blind — the harness made it verifiable.* *Depends:* E13, E6.
 
 ### Phase 5 — Concurrency correctness  *(depends: E13 for callers)*
 

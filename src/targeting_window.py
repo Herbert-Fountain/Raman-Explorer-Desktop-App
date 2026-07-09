@@ -5370,24 +5370,7 @@ class TargetingWindow:
             return _sio.read_session(
                 path, read_bf_arrays=_read_bf_arrays, read_fl_arrays=_read_fl_arrays,
                 exclusions_log_path=_exclusions_log_path, results_embcache_path=_results_embcache_path)
-        def _apply_session(bundle):
-            """Main-thread half of a session open: push the decoded bundle into
-            the viewer + widgets + state, mirroring the original restore order.
-            MUST run on the GUI thread."""
-            import os as _os
-            manifest = bundle["manifest"]; names = bundle["names"]
-            path = bundle["path"]
-
-            # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
-            # schema version, or an optional dataset that failed to decode) rather than failing silently,
-            # so the user knows the session loaded but something may be incomplete.
-            for _w in bundle.get("warnings", []):
-                _log(_w, color="orange")
-            _skipped = bundle.get("skipped", [])
-            if _skipped:
-                _log("Session loaded, but these could not be restored: "
-                     + ", ".join(_skipped), color="orange")
-
+        def _restore_bf(bundle, manifest, names, path):
             # 1. BF (resets corners + view + invalidates FL, like a fresh load).
             _apply_bf_loaded(bundle["bf"])
             _bf_stored = manifest["bright_field"]["stored_as"]
@@ -5396,6 +5379,7 @@ class TargetingWindow:
             lbl_bf_filename.setText(_orig)
             lbl_bf_filename.setStyleSheet("color: black;")
 
+        def _restore_landmarks(bundle, manifest, names, path):
             # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
             #    legacy corner_pixel_pts + stage_coords_um for old sessions.
             #    Guarded: a malformed landmark record must NEVER abort the rest of
@@ -5419,6 +5403,7 @@ class TargetingWindow:
                 _tb_lm.print_exc()
                 print(f"[session] landmark restore skipped: {_lme}", flush=True)
 
+        def _restore_params(bundle, manifest, names, path):
             # 4. Params
             if manifest.get("pixel_size_um") is not None:
                 pxsz_spin.setValue(float(manifest["pixel_size_um"]))
@@ -5446,6 +5431,7 @@ class TargetingWindow:
             if manifest.get("avg_cell_diam_px"):
                 _state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
 
+        def _restore_labels(bundle, manifest, names, path):
             # 5. Labels
             if bundle.get("labels") is not None:
                 _state["labels"] = bundle["labels"]
@@ -5462,6 +5448,7 @@ class TargetingWindow:
                     print(f"[session] nucleus overlay redraw skipped: {_nre}",
                           flush=True)
 
+        def _restore_point_list(bundle, manifest, names, path):
             # 6. Point list (path only; no stale overlay — gate workflow draws its own)
             if bundle.get("point_list_path"):
                 _state["point_list_path"] = bundle["point_list_path"]
@@ -5469,6 +5456,7 @@ class TargetingWindow:
             _blanks_item.setData([], [])
             _update_dot_sizes()
 
+        def _restore_scan(bundle, manifest, names, path):
             # 7. Raman scan (re-applies the coverage overlay).
             if bundle.get("scan_path"):
                 try:
@@ -5476,6 +5464,7 @@ class TargetingWindow:
                 except Exception as _sce:
                     print(f"[session] scan apply skipped: {_sce}", flush=True)
 
+        def _restore_stitch(bundle, manifest, names, path):
             # 9. Stitched montage → re-enable level-of-detail.
             if bundle.get("stitch"):
                 _state["stitch"] = bundle["stitch"]
@@ -5486,6 +5475,7 @@ class TargetingWindow:
                 _log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
                      f"tiles) → full-detail zoom enabled")
 
+        def _restore_cells(bundle, manifest, names, path):
             # 10. Segmentation cells
             if bundle.get("cells") is not None:
                 _state["mosaic_cells"] = bundle["cells"]
@@ -5519,6 +5509,7 @@ class TargetingWindow:
                     pass
                 _log(f"  restored {len(bundle['cells'])} segmented cells")
 
+        def _restore_gates_and_overlays(bundle, manifest, names, path):
             # 11/12/13. Gates / region polys / blanks
             if bundle.get("gates") is not None:
                 import app_state as _app_state
@@ -5607,6 +5598,7 @@ class TargetingWindow:
                 except Exception as _sbre:
                     print(f"[session] scale_bar apply skipped: {_sbre}", flush=True)
 
+        def _restore_fl(bundle, manifest, names, path):
             # 14. FL image (after cells so restored readouts survive).
             if bundle.get("fl") is not None:
                 try:
@@ -5630,6 +5622,8 @@ class TargetingWindow:
                 except Exception as _fe:
                     print(f"[session] FL image apply skipped: {_fe}", flush=True)
 
+        def _restore_display(bundle, manifest, names, path):
+            import os as _os
             # 15. Display settings
             _disp = manifest.get("display") or {}
             # Rehydrate the banded analysis source from its merged npz (if it still
@@ -5832,6 +5826,39 @@ class TargetingWindow:
                       flush=True)
             _res_note = " (incl. Results)" if "results.npz" in names else ""
             _log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
+
+        def _apply_session(bundle):
+            """Main-thread half of a session open: push the decoded bundle into
+            the viewer + widgets + state, mirroring the original restore order.
+            MUST run on the GUI thread."""
+            import os as _os
+            manifest = bundle["manifest"]; names = bundle["names"]
+            path = bundle["path"]
+
+            # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
+            # schema version, or an optional dataset that failed to decode) rather than failing silently,
+            # so the user knows the session loaded but something may be incomplete.
+            for _w in bundle.get("warnings", []):
+                _log(_w, color="orange")
+            _skipped = bundle.get("skipped", [])
+            if _skipped:
+                _log("Session loaded, but these could not be restored: "
+                     + ", ".join(_skipped), color="orange")
+
+
+            # Restore each sub-dataset in the original order (see the _restore_* helpers
+            # defined just above). Each is guarded; a bad one never aborts the rest.
+            _restore_bf(bundle, manifest, names, path)
+            _restore_landmarks(bundle, manifest, names, path)
+            _restore_params(bundle, manifest, names, path)
+            _restore_labels(bundle, manifest, names, path)
+            _restore_point_list(bundle, manifest, names, path)
+            _restore_scan(bundle, manifest, names, path)
+            _restore_stitch(bundle, manifest, names, path)
+            _restore_cells(bundle, manifest, names, path)
+            _restore_gates_and_overlays(bundle, manifest, names, path)
+            _restore_fl(bundle, manifest, names, path)
+            _restore_display(bundle, manifest, names, path)
 
         def _load_session():
             """Interactive session open: read + decode on a worker thread behind
