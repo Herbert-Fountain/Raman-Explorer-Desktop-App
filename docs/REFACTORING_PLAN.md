@@ -647,8 +647,12 @@ to the audit's extraction units.
   Older/missing versions stay best-effort (all sub-datasets are already optional + guarded). The
   `_KNOWN_SCHEMA_VERSION` constant is the branch point for a real migration chain once the layout
   changes. 2 tests (current version → no warning; v99 → flagged). Suite→569.
-- [ ] **Enforce the `point_spectra` parallel-array invariant** on read (checksum/length assert) — a
-  partial write currently corrupts id↔spectrum alignment silently (`pointlist_results.py:177–228`).
+- [x] **Enforce the `point_spectra` parallel-array invariant on read. DONE** *(2026-07-09.)*
+  `pointlist_results.read_merged_npz` now asserts (1) one mean spectrum per `cell_id` and (2) the per-point
+  parallel arrays (`point_cell_ids`/`point_sub`/`point_kinds`/`point_spectra`) are equal length — a
+  partial write that mismatched them previously `zip`-truncated and silently mis-aligned id↔spectrum.
+  Mismatches now raise a clear `ValueError` instead. 3 tests (mismatched cell_ids / point arrays /
+  point_kinds); round-trip + backward-compat tests unaffected. Suite→572.
 - [ ] **E16 · `_apply_session` → per-panel `rehydrate(slice)`.** Decompose the 420-line
   cross-cutting `_apply_session` (@11241) into per-panel rehydrate methods. **The last extraction,
   not the first.** *Depends:* E13 (panels expose `rehydrate`), E6.

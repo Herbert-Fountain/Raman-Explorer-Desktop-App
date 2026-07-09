@@ -208,6 +208,12 @@ def read_merged_npz(path) -> MergedResult:
     background subtraction survives the round-trip; an OLD npz that predates the
     ``point_kinds`` array reconstructs everything as ``'cell'`` (backward compatible)."""
     d = np.load(path, allow_pickle=False)
+    # Invariant: exactly one mean spectrum per cell id. A partial/corrupt write that breaks this would
+    # mis-align every downstream id<->spectrum lookup, so fail loudly rather than silently trust it.
+    _n_sp, _n_id = np.asarray(d["spectra"]).shape[0], np.asarray(d["cell_ids"]).shape[0]
+    if _n_sp != _n_id:
+        raise ValueError(f"corrupt merged npz {path}: {_n_sp} spectra rows vs {_n_id} cell_ids "
+                         f"(partial write?) — id<->spectrum alignment cannot be trusted")
     groups = {}
     if "group_cell_ids" in d and "group_labels" in d:
         groups = {int(c): str(l)
@@ -215,6 +221,15 @@ def read_merged_npz(path) -> MergedResult:
     point_spectra: dict = {}
     if all(k in d for k in ("point_cell_ids", "point_sub", "point_spectra")):
         _kinds = d["point_kinds"] if "point_kinds" in d else None
+        # Invariant: the per-point parallel arrays must be equal length; a partial write that leaves them
+        # mismatched would silently zip-truncate and mis-align id<->spectrum. Fail loudly instead.
+        _lens = {"point_cell_ids": len(d["point_cell_ids"]), "point_sub": len(d["point_sub"]),
+                 "point_spectra": len(d["point_spectra"])}
+        if _kinds is not None:
+            _lens["point_kinds"] = len(_kinds)
+        if len(set(_lens.values())) != 1:
+            raise ValueError(f"corrupt merged npz {path}: point_spectra parallel arrays have mismatched "
+                             f"lengths {_lens} (partial write?) — id<->spectrum alignment cannot be trusted")
         for i, (cid, sub, row) in enumerate(zip(d["point_cell_ids"], d["point_sub"],
                                                 d["point_spectra"])):
             kind = str(_kinds[i]) if _kinds is not None else "cell"

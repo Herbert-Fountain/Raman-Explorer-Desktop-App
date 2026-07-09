@@ -178,6 +178,39 @@ def test_read_merged_npz_backward_compat_no_point_kinds(tmp_path):
     assert r.n_blanks == 0
 
 
+def test_read_merged_npz_rejects_mismatched_cell_ids(tmp_path):
+    # A partial write with more spectra rows than cell_ids must fail loudly, not silently mis-align.
+    p = tmp_path / "bad_cells.npz"
+    np.savez(p, spectra=np.array([[1., 2.], [3., 4.], [5., 6.]]),      # 3 rows
+             wavenumbers=np.array([10., 20.]), cell_ids=np.array([5, 6]))  # only 2 ids
+    with pytest.raises(ValueError, match="spectra rows vs"):
+        plr.read_merged_npz(str(p))
+
+
+def test_read_merged_npz_rejects_mismatched_point_arrays(tmp_path):
+    # Per-point parallel arrays of different lengths would zip-truncate + mis-align id<->spectrum → raise.
+    p = tmp_path / "bad_points.npz"
+    np.savez(p, spectra=np.array([[1., 2.]]), wavenumbers=np.array([10., 20.]),
+             cell_ids=np.array([5]),
+             point_cell_ids=np.array([5, 5, 5]),                 # 3
+             point_sub=np.array([0, 1]),                         # 2  <- mismatch
+             point_spectra=np.array([[1., 2.], [3., 4.], [5., 6.]]))  # 3
+    with pytest.raises(ValueError, match="mismatched"):
+        plr.read_merged_npz(str(p))
+
+
+def test_read_merged_npz_rejects_mismatched_point_kinds(tmp_path):
+    # point_kinds shorter than the other point arrays would IndexError mid-loop → raise up front instead.
+    p = tmp_path / "bad_kinds.npz"
+    np.savez(p, spectra=np.array([[1., 2.]]), wavenumbers=np.array([10., 20.]),
+             cell_ids=np.array([5]),
+             point_cell_ids=np.array([5, 5]), point_sub=np.array([0, 1]),
+             point_spectra=np.array([[1., 2.], [3., 4.]]),
+             point_kinds=np.array(["cell"]))                     # 1 vs 2
+    with pytest.raises(ValueError, match="mismatched"):
+        plr.read_merged_npz(str(p))
+
+
 def test_merge_seed_accumulates_new_bands():
     # Auto-feed: collecting a second band with seed=first keeps BOTH bands' cells,
     # so the running Raman analysis grows as bands are loaded (never loses earlier).
