@@ -506,7 +506,7 @@ to the audit's extraction units.
     `invalidate(fill_only=)` (preserving the verified asymmetry). De-risked by a 746-site discovery
     workflow + a 4-lens adversarial review of the diff (zero findings, SAFE TO LAUNCH). Suite 443
     passed, 10 skipped; commits per step. **AWAITING Herb launch-verify** — then `[x]`.)*
-  - [~] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
+  - [x] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
     highest-fan-in hubs — ~40 and ~50 read sites). *(2026-07-09 — the **typed-holder + routing half
     is DONE and harness-verified.** `ImageState` (bf_img/bf_path/bf_orig_name/bf_base_levels/um_per_px)
     and `SegmentationState` (labels/mosaic_cells/nucleus_mask/nucleus_manual_mask/nucleus_cell_status)
@@ -518,11 +518,17 @@ to the audit's extraction units.
     no `in`-membership guards, no `del`/`pop`, and no `mosaic_cells is None` checks that routing would
     flip. app_state tests 29→31; full suite 578→580; **all 11 GUI goldens still pass** — the
     interaction golden loads Herb's real session and renders the BF mosaic + segmented cells through
-    the routed path byte-identically.)* **STILL TODO — the `SegmentationResult` object** for the
-    `_do_resegment` `nonlocal` cluster (@~2158: max_label, the scatter arrays, the id maps), so a
-    re-segment replaces one reference and staleness becomes a type-visible mutation instead of six
-    free-variable rebinds. This half is **not** harness-verifiable (needs interactive re-segment +
-    cellpose = the P5 re-segment golden, which is impractical as a clean headless test).
+    the routed path byte-identically.)* The live-code typing is **done**; the once-planned
+    `SegmentationResult` object for the `_do_resegment` `nonlocal` cluster is **reassigned to Phase 9
+    (dead-code deletion), not built here** — a 2026-07-09 liveness trace (subagent, read-only) proved
+    that `_do_resegment` + the whole scatter/gate/re-segment block (`main()` ~700–2300) is the **old
+    "Setup" mode**, superseded by `explore_window.py`/`results_window.py`, hidden at startup
+    (`_setup_action.setVisible(False)` @5596; app lands on Targeting Setup @5621), reachable only via
+    File ▸ Show Hidden Menus, and the code comment @5579-5583 already nominates it for deletion.
+    Wrapping a to-be-deleted nonlocal cluster in a new type is net-negative; when the Setup mode is
+    removed in Phase 9, its `nonlocal` cluster goes with it. *(Phase-9 caveat from the trace: the
+    cellpose **re-segment** button appears to live ONLY in this legacy `_seg_dock` — confirm the
+    re-segment capability exists elsewhere, e.g. `targeting_window.py`, before deleting.)*
   - Keep `AppState` **dict-like (shim)** during the transition so the bridge and save/restore mapper
     migrate incrementally. Separate a `RuntimeFlags`/glue object for QThread refs, dialog handles,
     async flags, and the smuggled `_update_acq_estimate` callback — these are **not** domain state.
