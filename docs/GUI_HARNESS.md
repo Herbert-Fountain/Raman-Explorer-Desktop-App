@@ -31,6 +31,33 @@ How it works: patches `napari.run` to a no-op, sets `napari_explorer._CAPTURE_RE
 `main()` that hands the tool the live objects and returns instead of showing the window), loads the
 session via the non-interactive `targeting_session_ops["load_path"]`, then renders each mode.
 
+## Interaction — drive widgets, then re-screenshot
+
+`gui_probe` can drive real widgets the way a user would (through the actual Qt signal/slot path), so the
+app reacts and the change can be screenshotted. Inside a capture callback (after the panel is built and
+shown), e.g. to change a band and watch the scatter axis relabel:
+
+```python
+from qtpy.QtWidgets import QAbstractSpinBox, QCheckBox, QAbstractButton
+import gui_probe as gp
+
+central = qtw.centralWidget()
+gp.save_grab(central, "before.png")
+
+gp.click(gp.find(central, QAbstractButton, text="Fluorescence 1"))   # switch displayed image
+gp.toggle(gp.find(central, QCheckBox, text="Show spectral viewer"))  # collapse the spectra plot
+gp.set_value(gp.find(central, QAbstractSpinBox, value=1440), 1700)    # Band A -> scatter x-axis relabels
+
+gp.save_grab(central, "after.png")
+```
+
+Helpers: `find` / `find_all` (by kind / text / objectName / current value), `click`, `set_value`,
+`set_checked`, `toggle`, `set_combo`, `set_text`, `press_enter`. For a **cell click** on a pyqtgraph
+BF/scatter, `click_view(plot, data_x, data_y)` maps a data coordinate to a viewport pixel and dispatches
+a real click (so the plot's `sigMouseClicked` selection handler fires) — valid once the plot is shown +
+sized (i.e. during a native capture). The widget helpers have offscreen unit tests in
+`src/test_gui_probe.py`; `click_view` is validated via capture.
+
 ## 2. Golden regression (`src/test_gui_golden.py`)
 
 Durable image + text goldens in `src/gui_golden/`. Renders are **pixel-deterministic** on a given

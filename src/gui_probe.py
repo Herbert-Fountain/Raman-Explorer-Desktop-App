@@ -16,7 +16,7 @@ Primitives:
 """
 import os
 
-from qtpy.QtCore import Qt
+from qtpy.QtCore import Qt, QPoint, QPointF
 from qtpy.QtWidgets import (
     QApplication, QWidget, QAbstractButton, QCheckBox, QLineEdit, QComboBox,
     QAbstractSpinBox, QLabel, QTabWidget,
@@ -141,3 +141,122 @@ def state(widget):
             seen[key] = 0
         out[key] = v
     return out
+
+
+# ---- interaction --------------------------------------------------------------------------------
+# Drive real widgets the way a user would: each helper goes through the actual Qt signal/slot path
+# (``.click()`` / ``.setValue()`` / ``.setCurrentIndex()`` fire the same signals a physical click does),
+# then pumps the loop so the app's reaction (redraw, axis relabel, panel reflow) settles before the next
+# screenshot. Pair with ``save_grab`` for before/after captures or interaction-driven goldens.
+
+def find(root, kind=QWidget, *, text=None, name=None, value=None, exact=False):
+    """First descendant of ``root`` matching ALL given criteria, or ``None``.
+
+    ``kind`` — an ``isinstance`` class (default ``QWidget``). ``text`` — matched against ``.text()``
+    (substring, case-insensitive; exact if ``exact=True``). ``name`` — exact ``objectName``. ``value`` —
+    numeric ``==`` against ``.value()`` (e.g. to grab the Band-A spinbox by its current 1440)."""
+    for w in root.findChildren(kind):
+        if name is not None and w.objectName() != name:
+            continue
+        if text is not None:
+            wt = (w.text() if hasattr(w, "text") else "") or ""
+            if (wt != text) if exact else (text.lower() not in wt.lower()):
+                continue
+        if value is not None:
+            try:
+                if abs(float(w.value()) - float(value)) > 1e-9:
+                    continue
+            except Exception:
+                continue
+        return w
+    return None
+
+
+def find_all(root, kind=QWidget, *, text=None, name=None):
+    """Every descendant of ``root`` matching the (optional) ``kind`` / ``text`` / ``name`` filters."""
+    out = []
+    for w in root.findChildren(kind):
+        if name is not None and w.objectName() != name:
+            continue
+        if text is not None:
+            wt = (w.text() if hasattr(w, "text") else "") or ""
+            if text.lower() not in wt.lower():
+                continue
+        out.append(w)
+    return out
+
+
+def click(widget, settle_ms=200):
+    """Click a ``QAbstractButton`` (or anything with ``.click()``) — fires clicked/toggled through the
+    real slots — then settles. Returns the widget."""
+    widget.click()
+    settle(settle_ms)
+    return widget
+
+
+def set_value(spin, value, settle_ms=200):
+    """Set a ``QAbstractSpinBox`` value via ``setValue`` (fires ``valueChanged``), then settle."""
+    spin.setValue(value)
+    settle(settle_ms)
+    return spin
+
+
+def set_checked(box, checked=True, settle_ms=200):
+    """Set a checkable widget's state (fires ``toggled`` only if it changes), then settle."""
+    box.setChecked(bool(checked))
+    settle(settle_ms)
+    return box
+
+
+def toggle(box, settle_ms=200):
+    """Flip a checkable widget by clicking it (fires clicked+toggled), then settle."""
+    box.click()
+    settle(settle_ms)
+    return box
+
+
+def set_combo(combo, text, settle_ms=200):
+    """Select the first ``QComboBox`` item whose text contains ``text`` (fires currentIndexChanged),
+    then settle. Raises ``ValueError`` if no item matches."""
+    for i in range(combo.count()):
+        if text.lower() in combo.itemText(i).lower():
+            combo.setCurrentIndex(i)
+            settle(settle_ms)
+            return combo
+    raise ValueError(f"no combo item contains {text!r}: {[combo.itemText(i) for i in range(combo.count())]}")
+
+
+def set_text(edit, text, settle_ms=200):
+    """Set a ``QLineEdit``'s text (clear + ``setText``; fires ``textChanged``), then settle. If a handler
+    needs Return/editingFinished, call ``press_enter`` after."""
+    edit.clear()
+    edit.setText(text)
+    settle(settle_ms)
+    return edit
+
+
+def press_enter(widget, settle_ms=200):
+    """Send a Return keypress (for handlers wired to returnPressed / editingFinished)."""
+    QTest.keyClick(widget, Qt.Key_Return)
+    settle(settle_ms)
+    return widget
+
+
+def click_at_pixel(widget, x, y, settle_ms=200):
+    """Dispatch a real left mouse click at widget-local pixel ``(x, y)`` via ``QTest`` — the faithful
+    event path for pyqtgraph BF / scatter scenes (use ``widget.viewport()`` for a graphics view)."""
+    QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, QPoint(int(x), int(y)))
+    settle(settle_ms)
+
+
+def click_view(plot, data_x, data_y, settle_ms=200):
+    """Click at DATA coordinate ``(data_x, data_y)`` on a pyqtgraph ``PlotWidget`` — maps data → scene →
+    viewport pixel and dispatches a real click, so the plot's ``sigMouseClicked`` handler fires (e.g.
+    selecting the cell under that point). Returns the pixel clicked.
+
+    NOTE: the view transform is only valid once the plot has been shown + sized, so this is meant for use
+    during a native-platform capture (after ``qtw.show()`` + ``settle``), not on a never-shown widget."""
+    scene_pt = plot.getViewBox().mapViewToScene(QPointF(float(data_x), float(data_y)))
+    view_pt = plot.mapFromScene(scene_pt)
+    click_at_pixel(plot.viewport(), view_pt.x(), view_pt.y(), settle_ms=settle_ms)
+    return (view_pt.x(), view_pt.y())
