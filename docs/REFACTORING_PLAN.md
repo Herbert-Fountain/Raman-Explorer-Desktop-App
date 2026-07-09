@@ -404,9 +404,19 @@ to the audit's extraction units.
   definition — small, safe, high value. *Depends:* a golden pinning each site's current output first
   (the inconsistency means "current output" differs per site — capture each, then unify deliberately
   and note the behaviour change if any). *Risk:* low-medium (it defines the target set).
-- [ ] **E3 · `embedding_cache.py`.** Extract the embedding cache/fit region (2599–3244): `_embedding_fit`,
-  `_data_fingerprint`, `_cache_load/save_embedding`. Near-pure; touches only `spectra` + a disk path.
-  Best-bounded high-value win. *Verify:* golden the cache key + a fit on fixed input.
+- [~] **E3 · `embedding_cache.py`.** *(2026-07-08 — plan
+  `docs/superpowers/plans/2026-07-08-embedding-cache-extraction.md`; site-mapped by a subagent first.)*
+  Extracted the near-pure embedding logic to `src/embedding_cache.py`: `data_fingerprint` (cache key),
+  `cache_key`, `embedding_params_str`, `embedding_fit` (umap/tsne, `random_state=42`), and
+  `load_embedding`/`save_embedding` (path + shared `threading.Lock` passed in; RMW merge preserving
+  other methods' entries; float32 downcast; None-path disables caching). The closure keeps
+  `_embedding_cache_path` (config-dependent) + `_embed_cache_lock` and delegates via one-line wrappers;
+  the 3 pure fns become aliases so every call site is unchanged. `_precompute_embeddings` + the Qt
+  signal/tab plumbing stay. Copied verbatim → behaviour-preserving; 7 golden/round-trip tests. Suite
+  446→453 passed, 10 skipped; commit per task (A module / B wiring). **AWAITING launch-verify** (batch
+  with the E11 shim): open PCA/UMAP/t-SNE tabs render; reopen → served from cache; re-segment →
+  recompute (fingerprint changed). *(PCA stays inline in `_build_pca` — uncached, no seed — out of
+  scope; embedding_fit is umap/tsne only.)*
 - [ ] **E4 · `results_snapshot.py`.** Extract `_compute_results_snapshot` / `_results_snapshot_csv`.
 - [ ] **E7 · `overlay_render.py`.** Extract the *array-producing* half of the rendering-decision
   functions (`_build_coverage_rgba` @12200, `_render_cell_fills` @12250, `_build_nucleus_rgba` @12323,
@@ -623,6 +633,14 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E3 embedding_cache.py extraction — headless-DONE, awaiting launch-verify.** First
+  Phase-1 leaf after the E11 shim. Subagent-mapped the region (found the fns live in `main()`, not
+  `_make_analysis_panel`; 3 are trivially pure, 2 need path+lock as params, the rest are Qt/thread).
+  New `src/embedding_cache.py` (fingerprint/cache_key/params/fit + disk load/save); closure delegates
+  via thin wrappers keeping `_embedding_cache_path` + the shared lock; 3 pure fns aliased so call
+  sites are untouched. Behaviour-preserving (verbatim copy; same key format/fingerprint/merge/
+  float32/seed). 7 tests; suite 446→453 passed, 10 skipped; one commit per task. Launch-verify batches
+  with the shim.
 - 2026-07-08 — **P1 µm↔pixel inverse extraction + dedup DONE.** Phase-0 safety-net item, done after
   the E11 shim as independent headless work (touches `registration.py` + two `napari_explorer.py`
   closures only — no dependency on the still-unverified shim). Extracted the stage-µm→pixel inverse

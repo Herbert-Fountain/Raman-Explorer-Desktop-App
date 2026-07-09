@@ -2834,6 +2834,7 @@ def main():
 
     # ----- Embedding cache (UMAP/t-SNE coords saved to disk) -------------
     import threading as _emb_threading
+    import embedding_cache as _ec
     _embed_cache_lock = _emb_threading.Lock()   # single writer for the shared npz
 
     def _embedding_cache_path(ctx=None):
@@ -2844,81 +2845,23 @@ def main():
             return ctx.cache_path()
         return root / cfg["paths"]["processed_dir"] / map_id / "embeddings_cache.npz"
 
-    def _data_fingerprint(spec):
-        """Quick fingerprint of the spectra matrix for cache invalidation.
-        Hashing the whole matrix is slow; (shape, first 512 bytes) is enough
-        to detect when spectra change after re-segmentation."""
-        import hashlib
-        h = hashlib.md5()
-        h.update(str(spec.shape).encode())
-        h.update(spec.tobytes()[:512])
-        return h.hexdigest()[:16]
+    _data_fingerprint = _ec.data_fingerprint   # extracted -> embedding_cache (E3)
 
     def _cache_load_embedding(method, params, spec, ctx=None):
-        """Return cached coords for this (method, params, data) or None. Reads under
-        the same lock as the writer, so a read never catches a half-written npz (a
-        partial read would else miss → force a blocking main-thread recompute)."""
-        path = _embedding_cache_path(ctx)
-        if path is None or not path.exists():
-            return None
-        try:
-            with _embed_cache_lock:
-                npz = np.load(path, allow_pickle=False)
-                key = f"{method}__{params}__{_data_fingerprint(spec)}"
-                if key in npz.files:
-                    return np.array(npz[key])
-        except Exception:
-            pass
-        return None
+        return _ec.load_embedding(_embedding_cache_path(ctx), method, params, spec,
+                                  lock=_embed_cache_lock)
 
     def _cache_save_embedding(method, params, spec, coords, ctx=None):
-        """Persist coords to the shared npz cache (keyed by method+params+fp).
-        Existing entries are preserved so multiple methods coexist. Guarded by a
-        lock because the background precompute writes from a worker thread while the
-        on-demand builds may write from the main thread."""
-        path = _embedding_cache_path(ctx)
-        if path is None:
-            return
-        key = f"{method}__{params}__{_data_fingerprint(spec)}"
-        with _embed_cache_lock:
-            existing = {}
-            if path.exists():
-                try:
-                    npz = np.load(path, allow_pickle=False)
-                    existing = {k: np.array(npz[k]) for k in npz.files}
-                except Exception:
-                    pass
-            existing[key] = coords.astype(np.float32)
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                np.savez(path, **existing)
-            except Exception as e:
-                print(f"[cache] failed to save embedding: {e}")
+        _ec.save_embedding(_embedding_cache_path(ctx), method, params, spec, coords,
+                           lock=_embed_cache_lock)
 
     # ----- Embedding params + fit (single source of truth) --------------
     # Both the on-demand _build_umap/_build_tsne AND the background precompute use
     # these, so their cache keys (params_str) and fits are guaranteed identical —
     # the precomputed coords are found by the sub-tab that later opens.
-    def _embedding_params_str(method, n):
-        if method == "umap":
-            return "n_neighbors=15_min_dist=0.1"
-        if method == "tsne":
-            return f"perplexity={int(min(30, max(2, n - 1)))}"
-        return ""
+    _embedding_params_str = _ec.embedding_params_str   # extracted -> embedding_cache (E3)
 
-    def _embedding_fit(method, spec):
-        """Compute 2-D coords for `method` on `spec`. Raises ImportError if the
-        backing library is missing (caller decides how to surface it). Pure numpy
-        in/out — safe to call on a worker thread."""
-        if method == "umap":
-            import umap
-            return umap.UMAP(n_components=2, random_state=42).fit_transform(spec)
-        if method == "tsne":
-            from sklearn.manifold import TSNE
-            perp = int(min(30, max(2, len(spec) - 1)))
-            return TSNE(n_components=2, random_state=42,
-                        perplexity=perp).fit_transform(spec)
-        raise ValueError(f"unknown embedding method: {method}")
+    _embedding_fit = _ec.embedding_fit   # extracted -> embedding_cache (E3)
 
     # ----- Background embedding precompute ------------------------------
     # Fit UMAP + t-SNE as soon as band data loads (ONE worker thread, sequential so
