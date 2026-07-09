@@ -2472,9 +2472,6 @@ class TargetingWindow:
             rot = _state["fl"]["rot"]
             _state["_fl_loading"] = True
             _show_loading(f"Loading {_os.path.basename(str(path))} …")
-            sig = _BfLoadSignals()           # generic Signal(object) carrier
-            _state["_fl_load_sig"] = sig     # keep a ref so it isn't GC'd mid-load
-
             def _on_done(res):
                 _state["_fl_loading"] = False
                 _hide_loading()
@@ -2486,19 +2483,9 @@ class TargetingWindow:
                 except Exception as exc:
                     _log(f"ERROR displaying FL: {exc}", color="red")
 
-            try:
-                sig.done.connect(_on_done, Qt.QueuedConnection)
-            except Exception:
-                sig.done.connect(_on_done)
-
-            def _work():
-                try:
-                    r = _read_fl_arrays(str(path), bf_hw, rot)
-                except Exception as e:
-                    r = e
-                sig.done.emit(r)
-
-            threading.Thread(target=_work, daemon=True, name="fl-load").start()
+            import qt_worker as _qw
+            _state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
+                lambda: _read_fl_arrays(str(path), bf_hw, rot), _on_done, name="fl-load")
 
         def _on_load_fl():
             from qtpy.QtWidgets import QFileDialog
@@ -3747,9 +3734,6 @@ class TargetingWindow:
             import os as _os, threading
             _state["_bf_loading"] = True
             _show_loading(f"Loading {_os.path.basename(path)} …")
-            sig = _BfLoadSignals()
-            _state["_bf_load_sig"] = sig    # keep a ref so it isn't GC'd mid-load
-
             def _on_done(res):
                 _state["_bf_loading"] = False
                 _hide_loading()
@@ -3761,19 +3745,11 @@ class TargetingWindow:
                 except Exception as exc:
                     _log(f"ERROR displaying BF: {exc}", color="red")
 
-            try:                            # force main-thread (queued) delivery
-                sig.done.connect(_on_done, Qt.QueuedConnection)
-            except Exception:
-                sig.done.connect(_on_done)
-
-            def _work():
-                try:
-                    r = _read_bf_arrays(path)
-                except Exception as e:
-                    r = e
-                sig.done.emit(r)
-
-            threading.Thread(target=_work, daemon=True, name="bf-load").start()
+            # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
+            # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
+            import qt_worker as _qw
+            _state["_bf_load_sig"] = _qw.run_in_thread(
+                lambda: _read_bf_arrays(path), _on_done, name="bf-load")
 
         # Patch drop handler now that the loaders are defined
         central._on_drop = _load_bf_async

@@ -661,9 +661,16 @@ to the audit's extraction units.
 
 ### Phase 5 — Concurrency correctness  *(depends: E13 for callers)*
 
-- [ ] **E9 · `qt_worker.py`.** One thin worker helper (`QThreadPool`+`QRunnable` or a single
-  `QObject`+`Signal(object)` result-or-exception carrier) replacing the **4 hand-rolled signal
-  carriers + 11 raw `threading.Thread` starts.** Removes the manual-GC footgun. *Risk:* medium.
+- [~] **E9 · `qt_worker.py`.** *(2026-07-09 — helper DONE + first adopters.)* Built the thin helper
+  `qt_worker.run_in_thread(fn, on_done, name=)`: runs `fn()` on a daemon thread and delivers its return
+  value (or the raised `Exception`) to `on_done` on the main thread via a queued signal — the
+  `QObject`+`Signal(object)` result-or-exception carrier, one place. 3 async tests (result delivery,
+  exception delivery, fn-off-main-thread + callback-on-main). Migrated the two cleanest one-shot sites
+  (`bf-load`, `fl-load`) as real adopters. **Remaining (incremental):** the 3 other `_BfLoadSignals`
+  users (`fl-rotate` + session **save**/**load**) + `_NucSegSignals` + explore's `_ExBuildSignals`; the
+  streaming `_EmbedPrecompute` (persistent signal, multi-emit) stays as-is (different pattern). The
+  remaining sites are the same generic pattern (verified) but touch critical async paths only weakly
+  offscreen-verifiable, so they're migrated one-at-a-time with care rather than all at once.
 - [ ] **E18 · Kill the `sync=True` spin-wait.** Remove the `_build_busy`/`sync=True`
   `QApplication.processEvents()` busy-loop (@14893–15109) — it **re-enters arbitrary slots while
   `art` is half-populated** (the sharpest re-entrancy hazard in the app). *Depends:* E9 + E17 (callers
