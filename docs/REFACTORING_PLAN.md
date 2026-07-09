@@ -616,8 +616,16 @@ to the audit's extraction units.
   into a declarative Mode spec (kind=dock|central, docks, central_provider, enter_hooks) — this reorders
   live-viewer/dock operations and is NOT offscreen-verifiable, so it's best done with interactive
   verification, on top of this now-centralized dispatch. *Depends:* E13.
-- [ ] **E15 · `CanvasClickDispatcher`.** Extract `_on_plot_mouse_clicked` (@9262) into a dispatcher
-  keyed by `state.mode`, with grouped per-mode handler sets. *Depends:* E11 (typed `mode`).
+- [x] **E15 · `CanvasClickDispatcher`. DONE** *(2026-07-09.)* Extracted the Targeting BF click handler
+  (`_on_plot_mouse_clicked`, now in `targeting_window.py`) into a pure, tested
+  `CanvasClickDispatcher` (`src/canvas_click.py`): the 8 mutually-exclusive click modes (cell-edit,
+  nucleus-edit, region/include polygons, exclude, blank, band, default landmark) became per-mode handler
+  closures registered in priority order; `dispatch(event)` routes to the first active one (or the
+  default). Handler bodies are verbatim and the priority is identical, so behaviour is preserved; the
+  per-handler `event.double()` early-returns replace the original global short-circuit. 7 offscreen unit
+  tests for the dispatcher; the targeting-panel offscreen build test still passes (handler wiring intact);
+  suite 555→562. *(Note: the app dispatches on several boolean click-mode flags in `_state`, not a single
+  `state.mode` — the dispatcher models that as ordered predicates.)*
 
 ### Phase 4 — Session I/O hardening  *(depends: E11, E13)*
 

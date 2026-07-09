@@ -3941,110 +3941,118 @@ class TargetingWindow:
             _redraw_corners()
             _update_corner_ui()
 
+        # E15: canvas click dispatch. Each click MODE is a small handler closure (verbatim bodies over
+        # the coupled targeting state); CanvasClickDispatcher routes a click to the highest-priority
+        # active one (edit modes > polygons > exclude/blank/band > landmark). See canvas_click.py.
+        import canvas_click as _cc
+
+        def _click_cell_edit(event):
+            _vpc = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            _cxe, _cye = float(_vpc.x()), float(_vpc.y())
+            if _state.get("cell_draw_active"):
+                if event.double():
+                    _commit_cell_draw(_cxe, _cye)
+                else:
+                    _region_inprog["verts"].append([_cxe, _cye])
+                    _redraw_region_inprog()
+            else:
+                _select_cell_at(_cxe, _cye)
+
+        def _click_nucleus_edit(event):
+            _vpn = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            _nxe, _nye = float(_vpn.x()), float(_vpn.y())
+            if _state.get("nuc_draw_active"):
+                if event.double():
+                    _commit_nuc_draw(_nxe, _nye)
+                else:
+                    _region_inprog["verts"].append([_nxe, _nye])
+                    _redraw_region_inprog()
+            else:
+                _select_nucleus_at(_nxe, _nye)
+
+        def _click_region_poly(event):
+            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            if event.double():
+                _commit_region_polygon(float(_vp.x()), float(_vp.y()))
+            else:
+                _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
+                _redraw_region_inprog()
+
+        def _click_include_poly(event):
+            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            if event.double():
+                _commit_include_polygon(float(_vp.x()), float(_vp.y()))
+            else:
+                _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
+                _redraw_region_inprog()
+
+        def _click_exclude(event):
+            if event.double():
+                return
+            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            _toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
+
+        def _click_blank(event):
+            if event.double():
+                return
+            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
+
+        def _click_band(event):
+            if event.double():
+                return
+            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            _handle_band_click(float(_vp.x()), float(_vp.y()))
+
+        def _click_landmark(event):
+            if event.double():
+                return
+            slot = _next_landmark_to_place()
+            if slot is None:
+                _log("All landmark pixels placed — 'Add landmark' to add "
+                     "more, or a row's pixel button to re-place one.")
+                return
+            view_pos = plot.plotItem.vb.mapSceneToView(event.scenePos())
+            x_pix = float(view_pos.x())
+            y_pix = float(view_pos.y())
+            H, W = _state["bf_img"].shape
+            if not (0 <= x_pix < W and 0 <= y_pix < H):
+                _log("Click outside image bounds; ignored.")
+                return
+            _state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
+            _state["active_landmark"] = None
+            if slot < len(_lm_row_widgets):
+                _pw = _lm_row_widgets[slot]["place"]
+                _pw.setText("✓")
+                _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
+                               f"click to re-place")
+            _redraw_corners()
+            _update_corner_ui()
+            _log(f"'{_state['landmarks'][slot]['label']}': pixel "
+                 f"({x_pix:.1f}, {y_pix:.1f})")
+
+        _click_dispatcher = (_cc.CanvasClickDispatcher()
+                             .register("cell_edit", lambda: _state.get("cell_edit_mode"), _click_cell_edit)
+                             .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), _click_nucleus_edit)
+                             .register("region_poly", lambda: _state.get("region_poly_mode"), _click_region_poly)
+                             .register("include_poly", lambda: _state.get("include_poly_mode"), _click_include_poly)
+                             .register("exclude", lambda: _state.get("exclude_mode"), _click_exclude)
+                             .register("blank", lambda: _state.get("blank_pick_mode"), _click_blank)
+                             .register("band", lambda: _state.get("band_click_mode"), _click_band)
+                             .set_default(_click_landmark))
+
         def _on_plot_mouse_clicked(event):
-            """Left-click: in region-polygon mode adds a vertex (double-click
-            closes); in exclude mode toggles a cell; otherwise places a corner."""
+            """Left-click on the BF: routed by CanvasClickDispatcher to the active click mode's handler
+            (edit modes > polygons > exclude/blank/band > landmark placement). See canvas_click.py."""
             try:
                 if event.button() != Qt.LeftButton:
                     return
                 if _state["bf_img"] is None:
                     _log("Load a BF image first.")
                     return
-                # Cell-edit mode (takes priority): draw a new/replacement outline
-                # (click adds a vertex, double-click closes) or click to select.
-                if _state.get("cell_edit_mode"):
-                    _vpc = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    _cxe, _cye = float(_vpc.x()), float(_vpc.y())
-                    if _state.get("cell_draw_active"):
-                        if event.double():
-                            _commit_cell_draw(_cxe, _cye)
-                        else:
-                            _region_inprog["verts"].append([_cxe, _cye])
-                            _redraw_region_inprog()
-                    else:
-                        _select_cell_at(_cxe, _cye)
-                    return
-                # Nucleus-edit mode (also priority): draw a new/replacement nucleus
-                # (click adds a vertex, double-click closes) or click to select one.
-                if _state.get("nucleus_edit_mode"):
-                    _vpn = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    _nxe, _nye = float(_vpn.x()), float(_vpn.y())
-                    if _state.get("nuc_draw_active"):
-                        if event.double():
-                            _commit_nuc_draw(_nxe, _nye)
-                        else:
-                            _region_inprog["verts"].append([_nxe, _nye])
-                            _redraw_region_inprog()
-                    else:
-                        _select_nucleus_at(_nxe, _nye)
-                    return
-                # Region-exclude polygon: click adds a vertex, double-click closes
-                # it and excludes the cells inside/touching it (grey).
-                if _state.get("region_poly_mode"):
-                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    if event.double():
-                        _commit_region_polygon(float(_vp.x()), float(_vp.y()))
-                    else:
-                        _region_inprog["verts"].append(
-                            [float(_vp.x()), float(_vp.y())])
-                        _redraw_region_inprog()
-                    return
-                # Include-region polygon: click adds a vertex, double-click closes
-                # it; only cells inside include polygons are kept (green).
-                if _state.get("include_poly_mode"):
-                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    if event.double():
-                        _commit_include_polygon(float(_vp.x()), float(_vp.y()))
-                    else:
-                        _region_inprog["verts"].append(
-                            [float(_vp.x()), float(_vp.y())])
-                        _redraw_region_inprog()
-                    return
-                if event.double():
-                    return
-                # Exclude mode: a click toggles a cell's exclusion (artifact
-                # removal) instead of placing a grid corner.
-                if _state.get("exclude_mode"):
-                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    _toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
-                    return
-                # Place-blank mode: click empty spots to drop background points.
-                if _state.get("blank_pick_mode"):
-                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
-                    return
-                # Focal-band export: click a band region to highlight + export it.
-                if _state.get("band_click_mode"):
-                    _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                    _handle_band_click(float(_vp.x()), float(_vp.y()))
-                    return
-                slot = _next_landmark_to_place()
-                if slot is None:
-                    _log("All landmark pixels placed — 'Add landmark' to add "
-                         "more, or a row's pixel button to re-place one.")
-                    return
-                # Scene pos → image data coords (in pixels of the BF)
-                view_pos = plot.plotItem.vb.mapSceneToView(event.scenePos())
-                x_pix = float(view_pos.x())
-                y_pix = float(view_pos.y())
-                H, W = _state["bf_img"].shape
-                if not (0 <= x_pix < W and 0 <= y_pix < H):
-                    _log("Click outside image bounds; ignored.")
-                    return
-                _state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
-                _state["active_landmark"] = None
-                if slot < len(_lm_row_widgets):
-                    _pw = _lm_row_widgets[slot]["place"]
-                    _pw.setText("✓")
-                    _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
-                                   f"click to re-place")
-                _redraw_corners()
-                _update_corner_ui()
-                _log(f"'{_state['landmarks'][slot]['label']}': pixel "
-                     f"({x_pix:.1f}, {y_pix:.1f})")
+                _click_dispatcher.dispatch(event)
             except Exception as _exc:
                 _log(f"ERROR in click handler: {_exc}", color="red")
-
         plot.scene().sigMouseClicked.connect(_on_plot_mouse_clicked)
 
         # ---- Button wiring --------------------------------------------------
