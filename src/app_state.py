@@ -172,6 +172,34 @@ class AnalysisState:
 
 
 @dataclass
+class ImageState:
+    """Runtime image concern (roadmap E11): the bright-field mosaic + its metadata. NOT manifest-
+    serialized — the BF array round-trips through the session zip binary, not the JSON manifest — so
+    these are plain runtime holders (mutable, in-place friendly). Typed via the AppState routing table;
+    the ~40 legacy ``_state["bf_img"]`` accesses keep working unchanged (dict-view shim)."""
+    bf_img: object = None            # (H, W) float grayscale ndarray
+    bf_path: object = None           # str path
+    bf_orig_name: object = None      # original filename for display
+    bf_base_levels: object = None    # (lo, hi) contrast levels computed at load
+    um_per_px: object = None         # microns per pixel (from the scan / calibration)
+
+
+@dataclass
+class SegmentationState:
+    """Runtime segmentation concern (roadmap E11): the label mask + per-cell records + nucleus masks.
+    Also NOT manifest-serialized (arrays round-trip via the session zip). ``mosaic_cells`` is mutated in
+    place, so this is a mutable holder; the ~50 legacy ``_state["mosaic_cells"]`` accesses are unchanged."""
+    labels: object = None            # (H, W) int label mask
+    # A real empty list (not None) so ``_state.setdefault("mosaic_cells", [])`` — a routed key is always
+    # "present", so setdefault returns the field rather than inserting — hands back a mutable list to
+    # append onto (the manual-cell-draw path, targeting_window.py). No site distinguishes None from [].
+    mosaic_cells: list = field(default_factory=list)   # list of per-cell dicts
+    nucleus_mask: object = None      # (H, W) bool
+    nucleus_manual_mask: object = None
+    nucleus_cell_status: object = None
+
+
+@dataclass
 class AppState(MutableMapping):
     """Aggregate typed application state, exposed as a **mutable mapping** — the roadmap-E11
     dict-view shim.
@@ -183,8 +211,9 @@ class AppState(MutableMapping):
     unchanged while a typed sub-object becomes the runtime **source of truth** for its concern,
     migrated one concern at a time.
 
-    This slice routes ONLY the AnalysisState concern (the first consumer, :meth:`AnalysisState.
-    invalidate`). No typed field ever holds glue — glue lives only in ``_extra``. Because it
+    This routes the AnalysisState concern (the first consumer, :meth:`AnalysisState.invalidate`) plus
+    the image + segmentation concerns (the BF mosaic + label mask, runtime-only holders). No typed
+    field ever holds glue — glue lives only in ``_extra``. Because it
     subclasses :class:`collections.abc.MutableMapping`, ``get``/``setdefault``/``pop``/``update``/
     ``keys``/``items``/``values`` are provided in terms of the five methods below and therefore
     always honor the routing (no ``dict`` C-level bypass).
@@ -192,19 +221,31 @@ class AppState(MutableMapping):
     display: DisplayState = field(default_factory=DisplayState)
     fl: FLState = field(default_factory=FLState)
     analysis: AnalysisState = field(default_factory=AnalysisState)
+    image: ImageState = field(default_factory=ImageState)
+    segmentation: SegmentationState = field(default_factory=SegmentationState)
     _extra: dict = field(default_factory=dict)
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
-    # (DisplayState scalars, image/segmentation, … are follow-ons); today only AnalysisState routes.
-    _ROUTED = {k: "analysis" for k in (
-        "band_field", "band_fill_rgba", "selected_band", "band_results_token",
-        "group_stats_result", "ask_results", "band_results", "background_spectrum")}
+    # (DisplayState scalars are a follow-on). Today: AnalysisState + the image/segmentation concerns.
+    # Routing a key is transparent to dict access — ``_state["bf_img"]`` reads/writes the typed field —
+    # but a routed key is ALWAYS present (returns the field default, never KeyError), so only keys that
+    # are already seeded-or-``.get``-guarded are safe to route. bf_img/mosaic_cells/labels et al. are.
+    _ROUTED = {
+        **{k: "analysis" for k in (
+            "band_field", "band_fill_rgba", "selected_band", "band_results_token",
+            "group_stats_result", "ask_results", "band_results", "background_spectrum")},
+        **{k: "image" for k in (
+            "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px")},
+        **{k: "segmentation" for k in (
+            "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status")},
+    }
 
     @classmethod
     def from_runtime(cls, initial: dict | None = None) -> "AppState":
         """Build the runtime state from the legacy seed dict (napari_explorer.py :5387). Each key
-        routes through ``__setitem__`` — none of the current seed keys are routed, so they land in
-        ``_extra``; the AppState instance is then published by identity to the bridge (:5413)."""
+        routes through ``__setitem__`` — the image seed keys (``bf_img``/``bf_path``/…) land on the
+        typed ``ImageState``, everything else in ``_extra``; the AppState instance is then published by
+        identity to the bridge (:5413)."""
         s = cls()
         for k, v in (initial or {}).items():
             s[k] = v

@@ -197,11 +197,11 @@ def test_appstate_is_a_mutable_mapping_and_truthy():
 
 def test_appstate_extra_key_roundtrip_and_get_default():
     s = app_state.AppState()
-    s["bf_img"] = "IMG"
-    assert s["bf_img"] == "IMG" and s.get("bf_img") == "IMG"
+    s["landmarks"] = "LM"                           # a genuine glue/extra key (not routed)
+    assert s["landmarks"] == "LM" and s.get("landmarks") == "LM"
     assert s.get("missing") is None
     assert s.get("view_rot", 0) == 0               # H7: non-None default honored for an absent key
-    assert "bf_img" in s and "missing" not in s
+    assert "landmarks" in s and "missing" not in s
 
 
 def test_appstate_routes_analysis_keys_to_the_typed_field_both_ways():
@@ -264,12 +264,36 @@ def test_appstate_is_usable_by_displaystate_from_dict():
 
 def test_appstate_routed_key_cannot_be_deleted_but_extra_can():
     s = app_state.AppState()
-    s["bf_img"] = "IMG"
-    del s["bf_img"]
-    assert "bf_img" not in s
+    s["landmarks"] = "LM"                # a genuine extra key -> deletable
+    del s["landmarks"]
+    assert "landmarks" not in s
     try:
         del s["band_field"]              # routed key delete is a programmer error (no such site)
     except KeyError:
         pass
     else:
         raise AssertionError("deleting a routed key should raise KeyError")
+
+
+def test_appstate_routes_image_and_segmentation_keys_both_ways():
+    s = app_state.AppState()
+    s["bf_img"] = "IMG"                              # dict-write -> typed field
+    s["um_per_px"] = 0.25
+    assert s.image.bf_img == "IMG" and s.image.um_per_px == 0.25
+    s.image.bf_path = "/p/scan.tiff"                # typed-write -> dict-read
+    assert s["bf_path"] == "/p/scan.tiff" and s.get("bf_path") == "/p/scan.tiff"
+    # routed keys are always present, defaulting to None before first write (every app read .get-guards)
+    fresh = app_state.AppState()
+    assert fresh["bf_img"] is None and fresh["labels"] is None
+    assert fresh["mosaic_cells"] == []              # list default so setdefault hands back a live list
+    assert "mosaic_cells" in s and "nucleus_mask" in s
+
+
+def test_appstate_mosaic_cells_in_place_mutation_persists():
+    # mosaic_cells is mutated in place across the app (cells appended/edited) — routing must preserve
+    # object identity so an in-place append lands on the same list the typed field holds.
+    s = app_state.AppState()
+    cells = s.setdefault("mosaic_cells", [])
+    cells.append({"id": 1})
+    assert s["mosaic_cells"] == [{"id": 1}]
+    assert s["mosaic_cells"] is s.segmentation.mosaic_cells   # same object, both views

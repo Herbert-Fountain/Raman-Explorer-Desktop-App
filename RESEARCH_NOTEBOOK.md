@@ -13,6 +13,35 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Image + segmentation state given typed holders (internal refactor; data unchanged)
+
+**Motivation.** Ongoing incremental typing of the app's central `_state` dict (roadmap E11). The
+bright-field mosaic (`bf_img`) and the segmentation (`mosaic_cells`, `labels`, nucleus masks) were the
+last and highest-fan-in concerns still living as bare dict keys (~40 and ~50 read sites), which makes
+the code that owns "which cells were segmented and where" hard to follow and easy to desynchronize.
+
+**What was implemented.** Two runtime dataclasses — `ImageState` (the BF mosaic + its path/name/contrast
+levels/µm-per-pixel) and `SegmentationState` (the label mask, the per-cell records, and the nucleus
+masks) — now back those keys through the existing `AppState` mapping shim. Every legacy
+`_state["bf_img"]`/`_state["mosaic_cells"]` access reads and writes the typed field unchanged.
+
+**Methodological decisions — no effect on the quantitative/scientific data.** This is a pure
+internal-structure change: it moves *where* the same objects are stored, not *what* they contain. The BF
+image, the cell outlines/areas, and the label mask are byte-for-byte identical before and after; nothing
+in how fluorescence intensity, cell area, or the Raman-per-cell association is computed is touched. The
+segmentation arrays are **not** serialized through this typed layer — they continue to round-trip as raw
+binaries in the session `.zip`, exactly as before — so a saved session is unaffected. One deliberate
+choice: an empty cell list is now represented as `[]` rather than an absent key, because the manual
+cell-draw path asks the state for a list to append to; no code path distinguishes "never segmented" from
+"segmented, zero cells", so this is behavior-preserving.
+
+**Verification.** Unit tests for the routing (read/write both directions, plus the in-place-append
+identity contract the manual-draw path relies on); the full suite stayed green (580 passed). Most
+importantly, the offscreen GUI regression suite was re-run: it loads a **real saved session**
+(`Save_Session_21`) and renders the bright-field mosaic with its segmented cells, and all image + text
+goldens matched pixel/character-for-character — confirming the same cells render in the same places
+through the new typed path, on real data.
+
 ## 2026-07-09 — Saved analysis results now record their preprocessing provenance
 
 **Motivation.** A correctness audit (roadmap §3.3) flagged the one *confirmed live* reproducibility

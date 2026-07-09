@@ -506,12 +506,23 @@ to the audit's extraction units.
     `invalidate(fill_only=)` (preserving the verified asymmetry). De-risked by a 746-site discovery
     workflow + a 4-lens adversarial review of the diff (zero findings, SAFE TO LAUNCH). Suite 443
     passed, 10 skipped; commits per step. **AWAITING Herb launch-verify** — then `[x]`.)*
-  - [ ] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
-    highest-fan-in hubs — ~40 and ~50 read sites). **Introduce a single `SegmentationResult`
-    object first** and route the `_do_resegment` `nonlocal` cluster (@2158–2159: max_label, the
-    scatter arrays, the id maps) through it, so a re-segment replaces one reference and staleness
-    becomes a type-visible mutation instead of six free-variable rebinds. (Requires the P5
-    re-segment golden.)
+  - [~] `ImageState`, `SegmentationState` **LAST** (`bf_img is None` and `mosaic_cells` are the
+    highest-fan-in hubs — ~40 and ~50 read sites). *(2026-07-09 — the **typed-holder + routing half
+    is DONE and harness-verified.** `ImageState` (bf_img/bf_path/bf_orig_name/bf_base_levels/um_per_px)
+    and `SegmentationState` (labels/mosaic_cells/nucleus_mask/nucleus_manual_mask/nucleus_cell_status)
+    are runtime-only dataclasses — NOT manifest-serialized (the arrays round-trip via the session zip),
+    so no to/from_dict — routed through the `AppState` shim so every legacy `_state["bf_img"]`/
+    `_state["mosaic_cells"]` access is unchanged. `mosaic_cells` uses `default_factory=list` because a
+    routed key is always "present" (setdefault returns the field, never inserts) and the manual-cell-
+    draw path does `_state.setdefault("mosaic_cells", [])` then appends. Pre-verified safe: grep found
+    no `in`-membership guards, no `del`/`pop`, and no `mosaic_cells is None` checks that routing would
+    flip. app_state tests 29→31; full suite 578→580; **all 11 GUI goldens still pass** — the
+    interaction golden loads Herb's real session and renders the BF mosaic + segmented cells through
+    the routed path byte-identically.)* **STILL TODO — the `SegmentationResult` object** for the
+    `_do_resegment` `nonlocal` cluster (@~2158: max_label, the scatter arrays, the id maps), so a
+    re-segment replaces one reference and staleness becomes a type-visible mutation instead of six
+    free-variable rebinds. This half is **not** harness-verifiable (needs interactive re-segment +
+    cellpose = the P5 re-segment golden, which is impractical as a clean headless test).
   - Keep `AppState` **dict-like (shim)** during the transition so the bridge and save/restore mapper
     migrate incrementally. Separate a `RuntimeFlags`/glue object for QThread refs, dialog handles,
     async flags, and the smuggled `_update_acq_estimate` callback — these are **not** domain state.
@@ -832,6 +843,29 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 ---
 
 ## 8. Progress log (append-only — newest first)
+
+- 2026-07-09 — **E11-tail — `ImageState` + `SegmentationState` typed holders + routing (the safe,
+  harness-verified half).** The last E11 leaf, and the highest-fan-in one (`bf_img` ~40 sites,
+  `mosaic_cells` ~50). Split it by verifiability and did the verifiable half now: two runtime-only
+  dataclasses — `ImageState` (bf_img/bf_path/bf_orig_name/bf_base_levels/um_per_px) and
+  `SegmentationState` (labels/mosaic_cells/nucleus_mask/nucleus_manual_mask/nucleus_cell_status) —
+  wired into the `AppState` `MutableMapping` shim's routing table so all ~90 legacy `_state[...]`
+  accesses read/write the typed fields unchanged. These carry no serialization (the BF + label arrays
+  round-trip through the session **zip binary**, not the JSON manifest), so unlike Display/FL/Analysis
+  they have no to/from_dict. The one non-transparency of routing — a routed key is *always present*, so
+  `setdefault` returns the field rather than inserting — bit the manual-cell-draw site
+  (`_state.setdefault("mosaic_cells", [])` then append); fixed by giving `mosaic_cells`
+  `default_factory=list`. Pre-verified safe by grep: **no** `"…" in _state` membership guards, **no**
+  `del`/`pop`, and **no** `mosaic_cells is None` checks that the KeyError→None / None→[] shifts would
+  flip. app_state tests 29→31 (added image/seg both-ways routing + the in-place mutation-identity
+  contract); the two existing tests that used `bf_img` as their *extra-key* example switched to a
+  genuine glue key (`landmarks`), since `bf_img` is now routed and non-deletable. Full suite 578→580,
+  21 skipped; **all 11 GUI goldens still pass** — the interaction golden loads Herb's real
+  `Save_Session_21` and renders the BF mosaic + segmented cells through the routed path byte-identically,
+  so the ~90-site read path is verified against real data, not just unit-tested. **Deliberately NOT
+  done — the `SegmentationResult` object** for the `_do_resegment` `nonlocal` cluster: it's the one
+  piece the GUI harness genuinely can't exercise (interactive re-segment + cellpose = the impractical
+  P5 golden), flagged as the honest remainder rather than done blind.
 
 - 2026-07-09 — **E14 AppShell slice — `ModeStyler` + `toggle_hidden_menus` + `ModeRouter`
   (`src/app_shell.py`).** Built the mode layer on top of the tested `CentralWidgetSwapper`, in
