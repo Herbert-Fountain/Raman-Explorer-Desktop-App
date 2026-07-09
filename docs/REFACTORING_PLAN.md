@@ -526,10 +526,20 @@ to the audit's extraction units.
   **Remaining for E13:** hand each window builder its facade in its constructor (that's the
   builders→classes work); dormant `get_gate_group` + the placeholder-clobber cleanup ride along.
   *Marked done as an interface* — the untyped dict is no longer the consumer surface. *Depends:* E11.
-- [ ] **E13 · Four window builders → classes.** `_make_analysis_panel`, `_open_targeting_setup_window`,
-  `_open_explore_window`, `_open_results_window` → controller classes (they are already siblings at
-  indent-4 → no de-nesting). Each exposes a `rehydrate(state_slice)` method (used by E16). *Depends:*
-  E11 + E12.
+- [~] **E13 · Four window builders → classes.** *(2026-07-09 — done blind, per Herb, with a per-builder
+  safety recipe: exhaustive dependency map → extract to a TOP-LEVEL class taking explicit deps (so a
+  missed capture is a LOUD NameError, not a silent scope collision) → HEADLESS offscreen smoke test
+  (the pure-Qt/pyqtgraph panels build without the napari GL canvas that makes the dock tests skip) →
+  adversarial review. main() keeps a thin delegator so call sites are unchanged.)*
+  **Stage A DONE — `AnalysisPanel` (`src/analysis_panel.py`):** the analysis/Results tab dispatcher
+  (`_make_analysis_panel`, 380 lines). The four per-tab builders (Ask/Clustering/Heatmap/Group-Stats)
+  stay as closures in `main()` and are **injected as callables** (their deep capture surface never
+  touches the class); `results_tab_state` shared by reference; `rehydrate()` stub for E16. 6-test
+  offscreen smoke suite; adversarial review = faithful/behaviour-preserving; suite 492→498.
+  **Remaining builders** (each same recipe, next): `_open_results_window` (~800), `_open_explore_window`
+  (~2085), `_open_targeting_setup_window` (~7800 — extract cohesive clusters incrementally, not one
+  shot). Stage B (migrate the 4 tab-builders onto AnalysisPanel) is deferred — deep captures + name
+  collisions need a per-builder audit. *Depends:* E11 + E12 (done).
 - [ ] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
   `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
   that holds the four controllers. *Depends:* E13.
@@ -699,6 +709,15 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **E13 window-builders→classes — Stage A (`AnalysisPanel`) DONE (blind).** Started the
+  final big decomposition, per Herb (finish the app refactor; blind OK). Established the safe per-builder
+  recipe: dependency-map workflow → extract to a TOP-LEVEL class with explicit deps (missed capture =
+  loud NameError) → offscreen headless smoke test (pure-Qt panels build without the napari GL canvas
+  that skips the dock tests) → adversarial review → thin `main()` delegator (call sites unchanged).
+  Extracted `_make_analysis_panel` (380 lines) → `src/analysis_panel.py::AnalysisPanel`; the 4 per-tab
+  builders stay closures injected as callables (deep captures untouched), `results_tab_state` shared
+  by reference, `rehydrate()` E16 stub. 6 smoke tests; review = faithful/behaviour-preserving; suite
+  492→498. Next: results/explore/targeting builders, same recipe (targeting cluster-by-cluster).
 - 2026-07-08 — **E8 blank/band-plan — export blank-target core extracted; E8 done.** Reframed like E7:
   the numerics are already in sibling modules (focal_bands/blank_ids/targeting/registration), so
   `_compute_band_plan`/`_auto_pick_blanks` are irreducible Qt/state glue. Extracted the one genuine

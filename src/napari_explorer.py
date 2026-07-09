@@ -4935,72 +4935,20 @@ def main():
     # so the user returns to where they left off. Session-run scope only.
     _results_tab_state = {"top": 0, "clustering": 0}
 
+    # E13 stage A: the analysis tab panel is now the AnalysisPanel controller class
+    # (src/analysis_panel.py). The four per-tab builders stay as closures here and are injected as
+    # callables (their deep main()-capture surface never touches the class); _results_tab_state is
+    # shared by reference so the last-open tab persists across rebuilds. `_make_analysis_panel` stays
+    # a thin delegator so both call sites are unchanged.
+    import analysis_panel as _ap
+    _analysis_panel = _ap.AnalysisPanel(
+        build_ask=_build_ask_widget, build_clustering=_build_clustering_widget,
+        build_heatmap=_build_heatmap_widget, build_group_stats=_build_group_stats_widget,
+        results_tab_state=_results_tab_state)
+
     def _make_analysis_panel(ctx=None, parent=None):
-        """Build the [Clustering, Heatmap] tab widget — the shared body of
-        both the Analysis tab and the Results tab.
-
-        ``parent`` parents the top QTabWidget immediately so it can never be
-        shown as a stray top-level window mid-build (callers pass an already-
-        visible holder).
-
-        ``ctx`` is the analysis context. When None, the builders read the
-        area-scan artifacts and sync selection to the napari canvas (the
-        Analysis tab). When populated it must provide:
-
-            get_data()        -> (spectra[N×W] float, ids[N] int)  or (None, None)
-            wavenumbers       -> 1-D cm⁻¹ axis matching spectra columns
-            selected          -> set[int]   (mutated in place)
-            selected_colors   -> dict[int, rgba01]  (cluster outline colors)
-            group_a, group_b  -> set[int]
-            refresh()         -> repaint the owning view after selection change
-            scatters          -> list   (per-context embedding-scatter registry)
-            cache_path()      -> Path | None  (None disables on-disk caching)
-            print_diag        -> callable(cid) | None  (optional)
-
-        This is what lets the Results tab reuse the exact same clustering /
-        heatmap code against the Explore tab's targeted-scan data."""
-        # No-Raman guard: when a ctx is supplied but has no spectra / wavenumbers yet
-        # (cells-mode Explore, or a session with no band results), the clustering /
-        # heatmap / group-stats builders would crash at construction on the missing
-        # wavenumber axis (plot.plot(None,…), wn.min()), and the exception — swallowed
-        # by the deferred build — left Results permanently blank. Show a placeholder
-        # instead so Results always renders something useful.
-        if ctx is not None:
-            try:
-                _sp0, _ = ctx.get_data()
-            except Exception:
-                _sp0 = None
-            if _sp0 is None or getattr(ctx, "wavenumbers", None) is None:
-                _ph = QWidget(parent); _phl = QVBoxLayout(_ph)
-                _lbl0 = QLabel("No Raman spectra loaded yet.\n\nLoad band results in "
-                               "Targeting Setup (or collect a band), then reopen "
-                               "Results — the clustering, heatmap, and Group Stats "
-                               "tabs analyze the acquired Raman spectra.")
-                _lbl0.setWordWrap(True)
-                _lbl0.setStyleSheet("color:#666; padding:28px; font-size:13px;")
-                _phl.addWidget(_lbl0); _phl.addStretch(1)
-                return _ph
-        tabs = QTabWidget(parent)
-        _ask_tab = _build_ask_widget(ctx)
-        tabs.addTab(_ask_tab, "Ask")
-        tabs.addTab(_build_clustering_widget(ctx), "Clustering")
-        tabs.addTab(_build_heatmap_widget(ctx),    "Heatmap")
-        tabs.addTab(_build_group_stats_widget(ctx), "Group Stats")
-        # Refresh the Ask tab's pickers when switched to, AND remember the last-open
-        # tab so returning to Results (which rebuilds the panel) reopens it.
-        def _on_analysis_tab_changed(_i):
-            _results_tab_state["top"] = int(_i)
-            if _i == tabs.indexOf(_ask_tab):
-                _rf = getattr(_ask_tab, "_ask_refresh", None)
-                if callable(_rf):
-                    _rf()
-        tabs.currentChanged.connect(_on_analysis_tab_changed)
-        _want_top = _results_tab_state.get("top", 0)
-        if 0 <= _want_top < tabs.count():
-            tabs.setCurrentIndex(_want_top)
-        # Wider so a square scatter (~520 px) fits with room for scree + controls.
-        tabs.setMinimumWidth(720)
-        return tabs
+        """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
+        return _analysis_panel.build(ctx, parent)
 
     _analysis_holder = {"holder": None, "built": False}
 
