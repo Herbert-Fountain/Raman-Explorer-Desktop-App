@@ -808,8 +808,13 @@ to the audit's extraction units.
   central modes swap the central widget". The stale in-app Help text (documents the removed Setup UI) is
   flagged as a follow-up (a spawned task) — it is inert prose, not broken code (no `{map_id}`/`{artifacts}`
   interpolation). The `SegmentationResult` sub-item (E11-tail) is now moot — its target went with the body.
-- [ ] **`cell_explorer.py` (1,146 lines)** — second parallel matplotlib UI, only referenced by
-  `_smoke_*`. Confirm dead → delete.
+- [x] **`cell_explorer.py` (1,146 lines) — DELETED** *(2026-07-09)*, together with the 3 `_smoke_*`
+  scripts that imported it (`_smoke_polish6`/`_smoke_polish_ui`/`_smoke_umap`) — 1,291 lines total. The
+  old parallel matplotlib UI, confirmed dead: imported by no live module, no test, no conftest — only
+  those 3 dev smoke scripts, which are themselves imported by nothing. Full suite unaffected (nothing
+  collected it). Also rewrote `napari_explorer.py`'s stale "Phase 1 / replaces cell_explorer.py" module
+  docstring to describe the current four-mode app. *(The 2 remaining `_smoke_*` scripts — focal_bands_ui,
+  register — don't depend on cell_explorer and are left as standalone dev tooling.)*
 - [ ] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — isolate or remove. *(Note:
   `overlay.py` + `register_landmarks.py`'s `do_fit_and_save` are the ONLY callers of
   `registration.warp_image_into_target_frame`, and they build the `Similarity` with

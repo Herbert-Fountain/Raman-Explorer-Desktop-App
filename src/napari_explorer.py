@@ -1,21 +1,20 @@
 """
-napari_explorer.py — Napari-based single-cell Raman explorer (Phase 1).
+napari_explorer.py — the single-cell Raman + fluorescence desktop app (PySide6 / napari).
 
-Replaces the matplotlib UI in cell_explorer.py with a native Qt application
-built on Napari's scene-graph viewer. Phase 1 is the minimum-viable viewer:
-opens FL channels + cell labels + Raman scan polygon as Napari layers. No
-interactivity or analytics yet — those come in subsequent phases:
+A full-window, session-based workflow for overlaying a WITec Raman area scan with
+separately-acquired fluorescence images and analyzing the measured cells. The menu bar
+exposes four modes, worked left-to-right:
 
-  Phase 1 (this file): layers visible; user can pan/zoom natively.
-  Phase 2: cell-click selection, polygon gates (Napari Shapes layer).
-  Phase 3: docked pyqtgraph spectra panel with draggable band window.
-  Phase 4: docked scatter / heatmap / PCA / histogram panels.
-  Phase 5: package as raman_cell_explorer, AnnData export.
+  Targeting Setup — load the bright-field image, segment cells (Cellpose), mark the Raman
+                    scan corners, and load the scan to determine which cells were measured.
+  Explore         — inspect the targeted data cell by cell (per-cell spectra + gating).
+  Results         — cluster/visualize the measured population (PCA/UMAP/t-SNE, heatmaps,
+                    group statistics), with selection synced onto the cell image.
+  Help            — this in-app reference.
 
-Reuses the existing analytical pipeline ENTIRELY unchanged:
-  - cells.py outputs (cell_labels.npy, cells.parquet, per_cell_spectra.npz)
-  - Stage-2 registration.json
-  - Same configs/config.yaml
+State + data flow through a typed AppState and the Explore/Results/Targeting window
+controllers (explore_window.py / results_window.py / targeting_window.py); a session is
+saved/restored as a single .zip.
 
 CLI:
     python src/napari_explorer.py --config configs/config.yaml
