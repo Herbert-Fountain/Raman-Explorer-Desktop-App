@@ -640,9 +640,13 @@ to the audit's extraction units.
   injected BF decoder invoked, missing optionals graceful). targeting-panel build test still passes; suite
   562→566. The full write→read round-trip over a real BF bundle is P0 (next). *Risk was high (data
   integrity) — mitigated by byte-identity + injected deps + the read test.*
-- [ ] **Schema versioning.** `_SESSION_SCHEMA_VERSION = 3` is **written but never read.** Add a
-  `schema_version` **read** + an explicit migration-dispatch chain before any artifact-*layout*
-  change; keep presence-checks for additive files. *Depends:* E6.
+- [x] **Schema versioning. DONE** *(2026-07-09.)* `session_io.read_session` now READS the manifest's
+  `schema_version` into `bundle["schema_version"]` and flags a FORWARD-incompatible load (a session
+  written by a newer app, `sv > _KNOWN_SCHEMA_VERSION`) into `bundle["warnings"]` + a console warning,
+  instead of silently mis-decoding; `_apply_session` surfaces those warnings to the user (orange log).
+  Older/missing versions stay best-effort (all sub-datasets are already optional + guarded). The
+  `_KNOWN_SCHEMA_VERSION` constant is the branch point for a real migration chain once the layout
+  changes. 2 tests (current version → no warning; v99 → flagged). Suite→569.
 - [ ] **Enforce the `point_spectra` parallel-array invariant** on read (checksum/length assert) — a
   partial write currently corrupts id↔spectrum alignment silently (`pointlist_results.py:177–228`).
 - [ ] **E16 · `_apply_session` → per-panel `rehydrate(slice)`.** Decompose the 420-line

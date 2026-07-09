@@ -5431,6 +5431,11 @@ class TargetingWindow:
             manifest = bundle["manifest"]; names = bundle["names"]
             path = bundle["path"]
 
+            # Surface any load warnings session_io accumulated (e.g. a forward-incompatible schema
+            # version) rather than failing silently, so the user knows something may be incomplete.
+            for _w in bundle.get("warnings", []):
+                _log(_w, color="orange")
+
             # 1. BF (resets corners + view + invalidates FL, like a fresh load).
             _apply_bf_loaded(bundle["bf"])
             _bf_stored = manifest["bright_field"]["stored_as"]

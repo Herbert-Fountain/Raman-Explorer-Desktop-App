@@ -12,6 +12,13 @@ from __future__ import annotations
 
 import numpy as _np
 
+# The session-bundle schema this app writes and knows how to read. `read_session` records the loaded
+# bundle's version and flags a FORWARD-incompatible load (a session written by a newer app) so the caller
+# can warn instead of silently mis-decoding. Older versions are read best-effort (all sub-datasets are
+# already optional + guarded); a real migration chain would branch here on version once the layout
+# changes.
+_KNOWN_SCHEMA_VERSION = 3
+
 
 def write_session_zip(data):
     """Heavy, Qt-free half of a session save. Assembles the artifact list and
@@ -229,12 +236,22 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
     safe on a worker thread (no Qt, no _state mutation)."""
     import json as _json, os as _os, io as _io
     import zipfile as _zip, tempfile as _tf
-    bundle = {"path": path}
+    bundle = {"path": path, "warnings": []}
     with _zip.ZipFile(path, "r") as z:
         names = set(z.namelist())
         bundle["names"] = names
         manifest = _json.loads(z.read("manifest.json"))
         bundle["manifest"] = manifest
+
+        # Schema version: record it, and flag a FORWARD-incompatible load (session written by a newer
+        # app) so the caller can warn. Older / missing versions are read best-effort below.
+        _sv = manifest.get("schema_version")
+        bundle["schema_version"] = _sv
+        if isinstance(_sv, int) and _sv > _KNOWN_SCHEMA_VERSION:
+            _w = (f"session schema v{_sv} is newer than this app (v{_KNOWN_SCHEMA_VERSION}); "
+                  "some data may not load — update the app to read it fully")
+            bundle["warnings"].append(_w)
+            print(f"[session] WARNING: {_w}", flush=True)
 
         # BF (required) + FL (optional): extract both from the zip, then
         # DECODE them in PARALLEL on worker threads. numpy/tifffile release

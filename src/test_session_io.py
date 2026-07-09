@@ -104,6 +104,26 @@ def test_write_then_read_round_trips_bf_and_labels(tmp_path):
     assert bundle["manifest"]["bright_field"]["sha256"]        # write stamped the BF hash
 
 
+def test_read_session_records_current_schema_without_warning(tmp_path):
+    zp = tmp_path / "s.zip"
+    _minimal_session_zip(zp)
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["schema_version"] == 3
+    assert bundle["warnings"] == []
+
+
+def test_read_session_warns_on_newer_schema(tmp_path):
+    zp = tmp_path / "future.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 99,
+            "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"X")
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["schema_version"] == 99
+    assert any("newer than this app" in w for w in bundle["warnings"])   # forward-incompat flagged
+
+
 def test_read_session_without_labels_is_fine(tmp_path):
     zp = tmp_path / "s2.zip"
     _minimal_session_zip(zp, labels=None)
