@@ -1,20 +1,23 @@
-"""Durable GUI golden-image regression (roadmap: GUI harness).
+"""Durable GUI golden regression (roadmap: GUI harness).
 
-Boots the real app with a real session (via gui_capture), then checks each rendered panel + the napari
-canvas against committed goldens. Two golden kinds per panel:
+Boots the real app with a real session (via gui_capture in a clean subprocess), then checks each
+rendered panel + the napari canvas against committed goldens. Two golden kinds per view:
   * TEXT goldens (`gui_golden/<name>.tree.txt`) — the widget hierarchy + input values. Tiny, diff cleanly
-    in git, and catch the regressions UI-code changes actually cause (a widget moved/renamed/disappeared,
-    a default value changed). The PRIMARY signal.
-  * IMAGE goldens (`gui_golden/<name>.png`, downscaled to width 1000) — a visual backstop incl. the GL
-    canvas. Renders are pixel-deterministic on a given machine (verified), so a tight tolerance holds.
+    in git, the PRIMARY structural signal (a widget moving/renaming/disappearing, a default changing).
+  * IMAGE goldens (`gui_golden/<name>.png`, downscaled to width 1000, incl. the GL canvas) — the visual
+    backstop. Renders are pixel-deterministic on a given machine (verified), so a tight tolerance holds.
 
-This suite REQUIRES a real desktop (native Qt platform + GL) and a real session bundle, and is slow
-(~30s app boot), so it is SKIPPED unless ``RAMAN_GUI_GOLDEN=1`` — the fast `pytest src` unit suite stays
-headless-safe and green everywhere. Regenerate goldens intentionally with ``RAMAN_GUI_BLESS=1``.
-On drift it writes the actual render + an amplified diff heatmap to a temp dir and prints the path.
+Covered:
+  * The static contact-sheet tour (Targeting Setup / Explore / Results / Help panels + napari canvas).
+  * INTERACTION scenarios — sequences that DRIVE the app and pin the reaction. `band_a_1700`: set Band A
+    center 1440->1700 and confirm the two-band scatter x-axis relabels to "1700 +/- 50 cm-1".
+
+REQUIRES a real desktop (native Qt platform + GL) + a real session bundle, and is slow (~50s per boot),
+so it is SKIPPED unless `RAMAN_GUI_GOLDEN=1` — the fast `pytest src` unit suite stays headless-safe.
+Regenerate with `RAMAN_GUI_BLESS=1`; override the bundle with `RAMAN_GUI_SESSION=...`. On drift, the
+actual render + an amplified diff heatmap are written to a temp dir and the path is printed.
 """
 import os
-import shutil
 import tempfile
 
 import numpy as np
@@ -29,9 +32,8 @@ SESSION = os.environ.get("RAMAN_GUI_SESSION", DEFAULT_SESSION)
 IMAGE_TARGETS = ["targeting_setup", "explore", "results", "help", "napari_canvas"]
 TEXT_TARGETS = ["targeting_setup", "explore", "results", "help"]   # canvas has no widget tree
 GOLDEN_WIDTH = 1000
-# Tolerances — renders are byte-identical across runs; downscaling adds only tiny resample noise.
-TOL_MEAN = 1.0        # mean abs pixel diff (0-255)
-TOL_FRAC_GT25 = 0.001  # fraction of pixels differing by > 25
+TOL_MEAN = 1.0          # mean abs pixel diff (0-255) — renders are byte-identical across runs
+TOL_FRAC_GT25 = 0.001   # fraction of pixels differing by > 25
 
 _BLESS = os.environ.get("RAMAN_GUI_BLESS") == "1"
 
@@ -42,6 +44,39 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _capture(tmp_path_factory, scenario, expect):
+    """Run gui_capture in a CLEAN subprocess (QT_QPA_PLATFORM removed → native platform, real fonts +
+    GL) and return its output dir. ``expect`` = the base names whose ``.png`` must exist."""
+    if not os.path.exists(SESSION):
+        pytest.skip(f"session bundle not found: {SESSION} (set RAMAN_GUI_SESSION)")
+    import subprocess
+    import sys
+    out = str(tmp_path_factory.mktemp("gui_render"))
+    env = dict(os.environ)
+    env.pop("QT_QPA_PLATFORM", None)
+    env.pop("QT_OPENGL", None)
+    cmd = [sys.executable, os.path.join(HERE, "gui_capture.py"), "--session", SESSION, "--out", out]
+    if scenario:
+        cmd += ["--scenario", scenario]
+    r = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        pytest.fail(f"gui_capture failed (rc={r.returncode}):\n{r.stdout[-2000:]}\n{r.stderr[-1500:]}")
+    missing = [n for n in expect if not os.path.exists(os.path.join(out, f"{n}.png"))]
+    if missing:
+        pytest.fail(f"capture missing outputs {missing}:\n{r.stdout[-1500:]}")
+    return out
+
+
+@pytest.fixture(scope="module")
+def _rendered(tmp_path_factory):
+    return _capture(tmp_path_factory, None, IMAGE_TARGETS)
+
+
+@pytest.fixture(scope="module")
+def _rendered_band_a_1700(tmp_path_factory):
+    return _capture(tmp_path_factory, "band_a_1700", ["explore_band_a_1700"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -49,32 +84,8 @@ def _downscaled(path, width=GOLDEN_WIDTH):
     return np.asarray(im.resize((width, h), Image.LANCZOS))
 
 
-@pytest.fixture(scope="module")
-def _rendered(tmp_path_factory):
-    if not os.path.exists(SESSION):
-        pytest.skip(f"session bundle not found: {SESSION} (set RAMAN_GUI_SESSION)")
-    import subprocess
-    import sys
-    out = str(tmp_path_factory.mktemp("gui_render"))
-    # Run the capture in a CLEAN subprocess with QT_QPA_PLATFORM removed, so the child gets the NATIVE
-    # platform (real fonts + GL) regardless of conftest's offscreen default in this pytest process.
-    env = dict(os.environ)
-    env.pop("QT_QPA_PLATFORM", None)
-    env.pop("QT_OPENGL", None)
-    r = subprocess.run(
-        [sys.executable, os.path.join(HERE, "gui_capture.py"), "--session", SESSION, "--out", out],
-        cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        pytest.fail(f"gui_capture failed (rc={r.returncode}):\n{r.stdout[-2000:]}\n{r.stderr[-1500:]}")
-    missing = [n for n in IMAGE_TARGETS if not os.path.exists(os.path.join(out, f"{n}.png"))]
-    if missing:
-        pytest.fail(f"capture missing outputs {missing}:\n{r.stdout[-1500:]}")
-    return out
-
-
-@pytest.mark.parametrize("name", IMAGE_TARGETS)
-def test_image_golden(_rendered, name):
-    actual = os.path.join(_rendered, f"{name}.png")
+def _assert_image_golden(out, name):
+    actual = os.path.join(out, f"{name}.png")
     assert os.path.exists(actual), f"{name}.png not rendered"
     os.makedirs(GOLDEN_DIR, exist_ok=True)
     golden = os.path.join(GOLDEN_DIR, f"{name}.png")
@@ -98,9 +109,8 @@ def test_image_golden(_rendered, name):
         pytest.fail(f"{name} image drift: mean={mean:.3f} frac>25={frac*100:.4f}% — see {dd}")
 
 
-@pytest.mark.parametrize("name", TEXT_TARGETS)
-def test_text_golden(_rendered, name):
-    actual = os.path.join(_rendered, f"{name}.tree.txt")
+def _assert_text_golden(out, name):
+    actual = os.path.join(out, f"{name}.tree.txt")
     assert os.path.exists(actual), f"{name}.tree.txt not rendered"
     os.makedirs(GOLDEN_DIR, exist_ok=True)
     golden = os.path.join(GOLDEN_DIR, f"{name}.tree.txt")
@@ -117,3 +127,22 @@ def test_text_golden(_rendered, name):
         diff = "\n".join(list(difflib.unified_diff(
             want.splitlines(), got.splitlines(), "golden", "actual", lineterm=""))[:60])
         pytest.fail(f"{name} widget-tree drift:\n{diff}")
+
+
+@pytest.mark.parametrize("name", IMAGE_TARGETS)
+def test_image_golden(_rendered, name):
+    _assert_image_golden(_rendered, name)
+
+
+@pytest.mark.parametrize("name", TEXT_TARGETS)
+def test_text_golden(_rendered, name):
+    _assert_text_golden(_rendered, name)
+
+
+# --- interaction golden: Band A 1440 -> 1700 relabels the two-band scatter x-axis to "1700 +/- 50" ---
+def test_scenario_band_a_1700_image(_rendered_band_a_1700):
+    _assert_image_golden(_rendered_band_a_1700, "explore_band_a_1700")
+
+
+def test_scenario_band_a_1700_text(_rendered_band_a_1700):
+    _assert_text_golden(_rendered_band_a_1700, "explore_band_a_1700")

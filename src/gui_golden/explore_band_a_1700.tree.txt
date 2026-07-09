@@ -1,0 +1,102 @@
+QWidget [1709x986]
+  QSplitter [1709x986]
+    QWidget [820x986]
+      QLabel [802x20]  = {'text': 'Explore — targeted Raman'}
+      QPushButton [802x26]  = {'text': 'Refresh from current scan'}
+      QWidget [802x26]
+        QLabel [595x26]  = {'text': 'Load a session + Raman scan in Targeting Setup, then click Build.'}
+        QPushButton [108x26]  = {'text': 'Heatmap: Band A', 'checked': False}
+        QComboBox [87x26]  = {'current': 'magma', 'items': ['magma', 'inferno', 'viridis', 'plasma', 'cividis', 'turbo', 'gray']}
+          QFrame [100x30] (hidden)
+            QListView [100x30]
+              QWidget#qt_scrollarea_viewport [86x28]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [12x28]
+                QScrollBar [12x28]
+      QWidget [802x20]
+        QCheckBox [145x20]  = {'text': 'Show spectral viewer', 'checked': True}
+        QCheckBox [194x20]  = {'text': 'Subtract background (blanks)', 'checked': False}
+        QLabel [226x20]  = {'text': 'Cells imaged: 2051 · Cell spectra: 5330'}
+      QLabel [802x20]  = {'text': 'Selected-Cell Spectra'}
+      PlotWidget [802x233]
+        QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+          QScrollBar [100x15]
+        QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+          QScrollBar [15x30]
+        QWidget [800x231]
+      QGroupBox [802x83]
+        QWidget [780x24]
+          QLabel [191x24]  = {'text': 'Band A:  center'}
+          QDoubleSpinBox [190x24]  = {'value': 1700.0}
+            QLineEdit#qt_spinbox_lineedit [130x22]  = {'text': '1700', 'placeholder': ''}
+          QLabel [191x24]  = {'text': '±'}
+          QDoubleSpinBox [190x24]  = {'value': 50.0}
+            QLineEdit#qt_spinbox_lineedit [130x22]  = {'text': '50', 'placeholder': ''}
+        QWidget [780x24]
+          QLabel [191x24]  = {'text': 'Band B:  center'}
+          QDoubleSpinBox [190x24]  = {'value': 2900.0}
+            QLineEdit#qt_spinbox_lineedit [130x22]  = {'text': '2900', 'placeholder': ''}
+          QLabel [191x24]  = {'text': '±'}
+          QDoubleSpinBox [190x24]  = {'value': 50.0}
+            QLineEdit#qt_spinbox_lineedit [130x22]  = {'text': '50', 'placeholder': ''}
+      QLabel [802x20]  = {'text': 'Two-Band Scatter'}
+      PlotWidget [802x350]
+        QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+          QScrollBar [100x15]
+        QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+          QScrollBar [15x30]
+        QWidget [800x348]
+      QCheckBox [802x20]  = {'text': 'Log fluorescence axis', 'checked': False}
+      QWidget [802x26]
+        QPushButton [398x26]  = {'text': 'Polygon Gate'}
+        QPushButton [398x26]  = {'text': 'Clear Gate'}
+      QWidget [802x26]
+        QLineEdit [691x24]  = {'text': '', 'placeholder': 'group name e.g. live'}
+        QPushButton [105x26]  = {'text': 'Name this group'}
+      QWidget [802x26]
+        QPushButton [398x26]  = {'text': 'Reset Groups'}
+        QPushButton [398x26]  = {'text': 'Clear Selection'}
+      QGroupBox [640x480] (hidden)
+        QWidget [618x74]
+          QLabel [306x74]  = {'text': 'Channel:'}
+          QComboBox [306x26]  = {'current': '', 'items': []}
+            QFrame [100x30] (hidden)
+              QListView [100x30]
+                QWidget#qt_scrollarea_viewport [98x28]
+                QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+        QWidget [618x74]
+          QLabel [44x74]  = {'text': '≤ line:'}
+          QLineEdit [84x24]  = {'text': 'negative', 'placeholder': ''}
+          QCheckBox [69x20]  = {'text': 'exclude', 'checked': False}
+          QCheckBox [60x20]  = {'text': 'target', 'checked': False}
+          QLabel [32x74]  = {'text': 'max'}
+          QLineEdit [56x24]  = {'text': '', 'placeholder': 'all'}
+        QWidget [618x73]
+          QLabel [44x73]  = {'text': '> line:'}
+          QLineEdit [84x24]  = {'text': 'positive', 'placeholder': ''}
+          QCheckBox [69x20]  = {'text': 'exclude', 'checked': False}
+          QCheckBox [60x20]  = {'text': 'target', 'checked': True}
+          QLabel [32x73]  = {'text': 'max'}
+          QLineEdit [56x24]  = {'text': '', 'placeholder': 'all'}
+        QCheckBox [618x20]  = {'text': 'Combine gates into one file (labeled)', 'checked': True}
+        QLabel [618x74]  = {'text': '—'}
+        QLabel [618x74]
+        QPushButton [618x26]  = {'text': 'Export WITec targets…'}
+    QWidget [0x986] (hidden)
+      GraphicsLayoutWidget [150x460]
+        QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+          QScrollBar [100x15]
+        QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+          QScrollBar [15x30]
+        QWidget [148x458]
+    PlotWidget [884x986]
+      QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+        QScrollBar [100x15]
+      QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+        QScrollBar [15x30]
+      QWidget [882x984]
+    QSplitterHandle#qt_splithandle_ [100x30] (hidden)
+    QSplitterHandle#qt_splithandle_ [100x30] (hidden)
+    QSplitterHandle#qt_splithandle_ [5x986]

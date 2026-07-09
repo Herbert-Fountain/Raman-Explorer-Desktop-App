@@ -21,7 +21,46 @@ import traceback
 CENTRAL_MODES = ["Targeting Setup", "Explore", "Results", "Help"]
 
 
-def run_capture(session_path, out_dir, settle_ms=2500):
+def _grab_and_tree(gp, widget, base_path, rec):
+    """Screenshot ``widget`` to ``<base>.png`` and dump its widget tree to ``<base>.tree.txt``; fill rec."""
+    png = base_path + ".png"
+    _p, size = gp.save_grab(widget, png)
+    rec["png"], rec["size"] = png, size
+    tp = base_path + ".tree.txt"
+    with open(tp, "w", encoding="utf-8") as f:
+        f.write(gp.tree(widget))
+    rec["tree"] = tp
+
+
+# ---- interaction scenarios: named sequences that DRIVE the app and capture the reaction ----------
+# Each takes (objs, out_dir, settle_ms, cap) and captures one or more named frames via cap(). Run with
+# `--scenario <name>` (or run_capture(..., scenario=<name>)); goldens for these live in gui_golden/.
+def _scenario_band_a_1700(objs, out_dir, settle_ms, cap):
+    """Explore -> set Band A center 1440 -> 1700; the two-band scatter x-axis relabels to
+    '1700 +/- 50 cm-1'. Pins that reactive spinbox->axis behaviour."""
+    import gui_probe as gp
+    from qtpy.QtWidgets import QAbstractSpinBox
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _do(rec):
+        router.switch("Explore")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        spin = gp.find(central, QAbstractSpinBox, value=1440)
+        if spin is None:
+            raise RuntimeError("Band A spinbox (value 1440) not found on Explore")
+        gp.set_value(spin, 1700)
+        gp.settle(1500)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "explore_band_a_1700"), rec)
+
+    cap("explore_band_a_1700", "scenario", _do)
+
+
+_SCENARIOS = {"band_a_1700": _scenario_band_a_1700}
+
+
+def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
     os.environ.pop("QT_QPA_PLATFORM", None)          # native platform: real fonts + real GPU
     os.makedirs(out_dir, exist_ok=True)
 
@@ -63,7 +102,16 @@ def run_capture(session_path, out_dir, settle_ms=2500):
             gui_probe.settle(settle_ms)               # let apply + deferred/threaded work settle
             meta["load_seconds"] = round(time.time() - t0, 1)
 
-        # 2) Each full-window mode: switch through the REAL router, grab the central panel + its tree.
+        # 2) An interaction SCENARIO (drive widgets, capture the reaction) OR the default static tour.
+        if scenario is not None:
+            runner = _SCENARIOS.get(scenario)
+            if runner is None:
+                meta["scenario_error"] = f"unknown scenario {scenario!r} (have {sorted(_SCENARIOS)})"
+            else:
+                runner(objs, out_dir, settle_ms, _cap)
+            return
+
+        # Default: each full-window mode, switched through the REAL router, + the napari canvas.
         for name in CENTRAL_MODES:
             def _do(rec, _name=name):
                 router.switch(_name)
@@ -71,18 +119,11 @@ def run_capture(session_path, out_dir, settle_ms=2500):
                 central = qtw.centralWidget()
                 if central is None:
                     raise RuntimeError("no central widget after switch")
-                png = os.path.join(out_dir, f"{_slug(_name)}.png")
-                _p, size = gui_probe.save_grab(central, png)
-                rec["png"], rec["size"] = png, size
-                tp = os.path.join(out_dir, f"{_slug(_name)}.tree.txt")
-                with open(tp, "w", encoding="utf-8") as f:
-                    f.write(gui_probe.tree(central))
-                rec["tree"] = tp
+                _grab_and_tree(gui_probe, central, os.path.join(out_dir, _slug(_name)), rec)
             _cap(name, "central", _do)
 
-        # 3) The napari canvas: Setup restores it as the central widget, then GL-screenshot it.
         def _canvas(rec):
-            router.switch("Setup")
+            router.switch("Setup")            # dock mode restores the napari canvas as central
             gui_probe.settle(800)
             png = os.path.join(out_dir, "napari_canvas.png")
             gui_probe.save_canvas(viewer, png)
@@ -136,8 +177,11 @@ def main(argv=None):
     ap.add_argument("--session", required=True, help="path to a Save_Session_*.zip bundle")
     ap.add_argument("--out", required=True, help="output directory for PNGs + report.md")
     ap.add_argument("--settle-ms", type=int, default=2500)
+    ap.add_argument("--scenario", default=None,
+                    help=f"drive an interaction scenario instead of the static tour: {sorted(_SCENARIOS)}")
     args = ap.parse_args(argv)
-    out_dir, meta, results = run_capture(args.session, args.out, settle_ms=args.settle_ms)
+    out_dir, meta, results = run_capture(args.session, args.out, settle_ms=args.settle_ms,
+                                         scenario=args.scenario)
     ok = sum(1 for r in results if not r.get("error") and r.get("png"))
     print(f"[gui_capture] {ok}/{len(results)} captured -> {out_dir}", flush=True)
     for r in results:

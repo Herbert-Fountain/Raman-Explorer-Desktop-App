@@ -67,6 +67,13 @@ machine (verified: byte-identical across runs, incl. the GL canvas), so a tight 
 - **Regenerate (after an intentional UI change):** `RAMAN_GUI_BLESS=1 RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`
 - **Different session:** `RAMAN_GUI_SESSION=/path/to/bundle.zip`
 
+**Interaction goldens.** Beyond the static tour, the suite pins *reactive* behavior via named scenarios
+(`gui_capture.py --scenario <name>`, registered in `_SCENARIOS`). `band_a_1700` drives Explore's Band A
+center 1440→1700 and captures the result; its image + text goldens (`gui_golden/explore_band_a_1700.*`)
+lock in that the two-band scatter x-axis relabels to "1700 ± 50 cm⁻¹" and the spinbox reads 1700. Add a
+scenario by writing a `(objs, out_dir, settle_ms, cap)` function in `gui_capture._SCENARIOS` and a pair
+of tests in `test_gui_golden.py`.
+
 Skipped unless `RAMAN_GUI_GOLDEN=1`, so `pytest src` stays fast and headless-safe everywhere. Text
 goldens (`*.tree.txt`, tiny, git-friendly) are the primary structural signal; image goldens (downscaled
 to 1000px, incl. the canvas) are the visual backstop. On drift, the actual render + an amplified diff
