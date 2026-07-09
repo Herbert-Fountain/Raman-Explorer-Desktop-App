@@ -13,6 +13,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Data-integrity guard at the analysis choke-point
+
+**Motivation.** Every statistic (the per-wavenumber permutation tests, PCA, gating) is computed from an
+in-memory table (`art`) that aligns, row by row, a cell's mean spectrum with its area, fluorescence, and
+group label. If that alignment were ever off — spectra rows not matching the cell count, a fluorescence
+array of the wrong length, a per-point layer referencing a cell that is not in the table — the analysis
+would run without error and report *confidently wrong* significant wavenumbers. Nothing previously
+checked it.
+
+**What was implemented.** The single point where the analysis table is built now validates its own
+integrity before returning it, and refuses to build a misaligned table (raising a typed error that the
+UI surfaces as an explanatory message rather than rendering possibly-wrong results). The check is a set
+of cheap alignment assertions (equal lengths across the aligned arrays; per-channel fluorescence arrays
+one-per-cell; the per-point layers referencing only cells that exist).
+
+**Methodological decision.** One tempting invariant was deliberately *not* enforced: that a cell's mean
+spectrum equals the mean of its individual point spectra. That holds for the raw spectra but not after
+preprocessing, because normalization is applied per spectrum (the mean of normalized spectra is not the
+normalization of the mean). Enforcing it would raise false alarms, so only the alignment invariants —
+which must hold for any valid dataset — are checked.
+
+**Verification.** The guard was confirmed against real data: the offscreen GUI regression suite loads a
+real saved session, builds the analysis, and renders every mode; all goldens pass, so the guard is
+active and does not trip on valid data. Unit tests confirm it raises on a deliberately misaligned table.
+
 ## 2026-07-09 — How a Raman point's position within a cell is quantified (spatial provenance)
 
 **Motivation.** We are enriching the data model so that, for every Raman measurement, we record *where

@@ -33,20 +33,24 @@ step; refuse-and-explain over silent failure. Tick `[ ]` → `[x]` as items land
   - `morphometrics(cell_mask) -> {area, elongation, solidity, circularity}` — extensible (EFD/Zernike slots).
   - Tests: hand-computed geometry (a point at the nucleus centre → `r_ella≈0`; at the membrane → `≈1`;
     a nucleus-interior point → `region=nucleus`, negative signed dist; a known ellipse → known elongation).
-- [ ] **A2 · Capture + persist per-point provenance** at the acquisition/ingest boundary: compute the A1
-  fields for every acquired point (positions + nucleus mask + FL + landmarks are all in hand there),
-  attach `focal_z` + `role`/`sub_idx`, and write them into the session under a **bumped `schema_version`**.
-  Back-compat: legacy sessions → derive `n_points` from retained point spectra; provenance fields `NaN`/
-  absent; set a per-session `provenance_complete` flag.
-- [ ] **A3 · Two-level typed model + `validate()`** in `raman_dataset.py`: add the point-level structure
-  (parallel to the cell-level `art`) + `RamanDataset.validate()` enforcing the spec's invariants
-  (cell-level lengths, `n_points ≥ 1`, `fl[ch]` lengths, point→cell membership, the cross-level
-  aggregation check). Wire `validate()` into `analysis_ingest` (the choke-point) AND session load; raise
-  a typed `DataModelError`; the analysis panel catches it and shows "refuse + explain" (stays empty).
-- [ ] **A4 · Data-model tests:** a synthetic **valid** session fixture (a few cells, N points each,
-  downsampled masks/FL) round-trips through `validate()` cleanly; a deliberately **corrupted** fixture
-  (misaligned means vs points; wrong `fl` length) fails with the specific `DataModelError`; the GUI
-  golden still renders the real `Save_Session_21` identically.
+- [x] **A2 core · `point_provenance.py`** *(2026-07-09 · 8b8a72f + 6ed979c)* — pure assembly of the
+  per-point provenance (`build_point_provenance`) + `provenance_from_cells` (recompute positions from the
+  stored outlines via the same `cell_sampling.points_for_outline` acquisition used). **Cropped per-cell**
+  so it's fast (120 cells × 3 pts = 1.55s vs 360s+ full-image). Back-compat by construction (derives from
+  stored primitives). 5 tests. **⚠ Deliberately runs ON-DEMAND, not per-ingest** — an earlier per-ingest
+  cut blew the golden capture from 90s→360s (full-image skeletonize × thousands) and was reverted.
+  *Deferred to the ML phase:* the on-demand entry point (call it when the ML export needs it) + wiring the
+  registered-FL for `fl_at_point` (needs a BF-frame FL image) + persisting `focal_z`/exact positions.
+- [x] **A3 · `validate()` enforced at the choke-point** *(2026-07-09 · 6ed979c)* — `RamanDataset.validate()`
+  extended with the point-layer subset checks; new `validate_or_raise()` raises `DataModelError` naming the
+  mismatch; `build_art_from_merged` calls it before returning → a misaligned dataset REFUSES to build
+  (surfaced as the existing ingest-error banner). **Golden-verified**: the real Save_Session_21 builds
+  cleanly (guard active, doesn't trip on valid data). *(Cross-level aggregation check intentionally NOT
+  enforced — preprocessing is per-spectrum so mean-of-preprocessed ≠ preprocess-of-mean; would false-fail.)*
+- [x] **A4 · tests** *(2026-07-09)* — point_provenance planted-scene + back-compat + outline-recompute;
+  raman_dataset `validate_or_raise` raises on a point-layer/ids mismatch; all 10 GUI goldens green; full
+  suite 593 passed. *(A dedicated synthetic-session round-trip fixture folds into the cross-cutting CI
+  golden item below.)*
 
 ## Phase B — `targeting_window.py` decomposition *(science-first hybrid; the god-file you chose)*
 
