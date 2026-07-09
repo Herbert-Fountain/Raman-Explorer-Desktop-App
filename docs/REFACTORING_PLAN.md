@@ -577,9 +577,26 @@ to the audit's extraction units.
   A separate deferred item — migrating the four tab-builders themselves onto AnalysisPanel — needs a
   per-builder audit (deep captures + name collisions) and is NOT part of the builder→class stages.
   *Depends:* E11 + E12 (done).
-- [ ] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
+- [~] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
   `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
   that holds the four controllers. *Depends:* E13.
+  **FOUNDATION DONE — `CentralWidgetSwapper` (`src/central_swapper.py`):** the central-widget swap core
+  (`_stash`/`_show_central_override`/`_restore_napari_central` + `_central_swap` state + hidden
+  `_swap_holder`) lifted verbatim into a class taking the `QMainWindow` as a constructor dependency — the
+  *only* thing that blocked offscreen testing. This is the un-GUI-verifiable heart of the mode layer
+  (napari-canvas stash/restore, the ghost/doubled-pixel reparenting invariant, capture-once), so it was
+  built harness-first per Herb: an exhaustive branch+hazard map (via workflow) → an 18-case offscreen
+  characterization suite (`test_central_swapper.py`) → **mutation-tested** (each top extraction-risk bug
+  injected; every one caught — the visible-before-place reorder initially slipped past a state assertion
+  offscreen, so TC18 pins the call ORDER directly). Behaviour proven identical to the closures by a
+  code-normalized diff vs `git HEAD`. main() now delegates to the class; suite 512→530.
+  **Remaining for E14 (the ModeRouter layer, builds on this core):** a declarative Mode registry
+  {name, action, kind=dock|central, docks, central_provider, enter_hooks, dirty_token}; data-driven
+  `_set_active_mode_style` (iterate name→action instead of 6 hardcoded setText lines — the map has the
+  exact label strings); the two dock lists; per-mode post-show hooks (reapply-orient via QTimer,
+  `_explore_source.autobuild`, deferred heavy-panel builds); the Results reuse-token cache. Two cheap
+  pure sub-extractions available: `_set_active_mode_style` and `_toggle_hidden_menus` (both QAction-only,
+  offscreen-testable). *Depends:* E13.
 - [ ] **E15 · `CanvasClickDispatcher`.** Extract `_on_plot_mouse_clicked` (@9262) into a dispatcher
   keyed by `state.mode`, with grouped per-mode handler sets. *Depends:* E11 (typed `mode`).
 
@@ -746,6 +763,26 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **E14 FOUNDATION — `CentralWidgetSwapper` harness (built harness-first, per Herb).**
+  Before starting E14, Herb asked for "a small harness around the swap logic first" — because the central
+  swap machinery (`_stash`/`_show_central_override`/`_restore_napari_central` + `_central_swap` +
+  `_swap_holder`) is the one part of the mode layer that manipulates the live napari `QMainWindow`
+  central widget and so can't be offscreen-verified the way the E13 panels were. Approach: (1) an
+  exhaustive mapping workflow (4 parallel agents — primitives, every caller, mode-layer, adversarial
+  hazards — + synthesis) produced a characterization spec of every branch (first-override capture,
+  override→override swap, the `cur is widget` fast-path, restore active/inactive, null-napari), 12
+  invariants, and 16 hazards. (2) Lifted the four closures verbatim into `CentralWidgetSwapper`
+  (`src/central_swapper.py`), taking the `QMainWindow` as a constructor dep — the only change needed to
+  make it offscreen-testable. (3) Wrote an 18-case offscreen characterization suite driven by the map.
+  (4) **Mutation-tested the harness**: injected each top extraction-risk bug (capture-once dropped,
+  `setParent(None)` ghost bug, visible-before-place reorder, restore-guard dropped) and confirmed the
+  suite goes red. The reorder initially slipped past — Qt's "reparent hides the widget" side effect isn't
+  observable offscreen in this build — so added TC18 pinning the setCentralWidget→setVisible call ORDER
+  directly; now every mutation is caught. Behaviour proven identical to the closures by a code-normalized
+  diff vs `git HEAD` (only docstrings differ). main() now delegates to the class via thin
+  `_show_central_override`/`_restore_napari_central`. Suite 512→530. This is the tested core E14's
+  ModeRouter will build on; the orchestration layer (declarative Mode registry, data-driven
+  active-style, post-show hooks, reuse-token cache) is still to do.
 - 2026-07-09 — **E13 COMPLETE — Stage D (`TargetingWindow`) DONE (blind).** Extracted the last and
   largest builder, `_open_targeting_setup_window` (~7800 lines, 213 nested functions + 3 nested classes),
   into `src/targeting_window.py` with the same verbatim-body + symtable-preamble transform as Stage C.

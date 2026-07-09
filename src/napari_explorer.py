@@ -4995,64 +4995,27 @@ def main():
             "● &Results" if active == "Results" else "&Results")
         _help_action.setText("● &Help" if active == "Help" else "&Help")
 
-    # Targeting Setup runs as a *full-window* mode: entering it swaps napari's
-    # central canvas out for the Targeting Setup panel (config + BF image), so
-    # the colorful cell canvas isn't shown and the config sits flush at the
-    # window's left edge. Switching to any other mode restores the canvas.
-    _central_swap = {"napari": None, "active": False}
-    # Persistent, permanently-hidden holder that OWNS every swapped-out central
-    # widget. takeCentralWidget() only transfers ownership to the caller — it does
-    # NOT reparent — so the outgoing widget is left parentless, and per Qt "a
-    # widget without a parent widget is always an independent window". On Windows
-    # that hidden top-level keeps its own backing store and can flush ghost /
-    # doubled pixels over the real window on re-expose (alt-tab back, restore).
-    # Reparenting the outgoing widget into this hidden holder gives it a real Qt
-    # parent, so it can never be a top-level and can never paint as a ghost. The
-    # holder is a child of the main window and is never shown.
-    _swap_holder = QWidget(viewer.window._qt_window)
-    _swap_holder.hide()
-
-    def _stash(cur):
-        """Park a swapped-out central widget under the hidden holder so it is NOT
-        a stray parentless top-level (the root cause of the ghosted/doubled
-        panels after the window is occluded and re-exposed)."""
-        if cur is not None:
-            cur.setParent(_swap_holder)      # off None → owned, hidden child
-            cur.setVisible(False)
+    # E14 foundation: the central-widget swap machinery is now the CentralWidgetSwapper class
+    # (src/central_swapper.py) — a verbatim lift, injected with the app's single live QMainWindow so it
+    # is unit-testable offscreen (see test_central_swapper.py, 17 characterization cases). main() keeps
+    # thin _show_central_override / _restore_napari_central delegators so every mode-switch call site is
+    # unchanged. Entering a full-window mode (Targeting Setup / Explore / Results / Help) swaps napari's
+    # canvas out for that mode's panel and stashes the canvas under a hidden holder (so it is never a
+    # parentless top-level that ghosts on re-expose); switching back restores it.
+    import central_swapper as _cs
+    _central_swapper = _cs.CentralWidgetSwapper(viewer.window._qt_window)
+    # The swapper early-binds this QMainWindow; valid only because napari keeps ONE _qt_window for the
+    # app lifetime (see the hazard note in central_swapper). Assert the ghost-prevention holder really
+    # parented to it.
+    assert _central_swapper.holder.parent() is viewer.window._qt_window
 
     def _show_central_override(widget):
-        """Put `widget` in the main window's central area. The first time, the
-        napari canvas is stashed (not destroyed); subsequent calls swap one
-        full-window override (e.g. Targeting Setup) for another (e.g. Explore)
-        without losing the canvas reference."""
-        qtw = viewer.window._qt_window
-        cur = qtw.takeCentralWidget()        # napari canvas OR a prior override
-        if cur is widget:                    # already showing it — re-add, done
-            qtw.setCentralWidget(widget)
-            widget.setVisible(True)
-            _central_swap["active"] = True
-            return
-        if not _central_swap["active"]:
-            # `cur` is napari's own canvas — stash it (retained, not deleted).
-            _central_swap["napari"] = cur
-        # else: `cur` is the previous override, kept alive by its *_windows list.
-        _stash(cur)                          # park under the hidden holder
-        qtw.setCentralWidget(widget)
-        widget.setVisible(True)
-        _central_swap["active"] = True
+        """Thin delegator to CentralWidgetSwapper.show_override (roadmap E14 foundation)."""
+        return _central_swapper.show_override(widget)
 
     def _restore_napari_central():
-        """Undo _show_targeting_setup_central: put napari's canvas back as the
-        central widget. No-op if Targeting Setup isn't currently shown."""
-        qtw = viewer.window._qt_window
-        if not _central_swap["active"]:
-            return
-        cur = qtw.takeCentralWidget()        # the override (kept alive by its *_windows list)
-        _stash(cur)                          # park under the hidden holder, not None
-        if _central_swap["napari"] is not None:
-            qtw.setCentralWidget(_central_swap["napari"])
-            _central_swap["napari"].setVisible(True)
-        _central_swap["active"] = False
+        """Thin delegator to CentralWidgetSwapper.restore (roadmap E14 foundation)."""
+        return _central_swapper.restore()
 
     def _switch_to_setup():
         # Restore the canvas (in case we're leaving Targeting Setup), hide
