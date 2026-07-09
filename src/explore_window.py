@@ -1069,16 +1069,15 @@ class ExploreWindow:
             _, yv = _axis_values(_axis_state["y"])
             if xv is None or yv is None:
                 return
-            from matplotlib.path import Path as _MplPath
             handles = roi.getHandles()
             if len(handles) < 3:
                 return
             rp = roi.pos()
             verts = _np.array([(h.pos().x() + rp.x(), h.pos().y() + rp.y())
                                for h in handles])
-            inside = _MplPath(verts).contains_points(_np.column_stack([xv, yv]))
+            import gating as _gating
             _gated.clear()
-            _gated.update(int(c) for c in _np.asarray(art["ids"])[inside])
+            _gated.update(_gating.select_in_polygon(verts, xv, yv, art["ids"]))
             _sel["cid"] = None
             _spec_curve.setData([], []); _clear_pt_overlay()
             _highlight_gated()
@@ -1279,15 +1278,12 @@ class ExploreWindow:
             t = float(_thr_line.value())
             if _fl_log_y():                              # line is in log10 units
                 t = 10.0 ** t
-            ids = _np.asarray(art["ids"])
-            yv = _np.asarray(yv, dtype=float)
-            finite = _np.isfinite(yv)
-            pos = (yv > t) & finite
+            import gating as _gating
+            gated_ids, npos, nneg = _gating.threshold_split(yv, art["ids"], t)
             _gated.clear()
-            _gated.update(int(c) for c in ids[pos])
+            _gated.update(gated_ids)
             _sel["cid"] = None
             _recompute_scatter()                     # recolor dots (cheap)
-            npos = int(pos.sum()); nneg = int((finite & ~pos).sum())
             fl_count_lbl.setText(
                 f"{nneg} {neg_name_w.text().strip() or 'negative'}  /  "
                 f"{npos} {pos_name_w.text().strip() or 'positive'}   "

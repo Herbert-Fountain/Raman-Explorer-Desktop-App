@@ -93,9 +93,14 @@ significant wavenumbers with no error and no log.
   make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
 - [ ] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
   `log.warning(..., exc_info=True)`; prioritize data-load, segmentation, and session-restore paths.
-- [ ] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
-  *(L · high)* Targets: `cluster_spots(coords, method, k) -> labels, silhouette`; the inline PCA; the FL-gate
-  threshold math; band-export cell selection; exclusion→ingest. Doubles as the first decomposition beachhead.
+- [x] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
+  *(L · high)* *(2026-07-09)* The P0-3 **risk** — cell-selection science untested inside Qt closures — is
+  closed: the polygon lasso + FL-threshold split now live in a pure, tested `gating.py`
+  (`select_in_polygon` / `threshold_split`, 9 tests), delegated from `explore_window` with call sites
+  unchanged. The other listed targets were already pure: clustering/PCA in the shared Results/Explore
+  builders; exclusion→ingest at the `analysis_ingest` choke-point (`excluded_ids`, tested). **Residual:**
+  `_gated_cells_for_banding` (band-export selection) is entangled with hull-clip + stage-transform
+  orchestration — tracked under Phase B1 decomposition, not left as untested inline science.
 - [ ] **Commit a tiny synthetic session fixture (a few cells, downsampled images) + wire `RAMAN_GUI_GOLDEN`
   into CI; add 2–3 interaction scenarios pinning downstream values.** *(M · high)* e.g. gate slider →
   selection count; segment → exclude → ingest count. Today the safety net runs only on Herb's machine.
@@ -177,5 +182,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **P0-3 (extract inline science): done.** Cell-selection science (polygon lasso +
+  FL-threshold) extracted to a pure, tested `gating.py`; the other targets were already pure
+  (clustering/PCA builders; `analysis_ingest` exclusion). Residual band-export selection tracked under B1.
+- 2026-07-09 — **CI regression metrics live** (`src/test_codebase_metrics.py`, the "two numbers"
+  guardrail): longest-function length + `art[`/`_state[` subscript count both fail-if-rise. Ratcheted with
+  every decomposition increment (7279→7197 so far).
+- 2026-07-09 — **Decomposition beachhead started** (Phase B, `targeting_window.open()`): B2.0 lifted 7
+  self-contained leaf helpers to module scope; B2.1 delegated the pure click→cell/landmark geometry to
+  `targeting_geometry.py`. `open()` 7279→7197. Method: `symtable` free-var ranking to pick provably-safe
+  extractions. See `docs/superpowers/plans/2026-07-09-per-cell-data-model-plan.md`.
+- 2026-07-09 — **P0-1 (integrity net): partially done.** `RamanDataset.validate_or_raise()` is enforced at
+  the `analysis_ingest` choke-point (every built/loaded analysis `art` is checked; golden-verified on the
+  real session). **Residual:** FL re-keying by cell id (positional→id-keyed) — wide blast radius, deferred.
 - 2026-07-09 — Document created from the 6-lens codebase-health audit. Nothing ticked yet; P0 is the
   recommended next work.
