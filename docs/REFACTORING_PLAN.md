@@ -550,10 +550,13 @@ to the audit's extraction units.
   `RamanDataset` typed dataclass (X/wn/ids/xs/ys/area/point_spectra/gate_group/fl/fl_cid/area_label/
   built_from) with a **lossless `from_art`/`as_art`** strangler seam, typed accessors (`n_obs`/
   `n_var`), and a non-enforcing `validate()`; 7 tests incl. the full + skeleton round-trips. Nothing
-  in the app uses it yet. **Pending:** Phase 2 (wire one consumer via `as_art`), Phase 3 (produce it
-  at the `analysis_ingest` choke-point), Phase 4 (runtime MutableMapping shim — the `AppState`
-  pattern, preserving `art` identity) — each behaviour-touching → adversarial review, since done
-  without GUI verify. Deferred behaviour-CHANGES (own specs): cid-keyed FL (fixes a real name-collision
+  in the app uses it yet. **Phase 2 DONE:** the two Ask/Analysis continuous-variable readers
+  (`_var_values` `:3460`, `_ask_variable_values` `:4138`) now read `art` through
+  `RamanDataset.from_art(...)` typed accessors (`rd.ids`/`rd.area`/`rd.fl`) instead of raw `.get` —
+  behaviour-preserving (a focused equivalence review confirmed identical results incl. the None case
+  and fl value-identity). **Pending:** Phase 3 (produce it at the `analysis_ingest` choke-point),
+  Phase 4 (runtime MutableMapping shim — the `AppState` pattern, preserving `art` identity) — each
+  behaviour-touching → adversarial review, since done without GUI verify. Deferred behaviour-CHANGES (own specs): cid-keyed FL (fixes a real name-collision
   data-loss bug), content-hash `built_from`, enforced row-alignment, live ctx properties. *Risk:*
   high — the wiring phases touch every analysis consumer; the additive model is the safe foundation.
 

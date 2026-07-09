@@ -3463,15 +3463,16 @@ def main():
             live from the Explore art so it reflects the current gating."""
             if not label:
                 return None
-            art = _explore_ops.get("get_art", lambda: None)() or {}
-            art_ids = art.get("ids")
+            import raman_dataset as _rds
+            rd = _rds.RamanDataset.from_art(_explore_ops.get("get_art", lambda: None)())
+            art_ids = rd.ids
             if label == "Cell Area":
-                src = art.get("area")
+                src = rd.area
             elif label in ("Band A mean", "Band B mean"):
                 _a, _b = _explore_ops.get("band_means", lambda: (None, None))()
                 src = _a if label == "Band A mean" else _b
             elif label.startswith("Fluorescence: "):
-                src = (art.get("fl") or {}).get(label.split(": ", 1)[1])
+                src = rd.fl.get(label.split(": ", 1)[1])
             else:
                 return None
             if art_ids is None or src is None:
@@ -4138,16 +4139,17 @@ def main():
         def _ask_variable_values(label):
             """Per-cell values for the chosen continuous variable, aligned to
             art['ids'] (== the Ask tab's `ids` from ctx.get_data())."""
-            art = _explore_ops.get("get_art", lambda: None)() or {}
+            import raman_dataset as _rds
+            rd = _rds.RamanDataset.from_art(_explore_ops.get("get_art", lambda: None)())
             if label == "Cell Area":
-                return np.asarray(art.get("area"), dtype=float)
+                return np.asarray(rd.area, dtype=float)
             if label in ("Band A mean", "Band B mean"):
                 bm = _explore_ops.get("band_means", lambda: (None, None))()
                 a, b = bm
                 return np.asarray(a if label == "Band A mean" else b, dtype=float)
             if label.startswith("Fluorescence: "):
                 ch = label.split(": ", 1)[1]
-                return np.asarray((art.get("fl") or {}).get(ch), dtype=float)
+                return np.asarray(rd.fl.get(ch), dtype=float)
             return None
 
         def _ask_run_compare(*_a):
