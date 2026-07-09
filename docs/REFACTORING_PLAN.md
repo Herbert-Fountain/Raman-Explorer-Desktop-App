@@ -341,9 +341,16 @@ to the audit's extraction units.
   per task (A registration primitive / B napari dedup). **Note (separate, still open):**
   `warp_image_into_target_frame` unpacks `source_size` as `(W, H)` — the previously-characterized
   image-warp transposition — deliberately NOT touched here (different function, own task).
-- [ ] **P2 · `analysis_ingest` frozen-art golden.** Upgrade one test to a frozen `.npz` `art` from a
-  fixed merged-npz input, pinning ids/wn/spectra/point_spectra/centroids/area/gate_group. Extend to
-  a **full Group-Stats + Ask run on the fixture** (big-data ask), so the whole data path is pinned.
+- [x] **P2 · `analysis_ingest` frozen-art golden.** *(2026-07-08.)* The field-level pinning was
+  **already present** — `test_analysis_ingest.py` (13 tests) pins ids/wn/spectra/point_spectra/
+  centroids/area/gate_group + exclusions/background/empty-art + a real-preprocessor crop, and
+  `test_group_stats.py`/`test_ask_summary.py` cover the downstream stats. Added the one genuinely
+  missing piece: an **end-to-end handoff** test (`test_build_art_feeds_group_stats_end_to_end`) that
+  runs `build_art_from_merged` → `group_stats.permutation_test` on one fixture (6 cells, live/dead,
+  a +0.5 bump at one wavenumber) and asserts the observed `delta` reproduces the injected difference
+  at the right index + is seed-deterministic — pinning that the art fields feed the stats correctly.
+  (Used in-test fixtures + a stub preprocessor rather than an on-disk `.npz`, since the repo doesn't
+  track data and the mapping — not the preprocessing math — is what P2 pins.) Suite 464→465.
 - [ ] **P5 · Re-segment consistency golden.** Load a fixture session → re-segment → assert scatter/
   gate/group/selection stay consistent (this exercises the `_do_resegment` `nonlocal` cluster that
   no current test touches, and must pass before any downstream extraction). *Risk:* medium.
@@ -649,6 +656,11 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **P2 analysis_ingest golden DONE (mostly pre-covered).** Found the field-level
+  frozen-art pinning already present across `test_analysis_ingest.py` (13 tests) + `test_group_stats`
+  / `test_ask_summary`; added the one missing piece — an end-to-end `build_art_from_merged` →
+  `group_stats.permutation_test` handoff test on a 6-cell live/dead fixture (observed delta reproduces
+  the injected bump, seed-deterministic). Additive; suite 464→465 passed, 10 skipped.
 - 2026-07-08 — **E1b point-in-polygon audit + export hull-filter dedup DONE.** Investigation reframed
   the milestone: `cells_in_polygon` already existed + unified the region gate (named goal pre-done);
   the audit's "3 sites" are legacy-explorer (Phase 9). The real live duplication was the export

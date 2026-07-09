@@ -202,3 +202,39 @@ def test_real_preprocessor_crop_applies_to_cells_and_points():
     assert art["wn"][0] >= 600.0 and art["wn"][-1] <= 1800.0
     assert art["spectra"].shape == (2, n)               # per-cell cropped
     assert art["point_spectra"][1][0].shape == (n,)     # per-point cropped too
+
+
+def _labels6():
+    # 4x12 mask: six 2x2 cells (ids 1..6), two rows of three.
+    lab = np.zeros((4, 12), dtype=int)
+    lab[0:2, 0:2] = 1; lab[0:2, 2:4] = 2; lab[0:2, 4:6] = 3
+    lab[2:4, 0:2] = 4; lab[2:4, 2:4] = 5; lab[2:4, 4:6] = 6
+    return lab
+
+
+def test_build_art_feeds_group_stats_end_to_end():
+    """Pin the analysis-path HANDOFF (build_art_from_merged -> group_stats.permutation_test), which
+    the per-module tests don't exercise together. 6 cells, live {1,2,3} vs dead {4,5,6}; the dead
+    spectra are bumped +0.5 at wavenumber index 4."""
+    import group_stats as gs
+    n_wn = 8
+    wn = np.linspace(600.0, 1800.0, n_wn)
+    ids = np.array([1, 2, 3, 4, 5, 6])
+    spectra = np.ones((6, n_wn), dtype=float)
+    spectra[3:6, 4] = 1.5                     # dead cells bumped at index 4
+    groups = {1: "live", 2: "live", 3: "live", 4: "dead", 5: "dead", 6: "dead"}
+    art = ai.build_art_from_merged(ids, wn, spectra, {}, groups, _labels6(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    assert art["ids"].tolist() == [1, 2, 3, 4, 5, 6]
+    # build the group-B mask from the art exactly as the app's Group-Stats tab does
+    mask_b = np.array([art["gate_group"][int(i)] == "dead" for i in art["ids"]])
+    res = gs.permutation_test(art["spectra"], mask_b, n_perm=200, seed=0)
+    # observed mean_B - mean_A == the injected +0.5 at index 4, ~0 elsewhere (proves alignment)
+    assert res.delta[4] == pytest.approx(0.5)
+    assert np.allclose(np.delete(res.delta, 4), 0.0)
+    assert res.n_a == 3 and res.n_b == 3
+    assert int(np.argmax(np.abs(res.delta))) == 4        # index 4 is the most extreme wn
+    # deterministic given the seed — the composed path reproduces
+    res2 = gs.permutation_test(art["spectra"], mask_b, n_perm=200, seed=0)
+    np.testing.assert_array_equal(res.delta, res2.delta)
+    np.testing.assert_array_equal(res.p_raw, res2.p_raw)
