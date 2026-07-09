@@ -590,9 +590,16 @@ to the audit's extraction units.
   A separate deferred item — migrating the four tab-builders themselves onto AnalysisPanel — needs a
   per-builder audit (deep captures + name collisions) and is NOT part of the builder→class stages.
   *Depends:* E11 + E12 (done).
-- [~] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
+- [x] **E14 · `AppShell` / `ModeRouter`. DONE** *(2026-07-09.)* Extract `_stash`/`_show_central_override`/
   `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
-  that holds the four controllers. *Depends:* E13.
+  that holds the four controllers. *Depends:* E13. **TAIL DONE:** the mode registry is now declarative —
+  each mode carries a `kind` ('dock' for Setup/Analysis; 'central' for Targeting/Explore/Results/Help) via
+  an `app_shell.Mode(name, kind, enter)` spec, with `ModeRouter.kind(name)` + `mode_specs` accessors (the
+  seam E15's dispatch can key off). Deliberately NOT folded into a rigid execute-the-template router: the
+  modes are heterogeneous (Explore autobuilds *after* styling, Analysis lazily creates + raises its dock,
+  Results has a reuse-token cache), so a single template would silently reorder coupled ops — the router
+  calls each mode's VERBATIM enter instead. Verified behaviour-preserving by the harness golden (drives
+  `router.switch` for every mode; 11 pass) + 1 new unit test. Suite 577→578.
   **FOUNDATION DONE — `CentralWidgetSwapper` (`src/central_swapper.py`):** the central-widget swap core
   (`_stash`/`_show_central_override`/`_restore_napari_central` + `_central_swap` state + hidden
   `_swap_holder`) lifted verbatim into a class taking the `QMainWindow` as a constructor dependency — the

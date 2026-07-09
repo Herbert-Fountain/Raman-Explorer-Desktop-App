@@ -5532,12 +5532,12 @@ def main():
     # Registered with the CORE _switch_to_* — NEVER the _safe_open_* wrappers, which call router.switch
     # and would otherwise recurse.
     _mode_router = _ash.ModeRouter(swapper=_central_swapper, styler=_mode_styler)
-    _mode_router.register("Setup", _switch_to_setup)
-    _mode_router.register("Analysis", _switch_to_analysis)
-    _mode_router.register("Help", _switch_to_help)
-    _mode_router.register("Targeting Setup", _switch_to_targeting_setup)
-    _mode_router.register("Explore", _switch_to_explore)
-    _mode_router.register("Results", _switch_to_results)
+    _mode_router.register("Setup", _switch_to_setup, kind="dock")
+    _mode_router.register("Analysis", _switch_to_analysis, kind="dock")
+    _mode_router.register("Help", _switch_to_help, kind="central")
+    _mode_router.register("Targeting Setup", _switch_to_targeting_setup, kind="central")
+    _mode_router.register("Explore", _switch_to_explore, kind="central")
+    _mode_router.register("Results", _switch_to_results, kind="central")
 
     # Extend the selection-refresh cascade once more: after image / spectra /
     # scatter update, also re-style every live embedding scatter so selected

@@ -47,27 +47,43 @@ def toggle_hidden_menus(hidden_actions, unhide_act):
     return make_visible
 
 
+from collections import namedtuple
+
+#: A declarative window-mode spec. ``kind`` is metadata: ``"dock"`` (Setup/Analysis — restore the napari
+#: canvas + toggle docks) vs ``"central"`` (Targeting/Explore/Results/Help — swap a full-window panel).
+#: ``enter`` is the mode's VERBATIM orchestration closure. The modes are genuinely heterogeneous (Explore
+#: runs autobuild after styling, Analysis lazily creates + raises its dock, Results has a reuse-token
+#: cache), so the router calls each mode's own enter rather than imposing one rigid template — a template
+#: would silently reorder those coupled operations. The spec makes the registry self-describing (E15's
+#: canvas-click dispatch can key off ``kind``) without changing behaviour.
+Mode = namedtuple("Mode", ["name", "kind", "enter"])
+
+
 class ModeRouter:
     """Central dispatch for the app's window modes. Owns the shared swap/style primitives and a
-    name→enter registry; ``switch`` calls the registered enter and records the current mode."""
+    name→``Mode`` registry; ``switch`` calls the registered enter and records the current mode."""
 
     def __init__(self, *, swapper, styler):
         self.swapper = swapper          # the CentralWidgetSwapper (shared swap core)
         self.styler = styler            # the ModeStyler (each enter also styles itself today)
-        self._modes = {}
+        self._modes = {}                # name -> Mode
         self._current = None
 
-    def register(self, name, enter):
-        """Register ``name`` → ``enter`` (a zero-arg callable running that mode's verbatim
-        orchestration). Re-registering a name replaces it."""
-        self._modes[name] = enter
+    def register(self, name, enter, kind=None):
+        """Register a mode: ``name`` → a ``Mode(name, kind, enter)``. ``kind`` is declarative metadata
+        ('dock' | 'central' | None); ``enter`` is the verbatim per-mode orchestration. Re-registering a
+        name replaces it."""
+        self._modes[name] = Mode(name, kind, enter)
 
     def switch(self, name):
-        """Enter mode ``name``: call its registered enter, then record it as current. Raises
-        ``KeyError`` for an unregistered name (a loud programming error, not a silent no-op)."""
-        enter = self._modes[name]
-        enter()
+        """Enter mode ``name``: call its registered enter, then record it as current. Raises ``KeyError``
+        for an unregistered name (a loud programming error, not a silent no-op)."""
+        self._modes[name].enter()
         self._current = name
+
+    def kind(self, name):
+        """The declarative kind ('dock' | 'central' | None) of mode ``name``."""
+        return self._modes[name].kind
 
     def has(self, name):
         return name in self._modes
@@ -80,3 +96,8 @@ class ModeRouter:
     @property
     def modes(self):
         return tuple(self._modes)
+
+    @property
+    def mode_specs(self):
+        """All registered ``Mode`` specs (name, kind, enter)."""
+        return tuple(self._modes.values())

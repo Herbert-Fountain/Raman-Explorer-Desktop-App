@@ -111,6 +111,18 @@ def test_router_has_and_modes(_app):
     assert set(r.modes) == {"A", "B"}
 
 
+def test_router_records_declarative_kind(_app):
+    r = _router()
+    r.register("Setup", lambda: None, kind="dock")
+    r.register("Explore", lambda: None, kind="central")
+    r.register("Legacy", lambda: None)                    # kind optional -> None
+    assert r.kind("Setup") == "dock"
+    assert r.kind("Explore") == "central"
+    assert r.kind("Legacy") is None
+    assert {m.name: m.kind for m in r.mode_specs} == {
+        "Setup": "dock", "Explore": "central", "Legacy": None}
+
+
 def test_router_reregister_replaces(_app):
     r = _router()
     hits = []
