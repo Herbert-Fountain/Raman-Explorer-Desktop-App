@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — How a Raman point's position within a cell is quantified (spatial provenance)
+
+**Motivation.** We are enriching the data model so that, for every Raman measurement, we record *where
+inside the cell* it was taken — for later machine-learning use. The measured stage coordinates are not
+themselves suitable model features (they vary batch to batch), so we need a description of position that
+is expressed in each cell's own frame and is invariant to the cell's absolute position, size, and shape.
+A short literature review (committed as `docs/research/literature-review-spatial-single-cell-raman-ml.md`,
+`.docx`) established the conventions the field uses.
+
+**What was implemented.** A pure, unit-tested geometry module (`src/cell_geometry.py`) that, given a
+point and the cell/nucleus masks + fluorescence images, computes: a normalized radial coordinate, a
+medial-axis coordinate, the nucleus/cytoplasm region, the fluorescence intensity at the point, and
+per-cell shape descriptors. Nothing here changes any existing analysis — it is new, self-contained
+infrastructure that will feed the enriched per-point provenance record (design spec:
+`docs/superpowers/specs/2026-07-09-per-cell-data-model-design.md`).
+
+**Methodological decisions (these define scientific quantities, so are recorded explicitly).**
+- **Radial position** uses the ELLA normalized radius *d′₁ = d₁ / (d₁ + d₂)*, where *d₁* is the distance
+  from the point to the nuclear centre and *d₂* the distance from the point to the cell boundary
+  continuing away from the nucleus; the value runs 0 at the nuclear centre to 1 at the membrane and is
+  intrinsically size- and shape-invariant (Nature Communications, 2025). Nucleus-interior points fall
+  below the nuclear-edge value automatically.
+- Because a radius alone cannot distinguish two points on opposite sides of a cell, we also compute a
+  **medial-axis (skeleton) coordinate** — an along-axis arc-length position and a signed lateral offset —
+  which carries direction. This frame is meaningful for elongated cells (e.g. primary fibroblasts) and
+  degenerate for round cells (e.g. Huh7); the design is therefore **morphology-adaptive** — both
+  coordinates are computed for every cell and the per-cell elongation is recorded as a trust weight, so
+  the same representation serves both cell geometries.
+- **Nucleus membership** reuses the existing brightfield nucleus mask; we additionally store a signed
+  distance to the nuclear boundary (negative inside, positive outside) so a continuous nucleus-relative
+  position is recoverable.
+- **Fluorescence at a point** is the median over a small (≈3×3 px) neighborhood on the registered FL
+  image, per channel — recording where in the intra-cell staining gradient each measurement sits.
+- **Cell morphology** is stored as separate engineered descriptors (area, elongation, solidity,
+  circularity), following the standard practice of keeping shape features apart from position.
+
+**Verification.** Eight planted-geometry unit tests check each quantity against a hand-computed value on
+synthetic disks and ellipses (e.g. a point halfway to the edge of a disk yields *d′₁ ≈ 0.5*; an ellipse
+with axis ratio 60:14 yields elongation ≈ 4; symmetric points about an elongated cell's centre give
+along-axis positions symmetric about 0.5). All pass; the full test suite remains green.
+
 ## 2026-07-09 — Removed the obsolete "Setup/Analysis" viewer and the legacy per-map data model
 
 **Motivation.** The application had grown a second, older user interface — the "Setup" and "Analysis"

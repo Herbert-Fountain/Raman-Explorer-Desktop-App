@@ -71,8 +71,9 @@ review — sciencedirect.com/science/article/pii/S2001037025002144]
 Transformer fusion model with per-modality summary tokens natively handles absent modalities and, in the
 one-modality case, *reduces to a unimodal model directly comparable to unimodal benchmarks* — token
 fusion has beaten both unimodal and multimodal baselines even with incomplete inputs. Path: spectrum
-token first, add spatial/FL/morphology tokens later, no rearchitecting. [ARMOUR — arxiv.org/pdf/2409.07825;
-MLMM — sciencedirect.com/science/article/pii/S1532046423001879]
+token first, add spatial/FL/morphology tokens later, no rearchitecting. [Wu, Wang, Chen & Carneiro,
+"Deep Multimodal Learning with Missing Modality: A Survey," arXiv:2409.07825, 2024;
++ multimodal fusion for incomplete inputs, J. Biomed. Inform., sciencedirect.com/science/article/pii/S1532046423001879]
 
 **Finding (medium, 3-0). The guard: batch effects decide when context helps vs hurts.** On small
 single-batch single-cell Raman data, batch effects + cell-to-cell variability can dominate the biological
