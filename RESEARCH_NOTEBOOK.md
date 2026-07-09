@@ -13,6 +13,56 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-08 — Two FL/analysis data-integrity fixes (channel name-collision + stale cache token)
+
+**Motivation.** Mapping the analysis `art` dict (for the RamanDataset work) surfaced two real
+correctness bugs that could silently affect the data a user analyzes. Both are fixed here; both
+change behaviour (for the better).
+
+**Fix 1 — a fluorescence channel could be silently dropped from the analysis.** The per-channel FL
+readouts exposed to the Explore/Ask analysis (`art["fl"]`) were stored in a dictionary keyed by the
+channel's **display name**. If two channels happened to share a display name (e.g. both left at a
+default, or both named the same thing), the second silently overwrote the first — one whole
+channel's per-cell fluorescence readouts vanished from every downstream analysis (scatter FL axis,
+Ask FL variable, % stained), with no warning. The stable channel-**id** (`cid`) machinery introduced
+earlier already protected the *gates*, but not this name-keyed display/analysis layer.
+
+**What was implemented.** A pure, tested `fl_channels.unique_channel_names(cids, cid_to_name)` that
+guarantees a unique display key per channel — duplicates get a ` (2)`, ` (3)`… suffix (in cid order;
+the first keeps the raw name), bumping past any already-taken name. Both `art["fl"]` build paths
+(cells-mode and band-results) now route their channel names through it, so **no channel is ever
+dropped** — colliding channels appear as distinct entries instead. The stable `cid` remains the gate
+identity; only the *display* keys are made distinct. When names are already unique (the normal case)
+behaviour is unchanged.
+
+**Fix 2 — the Explore/Results panel could show a stale build.** The cells-mode cache-invalidation
+token was `cells:<count>:<channel-cids>` — it captured only the cell **count** and the channel set,
+not **which** cells or their readout values. So swapping one cell for another (same count/channels),
+re-excluding a cell, or recomputing FL readouts left the token unchanged and the panel served a
+**stale** build silently.
+
+**What was implemented.** A pure, tested `fl_channels.cells_content_token(cells)` that hashes each
+cell's id + its FL readouts (`cid→value`, sorted) in list order, plus the channel set — so any real
+change re-triggers a rebuild. Both the token **setter** (`_build_cells`) and the **comparer**
+(`_maybe_autobuild`) now call it, and both derive their `cells` list identically
+(`[c for c in mosaic_cells if not excluded]`, same order), so the token is symmetric — it matches
+exactly when nothing changed (no spurious rebuild) and differs on any real change. The band-results
+and scan-path tokens are unchanged.
+
+**Methodological note (affects the data).** Fix 1 restores fluorescence data that could previously be
+missing from analyses when channel names collided — a scientist gating/plotting a duplicate-named
+channel now sees both. Fix 2 ensures the Explore/Results view reflects the current cells rather than
+a stale cache. Neither changes how any *value* is computed; they change which channels/cells are
+present and current.
+
+**Verification.** New unit tests in `test_fl_channels.py` (unique-naming incl. the suffix-collision
+edge; content-token detects swap/readout/count/channel changes and is deterministic + symmetric); a
+dedicated adversarial review confirmed the no-collision guarantee and the setter/comparer symmetry
+(no infinite-rebuild / never-rebuild). Full suite green (472 → 478 passed, 10 skipped). GUI behaviour
+(the disambiguated names appearing, the rebuild firing) was not launch-verified this session.
+
+---
+
 ## 2026-07-08 — Single tested inverse for the stage-µm↔pixel overlay transform
 
 **Motivation.** After a targeting export, the app overlays each exported point back onto the

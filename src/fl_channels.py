@@ -157,6 +157,54 @@ def cells_in_polygon(cells, poly):
     return out
 
 
+def unique_channel_names(cids, cid_to_name):
+    """Map each cid (in the given order) to a UNIQUE display name.
+
+    The analysis ``art["fl"]`` / ``art["fl_cid"]`` dicts are keyed by the channel's *display name*;
+    if two channels share a name the second silently overwrites the first, dropping a whole channel's
+    per-cell readouts from the analysis (a real data-loss bug). This guarantees uniqueness so no
+    channel is ever lost: duplicates get a ``" (2)"``, ``" (3)"``… suffix — the first occurrence in
+    ``cids`` order keeps the raw name — and the suffix counter bumps past any already-taken name (so a
+    raw name that itself looks like a suffix can't double-collide). A cid with no (or an empty) name
+    falls back to ``str(cid)``. The stable cid remains the identity for gating; this only makes the
+    *display* keys distinct. Returns ``{cid: unique_name}`` in the input order."""
+    out = {}
+    used = set()
+    for cid in cids:
+        base = ((cid_to_name or {}).get(cid) or str(cid))
+        name = base
+        k = 2
+        while name in used:
+            name = f"{base} ({k})"
+            k += 1
+        used.add(name)
+        out[cid] = name
+    return out
+
+
+def cells_content_token(cells):
+    """Content signature of the Explore *cells-mode* source, for cache invalidation. Returns a
+    string that changes **iff** the built ``art`` would change.
+
+    The old token (``cells:<count>:<channel-cids>``) hashed only the cell COUNT and the channel set,
+    so swapping one cell for another with the same id-count + channels — or re-excluding a cell, or
+    recomputing FL readouts — left the token unchanged and the Explore/Results panel served a STALE
+    build. This hashes each cell's id + its FL readouts (``cid -> value``, sorted) in list order,
+    plus the channel set, so any of those changes re-triggers a rebuild. Keeps the readable
+    ``cells:<count>:<channels>:`` prefix + a 16-hex content digest. Setter and comparer must both
+    call this so the equality check stays symmetric."""
+    import hashlib
+    h = hashlib.md5()
+    chans = set()
+    for c in (cells or []):
+        cid = int(c.get("id", -1))
+        flr = c.get("fl") or {}
+        chans.update(flr.keys())
+        parts = ";".join(f"{k}={flr[k]}" for k in sorted(flr))
+        h.update(f"{cid}|{parts}\n".encode())
+    return f"cells:{len(cells or [])}:{','.join(sorted(chans))}:{h.hexdigest()[:16]}"
+
+
 def assign_groups(readouts, thresholds):
     """Map {cell_id: readout} -> {cell_id: group_index|None}. The group index is
     the number of thresholds the readout is strictly greater than: one threshold

@@ -442,3 +442,57 @@ def test_pick_blank_pixels_even_avoids_cells_and_edges():
     # a fully cell-covered ROI yields no blanks
     assert pick_blank_pixels(np.ones((20, 20), int),
                              np.ones((20, 20), bool), 5) == []
+
+
+# ---- unique_channel_names: no silent FL channel drop on duplicate display names ----
+
+def test_unique_channel_names_no_collision():
+    out = fl.unique_channel_names(["0", "1"], {"0": "DAPI", "1": "GFP"})
+    assert out == {"0": "DAPI", "1": "GFP"}
+
+
+def test_unique_channel_names_disambiguates_duplicates():
+    # two channels sharing a name: the later one (cid order) is suffixed, NEITHER dropped.
+    out = fl.unique_channel_names(["0", "1", "2"],
+                                  {"0": "Live/Dead", "1": "GFP", "2": "Live/Dead"})
+    assert out["0"] == "Live/Dead"
+    assert out["2"] == "Live/Dead (2)"          # disambiguated, not overwritten
+    assert out["1"] == "GFP"
+    assert len(set(out.values())) == 3          # all unique -> safe as art["fl"] keys (no data loss)
+
+
+def test_unique_channel_names_avoids_suffix_collision():
+    # a raw name already shaped like the suffix must not double-collide
+    out = fl.unique_channel_names(["0", "1", "2"],
+                                  {"0": "X", "1": "X (2)", "2": "X"})
+    assert len(set(out.values())) == 3
+    assert out["0"] == "X" and out["1"] == "X (2)"
+    assert out["2"] not in ("X", "X (2)")       # bumped past the already-taken "X (2)"
+
+
+def test_unique_channel_names_missing_name_falls_back_to_cid():
+    out = fl.unique_channel_names(["0", "5"], {"0": "DAPI"})   # cid 5 has no name
+    assert out["0"] == "DAPI" and out["5"] == "5"
+
+
+# ---- cells_content_token: content-hash cache signature (no stale Explore/Results panel) ----
+
+def test_cells_content_token_detects_swap_and_readout_change():
+    a = [{"id": 1, "fl": {"0": 10.0}}, {"id": 2, "fl": {"0": 20.0}}]
+    t0 = fl.cells_content_token(a)
+    assert fl.cells_content_token([dict(c) for c in a]) == t0        # same content -> same token
+    # swap cell 2 -> cell 3 (SAME count + SAME channel set — the old count-based token missed this)
+    assert fl.cells_content_token(
+        [{"id": 1, "fl": {"0": 10.0}}, {"id": 3, "fl": {"0": 20.0}}]) != t0
+    # recompute a readout VALUE (same ids/count/channels)
+    assert fl.cells_content_token(
+        [{"id": 1, "fl": {"0": 10.0}}, {"id": 2, "fl": {"0": 99.0}}]) != t0
+    # fewer cells (an exclusion)
+    assert fl.cells_content_token(a[:1]) != t0
+
+
+def test_cells_content_token_deterministic_and_channel_sensitive():
+    a = [{"id": 1, "fl": {"0": 1.0, "1": 2.0}}]
+    assert fl.cells_content_token(a) == fl.cells_content_token(a)    # deterministic
+    assert fl.cells_content_token([{"id": 1, "fl": {"0": 1.0}}]) != fl.cells_content_token(a)
+    assert fl.cells_content_token([]).startswith("cells:0:")         # empty ok

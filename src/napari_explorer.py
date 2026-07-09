@@ -14518,17 +14518,20 @@ def main():
             # art["fl"] for display and keep art["fl_cid"] = {name: cid} for id-exact gating.
             _c2n = _fl_cid_to_name_expl()
             _cids = sorted({k for c in cells for k in (c.get("fl") or {})})
+            import fl_channels as _flc_u
+            _uniq = _flc_u.unique_channel_names(_cids, _c2n)   # unique display keys: no channel dropped
             art["fl"], art["fl_cid"] = {}, {}
             for _cid in _cids:
-                _nm = _c2n.get(_cid, _cid)
+                _nm = _uniq[_cid]
                 art["fl"][_nm] = _np.array([_as_float((c.get("fl") or {}).get(_cid))
                                             for c in cells])
                 art["fl_cid"][_nm] = _cid
             art["ids"] = ids; art["xs"] = xs; art["ys"] = ys
             art["spectra"] = None; art["wn"] = None
-            # Token uses the stable cids (matches _maybe_autobuild, which derives from the same
-            # c["fl"] keys) so returning here AFTER computing readouts still triggers a rebuild.
-            art["built_from"] = f"cells:{len(cells)}:{','.join(_cids)}"
+            # Content-hash token (each cell's id + FL readouts) so a cell swap / re-exclude /
+            # readout recompute all re-trigger a rebuild; _maybe_autobuild derives the SAME token
+            # from the SAME non-excluded mosaic_cells list.
+            art["built_from"] = _flc_u.cells_content_token(cells)
             art["point_spectra"] = None; art["gate_group"] = None   # no per-point here
             _sync_fl_combo(list(art["fl"].keys()))
             _axis_state["x"] = "cell_area"
@@ -14933,9 +14936,11 @@ def main():
                 # payload["fl"] is keyed by cid (computed off-thread); translate to a NAME-keyed
                 # art["fl"] here on the MAIN thread (widget reads) + keep the fl_cid map.
                 _c2n = _fl_cid_to_name_expl()
+                import fl_channels as _flc_u
+                _uniq = _flc_u.unique_channel_names(list(payload["ch_fl"] or []), _c2n)
                 art["fl"], art["fl_cid"] = {}, {}
                 for _cid in (payload["ch_fl"] or []):
-                    _nm = _c2n.get(_cid, _cid)
+                    _nm = _uniq[_cid]
                     art["fl"][_nm] = payload["fl"][_cid]
                     art["fl_cid"][_nm] = _cid
                 _sync_fl_combo(list(art["fl"].keys()))
@@ -15068,8 +15073,8 @@ def main():
             else:
                 cells = [c for c in (st.get("mosaic_cells") or [])
                          if not c.get("excluded")]
-                ch = sorted({k for c in cells for k in (c.get("fl") or {})})
-                token = f"cells:{len(cells)}:{','.join(ch)}"
+                import fl_channels as _flc_t
+                token = _flc_t.cells_content_token(cells)
                 if cells and art.get("built_from") != token:
                     _build_cells()
 

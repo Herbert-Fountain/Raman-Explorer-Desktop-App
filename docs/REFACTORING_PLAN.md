@@ -672,6 +672,18 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **Two `art`-map-surfaced data-integrity bugs FIXED.** (1) **FL channel name-collision
+  → silent data loss:** `art["fl"]`/`art["fl_cid"]` were name-keyed, so two channels sharing a display
+  name dropped one channel's readouts from analysis. New pure `fl_channels.unique_channel_names` makes
+  display keys unique (suffix duplicates); both build paths use it → no channel lost; gates stay
+  cid-keyed. (2) **`built_from` staleness:** the cells-mode cache token (`cells:<count>:<cids>`) missed
+  which cells + readout values → stale Explore/Results panel on a cell swap/re-exclude/readout
+  recompute. New pure `fl_channels.cells_content_token` content-hashes id + FL readouts; setter
+  (`_build_cells`) + comparer (`_maybe_autobuild`) both use it over the identically-derived non-
+  excluded cells list (symmetric — no infinite/never rebuild). 6 tests; adversarial review confirmed
+  the no-collision + symmetry guarantees; suite 472→478 passed, 10 skipped. Notebook entry added
+  (behaviour-CHANGING, scientific-data-affecting). Deferred from the E17 hazard register; the deeper
+  cid-keying of the analysis layer stays for E17 Phase 4.
 - 2026-07-08 — **E17 RamanDataset — Phase 1 (additive typed art model) DONE.** First structural step
   of the high-risk track (Herb authorized doing it without GUI verify). De-risked by an exhaustive,
   adversarially-verified `art`-dict map (workflow `e17-art-dict-map`: 12 keys exact, identity-
