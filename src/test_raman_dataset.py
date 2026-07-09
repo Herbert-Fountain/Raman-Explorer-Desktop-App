@@ -1,0 +1,132 @@
+"""Tests for raman_dataset.py — typed model of the analysis `art` dict (E17 Phase 1).
+
+The core golden is the LOSSLESS from_art -> as_art round-trip (the migration is done without GUI
+verification, so as_art must reproduce exactly what consumers read). Verified 12-key contract:
+9 skeleton-nullable + 3 post-build-default (area_label/fl/fl_cid).
+"""
+import numpy as np
+
+import raman_dataset as rd
+
+
+ALL_KEYS = {"ids", "wn", "spectra", "xs", "ys", "area", "area_label",
+            "built_from", "point_spectra", "gate_group", "fl", "fl_cid"}
+
+
+def _art_equal(a, b):
+    """Key-by-key art comparison (dict == breaks on ndarray values)."""
+    assert set(a) == set(b), f"key mismatch: {set(a) ^ set(b)}"
+    for k in a:
+        x, y = a[k], b[k]
+        if isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
+            assert np.array_equal(np.asarray(x), np.asarray(y)), f"{k} arrays differ"
+        elif isinstance(x, dict) and isinstance(y, dict):
+            assert set(x) == set(y), f"{k} dict keys differ"
+            for kk in x:
+                xv, yv = x[kk], y[kk]
+                if isinstance(xv, np.ndarray) or isinstance(yv, np.ndarray):
+                    assert np.array_equal(np.asarray(xv), np.asarray(yv)), f"{k}[{kk}] differ"
+                else:
+                    assert xv == yv, f"{k}[{kk}] differ"
+        else:
+            assert x == y, f"{k} differ: {x!r} != {y!r}"
+    return True
+
+
+def _full_art():
+    """A fully-populated (band-results/Path-C-shape) art with every key set."""
+    ids = np.array([1, 2, 3])
+    return {
+        "ids": ids,
+        "wn": np.linspace(600.0, 1800.0, 4),
+        "spectra": np.arange(12, dtype=float).reshape(3, 4),
+        "xs": np.array([1.0, 2.0, 3.0]),
+        "ys": np.array([4.0, 5.0, 6.0]),
+        "area": np.array([10.0, 20.0, 30.0]),
+        "area_label": "Cell Area (µm²)",
+        "built_from": "bandresults:live:7|bg=1",
+        "point_spectra": {1: {0: np.ones(4), 1: np.full(4, 2.0)}, 2: {0: np.zeros(4)}},
+        "gate_group": {1: "live", 2: "dead", 3: "live"},
+        "fl": {"Live/Dead": np.array([0.1, 0.2, 0.3])},
+        "fl_cid": {"Live/Dead": "0"},
+    }
+
+
+def _skeleton_art():
+    """The 9-key skeleton (cells-mode: spectra/wn/point_spectra/gate_group None; no post-build keys)."""
+    return {"ids": np.array([1, 2]), "wn": None, "spectra": None,
+            "xs": np.array([1.0, 2.0]), "ys": np.array([3.0, 4.0]),
+            "area": np.array([5.0, 6.0]), "built_from": "cells:2:1,2",
+            "point_spectra": None, "gate_group": None}
+
+
+def test_from_art_none_and_empty_yield_safe_defaults():
+    for src in (None, {}):
+        art = rd.RamanDataset.from_art(src).as_art()
+        assert set(art) == ALL_KEYS
+        assert art["ids"] is None and art["spectra"] is None and art["wn"] is None
+        assert art["area_label"] == "Cell Area"          # post-build default
+        assert art["fl"] == {} and art["fl_cid"] == {}
+    assert rd.RamanDataset.from_art(None).n_obs == 0
+
+
+def test_full_art_round_trips_losslessly():
+    art = _full_art()
+    back = rd.RamanDataset.from_art(art).as_art()
+    _art_equal(back, art)                                 # every key reproduced exactly
+
+
+def test_skeleton_art_round_trips_and_adds_post_build_defaults():
+    art = _skeleton_art()
+    ds = rd.RamanDataset.from_art(art)
+    back = ds.as_art()
+    # the 9 skeleton keys round-trip
+    for k in ("ids", "wn", "spectra", "xs", "ys", "area", "built_from",
+              "point_spectra", "gate_group"):
+        if isinstance(art[k], np.ndarray):
+            assert np.array_equal(back[k], art[k])
+        else:
+            assert back[k] == art[k]
+    # the 3 post-build keys are surfaced with their consumer defaults
+    assert set(back) == ALL_KEYS
+    assert back["area_label"] == "Cell Area" and back["fl"] == {} and back["fl_cid"] == {}
+
+
+def test_built_from_is_verbatim():
+    for tok in ("cells:3:1,2,3", "bandresults:live:7|bg=0", "/path/to/scan.txt"):
+        ds = rd.RamanDataset.from_art({"built_from": tok})
+        assert ds.built_from == tok and ds.as_art()["built_from"] == tok
+
+
+def test_typed_accessors_and_no_array_copy():
+    art = _full_art()
+    ds = rd.RamanDataset.from_art(art)
+    assert ds.n_obs == 3 and ds.n_var == 4
+    assert ds.X is art["spectra"]                        # no copy of the big matrix
+    assert ds.ids is art["ids"] and ds.area is art["area"]
+    assert ds.area_label == "Cell Area (µm²)"
+    assert ds.fl["Live/Dead"].tolist() == [0.1, 0.2, 0.3]
+    assert ds.fl_cid == {"Live/Dead": "0"}
+    assert rd.RamanDataset.from_art(_skeleton_art()).n_var == 0   # wn None -> 0
+
+
+def test_fl_stays_name_keyed():
+    # Phase 1 is behaviour-preserving: fl is name-keyed exactly like art (no cid re-keying).
+    ds = rd.RamanDataset.from_art(_full_art())
+    assert list(ds.fl.keys()) == ["Live/Dead"]
+    assert list(ds.as_art()["fl"].keys()) == ["Live/Dead"]
+
+
+def test_validate_flags_misalignment_but_from_art_does_not_raise():
+    good = rd.RamanDataset.from_art(_full_art())
+    assert good.validate() == (True, [])
+    # a length mismatch is flagged, not raised
+    bad = rd.RamanDataset(ids=np.array([1, 2, 3]), xs=np.array([1.0, 2.0]))
+    ok, problems = bad.validate()
+    assert ok is False and any("xs" in p for p in problems)
+    # fl / fl_cid key-set mismatch flagged
+    bad2 = rd.RamanDataset(ids=np.array([1]), fl={"a": np.array([1.0])}, fl_cid={})
+    ok2, problems2 = bad2.validate()
+    assert ok2 is False and any("fl" in p for p in problems2)
+    # constructing misaligned data must NOT raise (Phase 1 permissive)
+    rd.RamanDataset.from_art({"ids": np.array([1, 2, 3]), "xs": np.array([1.0])})

@@ -541,14 +541,21 @@ to the audit's extraction units.
 
 ### Phase 6 — Analysis data model → `RamanDataset`  *(depends: E11; enables scaling + ML)*
 
-- [ ] **E17 · `RamanDataset` abstraction.** Lift `art` (@13708) + `_build_from_band_results` (@14930)
-  out of the Qt closure into a typed, **AnnData-shaped** dataset: `.ids / .wn / .X (lazy) / .obs
-  (per-cell: area, FL, gate, excluded, nuc/cyto) / .var (per-wavenumber) / .layers (raw vs
-  preprocessed) / .obsm (embeddings) / .point_index`, plus `.to_feature_matrix(split=…)` that
-  respects **cell-grouping** (points within a cell must not straddle a split — leakage). This single
-  refactor makes `art` reachable/testable outside the GUI, and is the ML attach point. *Depends:*
-  E11. *Risk:* high (touches every analysis consumer — do behind the choke-point that already exists
-  in `analysis_ingest`).
+- [~] **E17 · `RamanDataset` abstraction.** *(2026-07-08 — spec
+  `docs/superpowers/specs/2026-07-08-raman-dataset-design.md`, plan
+  `docs/superpowers/plans/2026-07-08-raman-dataset.md`.)* **Phase 1 DONE (additive, zero runtime
+  risk):** de-risked by an exhaustive, adversarially-verified map of the `art` dict (workflow
+  `e17-art-dict-map` — 12 keys exact: 9 skeleton-nullable + 3 post-build-default; created-once/
+  identity-published/mutated-in-place; 4-op mapping surface only). New `src/raman_dataset.py`:
+  `RamanDataset` typed dataclass (X/wn/ids/xs/ys/area/point_spectra/gate_group/fl/fl_cid/area_label/
+  built_from) with a **lossless `from_art`/`as_art`** strangler seam, typed accessors (`n_obs`/
+  `n_var`), and a non-enforcing `validate()`; 7 tests incl. the full + skeleton round-trips. Nothing
+  in the app uses it yet. **Pending:** Phase 2 (wire one consumer via `as_art`), Phase 3 (produce it
+  at the `analysis_ingest` choke-point), Phase 4 (runtime MutableMapping shim — the `AppState`
+  pattern, preserving `art` identity) — each behaviour-touching → adversarial review, since done
+  without GUI verify. Deferred behaviour-CHANGES (own specs): cid-keyed FL (fixes a real name-collision
+  data-loss bug), content-hash `built_from`, enforced row-alignment, live ctx properties. *Risk:*
+  high — the wiring phases touch every analysis consumer; the additive model is the safe foundation.
 
 ### Phase 7 — Scaling track  *(depends: E17; design now, adopt as datasets grow)*
 
@@ -662,6 +669,16 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E17 RamanDataset — Phase 1 (additive typed art model) DONE.** First structural step
+  of the high-risk track (Herb authorized doing it without GUI verify). De-risked by an exhaustive,
+  adversarially-verified `art`-dict map (workflow `e17-art-dict-map`: 12 keys exact, identity-
+  published/in-place, 4-op surface, critique verdict "complete enough for a lossless as_art"). New
+  `src/raman_dataset.py` — `RamanDataset` typed dataclass + lossless `from_art`/`as_art` seam + typed
+  accessors + non-enforcing `validate()`; 7 tests (full + skeleton round-trips, verbatim built_from,
+  no-array-copy, validate flags misalignment). Additive — unused by the app → zero runtime risk;
+  suite 465→472 passed, 10 skipped. Behaviour-preserving (fl name-keyed, validate not enforced); the
+  latent-bug fixes it surfaced (fl name-collision, built_from staleness) are deferred behaviour-
+  changes with their own specs. Wiring Phases 2–4 pending, each with adversarial review.
 - 2026-07-08 — **E7 reclassified to dead-code deletion.** The array-producing render functions the
   milestone meant to extract (`_build_coverage_rgba`/`_build_nucleus_rgba`/`_nucleus_contour_xy`) are
   DEAD — zero call sites across all `src/` (rendering moved to vector `QPainterPath` + `cell_fill.py`).
