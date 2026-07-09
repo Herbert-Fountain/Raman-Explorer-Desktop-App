@@ -93,6 +93,13 @@ significant wavenumbers with no error and no log.
   make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
 - [ ] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
   `log.warning(..., exc_info=True)`; prioritize data-load, segmentation, and session-restore paths.
+  *In progress (2026-07-09):* **`session_io` is the first adopter** — all ~24 session save/load `print`
+  diagnostics now route through `raman.session` (`_log.warning`), the one genuinely-silent load swallow
+  (exclusions-log restore) is now loud, and the two optional per-field parses log at `debug`. Pattern
+  established (module-level `_log = get_logger("<area>")`; drop the `[area]` prefix; keep `bundle[
+  "skipped"]` tracking). **Remaining:** segmentation (`segment_mosaic`), the god-file swallows
+  (`targeting_window` 63 / `napari_explorer` 52 / `explore_window` 19 — each needs per-site judgment:
+  cosmetic/cleanup stay silent, data/science paths go loud).
 - [x] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
   *(L · high)* *(2026-07-09)* The P0-3 **risk** — cell-selection science untested inside Qt closures — is
   closed: the polygon lasso + FL-threshold split now live in a pure, tested `gating.py`
