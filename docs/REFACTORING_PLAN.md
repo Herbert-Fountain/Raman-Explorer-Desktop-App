@@ -526,11 +526,13 @@ to the audit's extraction units.
   **Remaining for E13:** hand each window builder its facade in its constructor (that's the
   builders→classes work); dormant `get_gate_group` + the placeholder-clobber cleanup ride along.
   *Marked done as an interface* — the untyped dict is no longer the consumer surface. *Depends:* E11.
-- [~] **E13 · Four window builders → classes.** *(2026-07-09 — done blind, per Herb, with a per-builder
-  safety recipe: exhaustive dependency map → extract to a TOP-LEVEL class taking explicit deps (so a
-  missed capture is a LOUD NameError, not a silent scope collision) → HEADLESS offscreen smoke test
-  (the pure-Qt/pyqtgraph panels build without the napari GL canvas that makes the dock tests skip) →
-  adversarial review. main() keeps a thin delegator so call sites are unchanged.)*
+- [x] **E13 · Four window builders → classes. COMPLETE** *(2026-07-09 — done blind, per Herb, with a
+  per-builder safety recipe: exhaustive dependency map → extract to a TOP-LEVEL class taking explicit
+  deps (so a missed capture is a LOUD NameError, not a silent scope collision) → HEADLESS offscreen
+  smoke test (the pure-Qt/pyqtgraph panels build without the napari GL canvas that makes the dock tests
+  skip) → adversarial review / byte-identity proof. main() keeps a thin delegator so call sites are
+  unchanged. Result: `napari_explorer.py` ~16k → 5,677 lines; the four builders (10,338 lines) now live
+  in `analysis_panel.py` / `results_window.py` / `explore_window.py` / `targeting_window.py`.)*
   **Stage A DONE — `AnalysisPanel` (`src/analysis_panel.py`):** the analysis/Results tab dispatcher
   (`_make_analysis_panel`, 380 lines). The four per-tab builders (Ask/Clustering/Heatmap/Group-Stats)
   stay as closures in `main()` and are **injected as callables** (their deep capture surface never
@@ -560,10 +562,21 @@ to the audit's extraction units.
   body vs `git HEAD` (identical, preamble aside) + `py_compile` + a 3-test offscreen smoke suite (real
   shell build, singleton reuse, in-place `_explore_ops` wiring); suite 506→509. `main()` keeps a thin
   `_open_explore_window` delegator so all three call sites are unchanged.
-  **Remaining builder** (same recipe, last): `_open_targeting_setup_window` (~7800 — the giant; extract
-  cohesive clusters incrementally, not one shot). A separate deferred item — migrating the four
-  tab-builders themselves onto AnalysisPanel — needs a per-builder audit (deep captures + name
-  collisions) and is NOT part of the builder→class stages. *Depends:* E11 + E12 (done).
+  **Stage D DONE — `TargetingWindow` (`src/targeting_window.py`):** the Targeting Setup builder
+  (`_open_targeting_setup_window`, ~7800 lines — the giant: 213 nested functions + 3 nested classes).
+  Same size-safe verbatim-body + capture-preamble transform as Stage C. `symtable` gave the exact
+  capture set — 12 free vars, all read-only — so the ~7800 lines are byte-for-byte identical to the
+  original (proven by diff vs `git HEAD`); only the 12-line preamble differs. Placement wrinkle: 3 of
+  the 12 captures (`_compute_results_snapshot` / `_results_embcache_path` / `_results_snapshot_csv`) are
+  Results-mode helpers `main()` defines *after* this function, so the instance is constructed lower in
+  `main()` (after those exist) while the delegator up top closes over it (late binding; the first call
+  is the startup switch, well below). Registries + ops dicts injected by reference and mutated in place.
+  Verified: `symtable` capture proof + byte-diff + `py_compile` + a 3-test offscreen smoke suite that
+  builds the *entire* panel offscreen (empty AppState), checks singleton reuse, and the guard's
+  registry binding; suite 509→512.
+  A separate deferred item — migrating the four tab-builders themselves onto AnalysisPanel — needs a
+  per-builder audit (deep captures + name collisions) and is NOT part of the builder→class stages.
+  *Depends:* E11 + E12 (done).
 - [ ] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
   `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
   that holds the four controllers. *Depends:* E13.
@@ -733,6 +746,20 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **E13 COMPLETE — Stage D (`TargetingWindow`) DONE (blind).** Extracted the last and
+  largest builder, `_open_targeting_setup_window` (~7800 lines, 213 nested functions + 3 nested classes),
+  into `src/targeting_window.py` with the same verbatim-body + symtable-preamble transform as Stage C.
+  `symtable.get_frees()` gave exactly 12 captures, all read-only, so a byte-for-byte diff vs `git HEAD`
+  confirms the ~7800 lines are unchanged apart from the 12-line preamble. The one wrinkle: 3 captures are
+  Results-mode helpers `main()` defines *after* this function, so the controller is constructed lower in
+  `main()` (once they exist) and the delegator up top closes over it via late binding (the first call is
+  the startup switch, far below the construction). Verified: capture proof + byte-diff + `py_compile` + a
+  3-test offscreen smoke suite that builds the *whole* Targeting Setup panel offscreen from an empty
+  AppState and checks singleton reuse + the registry-binding guard; suite 509→512.
+  **E13 is now done: all four window builders are out of `main()`.** `napari_explorer.py` went from
+  ~16,000 to **5,677 lines**; the 10,338 extracted lines live in `analysis_panel.py` (82),
+  `results_window.py` (345), `explore_window.py` (2,066), `targeting_window.py` (7,845). Next up in the
+  roadmap: E14 (`AppShell`/`ModeRouter`), which now has clean controller objects to hold.
 - 2026-07-09 — **E13 Stage C (`ExploreWindow`) DONE (blind).** Extracted `_open_explore_window`
   (~2000 lines) into `src/explore_window.py`. At this size, flattening the inner functions into methods
   (the Stage-A/B approach) would mean thousands of `self.`-prefix edits across **86 nested closures + a
