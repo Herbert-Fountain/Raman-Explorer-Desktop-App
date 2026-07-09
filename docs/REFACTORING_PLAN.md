@@ -705,11 +705,26 @@ to the audit's extraction units.
   their own machinery: `_NucSegSignals` has a streaming `progress` signal, `_ExBuildSignals` is embedded
   in the `_build_busy` coalescing/pending-rebuild state machine, and `_EmbedPrecompute` is a persistent,
   multi-emit signal. `run_in_thread` is the one-shot result-or-exception helper; these need more.)*
-- [ ] **E18 · Kill the `sync=True` spin-wait.** Remove the `_build_busy`/`sync=True`
-  `QApplication.processEvents()` busy-loop (@14893–15109) — it **re-enters arbitrary slots while
-  `art` is half-populated** (the sharpest re-entrancy hazard in the app). *Depends:* E9 + E17 (callers
-  stop needing synchronous `art`). *Risk:* high — the most dangerous single site; characterize the
-  Results-mode-entry path first.
+- [x] **E18 · Kill the `sync=True` spin-wait.** *(2026-07-09 — done via a **build-generation
+  counter** in `explore_window.py::_build_from_band_results`, `_build_busy["gen"]`.)* Removed the
+  `while _build_busy["on"] and _guard < 4000: processEvents(); time.sleep(0.005)` busy-loop (the
+  re-entrancy hazard: it re-entered arbitrary slots for up to ~20 s while `art` was half-populated).
+  New behavior: each build claims the next generation on start; `_apply` no-ops if a newer build has
+  since claimed the generation. A sync caller arriving while an async build is mid-flight now
+  **supersedes** it (bump the generation → the in-flight build's queued `_apply` becomes a no-op) and
+  rebuilds **inline** — no nested event loop, no busy-wait. Race-free by construction: the stale worker
+  only runs the Qt-free `_compute` on its own captured snapshot, and only `_apply` (main thread,
+  generation-guarded) mutates `art`, so the two never touch shared mutable state concurrently.
+  *Characterization (why the risk was lower than the roadmap feared):* the busy dialog is
+  `ApplicationModal` (@1785), so a **user** cannot click Results while a build runs — the sync-during-
+  async case is reachable only programmatically, making the old spin defensive code. *Verified:* full
+  suite green; all 11 GUI goldens pass (the sync Results-entry path — Case A, sync build with nothing
+  in flight → inline `_apply(_compute())` — renders Herb's real session identically); `test_bridges`
+  `autobuild(sync=True)` still no-ops safely. **Honestly flagged:** the sync-**during**-async race
+  (Case B) isn't deterministically auto-tested — the build is a deeply nested closure not isolatable
+  as a unit — but the new path is strictly simpler and race-free vs. the nested-event-loop spin it
+  replaces. *Note:* did NOT need E17 adoption first — the generation guard makes the callers' inline
+  build safe without threading a `RamanDataset` return through them.
 
 ### Phase 6 — Analysis data model → `RamanDataset`  *(depends: E11; enables scaling + ML)*
 
@@ -849,6 +864,25 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 ---
 
 ## 8. Progress log (append-only — newest first)
+
+- 2026-07-09 — **E18 — killed the `sync=True` `processEvents` spin-wait (build-generation
+  supersede).** The roadmap's "sharpest re-entrancy hazard": `_build_from_band_results(sync=True)`, when
+  an async build was mid-flight, pumped `QApplication.processEvents()` + `time.sleep(0.005)` up to 4000×
+  (~20 s ceiling) waiting for the in-flight build's queued `_apply` to fire — re-entering arbitrary
+  slots while `art` was half-populated, and returning with possibly-stale `art` if the worker never
+  delivered. Replaced with a monotonic build generation (`_build_busy["gen"]`): each build claims the
+  next generation on start; `_apply` returns immediately (no-op) if a newer build has since claimed the
+  generation. A sync caller arriving during an async build now **supersedes** it and rebuilds **inline**
+  — the stale worker's queued `_apply` sees the bumped generation and does nothing. This is race-free by
+  construction: the stale worker only runs the Qt-free `_compute` on its own captured snapshot, and only
+  `_apply` (main thread, generation-guarded) mutates `art`. Characterization first flagged that the busy
+  dialog is `ApplicationModal`, so the sync-during-async case was never user-reachable (only
+  programmatic) — the spin was defensive code, which lowered the change's real-world risk. Verified: full
+  suite green; all 11 GUI goldens pass (the sync Results-entry path renders Herb's real session
+  identically); `test_bridges` `autobuild(sync=True)` still safe. Honest gap: the sync-during-async race
+  itself (Case B) isn't deterministically auto-tested — the build is a nested closure, not unit-
+  isolatable — but the new path has no nested event loop to re-enter, so it is strictly simpler to
+  reason about than the spin it replaces. This clears the last high-risk core refactor item.
 
 - 2026-07-09 — **E11-tail — `ImageState` + `SegmentationState` typed holders + routing (the safe,
   harness-verified half).** The last E11 leaf, and the highest-fan-in one (`bf_img` ~40 sites,

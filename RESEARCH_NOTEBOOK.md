@@ -13,6 +13,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Removed a UI busy-wait when building the analysis from band results (no data change)
+
+**Motivation.** When the Explore/Results view builds its analysis table (`art`) from loaded banded
+scan results, the heavy spectral preprocessing runs on a background thread so the UI stays responsive.
+A few callers (saving a Results snapshot, entering Results mode) need that table *fully built* on the
+next line, so they requested a "synchronous" build. The old implementation, if a background build was
+already running, waited for it by spinning the Qt event loop (`processEvents()` + a 5 ms sleep) up to
+~20 seconds. That is a known-fragile pattern: it re-enters arbitrary event handlers while the table is
+half-populated, and could return with a stale table if the worker never finished.
+
+**What was implemented.** A small build-generation counter. Every build takes the next generation
+number when it starts; the step that publishes the result checks "am I still the newest build?" and
+does nothing if a newer one has superseded it. A synchronous request that arrives while a background
+build is running now simply supersedes that build and recomputes inline — no event-loop spinning.
+
+**Methodological decisions — no effect on the quantitative/scientific data.** The computation that
+produces the analysis table is byte-for-byte the same (same preprocessing, same per-cell means, same
+FL join); only *when/how* the result is delivered changed. There is no path where a partially-computed
+or superseded result reaches a statistic or plot: the background worker only runs the Qt-free numeric
+half on its own snapshot, and only the main-thread publish step writes the shared table, guarded by the
+generation check — so a stale build can never overwrite a newer one. Nothing about how Raman spectra,
+cell areas, or fluorescence intensities are computed is touched.
+
+**Verification.** Full test suite green; the offscreen GUI regression suite (which loads a real saved
+session and enters Results, exercising the synchronous build path) rendered identically across all image
+and text goldens; the bridge tests covering the synchronous-build entry point still pass. The one case
+not covered by an automated test — a synchronous request landing *while* a background build is genuinely
+mid-flight — is a timing race that the deeply-nested build code can't be isolated to test; it is instead
+argued safe by construction (the generation guard removes the old nested-event-loop entirely).
+
 ## 2026-07-09 — Image + segmentation state given typed holders (internal refactor; data unchanged)
 
 **Motivation.** Ongoing incremental typing of the app's central `_state` dict (roadmap E11). The

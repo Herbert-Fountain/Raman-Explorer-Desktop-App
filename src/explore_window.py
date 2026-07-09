@@ -1763,7 +1763,12 @@ class ExploreWindow:
         class _ExBuildSignals(_ExQObject):
             done = _ExSignal(object)          # carries the payload dict, or Exception
 
-        _build_busy = {"on": False, "pending": False, "dlg": None, "sig": None}
+        # "gen" is a monotonic build generation (roadmap E18): each build claims the next
+        # generation; only the newest is current. A build whose _apply fires after a newer
+        # build claimed the generation is superseded and applies nothing (see _apply's guard).
+        # This lets a sync caller supersede an in-flight async build and rebuild inline instead
+        # of pumping a nested event loop until it delivers.
+        _build_busy = {"on": False, "pending": False, "dlg": None, "sig": None, "gen": 0}
 
         def _ex_show_busy(msg):
             """Small app-modal busy dialog parented to the MAIN window (stable
@@ -1824,23 +1829,24 @@ class ExploreWindow:
                 lbl_status.setStyleSheet("color: #b00;")
                 return
             if _build_busy["on"]:
-                if sync:
-                    # A caller needs `art` NOW but an async build is mid-flight for
-                    # the current data — pump the event loop until it delivers (its
-                    # queued _apply runs during processEvents), then return.
-                    from qtpy.QtWidgets import QApplication as _QApp
-                    import time as _time_bb
-                    _guard = 0
-                    while _build_busy["on"] and _guard < 4000:   # ~20 s ceiling
-                        _QApp.processEvents()
-                        _time_bb.sleep(0.005)
-                        _guard += 1
+                if not sync:
+                    # Async: remember that the data changed and rebuild once when the
+                    # in-flight build finishes (coalesces rapid successive loads).
+                    _build_busy["pending"] = True
                     return
-                # Async: remember that the data changed and rebuild once when the
-                # in-flight build finishes (coalesces rapid successive loads).
-                _build_busy["pending"] = True
-                return
+                # A caller needs `art` NOW but an async build is mid-flight. Rather than
+                # pump a nested event loop until it delivers (re-entrant, and up to a 20 s
+                # freeze if the worker never emits), SUPERSEDE it: the generation bump below
+                # makes the in-flight build's queued _apply a no-op when it fires, and we
+                # rebuild inline. The stale worker keeps running its Qt-free _compute on its
+                # own captured snapshot and does no harm — only _apply touches `art`, and
+                # only on the main thread, so the two never race. Its coalesce is now moot.
+                _build_busy["pending"] = False
+            # Claim this build: mark busy and take the next generation. Case A (nothing in
+            # flight) and the sync-supersede fall-through both land here.
             _build_busy["on"] = True
+            _build_busy["gen"] += 1
+            _my_gen = _build_busy["gen"]
             # Background subtraction changes the spectra but NOT band_results_token, so
             # fold it into the build signature — else the Results-reuse / autobuild
             # caches would serve stale (un-subtracted) data.
@@ -1854,6 +1860,12 @@ class ExploreWindow:
             _build_busy["sig"] = sig          # keep a ref so it isn't GC'd mid-run
 
             def _apply(payload):
+                if _my_gen != _build_busy["gen"]:
+                    # Superseded: a newer (sync) build claimed the generation while this one
+                    # was in flight and has already updated `art` + hidden the dialog inline.
+                    # Applying this stale payload would clobber it and reset the user's
+                    # selection/gate, so do nothing (the newer build owns the busy state).
+                    return
                 _build_busy["on"] = False
                 _ex_hide_busy()
                 if isinstance(payload, Exception):
