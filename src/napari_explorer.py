@@ -5219,6 +5219,12 @@ def main():
     _targeting_shared = {}
     # Explore panel ops (e.g. auto-build on entry), registered when it's built.
     _explore_ops = {}
+    # Typed facades over the two bridge dicts (roadmap E12) — the stable surface the window builders
+    # take (E13). Wrap the live dicts (populated later by the builders), centralizing each op's
+    # correct fallback. Additive for now; consumers migrate onto them cluster by cluster.
+    import bridges as _bridges
+    _explore_source = _bridges.ExploreDataSource(_explore_ops)
+    _targeting_bridge = _bridges.TargetingBridge(_targeting_shared)
 
     def _menu_save_session():
         _open_targeting_setup_window()       # ensure panel + handlers exist

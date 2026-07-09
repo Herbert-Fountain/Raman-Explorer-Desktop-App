@@ -502,9 +502,16 @@ to the audit's extraction units.
 
 ### Phase 3 — Window builders → controller classes  *(depends: E11)*
 
-- [ ] **E12 · Typed bridge interfaces.** Replace `_targeting_shared`/`_explore_ops` with
-  `TargetingBridge` / `ExploreDataSource` types (a stable surface the panels take in their
-  constructor). *Depends:* E11.
+- [~] **E12 · Typed bridge interfaces.** *(2026-07-08 — plan
+  `docs/superpowers/plans/2026-07-08-typed-bridges.md`; adversarially-verified bridge map.)* **Phase 1
+  DONE (additive, zero runtime risk):** new `src/bridges.py` — `ExploreDataSource(_explore_ops)` +
+  `TargetingBridge(_targeting_shared)` typed facades that wrap the live dicts and centralize each op's
+  correct fallback (`get_art()` returns an empty `RamanDataset`, never None; commands no-op; `.state`
+  by identity). Constructed alongside the dicts (`napari_explorer.py` ~:5221), unused so far. 5 tests.
+  **Pending:** migrate the ~78 consumer sites onto the facades cluster by cluster (behaviour-preserving,
+  adversarial review) — then E13 hands each window builder its facade. Drop/fold the dormant
+  `get_gate_group`; the always-present-`state` win (kills the `or {}` idiom + the placeholder-clobber
+  latent bug) lands when `state` is guaranteed at construction. *Depends:* E11 (done).
 - [ ] **E13 · Four window builders → classes.** `_make_analysis_panel`, `_open_targeting_setup_window`,
   `_open_explore_window`, `_open_results_window` → controller classes (they are already siblings at
   indent-4 → no de-nesting). Each exposes a `rehydrate(state_slice)` method (used by E16). *Depends:*
@@ -678,6 +685,14 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E12 typed bridge interfaces — Phase 1 (additive facades) DONE.** Grounded in an
+  adversarially-verified map of both bridge dicts (`e12-bridge-map`: 7 `_explore_ops` ops registered
+  atomically, `_targeting_shared` = identity-shared AppState + 5 optional callbacks; neither
+  reassigned; the get_art None-sinks already neutralized by E17 P4). New `src/bridges.py` —
+  `ExploreDataSource` + `TargetingBridge` facades wrapping the live dicts, centralizing each op's
+  correct fallback (`get_art` → empty RamanDataset never None; commands no-op; `.state` by identity).
+  Constructed at `napari_explorer.py` ~:5221, unused so far (additive → zero runtime risk). 5 tests;
+  suite 483→488. Consumer migration (~78 sites) + E13 wiring are the follow-on phases.
 - 2026-07-08 — **E17 RamanDataset — Phase 4 (art IS a RamanDataset) DONE.** The single highest-risk
   change of the session, done without GUI verify (Herb authorized). Extended `RamanDataset` to a
   `collections.abc.MutableMapping` routing the 12 art keys to typed fields (`spectra`→`X`), with a
