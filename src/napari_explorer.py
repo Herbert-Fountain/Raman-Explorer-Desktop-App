@@ -15249,106 +15249,31 @@ def main():
         embeddings are not recomputed every time the dataset is reopened."""
         return root / cfg["paths"]["processed_dir"] / "results_embeddings_cache.npz"
 
+    import results_snapshot as _rs
+
     def _compute_results_snapshot():
-        """Compute the Results-tab per-cell outputs for the currently loaded
-        targeted scan so they can be persisted in the session: cell ids, Band
-        A/B means, cell area, group, the PCA embedding, and default K-means
-        cluster labels. Deterministic + fast (UMAP/t-SNE are not recomputed
-        here — those come from the bundled embedding cache). Returns a dict of
-        arrays, or None when there's no targeted data loaded."""
-        import numpy as _np
+        """Gather the Results snapshot inputs — open Explore + autobuild so `art` is populated, then
+        read art / band means / groups from the bridge — and delegate the pure compute to
+        results_snapshot.compute_snapshot (roadmap E4)."""
         _open_explore_window()
         ab = _explore_ops.get("autobuild")
         if ab:
             try:
-                ab(sync=True)   # need `art` populated on the next line
+                ab(sync=True)   # need `art` populated
             except Exception:
                 pass
         art = _explore_ops.get("get_art", lambda: None)()
-        if not art or art.get("ids") is None or art.get("spectra") is None:
-            return None
-        ids = _np.asarray(art["ids"])
-        spec = _np.asarray(art["spectra"], dtype=float)
-        if ids.size == 0 or spec.size == 0:
-            return None
-        finite = _np.isfinite(spec).all(axis=1)
-        ids_f = ids[finite]
-        spec_f = spec[finite]
-        if ids_f.size == 0:
-            return None
-        snap = {"ids": ids_f.astype(int)}
+        band_ab = None
         bm = _explore_ops.get("band_means")
         if bm:
             try:
-                a, b = bm()
-                if a is not None and _np.asarray(a).shape[0] == finite.shape[0]:
-                    snap["band_a"] = _np.asarray(a)[finite]
-                    snap["band_b"] = _np.asarray(b)[finite]
+                band_ab = bm()
             except Exception:
-                pass
-        area = art.get("area")
-        if area is not None and _np.asarray(area).shape[0] == finite.shape[0]:
-            snap["area"] = _np.asarray(area)[finite]
-            snap["area_label"] = art.get("area_label", "Cell Area")
+                band_ab = None
         groups = _explore_ops.get("get_groups", lambda: {})()
-        snap["group"] = _np.array([groups.get(int(c), "") for c in ids_f], dtype=object)
-        try:
-            from sklearn.decomposition import PCA
-            if spec_f.shape[0] >= 2:
-                ncomp = int(min(10, spec_f.shape[0] - 1, spec_f.shape[1]))
-                pca = PCA(n_components=ncomp)
-                coords = pca.fit_transform(spec_f)
-                snap["pca"] = coords[:, :2]
-                snap["pca_var"] = pca.explained_variance_ratio_ * 100.0
-                try:
-                    from sklearn.cluster import KMeans
-                    if spec_f.shape[0] >= 3:
-                        km = KMeans(n_clusters=3, random_state=42, n_init=10)
-                        snap["cluster_kmeans3"] = km.fit_predict(coords)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        return snap
+        return _rs.compute_snapshot(art, band_ab, groups)
 
-    def _results_snapshot_csv(snap):
-        """Render a results snapshot dict to CSV text (one row per cell)."""
-        import io as _io, csv as _csv
-        ids = snap.get("ids")
-        n = 0 if ids is None else len(ids)
-        buf = _io.StringIO()
-        w = _csv.writer(buf)
-        has = lambda k: k in snap
-        cols = ["cell_id"]
-        if has("band_a"):
-            cols.append("band_a_mean")
-        if has("band_b"):
-            cols.append("band_b_mean")
-        if has("area"):
-            cols.append(snap.get("area_label", "area"))
-        if has("group"):
-            cols.append("group")
-        if has("pca"):
-            cols += ["PC1", "PC2"]
-        if has("cluster_kmeans3"):
-            cols.append("kmeans3_cluster")
-        w.writerow(cols)
-        for i in range(n):
-            row = [int(ids[i])]
-            if has("band_a"):
-                row.append(float(snap["band_a"][i]))
-            if has("band_b"):
-                row.append(float(snap["band_b"][i]))
-            if has("area"):
-                row.append(float(snap["area"][i]))
-            if has("group"):
-                row.append(snap["group"][i])
-            if has("pca"):
-                row += [float(snap["pca"][i, 0]), float(snap["pca"][i, 1])]
-            if has("cluster_kmeans3"):
-                row.append(int(snap["cluster_kmeans3"][i]))
-            w.writerow(row)
-        return buf.getvalue()
+    _results_snapshot_csv = _rs.snapshot_csv   # extracted -> results_snapshot (E4)
 
     def _open_results_window(rebuild=False):
         """Results mode (full-window): the SAME clustering + heatmap panel as

@@ -417,7 +417,15 @@ to the audit's extraction units.
   with the E11 shim): open PCA/UMAP/t-SNE tabs render; reopen → served from cache; re-segment →
   recompute (fingerprint changed). *(PCA stays inline in `_build_pca` — uncached, no seed — out of
   scope; embedding_fit is umap/tsne only.)*
-- [ ] **E4 · `results_snapshot.py`.** Extract `_compute_results_snapshot` / `_results_snapshot_csv`.
+- [~] **E4 · `results_snapshot.py`.** *(2026-07-08 — plan
+  `docs/superpowers/plans/2026-07-08-results-snapshot-extraction.md`.)* Extracted the pure core of
+  `_compute_results_snapshot` → `results_snapshot.compute_snapshot(art, band_ab, groups)` (finite
+  filter, band A/B, area, group, PCA, KMeans(3, `random_state=42`)) and `_results_snapshot_csv` →
+  `results_snapshot.snapshot_csv` (verbatim). The closure keeps the Qt/bridge preamble (open Explore +
+  autobuild + gather art/band_means/groups) and delegates; the CSV fn is aliased. Only caller is the
+  session-save path. Behaviour-preserving; 7 tests (incl. the n=2 PCA-clamp edge quirk). Suite
+  453→460 passed, 10 skipped; commit per task. **AWAITING launch-verify** (batch with shim/E3): save a
+  session with a targeted scan → the results_snapshot + CSV persist and reopen identically.
 - [ ] **E7 · `overlay_render.py`.** Extract the *array-producing* half of the rendering-decision
   functions (`_build_coverage_rgba` @12200, `_render_cell_fills` @12250, `_build_nucleus_rgba` @12323,
   `_nucleus_contour_xy` @12333, `_nucleus_cell_footprint` @12353); leave the pyqtgraph `setImage`/
@@ -633,6 +641,13 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E4 results_snapshot.py extraction — headless-DONE, awaiting launch-verify.** Second
+  Phase-1 leaf this run. `_compute_results_snapshot`'s pure core (finite filter → PCA → KMeans(3) →
+  snap dict) + `_results_snapshot_csv` extracted verbatim to `src/results_snapshot.py`; the closure
+  keeps the Qt/bridge preamble (open Explore, autobuild, gather art/band_means/groups) and delegates.
+  Only the session-save path calls it. 7 tests; suite 453→460 passed, 10 skipped; commit per task.
+  Launch-verify batches with the shim. *(Characterized an n=2 PCA-clamp edge quirk — preserved, not
+  fixed; the save path swallows it gracefully.)*
 - 2026-07-08 — **E3 embedding_cache.py extraction — headless-DONE, awaiting launch-verify.** First
   Phase-1 leaf after the E11 shim. Subagent-mapped the region (found the fns live in `main()`, not
   `_make_analysis_panel`; 3 are trivially pure, 2 need path+lock as params, the rest are Qt/thread).
