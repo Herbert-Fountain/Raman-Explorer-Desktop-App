@@ -190,25 +190,30 @@ def main():
                 _sapp.setWindowIcon(_QIcon0(_icon_path))
         except Exception:
             pass
-        _splash = _SQLabel(
-            "Raman Cell Explorer\n\nLoading… preparing viewer, please wait.")
-        _splash.setAlignment(_SQt.AlignmentFlag.AlignCenter)
-        _splash.setStyleSheet(
-            "background: #1e1e1e; color: #f0f0f0; font-size: 18px;"
-            " border: 1px solid #555;")
-        _splash.setWindowFlags(
-            _SQt.WindowType.SplashScreen
-            | _SQt.WindowType.FramelessWindowHint
-            | _SQt.WindowType.WindowStaysOnTopHint)
-        _splash.resize(560, 240)
-        try:
-            _scr = _SQApp.primaryScreen().availableGeometry()
-            _splash.move(_scr.center().x() - 280, _scr.center().y() - 120)
-        except Exception:
-            pass
-        _splash.show()
-        _sapp.processEvents()
-        _t_mark("early loading splash shown")
+        # Skip the VISIBLE splash under the headless GUI-capture harness (gui_capture sets
+        # _CAPTURE_READY before main()). The main window is flagged WA_DontShowOnScreen, but this
+        # splash is a separate top-level window that would otherwise flash on the real screen during
+        # an offscreen capture. The QApplication/icon/GL setup above still runs (the app needs it).
+        if _CAPTURE_READY is None:
+            _splash = _SQLabel(
+                "Raman Cell Explorer\n\nLoading… preparing viewer, please wait.")
+            _splash.setAlignment(_SQt.AlignmentFlag.AlignCenter)
+            _splash.setStyleSheet(
+                "background: #1e1e1e; color: #f0f0f0; font-size: 18px;"
+                " border: 1px solid #555;")
+            _splash.setWindowFlags(
+                _SQt.WindowType.SplashScreen
+                | _SQt.WindowType.FramelessWindowHint
+                | _SQt.WindowType.WindowStaysOnTopHint)
+            _splash.resize(560, 240)
+            try:
+                _scr = _SQApp.primaryScreen().availableGeometry()
+                _splash.move(_scr.center().x() - 280, _scr.center().y() - 120)
+            except Exception:
+                pass
+            _splash.show()
+            _sapp.processEvents()
+            _t_mark("early loading splash shown")
     except Exception as _exc:
         print(f"[splash] early splash skipped: {_exc}", flush=True)
         _splash = None
