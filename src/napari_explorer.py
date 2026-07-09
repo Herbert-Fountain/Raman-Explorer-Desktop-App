@@ -13584,10 +13584,13 @@ def main():
         bf_plot.scene().sigMouseClicked.connect(_on_bf_click)
 
         # ---- data + interactions -------------------------------------------
-        art = {"ids": None, "wn": None, "spectra": None, "xs": None, "ys": None,
-               "area": None, "built_from": None,
-               # per-point (banded multi-point) data; None in area-scan/cell modes
-               "point_spectra": None, "gate_group": None}
+        # The live analysis state (roadmap E17 Phase 4): a RamanDataset that behaves like the legacy
+        # `art` dict for every art[...] / .get / truthiness access, but routes the 12 keys onto typed
+        # fields. Created ONCE and published by identity (get_art + the Results ctx capture this same
+        # object), so it is never reassigned. Its fresh state reads exactly like the old 9-key
+        # skeleton for consumers (skeleton keys None; area_label/fl/fl_cid default via .get).
+        import raman_dataset as _rds
+        art = _rds.RamanDataset()
 
         def _parse_scan(path):
             # REMOVE-LATER(2026-07-05, pilot area-scan pipeline superseded by banded

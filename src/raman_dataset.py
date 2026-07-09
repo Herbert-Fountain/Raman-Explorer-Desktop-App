@@ -17,13 +17,14 @@ content-hash ``built_from`` and enforced row-alignment, are deferred behaviour-C
 """
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 
 import numpy as np
 
 
 @dataclass
-class RamanDataset:
+class RamanDataset(MutableMapping):
     ids: object = None            # (N,) obs_names (np.ndarray | None)
     wn: object = None             # (n_wn,) var axis (np.ndarray | None)
     X: object = None              # (N, n_wn) preprocessed spectra == art["spectra"] (np.ndarray | None)
@@ -36,6 +37,54 @@ class RamanDataset:
     fl_cid: dict = field(default_factory=dict)   # {name: cid}
     area_label: str = "Cell Area"
     built_from: object = None     # str | None (verbatim — feeds staleness equality checks)
+    _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
+
+    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 12-key
+    # art contract; every other key falls through to `_extra`.
+    _KEY_TO_ATTR = {
+        "ids": "ids", "wn": "wn", "spectra": "X", "xs": "xs", "ys": "ys", "area": "area",
+        "area_label": "area_label", "built_from": "built_from",
+        "point_spectra": "point_spectra", "gate_group": "gate_group",
+        "fl": "fl", "fl_cid": "fl_cid",
+    }
+
+    # --- MutableMapping surface: makes an instance the live `art` (E17 Phase 4). Only the 4 ops the
+    # art-map found are used on the whole dict (__getitem__/__setitem__/.get/truthiness); the mixin
+    # supplies the rest in terms of these, so routing is never bypassed. ---
+    def __getitem__(self, key):
+        attr = self._KEY_TO_ATTR.get(key)
+        if attr is not None:
+            return getattr(self, attr)         # routed keys always present (never KeyError)
+        return self._extra[key]
+
+    def __setitem__(self, key, value):
+        attr = self._KEY_TO_ATTR.get(key)
+        if attr is not None:
+            setattr(self, attr, value)
+        else:
+            self._extra[key] = value
+
+    def __delitem__(self, key):
+        if key in self._KEY_TO_ATTR:
+            raise KeyError(f"routed key {key!r} cannot be deleted")   # no del-site exists (verified)
+        del self._extra[key]
+
+    def __contains__(self, key):
+        return key in self._KEY_TO_ATTR or key in self._extra
+
+    def __iter__(self):
+        yield from self._KEY_TO_ATTR
+        for k in self._extra:
+            if k not in self._KEY_TO_ATTR:
+                yield k
+
+    def __len__(self):
+        return len(self._KEY_TO_ATTR) + sum(1 for k in self._extra if k not in self._KEY_TO_ATTR)
+
+    def __bool__(self):
+        # `art` is never the empty / "missing" case the `_explore_ops.get("get_art")() or {}` /
+        # `if art:` guards protect against (the fresh 9-key skeleton dict was always truthy too).
+        return True
 
     # --- strangler seam over the art dict ---
     @classmethod
@@ -55,13 +104,9 @@ class RamanDataset:
         or-value + the 3 post-build keys with their defaults), a real dict so ``bool()`` / ``or {}``
         behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
         ``art.get("post_build_key", default)`` and no consumer compares/iterates the whole dict."""
-        return {
-            "ids": self.ids, "wn": self.wn, "spectra": self.X,
-            "xs": self.xs, "ys": self.ys, "area": self.area,
-            "area_label": self.area_label, "built_from": self.built_from,
-            "point_spectra": self.point_spectra, "gate_group": self.gate_group,
-            "fl": self.fl, "fl_cid": self.fl_cid,
-        }
+        d = {key: getattr(self, attr) for key, attr in self._KEY_TO_ATTR.items()}
+        d.update(self._extra)     # normally empty; defensive round-trip of any un-routed key
+        return d
 
     # --- typed accessors ---
     @property

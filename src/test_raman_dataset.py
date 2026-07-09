@@ -4,6 +4,8 @@ The core golden is the LOSSLESS from_art -> as_art round-trip (the migration is 
 verification, so as_art must reproduce exactly what consumers read). Verified 12-key contract:
 9 skeleton-nullable + 3 post-build-default (area_label/fl/fl_cid).
 """
+import collections.abc as _abc
+
 import numpy as np
 
 import raman_dataset as rd
@@ -115,6 +117,54 @@ def test_fl_stays_name_keyed():
     ds = rd.RamanDataset.from_art(_full_art())
     assert list(ds.fl.keys()) == ["Live/Dead"]
     assert list(ds.as_art()["fl"].keys()) == ["Live/Dead"]
+
+
+# ---- E17 Phase 4: RamanDataset as a MutableMapping (the live `art` shim) ----
+
+def test_ramandataset_is_a_mutable_mapping_and_truthy():
+    ds = rd.RamanDataset()
+    assert isinstance(ds, _abc.MutableMapping)
+    assert bool(ds) is True                      # never the "missing" case behind `art or {}`
+    assert (ds or {}) is ds
+
+
+def test_dict_access_routes_to_typed_fields_both_ways():
+    ds = rd.RamanDataset()
+    ds["ids"] = np.array([1, 2, 3])
+    assert ds.ids.tolist() == [1, 2, 3] and np.array_equal(ds["ids"], ds.ids)
+    ds["spectra"] = np.zeros((3, 4))             # "spectra" key routes to the X field
+    assert ds.X.shape == (3, 4) and ds["spectra"] is ds.X
+    ds["area_label"] = "Cell Area (µm²)"
+    assert ds.area_label == "Cell Area (µm²)"
+    ds["fl"] = {"DAPI": np.array([1.0])}
+    assert ds["fl"]["DAPI"].tolist() == [1.0] and ds.fl is ds["fl"]
+
+
+def test_get_with_default_and_skeleton_presence():
+    ds = rd.RamanDataset()
+    assert ds.get("ids") is None                 # skeleton default
+    assert ds.get("area_label", "Cell Area") == "Cell Area"
+    assert (ds.get("fl") or {}) == {}            # the `or {}` idiom
+    assert ds.get("missing") is None
+    for k in ("ids", "wn", "spectra", "xs", "ys", "area", "built_from",
+              "point_spectra", "gate_group", "area_label", "fl", "fl_cid"):
+        assert k in ds                           # all 12 keys present (routed)
+    assert "missing" not in ds
+
+
+def test_unknown_key_falls_through_to_extra_defensively():
+    ds = rd.RamanDataset()
+    ds["_probe"] = 7                             # not one of the 12 -> _extra (defensive)
+    assert ds["_probe"] == 7 and ds.get("_probe") == 7
+    assert "_probe" in ds
+
+
+def test_fresh_ramandataset_reads_like_the_old_skeleton():
+    art = rd.RamanDataset().as_art()
+    for k in ("ids", "wn", "spectra", "xs", "ys", "area", "built_from",
+              "point_spectra", "gate_group"):
+        assert art[k] is None
+    assert art["area_label"] == "Cell Area" and art["fl"] == {} and art["fl_cid"] == {}
 
 
 def test_validate_flags_misalignment_but_from_art_does_not_raise():

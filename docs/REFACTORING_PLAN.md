@@ -554,10 +554,16 @@ to the audit's extraction units.
   (`_var_values` `:3460`, `_ask_variable_values` `:4138`) now read `art` through
   `RamanDataset.from_art(...)` typed accessors (`rd.ids`/`rd.area`/`rd.fl`) instead of raw `.get` —
   behaviour-preserving (a focused equivalence review confirmed identical results incl. the None case
-  and fl value-identity). **Pending:** Phase 3 (produce it at the `analysis_ingest` choke-point),
-  Phase 4 (runtime MutableMapping shim — the `AppState` pattern, preserving `art` identity) — each
-  behaviour-touching → adversarial review, since done without GUI verify. Deferred behaviour-CHANGES (own specs): cid-keyed FL (fixes a real name-collision
-  data-loss bug), content-hash `built_from`, enforced row-alignment, live ctx properties. *Risk:*
+  and fl value-identity). **Phase 4 DONE:** the live `art` is now `raman_dataset.RamanDataset()` — a
+  `MutableMapping` routing the 12 keys to typed fields (`spectra`→`X`), created once + published by
+  identity, `__bool__`=True, un-routed keys → `_extra`. A **3-lens adversarial review returned SAFE
+  TO LAND** (routing incl. `spectra`→X, fresh-instance == old 9-key skeleton for every reader,
+  identity + build-path field writes + nested mutation all verified; no whole-dict op exists in
+  `src/`). Suite 478→483. **Pending (lower value):** Phase 3 (produce it at the `analysis_ingest`
+  choke-point — now largely moot: `art` *is* a RamanDataset), migrate more readers to typed
+  accessors, drop the now-redundant `from_art` in the P2 consumers, and enforce `validate()` + drop
+  `_extra` once the 12-key contract is locked. The FL name-collision + `built_from` staleness bugs
+  from the hazard register are now FIXED (see the progress log). *Risk:*
   high — the wiring phases touch every analysis consumer; the additive model is the safe foundation.
 
 ### Phase 7 — Scaling track  *(depends: E17; design now, adopt as datasets grow)*
@@ -672,6 +678,18 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E17 RamanDataset — Phase 4 (art IS a RamanDataset) DONE.** The single highest-risk
+  change of the session, done without GUI verify (Herb authorized). Extended `RamanDataset` to a
+  `collections.abc.MutableMapping` routing the 12 art keys to typed fields (`spectra`→`X`), with a
+  permissive `_extra` for un-routed keys and `__bool__`=True; the live `art` skeleton
+  (`napari_explorer.py` ~:13585) is now `RamanDataset()`, created once + published by identity as
+  before. Pre-verified there is NO `isinstance(art, dict)` / `dict(art)` / serialization of art (safer
+  than the `_state` shim). 5 MutableMapping tests (routing both ways, skeleton presence, truthiness,
+  `_extra` fallthrough) + the Phase-1 round-trips still green; suite 478→483. A **3-lens adversarial
+  review returned SAFE TO LAND** — routing incl. `spectra`→X symmetric, fresh instance reads
+  identically to the old 9-key skeleton, identity + all build-path field writes + nested mutation
+  clean, and (grep-confirmed) no whole-dict op exists in `src/`. The `art` god-object is now typed at
+  runtime — the `_state`→AppState analog for the analysis side.
 - 2026-07-08 — **Two `art`-map-surfaced data-integrity bugs FIXED.** (1) **FL channel name-collision
   → silent data loss:** `art["fl"]`/`art["fl_cid"]` were name-keyed, so two channels sharing a display
   name dropped one channel's readouts from analysis. New pure `fl_channels.unique_channel_names` makes
