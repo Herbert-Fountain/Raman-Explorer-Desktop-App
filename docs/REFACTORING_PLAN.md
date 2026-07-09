@@ -502,16 +502,22 @@ to the audit's extraction units.
 
 ### Phase 3 — Window builders → controller classes  *(depends: E11)*
 
-- [~] **E12 · Typed bridge interfaces.** *(2026-07-08 — plan
+- [x] **E12 · Typed bridge interfaces.** *(2026-07-08 — plan
   `docs/superpowers/plans/2026-07-08-typed-bridges.md`; adversarially-verified bridge map.)* **Phase 1
   DONE (additive, zero runtime risk):** new `src/bridges.py` — `ExploreDataSource(_explore_ops)` +
   `TargetingBridge(_targeting_shared)` typed facades that wrap the live dicts and centralize each op's
-  correct fallback (`get_art()` returns an empty `RamanDataset`, never None; commands no-op; `.state`
-  by identity). Constructed alongside the dicts (`napari_explorer.py` ~:5221), unused so far. 5 tests.
-  **Pending:** migrate the ~78 consumer sites onto the facades cluster by cluster (behaviour-preserving,
-  adversarial review) — then E13 hands each window builder its facade. Drop/fold the dormant
-  `get_gate_group`; the always-present-`state` win (kills the `or {}` idiom + the placeholder-clobber
-  latent bug) lands when `state` is guaranteed at construction. *Depends:* E11 (done).
+  correct fallback (`get_art()` → None matching the old lambda so migration is 1:1; commands no-op;
+  `.state` by identity). **Phase 2 DONE:** all consumer reads migrated to the facades — every
+  `_explore_ops.get(name, …)()` (22 data-op sites + 5 autobuild + set_selection) → `_explore_source.*`,
+  and ~32 `_targeting_shared.get("state")` → `_targeting_bridge.state`, plus the `show_nucleus_points`
+  + `export_targets` immediate callbacks. The typed facades are now the consumer INTERFACE; the dicts
+  remain only as the internal registry the facades wrap (op/callback registrations, the `state`
+  publish, and the 3 deferred `reapply_*` orient callbacks that pass the callback object to
+  `QTimer.singleShot`). A 3-lens adversarial review returned **SAFE TO LAND** (all sites 1:1;
+  `.state` identity+value preserved; commands' guards/try-except preserved). Suite 488, unchanged.
+  **Remaining for E13:** hand each window builder its facade in its constructor (that's the
+  builders→classes work); dormant `get_gate_group` + the placeholder-clobber cleanup ride along.
+  *Marked done as an interface* — the untyped dict is no longer the consumer surface. *Depends:* E11.
 - [ ] **E13 · Four window builders → classes.** `_make_analysis_panel`, `_open_targeting_setup_window`,
   `_open_explore_window`, `_open_results_window` → controller classes (they are already siblings at
   indent-4 → no de-nesting). Each exposes a `rehydrate(state_slice)` method (used by E16). *Depends:*
@@ -685,6 +691,16 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-08 — **E12 typed bridge interfaces — Phase 2 (consumer migration) DONE; E12 complete.** All
+  bridge-dict consumer reads migrated onto the typed facades: every `_explore_ops.get(name, …)()`
+  (22 data-op + 5 autobuild + set_selection) → `_explore_source.*`; ~32 `_targeting_shared.get("state")`
+  → `_targeting_bridge.state`; the `show_nucleus_points`/`export_targets` immediate callbacks too.
+  Facade `get_art()` returns None (== the old lambda) so the migration is strictly 1:1; the deferred
+  `reapply_*` orient callbacks stay on the dict (they pass the callback object to `QTimer.singleShot`,
+  a non-immediate pattern). The dicts are now just the internal registry the facades wrap. A 3-lens
+  adversarial review returned SAFE TO LAND (all sites 1:1; `.state` identity+value preserved; command
+  guards/try-except preserved; the inert `band_means` `(None,None)` note). Suite 488, unchanged.
+  E12 marked done as the consumer interface; constructor-injection into the builders is E13's job.
 - 2026-07-08 — **E12 typed bridge interfaces — Phase 1 (additive facades) DONE.** Grounded in an
   adversarially-verified map of both bridge dicts (`e12-bridge-map`: 7 `_explore_ops` ops registered
   atomically, `_targeting_shared` = identity-shared AppState + 5 optional callbacks; neither

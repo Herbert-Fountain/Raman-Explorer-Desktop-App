@@ -3391,7 +3391,7 @@ def main():
         crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
         sort_combo = QComboBox()
         sort_combo.addItem("Acquisition order", None)
-        _art0 = (_explore_ops.get("get_art", lambda: None)() or {})
+        _art0 = (_explore_source.get_art() or {})
         for _ch in ((_art0.get("fl") or {}).keys()):
             sort_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
         # Sort-by is intentionally limited to acquisition order + fluorescence for now
@@ -3464,12 +3464,12 @@ def main():
             if not label:
                 return None
             import raman_dataset as _rds
-            rd = _rds.RamanDataset.from_art(_explore_ops.get("get_art", lambda: None)())
+            rd = _rds.RamanDataset.from_art(_explore_source.get_art())
             art_ids = rd.ids
             if label == "Cell Area":
                 src = rd.area
             elif label in ("Band A mean", "Band B mean"):
-                _a, _b = _explore_ops.get("band_means", lambda: (None, None))()
+                _a, _b = _explore_source.band_means()
                 src = _a if label == "Band A mean" else _b
             elif label.startswith("Fluorescence: "):
                 src = rd.fl.get(label.split(": ", 1)[1])
@@ -3651,7 +3651,7 @@ def main():
                 if oth_combo.count() > 1:
                     oth_combo.setCurrentIndex(1)
             else:
-                _grp = _explore_ops.get("get_groups", lambda: {})() or {}
+                _grp = _explore_source.get_groups() or {}
                 _names = sorted({str(v) for v in _grp.values()})
                 for _n in _names:
                     ref_combo.addItem(_n, _n); oth_combo.addItem(_n, _n)
@@ -3672,7 +3672,7 @@ def main():
                 a = {int(c) for c in group_a_cell_ids}
                 b = {int(c) for c in group_b_cell_ids}
             else:  # named groups (Results): distinct user-typed names in _groups
-                _grp = _explore_ops.get("get_groups", lambda: {})() or {}
+                _grp = _explore_source.get_groups() or {}
                 a_lab = ref_combo.currentData() or ref_combo.currentText()
                 b_lab = oth_combo.currentData() or oth_combo.currentText()
                 if a_lab == b_lab:
@@ -3746,7 +3746,7 @@ def main():
                 # raw and preprocessed are reported side by side.
                 res_raw = None; raw_X = None; raw_wn = None
                 _raw_full = None; _raw_wn_full = None
-                st = _targeting_shared.get("state") or {}
+                st = _targeting_bridge.state or {}
                 br = st.get("band_results")
                 # Only join raw from band_results on the band-results Results path
                 # (ctx is not None). The legacy ctx=None Analysis tab uses a SEPARATE
@@ -3930,7 +3930,7 @@ def main():
             if pay["sens"] is not None:
                 payload["sensitivity_agreement"] = \
                     np.asarray(pay["sens"]["agreement"]).astype(int).tolist()
-            _st = _targeting_shared.get("state")
+            _st = _targeting_bridge.state
             if _st is not None:
                 _st["group_stats_result"] = payload   # bundled into the next session save
             status.setText(status.text() + "  ✓ saved to session (and stamped with "
@@ -3960,7 +3960,7 @@ def main():
         except Exception:
             spec, ids = None, None
         wn = None if ctx is None else getattr(ctx, "wavenumbers", None)
-        groups = _explore_ops.get("get_groups", lambda: {})() or {}
+        groups = _explore_source.get_groups() or {}
 
         def _group_counts(grp):
             """{name: n_cells} for the distinct named groups, sorted by name."""
@@ -4013,7 +4013,7 @@ def main():
         # this row only adds the variable + direction pickers.
         korow = QWidget(); ko = QHBoxLayout(korow); ko.setContentsMargins(0, 0, 0, 0)
         var_combo = QComboBox()
-        _art0 = (_explore_ops.get("get_art", lambda: None)() or {})
+        _art0 = (_explore_source.get_art() or {})
         for _ch in ((_art0.get("fl") or {}).keys()):
             var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
         for _vn in ("Cell Area", "Band A mean", "Band B mean"):
@@ -4140,11 +4140,11 @@ def main():
             """Per-cell values for the chosen continuous variable, aligned to
             art['ids'] (== the Ask tab's `ids` from ctx.get_data())."""
             import raman_dataset as _rds
-            rd = _rds.RamanDataset.from_art(_explore_ops.get("get_art", lambda: None)())
+            rd = _rds.RamanDataset.from_art(_explore_source.get_art())
             if label == "Cell Area":
                 return np.asarray(rd.area, dtype=float)
             if label in ("Band A mean", "Band B mean"):
-                bm = _explore_ops.get("band_means", lambda: (None, None))()
+                bm = _explore_source.band_means()
                 a, b = bm
                 return np.asarray(a if label == "Band A mean" else b, dtype=float)
             if label.startswith("Fluorescence: "):
@@ -4168,7 +4168,7 @@ def main():
                 status.setText("Load band results, then set groups in Explore.")
                 return
             # Re-read groups fresh so the latest Explore gating is reflected.
-            grp = _explore_ops.get("get_groups", lambda: {})() or {}
+            grp = _explore_source.get_groups() or {}
             nameA = groupA_combo.currentData() or groupA_combo.currentText()
             nameB = groupB_combo.currentData() or groupB_combo.currentText()
             if not nameA or not nameB or str(nameA) == str(nameB):
@@ -4207,7 +4207,7 @@ def main():
                 # wavenumber window. (Crop logic copied from
                 # _build_group_stats_widget._run so the two paths are identical.)
                 res_raw = None; raw_X = None; raw_wn = None
-                st = _targeting_shared.get("state") or {}
+                st = _targeting_bridge.state or {}
                 br = st.get("band_results")
                 if br is not None:
                     _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
@@ -4361,7 +4361,7 @@ def main():
             # to the SAME wavenumber window as the preprocessed spectra (identical
             # searchsorted crop to _ask_run_compare / Group Stats _run).
             res_raw = None; raw_wn = None
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             br = st.get("band_results")
             if br is not None:
                 _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
@@ -4474,17 +4474,17 @@ def main():
 
         def _ask_run_nuc_cyt(*_a):
             import nucleus_points as _ncp
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             mask = st.get("nucleus_mask")
             if mask is None:
                 status.setText("Segment nuclei first (Targeting Setup → "
                                "Segment nuclei), then Run.")
                 save_btn.setEnabled(False); return
-            psp = _explore_ops.get("get_point_spectra", lambda: None)() or {}
+            psp = _explore_source.get_point_spectra() or {}
             if not psp:
                 status.setText("No per-point spectra — import banded results first.")
                 save_btn.setEnabled(False); return
-            art = _explore_ops.get("get_art", lambda: None)() or {}
+            art = _explore_source.get_art() or {}
             wn = np.asarray(art.get("wn"), dtype=float)
             cells = st.get("mosaic_cells") or []
             cells_by_id = {int(c["id"]): c for c in cells
@@ -4523,7 +4523,7 @@ def main():
             # Overlay the labeled points on the Targeting Setup BF (cross-scope).
             disp = [(positions[k][0], positions[k][1], labels[k])
                     for k in positions if k in labels]
-            _targeting_shared.get("show_nucleus_points", lambda *_a: None)(disp)
+            _targeting_bridge.show_nucleus_points(disp)
             _last["payload"] = {"template": "nuc_cyt", "res": res,
                                 "wn": wn, "n_perm": n_perm, "alpha": alpha,
                                 "corr": corr, "counts": counts,
@@ -4593,7 +4593,7 @@ def main():
                         "fwer_threshold": float(_res_raw.fwer_threshold),
                     }
                 _targeting_shared.setdefault("state", {})
-                _st = _targeting_shared.get("state")
+                _st = _targeting_bridge.state
                 _st.setdefault("ask_results", []).append(payload)
                 status.setText(status.text() +
                                f"  ✓ saved to session (commit {_commit}).")
@@ -4624,7 +4624,7 @@ def main():
                                    timespec="seconds")},
                 }
                 _targeting_shared.setdefault("state", {})
-                _targeting_shared.get("state").setdefault(
+                _targeting_bridge.state.setdefault(
                     "ask_results", []).append(payload)
                 status.setText(status.text() +
                                f"  ✓ saved to session (commit {_commit}).")
@@ -4660,7 +4660,7 @@ def main():
                     "fwer_threshold": float(_res_raw.fwer_threshold),
                 }
             _targeting_shared.setdefault("state", {})
-            _st = _targeting_shared.get("state")
+            _st = _targeting_bridge.state
             _st.setdefault("ask_results", []).append(payload)
             status.setText(status.text() +
                            f"  ✓ saved to session (commit {_commit}).")
@@ -4672,7 +4672,7 @@ def main():
             panel was first built appear as selectable options. Wired to fire when
             the Ask tab becomes visible; preserves the current selections when they
             are still valid so switching tabs never silently changes a run."""
-            grp_live = _explore_ops.get("get_groups", lambda: {})() or {}
+            grp_live = _explore_source.get_groups() or {}
             cnt = _group_counts(grp_live)
             if cnt:
                 groups_lbl.setText("Groups: " + " · ".join(
@@ -4692,7 +4692,7 @@ def main():
                 elif _cb.count() > _default_idx:
                     _cb.setCurrentIndex(_default_idx)
                 _cb.blockSignals(False)
-            _artL = _explore_ops.get("get_art", lambda: None)() or {}
+            _artL = _explore_source.get_art() or {}
             _prevv = var_combo.currentData()
             var_combo.blockSignals(True)
             var_combo.clear()
@@ -6711,15 +6711,13 @@ def main():
                 _refresh_nucleus_points()
             except Exception:
                 pass
-            _ab = _explore_ops.get("autobuild")   # refresh Explore if already built
-            if _ab:
-                try:
-                    _ab()
-                except Exception as _abe:
-                    # This fires on every band load, so a silent failure would leave a
-                    # stale/blank viewer with no clue — log it (never raises).
-                    _log(f"[bands] Explore refresh after loading Raman data failed: "
-                         f"{_abe}", color="orange")
+            try:                                  # refresh Explore if already built
+                _explore_source.autobuild()
+            except Exception as _abe:
+                # This fires on every band load, so a silent failure would leave a
+                # stale/blank viewer with no clue — log it (never raises).
+                _log(f"[bands] Explore refresh after loading Raman data failed: "
+                     f"{_abe}", color="orange")
 
         def _load_band_results(paths):
             """Merge the selected per-band WITec result files into ONE per-cell dataset
@@ -11620,9 +11618,7 @@ def main():
             # no-op otherwise); it's absent until Explore is first built, in which
             # case entering Explore builds it fresh anyway.
             try:
-                _ab_r = _explore_ops.get("autobuild")
-                if _ab_r:
-                    _ab_r()
+                _explore_source.autobuild()
             except Exception as _abre:
                 print(f"[session] Explore refresh after load skipped: {_abre}",
                       flush=True)
@@ -13175,7 +13171,7 @@ def main():
             the image looks rotated. The shake from many settle-resize fires is handled
             NOT by skipping (which broke resize re-anchoring) but by DEBOUNCING the
             resize trigger below into a single apply."""
-            _st = _targeting_shared.get("state") or {}
+            _st = _targeting_bridge.state or {}
             _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
                   int(_st.get("view_rot") or 0) % 360)
             try:
@@ -13318,14 +13314,14 @@ def main():
             "(measured-background removal) across the whole analysis.")
         chk_subtract_bg.blockSignals(True)
         chk_subtract_bg.setChecked(
-            bool((_targeting_shared.get("state") or {}).get("subtract_background")))
+            bool((_targeting_bridge.state or {}).get("subtract_background")))
         chk_subtract_bg.blockSignals(False)
         lbl_counts = QLabel(""); lbl_counts.setStyleSheet("color:#555;")
 
         def _update_counts():
             """Live 'Cells imaged: N · Cell spectra: M' from the band results (blanks
             excluded from the spectra count, per the design)."""
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             _br = st.get("band_results")
             if _br is None:
                 lbl_counts.setText(""); return
@@ -13335,7 +13331,7 @@ def main():
             lbl_counts.setText(f"Cells imaged: {_nc} · Cell spectra: {_ns}")
 
         def _on_subtract_bg(_checked):
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             if _checked:
                 import background as _bgm
                 _br = st.get("band_results")
@@ -13576,7 +13572,7 @@ def main():
         def _on_bf_click(ev):
             if art["ids"] is None:
                 return
-            labels = (_targeting_shared.get("state") or {}).get("labels")
+            labels = (_targeting_bridge.state or {}).get("labels")
             if labels is None:
                 return
             p = bf_plot.getViewBox().mapSceneToView(ev.scenePos())
@@ -13729,7 +13725,7 @@ def main():
             each named group gets a distinct color from the cluster palette
             (shared with the scatter via _group_color). Heatmap mode: color by
             Band A intensity through the selected colormap, with a colorbar."""
-            labels = (_targeting_shared.get("state") or {}).get("labels")
+            labels = (_targeting_bridge.state or {}).get("labels")
             if labels is None or art["ids"] is None or art["ids"].size == 0:
                 return
             maxL = int(labels.max())
@@ -13795,7 +13791,7 @@ def main():
             BF; clears the overlay when nothing is selected. Built at OVERVIEW
             resolution and mapped onto the full-res box (like the fills) so a
             selection never forces a full-res re-downsample on every zoom."""
-            labels = (_targeting_shared.get("state") or {}).get("labels")
+            labels = (_targeting_bridge.state or {}).get("labels")
             if labels is None or not ids:
                 _ex_sel_cov.clear(); return
             from scipy import ndimage as _ndi
@@ -14231,7 +14227,7 @@ def main():
             state (widgets if present, else the persisted channel_names). Used on the MAIN thread
             to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
             import fl_channels as _flc_e
-            _fl = (_targeting_shared.get("state") or {}).get("fl") or {}
+            _fl = (_targeting_bridge.state or {}).get("fl") or {}
             out = {}
             _chs = _fl.get("channels") or []
             if _chs:
@@ -14270,7 +14266,7 @@ def main():
             the exploratory '% stained' readout in _group_fl_summary."""
             try:
                 _cid = _current_fl_cid()
-                _g = (((_targeting_shared.get("state") or {}).get("fl") or {})
+                _g = (((_targeting_bridge.state or {}).get("fl") or {})
                       .get("gates") or {}).get(_cid) or {}
                 _t = _g.get("thresholds")
                 return float(_t[0]) if _t else None
@@ -14304,7 +14300,7 @@ def main():
                 return
             if t is None:
                 t = float(_thr_line.value())
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             fl_state = st.get("fl")
             if not isinstance(fl_state, dict):
                 fl_state = {}
@@ -14385,7 +14381,7 @@ def main():
             _cid = _current_fl_cid()
             if not _cid:
                 return None
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
             if not g or not g.get("thresholds"):
                 return None
@@ -14467,7 +14463,7 @@ def main():
         def _build_cells():
             """Build the Explore dot plot from segmentation + FL only (no scan):
             per-cell area + fluorescence, gated by the sliding threshold line."""
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             bf = st.get("bf_img"); labels = st.get("labels")
             cells = [c for c in (st.get("mosaic_cells") or [])
                      if not c.get("excluded")]
@@ -14498,7 +14494,7 @@ def main():
             H, W = int(bf.shape[0]), int(bf.shape[1])
             _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
             _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
-            _lv = (_targeting_shared.get("state") or {}).get("bf_base_levels")
+            _lv = (_targeting_bridge.state or {}).get("bf_base_levels")
             if _lv:
                 lo, hi = float(_lv[0]), float(_lv[1])
             else:
@@ -14603,7 +14599,7 @@ def main():
         chk_log_fl.toggled.connect(_on_log_fl_toggled)
         def _refresh_export_summary():
             import fl_channels as _flce
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             cells = [c for c in (st.get("mosaic_cells") or [])
                      if not c.get("excluded")]
             gates = (st.get("fl") or {}).get("gates") or {}
@@ -14660,18 +14656,17 @@ def main():
                 return None
 
         def _on_export_targets():
-            fn = _targeting_shared.get("export_targets")
-            if not callable(fn):
-                lbl_status.setText("Export unavailable — open Targeting Setup once.")
-                lbl_status.setStyleSheet("color: #b00;"); return
             try:
-                msg = fn()
+                msg = _targeting_bridge.export_targets()
             except Exception as exc:                  # incl. file-write failures
                 msg = f"ERROR: export failed — {exc}"
+            if msg is None:            # callback not published — Targeting Setup never opened
+                lbl_status.setText("Export unavailable — open Targeting Setup once.")
+                lbl_status.setStyleSheet("color: #b00;"); return
             # On success, open the output folder (file selected) so it's easy to
             # find, and show the full folder path in the status.
             if not msg.startswith("ERROR"):
-                _p = (_targeting_shared.get("state") or {}).get("point_list_path")
+                _p = (_targeting_bridge.state or {}).get("point_list_path")
                 if _p:
                     _folder = _reveal_path(_p)
                     if _folder:
@@ -14680,7 +14675,7 @@ def main():
             lbl_status.setStyleSheet("color: #b00;" if msg.startswith("ERROR")
                                      else "color: black;")
             # Show the placed blank spots on the Explore BF as orange squares.
-            _bpx = (_targeting_shared.get("state") or {}).get("blank_px") or []
+            _bpx = (_targeting_bridge.state or {}).get("blank_px") or []
             _ex_blanks.setData([x for x, y in _bpx], [y for x, y in _bpx])
 
         for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
@@ -14694,7 +14689,7 @@ def main():
             # Export-time preference (not part of the gate math); stash on the
             # shared state so the Targeting-side exporter can read it.
             import collections.abc as _cabc
-            st = _targeting_shared.get("state")
+            st = _targeting_bridge.state
             # _state is now an AppState (a MutableMapping, not a dict) — the check must accept both
             # (a plain dict too, for the pre-publish defensive-placeholder case). E11 dict-view shim.
             if isinstance(st, _cabc.MutableMapping):
@@ -14712,7 +14707,7 @@ def main():
             from preprocess import preprocessor_from_config
             import os as _os
             from scipy import ndimage as _ndi
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             # Band results are the ACTIVE Raman source once loaded — "Refresh from
             # current scan" must refresh FROM them (staying in Raman mode) rather than
             # dropping to the cells dot plot, which made the Raman viewer disappear.
@@ -14738,7 +14733,7 @@ def main():
             H, W = int(bf.shape[0]), int(bf.shape[1])
             _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
             _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
-            _lv = (_targeting_shared.get("state") or {}).get("bf_base_levels")
+            _lv = (_targeting_bridge.state or {}).get("bf_base_levels")
             if _lv:
                 lo, hi = float(_lv[0]), float(_lv[1])
             else:
@@ -14787,7 +14782,7 @@ def main():
             _area_px = _np.array(
                 [float(_pix_counts[int(c)]) if int(c) < _pix_counts.size else 0.0
                  for c in art["ids"]], dtype=float)
-            _umpp = (_targeting_shared.get("state") or {}).get("um_per_px")
+            _umpp = (_targeting_bridge.state or {}).get("um_per_px")
             if _umpp:
                 art["area"] = _area_px * float(_umpp) ** 2
                 art["area_label"] = "Cell Area (µm²)"
@@ -14873,7 +14868,7 @@ def main():
             from preprocess import preprocessor_from_config
             import analysis_ingest as _ai
             import threading as _threading_bb
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             res = st.get("band_results")
             bf = st.get("bf_img"); labels = st.get("labels")
             if res is None or bf is None or labels is None:
@@ -15054,7 +15049,7 @@ def main():
             `sync=True` forces the band-results build to complete before returning
             (used by callers that read `art` immediately, e.g. Results snapshot /
             Results-mode entry); the default is the responsive async build."""
-            st = _targeting_shared.get("state") or {}
+            st = _targeting_bridge.state or {}
             # Keep the toggle in sync with restored/loaded state — the Explore window
             # (and its checkbox) is a singleton built once, so a later session load only
             # updates _state; re-sync here (the restore block can't reach this widget).
@@ -15155,9 +15150,7 @@ def main():
         _set_active_mode_style("Explore")
         # Auto-load from the currently loaded session/scan (no manual Build
         # needed); rebuilds only when the scan changed since last time.
-        auto = _explore_ops.get("autobuild")
-        if auto:
-            auto()
+        _explore_source.autobuild()
 
     # ---- Results mode: the Analysis clustering/heatmap panel, driven by the
     # Explore tab's targeted-scan data (via the shared _make_analysis_panel) ---
@@ -15180,21 +15173,17 @@ def main():
         read art / band means / groups from the bridge — and delegate the pure compute to
         results_snapshot.compute_snapshot (roadmap E4)."""
         _open_explore_window()
-        ab = _explore_ops.get("autobuild")
-        if ab:
-            try:
-                ab(sync=True)   # need `art` populated
-            except Exception:
-                pass
-        art = _explore_ops.get("get_art", lambda: None)()
+        try:
+            _explore_source.autobuild(sync=True)   # need `art` populated
+        except Exception:
+            pass
+        art = _explore_source.get_art()
         band_ab = None
-        bm = _explore_ops.get("band_means")
-        if bm:
-            try:
-                band_ab = bm()
-            except Exception:
-                band_ab = None
-        groups = _explore_ops.get("get_groups", lambda: {})()
+        try:
+            band_ab = _explore_source.band_means()
+        except Exception:
+            band_ab = None
+        groups = _explore_source.get_groups()
         return _rs.compute_snapshot(art, band_ab, groups)
 
     _results_snapshot_csv = _rs.snapshot_csv   # extracted -> results_snapshot (E4)
@@ -15217,7 +15206,7 @@ def main():
         import pyqtgraph as _pg
         import numpy as _np
 
-        art = _explore_ops.get("get_art", lambda: None)()
+        art = _explore_source.get_art()
 
         # ---- LEFT: BF + measured-cell fills (cluster / selection aware) -----
         bf_plot = _pg.PlotWidget()
@@ -15260,7 +15249,7 @@ def main():
             DEBOUNCING the resize trigger below (no shake). The paint REVEAL still waits
             for `hold` to clear (panel built) so BF + tabs appear together with no
             wrong-orientation flash."""
-            _st = _targeting_shared.get("state") or {}
+            _st = _targeting_bridge.state or {}
             _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
                   int(_st.get("view_rot") or 0) % 360)
             try:
@@ -15314,7 +15303,7 @@ def main():
         _sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False); _sel_cov.setZValue(8)
         bf_plot.addItem(_sel_cov)
 
-        st = _targeting_shared.get("state") or {}
+        st = _targeting_bridge.state or {}
         bf = st.get("bf_img"); labels = st.get("labels")
         if bf is not None:
             # Display a small overview mapped onto the full-res coordinate box
@@ -15349,7 +15338,7 @@ def main():
         # Seed Group A/B from the Explore tab's gating so the Results plots +
         # BF reflect the same groups (the Analysis-tab analog of the global
         # group sets). Snapshot at build time; re-entering Results re-seeds.
-        _ex_groups = _explore_ops.get("get_groups", lambda: {})()
+        _ex_groups = _explore_source.get_groups()
         for _cid, _g in _ex_groups.items():
             (_grp_a if _g == "A" else _grp_b).add(int(_cid))
 
@@ -15416,12 +15405,10 @@ def main():
             _redraw_bf()
             # Mirror the selection into the Explore tab so switching back shows
             # the SAME cells highlighted on its bright field + scatter plot.
-            mirror = _explore_ops.get("set_selection")
-            if mirror:
-                try:
-                    mirror(set(_sel))
-                except Exception:
-                    pass
+            try:
+                _explore_source.set_selection(set(_sel))
+            except Exception:
+                pass
 
         import types as _types
         _ctx = _types.SimpleNamespace(
@@ -15532,8 +15519,8 @@ def main():
         (data) and the current named groups (BF fills + group displays). When this is
         unchanged, the already-built Results window can be reused (fast); when it
         differs (new band / re-segmentation / re-gating) the panel is rebuilt."""
-        art = _explore_ops.get("get_art", lambda: None)() or {}
-        grp = _explore_ops.get("get_groups", lambda: {})() or {}
+        art = _explore_source.get_art() or {}
+        grp = _explore_source.get_groups() or {}
         return (art.get("built_from"),
                 tuple(sorted((int(k), str(v)) for k, v in grp.items())))
 
@@ -15545,9 +15532,7 @@ def main():
         # Results reads the Explore tab's `art`; make sure it's built first.
         # sync=True so a just-loaded band is fully processed before Results builds.
         _open_explore_window()
-        ab = _explore_ops.get("autobuild")
-        if ab:
-            ab(sync=True)
+        _explore_source.autobuild(sync=True)
         # REUSE the existing Results window when nothing it depends on changed —
         # rebuilding the BF fills + all four analysis tabs (incl. PCA / the heatmap
         # image) on every switch was the entry delay. Only rebuild when the data or

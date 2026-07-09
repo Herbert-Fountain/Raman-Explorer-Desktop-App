@@ -14,26 +14,27 @@ never reassigned; ``_explore_ops`` registers 7 ops atomically at the end of the 
 """
 from __future__ import annotations
 
-import raman_dataset as _rd
-
 
 class ExploreDataSource:
     """Typed view of the Explore op-registry (``_explore_ops``).
 
-    Data ops return a well-typed empty value (``get_art`` → an empty :class:`RamanDataset`, NEVER
-    None) when the Explore window isn't built yet; command ops (``autobuild``, ``set_selection``)
-    no-op. Holds the live ops dict, so a call always dispatches to whatever is currently registered.
-    """
+    Data ops return the current value, or their established "not built yet" fallback (``get_art`` →
+    ``None``; ``get_groups`` → ``{}``; ``band_means`` → ``(None, None)``; ``get_point_spectra`` /
+    ``get_gate_group`` → ``None``) when the Explore window isn't built yet; command ops (``autobuild``,
+    ``set_selection``) no-op. Holds the live ops dict, so a call always dispatches to whatever is
+    currently registered. The fallbacks match the exact per-call-site lambdas they replace, so
+    consumers migrate 1:1 (the null-art sinks that motivated this are already safe: ``get_art``'s
+    ``None`` is consumed via ``RamanDataset.from_art`` / ``… or {}``)."""
 
     def __init__(self, ops):
         self._ops = ops        # the _explore_ops dict (populated at the end of the Explore builder)
 
     # --- data ops ---
     def get_art(self):
-        """The live Explore ``art`` (a RamanDataset, same object) — an empty RamanDataset before the
-        Explore window is built (never None, so callers never hit a null-art sink)."""
+        """The live Explore ``art`` (a RamanDataset, same object), or ``None`` before the Explore
+        window is built (callers handle None via ``RamanDataset.from_art`` / ``… or {}``)."""
         op = self._ops.get("get_art")
-        return op() if op is not None else _rd.RamanDataset()
+        return op() if op is not None else None
 
     def get_groups(self):
         """A copy of the current ``{cid: group name}`` map; ``{}`` when unbuilt."""

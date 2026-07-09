@@ -7,7 +7,6 @@ the shared AppState is exposed by identity.
 import numpy as np
 
 import bridges
-import raman_dataset as rd
 
 
 def test_explore_source_dispatches_registered_ops():
@@ -29,8 +28,7 @@ def test_explore_source_dispatches_registered_ops():
 
 def test_explore_source_fallbacks_when_unregistered():
     src = bridges.ExploreDataSource({})          # nothing registered (window not built)
-    art = src.get_art()
-    assert isinstance(art, rd.RamanDataset) and art.n_obs == 0   # empty typed art, NEVER None
+    assert src.get_art() is None                 # matches the old lambda:None (callers handle it)
     assert src.get_groups() == {}
     assert src.band_means() == (None, None)
     assert src.get_point_spectra() is None
