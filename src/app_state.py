@@ -205,11 +205,11 @@ class AppState(MutableMapping):
     dict-view shim.
 
     A routing table (:attr:`_ROUTED`) maps a small allow-list of top-level string keys onto a typed
-    sub-object field of the same name; every other key — nested containers (``fl``/``mosaic_cells``/
-    ``stitch``/…), image arrays, glue/runtime flags, and un-migrated scalars — falls through to a
-    permissive ``_extra`` dict. This lets the ~750 legacy ``_state[...]`` accesses keep working
-    unchanged while a typed sub-object becomes the runtime **source of truth** for its concern,
-    migrated one concern at a time.
+    sub-object field of the same name; every other key — still-unmigrated nested containers
+    (``fl``/``stitch``/…), glue/runtime flags, and un-migrated scalars (``landmarks``/``view_*``/…) —
+    falls through to a permissive ``_extra`` dict. This lets the ~750 legacy ``_state[...]`` accesses
+    keep working unchanged while a typed sub-object becomes the runtime **source of truth** for its
+    concern, migrated one concern at a time.
 
     This routes the AnalysisState concern (the first consumer, :meth:`AnalysisState.invalidate`) plus
     the image + segmentation concerns (the BF mosaic + label mask, runtime-only holders). No typed
