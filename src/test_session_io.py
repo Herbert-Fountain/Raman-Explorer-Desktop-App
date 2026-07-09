@@ -65,6 +65,45 @@ def test_read_session_decodes_manifest_and_labels(tmp_path):
     assert bundle["band_results_npz_path"] is None
 
 
+def _read_helpers(tmp_path):
+    return dict(
+        read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 2))},
+        read_fl_arrays=lambda *a, **k: None,
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz",
+    )
+
+
+def test_write_then_read_round_trips_bf_and_labels(tmp_path):
+    """P0 session round-trip golden: write_session_zip(data) → read_session(zip) preserves the stored BF
+    bytes, the labels array, and the manifest — the end-to-end save/load integrity E6 must not break."""
+    bf = tmp_path / "bf.png"
+    bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    labels = np.array([[0, 1, 1], [2, 2, 0]], dtype=np.int32)
+    nuc = np.array([[False, True, True], [False, False, False]])
+    out = tmp_path / "session.zip"
+    data = {
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png",
+        "labels": labels, "nucleus_mask": nuc,
+        "zip_path": str(out),
+    }
+
+    session_io.write_session_zip(data)
+    assert out.exists()
+
+    # the BF bytes are stored byte-exact in the zip
+    with zipfile.ZipFile(out) as z:
+        assert z.read("bf.png") == b"FAKE-BF-IMAGE-BYTES"
+
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    assert np.array_equal(bundle["labels"], labels)              # labels survive save→load
+    assert np.array_equal(bundle["nucleus_mask"], nuc)          # nucleus mask too
+    assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"
+    assert bundle["manifest"]["bright_field"]["sha256"]        # write stamped the BF hash
+
+
 def test_read_session_without_labels_is_fine(tmp_path):
     zp = tmp_path / "s2.zip"
     _minimal_session_zip(zp, labels=None)

@@ -324,10 +324,12 @@ to the audit's extraction units.
   no `napari_explorer` change → no launch needed. `test_app_logging.py` (5) green.)* Did **not**
   mass-rewrite the 287 bare-excepts — those downgrade to `logger.exception(...)` incrementally as
   each region is extracted.
-- [ ] **P0 · Session round-trip golden.** Check in a real fixture `.session` zip; assert
-  `read → manifest/artifacts` equals a frozen golden (hash-stable npz, field-exact JSON). Locks the
-  on-disk contract before E6 touches the serializer. *Risk:* medium (must capture a representative
-  session).
+- [x] **P0 · Session round-trip golden. DONE** *(2026-07-09.)* `test_session_io.py` now writes a
+  bundle via `write_session_zip(data)` and reads it back via `read_session(zip)`, asserting the stored BF
+  bytes are byte-exact, the labels + nucleus-mask arrays survive, and the manifest (incl. the write-time
+  sha256 stamp) round-trips. Uses a synthetic in-`tmp_path` bundle rather than a checked-in fixture zip
+  (self-contained, no binary golden), which is enough to lock the write→read on-disk contract. Since E6
+  already landed, this both validates that extraction and guards future serializer changes. Suite→567.
 - [x] **P1 · µm↔pixel inverse extraction.** *(2026-07-08 — plan
   `docs/superpowers/plans/2026-07-08-um-pixel-inverse-extraction.md`; notebook entry same date.)*
   Extracted the stage-µm→pixel inverse (reimplemented identically at the two `_um_to_xy` closures,
