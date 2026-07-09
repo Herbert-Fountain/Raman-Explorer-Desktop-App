@@ -536,10 +536,21 @@ to the audit's extraction units.
   stay as closures in `main()` and are **injected as callables** (their deep capture surface never
   touches the class); `results_tab_state` shared by reference; `rehydrate()` stub for E16. 6-test
   offscreen smoke suite; adversarial review = faithful/behaviour-preserving; suite 492→498.
-  **Remaining builders** (each same recipe, next): `_open_results_window` (~800), `_open_explore_window`
-  (~2085), `_open_targeting_setup_window` (~7800 — extract cohesive clusters incrementally, not one
-  shot). Stage B (migrate the 4 tab-builders onto AnalysisPanel) is deferred — deep captures + name
-  collisions need a per-builder audit. *Depends:* E11 + E12 (done).
+  **Stage B DONE — `ResultsWindow` (`src/results_window.py`):** the Results-mode central-widget builder
+  (`_open_results_window`, 293 lines → a controller class). Seven `main()`-captures injected explicitly
+  (incl. the easy-to-miss `_apply_selection_to_scatter`, buried in `_refresh`, and `_results_embcache_path`
+  — both callables); `_results_windows`/`_results_state` shared by reference and mutated in place; the
+  `_reveal_results` bound method still published into `_targeting_shared["reapply_results_orient"]` for
+  `main()`'s `_switch_to_results`. Every captured closure-local became a `self._` attr, so the runtime
+  handlers (`_redraw_bf`/`_refresh`/`_on_bf_click`) are **exercised directly** by the 8-test offscreen
+  smoke suite (a build-only test can't catch a `self.`-miss in a handler). The napari-touching siblings
+  (`_populate_results_panel`/`_switch_to_results`) deliberately stay in `main()`. Verified: adversarial
+  review + a normalized line-diff vs `git HEAD` (every original code line survives; the only "dropped"
+  lines are the function-local imports hoisted to module level); suite 498→506. `rehydrate()` stub for E16.
+  **Remaining builders** (each same recipe, next): `_open_explore_window` (~2085), `_open_targeting_setup_window`
+  (~7800 — extract cohesive clusters incrementally, not one shot). A separate deferred item — migrating the
+  four tab-builders themselves onto AnalysisPanel — needs a per-builder audit (deep captures + name
+  collisions) and is NOT part of the builder→class stages. *Depends:* E11 + E12 (done).
 - [ ] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
   `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
   that holds the four controllers. *Depends:* E13.
@@ -709,6 +720,22 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **E13 Stage B (`ResultsWindow`) DONE (blind).** Extracted `_open_results_window`
+  (293 lines) into a top-level `ResultsWindow` controller (`src/results_window.py`) via the Stage-A
+  recipe. Seven `main()`-captures injected explicitly — including the two the dependency-map flagged as
+  easy-to-miss: `_apply_selection_to_scatter` (buried inside the `_refresh` closure) and
+  `_results_embcache_path`, both passed as callables per the recipe. `_results_windows`/`_results_state`
+  are shared BY REFERENCE with the sibling `_populate_results_panel`/`_switch_to_results` (which stay in
+  `main()` because they touch the napari canvas), so the class mutates them in place; the `_reveal_results`
+  bound method is still published into `_targeting_shared["reapply_results_orient"]` for the show-time
+  reveal hand-off. Key risk vs Stage A: this window has *runtime* handlers (`_redraw_bf`/`_refresh`/
+  `_on_bf_click`) whose captured-local→`self._`-attr rewrites a build-only test can't catch — so the
+  8-test offscreen smoke suite **invokes those handlers directly** (scipy membrane-outline branch,
+  scatter re-style + selection mirroring, click toggle) and asserts behaviour. Verified three ways:
+  suite 498→506 green; independent adversarial review (structure + stale-alias grep = clean); and a
+  normalized line-diff against `git HEAD` confirming every original code line survives (the only
+  "unmatched" lines are the seven function-local imports hoisted to module level). `main()` keeps a thin
+  `_open_results_window` delegator so all call sites are unchanged. Next builder: `_open_explore_window`.
 - 2026-07-09 — **E13 window-builders→classes — Stage A (`AnalysisPanel`) DONE (blind).** Started the
   final big decomposition, per Herb (finish the app refactor; blind OK). Established the safe per-builder
   recipe: dependency-map workflow → extract to a TOP-LEVEL class with explicit deps (missed capture =
