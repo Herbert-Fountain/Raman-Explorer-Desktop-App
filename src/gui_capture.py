@@ -17,7 +17,8 @@ import time
 import traceback
 
 
-# Central-widget modes to capture (dock modes Setup/Analysis restore the napari canvas, handled below).
+# Central-widget modes to capture — the four user-facing full-window modes. (The old dock modes
+# Setup/Analysis and the bare napari canvas they exposed were removed; no live mode shows the canvas.)
 CENTRAL_MODES = ["Targeting Setup", "Explore", "Results", "Help"]
 
 
@@ -111,7 +112,7 @@ def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
                 runner(objs, out_dir, settle_ms, _cap)
             return
 
-        # Default: each full-window mode, switched through the REAL router, + the napari canvas.
+        # Default: each full-window mode, switched through the REAL router.
         for name in CENTRAL_MODES:
             def _do(rec, _name=name):
                 router.switch(_name)
@@ -121,14 +122,6 @@ def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):
                     raise RuntimeError("no central widget after switch")
                 _grab_and_tree(gui_probe, central, os.path.join(out_dir, _slug(_name)), rec)
             _cap(name, "central", _do)
-
-        def _canvas(rec):
-            router.switch("Setup")            # dock mode restores the napari canvas as central
-            gui_probe.settle(800)
-            png = os.path.join(out_dir, "napari_canvas.png")
-            gui_probe.save_canvas(viewer, png)
-            rec["png"] = png
-        _cap("napari canvas", "canvas", _canvas)
 
     napari_explorer._CAPTURE_READY = on_ready
     # main() runs its OWN argparse over sys.argv (--config/--map-id); hide our --session/--out from it so

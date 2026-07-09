@@ -5027,29 +5027,6 @@ def main():
         """Thin delegator to CentralWidgetSwapper.restore (roadmap E14 foundation)."""
         return _central_swapper.restore()
 
-    def _switch_to_setup():
-        # Restore the canvas (in case we're leaving Targeting Setup), hide
-        # analysis + targeting docks, then show setup docks.
-        _restore_napari_central()
-        for d in _analysis_windows:
-            d.setVisible(False)
-        for d in _setup_docks:
-            d.setVisible(True)
-        _set_active_mode_style("Setup")
-
-    def _switch_to_analysis():
-        _restore_napari_central()
-        for d in _setup_docks:
-            d.setVisible(False)
-        dock = _ensure_analysis_dock()
-        dock.setVisible(True)
-        dock.raise_()
-        _set_active_mode_style("Analysis")
-        # Build heavy content AFTER the dock is shown, so the panel's widgets are
-        # created as children of an already-visible parent (no stray top-level
-        # flash) and the dock paints immediately.
-        QTimer.singleShot(0, _populate_analysis_dock)
-
     # Help mode — full-window, like Targeting Setup / Explore / Results: clicking
     # Help swaps the central area to the app help document (built once, reused).
     _help_holder = {"widget": None}
@@ -5081,8 +5058,6 @@ def main():
                 _after_file_action = _top_actions[_i + 1]
             break
 
-    _setup_action    = _menubar.addAction("&Setup")
-    _analysis_action = _menubar.addAction("&Analysis")
     # Targeting Setup, then Explore, sit right after File rather than at the end.
     _targeting_setup_action = QAction("&Targeting Setup", _menubar)
     _explore_action = QAction("&Explore", _menubar)
@@ -5106,16 +5081,11 @@ def main():
     # _set_active_mode_style closure above delegates to it. Built here, once the six mode actions exist.
     import app_shell as _ash
     _mode_styler = _ash.ModeStyler([
-        ("Setup", _setup_action, "&Setup"),
-        ("Analysis", _analysis_action, "&Analysis"),
         ("Targeting Setup", _targeting_setup_action, "&Targeting Setup"),
         ("Explore", _explore_action, "&Explore"),
         ("Results", _results_action, "&Results"),
         ("Help", _help_action, "&Help"),
     ])
-
-    _setup_action.triggered.connect(lambda: _mode_router.switch("Setup"))
-    _analysis_action.triggered.connect(lambda: _mode_router.switch("Analysis"))
 
     # Pre-warm the analysis imports (scikit-learn) in a background thread at
     # startup. The first time these are imported, Python does a few seconds of
@@ -5140,7 +5110,7 @@ def main():
 
     # Targeting Setup action is wired to its switch fn further below, once the
     # switch fn (which depends on the panel builder) is defined.
-    _set_active_mode_style("Setup")
+    _set_active_mode_style("Targeting Setup")
 
     # Save/Load Session live as entries in the File menu. The actual handlers
     # are defined when the Targeting Setup panel is first built and registered
@@ -5532,8 +5502,6 @@ def main():
     # Registered with the CORE _switch_to_* — NEVER the _safe_open_* wrappers, which call router.switch
     # and would otherwise recurse.
     _mode_router = _ash.ModeRouter(swapper=_central_swapper, styler=_mode_styler)
-    _mode_router.register("Setup", _switch_to_setup, kind="dock")
-    _mode_router.register("Analysis", _switch_to_analysis, kind="dock")
     _mode_router.register("Help", _switch_to_help, kind="central")
     _mode_router.register("Targeting Setup", _switch_to_targeting_setup, kind="central")
     _mode_router.register("Explore", _switch_to_explore, kind="central")
@@ -5565,22 +5533,15 @@ def main():
         pass
 
     # ========================================================================
-    # LEGACY MENU CLEANUP — hide (do NOT remove) menubar tabs we no longer use
+    # LEGACY MENU CLEANUP — hide the napari built-in menus we don't use
     # ========================================================================
-    # The menubar now exposes File · Targeting Setup · Explore · Results · Help
-    # as the user-facing entry points. The six tabs below are HIDDEN to declutter
-    # the UI but kept fully wired, so the decision is fully reversible:
-    #
-    #     View, Layers, Plugins, Window   — napari built-ins (unused in this
-    #                                       workflow)
-    #     Setup, Analysis                 — OLD custom modes, superseded by
-    #                                       Targeting Setup / Explore / Results
-    #
-    # NOTE FOR LATER DEVELOPMENT: these are only HIDDEN, not deleted. Once we're
-    # confident they're unneeded, the Setup/Analysis actions (and their
-    # _switch_to_setup / _switch_to_analysis handlers) can be removed outright;
-    # the napari built-ins would stay (they're napari's, not ours). Until then,
-    # "Show Hidden Menus" in the File menu brings them all back for the session.
+    # The menubar exposes File · Targeting Setup · Explore · Results · Help as the
+    # user-facing entry points. napari's own built-in top-level menus (View, Layers,
+    # Plugins, Window) are unused in this workflow and hidden to declutter; the
+    # "Show Hidden Menus" toggle in the File menu brings them back for the session.
+    # (The old Setup / Analysis custom modes — superseded by Targeting Setup /
+    # Explore / Results — were removed outright, together with their legacy
+    # `artifacts` data model; there is nothing custom left to hide here.)
     _LEGACY_HIDDEN_TITLES = {"view", "layers", "plugins", "window"}
     _hidden_menu_actions = []
     try:
@@ -5589,13 +5550,6 @@ def main():
             if _a.text().replace("&", "").strip().lower() in _LEGACY_HIDDEN_TITLES:
                 _a.setVisible(False)
                 _hidden_menu_actions.append(_a)
-        # Setup / Analysis (OLD custom modes) — hide via their direct action
-        # handles, NOT by title: the active-mode styler prefixes the active one's
-        # label with a "● " bullet (e.g. "● Setup"), so a title match would miss
-        # whichever mode is currently active.
-        for _legacy_act in (_setup_action, _analysis_action):
-            _legacy_act.setVisible(False)
-            _hidden_menu_actions.append(_legacy_act)
     except Exception as _exc:
         print(f"[menu-cleanup] could not hide legacy menus: {_exc}", flush=True)
 

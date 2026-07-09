@@ -1,23 +1,23 @@
 """Headless regression tests for the Targeting Setup / Targeting QC panels.
 
-These lock in the behavior of the targeting mode:
+These lock in the behavior of the four user-facing full-window modes:
 
-  * **Targeting Setup** is a *full-window* mode: activating it swaps napari's
-    central canvas out for its own (config + BF image) panel — so the colorful
-    cell-overlay canvas is hidden and the config strip sits at the window's
-    left edge. Leaving the mode restores the canvas.
+  * The menubar exposes **Targeting Setup · Explore · Results · Help** — each a
+    *full-window* mode that swaps the window's central widget for its own panel.
+    (The old **Setup / Analysis** dock modes, which restored napari's bare cell-
+    overlay canvas, were removed; no live mode shows that canvas anymore.)
   * **Targeting QC** no longer exists as a separate tab — its "overlay a
     previously-saved point_list.csv" capability was folded into Targeting Setup
     as the "Load existing point list CSV" button.
-  * The active mode is marked with a ``●`` in the menubar (previously only
-    Setup / Analysis did this), and switching modes is mutually exclusive.
+  * The active mode is marked with a ``●`` in the menubar, and switching modes is
+    mutually exclusive.
 
 What the tests check, through the real Qt object tree:
-  * the Setup / Analysis / Targeting Setup actions exist and Targeting QC is gone;
-  * Targeting Setup replaces the central widget with its config+image panel
-    (verified by finding the "1. Load Bright Field image" group box in it),
-    and switching away restores napari's original central widget;
-  * the Targeting Setup panel exposes the "Load existing point list CSV" button;
+  * the Targeting Setup / Explore / Results / Help actions exist, and the removed
+    Setup / Analysis / Targeting QC actions are gone;
+  * each mode replaces the central widget with its own panel (Targeting Setup by
+    the "1. Load Bright Field image" group box; Explore by its Build button;
+    Results by its Clustering/Heatmap tabs), and switching between modes swaps it;
   * the active action's label starts with ``●`` and the others don't.
 
 HOW TO RUN (on a machine with your normal napari env — not the dev sandbox):
@@ -94,7 +94,7 @@ def _gl_context_available() -> bool:
 
 Ctx = namedtuple(
     "Ctx",
-    ["viewer", "qt_window", "menubar", "napari_central", "startup_active_targeting"],
+    ["viewer", "qt_window", "menubar", "ts_central", "startup_active_targeting"],
 )
 
 
@@ -168,15 +168,15 @@ def ctx():
         assert v is not None, "main() did not create a napari viewer"
         qt_window = v.window._qt_window
         menubar = qt_window.menuBar()
-        # main() now lands on Targeting Setup, so the startup central widget is
-        # the Targeting Setup panel (not napari's canvas). Record that, then
-        # switch to Setup to expose the real napari canvas for the swap tests.
+        # main() lands on Targeting Setup, so the startup central widget IS the
+        # Targeting Setup panel. Record whether it's the active mode, and capture
+        # that panel as the reference the swap tests compare the other modes against
+        # (there is no longer a bare-canvas mode to switch to).
         startup_active_targeting = (
             _action(menubar, "Targeting Setup").text().startswith("●")
         )
-        _action(menubar, "Setup").trigger()
-        napari_central = qt_window.centralWidget()
-        yield Ctx(v, qt_window, menubar, napari_central, startup_active_targeting)
+        ts_central = qt_window.centralWidget()
+        yield Ctx(v, qt_window, menubar, ts_central, startup_active_targeting)
     finally:
         sys.argv = orig_argv
         napari.run = orig_run
@@ -191,13 +191,14 @@ def ctx():
 # Tests
 # --------------------------------------------------------------------------- #
 def test_mode_actions(ctx):
-    for label in ("Setup", "Analysis", "Targeting Setup"):
+    for label in ("Targeting Setup", "Explore", "Results", "Help"):
         assert _action(ctx.menubar, label) is not None, f"missing menubar action: {label!r}"
-    # Targeting QC was folded into Targeting Setup ("Load existing point list
-    # CSV") and removed as a separate tab.
-    assert _action(ctx.menubar, "Targeting QC") is None, (
-        "Targeting QC menubar action should have been removed"
-    )
+    # The old Setup/Analysis dock modes were removed outright, and Targeting QC was
+    # folded into Targeting Setup ("Load existing point list CSV").
+    for gone in ("Setup", "Analysis", "Targeting QC"):
+        assert _action(ctx.menubar, gone) is None, (
+            f"{gone!r} menubar action should have been removed"
+        )
 
 
 def test_startup_lands_on_targeting_setup(ctx):
@@ -237,10 +238,6 @@ def test_targeting_setup_takes_over_central_and_marks_active(ctx):
     _action(ctx.menubar, "Targeting Setup").trigger()
 
     central = ctx.qt_window.centralWidget()
-    assert central is not ctx.napari_central, (
-        "Targeting Setup did not replace the central canvas — the colorful "
-        "cell overlay would still be showing."
-    )
     assert _has_groupbox(central, "1. Load Bright Field"), (
         "central widget after switching to Targeting Setup is not the "
         "config+image panel (missing the 'Load Bright Field image' group box)"
@@ -248,8 +245,8 @@ def test_targeting_setup_takes_over_central_and_marks_active(ctx):
 
     # ● appears on the active action, and only on it.
     assert _action(ctx.menubar, "Targeting Setup").text().startswith("●")
-    assert not _action(ctx.menubar, "Analysis").text().startswith("●")
-    assert not _action(ctx.menubar, "Setup").text().startswith("●")
+    for other in ("Explore", "Results", "Help"):
+        assert not _action(ctx.menubar, other).text().startswith("●")
 
 
 def test_explore_mode_builds_and_swaps_central(ctx):
@@ -262,16 +259,16 @@ def test_explore_mode_builds_and_swaps_central(ctx):
 
     act.trigger()
     central = ctx.qt_window.centralWidget()
-    assert central is not ctx.napari_central, "Explore did not take over the central area"
+    assert central is not ctx.ts_central, "Explore did not take over the central area"
     button_texts = [(b.text() or "") for b in central.findChildren(QPushButton)]
     assert any("Build" in t and "scan" in t.lower() for t in button_texts), (
         f"Explore panel missing its 'Build … from current scan' button; "
         f"buttons found: {button_texts}"
     )
     assert _action(ctx.menubar, "Explore").text().startswith("●")
-    # Leaving Explore for Setup restores the napari canvas.
-    _action(ctx.menubar, "Setup").trigger()
-    assert ctx.qt_window.centralWidget() is ctx.napari_central
+    # Leaving Explore for Targeting Setup swaps its config panel back in.
+    _action(ctx.menubar, "Targeting Setup").trigger()
+    assert _has_groupbox(ctx.qt_window.centralWidget(), "1. Load Bright Field")
 
 
 def test_results_is_immediately_after_explore(ctx):
@@ -293,7 +290,7 @@ def test_results_mode_builds_and_swaps_central(ctx):
 
     act.trigger()
     central = ctx.qt_window.centralWidget()
-    assert central is not ctx.napari_central, "Results did not take over the central area"
+    assert central is not ctx.ts_central, "Results did not take over the central area"
 
     tab_titles = []
     for tw in central.findChildren(QTabWidget):
@@ -305,9 +302,9 @@ def test_results_mode_builds_and_swaps_central(ctx):
     )
     assert _action(ctx.menubar, "Results").text().startswith("●")
 
-    # Leaving Results for Setup restores the napari canvas.
-    _action(ctx.menubar, "Setup").trigger()
-    assert ctx.qt_window.centralWidget() is ctx.napari_central
+    # Leaving Results for Targeting Setup swaps its config panel back in.
+    _action(ctx.menubar, "Targeting Setup").trigger()
+    assert _has_groupbox(ctx.qt_window.centralWidget(), "1. Load Bright Field")
 
 
 def test_no_standalone_load_csv_button(ctx):
@@ -324,15 +321,17 @@ def test_no_standalone_load_csv_button(ctx):
     )
 
 
-def test_switching_away_from_targeting_setup_restores_canvas(ctx):
-    # Enter Targeting Setup (central swapped out), then switch to Analysis.
+def test_switching_between_central_modes_swaps_central(ctx):
+    # Every live mode is a full-window central-override mode; switching between two
+    # of them swaps the central widget and moves the ● marker.
     _action(ctx.menubar, "Targeting Setup").trigger()
-    assert ctx.qt_window.centralWidget() is not ctx.napari_central
+    ts_widget = ctx.qt_window.centralWidget()
+    assert _has_groupbox(ts_widget, "1. Load Bright Field")
 
-    _action(ctx.menubar, "Analysis").trigger()
-    assert ctx.qt_window.centralWidget() is ctx.napari_central, (
-        "switching to Analysis did not restore napari's central canvas"
+    _action(ctx.menubar, "Explore").trigger()
+    assert ctx.qt_window.centralWidget() is not ts_widget, (
+        "switching to Explore did not swap the central widget"
     )
-    # Active marker moved to Analysis.
-    assert _action(ctx.menubar, "Analysis").text().startswith("●")
+    # Active marker moved to Explore.
+    assert _action(ctx.menubar, "Explore").text().startswith("●")
     assert not _action(ctx.menubar, "Targeting Setup").text().startswith("●")

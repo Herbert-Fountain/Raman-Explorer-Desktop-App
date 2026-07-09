@@ -29,8 +29,8 @@ GOLDEN_DIR = os.path.join(HERE, "gui_golden")
 DEFAULT_SESSION = os.path.join(REPO, "data", "targeting", "sessions", "Save_Session_21_Date_7_7_26.zip")
 SESSION = os.environ.get("RAMAN_GUI_SESSION", DEFAULT_SESSION)
 
-IMAGE_TARGETS = ["targeting_setup", "explore", "results", "help", "napari_canvas"]
-TEXT_TARGETS = ["targeting_setup", "explore", "results", "help"]   # canvas has no widget tree
+IMAGE_TARGETS = ["targeting_setup", "explore", "results", "help"]
+TEXT_TARGETS = ["targeting_setup", "explore", "results", "help"]   # the four live full-window modes
 GOLDEN_WIDTH = 1000
 TOL_MEAN = 1.0          # mean abs pixel diff (0-255) — renders are byte-identical across runs
 TOL_FRAC_GT25 = 0.001   # fraction of pixels differing by > 25
