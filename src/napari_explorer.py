@@ -123,6 +123,12 @@ from crash_logging import (install_crash_logging as _install_crash_logging,
                            wrap_excepthook as _wrap_excepthook,
                            write_session_end as _write_session_end)
 
+# Headless GUI-capture seam (test-support, see gui_capture.py). Normally None. A capture tool sets this
+# to a callable BEFORE calling main(); when set, main() builds the entire app as usual but, instead of
+# showing the window + entering napari.run(), hands the live objects to the callback and returns. Lets
+# the offscreen GUI harness drive + screenshot the REAL wired app (no window ever appears on screen).
+_CAPTURE_READY = None
+
 
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
@@ -5603,6 +5609,31 @@ def main():
         _mode_router.switch("Targeting Setup")
     except Exception as _exc:
         print(f"[startup] could not open Targeting Setup: {_exc}", flush=True)
+
+    # Headless GUI-capture seam: if a ready-callback was registered (gui_capture.py), hand it the live,
+    # fully-wired app and return WITHOUT showing the window or entering napari.run(). The window is
+    # flagged WA_DontShowOnScreen first so the capture tool can render it (and every panel) at full
+    # fidelity with nothing ever appearing on screen. Normal runs skip this block entirely.
+    if _CAPTURE_READY is not None:
+        try:
+            from qtpy.QtCore import Qt as _Qt_cap
+            viewer.window._qt_window.setAttribute(_Qt_cap.WA_DontShowOnScreen, True)
+        except Exception:
+            pass
+        _CAPTURE_READY({
+            "viewer": viewer,
+            "mode_router": _mode_router,
+            "central_swapper": _central_swapper,
+            "mode_styler": _mode_styler,
+            "targeting_session_ops": _targeting_session_ops,
+            "targeting_shared": _targeting_shared,
+            "explore_source": _explore_source,
+            "open_targeting_setup_window": _open_targeting_setup_window,
+            "open_explore_window": _open_explore_window,
+            "open_results_window": _open_results_window,
+            "make_analysis_panel": _make_analysis_panel,
+        })
+        return
 
     # Everything is built and Targeting Setup is showing — reveal the
     # fully-built window, then drop the splash. The window was created hidden

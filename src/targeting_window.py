@@ -6422,6 +6422,16 @@ class TargetingWindow:
         _targeting_session_ops["save"] = _save_session
         _targeting_session_ops["load"] = _load_session
 
+        def _load_session_path(path):
+            """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it
+            on the calling thread. For scripting / the headless GUI-capture harness. Returns the decoded
+            bundle. Uses the SAME _read_session + _apply_session as the interactive load."""
+            bundle = _read_session(path)
+            _apply_session(bundle)
+            return bundle
+
+        _targeting_session_ops["load_path"] = _load_session_path
+
         def _refresh_blank_overlay():
             """Draw the stored blank pixel positions on the Targeting Setup BF as
             orange squares (_ts_blanks; pxMode so they're always visible)."""
