@@ -547,9 +547,22 @@ to the audit's extraction units.
   (`_populate_results_panel`/`_switch_to_results`) deliberately stay in `main()`. Verified: adversarial
   review + a normalized line-diff vs `git HEAD` (every original code line survives; the only "dropped"
   lines are the function-local imports hoisted to module level); suite 498→506. `rehydrate()` stub for E16.
-  **Remaining builders** (each same recipe, next): `_open_explore_window` (~2085), `_open_targeting_setup_window`
-  (~7800 — extract cohesive clusters incrementally, not one shot). A separate deferred item — migrating the
-  four tab-builders themselves onto AnalysisPanel — needs a per-builder audit (deep captures + name
+  **Stage C DONE — `ExploreWindow` (`src/explore_window.py`):** the Explore-mode central-widget builder
+  (`_open_explore_window`, ~2000 lines). Too large to flatten safely, so a different (safer) transform:
+  the body was moved **verbatim** — all 86 nested closures + the `_ExBuildSignals` QObject stay nested
+  inside `open()` — and only the capture surface changed. `symtable` proved that surface is exactly 8
+  free vars (`cfg`, `viewer`, `_cluster_palette`, `_explore_ops`, `_precompute_embeddings`,
+  `_targeting_bridge`, `_targeting_shared`, `_explore_windows`), all read-only in scope; `open()` opens
+  with an 8-line capture-binding preamble rebinding them from `self` to locals, so the ~2000 lines below
+  are byte-for-byte identical to the original. The `_explore_windows` singleton is instance-owned
+  (nothing else in `main()` referenced it); `_explore_ops` is still mutated in place (same dict backing
+  the `ExploreDataSource` bridge). Verified: `symtable` capture proof + a byte-for-byte diff of the moved
+  body vs `git HEAD` (identical, preamble aside) + `py_compile` + a 3-test offscreen smoke suite (real
+  shell build, singleton reuse, in-place `_explore_ops` wiring); suite 506→509. `main()` keeps a thin
+  `_open_explore_window` delegator so all three call sites are unchanged.
+  **Remaining builder** (same recipe, last): `_open_targeting_setup_window` (~7800 — the giant; extract
+  cohesive clusters incrementally, not one shot). A separate deferred item — migrating the four
+  tab-builders themselves onto AnalysisPanel — needs a per-builder audit (deep captures + name
   collisions) and is NOT part of the builder→class stages. *Depends:* E11 + E12 (done).
 - [ ] **E14 · `AppShell` / `ModeRouter`.** Extract `_stash`/`_show_central_override`/
   `_restore_napari_central`/`_switch_to_*`/`_toggle_hidden_menus` + the menubar QActions into a shell
@@ -720,6 +733,23 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 
 ## 8. Progress log (append-only — newest first)
 
+- 2026-07-09 — **E13 Stage C (`ExploreWindow`) DONE (blind).** Extracted `_open_explore_window`
+  (~2000 lines) into `src/explore_window.py`. At this size, flattening the inner functions into methods
+  (the Stage-A/B approach) would mean thousands of `self.`-prefix edits across **86 nested closures + a
+  nested `_ExBuildSignals` QObject** — too error-prone. Used a safer transform instead: move the body
+  **verbatim** (closures stay nested) and change only the capture surface. `symtable.get_frees()` gave
+  the authoritative capture set — exactly 8 vars, all read-only in scope — so `open()` opens with an
+  8-line capture-binding preamble (`cfg = self._cfg`, …) and the ~2000 lines below are unchanged. This
+  made correctness *mechanically provable*: a byte-for-byte diff of the moved body against `git HEAD`
+  shows it identical apart from the preamble, and `symtable` guarantees no capture is missing (a missing
+  one would be a runtime `NameError`). The `_explore_windows` singleton is now instance-owned (nothing
+  else in `main()` used it); `_explore_ops` stays the same dict backing the `ExploreDataSource` bridge, so
+  its in-place wiring (`_explore_ops["set_selection"] = …`) is preserved. Verified: capture proof +
+  byte-diff + `py_compile` + a 3-test offscreen smoke suite (real shell build offscreen, singleton reuse,
+  in-place `_explore_ops` mutation); suite 506→509. Given the null-transform proof, no separate
+  adversarial-review pass was needed (there is nothing in the moved body to diverge). Thin
+  `_open_explore_window` delegator keeps all three call sites unchanged. Last builder: the ~7800-line
+  `_open_targeting_setup_window` (incremental cluster extraction).
 - 2026-07-09 — **E13 Stage B (`ResultsWindow`) DONE (blind).** Extracted `_open_results_window`
   (293 lines) into a top-level `ResultsWindow` controller (`src/results_window.py`) via the Stage-A
   recipe. Seven `main()`-captures injected explicitly — including the two the dependency-map flagged as
