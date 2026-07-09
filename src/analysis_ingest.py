@@ -126,9 +126,18 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     gate_group = {int(k): v for k, v in (groups or {}).items() if int(k) in kept_ids}
 
-    return {
+    result = {
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
         "point_spectra": pspec, "gate_group": gate_group,
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
     }
+    # Enforce the data-model alignment invariants at the single analysis choke-point: a misaligned
+    # dataset (rows != #cells, fl length mismatch, point layer referencing a missing cell) REFUSES to
+    # build (DataModelError → the caller shows 'refuse + explain') rather than silently feeding wrong
+    # data into the stats. Cheap O(n) length/subset checks. (Per-point spatial PROVENANCE is computed
+    # on-demand via point_provenance — NOT here — because doing it for every cell at every build is
+    # far too slow; the choke-point only enforces integrity.)
+    from raman_dataset import RamanDataset
+    RamanDataset.from_art(result).validate_or_raise("analysis_ingest")
+    return result

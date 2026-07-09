@@ -70,3 +70,24 @@ def test_backcompat_missing_labels():
 def test_empty():
     prov = pp.build_point_provenance({}, {}, None)
     assert prov["points"] == [] and prov["n_points"] == {} and prov["provenance_complete"] is False
+
+
+def test_provenance_from_cells_recomputes_positions():
+    # A round cell described by a circular OUTLINE + a concentric nucleus. The helper
+    # recomputes point positions from the outline (the same placement acquisition used).
+    H, W, cx, cy, R = 120, 120, 60, 60, 30
+    yy, xx = np.ogrid[:H, :W]
+    labels = np.zeros((H, W), dtype=int)
+    labels[(xx - cx) ** 2 + (yy - cy) ** 2 <= R * R] = 7
+    nucleus = (xx - cx) ** 2 + (yy - cy) ** 2 <= 12 ** 2
+    th = np.linspace(0, 2 * np.pi, 48, endpoint=False)
+    outline = [(cx + R * np.cos(t), cy + R * np.sin(t)) for t in th]
+    cell = {"id": 7, "x": float(cx), "y": float(cy), "outline": outline}
+    point_spectra = {7: {0: np.ones(20), 1: np.ones(20), 2: np.ones(20)}}
+
+    prov = pp.provenance_from_cells(point_spectra, [cell], labels, np.asarray(nucleus))
+    assert prov["n_points"] == {7: 3}
+    assert prov["morphometrics"][7]["elongation"] == pytest.approx(1.0, abs=0.3)
+    p0 = _pt(prov, 7, 0)                    # centre point = interior-most ≈ nucleus centre
+    assert p0["xy"] is not None
+    assert p0["region"] == "nucleus" and p0["r_ella"] < 0.35

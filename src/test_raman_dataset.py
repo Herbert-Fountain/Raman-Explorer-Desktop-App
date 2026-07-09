@@ -180,3 +180,16 @@ def test_validate_flags_misalignment_but_from_art_does_not_raise():
     assert ok2 is False and any("fl" in p for p in problems2)
     # constructing misaligned data must NOT raise (Phase 1 permissive)
     rd.RamanDataset.from_art({"ids": np.array([1, 2, 3]), "xs": np.array([1.0])})
+
+
+def test_validate_or_raise_enforces_and_point_layer_subset():
+    import pytest
+    good = rd.RamanDataset.from_art(_full_art())
+    assert good.validate_or_raise("ctx") is good           # valid → returns self, no raise
+    # a point layer referencing a cell absent from ids is flagged AND raised by the enforcing variant
+    bad = rd.RamanDataset(ids=np.array([1, 2]),
+                          point_spectra={1: {0: np.zeros(3)}, 9: {0: np.zeros(3)}})
+    ok, problems = bad.validate()
+    assert ok is False and any("point_spectra" in p for p in problems)
+    with pytest.raises(rd.DataModelError):
+        bad.validate_or_raise("analysis_ingest")

@@ -23,6 +23,12 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
+class DataModelError(ValueError):
+    """Raised when the analysis dataset violates an alignment/integrity invariant. Enforced at the
+    analysis_ingest choke-point + on session load so a misaligned dataset REFUSES to build (surfaced
+    as 'refuse + explain') instead of silently producing possibly-wrong significant wavenumbers."""
+
+
 @dataclass
 class RamanDataset(MutableMapping):
     ids: object = None            # (N,) obs_names (np.ndarray | None)
@@ -133,4 +139,22 @@ class RamanDataset(MutableMapping):
                 problems.append(f"fl[{name!r}] length {len(v)} != n_obs {n}")
         if set(self.fl) != set(self.fl_cid):
             problems.append(f"fl keys {set(self.fl)} != fl_cid keys {set(self.fl_cid)}")
+        # Point-level layers must reference only cells that exist in `ids` (obs).
+        obs = set(int(c) for c in self.ids) if self.ids is not None else set()
+        for name, d in (("point_spectra", self.point_spectra), ("gate_group", self.gate_group)):
+            if d:
+                stray = set(int(k) for k in d) - obs
+                if stray:
+                    problems.append(f"{name} references {len(stray)} cell id(s) not in ids")
         return (not problems), problems
+
+    def validate_or_raise(self, context=""):
+        """Enforcing variant of :meth:`validate` — raise :class:`DataModelError` naming the exact
+        mismatch if any invariant fails. Normal cardinality (N points/cell, M FL channels) is modeled,
+        not flagged; a failure here means genuine corruption, so the caller refuses to build."""
+        ok, problems = self.validate()
+        if not ok:
+            where = f" ({context})" if context else ""
+            raise DataModelError(
+                f"data-model integrity check failed{where}: " + "; ".join(problems))
+        return self
