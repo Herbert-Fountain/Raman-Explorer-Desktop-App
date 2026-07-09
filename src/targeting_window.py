@@ -1,7 +1,7 @@
 """targeting_window.py — the Targeting Setup mode (full-window) as a controller class (E13, stage D).
 
 `TargetingWindow` is the extracted `napari_explorer.main()._open_targeting_setup_window` — at ~7800
-lines and 213 nested functions + 3 nested classes (`_ScaleBarROI`, `_NucSegSignals`, `_BfLoadSignals`),
+lines and 200+ nested functions + 2 nested classes (`_ScaleBarROI`, `_NucSegSignals`),
 by far the largest builder. It owns the Targeting Setup panel: bright-field load + display, cell/nucleus
 segmentation and manual mask editing, FL channel gating, focal Z-banding, and the WITec point-list
 export.
@@ -2511,9 +2511,6 @@ class TargetingWindow:
             # worker thread behind the busy dialog so the window stays responsive.
             _state["_fl_rotating"] = True
             _show_loading("Rotating fluorescence 90° …")
-            sig = _BfLoadSignals()
-            _state["_fl_rot_sig"] = sig
-
             def _on_done(res):
                 _state["_fl_rotating"] = False
                 _hide_loading()
@@ -2526,22 +2523,13 @@ class TargetingWindow:
                 _refresh_fl_status()
                 _log("Rotated FL 90°.")
 
-            try:
-                sig.done.connect(_on_done, Qt.QueuedConnection)
-            except Exception:
-                sig.done.connect(_on_done)
+            def _rotate_fl():
+                rotated = _flc.rotate_stack(stack, 1)
+                _flc.validate_fl_dims(rotated, bf_hw)
+                return rotated
 
-            def _work():
-                try:
-                    rotated = _flc.rotate_stack(stack, 1)
-                    _flc.validate_fl_dims(rotated, bf_hw)
-                    r = rotated
-                except Exception as e:
-                    r = e
-                sig.done.emit(r)
-
-            import threading
-            threading.Thread(target=_work, daemon=True, name="fl-rotate").start()
+            import qt_worker as _qw
+            _state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
         def _refresh_readouts_indicator():
             cells = _state.get("mosaic_cells") or []
@@ -3717,10 +3705,8 @@ class TargetingWindow:
                 return
             _apply_bf_loaded(res)
 
-        from qtpy.QtCore import QObject as _QObject, Signal as _Signal
-
-        class _BfLoadSignals(_QObject):
-            done = _Signal(object)        # carries the result dict, or an Exception
+        # (BF/FL load + rotate, and session save/load, now run via qt_worker.run_in_thread — the
+        #  hand-rolled _BfLoadSignals carrier is gone. See E9.)
 
         def _load_bf_async(path):
             """Interactive BF load: read the (possibly multi-GB) file on a worker
@@ -5366,9 +5352,6 @@ class TargetingWindow:
             # ---- Write the zip on a worker thread behind the busy dialog ------
             _state["_saving"] = True
             _show_loading(f"Saving {_os.path.basename(path)} …")
-            sig = _BfLoadSignals()           # generic Signal(object) carrier
-            _state["_save_sig"] = sig        # keep a ref so it isn't GC'd mid-save
-
             def _on_done(res):
                 _state["_saving"] = False
                 _hide_loading()
@@ -5378,21 +5361,9 @@ class TargetingWindow:
                 _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
                 _log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
 
-            try:
-                sig.done.connect(_on_done, Qt.QueuedConnection)
-            except Exception:
-                sig.done.connect(_on_done)
-
-            def _work():
-                try:
-                    _write_session_zip(data)
-                    r = None
-                except Exception as e:
-                    r = e
-                sig.done.emit(r)
-
-            import threading
-            threading.Thread(target=_work, daemon=True, name="session-save").start()
+            import qt_worker as _qw
+            _state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
+                lambda: _write_session_zip(data), _on_done, name="session-save")
 
         def _read_session(path):
             """Thin delegator to session_io.read_session (roadmap E6)."""
@@ -5877,9 +5848,6 @@ class TargetingWindow:
                 return
             _state["_restoring"] = True
             _show_loading(f"Opening {_os.path.basename(path)} …")
-            sig = _BfLoadSignals()
-            _state["_restore_sig"] = sig
-
             def _on_done(res):
                 _state["_restoring"] = False
                 _hide_loading()
@@ -5893,19 +5861,9 @@ class TargetingWindow:
                     traceback.print_exc()
                     _log(f"ERROR applying session: {exc}", color="red")
 
-            try:
-                sig.done.connect(_on_done, Qt.QueuedConnection)
-            except Exception:
-                sig.done.connect(_on_done)
-
-            def _work():
-                try:
-                    r = _read_session(path)
-                except Exception as e:
-                    r = e
-                sig.done.emit(r)
-
-            threading.Thread(target=_work, daemon=True, name="session-load").start()
+            import qt_worker as _qw
+            _state["_restore_sig"] = _qw.run_in_thread(
+                lambda: _read_session(path), _on_done, name="session-load")
 
         # Expose to the File-menu wrappers defined in main() scope.
         _targeting_session_ops["save"] = _save_session
