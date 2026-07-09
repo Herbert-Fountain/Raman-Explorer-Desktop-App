@@ -1,0 +1,61 @@
+"""CI regression guard for the two structural metrics the codebase-health audit flagged
+(docs/CODEBASE_HEALTH.md, 'scale with grace'): the longest function length and the
+`_state[` / `art[` string-key subscript count. Both must trend DOWN as the god-methods are
+decomposed (Phase B) and the stringly-typed dict is typed — this test fails if either RISES
+above the current ceiling, so neither can silently regrow.
+
+**Ratchet the baselines DOWN as work lands; never raise them without a deliberate reason.**
+"""
+import re
+import glob
+import os
+
+HERE = os.path.dirname(__file__)
+
+# --- baselines (2026-07-09) ---------------------------------------------------------------
+MAX_FN_LINES = 7279        # targeting_window.open() — the god-method being decomposed (Phase B)
+MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
+
+
+def _src_modules():
+    return [p for p in glob.glob(os.path.join(HERE, "*.py"))
+            if not os.path.basename(p).startswith(("test_", "_smoke", "conftest"))]
+
+
+def _longest_fn(path):
+    """(span_in_lines, 'file:name') of the longest function — a ``def`` to the first following
+    non-blank, non-comment line indented at or below the ``def``."""
+    lines = open(path, encoding="utf-8").read().split("\n")
+    best = (0, None)
+    for i, l in enumerate(lines):
+        m = re.match(r"^(\s*)def (\w+)", l)
+        if not m:
+            continue
+        indent = len(m.group(1))
+        j = i + 1
+        while j < len(lines):
+            s = lines[j]
+            if s.strip() and not s.strip().startswith("#") and \
+               len(re.match(r"^(\s*)", s).group(1)) <= indent:
+                break
+            j += 1
+        if j - i > best[0]:
+            best = (j - i, os.path.basename(path) + ":" + m.group(2))
+    return best
+
+
+def test_longest_function_does_not_grow():
+    worst = max((_longest_fn(p) for p in _src_modules()), key=lambda t: t[0])
+    assert worst[0] <= MAX_FN_LINES, (
+        f"Longest function grew to {worst[0]} lines ({worst[1]}); ceiling is {MAX_FN_LINES}. "
+        "Decompose it — or, if the growth is deliberate, lower/raise MAX_FN_LINES here on purpose.")
+
+
+def test_stringly_subscripts_do_not_grow():
+    total = 0
+    for p in _src_modules():
+        txt = open(p, encoding="utf-8").read()
+        total += len(re.findall(r"\b_state\[", txt)) + len(re.findall(r"\bart\[", txt))
+    assert total <= MAX_SUBSCRIPTS, (
+        f"`_state[`/`art[` subscripts grew to {total}; ceiling is {MAX_SUBSCRIPTS}. Migrate to "
+        "typed accessors — or adjust MAX_SUBSCRIPTS here on purpose.")
