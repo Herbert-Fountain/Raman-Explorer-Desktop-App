@@ -815,14 +815,22 @@ to the audit's extraction units.
   collected it). Also rewrote `napari_explorer.py`'s stale "Phase 1 / replaces cell_explorer.py" module
   docstring to describe the current four-mode app. *(The 2 remaining `_smoke_*` scripts — focal_bands_ui,
   register — don't depend on cell_explorer and are left as standalone dev tooling.)*
-- [ ] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — isolate or remove. *(Note:
-  `overlay.py` + `register_landmarks.py`'s `do_fit_and_save` are the ONLY callers of
-  `registration.warp_image_into_target_frame`, and they build the `Similarity` with
-  `source_size=(W, H)` to match warp's `(W, H)` unpacking — self-consistent, NOT a live-app bug (the
-  desktop app never calls warp). If these CLIs are kept rather than deleted, normalize the whole
-  ecosystem to the module-standard `(H, W)` in one change — never "fix" `warp` in isolation, which
-  would break them. Investigated 2026-07-08.)*
-- [ ] **`stitch_montage.py` (975)** — split into parse / plan / write / blend once touched.
+- [x] **Unused CLIs** (`ingest.py`, `overlay.py`, `render_bands.py`) — **ISOLATED** *(2026-07-09,
+  Herb-approved)*: moved `src/` → `tools/` (they're the original **offline area-scan pipeline** — parse
+  WITEC map CSV → interim → band-image/overlay figures, all keyed by the old `map_id`/`data/processed/
+  <map_id>` layout, superseded by the current targeted-acquisition session app; imported by no live
+  module or test). Kept (not deleted) as still-runnable scientific tooling — their `sys.path` was
+  repointed to `../src` and each verified with `--help` (import chain + argparse resolve from the new
+  location). Chose isolate over remove per "ask before destructive steps". *Warp nuance left AS-IS:*
+  `overlay.py` (now in tools/) + `register_landmarks.py`'s `do_fit_and_save` remain the only
+  `warp_image_into_target_frame` callers, keeping the self-consistent `source_size=(W, H)` convention;
+  NOT normalizing warp to `(H, W)` — it is a latent, harmless, self-consistent choice the live app never
+  hits, and "fixing" warp in isolation would break those two callers (investigated 2026-07-08).
+- [~] **`stitch_montage.py` (975)** — **NOT dead; left in place** *(2026-07-09)*. It is a LIVE dependency
+  (`segment_mosaic.py`, `session_io.py`, `targeting_window.py` all import it: `imap_ordered` +
+  tile-reader helpers). The "split into parse / plan / write / blend" is a *maintainability* refactor to
+  do **when the file is next touched for a real change** — declined as speculative here (no concrete need,
+  and rewriting 975 lines of working live code on spec is the fragile-not-robust choice).
 
 ---
 
@@ -885,6 +893,15 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 ---
 
 ## 8. Progress log (append-only — newest first)
+
+- 2026-07-09 — **Phase 9 (cont.) — isolated the 3 unused area-scan CLIs to `tools/`; left the live
+  `stitch_montage.py` alone.** `ingest.py`/`overlay.py`/`render_bands.py` are the original offline
+  area-scan figure pipeline (map_id-keyed, superseded by the session app, imported by nothing) — moved
+  `src/`→`tools/` with `sys.path` repointed to `../src`, each `--help`-verified; kept as runnable tooling
+  rather than deleted (ask-before-destructive). Warp `(W,H)` convention left as-is (self-consistent,
+  live app never calls warp). `stitch_montage.py` is a LIVE import (segment_mosaic/session_io/
+  targeting_window) — not dead; its "split once touched" refactor declined as speculative. This closes
+  the actionable Phase-9 dead-code items; remaining Phase-9 is documentation (the Help rewrite, spawned).
 
 - 2026-07-09 — **Phase 9 (partial) — DELETED the Setup/Analysis hidden modes + the entire legacy
   napari-canvas Setup UI body + the `artifacts`/`map_id` data model (−2,211 lines).** Herb approved
