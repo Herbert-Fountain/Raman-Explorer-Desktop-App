@@ -127,6 +127,25 @@ def landmark_hull(landmarks):
     return convex_hull_polygon(pix)
 
 
+def cells_inside_hull(cells, hull, fac=1.0):
+    """Filter ``cells`` (each a dict with pixel centroid ``x``, ``y``) to those whose overview-space
+    centroid ``(x/fac, y/fac)`` lies inside the convex-hull polygon ``hull`` — the "no targets beyond
+    the outer landmarks" export rule (targets outside the fiducial hull would extrapolate the fit, so
+    they are discarded). Returns ``(kept_cells, n_outside)``. ``hull is None`` or no cells -> all
+    kept, 0 outside. ``fac`` is the overview downsample factor so the centroids live in the same
+    space as the hull (which is built from ``_corner_pts()``).
+
+    Extracted from the two identical inline copies in napari_explorer.main() (roadmap E1b)."""
+    cells = list(cells or [])
+    if hull is None or not cells:
+        return cells, 0
+    from matplotlib.path import Path as _Path
+    hp = _Path([(float(v[0]), float(v[1])) for v in hull])
+    ins = hp.contains_points(np.array([[c["x"] / fac, c["y"] / fac] for c in cells], dtype=float))
+    kept = [c for c, ok in zip(cells, ins) if ok]
+    return kept, int((~ins).sum())
+
+
 def sanitize_landmarks(raw):
     """Coerce a loaded/serialized landmark list into the canonical shape (label
     str, pixel [x,y]|None, stage [x,y]|None), dropping malformed entries. Used

@@ -175,3 +175,44 @@ def test_landmark_xyz_arrays_shapes_and_order():
     assert xy.shape == (2, 2) and z.shape == (2,)
     np.testing.assert_allclose(xy, [[10, 20], [30, 40]])
     np.testing.assert_allclose(z, [5.0, 6.0])
+
+
+# ---- cells_inside_hull: the export "no targets beyond the fiducials" filter (E1b) ----
+
+def _cell(cid, x, y):
+    return {"id": cid, "x": float(x), "y": float(y)}
+
+
+def test_cells_inside_hull_filters_by_centroid():
+    hull = [[0, 0], [10, 0], [10, 10], [0, 10]]
+    cells = [_cell(1, 5, 5), _cell(2, 15, 5), _cell(3, 2, 8), _cell(4, 20, 20)]
+    kept, n_out = lm.cells_inside_hull(cells, hull, fac=1.0)
+    assert [c["id"] for c in kept] == [1, 3]       # inside: (5,5), (2,8)
+    assert n_out == 2                              # (15,5), (20,20) outside
+
+
+def test_cells_inside_hull_respects_fac():
+    hull = [[0, 0], [10, 0], [10, 10], [0, 10]]
+    cells = [_cell(1, 10, 10)]                      # /fac=2 -> (5,5), inside
+    kept, n_out = lm.cells_inside_hull(cells, hull, fac=2.0)
+    assert [c["id"] for c in kept] == [1] and n_out == 0
+
+
+def test_cells_inside_hull_none_hull_and_empty():
+    cells = [_cell(1, 5, 5), _cell(2, 99, 99)]
+    kept, n_out = lm.cells_inside_hull(cells, None, fac=1.0)
+    assert kept == cells and n_out == 0            # no hull -> all kept, none dropped
+    assert lm.cells_inside_hull([], [[0, 0], [1, 0], [1, 1]], fac=1.0) == ([], 0)
+
+
+def test_cells_inside_hull_matches_closure_formula():
+    # behaviour-lock vs the inlined napari closures: contains_points on [x/fac, y/fac]
+    from matplotlib.path import Path as _Path
+    hull = [[0, 0], [20, 0], [20, 20], [0, 20]]
+    fac = 4.0
+    cells = [_cell(i, x, y) for i, (x, y) in enumerate([(4, 4), (80, 4), (40, 40), (10, 70)])]
+    hp = _Path([(float(v[0]), float(v[1])) for v in hull])
+    ins = hp.contains_points(np.array([[c["x"] / fac, c["y"] / fac] for c in cells], dtype=float))
+    kept, n_out = lm.cells_inside_hull(cells, hull, fac=fac)
+    assert [c["id"] for c in kept] == [c["id"] for c, ok in zip(cells, ins) if ok]
+    assert n_out == int((~ins).sum())
