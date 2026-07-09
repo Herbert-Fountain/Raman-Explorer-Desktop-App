@@ -125,6 +125,24 @@ from crash_logging import (install_crash_logging as _install_crash_logging,
 _CAPTURE_READY = None
 
 
+def hide_in_capture(widget):
+    """Flag a transient top-level window (splash, ``QProgressDialog``) ``WA_DontShowOnScreen`` when
+    running under the headless GUI-capture harness, so it paints invisibly instead of flashing on the
+    user's real screen. A no-op in normal interactive runs.
+
+    ``WA_DontShowOnScreen`` does NOT inherit from a parent window, so even a dialog parented to the
+    (already-hidden) main window is its own native top-level and must be flagged individually — which
+    is why the busy/progress dialogs leaked onto the screen during captures while the main window did
+    not. Best-effort; never raises."""
+    if _CAPTURE_READY is None:
+        return
+    try:
+        from qtpy.QtCore import Qt as _Qt_hc
+        widget.setAttribute(_Qt_hc.WA_DontShowOnScreen, True)
+    except Exception:
+        pass
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.

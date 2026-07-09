@@ -1790,6 +1790,8 @@ class ExploreWindow:
                         dlg.setWindowModality(_QtEx.WindowModality.ApplicationModal)
                     except Exception:
                         pass
+                    import napari_explorer as _ne_cap
+                    _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
                     _build_busy["dlg"] = dlg
                 dlg.setLabelText(msg); dlg.show(); dlg.raise_()
                 _QApp.processEvents()         # paint it before the worker starts

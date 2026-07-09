@@ -2159,6 +2159,8 @@ class TargetingWindow:
             dlg.setAutoClose(False)
             dlg.setAutoReset(False)
             dlg.setValue(0)
+            import napari_explorer as _ne_cap
+            _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
 
             sig = _NucSegSignals()
             _state["_nuc_seg_sig"] = sig     # keep a ref so it isn't GC'd
@@ -3601,6 +3603,8 @@ class TargetingWindow:
                         dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
                     except Exception:
                         pass
+                    import napari_explorer as _ne_cap
+                    _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
                     _state["_load_dlg"] = dlg
                 dlg.setLabelText(msg)
                 dlg.show(); dlg.raise_()
@@ -4477,6 +4481,8 @@ class TargetingWindow:
             dlg = _QPD2("Loading Cellpose model…",
                         "Cancel", 0, 0, central)
             dlg.setMinimumDuration(0); dlg.setValue(0)
+            import napari_explorer as _ne_cap
+            _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
             t0 = _t.time()
 
             def _fmt_dur(s):
