@@ -1,0 +1,7 @@
+QScrollArea [1709x986]
+  QWidget#qt_scrollarea_viewport [1695x984]
+    QLabel [1695x2834]  = {'text': '\n        <h2>Raman Cell Explorer &mdash; Help</h2>\n\n        <h3>What this app is</h3>\n        <p><b>Raman Cell Explorer<…'}
+  QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+    QScrollBar [100x15]
+  QWidget#qt_scrollarea_vcontainer [12x984]
+    QScrollBar [12x984]

@@ -1,0 +1,138 @@
+QWidget [1709x986]
+  QSplitter [1709x986]
+    QWidget [820x986]
+      QTabWidget [820x986]
+        QStackedWidget#qt_tabwidget_stackedwidget [818x961]
+          QWidget [640x480] (hidden)
+            QWidget [622x26]
+              QLabel [65x26]  = {'text': 'Group by:'}
+              QComboBox [74x26]  = {'current': 'Named groups', 'items': ['Named groups']}
+                QFrame [100x30] (hidden)
+              QLabel [46x26]  = {'text': 'A (ref):'}
+              QComboBox [74x26]  = {'current': '', 'items': []}
+                QFrame [100x30] (hidden)
+              QLabel [19x26]  = {'text': 'B:'}
+              QComboBox [74x26]  = {'current': '', 'items': []}
+                QFrame [100x30] (hidden)
+              QComboBox [74x26]  = {'current': 'Max-stat FWER', 'items': ['Max-stat FWER', 'Permutation-FDR', 'Raw p']}
+                QFrame [100x30] (hidden)
+              QSpinBox [90x24]  = {'value': 5000}
+                QLineEdit#qt_spinbox_lineedit [30x22]  = {'text': 'N=5000', 'placeholder': ''}
+              QDoubleSpinBox [90x24]  = {'value': 0.05}
+                QLineEdit#qt_spinbox_lineedit [30x22]  = {'text': 'α=0.050', 'placeholder': ''}
+            QWidget [622x28]
+              QCheckBox [254x20]  = {'text': 'Sensitivity across preprocessing variants', 'checked': False}
+              QPushButton [130x26]  = {'text': 'Run permutation test'}
+              QPushButton [132x28]  = {'text': 'Save result → session'}
+            PlotWidget [622x109]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [620x107]
+            PlotWidget [622x108]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [620x106]
+            PlotWidget [622x109]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [620x107]
+            QLabel [622x26]  = {'text': '<span style="color:#2ca02c; font-size:15px;">●</span> significant increase&nbsp;&nbsp;&nbsp;<span style="color:#d62728; …'}
+            QLabel [622x20]  = {'text': 'Pick two groups and press Run.'}
+            QGroupBox [640x480] (hidden)
+              QLabel [620x459]
+          QWidget [640x480] (hidden)
+            QWidget [622x26]
+              QLabel [83x26]  = {'text': 'Sort rows by:'}
+              QComboBox [187x26]  = {'current': 'Acquisition order', 'items': ['Acquisition order', 'Fluorescence: Live&Dead']}
+                QFrame [100x30] (hidden)
+              QLabel [640x480] (hidden)
+              QPushButton [640x480] (hidden)  = {'text': 'Flip ↕'}
+              QPushButton [39x26]  = {'text': 'Reset'}
+              QLabel [234x26]  = {'text': '2044 cells · unsorted (acquisition order)'}
+            GraphicsLayoutWidget [622x430]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [620x428]
+          QTabWidget [640x480] (hidden)
+            QStackedWidget#qt_tabwidget_stackedwidget [100x30]
+              QWidget [640x480] (hidden)
+                QLabel [622x462]  = {'text': 'Click to load t-SNE…'}
+              QWidget [640x480] (hidden)
+                QLabel [622x462]  = {'text': 'Click to load UMAP…'}
+              QWidget [98x28]
+                QWidget [80x10]
+            QTabBar#qt_tabwidget_tabbar [100x30]
+              QToolButton#ScrollLeftButton [20x30]  = {'text': ''}
+              QToolButton#ScrollRightButton [20x30]  = {'text': ''}
+          QWidget [816x959]
+            QLabel [798x20]  = {'text': 'No named groups yet — gate + name some cells in Explore.'}
+            QWidget [798x26]
+              QLabel [32x26]  = {'text': 'Ask:'}
+              QComboBox [184x26]  = {'current': 'Compare two groups', 'items': ['Compare two groups', 'Correlate with a variable', 'Nuclear vs cytoplasm']}
+                QFrame [100x30] (hidden)
+            QWidget [798x26]
+              QLabel [20x26]  = {'text': 'A:'}
+              QComboBox [88x26]  = {'current': '', 'items': []}
+                QFrame [100x30] (hidden)
+              QLabel [19x26]  = {'text': 'B:'}
+              QComboBox [88x26]  = {'current': '', 'items': []}
+                QFrame [100x30] (hidden)
+            QWidget [640x480] (hidden)
+              QLabel [22x480]  = {'text': 'As'}
+              QComboBox [187x26]  = {'current': 'Fluorescence: Live&Dead', 'items': ['Fluorescence: Live&Dead', 'Cell Area', 'Band A mean', 'Band B mean']}
+                QFrame [100x30] (hidden)
+              QComboBox [155x26]  = {'current': 'increases', 'items': ['increases', 'decreases', 'changes either way']}
+                QFrame [100x30] (hidden)
+              QLabel [123x480]  = {'text': ', the Raman signal…'}
+            QWidget [798x28]
+              QSpinBox [170x24]  = {'value': 5000}
+                QLineEdit#qt_spinbox_lineedit [110x22]  = {'text': 'N=5000', 'placeholder': ''}
+              QDoubleSpinBox [170x24]  = {'value': 0.05}
+                QLineEdit#qt_spinbox_lineedit [110x22]  = {'text': 'α=0.050', 'placeholder': ''}
+              QComboBox [143x26]  = {'current': 'Max-stat FWER', 'items': ['Max-stat FWER', 'Permutation-FDR', 'Raw p']}
+                QFrame [100x30] (hidden)
+              QPushButton [31x26]  = {'text': 'Run'}
+              QPushButton [97x28]  = {'text': 'Save → session'}
+            QLabel [798x21]
+            QLabel [798x20]  = {'text': 'Pick two groups and press Run.'}
+            PlotWidget [798x232]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [796x230]
+            PlotWidget [798x233]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [796x231]
+            PlotWidget [798x232]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QWidget [796x230]
+            QLabel [798x26]  = {'text': '<span style="color:#2ca02c; font-size:15px;">●</span> significant increase&nbsp;&nbsp;&nbsp;<span style="color:#d62728; …'}
+            QLabel [798x17]
+            QGroupBox [640x480] (hidden)
+              QLabel [620x459]
+        QTabBar#qt_tabwidget_tabbar [240x23]
+          QToolButton#ScrollLeftButton [20x30] (hidden)  = {'text': ''}
+          QToolButton#ScrollRightButton [20x30] (hidden)  = {'text': ''}
+    PlotWidget [884x986]
+      QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+        QScrollBar [100x15]
+      QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+        QScrollBar [15x30]
+      QWidget [882x984]
+    QSplitterHandle#qt_splithandle_ [100x30] (hidden)
+    QSplitterHandle#qt_splithandle_ [5x986]
