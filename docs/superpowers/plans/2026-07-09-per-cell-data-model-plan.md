@@ -16,11 +16,11 @@ step; refuse-and-explain over silent failure. Tick `[ ]` → `[x]` as items land
   position, calibrated before every acquisition — so capture that as `xy` (source of truth). Keep the
   planned `cell_sampling` position only as a labeled degenerate fallback (`pos_source = measured |
   planned`) for the rare case a measured position is missing.
-- [ ] **Create `src/cell_geometry.py`** (Qt-free) + `src/test_cell_geometry.py` skeletons.
+- [x] **Create `src/cell_geometry.py`** (Qt-free) + `src/test_cell_geometry.py`. *(2026-07-09 · 1f4f7a0)*
 
 ## Phase A — the data model *(first build: model + provenance + derived scalars, per Herb)*
 
-- [ ] **A1 · Pure geometry functions in `cell_geometry.py`** (numpy only, unit-tested with planted refs):
+- [x] **A1 · Pure geometry functions in `cell_geometry.py`** *(2026-07-09 · 1f4f7a0 · 8 planted-geometry tests; suite 580→588)* (numpy only, unit-tested with planted refs):
   - `radial_ella(point_xy, nucleus_centroid, cell_mask) -> (d1, d2, r_ella)` — ELLA `d′₁ = d1/(d1+d2)`.
   - `medial_axis_coords(point_xy, cell_mask) -> (s_axial, t_lateral)` — arc-length + signed lateral offset
     from the cell skeleton; reuse `cell_sampling`'s skeleton/medial-axis + distance-transform machinery.
