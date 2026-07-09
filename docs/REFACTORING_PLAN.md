@@ -7,6 +7,11 @@
 > Created 2026-07-07. Grounded in a six-agent architectural audit + two adversarial perspective
 > re-maps (skeptical developer; big-data/analysis-systems) + confirmed industry standards
 > (sources in the appendix). Evidence lives in `src/napari_explorer.py` and the sibling modules.
+>
+> **⤷ See also `docs/CODEBASE_HEALTH.md`** (2026-07-09) — the post-refactor health audit + the
+> actionable P0–P3 checklist. Headline: the E-series seams are real, but the god-file was *relocated*
+> into three god-methods, not eliminated; do **P0** (enforce `validate()` + adopt logging) before new
+> features on the spectra/gating/segmentation/ingest paths.
 
 ---
 

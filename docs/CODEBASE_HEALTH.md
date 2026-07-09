@@ -1,0 +1,181 @@
+# Codebase Health & Scaling Roadmap
+
+**Audit date:** 2026-07-09 · **Branch:** `witec-com-acquisition-driver` · **Method:** 6-lens code
+audit graded on file:line evidence across 68 source modules.
+
+This document is the actionable companion to `docs/REFACTORING_PLAN.md`. That plan tracked the E1–E18
+refactor (largely done) + the Phase-9 dead-code deletion (done). This one tracks what the audit found
+was **not** finished and the order in which to fix it so the project can scale without a fourth god-file.
+
+**How to use:** tick `[ ]` → `[x]` as items land; add a one-line dated note under the item. Do **P0
+before any feature that touches spectra, gating, segmentation, or ingest.** Effort = S/M/L/XL;
+payoff = low / medium / high / transformative.
+
+---
+
+## Snapshot (2026-07-09)
+
+| Metric | Value | Read |
+|---|---:|---|
+| Total tracked Python | **33,917** lines | 24,063 src · 8,044 tests · 589 tools |
+| Non-test code in 3 files | **53%** | `targeting_window` 7,329 · `napari_explorer` 3,400 · `explore_window` 2,078 |
+| Real methods in the 7,329-line file | **2** | `open()` is ~7,277 lines / ~219 nested closures |
+| Tests passing | **580** (20 skipped) | skips need GL + a private session bundle |
+| God-file unit coverage | **~1%** | `targeting_window.py` = 7,329 code : 90 test lines |
+| Silent-failure swallows | **~95** `except: pass` | + 182 `print()`; `app_logging` built, **0 adopters** |
+| `art[` / `_state[` string-key subscripts | **~528** | the stringly-typed god-dict surface |
+| `RamanDataset.validate()` call sites | **0** | invariant is defined but never enforced |
+
+---
+
+## Overall verdict — refactor status: **HALF-DONE**
+
+It works, it's green, and the **scientific core is genuinely strong**. But the refactor's headline goal —
+kill the god-file — was *renamed, not achieved*: the one ~16k-line module became **three** god-modules
+whose `open()`/`main()` bodies are thousand-line stacks of nested closures, moved "verbatim." The
+strangler **seams** (typed `AppState`, `RamanDataset`, hardened `session_io`, the GUI-golden harness) are
+real and well-built; the **decomposition** they were meant to enable never landed. It is not yet robust,
+and it will not yet scale — but it is on a recoverable path, and the fix order is clear.
+
+**Single biggest issue:** science-affecting code (FL gating, band export, ingest alignment) sits in
+untested closures behind silent error handling, so a future edit can produce confidently-wrong
+significant wavenumbers with no error and no log.
+
+---
+
+## Genuine strengths — preserve these, do NOT re-solve
+
+- **Publication-grade statistics (the crown jewel).** `group_stats.py` / `correlation.py` recognize that
+  L2 normalization breaks the BH-PRDS assumption and compute **max-statistic FWER + permutation-FDR** from
+  the same null; exact empirical `p = (count+1)/(N+1)`; shared-seed sensitivity so only preprocessing (not
+  RNG) moves the answer. More careful than most published single-cell code. **Keep exactly.**
+- **Clean, acyclic layering.** Only `napari_explorer` imports the three windows; no window imports another
+  or a pure-analysis module. Genuine Qt-free testable seams exist (`group_stats`, `correlation`,
+  `preprocess`, `cells`, `analysis_ingest`, `raman_dataset`).
+- **Well-designed strangler seams.** `AppState(MutableMapping)` routes keys onto typed dataclasses while
+  legacy accesses keep working; `RamanDataset` has a lossless `from_art`/`as_art`; `session_io` is
+  content-hashed, incremental, atomic-replace, schema-versioned.
+- **Behavioral (not tautological) tests on the pure modules.** Planted-signal tests that fire only where
+  the effect was injected; hand-computed references; seed-determinism; a 14-case `central_swapper` suite.
+- **Real, profiled performance work on the interactive hot paths.** Generation-based supersede/coalesce on
+  the band-build worker, brush cache (6.7ms→0.08ms), debounced band-drag redraws, capped gigapixel
+  overview, memmap mosaic canvas, disk-cached seeded embeddings.
+- **Reproducibility discipline.** Provenance stamps (git short-commit + preprocessing params + timestamp),
+  `random_state=42`, a reasoned `requirements.txt`, and a dated research notebook feeding paper methods.
+
+---
+
+## The five biggest risks (ranked by consequence to the science)
+
+1. **Decomposition never happened.** Three god-functions remain (`targeting_window.open()` ~7,277 lines /
+   219 closures; `explore_window.open()` ~70; `napari_explorer.main()` ~46). Closures share one mutable
+   scope, so any edit can silently affect 200+ siblings — untestable, unsafe to extend.
+2. **Failures are silent, in an app where silence means wrong science.** ~95 `except: pass`
+   (targeting 44 / napari 40 / explore 11); `app_logging` built with 0 adopters; 182 prints.
+3. **Integrity invariants checkable but never enforced.** `RamanDataset.validate()` (row-alignment +
+   FL key-equality) is never called; FL isn't re-keyed by cell id. A misaligned `art` flows into the
+   permutation tests + gating → confidently-wrong significant bands.
+4. **No regression net on the science-affecting code.** The two biggest modules (9,407 lines, 39%) have
+   only smoke tests asserting the constructor stored its args; the GUI golden **skips by default** (needs
+   an env var + private session) with one interaction scenario. A fresh clone / CI exercises ~zero UI behavior.
+5. **Scaling ceiling contradicts the ML/scaling rationale.** 100% eager float64 in RAM; per-point spectra
+   are a dict of millions of tiny arrays; permutation + PCA + sensitivity run synchronously on the UI
+   thread; the `RamanDataset` seam is cosmetic (2 `from_art` sites, no lazy backing).
+
+---
+
+## The checklist
+
+### P0 — loud failure + integrity net *(do this before any new feature on spectra/gating/segmentation/ingest)*
+
+- [ ] **Enforce `RamanDataset.validate()` at the `analysis_ingest` choke-point and on session load; land the
+  deferred FL re-keying by cell id.** *(M · transformative)* Raise/log-loud when X-rows ≠ n_obs ≠ len(FL);
+  make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
+- [ ] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
+  `log.warning(..., exc_info=True)`; prioritize data-load, segmentation, and session-restore paths.
+- [ ] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
+  *(L · high)* Targets: `cluster_spots(coords, method, k) -> labels, silhouette`; the inline PCA; the FL-gate
+  threshold math; band-export cell selection; exclusion→ingest. Doubles as the first decomposition beachhead.
+- [ ] **Commit a tiny synthetic session fixture (a few cells, downsampled images) + wire `RAMAN_GUI_GOLDEN`
+  into CI; add 2–3 interaction scenarios pinning downstream values.** *(M · high)* e.g. gate slider →
+  selection count; segment → exclude → ingest count. Today the safety net runs only on Herb's machine.
+
+### P1 — responsiveness + decomposition beachheads
+
+- [ ] **Move `permutation_test` + PCA + sensitivity onto the `run_in_thread`/`qt_worker` pattern with
+  progress + cancel; vectorize the null in blocks.** *(M · high)* A Group-Stats click currently fires 2–3
+  full tests on the UI thread. Replace the 10k-iteration Python loop with a `(block, n_cells)` label matrix.
+- [ ] **Convert the largest self-contained closures to real methods on the controller class.** *(XL · high)*
+  Start with `_run_cellpose_setup` (~467 L), `_save_session` (~275 L), `_on_run` (~371 L): promote shared
+  closure locals to instance attributes, delegate serialization to `session_io` and masks to segmentation,
+  keep only layer wiring inline. Do it behind the golden harness, cluster by cluster.
+- [ ] **Make `X` float32 at the ingest boundary; fix the full-image float64 centroid-weight allocation.**
+  *(S · high)* Replace `np.ones(labels.shape)` (in `analysis_ingest` + `explore_window`) with a
+  bincount/regionprops centroid; batch per-point preprocessing into one `transform()` over a concatenated
+  `(sumK, n_wn)` array.
+
+### P2 — scaling foundation *(don't repeat the god-file)*
+
+- [ ] **Migrate the `RamanDataset` endpoint to `anndata.AnnData`; persist sessions as `.h5ad`/zarr
+  backed-mode.** *(XL · transformative)* `X`=preprocessed, `layers['raw']`, `var`=wavenumbers,
+  `obs`=ids/xs/ys/area/gate, `obsm['X_umap','X_pca']`, `uns`=provenance. Keep `from_art`/`as_art` as the
+  adapter during migration. Then 10× cells is a backing-store swap, not a rewrite.
+- [ ] **Store per-point spectra as one contiguous `(P, n_wn)` float32 array + an int row→cell index
+  (CSR-style), with a thin dict-view accessor for legacy call sites.** *(L · high)*
+- [ ] **Parallelize the per-row arPLS baseline/despike with joblib (already a dependency); vectorize the
+  despike modified-z across the full matrix.** *(M · medium)*
+- [ ] **Add `pyproject.toml`; make `src/` a real installable package (`__init__.py`, intra-package
+  imports); drop the `sys.path` shim; pin resolved numpy/scipy/sklearn/pybaselines/umap versions in every
+  provenance stamp.** *(M · medium)*
+
+### P3 — debt burn-down + hardening
+
+- [ ] **Treat `AppState._extra` as a burn-down list.** *(L · medium)* Migrate landmarks/stitch/FL-runtime/
+  display scalars into typed sub-objects; convert their call sites off string keys.
+- [ ] **Replace the ops-dict registries (8–12 by-reference injected mutables) with small typed protocol
+  objects per capability; make absent producers raise/log instead of silently no-op.** *(L · medium)*
+- [ ] **Fingerprint the full spectra array (not shape + first 512 bytes) in `embedding_cache`; evict stale
+  fingerprints; add a landmark/subsample path for UMAP/t-SNE + scatter decimation above ~50k points.**
+  *(M · medium)*
+- [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
+  coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
+
+---
+
+## Scaling with grace — the "don't repeat the mistake" answer
+
+The god-functions regrew for one reason: **compute is entangled with widget code.** Three moves, in order,
+prevent a fourth:
+
+1. **Push all science out of the view.** Every KMeans/PCA/preprocess/permutation call lives in a pure,
+   Qt-free module, invoked from thin signal/slot code. If a window can't compute, it can't grow into a god-method.
+2. **Adopt the field-standard data model.** AnnData behind the existing seam + zarr/h5ad backed mode, with
+   `validate()` enforced at construction. When cells grow 10–100×, swap the backing store, not the analysis code.
+3. **Decompose for real, then instrument the discipline.** Closure bodies → methods; shared locals →
+   instance attributes; cluster by cluster behind the golden.
+
+**Track two numbers as CI regression metrics** so neither the stringly-typed dict nor the mega-function can
+quietly return:
+- the `art[` / `_state[` string-key subscript count (**~528 today** → should trend down), and
+- the longest-function length in `src/` (the god-methods → should trend down).
+
+A red build on either is the guardrail the first refactor didn't have.
+
+---
+
+## Add features now, or not?
+
+**Fix P0 first** (enforce `validate()` + adopt logging) before anything that touches spectra, gating,
+segmentation, or ingest — on those paths a new feature can produce confidently-wrong significant
+wavenumbers with no error and no log, the worst failure mode for this app and squarely against
+"robust over fast." A feature that lives entirely inside an already-tested pure module (a new statistic,
+a new plot over existing `art`) is safe to add today. Anything that edits one of the three god-functions
+should wait for the P0 net — the byte-identity proofs from the refactor give **zero** protection against
+new edits.
+
+---
+
+## Progress log (append-only — newest first)
+
+- 2026-07-09 — Document created from the 6-lens codebase-health audit. Nothing ticked yet; P0 is the
+  recommended next work.
