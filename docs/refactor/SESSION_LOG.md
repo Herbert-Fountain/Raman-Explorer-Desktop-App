@@ -1794,3 +1794,29 @@ golden 27. Notebook entry (acq params = acquisition-critical).
   are now both unblocked; sequence after the `_export_remaining` fix.
 - **DUAL REVIEW:** this fix + the fixture commit form an "acquisition-correctness" mini-cluster; review after
   the `_export_remaining` fix.
+
+## 2026-07-10 — BUG FIX: _export_remaining re-exported measured cells (stale cell_ regex, sibling)
+
+**Landed:** `pointlist_results.remaining_point_list_rows` (canonical parse); `_export_remaining` rewired.
+3 real-fixture tests. open() 3,326→3,325; MAX_FN_LINES 3327→3326; subscripts 437 (flat). Suite 788→791;
+golden 27. RESEARCH_NOTEBOOK entry (writes acquisition targets).
+
+**Struggles / surprises:**
+- The identical stale-regex bug logged last increment. On `c{id}_p{k}` point lists the filter matched
+  nothing → dropped nothing → "export remaining" re-exported ALL points (including measured). A real
+  acquisition would re-visit already-done cells. Same canonical-parser fix.
+- Extracted a pure generator (`remaining_point_list_rows`) so the FILTER is testable without the QFileDialog
+  — same pattern as the scan-coverage fix's helpers. Tested on the real fixture + control + all-kept.
+- **Grep found a THIRD stale instance:** `explore_window._parse_scan:568` (`_re.search(r"cell[_]?0*(\d+)")`).
+  It's the pilot AREA-scan parser, already carrying a REMOVE-LATER marker (superseded by banded results).
+  Same bug class, but the right move is a delete-or-fix decision, not a blind repair — logged, not touched.
+
+**Risks / left open:**
+- **`explore_window._parse_scan` stale regex** — decide next: verify it's truly dead (the REMOVE-LATER note
+  says the pilot scan pipeline is superseded) → DELETE per the mission's dead-code rule; else fix it with the
+  canonical parser. Its top-of-explore-depgraph rank was already flagged as REMOVE-LATER.
+- The acquisition parse-bug pair (scan-coverage + export-remaining) is now fixed; a coverage golden driving
+  the scan-load with the fixture, and the `_apply_scan_from_path`/`_export_remaining` → method conversions,
+  are the unblocked follow-ups.
+- **DUAL REVIEW due:** the fixture commit + the two parse fixes form an "acquisition-correctness" cluster —
+  review after the _parse_scan decision.

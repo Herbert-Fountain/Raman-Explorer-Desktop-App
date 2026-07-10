@@ -179,6 +179,32 @@ def point_list_cell_ids(path) -> set:
     return out
 
 
+def remaining_point_list_rows(path, measured_ids):
+    """Yield the rows of a WITec point-list CSV whose cell is NOT already measured — the "export
+    remaining targets" filter. A row is dropped only if its name parses to a *cell* whose id is in
+    ``measured_ids``; blanks and rows that don't parse are kept (they are not measured cells).
+
+    Uses the canonical :func:`parse_point_name`, so it drops the right rows for the current
+    ``c{cid}_p{k}`` export naming as well as legacy ``cell_{nnnn}``. The previous inline
+    ``cell[_]?0*(\\d+)`` filter matched neither the ``c{cid}_p{k}`` names this app exports nor them after
+    a group prefix, so it never dropped anything and "export remaining" re-exported already-measured
+    points.
+    """
+    import csv as _csv
+    measured = set(int(m) for m in (measured_ids or ()))
+    with open(path) as f:
+        for row in _csv.reader(f):
+            if not row:
+                continue
+            try:
+                p = parse_point_name(row[0])
+                drop = p.kind == "cell" and int(p.cell_id) in measured
+            except ValueError:
+                drop = False
+            if not drop:
+                yield row
+
+
 def witec_nm_to_shift(axis_nm, laser_nm: float = 532.0):
     """Convert a wavelength axis (nm) to Raman shift (rel. 1/cm)."""
     axis_nm = np.asarray(axis_nm, dtype=float)

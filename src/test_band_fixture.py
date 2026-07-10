@@ -149,3 +149,42 @@ def test_blanks_and_axis_columns_are_skipped():
     header = "X-Axis,c739_p0--Spectrum--1--Spec.Data 1,blank_003--Spectrum--2--Spec.Data 1"
     # blank is not a "cell"; X-Axis is unparseable → only the cell remains.
     assert plr.scan_measured_cell_ids(header) == {739}
+
+
+# --- "export remaining targets" must actually drop measured cells (same stale-regex bug) -------------
+
+def test_export_remaining_drops_measured_cells():
+    """Given some cells measured, the remaining point list excludes their points and keeps the rest —
+    on the real c{id}_p{k} fixture, where the old inline regex dropped nothing."""
+    measured = {739, 740}                      # 2 of the 10 fixture cells
+    remaining = list(plr.remaining_point_list_rows(_POINTS, measured))
+    remaining_cells = set()
+    for row in remaining:
+        p = plr.parse_point_name(row[0])
+        remaining_cells.add(int(p.cell_id))
+    assert 739 not in remaining_cells and 740 not in remaining_cells, "measured cells were not dropped"
+    assert remaining_cells == (_KEPT_CELLS - measured), "wrong cells remained"
+    # and it actually dropped rows (fewer than the full 37 points).
+    total = sum(1 for _ in open(_POINTS, encoding="utf-8") if _.strip())
+    assert 0 < len(remaining) < total, f"expected some rows dropped, kept {len(remaining)}/{total}"
+
+
+def test_export_remaining_with_nothing_measured_keeps_all():
+    remaining = list(plr.remaining_point_list_rows(_POINTS, set()))
+    total = sum(1 for _ in open(_POINTS, encoding="utf-8") if _.strip())
+    assert len(remaining) == total
+
+
+def test_the_old_export_filter_would_have_dropped_nothing():
+    """Control: the legacy inline regex never matches c{id}_p{k}, so it kept every measured row."""
+    import re
+    measured = {739, 740}
+    kept_despite_measured = 0
+    with open(_POINTS, encoding="utf-8") as f:
+        for line in f:
+            row0 = line.split(",")[0]
+            m = re.match(r"\s*cell[_]?0*(\d+)", row0)
+            if not (m and int(m.group(1)) in measured):
+                kept_despite_measured += 1
+    total = sum(1 for _ in open(_POINTS, encoding="utf-8") if _.strip())
+    assert kept_despite_measured == total, "control failed: old filter should have kept everything"

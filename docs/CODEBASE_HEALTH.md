@@ -336,6 +336,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **BUG FIX (sibling of the scan-coverage fix): "Export remaining targets" re-exported
+  already-measured cells.** `_export_remaining` filtered the point list with the same stale
+  `\s*cell[_]?0*(\d+)` regex that matches only legacy `cell_{id}` — so on the app's actual `c{id}_p{k}`
+  point lists it dropped NOTHING and re-exported the whole list, sending the microscope back to re-measure
+  done cells. Fixed with a pure `remaining_point_list_rows(path, measured_ids)` generator (canonical
+  `parse_point_name`) in `pointlist_results.py`; `_export_remaining` writes exactly its rows. 3 real-fixture
+  tests (2 measured → those 2 cells excluded, other 8 kept; nothing measured → all kept; CONTROL: old regex
+  kept everything). Deliberate behavior change for c-format; legacy unchanged. `open()` 3,326→3,325;
+  MAX_FN_LINES 3327→3326; subscripts 437. Suite 788→791; golden 27. **Last stale regex is in
+  `explore_window._parse_scan` (REMOVE-LATER pilot code) → delete-or-fix decision logged.** Notebook entry.
+
 - 2026-07-10 — **BUG FIX (found via the new real fixture): the scan-coverage view could not read a real
   WITec scan.** `_apply_scan_from_path` parsed scan headers + the point list with an inline
   `cell[_]?0*(\d+)` regex matching ONLY legacy `cell_{id}` names — but this app exports `c{id}_p{k}`

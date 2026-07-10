@@ -13,6 +13,41 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — "Export remaining targets" was re-exporting already-measured cells (fixed)
+
+**Motivation.** The sibling of yesterday's scan-coverage bug. `_export_remaining` writes the point list of
+cells still to be acquired, by reading the full point list and dropping the cells already measured. It
+decided "already measured" with the same stale inline regex `\s*cell[_]?0*(\d+)` that matches only the
+legacy `cell_{id}` name. Since this app exports `c{id}_p{k}` point names, the filter matched **nothing**, so
+no measured cell was ever dropped and "Export remaining targets" re-exported the *entire* point list —
+including cells that had already been acquired. On a real acquisition that means the microscope would be
+sent back to re-measure cells it had already done.
+
+**What was implemented.** A pure `remaining_point_list_rows(path, measured_ids)` generator in
+`pointlist_results.py` that yields the rows whose name parses (via the canonical `parse_point_name`) to a
+cell NOT in the measured set; blanks and unparseable rows are kept (they are not measured cells).
+`_export_remaining` now writes exactly those rows.
+
+**Methodological note.** This deliberately changes the exported acquisition target list for the current
+`c{id}_p{k}` naming — from "all points" to "only the unmeasured points", which is the intended behaviour.
+For legacy `cell_{id}` point lists the result is unchanged. No coordinates are altered; only *which rows*
+are written.
+
+**Verification.** Three tests on the real fixture point list: with two of the ten cells marked measured, the
+remaining list excludes exactly those two cells' points and keeps the other eight; with nothing measured it
+keeps everything; and a **control** confirms the old inline regex kept every row even for measured cells (so
+the bug is demonstrated, not assumed). Full suite 788 → 791; golden 27 (unchanged — the golden session has
+no measured cells, so this path is not exercised there, which is why the bug went unseen). This is not
+guarded by a golden; the unit tests on real data are the guard.
+
+*Verification calibration.* Proved by real-data unit tests plus a control and a legacy regression, not by a
+golden drive of the button (which needs measured_ids + a mocked save dialog — a possible future scenario now
+that the fixture exists). One stale instance of the same regex remains, in `explore_window._parse_scan`, the
+pilot area-scan parser already marked REMOVE-LATER (superseded by banded results); it is logged for a
+delete-or-fix decision rather than repaired blindly.
+
+---
+
 ## 2026-07-10 — The scan-coverage view could not read a real WITec scan (fixed)
 
 **Motivation.** With Herb's real band-09 export now in the test corpus, I drove the scan-coverage path with

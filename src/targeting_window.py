@@ -7537,7 +7537,8 @@ class TargetingWindow:
                 _apply_scan_from_path(path)
 
         def _export_remaining():
-            import csv as _csv, os as _os, re as _re
+            import os as _os
+            import pointlist_results as _plr
             measured = _state.get("measured_ids")
             plp = _state.get("point_list_path")
             if not measured or not plp or not _os.path.exists(plp):
@@ -7552,15 +7553,13 @@ class TargetingWindow:
                 return
             if not path.lower().endswith(".csv"):
                 path += ".csv"
+            # Drop the already-measured cells via the canonical point-name parser (see
+            # remaining_point_list_rows): the old inline `cell_{id}` regex never matched the
+            # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
             kept = 0
             try:
-                with open(plp) as fin, open(path, "w", newline="") as fout:
-                    for row in _csv.reader(fin):
-                        if not row:
-                            continue
-                        m = _re.match(r"\s*cell[_]?0*(\d+)", row[0])
-                        if m and int(m.group(1)) in measured:
-                            continue   # already measured → drop from remaining
+                with open(path, "w", newline="") as fout:
+                    for row in _plr.remaining_point_list_rows(plp, measured):
                         fout.write(",".join(row) + "\n")
                         kept += 1
             except Exception as exc:
