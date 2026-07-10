@@ -250,6 +250,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.22** (Phase B): converted `_apply_layer_display` — the single source of
+  truth pushing `_state["layer_display"]` (visibility / opacity / colour / thickness / size) onto every
+  controlled plot item; **15 call sites rewired**. +3 promotions (`_coverage_item`, `_nuc_sel_item`, and
+  `_cell_fill_items` — a mutate-in-place dict) and 2 pure colour constants (`_EXCL_PURPLE`, `_REGION_GREY`)
+  lifted to module scope, where they now resolve as module globals (verified with symtable). AST-proved
+  body-identical once the docstring reflow is normalized. This unblocks `_on_segment_nuclei`, the last node
+  of that cluster. Display only: the static tour renders all four modes with `layer_display` restored from
+  the session, so the image + tree goldens cover it. `open()` 4704→4632; subscripts 437; suite 673 passed;
+  golden 23 passed.
+
 - 2026-07-10 — **Decomposition B2.21** (Phase B): converted the three DISPLAY leaves of the
   `_on_segment_nuclei` cluster — `_nucleus_cell_footprint`, `_refresh_nucleus_points`,
   `_show_nucleus_overlay`; +4 plot-item promotions (the overlay image, the outline and manual-outline

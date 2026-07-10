@@ -40,6 +40,10 @@ _logger = _get_logger("targeting")
 _DOT_TARGET_SCREEN_PX = 9.0
 _DOT_CELL_FRACTION_CAP = 0.5
 
+# Overlay colours shared by the layer-display + exclusion overlays (Phase-B constant lift out of open()).
+_EXCL_PURPLE = (170, 40, 220)     # user-excluded cells
+_REGION_GREY = (150, 150, 150)    # region-of-interest outlines
+
 # Schema version STAMPED into every session we write (v3 adds the FL image + display settings).
 # Its reader-side counterpart is ``session_io._KNOWN_SCHEMA_VERSION``, which flags a session written
 # by a NEWER app. The two are separate constants and must be bumped together; see the roadmap note.
@@ -2705,6 +2709,82 @@ class TargetingWindow:
         self._nucleus_manual_item.setPath(_mpath)
 
 
+    def _apply_layer_display(self):
+        """Push _state['layer_display'] onto every controlled item. Single source
+        of truth for visibility/opacity/color/thickness/size of the five layers."""
+        import pyqtgraph as _pg_setup
+        import layer_display as _lds
+        ld = self._state.get("layer_display") or _lds.default_settings()
+        cf = ld["cell_fills"]
+        self._coverage_item.setVisible(False)   # legacy raster overlay never shown
+        # Vector status fills: opacity/visibility from the Cell-fills layer; the
+        # manual-excluded (purple, status 4) fill is ALSO gated by the separate
+        # 'Excluded cells' toggle so you can hide just those.
+        _cf_exc_vis = bool((ld.get("excluded_cells") or {}).get("visible", True))
+        for _sfill, _itfill in self._cell_fill_items.items():
+            _itfill.setOpacity(float(cf["opacity"]))
+            _vis = bool(cf["visible"])
+            if _sfill == 4:
+                _vis = _vis and _cf_exc_vis
+            _itfill.setVisible(_vis)
+        co = ld["cell_outlines"]; _wid = float(co["thickness"])
+
+        def _cos_pen(_col, _w):
+            # Cosmetic pen: width in SCREEN px, so a wide outline over 6000+
+            # polygons doesn't force slow data-space stroking on every frame.
+            _p = _pg_setup.mkPen(_col, width=_w)
+            try:
+                _p.setCosmetic(True)
+            except Exception:
+                _logger.debug("cosmetic pen flag on cell outline pen failed", exc_info=True)
+            return _p
+        self._mosaic_outlines_item.setPen(_cos_pen(tuple(co["color"]), _wid))
+        self._mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
+        self._mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
+        self._mosaic_manual_outlines_item.setPen(_cos_pen((0, 220, 220), _wid))
+        for _it in (self._mosaic_outlines_item, self._mosaic_manual_outlines_item,
+                    self._mosaic_region_outlines_item):
+            _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
+        # Manually-excluded (purple) outlines + dots are ALSO gated by the
+        # separate 'Excluded cells' toggle, so you can keep the good outlines.
+        _exc_vis = bool((ld.get("excluded_cells") or {}).get("visible", True))
+        self._mosaic_excl_outlines_item.setOpacity(float(co["opacity"]))
+        self._mosaic_excl_outlines_item.setVisible(bool(co["visible"]) and _exc_vis)
+        self._mosaic_excl_dots_item.setVisible(_exc_vis)
+        cc = ld["cell_centroids"]
+        self._mosaic_cells_item.setBrush(_pg_setup.mkBrush(*cc["color"], 180))
+        self._mosaic_cells_item.setSize(int(cc["size"]))
+        self._mosaic_cells_item.setOpacity(float(cc["opacity"]))
+        self._mosaic_cells_item.setVisible(bool(cc["visible"]))
+        no = ld["nucleus_overlay"]
+        _have = self._state.get("nucleus_mask") is not None
+        self._nucleus_overlay_item.setVisible(False)      # replaced by the vector path
+        from qtpy.QtGui import (QColor as _QC_n, QPen as _QPen_n,
+                                QBrush as _QBr_n)
+        _nc = tuple(int(v) for v in no["color"])
+        _pen = _QPen_n(_QC_n(_nc[0], _nc[1], _nc[2]))
+        _pen.setWidthF(float(no["thickness"])); _pen.setCosmetic(True)
+        self._nucleus_outline_item.setPen(_pen)
+        self._nucleus_outline_item.setBrush(_QBr_n(_QC_n(_nc[0], _nc[1], _nc[2], 120)))
+        self._nucleus_outline_item.setOpacity(float(no["opacity"]))
+        self._nucleus_outline_item.setVisible(bool(no["visible"]) and _have)
+        # Hand-drawn nuclei: cyan outline (fixed color = provenance), following
+        # the nucleus layer's thickness/opacity/visibility. No fill (reads as an
+        # edge over the magenta path). Same cyan as manual cell outlines.
+        _mpen = _QPen_n(_QC_n(0, 220, 220))
+        _mpen.setWidthF(float(no["thickness"])); _mpen.setCosmetic(True)
+        self._nucleus_manual_item.setPen(_mpen)
+        self._nucleus_manual_item.setOpacity(float(no["opacity"]))
+        _have_manual = self._state.get("nucleus_manual_mask") is not None
+        self._nucleus_manual_item.setVisible(bool(no["visible"]) and _have and _have_manual)
+        # Selected-nucleus highlight: bright white, thicker; visibility is driven
+        # by the edit handlers (only shown while a nucleus is selected).
+        _spen = _QPen_n(_QC_n(255, 255, 255))
+        _spen.setWidthF(max(2.0, float(no["thickness"]) + 1.0)); _spen.setCosmetic(True)
+        self._nuc_sel_item.setPen(_spen)
+        self._refresh_nucleus_points()   # colors/size/visibility from raman_points
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2867,6 +2947,7 @@ class TargetingWindow:
         # overview-RGBA producer (_build_coverage_rgba) was removed as dead code.
         # autoDownsample stays False for consistency with the other overview overlays.
         _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=False)
+        self._coverage_item = _coverage_item   # Phase-B: read by the _apply_layer_display method
         _coverage_item.setZValue(5)
         _coverage_item.setVisible(False)   # superseded by the vector status fills below
         plot.addItem(_coverage_item)
@@ -2879,6 +2960,7 @@ class TargetingWindow:
         from qtpy.QtWidgets import QGraphicsPathItem as _QGP_cf
         from qtpy.QtCore import Qt as _Qt_cf
         _cell_fill_items = {}
+        self._cell_fill_items = _cell_fill_items   # Phase-B: the SAME dict the fill builders mutate in place (never rebound)
         for _s, _rgba in _cfill.STATUS_COLORS.items():
             _cfi = _QGP_cf()
             _cfi.setBrush(_QBr_cf(_QC_cf(int(_rgba[0]), int(_rgba[1]),
@@ -2925,6 +3007,7 @@ class TargetingWindow:
         plot.addItem(_nucleus_manual_item)
         # Selected-nucleus highlight (bright white) shown while Edit-nuclei is on.
         _nuc_sel_item = _QGPath()
+        self._nuc_sel_item = _nuc_sel_item   # Phase-B: read by the _apply_layer_display method
         _nuc_sel_item.setZValue(10)
         _nuc_sel_item.setVisible(False)
         plot.addItem(_nuc_sel_item)
@@ -2990,7 +3073,6 @@ class TargetingWindow:
         # Excluded cells (artifacts the user clicked to remove) render PURPLE —
         # dot + outline — so they're clearly marked and reversible; they are
         # omitted from the WITec point list. Same z-levels as the included items.
-        _EXCL_PURPLE = (170, 40, 220)
         _mosaic_excl_dots_item = _pg_setup.ScatterPlotItem(
             pen=None, brush=_pg_setup.mkBrush(*_EXCL_PURPLE, 210),
             size=6, symbol='o', pxMode=True,
@@ -3004,7 +3086,6 @@ class TargetingWindow:
         plot.addItem(_mosaic_excl_outlines_item)
         # Region-excluded cells (under a hand-drawn FL-debris polygon) render GREY
         # — distinct from the purple manual artifact-clicks — at the same z-levels.
-        _REGION_GREY = (150, 150, 150)
         _mosaic_region_dots_item = _pg_setup.ScatterPlotItem(
             pen=None, brush=_pg_setup.mkBrush(*_REGION_GREY, 220),
             size=6, symbol='o', pxMode=True)
@@ -4497,7 +4578,7 @@ class TargetingWindow:
             except Exception:
                 _logger.warning("sample points cache not invalidated after excluding no-nucleus cells", exc_info=True)
             self._show_mosaic_cells()
-            _apply_layer_display()
+            self._apply_layer_display()
             try:
                 _rerender_coverage()
             except Exception:
@@ -4597,7 +4678,7 @@ class TargetingWindow:
                 _state["nucleus_cell_status"] = _cstat
                 _state["acquired_points_disp"] = None   # relabel points vs new nuclei
                 self._show_nucleus_overlay(_mask)
-                _apply_layer_display()
+                self._apply_layer_display()
                 _n_auto = sum(1 for v in _cstat.values() if v == "auto")
                 _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
                 _n_none = sum(1 for v in _cstat.values() if v == "none")
@@ -5088,7 +5169,7 @@ class TargetingWindow:
                     _target = set(int(k) for k in bp["cell_band"].keys())
                     _measured = _state.get("measured_ids") or set()
                     _show_coverage_image(_labels, _measured, _target, _present)
-                    _apply_layer_display()   # show the vector fills per the toggle
+                    self._apply_layer_display()   # show the vector fills per the toggle
             except Exception:
                 _logger.debug("section-5 coverage image refresh after band load skipped", exc_info=True)
             # Auto-feed the Explore Raman analysis: merge this band's spectra into the
@@ -5727,7 +5808,7 @@ class TargetingWindow:
             self._refresh_nucleus_points()                  # redraw dots (now filtered)
             _rerender_coverage()                       # rebuild status fills
             _refresh_cov_counts()                      # keep the tally consistent
-            _apply_layer_display()                     # honor the Excluded-cells toggle
+            self._apply_layer_display()                     # honor the Excluded-cells toggle
             # The exclusion is recorded on the cell (mosaic_cells[*]['excluded']); the analysis
             # dataset drops (or re-admits) its spectra when Explore/Results next rebuilds via the
             # analysis_ingest excluded_ids choke-point. (A bare _build_from_band_results() call used
@@ -5956,7 +6037,7 @@ class TargetingWindow:
                 _state["nucleus_mask"] = bundle["nucleus_mask"]
                 try:
                     self._show_nucleus_overlay(_state["nucleus_mask"])
-                    _apply_layer_display()
+                    self._apply_layer_display()
                 except Exception as _nre:
                     print(f"[session] nucleus overlay redraw skipped: {_nre}",
                           flush=True)
@@ -6080,7 +6161,7 @@ class TargetingWindow:
                 _state["layer_display"] = _lds_a.sanitize(bundle["layer_display"])
                 try:
                     _resync_layer_panel()
-                    _apply_layer_display()
+                    self._apply_layer_display()
                 except Exception as _lae:
                     print(f"[session] layer_display apply skipped: {_lae}", flush=True)
             if bundle.get("nucleus_cell_status") is not None:
@@ -6316,7 +6397,7 @@ class TargetingWindow:
                                    if _bp_cov else set())
                     _show_coverage_image(_labels_cov, _meas_cov, _target_cov,
                                          _present_cov)
-                    _apply_layer_display()   # show the vector fills per the toggle
+                    self._apply_layer_display()   # show the vector fills per the toggle
             except Exception as _cove:
                 print(f"[session] coverage redraw skipped: {_cove}", flush=True)
 
@@ -6614,79 +6695,6 @@ class TargetingWindow:
         _state.setdefault("layer_display", _lds.default_settings())
         _ld_resyncers = []
 
-        def _apply_layer_display():
-            """Push _state['layer_display'] onto every controlled item. Single source
-            of truth for visibility/opacity/color/thickness/size of the five layers."""
-            ld = _state.get("layer_display") or _lds.default_settings()
-            cf = ld["cell_fills"]
-            _coverage_item.setVisible(False)   # legacy raster overlay never shown
-            # Vector status fills: opacity/visibility from the Cell-fills layer; the
-            # manual-excluded (purple, status 4) fill is ALSO gated by the separate
-            # 'Excluded cells' toggle so you can hide just those.
-            _cf_exc_vis = bool((ld.get("excluded_cells") or {}).get("visible", True))
-            for _sfill, _itfill in _cell_fill_items.items():
-                _itfill.setOpacity(float(cf["opacity"]))
-                _vis = bool(cf["visible"])
-                if _sfill == 4:
-                    _vis = _vis and _cf_exc_vis
-                _itfill.setVisible(_vis)
-            co = ld["cell_outlines"]; _wid = float(co["thickness"])
-
-            def _cos_pen(_col, _w):
-                # Cosmetic pen: width in SCREEN px, so a wide outline over 6000+
-                # polygons doesn't force slow data-space stroking on every frame.
-                _p = _pg_setup.mkPen(_col, width=_w)
-                try:
-                    _p.setCosmetic(True)
-                except Exception:
-                    _logger.debug("cosmetic pen flag on cell outline pen failed", exc_info=True)
-                return _p
-            _mosaic_outlines_item.setPen(_cos_pen(tuple(co["color"]), _wid))
-            _mosaic_excl_outlines_item.setPen(_cos_pen(_EXCL_PURPLE, _wid))
-            _mosaic_region_outlines_item.setPen(_cos_pen(_REGION_GREY, _wid))
-            _mosaic_manual_outlines_item.setPen(_cos_pen((0, 220, 220), _wid))
-            for _it in (_mosaic_outlines_item, _mosaic_manual_outlines_item,
-                        _mosaic_region_outlines_item):
-                _it.setOpacity(float(co["opacity"])); _it.setVisible(bool(co["visible"]))
-            # Manually-excluded (purple) outlines + dots are ALSO gated by the
-            # separate 'Excluded cells' toggle, so you can keep the good outlines.
-            _exc_vis = bool((ld.get("excluded_cells") or {}).get("visible", True))
-            _mosaic_excl_outlines_item.setOpacity(float(co["opacity"]))
-            _mosaic_excl_outlines_item.setVisible(bool(co["visible"]) and _exc_vis)
-            _mosaic_excl_dots_item.setVisible(_exc_vis)
-            cc = ld["cell_centroids"]
-            _mosaic_cells_item.setBrush(_pg_setup.mkBrush(*cc["color"], 180))
-            _mosaic_cells_item.setSize(int(cc["size"]))
-            _mosaic_cells_item.setOpacity(float(cc["opacity"]))
-            _mosaic_cells_item.setVisible(bool(cc["visible"]))
-            no = ld["nucleus_overlay"]
-            _have = _state.get("nucleus_mask") is not None
-            _nucleus_overlay_item.setVisible(False)      # replaced by the vector path
-            from qtpy.QtGui import (QColor as _QC_n, QPen as _QPen_n,
-                                    QBrush as _QBr_n)
-            _nc = tuple(int(v) for v in no["color"])
-            _pen = _QPen_n(_QC_n(_nc[0], _nc[1], _nc[2]))
-            _pen.setWidthF(float(no["thickness"])); _pen.setCosmetic(True)
-            _nucleus_outline_item.setPen(_pen)
-            _nucleus_outline_item.setBrush(_QBr_n(_QC_n(_nc[0], _nc[1], _nc[2], 120)))
-            _nucleus_outline_item.setOpacity(float(no["opacity"]))
-            _nucleus_outline_item.setVisible(bool(no["visible"]) and _have)
-            # Hand-drawn nuclei: cyan outline (fixed color = provenance), following
-            # the nucleus layer's thickness/opacity/visibility. No fill (reads as an
-            # edge over the magenta path). Same cyan as manual cell outlines.
-            _mpen = _QPen_n(_QC_n(0, 220, 220))
-            _mpen.setWidthF(float(no["thickness"])); _mpen.setCosmetic(True)
-            _nucleus_manual_item.setPen(_mpen)
-            _nucleus_manual_item.setOpacity(float(no["opacity"]))
-            _have_manual = _state.get("nucleus_manual_mask") is not None
-            _nucleus_manual_item.setVisible(bool(no["visible"]) and _have and _have_manual)
-            # Selected-nucleus highlight: bright white, thicker; visibility is driven
-            # by the edit handlers (only shown while a nucleus is selected).
-            _spen = _QPen_n(_QC_n(255, 255, 255))
-            _spen.setWidthF(max(2.0, float(no["thickness"]) + 1.0)); _spen.setCosmetic(True)
-            _nuc_sel_item.setPen(_spen)
-            self._refresh_nucleus_points()   # colors/size/visibility from raman_points
-
         def _resync_layer_panel():
             """Set every panel control from _state['layer_display'] (after a restore)."""
             for _f in _ld_resyncers:
@@ -6712,7 +6720,7 @@ class TargetingWindow:
                 if col.isValid():
                     _state["layer_display"][layer][field] = [col.red(), col.green(),
                                                              col.blue()]
-                    _paint(); _apply_layer_display()
+                    _paint(); self._apply_layer_display()
             btn.clicked.connect(_pick)
             return btn
 
@@ -6732,7 +6740,7 @@ class TargetingWindow:
             def _changed(v):
                 _state["layer_display"][layer][field] = (
                     v * scale if scale != 1 else int(v))
-                _apply_layer_display()
+                self._apply_layer_display()
             sld.valueChanged.connect(_changed)
             return sld
 
@@ -6759,7 +6767,7 @@ class TargetingWindow:
 
             def _on_vis(on):
                 _state["layer_display"][layer]["visible"] = bool(on)
-                _apply_layer_display()
+                self._apply_layer_display()
             chk.toggled.connect(_on_vis)
 
             def _resync_chk(_c=chk, _lyr=layer):
@@ -6793,7 +6801,7 @@ class TargetingWindow:
             _state["layer_display"]["excluded_cells"]["visible"] = bool(on)
             # The purple (manual-excluded) fill path is always built; _apply_layer_display
             # toggles its visibility, so no coverage rebuild is needed here.
-            _apply_layer_display()
+            self._apply_layer_display()
         _chk_excl.toggled.connect(_on_excl_vis)
 
         def _resync_excl():
@@ -6836,7 +6844,7 @@ class TargetingWindow:
             self._recompute_spatial_gates()
             self._show_mosaic_cells()
             _draw_cell_selection()
-            _apply_layer_display()
+            self._apply_layer_display()
             try:
                 _rerender_coverage()
             except Exception:
@@ -6958,7 +6966,7 @@ class TargetingWindow:
             _state["acquired_points_disp"] = None
             if _state.get("nucleus_mask") is not None:
                 self._show_nucleus_overlay(_state["nucleus_mask"])
-            _apply_layer_display()      # also calls _refresh_nucleus_points()
+            self._apply_layer_display()      # also calls _refresh_nucleus_points()
             _draw_nuc_selection()
 
         def _select_nucleus_at(x, y):
@@ -7282,7 +7290,7 @@ class TargetingWindow:
             left_layout.insertWidget(_ld_idx, grp_ld)
         else:
             left_layout.addWidget(grp_ld)
-        _apply_layer_display()
+        self._apply_layer_display()
 
         def _apply_scan_from_path(path):
             """Classify + render coverage for the scan file at `path`. Shared by
@@ -7340,7 +7348,7 @@ class TargetingWindow:
             _state["scan_path"] = path
 
             _show_coverage_image(labels, measured, target, present)
-            _apply_layer_display()   # show the vector status fills per the toggle
+            self._apply_layer_display()   # show the vector status fills per the toggle
             # The colored fills replace the plain target dots while reviewing.
             _cells_item.setVisible(False)
             _blanks_item.setVisible(False)

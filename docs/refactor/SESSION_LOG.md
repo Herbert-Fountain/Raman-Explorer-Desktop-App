@@ -571,3 +571,31 @@ promoted in B2.17). New `compute_readouts` golden scenario + `_readouts_fingerpr
   say so explicitly in the notebook. Then `_toggle_cell_exclusion` (271 L — touches the exclusions audit
   trail, which IS data integrity: needs a real before/after on the log), `_load_band_result`,
   `_rebuild_landmark_table`, `_restore_display` (509 L / 20 closures).
+
+## 2026-07-10 — B2.22: `_apply_layer_display` → method (unblocks `_on_segment_nuclei`)
+
+**Landed:** `_apply_layer_display` converted (15 call sites rewired); +3 promotions; `_EXCL_PURPLE` /
+`_REGION_GREY` lifted to module scope. AST body-identical. `open()` 4704→4632; subscripts 437; suite 673
+passed / 10 skipped; golden 23 passed.
+
+**Struggles / surprises:**
+- **The body-identity check reported False, and the checker was wrong, not the code.** Two causes: the
+  usual docstring reflow, and — more interesting — `_refresh_nucleus_points` was ALREADY
+  `self._refresh_nucleus_points` in the "before" file, because B2.21 had rewired that call site when it
+  converted the leaf. My un-promoter stripped the `self.` from the AFTER side and produced a phantom diff.
+  **When comparing across increments, the baseline already contains the previous increment's rewrites** —
+  only un-promote the names THIS increment rewrote.
+- Confirmed with symtable that the two lifted constants now resolve as module GLOBALS inside the method
+  (not as stale free vars), so the lift is real and not merely a duplicate definition.
+- `_cell_fill_items = {}` is mutated in place (`[_s] = _cfi`), never rebound → safe identity seam, same
+  shape as `_bc_vals` and `_lod_detail_region`. That is now three of these; the pattern is worth trusting
+  but still worth grepping each time.
+
+**Risks / left open:**
+- **NEXT INCREMENT: `_on_segment_nuclei`** (116 L) — the last node of the nuclei cluster. It runs aiSEGcell
+  (torch) inference: **NONDETERMINISTIC**. Do NOT fake a before/after re-run. Rely on body-identity + the
+  golden RENDER of the loaded session (which carries a stored nucleus mask) + the dangling and `self._x`
+  guards, and state that calibration explicitly in the notebook. Its promotions include `_NucSegSignals`
+  (a nested QObject class) and `_btn_excl_nonuc` / `_nuc_status` / `_nuc` — check each before assuming.
+- Then `_toggle_cell_exclusion` (247 L, 8 closures) — touches the exclusions audit trail, which IS data
+  integrity: it needs a real before/after on the log file, not just a render.

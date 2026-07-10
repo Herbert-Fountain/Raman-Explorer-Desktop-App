@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 4704        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 4632        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -72,8 +72,10 @@ MAX_FN_LINES = 4704        # targeting_window.open() — the god-method being de
                            # 6,422 readouts by driving the real button before/after; new
                            # `compute_readouts` golden); 4781→4704 (B2.21: converted the three DISPLAY
                            # leaves of the _on_segment_nuclei cluster — _nucleus_cell_footprint /
-                           # _refresh_nucleus_points / _show_nucleus_overlay; +4 plot-item promotions).
-                           # Net: 7279→4704.
+                           # _refresh_nucleus_points / _show_nucleus_overlay; +4 plot-item promotions);
+                           # 4704→4632 (B2.22: converted _apply_layer_display — the single source of truth
+                           # for layer visibility/opacity/colour; +3 promotions, +2 colour constants lifted
+                           # to module scope; 15 call sites rewired). Net: 7279→4632.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 
