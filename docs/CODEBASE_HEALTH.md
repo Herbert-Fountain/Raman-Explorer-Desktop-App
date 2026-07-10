@@ -250,6 +250,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.18** (Phase B): converted the `_lod_update` zoom level-of-detail cluster
+  (`_lod_update_single` + `_lod_update`); +3 promotions (`_bf_item`, `_bf_detail`, and
+  `_lod_detail_region` — a mutate-in-place dict, so the identity seam holds). Pure display path, no science
+  output; both methods AST-proved body-identical. **Found and closed a coverage gap:** the crop branch only
+  runs when zoomed past a threshold, and every existing golden renders at the default full view, so the
+  substance of the function was untested. Added a `zoom_lod` scenario that zooms the real viewport to a
+  fixed 1/40th window and pins each ImageItem's z/visibility/rect/shape/pixel-sha256 (the detail crop is a
+  722×675 array against the 4432×4792 overview). It walks the ViewBox rather than reading
+  `self._bf_detail`, so it tests the BINDING too — mutation-proved: `self._bf_detail = _bf_item` leaves the
+  dangling-globals and `self._x` guards green and fails only this golden. `open()` 5019→**4901** (below
+  5,000; 7279→4901 since the audit); subscripts 437; suite 673 passed; golden 19→21 passed.
+
 - 2026-07-10 — **Dual-review follow-up: the `save_session` golden had an equal-value blind spot.** Persona
   B (data scientist) found that the fingerprint pins VALUES, not BINDINGS — and in the real session
   `acq_accumulations` and `points_per_cell` are BOTH 5, so `self._accum_spin = pts_per_cell_spin` would pass

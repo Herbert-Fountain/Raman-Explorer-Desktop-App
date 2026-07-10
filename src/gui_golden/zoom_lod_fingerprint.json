@@ -1,0 +1,103 @@
+{
+  "items": [
+    {
+      "image": {
+        "dtype": "float32",
+        "sha256": "bf5c1607527d31c38544155fe4eb1b62",
+        "shape": [
+          4432,
+          4792
+        ]
+      },
+      "rect": [
+        0.0,
+        0.0,
+        4792.0,
+        4432.0
+      ],
+      "visible": true,
+      "z": 0.0
+    },
+    {
+      "image": {
+        "dtype": "float32",
+        "sha256": "3e629d684e453a0c60a742f8ce315df2",
+        "shape": [
+          722,
+          675
+        ]
+      },
+      "rect": [
+        0.0,
+        0.0,
+        675.0,
+        722.0
+      ],
+      "visible": true,
+      "z": 1.0
+    },
+    {
+      "image": {
+        "dtype": "uint16",
+        "sha256": "888fc3513df9aee245c5197c42864d51",
+        "shape": [
+          4432,
+          4792
+        ]
+      },
+      "rect": [
+        0.0,
+        0.0,
+        4792.0,
+        4432.0
+      ],
+      "visible": true,
+      "z": 2.0
+    },
+    {
+      "image": null,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "visible": false,
+      "z": 4.0
+    },
+    {
+      "image": null,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "visible": false,
+      "z": 5.0
+    },
+    {
+      "image": null,
+      "rect": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "visible": false,
+      "z": 6.0
+    }
+  ],
+  "n_image_items": 6,
+  "n_with_image": 3,
+  "view_range": [
+    [
+      7000.625,
+      7374.375
+    ],
+    [
+      6446.4711,
+      6847.5289
+    ]
+  ]
+}

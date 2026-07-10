@@ -2366,6 +2366,133 @@ class TargetingWindow:
             lambda: self._write_session_zip(data), _on_done, name="session-save")
 
 
+    def _lod_update_single(self):
+        """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
+        in past a threshold, crop the visible region from the full-res array
+        (_state["bf_img"]) onto _bf_detail so native pixels show through the
+        downsampled overview; clear it when zoomed out. No-op until a big BF
+        (overview downsample factor > 1) is loaded.
+
+        To keep panning sharp, the crop covers the viewport PLUS a margin, and
+        a re-crop is skipped entirely while the viewport stays inside the
+        already-loaded crop — so short drags never flash the blurry overview."""
+        import numpy as _np
+        from qtpy.QtCore import QRectF as _QRectF_lod
+        full = self._state.get("bf_img")
+        ds = self._state.get("bf_overview_ds", 1)
+        if full is None or ds <= 1:
+            self._bf_detail.clear(); self._lod_detail_region["box"] = None
+            return
+        try:
+            H, W = int(full.shape[0]), int(full.shape[1])
+            (vx0, vx1), (vy0, vy1) = self._plot.getViewBox().viewRange()
+            x0 = max(0, int(vx0)); y0 = max(0, int(vy0))
+            x1 = min(W, int(_np.ceil(vx1))); y1 = min(H, int(_np.ceil(vy1)))
+            vw = x1 - x0; vh = y1 - y0
+            DETAIL_MAX = 4000     # only crop once the view is small/cheap enough
+            if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
+                self._bf_detail.clear(); self._lod_detail_region["box"] = None
+                return
+            # Already-loaded native pixels cover the viewport → nothing to do.
+            # A crop stays valid for any sub-view of the region it covers, so
+            # small pans (and zoom-ins) reuse it instead of flashing the
+            # overview — this is what removes the blur on a short drag.
+            box = self._lod_detail_region["box"]
+            if (box is not None and self._bf_detail.isVisible()
+                    and box[0] <= x0 and box[1] <= y0
+                    and box[2] >= x1 and box[3] >= y1):
+                return
+            # Load the viewport PLUS a margin so the next few small drags land
+            # inside the crop. Cap the crop side so the margin can't blow up
+            # memory near the DETAIL_MAX zoom.
+            MARGIN = 0.4; CROP_MAX = 6000
+            mx = int(vw * MARGIN); my = int(vh * MARGIN)
+            cx0 = max(0, x0 - mx); cy0 = max(0, y0 - my)
+            cx1 = min(W, x1 + mx); cy1 = min(H, y1 + my)
+            if (cx1 - cx0) > CROP_MAX or (cy1 - cy0) > CROP_MAX:
+                cx0, cy0, cx1, cy1 = x0, y0, x1, y1     # margin too big → exact
+            crop = full[cy0:cy1, cx0:cx1]
+            lv = getattr(self._bf_item, "levels", None)
+            if lv is not None:
+                self._bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])),
+                                    autoLevels=False)
+            else:
+                self._bf_detail.setImage(crop, autoLevels=False)
+            self._bf_detail.setRect(_QRectF_lod(float(cx0), float(cy0),
+                                           float(cx1 - cx0), float(cy1 - cy0)))
+            self._bf_detail.setVisible(self._tgl_bf.isChecked())
+            self._lod_detail_region["box"] = (cx0, cy0, cx1, cy1)
+        except Exception as _exc:
+            print(f"[LOD-single] detail skipped: {_exc}", flush=True)
+            self._bf_detail.clear(); self._lod_detail_region["box"] = None
+
+
+    def _lod_update(self):
+        """When a stitched mosaic is loaded and the user zooms in past a
+        threshold, composite full-resolution pixels for the visible region
+        from the original tiles and show them over the overview. Cleared
+        (overview only) when zoomed out or no mosaic is loaded."""
+        import numpy as _np
+        from qtpy.QtCore import QRectF as _QRectF_lod
+        st = self._state.get("stitch")
+        if not st or not st.get("plan"):
+            self._lod_update_single()      # single pre-stitched TIFF detail path
+            return
+        try:
+            import tifffile as _tff3
+            plan = st["plan"]; fac = st["overview_factor"]; bfk = st["bf_channel"]
+            tw, th = plan["tw"], plan["th"]; W, H = plan["W"], plan["H"]
+            (vx0, vx1), (vy0, vy1) = self._plot.getViewBox().viewRange()
+            fx0 = max(0.0, vx0 * fac); fy0 = max(0.0, vy0 * fac)
+            fx1 = min(float(W), vx1 * fac); fy1 = min(float(H), vy1 * fac)
+            vw = fx1 - fx0; vh = fy1 - fy0
+            DETAIL_MAX = 5000  # full-res px; only load detail when zoomed in
+            if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
+                self._bf_detail.clear()
+                return
+            fx0i = int(fx0); fy0i = int(fy0)
+            fx1i = int(_np.ceil(fx1)); fy1i = int(_np.ceil(fy1))
+            cw = fx1i - fx0i; ch = fy1i - fy0i
+            crop = _np.zeros((ch, cw), _np.uint16)
+            paths = plan["tiles"][bfk]; pos = plan["pos"]
+            # Flat-field (lazy-computed once + cached) flattens per-tile
+            # vignette; placing only each tile's non-overlapping CORE trims
+            # the vignette-darkened borders so tiles abut without a seam.
+            ff = st.get("flatfield")
+            if ff is None and not st.get("_ff_tried"):
+                st["_ff_tried"] = True
+                try:
+                    import stitch_montage as _sm3
+                    ff = _sm3.estimate_flatfield(plan, bfk, sample=80)
+                    st["flatfield"] = ff
+                except Exception as _ffe:
+                    print(f"[LOD] flat-field skipped: {_ffe}", flush=True)
+            for idx, (tx, ty) in pos.items():
+                if idx not in paths:
+                    continue
+                if tx + tw <= fx0i or tx >= fx1i or ty + th <= fy0i or ty >= fy1i:
+                    continue
+                img = _tff3.imread(paths[idx])
+                if ff is not None:
+                    img = _np.clip(img.astype(_np.float32)
+                                   / _np.maximum(ff, 1e-3), 0, 65535).astype(_np.uint16)
+                dx0 = max(tx, fx0i); dy0 = max(ty, fy0i)
+                dx1 = min(tx + tw, fx1i); dy1 = min(ty + th, fy1i)
+                crop[dy0 - fy0i:dy1 - fy0i, dx0 - fx0i:dx1 - fx0i] = \
+                    img[dy0 - ty:dy1 - ty, dx0 - tx:dx1 - tx]
+            lv = getattr(self._bf_item, "levels", None)
+            if lv is not None:
+                self._bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])))
+            else:
+                self._bf_detail.setImage(crop)
+            self._bf_detail.setRect(_QRectF_lod(fx0i / fac, fy0i / fac,
+                                           cw / fac, ch / fac))
+            self._bf_detail.setVisible(self._tgl_bf.isChecked())   # respect BF toggle
+        except Exception as _exc:
+            print(f"[LOD] detail load skipped: {_exc}", flush=True)
+            self._bf_detail.clear()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2496,6 +2623,7 @@ class TargetingWindow:
         # default before the first load. Display only — the full-res array in
         # _state["bf_img"] still drives segmentation/analysis.
         _bf_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
+        self._bf_item = _bf_item   # Phase-B: read by the _lod_update methods
         plot.addItem(_bf_item)
         # Whole-slide detail overlay: when a stitched mosaic is loaded, the base
         # _bf_item shows the downsampled overview; this item shows full-resolution
@@ -2503,12 +2631,14 @@ class TargetingWindow:
         # so zooming in reveals native 20x detail without holding the whole
         # gigapixel mosaic in memory. Sits just above the overview.
         _bf_detail = _pg_setup.ImageItem(axisOrder='row-major')
+        self._bf_detail = _bf_detail   # Phase-B: read by the _lod_update methods
         _bf_detail.setZValue(1)
         plot.addItem(_bf_detail)
         # Full-res region currently loaded into _bf_detail (x0,y0,x1,y1 in full-res
         # px), or None. Lets the LOD updater skip a re-crop while the viewport is
         # still inside the loaded native-pixel region — keeps short pans sharp.
         _lod_detail_region = {"box": None}
+        self._lod_detail_region = _lod_detail_region   # Phase-B: the SAME dict the LOD methods mutate in place (never rebound), so the seam holds
         # Fluorescence overlay: the single collapsed FL channel, colorized via a
         # colour+alpha LUT (dark = transparent so the BF shows through; bright =
         # the chosen colour) at an adjustable opacity. Sits above the BF, below
@@ -5244,128 +5374,7 @@ class TargetingWindow:
         _lod_timer.setSingleShot(True)
         _lod_timer.setInterval(80)     # detail resolves sooner after you stop panning
 
-        def _lod_update_single():
-            """Detail layer for a single in-memory pre-stitched TIFF: when zoomed
-            in past a threshold, crop the visible region from the full-res array
-            (_state["bf_img"]) onto _bf_detail so native pixels show through the
-            downsampled overview; clear it when zoomed out. No-op until a big BF
-            (overview downsample factor > 1) is loaded.
-
-            To keep panning sharp, the crop covers the viewport PLUS a margin, and
-            a re-crop is skipped entirely while the viewport stays inside the
-            already-loaded crop — so short drags never flash the blurry overview."""
-            full = _state.get("bf_img")
-            ds = _state.get("bf_overview_ds", 1)
-            if full is None or ds <= 1:
-                _bf_detail.clear(); _lod_detail_region["box"] = None
-                return
-            try:
-                H, W = int(full.shape[0]), int(full.shape[1])
-                (vx0, vx1), (vy0, vy1) = plot.getViewBox().viewRange()
-                x0 = max(0, int(vx0)); y0 = max(0, int(vy0))
-                x1 = min(W, int(_np.ceil(vx1))); y1 = min(H, int(_np.ceil(vy1)))
-                vw = x1 - x0; vh = y1 - y0
-                DETAIL_MAX = 4000     # only crop once the view is small/cheap enough
-                if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
-                    _bf_detail.clear(); _lod_detail_region["box"] = None
-                    return
-                # Already-loaded native pixels cover the viewport → nothing to do.
-                # A crop stays valid for any sub-view of the region it covers, so
-                # small pans (and zoom-ins) reuse it instead of flashing the
-                # overview — this is what removes the blur on a short drag.
-                box = _lod_detail_region["box"]
-                if (box is not None and _bf_detail.isVisible()
-                        and box[0] <= x0 and box[1] <= y0
-                        and box[2] >= x1 and box[3] >= y1):
-                    return
-                # Load the viewport PLUS a margin so the next few small drags land
-                # inside the crop. Cap the crop side so the margin can't blow up
-                # memory near the DETAIL_MAX zoom.
-                MARGIN = 0.4; CROP_MAX = 6000
-                mx = int(vw * MARGIN); my = int(vh * MARGIN)
-                cx0 = max(0, x0 - mx); cy0 = max(0, y0 - my)
-                cx1 = min(W, x1 + mx); cy1 = min(H, y1 + my)
-                if (cx1 - cx0) > CROP_MAX or (cy1 - cy0) > CROP_MAX:
-                    cx0, cy0, cx1, cy1 = x0, y0, x1, y1     # margin too big → exact
-                crop = full[cy0:cy1, cx0:cx1]
-                lv = getattr(_bf_item, "levels", None)
-                if lv is not None:
-                    _bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])),
-                                        autoLevels=False)
-                else:
-                    _bf_detail.setImage(crop, autoLevels=False)
-                _bf_detail.setRect(_QRectF_lod(float(cx0), float(cy0),
-                                               float(cx1 - cx0), float(cy1 - cy0)))
-                _bf_detail.setVisible(tgl_bf.isChecked())
-                _lod_detail_region["box"] = (cx0, cy0, cx1, cy1)
-            except Exception as _exc:
-                print(f"[LOD-single] detail skipped: {_exc}", flush=True)
-                _bf_detail.clear(); _lod_detail_region["box"] = None
-
-        def _lod_update():
-            """When a stitched mosaic is loaded and the user zooms in past a
-            threshold, composite full-resolution pixels for the visible region
-            from the original tiles and show them over the overview. Cleared
-            (overview only) when zoomed out or no mosaic is loaded."""
-            st = _state.get("stitch")
-            if not st or not st.get("plan"):
-                _lod_update_single()      # single pre-stitched TIFF detail path
-                return
-            try:
-                import tifffile as _tff3
-                plan = st["plan"]; fac = st["overview_factor"]; bfk = st["bf_channel"]
-                tw, th = plan["tw"], plan["th"]; W, H = plan["W"], plan["H"]
-                (vx0, vx1), (vy0, vy1) = plot.getViewBox().viewRange()
-                fx0 = max(0.0, vx0 * fac); fy0 = max(0.0, vy0 * fac)
-                fx1 = min(float(W), vx1 * fac); fy1 = min(float(H), vy1 * fac)
-                vw = fx1 - fx0; vh = fy1 - fy0
-                DETAIL_MAX = 5000  # full-res px; only load detail when zoomed in
-                if vw <= 1 or vh <= 1 or max(vw, vh) > DETAIL_MAX:
-                    _bf_detail.clear()
-                    return
-                fx0i = int(fx0); fy0i = int(fy0)
-                fx1i = int(_np.ceil(fx1)); fy1i = int(_np.ceil(fy1))
-                cw = fx1i - fx0i; ch = fy1i - fy0i
-                crop = _np.zeros((ch, cw), _np.uint16)
-                paths = plan["tiles"][bfk]; pos = plan["pos"]
-                # Flat-field (lazy-computed once + cached) flattens per-tile
-                # vignette; placing only each tile's non-overlapping CORE trims
-                # the vignette-darkened borders so tiles abut without a seam.
-                ff = st.get("flatfield")
-                if ff is None and not st.get("_ff_tried"):
-                    st["_ff_tried"] = True
-                    try:
-                        import stitch_montage as _sm3
-                        ff = _sm3.estimate_flatfield(plan, bfk, sample=80)
-                        st["flatfield"] = ff
-                    except Exception as _ffe:
-                        print(f"[LOD] flat-field skipped: {_ffe}", flush=True)
-                for idx, (tx, ty) in pos.items():
-                    if idx not in paths:
-                        continue
-                    if tx + tw <= fx0i or tx >= fx1i or ty + th <= fy0i or ty >= fy1i:
-                        continue
-                    img = _tff3.imread(paths[idx])
-                    if ff is not None:
-                        img = _np.clip(img.astype(_np.float32)
-                                       / _np.maximum(ff, 1e-3), 0, 65535).astype(_np.uint16)
-                    dx0 = max(tx, fx0i); dy0 = max(ty, fy0i)
-                    dx1 = min(tx + tw, fx1i); dy1 = min(ty + th, fy1i)
-                    crop[dy0 - fy0i:dy1 - fy0i, dx0 - fx0i:dx1 - fx0i] = \
-                        img[dy0 - ty:dy1 - ty, dx0 - tx:dx1 - tx]
-                lv = getattr(_bf_item, "levels", None)
-                if lv is not None:
-                    _bf_detail.setImage(crop, levels=(float(lv[0]), float(lv[1])))
-                else:
-                    _bf_detail.setImage(crop)
-                _bf_detail.setRect(_QRectF_lod(fx0i / fac, fy0i / fac,
-                                               cw / fac, ch / fac))
-                _bf_detail.setVisible(tgl_bf.isChecked())   # respect BF toggle
-            except Exception as _exc:
-                print(f"[LOD] detail load skipped: {_exc}", flush=True)
-                _bf_detail.clear()
-
-        _lod_timer.timeout.connect(_lod_update)
+        _lod_timer.timeout.connect(self._lod_update)
         plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
 
         def _redraw_corners():
@@ -5902,7 +5911,7 @@ class TargetingWindow:
             if bundle.get("stitch"):
                 _state["stitch"] = bundle["stitch"]
                 try:
-                    _lod_update()
+                    self._lod_update()
                 except Exception:
                     _logger.debug("level-of-detail zoom refresh for restored stitched mosaic failed", exc_info=True)
                 self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "

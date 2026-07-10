@@ -461,3 +461,33 @@ value-fingerprint golden **PASSES** (the blind spot, confirmed empirically) and 
 - **NEXT INCREMENT:** back to depgraph. `_on_segment_nuclei` (Cellpose/aiSEGcell → NONDETERMINISTIC: no
   before/after re-run; rely on body-identity + golden render + dangling guard, and say so),
   `_toggle_cell_exclusion`, `_load_band_result`, `_rebuild_landmark_table`, then `_restore_display`.
+
+## 2026-07-10 — B2.18: the `_lod_update` zoom level-of-detail cluster
+
+**Landed:** `_lod_update_single` + `_lod_update` → methods; +3 promotions; new `zoom_lod` golden scenario.
+`open()` 5019→**4901** (7279→4901 since the audit); subscripts 437; suite 673 passed / 10 skipped;
+golden 19→21 passed.
+
+**Struggles / surprises:**
+- **The golden did not exercise the code I was converting.** `_lod_update_single` only crops when zoomed in;
+  every scenario renders at the default view, where it takes the zoomed-out branch and clears the detail
+  layer. Body-identity + a render that never runs the branch is thin cover. Added `zoom_lod`: zoom to a
+  fixed 1/40th-width window, pin each ImageItem's z/visible/rect/shape/pixel-sha256. **Before trusting "the
+  golden covers it", check that the golden's inputs actually reach the branch.**
+- Applied the binding lesson from the previous review immediately: the scenario walks the pyqtgraph ViewBox
+  instead of reading `self._bf_detail`, so it is not circular. Mutation-proved: `self._bf_detail = _bf_item`
+  → dangling-globals guard GREEN, `self._x` guard GREEN, `zoom_lod` golden RED.
+- `_lod_detail_region = {"box": None}` is a mutate-in-place dict (6 write sites, all `["box"] = ...`), so
+  `self._lod_detail_region = _lod_detail_region` is a safe identity seam — same shape as `_bc_vals`.
+- depgraph re-ranked `_lod_update` to the top (13.2 yield/cost) once `_save_session` landed: the ranking is
+  dynamic, so re-run it every iteration rather than working from a remembered list.
+- Two "guard the guard" tests added this session now: probe values pairwise-distinct (save_session), and
+  `n_with_image >= 1` (zoom_lod, so an un-tripped threshold cannot silently pin an empty canvas).
+
+**Risks / left open:**
+- `zoom_lod` pins one zoom level at one viewport size. The pan-margin skip-recrop optimisation is exercised
+  implicitly, not asserted.
+- **NEXT INCREMENT:** depgraph top — expect `_on_segment_nuclei` (266 L; Cellpose/aiSEGcell →
+  NONDETERMINISTIC, so no before/after re-run: body-identity + golden render + dangling guard, and say so
+  in the notebook), then `_toggle_cell_exclusion`, `_load_band_result`, `_rebuild_landmark_table`,
+  `_restore_display` (509 L / 20 closures).

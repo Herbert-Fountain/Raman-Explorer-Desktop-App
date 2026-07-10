@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Zoom level-of-detail promoted to methods, and the crop it performs is now guarded (internal refactor; data unchanged)
+
+**What.** Converted the `_lod_update` cluster — `_lod_update_single` and `_lod_update` — into methods.
+These implement the bright-field level-of-detail compositing: when you zoom past a threshold on a
+gigapixel mosaic, the visible region is cropped out of the full-resolution array and drawn over the
+downsampled overview, so native pixels show through. Three locals were promoted: the two pyqtgraph image
+items and `_lod_detail_region`, a small dict that caches the currently-loaded crop box and is only ever
+mutated in place, never rebound, so the identity seam holds. `open()` 5,019 → 4,901 lines.
+
+**No scientific data is touched.** This is display only: it changes which pixels are drawn on screen at a
+given zoom, never what is measured, exported, or saved. Both method bodies were proved AST-identical to
+the closures they replaced.
+
+**A gap found while verifying, and closed.** `_lod_update_single` only crops when the view is zoomed in
+past a threshold. Every existing golden renders at the default full view, where the function takes its
+*zoomed-out* branch and simply clears the detail layer — so the crop, which is the entire substance of
+the function, was never exercised by any test. Rather than note this and move on, I added a `zoom_lod`
+golden scenario that zooms the real viewport to a fixed 1/40th-width window and pins what lands on the
+canvas: every image item's z-order, visibility, bounding rectangle, array shape and a SHA-256 of its
+pixels. It confirms the crop genuinely runs (the detail item carries a 722 × 675 array against the
+4432 × 4792 overview).
+
+**Methodological point carried over from the previous entry.** The scenario finds the image items by
+walking the pyqtgraph ViewBox, *not* by reading `self._bf_detail`. That is deliberate. An AST proof cannot
+show that `self._bf_detail` is the item the builder created, so a guard that reached for the attribute
+would be testing itself. Walking the scene tests the binding as well as the arithmetic. Verified by
+mutation: binding `self._bf_detail = _bf_item` (so the crop is drawn into the overview item) leaves the
+dangling-globals guard and the `self._x` existence guard **both green** — the attribute exists, it is
+merely wrong — and fails only the new golden.
+
+**Verification.** AST body-identity for both methods; syntax; dangling-globals guard; `self._x` guard;
+zero bare call sites; the `zoom_lod` golden blessed, then re-run unblessed to confirm it guards, and
+mutation-tested as above. Full suite 673 passed / 10 skipped; golden 19 → 21 passed.
+
+*Verification calibration.* The crop's *pixel content* is now pinned by hash, but only at one zoom level
+and one viewport size. The pan-margin optimisation (a re-crop is skipped while the viewport stays inside
+the already-loaded box) is exercised implicitly, not asserted. Nothing here affects measured data, so the
+bar is deliberately lower than for the acquisition and save paths.
+
+---
+
 ## 2026-07-10 — Session save promoted to a method, proved output-identical; and PCA turns out not to be bit-reproducible
 
 **What.** Converted `_save_session` — a 274-line closure, the largest remaining in

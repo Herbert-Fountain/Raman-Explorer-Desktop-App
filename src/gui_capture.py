@@ -466,6 +466,78 @@ def _scenario_save_session(objs, out_dir, settle_ms, cap):
     cap("targeting_save_session", "scenario", _do)
 
 
+def _scenario_zoom_lod(objs, out_dir, settle_ms, cap):
+    """Zoom the Targeting Setup bright-field view in far enough to trip the level-of-detail crop, and
+    pin what lands on the canvas.
+
+    Guards `_lod_update` / `_lod_update_single` (converted to methods in B2.18). Every other scenario
+    renders at the default full view, where the LOD path only ever takes its *zoomed-out* branch and
+    clears the detail layer — so the crop itself, which is the whole substance of the function, was
+    unguarded.
+
+    The image items are found by walking the ViewBox, NOT via `self._bf_detail` / `self._bf_item`.
+    That is deliberate: an AST proof cannot show that `self._bf_detail` is the item the builder
+    created, so a guard that reached for the attribute would be circular. Walking the scene tests the
+    binding as well as the arithmetic.
+    """
+    import hashlib
+    import json
+    import gui_probe as gp
+    import numpy as _np
+    import pyqtgraph as _pg
+    from qtpy.QtWidgets import QWidget
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+
+        plots = central.findChildren(_pg.PlotWidget)
+        if not plots:
+            raise RuntimeError("no PlotWidget on Targeting Setup")
+        vb = plots[0].getPlotItem().getViewBox()
+
+        (vx0, vx1), (vy0, vy1) = vb.viewRange()
+        # Zoom to a 1/40th-wide window near the middle: deep enough that the LOD threshold trips on a
+        # gigapixel mosaic, and a fixed fraction so the crop is deterministic across machines.
+        cx, cy = (vx0 + vx1) / 2.0, (vy0 + vy1) / 2.0
+        w, h = (vx1 - vx0) / 40.0, (vy1 - vy0) / 40.0
+        vb.setRange(xRange=(cx - w / 2, cx + w / 2), yRange=(cy - h / 2, cy + h / 2), padding=0)
+        gp.settle(max(settle_ms, 2500))     # the LOD re-crop runs behind a QTimer
+
+        items = []
+        for it in vb.allChildItems():
+            if not isinstance(it, _pg.ImageItem):
+                continue
+            img = it.image
+            entry = {"z": float(it.zValue()), "visible": bool(it.isVisible())}
+            if img is None:
+                entry["image"] = None
+            else:
+                a = _np.ascontiguousarray(img)
+                entry["image"] = {"dtype": str(a.dtype), "shape": list(a.shape),
+                                  "sha256": hashlib.sha256(memoryview(a).cast("B")).hexdigest()[:32]}
+            r = it.boundingRect()
+            entry["rect"] = [round(r.x(), 4), round(r.y(), 4), round(r.width(), 4), round(r.height(), 4)]
+            items.append(entry)
+        items.sort(key=lambda e: (e["z"], str(e["rect"])))
+
+        detail = [e for e in items if e["image"] is not None]
+        fp = {"n_image_items": len(items),
+              "n_with_image": len(detail),
+              "view_range": [[round(v, 4) for v in r] for r in vb.viewRange()],
+              "items": items}
+        with open(os.path.join(out_dir, "zoom_lod_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(fp, f, indent=2, sort_keys=True)
+
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_zoom_lod"), rec)
+
+    cap("targeting_zoom_lod", "scenario", _do)
+
+
 def _csv_hash(path):
     """(n_points, order-insensitive sha, order-SENSITIVE sha) for a written point-list CSV.
     Order matters for a WITec list (it is the stage-visit sequence + blank interleave), so both are
@@ -557,6 +629,7 @@ _SCENARIOS = {
     "run_pipeline": _scenario_run_pipeline,
     "export_bands": _scenario_export_bands,
     "save_session": _scenario_save_session,
+    "zoom_lod": _scenario_zoom_lod,
 }
 
 

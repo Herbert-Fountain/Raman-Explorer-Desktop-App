@@ -103,6 +103,11 @@ def _rendered_save_session(tmp_path_factory):
     return _capture(tmp_path_factory, "save_session", ["targeting_save_session"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_zoom_lod(tmp_path_factory):
+    return _capture(tmp_path_factory, "zoom_lod", ["targeting_zoom_lod"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -263,3 +268,21 @@ def test_save_session_binding_probe_values_are_pairwise_distinct(_rendered_save_
     assert b["all_distinct"] and len(set(vals)) == len(vals), f"probe values collide: {vals}"
     # and the manifest must report exactly the probes, field for field
     assert sorted(b["manifest_reports"].values()) == sorted(vals)
+
+
+# --- interaction golden: zoom level-of-detail (guards _lod_update / _lod_update_single, converted in
+# B2.18). Every other scenario renders at the default full view, where the LOD path only takes its
+# zoomed-out branch and clears the detail layer — the crop itself was unguarded. The scenario finds the
+# image items by walking the ViewBox rather than via self._bf_detail, so it tests the widget BINDING as
+# well as the crop arithmetic (an AST proof cannot show `self._bf_detail is _bf_detail`). ---
+def test_scenario_zoom_lod_fingerprint(_rendered_zoom_lod):
+    _assert_json_golden(_rendered_zoom_lod, "zoom_lod_fingerprint")
+
+
+def test_zoom_lod_actually_composited_a_detail_crop(_rendered_zoom_lod):
+    """Guard the guard: if the zoom never trips the LOD threshold, the fingerprint above would pin an
+    empty canvas and quietly stop testing anything."""
+    with open(os.path.join(_rendered_zoom_lod, "zoom_lod_fingerprint.json"), encoding="utf-8") as f:
+        fp = json.load(f)
+    assert fp["n_image_items"] >= 2, "expected at least the overview + detail ImageItems"
+    assert fp["n_with_image"] >= 1, "no ImageItem carries pixels — the LOD crop never ran"
