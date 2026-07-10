@@ -14,6 +14,30 @@ import types
 import targeting_window as tw
 
 
+class TestSamplePointsForCell:
+    """``_sample_points_for_cell`` — MUST exist as a resolvable module global. It was left behind in
+    ``napari_explorer`` during the E13 extraction while its call sites moved here, so the references
+    were dangling (NameError, silently swallowed → the sample-points preview / band / export paths
+    did nothing). This test is the regression guard that it stays defined + behaves."""
+
+    def test_is_defined_in_targeting_window(self):
+        # The whole point of the bug: this name must resolve in THIS module's globals.
+        assert hasattr(tw, "_sample_points_for_cell")
+
+    def test_returns_points_with_centre_first(self):
+        cell = {"x": 50.0, "y": 50.0, "outline": [(40, 40), (60, 40), (60, 60), (40, 60)]}
+        pts = tw._sample_points_for_cell(cell, 3)
+        assert len(pts) == 3
+        assert pts[0] == (50.0, 50.0)          # centre/body anchor first
+
+    def test_no_outline_falls_back_to_centroid(self):
+        assert tw._sample_points_for_cell({"x": 7.0, "y": 9.0, "outline": None}, 3) == [(7.0, 9.0)]
+
+    def test_n_one_is_single_centroid(self):
+        cell = {"x": 1.0, "y": 2.0, "outline": [(0, 0), (4, 0), (4, 4), (0, 4)]}
+        assert tw._sample_points_for_cell(cell, 1) == [(1.0, 2.0)]
+
+
 class TestLmNum:
     """``_lm_num`` — tolerant numeric parser for hand-typed / pasted stage-coordinate fields.
     Takes the FIRST numeric token so a stray label or delimiter doesn't reject the whole paste

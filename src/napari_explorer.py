@@ -90,25 +90,6 @@ from register_landmarks import resolve_paths
 _t_mark("top-level imports complete (numpy + local modules + heavy deps)")
 
 
-def _sample_points_for_cell(cell, n):
-    """Sample points to acquire *inside* one cell, in the cell's own coordinate
-    frame (the SAME frame as ``cell['x'], cell['y']`` — its rasterised outline).
-    Returns a list of ``(x, y)`` with the centre/body anchor first, so the caller
-    can feed them through the identical pixel→stage conversion the centroid uses.
-
-    n<=1, or a cell without a usable outline, falls back to the single centroid
-    (i.e. the previous one-point-per-cell behaviour). Placement geometry is
-    delegated to cell_sampling.sample_cell_points (radial for compact cells,
-    medial-axis for spindly ones); its edge-margin / min-spacing are cell-relative
-    (a fraction of the cell radius) so they're independent of the pixel scale."""
-    try:
-        import cell_sampling as _cs
-        return _cs.points_for_outline(cell.get("outline"),
-                                      (cell["x"], cell["y"]), n)
-    except Exception:
-        return [(float(cell["x"]), float(cell["y"]))]
-
-
 # --- Crash capture -----------------------------------------------------------
 # Native crashes (segfault / abort / "wrapped C/C++ object deleted" fatal) that a
 # Python `except` can never catch, plus unhandled Python exceptions, are logged to

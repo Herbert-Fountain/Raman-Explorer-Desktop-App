@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Fixed a latent regression that broke multi-point acquisition export
+
+**Motivation.** While preparing the `targeting_window` decomposition (Phase B), a scope analysis
+(`symtable`) plus a runtime check found that `_sample_points_for_cell` — the function that expands each
+segmented cell into its *N* per-cell acquisition points — was **referenced but never defined** in
+`targeting_window`. The E13 refactor (which carved `TargetingWindow` out of `napari_explorer.main()`)
+left the function's *definition* behind in `napari_explorer` (where it became dead, unused code) while the
+four closures that *call* it moved into `targeting_window`. The result was a dangling global that raises
+`NameError` the moment any of those paths runs.
+
+**What was implemented.** Moved `_sample_points_for_cell` from `napari_explorer` (deleted the dead copy)
+to `targeting_window` as a module-level function, restoring name resolution for all four call sites. Added
+regression tests (`test_targeting_window_helpers.py::TestSamplePointsForCell`) that assert it is defined in
+the module and behaves (centre-first ordering; single-centroid fallback for `n≤1` or no outline).
+
+**Methodological decision / effect on the data.** This function is on the **acquisition-export** path, not
+just display. Three call sites were affected: the sample-points **preview overlay** (cosmetic), the
+**per-band WITec point-list export** `_export_one_band` (the active focal-Z-banding flow — `npts =
+pts_per_cell_spin.value()` points per cell), and the legacy **whole-population export** `_exp`. Because the
+preview/`_exp` calls sit inside `try/except` the failure was *silent*; the band-export call would surface
+as an error. **Consequence to be aware of:** during the window between the E13 extraction and this fix, a
+freshly generated multi-point point-list could not be produced by these paths. Raman data acquired *before*
+the extraction (which supplied the current band results) is unaffected — those point lists predate the
+break. If any point list was generated in the interim, re-verify it has the expected `_p{k}` per-cell
+points. This class of bug is exactly what the same-day "loud failure" work (routing every silent
+`except: pass` through `app_logging`) is designed to surface going forward.
+
+**Verification.** `symtable` classified the name as an unresolved module global; a runtime
+`hasattr(targeting_window, "_sample_points_for_cell")` returned `False` before the fix and `True` after,
+with `napari_explorer` correctly no longer exposing it. Unit tests (15 passed), the full suite, and all 10
+GUI goldens pass.
+
+---
+
 ## 2026-07-09 — Data-integrity guard at the analysis choke-point
 
 **Motivation.** Every statistic (the per-wavenumber permutation tests, PCA, gating) is computed from an
