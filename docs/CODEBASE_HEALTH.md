@@ -275,6 +275,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.29** (Phase B): converted `_redraw_corners` (draws the landmark corner
+  markers and the dashed hull boundary); +2 promotions. **Resolved the question B2.28 deliberately left
+  open:** `_polygon_item`'s binding is conditional (a `try/except` guarding a pyqtgraph quirk) but it is
+  assigned in BOTH branches — the item, or `None` — so it is always defined. The promotion therefore goes
+  after the whole `try/except` statement, not inside a branch. Worth the check: an unbound `self._polygon_item`
+  would be an AttributeError that `test_self_attrs_exist` **cannot** see, since it looks for a static
+  assignment, which exists either way. `[body-identity PROVED]`. `open()` 4263→4241; subscripts 437;
+  suite 683 passed; golden 27 passed.
+
 - 2026-07-10 — **Decomposition B2.28** (Phase B): four more leaves of the `_rebuild_landmark_table` cluster —
   `_lm_stage_from_fields` (parses a landmark's stage coords from its two text fields),
   `_update_err_circle` / `_update_laser_circle` (draw the fit-error and laser-spot circles), and

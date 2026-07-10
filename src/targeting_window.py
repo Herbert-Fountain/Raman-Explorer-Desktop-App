@@ -3185,6 +3185,33 @@ class TargetingWindow:
         self._lbl_laser_spot.setStyleSheet("color: #0a6a0a;")
 
 
+    def _redraw_corners(self):
+        # A dot at EVERY placed landmark pixel (complete or not).
+        import numpy as _np
+        import landmarks as _lmk
+        allpx = [lm["pixel"] for lm in self._state["landmarks"] if lm.get("pixel")]
+        if allpx:
+            self._corners_item.setData([p[0] for p in allpx],
+                                  [p[1] for p in allpx])
+        else:
+            self._corners_item.setData([], [])
+        # Outline = convex hull of the COMPLETE landmarks — the export
+        # boundary: targets outside it are dropped (no extrapolation past the
+        # outer fiducials).
+        if self._polygon_item is not None:
+            try:
+                hull = _lmk.convex_hull_polygon(self._corner_pts())
+                if hull is not None and len(hull) >= 3:
+                    hx = _np.array([v[0] for v in hull] + [hull[0][0]], float)
+                    hy = _np.array([v[1] for v in hull] + [hull[0][1]], float)
+                    self._polygon_item.setData(hx, hy)
+                else:
+                    self._polygon_item.setData(_np.array([], float),
+                                          _np.array([], float))
+            except Exception:
+                pass  # cosmetic — don't break the click handler
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3423,6 +3450,7 @@ class TargetingWindow:
             brush=_pg_setup.mkBrush('red'),
             size=18, symbol='o', pxMode=True,
         )
+        self._corners_item = _corners_item   # Phase-B: read by the _redraw_corners method
         plot.addItem(_corners_item)
         # Above _bf_detail (z=1) so placed landmark markers stay visible when
         # zoomed in — the high-res detail crop would otherwise paint over them.
@@ -3542,6 +3570,7 @@ class TargetingWindow:
             print(f"[Targeting Setup] WARNING: polygon-outline item failed to "
                   f"create ({_exc}). Will proceed without it.", flush=True)
             _polygon_item = None
+        self._polygon_item = _polygon_item   # Phase-B: bound in BOTH try/except branches (item or None), so always defined
         # pxMode=False → `size` is in DATA units (image pixels). This is just
         # the initial size; the _update_dot_sizes() method recomputes it on
         # every zoom/resize — roughly constant on-screen when zoomed in, capped
@@ -5540,19 +5569,19 @@ class TargetingWindow:
             if 0 <= i < len(_state["landmarks"]):
                 del _state["landmarks"][i]
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); _redraw_corners(); _refresh_fit_accuracy()
+            _rebuild_landmark_table(); self._redraw_corners(); _refresh_fit_accuracy()
 
         def _quick_add_corners():
             _state["landmarks"] = _lmk.default_corner_landmarks()
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); _redraw_corners(); _refresh_fit_accuracy()
+            _rebuild_landmark_table(); self._redraw_corners(); _refresh_fit_accuracy()
             if _state.get("bf_img") is not None:
                 _arm_landmark(0)
 
         def _clear_all_landmarks():
             _state["landmarks"] = []
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); _redraw_corners(); _refresh_fit_accuracy()
+            _rebuild_landmark_table(); self._redraw_corners(); _refresh_fit_accuracy()
 
         def _update_corner_ui():
             if _state.get("bf_img") is None:
@@ -5742,37 +5771,13 @@ class TargetingWindow:
         _lod_timer.timeout.connect(self._lod_update)
         plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
 
-        def _redraw_corners():
-            # A dot at EVERY placed landmark pixel (complete or not).
-            allpx = [lm["pixel"] for lm in _state["landmarks"] if lm.get("pixel")]
-            if allpx:
-                _corners_item.setData([p[0] for p in allpx],
-                                      [p[1] for p in allpx])
-            else:
-                _corners_item.setData([], [])
-            # Outline = convex hull of the COMPLETE landmarks — the export
-            # boundary: targets outside it are dropped (no extrapolation past the
-            # outer fiducials).
-            if _polygon_item is not None:
-                try:
-                    hull = _lmk.convex_hull_polygon(self._corner_pts())
-                    if hull is not None and len(hull) >= 3:
-                        hx = _np.array([v[0] for v in hull] + [hull[0][0]], float)
-                        hy = _np.array([v[1] for v in hull] + [hull[0][1]], float)
-                        _polygon_item.setData(hx, hy)
-                    else:
-                        _polygon_item.setData(_np.array([], float),
-                                              _np.array([], float))
-                except Exception:
-                    pass  # cosmetic — don't break the click handler
-
         def _do_reset_corners():
             """Reset to the four (empty) corner landmarks — used on a fresh BF
             load. A session restore repopulates landmarks afterwards."""
             _state["landmarks"] = _lmk.default_corner_landmarks()
             _state["active_landmark"] = None
             _rebuild_landmark_table()
-            _redraw_corners()
+            self._redraw_corners()
             _update_corner_ui()
 
         # E15: canvas click dispatch. Each click MODE is a small handler closure (verbatim bodies over
@@ -5860,7 +5865,7 @@ class TargetingWindow:
                 _pw.setText("✓")
                 _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
                                f"click to re-place")
-            _redraw_corners()
+            self._redraw_corners()
             _update_corner_ui()
             self._log(f"'{_state['landmarks'][slot]['label']}': pixel "
                  f"({x_pix:.1f}, {y_pix:.1f})")
@@ -6093,7 +6098,7 @@ class TargetingWindow:
                         manifest.get("stage_coords_um"))
                 _state["active_landmark"] = None
                 _rebuild_landmark_table()
-                _redraw_corners()
+                self._redraw_corners()
                 _update_corner_ui()
                 _refresh_fit_accuracy()
             except Exception as _lme:

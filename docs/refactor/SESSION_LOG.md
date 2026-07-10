@@ -900,3 +900,28 @@ passed / 10 skipped; golden 25→27 passed.
   tree golden's `Fit RMS:` line really is its output (grep the format string), and mutation-test that guard —
   a wrong transform would silently move every acquisition target.
 - **NEXT INCREMENT:** `_redraw_corners` (after the `_polygon_item` question), then `_refresh_fit_accuracy`.
+
+## 2026-07-10 — B2.29: `_redraw_corners` (and the conditional-binding question, resolved)
+
+**Landed:** `_redraw_corners` → method; +2 promotions (`_corners_item`, `_polygon_item`).
+`open()` 4263→4241; subscripts 437; suite 683 passed / 10 skipped; golden 27 passed.
+
+**Struggles / surprises:**
+- **The deferred question was worth deferring.** `_polygon_item` is bound inside a `try/except` that guards a
+  pyqtgraph version quirk — but the `except` branch assigns `_polygon_item = None`, so it is bound on every
+  path. Promotion is safe, placed after the whole `Try` statement (found via `ast.Try.end_lineno`, not by
+  eyeballing indentation). Had only the `try` branch bound it, `self._polygon_item` would have been an
+  AttributeError that **`test_self_attrs_exist` cannot catch** — it looks for a static assignment, which
+  exists. That guard's blind spot is conditional binding; noted here so it is not forgotten.
+- Found that the tree golden's `Fit RMS: 2.21 µm (2.9 px) over 40 landmarks; worst 4.17 µm` is produced by
+  `_refresh_fit_accuracy` at `targeting_window.py:4340`. So that method's output IS pinned — but the guard
+  has never been mutation-tested, and a wrong pixel↔stage transform would silently move every acquisition
+  target. It is now a leaf (its three deps landed in B2.27/B2.28) and is the next increment.
+
+**Risks / left open:**
+- **NEXT INCREMENT: `_refresh_fit_accuracy` (73 L).** Before converting: confirm the `Fit RMS` line is its
+  only observable output, convert, then **mutation-test the tree golden** (e.g. perturb the RMS scale) to
+  prove the guard is real. Its NEEDS: `_lm_row_widgets`, `lbl_fit_accuracy`, and in-method `_lmk` / `_np`.
+  Check whether `_lm_row_widgets` is a mutate-in-place container before promoting it.
+- Then `_update_corner_ui`, `_arm_landmark`, `_delete_landmark`, `_rebuild_landmark_table` (105 L) close the
+  cluster, and a STEP-6 dual review is due on it.
