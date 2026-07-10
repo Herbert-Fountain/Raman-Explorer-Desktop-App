@@ -554,37 +554,18 @@ class ExploreWindow:
             # pilot scan — delete _parse_scan, _build()'s scan branch, the scan_path
             # load action, and the scan_path session save/restore.
             """Return (ids, wavenumbers_cm⁻¹, spectra[N,n_wn]) from a WITec
-            spectra export. Detects the X-axis unit (nm vs rel. 1/cm) and
-            converts nm → Raman shift using the 532 nm laser."""
-            import pandas as _pd, re as _re
-            with open(path) as f:
-                _ = f.readline()                       # names row
-                units = f.readline().rstrip("\n").split(",")
-            x_unit = (units[0].strip().lower() if units else "")
-            df = _pd.read_csv(path, skiprows=[1])      # drop the units row
-            x = df.iloc[:, 0].to_numpy(dtype=float)
-            ids, rows = [], []
-            for c in df.columns[1:]:
-                m = _re.search(r"cell[_]?0*(\d+)", str(c))
-                if not m:
-                    continue
-                ids.append(int(m.group(1)))
-                rows.append(df[c].to_numpy(dtype=float))
-            spectra = _np.asarray(rows, dtype=float)
-            ids = _np.asarray(ids, dtype=int)
-            if "nm" in x_unit:
-                laser = 532.0
-                try:
-                    laser = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
-                except Exception:
-                    _logger.debug("parsing laser wavelength from config; kept 532 nm default", exc_info=True)
-                wn = 1e7 * (1.0 / laser - 1.0 / x)
-            else:
-                wn = x
-            if wn.size > 1 and wn[0] > wn[-1]:         # ensure ascending axis
-                order = _np.argsort(wn)
-                wn = wn[order]; spectra = spectra[:, order]
-            return ids, wn, spectra
+            spectra export, via the tested `pointlist_results.parse_area_scan`.
+            Resolves the excitation line from config (falls back to 532 nm).
+            Raises MultiPointScanError on a banded c{id}_p{k} export (which this
+            one-spectrum-per-cell pilot reader cannot represent), so the caller
+            shows a clear message rather than an empty Raman view."""
+            import pointlist_results as _plr
+            laser = 532.0
+            try:
+                laser = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+            except Exception:
+                _logger.debug("parsing laser wavelength from config; kept 532 nm default", exc_info=True)
+            return _plr.parse_area_scan(path, laser_nm=laser)
 
         def _band_means():
             if art["spectra"] is None or art["spectra"].size == 0:

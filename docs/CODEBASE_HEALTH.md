@@ -336,6 +336,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Resolved the deferred MAJOR: the last stale `cell_` regex (`explore_window._parse_scan`).**
+  A naive regex fix would have been WORSE — the pilot reader assumes one spectrum per cell, so `c{id}_p{k}`
+  multi-point columns would parse to DUPLICATE cell ids (silently wrong per-cell analysis). Instead extracted
+  the reader to a tested pure `pointlist_results.parse_area_scan` (canonical parse_point_name; legacy
+  `cell_{id}` still reads) that RAISES `MultiPointScanError` on the first repeated cell id — so a banded
+  scan fails LOUDLY with a clear "load via band results" message instead of the old empty-view degradation.
+  The closure is now a thin wrapper. **Legacy numeric output byte-identical** (nm→shift routed through
+  `witec_nm_to_shift`, verified equal to the old inline formula). 5 tests (real fixture raises; legacy
+  synthetic parses correctly + Raman-shift axis; duplicate raises), multi-point guard mutation-proved. This
+  is the LAST live stale-regex instance — the acquisition parse-bug family is fully closed. `open()` 3,325
+  (flat — targeting_window untouched); subscripts 437. Suite 793→796; golden 27. Notebook entry. Proper
+  endgame (delete the pilot path per REMOVE-LATER) deferred — entangles with scan_path save/restore that
+  coverage now uses; Herb's call.
+
 - 2026-07-10 — **STEP-6 dual review of the acquisition-correctness cluster + fix of its worst finding.** Two
   personas, adversarial verification. **7 findings, all CONFIRMED, 0 refuted.** Fixed the MAJOR this
   increment: `test_each_cell_mean_equals_the_mean_of_its_points` was **VACUOUS** — `read_pointlist_result`

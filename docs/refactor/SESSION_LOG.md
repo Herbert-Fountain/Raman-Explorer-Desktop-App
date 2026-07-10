@@ -1849,3 +1849,31 @@ helper tests. Test-only. Suite 791→793; golden unaffected (no production chang
 
 **Risks / left open:** three deferred findings above, each a small next increment. `_parse_scan` is the only
 one touching production behaviour; the other two are hygiene.
+
+## 2026-07-10 — Last stale regex fixed: _parse_scan → parse_area_scan (fail-loud on multi-point)
+
+**Landed:** `pointlist_results.parse_area_scan` + `MultiPointScanError`; `explore_window._parse_scan` reduced
+to a thin wrapper. 5 tests. Suite 793→796; golden 27. open() 3,325 (flat); subscripts 437.
+
+**Struggles / surprises:**
+- **A naive regex fix would have been WORSE than the bug.** _parse_scan assumes one spectrum per cell;
+  c{id}_p{k} → duplicate ids → silently-wrong per-cell analysis. So the right fix is NOT "make the regex
+  canonical" — it's parse canonically AND raise on the multi-point format this reader can't represent. Read
+  the data flow before "fixing"; the obvious fix can be a worse bug.
+- **Extracted the dead-ish reader to a pure function** so it's testable (the closure was untestable). This
+  also makes the eventual deletion a one-function removal. Verified the nm→shift formula is byte-identical to
+  the inline one (full float precision) → legacy area-scan output unchanged; only the multi-point failure
+  mode changed (empty view → clear raise).
+- Not golden-covered (golden session has no scan) → unit tests are the guard, incl. a real-fixture raise and
+  a legacy synthetic parse. Mutation-proved the multi-point guard.
+
+**Risks / left open:**
+- **Acquisition parse-bug family is now fully closed** (scan-coverage, export-remaining, area-scan). No live
+  stale `cell_` regex remains in src.
+- **Deletion of the pilot scan path** (per REMOVE-LATER) still deferred: entangles with scan_path session
+  save/restore that coverage now uses. Needs (a) an audit of what scan_path is used for post-coverage-fix,
+  (b) Herb's call on legacy pilot sessions. Logged as a Herb decision, not an autonomous delete.
+- Two smaller dual-review nits still open: latin-1 encoding consistency; data/ gitignore negation for the
+  fixture. Cheap next increments.
+- **NEXT:** resume open() decomposition (golden-covered _apply_session leaves: _restore_stitch/_restore_fl),
+  or knock out the two hygiene nits. The acquisition cluster is fully reviewed + fixed.

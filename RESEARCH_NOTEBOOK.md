@@ -13,6 +13,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The pilot area-scan reader: last stale regex removed, and it now fails loudly on banded data
+
+**Motivation.** The dual review of the acquisition cluster confirmed a third, live copy of the stale
+`cell_{id}` regex in `explore_window._parse_scan` — the pilot whole-region area-scan reader that produces
+per-cell Raman for the Explore tab when a session carries a raw scan but no band results. On the app's
+current `c{id}_p{k}` export it matched nothing and the Explore view degraded to empty with a cryptic
+"Preprocess error". A naive regex fix would be *worse*: `_parse_scan` assumes one spectrum per cell, so
+`c739_p0, c739_p1, c739_p2` would parse to duplicate cell ids `[739, 739, 739]` and build a per-cell
+analysis with three rows for one cell — silently wrong. The reader is fundamentally a single-point-per-cell
+parser (its own REMOVE-LATER note says it is superseded by the banded multi-point path).
+
+**What was implemented.** The reader body was extracted to a tested pure function
+`pointlist_results.parse_area_scan(path, laser_nm)` and the closure reduced to a thin wrapper that resolves
+the laser line from config and delegates. The extracted function parses cell ids with the canonical
+`parse_point_name` (so legacy `cell_{id}` area scans still read), and raises a new `MultiPointScanError` the
+moment a cell id repeats — i.e. the instant it is handed a banded `c{id}_p{k}` export it cannot represent.
+The caller's existing `except` turns that into a clear on-screen message ("this is a banded multi-point
+scan; its Raman is loaded via band results, not the pilot area-scan path") instead of an empty view.
+
+**Methodological note — the science output is preserved for the format this reader supports.** The
+nm → Raman-shift conversion now routes through `witec_nm_to_shift`, which I verified is byte-identical to the
+previous inline `1e7*(1/laser − 1/x)` (same values to full float precision on sample input). So a legacy
+one-spectrum-per-cell area scan yields exactly the same ids, wavenumbers and spectra as before. The only
+behavioural change is that a banded `c{id}_p{k}` scan — which this reader could never correctly analyse —
+now fails loudly and correctly instead of degrading to an empty plot.
+
+**Verification.** Five tests in `test_band_fixture.py`: the real band-09 fixture (a `c{id}_p{k}` export)
+raises `MultiPointScanError`; a synthetic legacy `cell_{id}` area scan parses to the right ids, shape and
+Raman-shift axis; and a duplicate-column scan raises defensively. Mutation-proved the multi-point guard
+(remove the raise → both raise-tests go red). The formula-identity check guards the legacy numeric path.
+Full suite 793 → 796; golden 27 (unchanged — the golden session has no scan, so this path is not exercised
+there, which is exactly why the stale regex survived).
+
+*Verification calibration.* Legacy numeric output proved byte-identical by formula equivalence; the
+multi-point failure mode proved by real-fixture + mutation. Not golden-covered (no scan in the golden), so
+the unit tests are the guard. This is the last live instance of the stale `cell_` regex; the proper endgame
+for this whole pilot path is deletion (its REMOVE-LATER note), which is deferred because it entangles with
+`scan_path` session save/restore that the coverage feature now relies on — a call for Herb on whether any
+pilot session should still reanalyse a raw scan.
+
+---
+
 ## 2026-07-10 — "Export remaining targets" was re-exporting already-measured cells (fixed)
 
 **Motivation.** The sibling of yesterday's scan-coverage bug. `_export_remaining` writes the point list of
