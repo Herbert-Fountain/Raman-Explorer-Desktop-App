@@ -220,22 +220,26 @@ significant wavenumbers with no error and no log.
   that produced the bundled `band_results.npz`.** *(S · high for the paper)* The manifest today has `app`,
   `created`, `schema_version` — nothing that says *which build* and *which preprocessing* produced the
   spectra in the bundle. This is the gap that matters when writing the methods section.
-- [ ] **Make the Results PCA bit-reproducible** *(S · medium)* — measured 2026-07-10: running identical
-  code on identical input moves PC1/PC2 by up to **6.2e-15 absolute**, so the `pca`/`pca_var` arrays stored
-  in a session's `results.npz` / `results.csv` are not exactly reproducible.
-  **Root cause, verified:** `PCA(n_components=...)` is constructed with **no `random_state`** at
-  `results_snapshot.py:57` and `napari_explorer.py:1011`. At 2,051 cells × 1,024 wavenumbers with 10
-  components, sklearn's `svd_solver='auto'` selects the **randomized** solver (10 < 0.8·min(shape)), which
-  consumes that seed. Both `KMeans` sites already pass `random_state=42` (`results_snapshot.py:64`,
-  `napari_explorer.py:904`). Seeding PCA is the one-line fix; the residual ~1e-15 is BLAS reduction order,
-  so an *exact* result also needs a pinned thread count.
-  **Why it matters more than a scatter plot:** `cluster_kmeans3` is a per-cell label **exported to
-  `results.csv` and stored in the session**, computed by `KMeans.fit_predict` on those PCA coords. The
-  labels are bit-identical on this dataset (measured) — stable *because measured*, not stable *by
-  construction*; a boundary cell could flip. No permutation test, per-wavenumber statistic, or WITec export
-  consumes them. Until this is fixed, do not claim exact reproducibility of the PCA scatter or the cluster
-  labels. The `save_session` golden excludes the PCA-bearing caches for this measured reason — see
-  `_save_session_fingerprint`.
+- [x] **Make the Results PCA bit-reproducible.** *(S · medium)* **DONE 2026-07-10.** `PCA(n_components=...)`
+  was built with **no `random_state`** at both call sites (`results_snapshot.py`, `napari_explorer.py`), and
+  the module docstring falsely claimed the snapshot was "deterministic (PCA + KMeans `random_state=42`)" —
+  only KMeans was seeded. At the shapes this app produces sklearn's `svd_solver='auto'` picks the
+  **randomized** solver, which drew from the global RNG, so identical code on identical input moved PC1/PC2
+  by up to 6.2e-15, and `cluster_kmeans3` — a per-cell label exported to `results.csv` — is derived from
+  those coordinates. Both sites now pass `random_state=42`, folded into a `_SEED` constant, and the
+  docstring is corrected. Proved by construction: on a matrix large enough to select the randomized solver
+  (asserted by a guard-the-guard test), an unseeded PCA diverges across runs while the seeded snapshot is
+  bit-identical across 10 reruns for both `pca` and `cluster_kmeans3`; mutation-tested (remove the seed →
+  red). Full suite + golden green; the golden's pinned `cluster_kmeans3` sha was unchanged by seeding (on
+  this dataset `random_state=None` happened to land on the same labels — luck, which is exactly what seeding
+  removes). **Residual, unchanged and now documented in the code, not a checklist promise:** the last ~1e-15
+  is BLAS reduction order, so the result is *reproducible on a given machine* but a bit-*exact* result across
+  machines would also need a pinned thread count. That is a deployment concern, not a seeding one; the
+  scientific artifact (the labels, the scatter shape) is reproducible.
+  *(Landed alongside: the three `except: pass` blocks in `compute_snapshot` that silently dropped PCA,
+  KMeans, or the band columns from the snapshot are now `warning`s — a failed embedding no longer removes an
+  exported column without a word. Structural note for later: the shared Explore/Results clustering that ALSO
+  reads these coords was seeded here too.)*
 - [ ] **Guard the nucleus-coverage handoff, and make nucleus segmentation reproducible on demand.**
   *(S · medium)* Found by dual review, 2026-07-10. `nucleus_cell_status` drives *"exclude cells with no
   nucleus"* — which removes cells from ALL downstream analysis — and underpins the paired
@@ -327,6 +331,21 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **P3 DONE: the Results PCA is bit-reproducible; three silent science failures made loud.**
+  Swept for the failure shape behind yesterday's `subtract_background` bug (analysis value treated as
+  cosmetic) and found its cousin: `results_snapshot.compute_snapshot` built `PCA` with NO `random_state`
+  while its docstring claimed "deterministic (PCA + KMeans random_state=42)" — only KMeans was seeded. At
+  this app's shapes sklearn picks the randomized SVD solver, so identical input moved PC1/PC2 by ~6e-15, and
+  `cluster_kmeans3` (a per-cell label exported to results.csv) is derived from those coords. Seeded both PCA
+  sites via a `_SEED` constant; fixed the docstring; **and made the three `except: pass` blocks (PCA,
+  KMeans, band join) into warnings** — a failed embedding no longer silently drops an exported column.
+  Proved reproducible by construction (10 seeded reruns bit-identical; guard-the-guard asserts an UNSEEDED
+  PCA on the 600×120 fixture genuinely diverges, so a too-small fixture can't give a false pass;
+  mutation-tested). Golden's pinned `cluster_kmeans3` sha unchanged — on this dataset unseeded happened to
+  land the same labels, which is the luck seeding removes. Residual ~1e-15 is BLAS reduction order
+  (cross-machine, not RNG); documented in code, not left as a checklist promise. Suite 753→759; golden 27.
+  Checklist 2→3 ticked.
 
 - 2026-07-10 — **Fixed the real bug the log-grading review uncovered: a cosmetic failure could silently
   change the background subtraction of every spectrum.** `subtract_background` — the flag deciding whether

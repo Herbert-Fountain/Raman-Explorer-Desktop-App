@@ -104,3 +104,117 @@ def test_snapshot_csv_omits_absent_columns():
     assert rows[0] == ["cell_id", "group"]      # only present keys become columns
     assert rows[1] == ["7", "a"] and rows[2] == ["8", "b"]
     assert len(rows) == 3
+
+
+# =================================================================================================
+# Reproducibility of the Results snapshot (roadmap: "Make the Results PCA bit-reproducible").
+#
+# `PCA` was constructed with no `random_state` while the module docstring claimed the snapshot was
+# "deterministic (PCA + KMeans random_state=42)". Only KMeans was seeded. At the shapes this app
+# produces, sklearn's `svd_solver='auto'` selects the RANDOMIZED solver, which draws from the global
+# RNG. `cluster_kmeans3` — an exported per-cell label written into results.csv — is derived from those
+# coordinates.
+#
+# SIZE MATTERS IN THIS TEST. On a small matrix sklearn picks an exact solver and the result is
+# deterministic even unseeded, so a small fixture would pass with the bug present and prove nothing.
+# `test_the_fixture_is_large_enough_to_use_the_randomized_solver` guards the guard.
+# =================================================================================================
+import logging as _logging
+
+import numpy as _np
+import pytest as _pytest
+
+import results_snapshot as _rs
+
+_N_CELLS, _N_WN = 600, 120          # > 500 rows and 10 comps << 0.8*min(shape) => randomized solver
+
+
+@_pytest.fixture
+def raman_logs():
+    """`app_logging` sets propagate=False on the `raman` logger, so pytest's caplog never sees these
+    records. Attach to the real logger."""
+    records = []
+
+    class _Collect(_logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    lg = _logging.getLogger("raman")
+    h = _Collect(level=_logging.DEBUG)
+    lg.addHandler(h)
+    prev = lg.level
+    lg.setLevel(_logging.DEBUG)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(prev)
+
+
+def _big_art(n=_N_CELLS, w=_N_WN):
+    rng = _np.random.default_rng(7)
+    return {"ids": _np.arange(n), "spectra": rng.normal(size=(n, w)),
+            "area": _np.linspace(1.0, 2.0, n), "area_label": "Cell Area (µm²)"}
+
+
+def test_the_fixture_is_large_enough_to_use_the_randomized_solver():
+    """Guard-the-guard: prove an UNSEEDED PCA on this exact matrix is nondeterministic.
+
+    Without this, the reproducibility tests below could pass simply because sklearn chose an exact
+    solver, and they would keep passing if someone removed `random_state` again.
+    """
+    from sklearn.decomposition import PCA
+    spec = _big_art()["spectra"]
+    a = PCA(n_components=10).fit_transform(spec)
+    b = PCA(n_components=10).fit_transform(spec)
+    assert not _np.array_equal(a, b), (
+        "unseeded PCA is deterministic at this size — the fixture is too small to detect the bug"
+    )
+
+
+def test_pca_coordinates_are_bit_reproducible():
+    a = _rs.compute_snapshot(_big_art())
+    b = _rs.compute_snapshot(_big_art())
+    assert _np.array_equal(a["pca"], b["pca"]), "PCA coordinates differ between identical runs"
+    assert _np.array_equal(a["pca_var"], b["pca_var"])
+
+
+def test_the_exported_cluster_label_is_bit_reproducible():
+    """`cluster_kmeans3` is written into the session's results.csv; it is derived from the PCA coords,
+    so seeding KMeans alone never made it reproducible."""
+    a = _rs.compute_snapshot(_big_art())
+    b = _rs.compute_snapshot(_big_art())
+    assert _np.array_equal(a["cluster_kmeans3"], b["cluster_kmeans3"])
+
+
+def test_a_failing_pca_is_reported_and_not_swallowed(monkeypatch, raman_logs):
+    import sklearn.decomposition as _skd
+
+    def _boom(*a, **k):
+        raise RuntimeError("LAPACK exploded")
+
+    monkeypatch.setattr(_skd, "PCA", _boom)
+    snap = _rs.compute_snapshot(_big_art(n=10, w=8))
+    assert snap is not None and "pca" not in snap
+    assert "cluster_kmeans3" not in snap, "clusters cannot exist without the coords they come from"
+    assert any("PCA embedding omitted" in m for m in raman_logs), (
+        "a failed PCA left the snapshot silently without its embedding"
+    )
+
+
+def test_a_failing_kmeans_is_reported_and_leaves_the_pca_intact(monkeypatch, raman_logs):
+    import sklearn.cluster as _skc
+
+    def _boom(*a, **k):
+        raise RuntimeError("no clusters today")
+
+    monkeypatch.setattr(_skc, "KMeans", _boom)
+    snap = _rs.compute_snapshot(_big_art(n=10, w=8))
+    assert "pca" in snap and "cluster_kmeans3" not in snap
+    assert any("K-means cluster labels omitted" in m for m in raman_logs)
+
+
+def test_a_failing_band_join_is_reported(raman_logs):
+    snap = _rs.compute_snapshot(_big_art(n=10, w=8), band_ab=object())   # not unpackable
+    assert snap is not None and "band_a" not in snap
+    assert any("Band A/B columns omitted" in m for m in raman_logs)

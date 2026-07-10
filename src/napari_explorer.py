@@ -1014,7 +1014,10 @@ def main():
         # scree plot, loadings, and (when overlay is on) for the clustering
         # input. The scatter shows just PC1 + PC2.
         n_comp = int(min(10, spec.shape[0] - 1, spec.shape[1]))
-        pca = PCA(n_components=n_comp)
+        # Seeded for the same reason as `results_snapshot`: at these shapes sklearn's
+        # `svd_solver='auto'` selects the randomized solver, which draws from the global RNG unless
+        # given a `random_state`. The cluster overlay below feeds on `coords_all`.
+        pca = PCA(n_components=n_comp, random_state=42)
         coords_all = pca.fit_transform(spec)
         var = pca.explained_variance_ratio_ * 100
         scatter = _embedding_widget(

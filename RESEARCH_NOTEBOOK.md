@@ -13,6 +13,51 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The Results PCA is now seeded, and its silent failures are loud
+
+**Motivation.** Two problems in the same function, `results_snapshot.compute_snapshot`, found while
+sweeping for the failure shape behind yesterday's `subtract_background` bug (an analysis value handled as if
+it were cosmetic). First, the PCA that produces the Results embedding was constructed with no
+`random_state`, while the module docstring stated the snapshot was "deterministic (PCA + KMeans
+`random_state=42`)." Only KMeans was seeded. Second, the PCA fit, the KMeans clustering, and the Band A/B
+join were each wrapped in a bare `except: pass`, so any of them could fail and vanish from the saved
+snapshot without a trace.
+
+**Why the seed matters here specifically.** `sklearn`'s `PCA(svd_solver='auto')` switches to a *randomized*
+truncated SVD once the requested component count is small relative to the matrix — which is exactly this
+app's regime (thousands of cells, ~1,000 wavenumbers, 10 components). The randomized solver draws from the
+global RNG, so two runs on identical input differed. This is not academic: `cluster_kmeans3`, a per-cell
+cluster label written into `results.csv` and stored in the session, is `KMeans.fit_predict` **on those PCA
+coordinates**. Seeding KMeans alone never made the label reproducible, because its input was already
+random. A cell near a cluster boundary could have been labelled differently on reload.
+
+**What was implemented.** Both `PCA` constructions (in `results_snapshot` and in the live Results tab in
+`napari_explorer`) now pass `random_state=42`, expressed through a single `_SEED` constant in
+`results_snapshot`. The three silent handlers now log at `warning`, each naming what the snapshot loses —
+the PCA embedding, the exported cluster labels, or the two band-measurement columns. The false docstring is
+rewritten to say plainly which estimator was unseeded and why it mattered.
+
+**Verification, including the trap.** PCA is only nondeterministic *at scale*: on a small matrix sklearn
+picks an exact solver and an unseeded PCA is already reproducible, so a small test fixture would have passed
+with the bug present and proved nothing. The test suite therefore uses a 600×120 matrix and includes a
+guard-the-guard that asserts an **unseeded** PCA on that exact matrix genuinely diverges between runs — if
+someone shrinks the fixture or the solver threshold changes, that guard fails first. With the fix in place,
+`pca`, `pca_var`, and `cluster_kmeans3` are bit-identical across ten reruns; removing the seed turns the two
+reproducibility tests red (mutation-tested). Full suite 753 → 759 passed; GUI golden 27 passed. The golden
+pins `cluster_kmeans3`, and its hash was unchanged by seeding — on this dataset the old unseeded code
+happened to land on the same labels, which is precisely the luck that seeding replaces with a guarantee.
+
+*Verification calibration.* What is proved: with the seed, the exported labels and the PCA coordinates are
+reproducible across repeated runs **on this machine**, by construction rather than by luck. What remains, and
+is now stated in the code rather than as an open checklist item: a residual difference of order 1e-15 from
+BLAS floating-point reduction order. That makes the result reproducible on a given machine but not
+necessarily bit-identical across machines with different thread counts or BLAS builds — a deployment
+concern, separate from the RNG, and immaterial to the scientific artifact (cluster assignments and scatter
+geometry are stable). No previously saved session is retroactively corrected; the guarantee applies to
+snapshots computed from now on.
+
+---
+
 ## 2026-07-10 — A cosmetic failure could silently change the background subtraction of every spectrum
 
 **Motivation.** While grading log levels yesterday, an adversarial reviewer flagged a handler labelled

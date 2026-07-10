@@ -1386,3 +1386,41 @@ any code change — the loop plans against it.** Rewrote the item to state exact
 - **NEXT:** either that sweep, or resume decomposition — `explore_window.open()` (2,047 L) via the retargeted
   toolchain. Its top-ranked leaf `_parse_scan` is LIVE (called at 1704, gated on `st["scan_path"]`), not
   dead: deleting it is a session-format decision for Herb, not mine.
+
+## 2026-07-10 — P3: seed the Results PCA + surface its silent failures
+
+**Landed:** `random_state=42` at both PCA sites (`results_snapshot`, `napari_explorer`) via `_SEED`; three
+`except: pass` → `warning` in `compute_snapshot`; docstring corrected; 6 tests. Suite 753→759 passed; golden
+27 passed. `open()` untouched (3,596). Checklist P3 ticked.
+
+**Why this, found how.** Sweeping for the `subtract_background` failure shape (analysis value treated as
+cosmetic — see [[project_subtract_background_restore_bug]]) I scanned every `try` whose handler is `debug`
+or `pass` for writes into `_state`/`st`/`art`. The `debug` hits were false alarms once read (`_load_dlg` is
+a dialog handle; `st["flatfield"]` in `_lod_update` is a detail-tile correction array on the STITCH PLAN,
+read at exactly one place — NOT the flat-field checkbox that drives the readout recompute; verified by
+grep, not by the name). But the `except: pass` scan surfaced `results_snapshot.compute_snapshot`: three
+silent handlers around the actual science, and PCA unseeded right beside them. Same function as the
+unticked P3, so: one coherent increment.
+
+**Struggles / surprises:**
+- **A small fixture would have proved nothing.** PCA is deterministic unseeded on a small matrix (sklearn
+  picks an exact solver); the randomized solver only kicks in at scale. Measured the threshold, used 600×120,
+  and added `test_the_fixture_is_large_enough_to_use_the_randomized_solver` that asserts an UNSEEDED PCA on
+  that matrix diverges — so shrinking the fixture fails loudly instead of silently disarming the guard.
+- **The docstring lied, again.** "deterministic (PCA + KMeans random_state=42)" — only KMeans was. Second
+  false reproducibility/analysis docstring in two days. Worth a habit: when a docstring asserts determinism
+  or "display-only", check it against the code.
+- **My appended test helper `_big_art` first shadowed the file's existing `_art`**, breaking 4 older tests
+  (name collision on append). Renamed. Append-to-test-file needs a unique-name check, like scripted replaces
+  need `assert OLD in s`.
+- The golden could not have caught the PCA bug: it pins `cluster_kmeans3`'s hash, which was unchanged by
+  seeding because the old unseeded run happened to produce identical labels on this dataset. Green golden,
+  real bug — the new unit tests are what actually guard it.
+
+**Risks / left open:**
+- Residual ~1e-15 (BLAS reduction order) → reproducible per-machine, not bit-exact cross-machine. Documented
+  in code. Not pursued: needs a pinned BLAS thread count, a deployment concern.
+- 7 `except: pass` handlers remain in app modules (embedding_cache 2, segment_mosaic 2, napari 1, stitch 1,
+  targeting `_redraw_corners` 1). Triaged this pass: all cosmetic or torch/CUDA-optional. Not converted.
+- **NEXT:** resume decomposition. `explore_window.open()` = 2,047 L via the retargeted toolchain; leaf
+  `_parse_scan` is LIVE, so convert (don't delete). Or `napari_explorer._build_ask_widget` (816 L).

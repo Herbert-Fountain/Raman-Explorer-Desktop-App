@@ -3,8 +3,15 @@
 Extracted from napari_explorer.main() (roadmap E4). ``compute_snapshot`` takes the already-gathered
 inputs (the ``art`` dict, the ``(band_a, band_b)`` means, and the ``{cell_id: group}`` map) and
 returns the persisted Results snapshot; the Qt/bridge gathering (open Explore, autobuild, read the
-_explore_ops) stays in the closure. Logic copied verbatim — deterministic (PCA + KMeans
-``random_state=42``), so a saved session reproduces the same snapshot.
+_explore_ops) stays in the closure.
+
+Reproducibility. This docstring used to claim the snapshot was "deterministic (PCA + KMeans
+``random_state=42``)". That was false: only ``KMeans`` was seeded. ``PCA`` was constructed with no
+``random_state``, and at the sizes this app produces (2,051 cells × 1,024 wavenumbers, 10 components)
+sklearn's ``svd_solver='auto'`` selects the RANDOMIZED solver, which consumes that seed. Running the
+identical code on the identical input moved PC1/PC2 by up to 6.2e-15 — and ``cluster_kmeans3``, an
+exported per-cell label, is derived from those coordinates. Both PCA sites are now seeded. The residual
+difference is BLAS reduction order, not the solver.
 """
 from __future__ import annotations
 
@@ -12,6 +19,14 @@ import csv as _csv
 import io as _io
 
 import numpy as np
+
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("results")
+
+# One seed for every stochastic estimator in the Results snapshot. KMeans already used 42; PCA's
+# randomized SVD now uses the same, so recomputing a saved session reproduces the same snapshot.
+_SEED = 42
 
 
 def compute_snapshot(art, band_ab=None, groups=None):
@@ -42,8 +57,10 @@ def compute_snapshot(art, band_ab=None, groups=None):
             if a is not None and np.asarray(a).shape[0] == finite.shape[0]:
                 snap["band_a"] = np.asarray(a)[finite]
                 snap["band_b"] = np.asarray(b)[finite]
-        except Exception:
-            pass
+        except Exception as _be:
+            # The snapshot is still returned, silently missing two per-cell measurement columns that
+            # the CSV would otherwise carry. Say so.
+            _logger.warning(f"[results] Band A/B columns omitted from the snapshot: {_be}")
     area = art.get("area")
     if area is not None and np.asarray(area).shape[0] == finite.shape[0]:
         snap["area"] = np.asarray(area)[finite]
@@ -54,19 +71,24 @@ def compute_snapshot(art, band_ab=None, groups=None):
         from sklearn.decomposition import PCA
         if spec_f.shape[0] >= 2:
             ncomp = int(min(10, spec_f.shape[0] - 1, spec_f.shape[1]))
-            pca = PCA(n_components=ncomp)
+            # `random_state` is not decoration here: with these shapes sklearn's `svd_solver='auto'`
+            # picks the randomized solver, which draws from the global RNG unless seeded.
+            pca = PCA(n_components=ncomp, random_state=_SEED)
             coords = pca.fit_transform(spec_f)
             snap["pca"] = coords[:, :2]
             snap["pca_var"] = pca.explained_variance_ratio_ * 100.0
             try:
                 from sklearn.cluster import KMeans
                 if spec_f.shape[0] >= 3:
-                    km = KMeans(n_clusters=3, random_state=42, n_init=10)
+                    km = KMeans(n_clusters=3, random_state=_SEED, n_init=10)
                     snap["cluster_kmeans3"] = km.fit_predict(coords)
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as _ke:
+                # `cluster_kmeans3` is an EXPORTED per-cell label. Its absence changes what the
+                # Results CSV contains, so it must never vanish quietly.
+                _logger.warning(f"[results] K-means cluster labels omitted from the snapshot: {_ke}")
+    except Exception as _pe:
+        # Without this block the snapshot has no `pca`/`pca_var` AND no `cluster_kmeans3`.
+        _logger.warning(f"[results] PCA embedding omitted from the snapshot: {_pe}")
     return snap
 
 
