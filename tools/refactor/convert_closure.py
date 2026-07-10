@@ -39,9 +39,13 @@ def _rewrite_names(func_src, rewrites):
         bl[row-1] = l[:col] + new + l[col+len(old):]
     return "\n".join(bl)
 
-def convert(name, rewrites=None, imports=None, dry_run=False):
+def convert(name, rewrites=None, imports=None, dry_run=False, verify=True):
     rewrites = {"_state": "self._state", **(rewrites or {})}
     imports = imports or []
+    # Snapshot the baseline HERE, immediately before this conversion's own edit. That is what makes the
+    # body-identity check exact: the snapshot already contains every earlier conversion's rewrites and
+    # none of this one's. Hand-reconstructing that map got the check wrong three times in Phase B.
+    before_src = _read()
     src = _read(); lines = src.split("\n")
     s, j = _span(lines, name)
     func = textwrap.dedent("\n".join(lines[s:j]))          # 0-indent function
@@ -87,6 +91,13 @@ def convert(name, rewrites=None, imports=None, dry_run=False):
         l = sl[row-1]; assert l[col:col+len(name)] == name
         sl[row-1] = l[:col] + "self." + name + l[col+len(name):]
     _write("\n".join(sl))
+    if verify:
+        # Prove the method body is AST-identical to the closure, using THIS conversion's own rewrites
+        # and injected imports. Raises BodyDiffers (leaving the edit on disk to inspect) if not.
+        import body_identity as _bi
+        _bi.assert_body_identical(before_src, _read(), name, rewrites, imports)
+        print(f"converted {name}: {len(edits)} call site(s) rewired  [body-identity PROVED]")
+        return
     print(f"converted {name}: {len(edits)} call site(s) rewired")
 
 if __name__ == "__main__":

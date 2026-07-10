@@ -706,3 +706,33 @@ methods; +2 widget promotions (`lbl_cov_counts`, `btn_export_remaining`). All AS
 - **NEXT INCREMENT:** `_ensure_exclusion_log` + `_append_exclusion_log` (the audit-trail writers, 39 L
   combined). These ARE data integrity and deterministic → real before/after on the log file, then
   `_toggle_cell_exclusion` itself (67 L).
+
+## 2026-07-10 — TOOLING: `convert()` now proves body-identity itself
+
+**Landed:** `tools/refactor/body_identity.py` + `convert(..., verify=True)` (default) +
+`src/test_body_identity.py` (10 tests). Suite 673→683 passed. No production code changed.
+
+**Struggles / surprises:**
+- **Fixed at the cause, not the symptom.** The body-identity check had produced a false "differs" three
+  times (B2.16 docstring reflow; B2.22 sibling already `self.`-prefixed by B2.21; B2.24 `_state` +
+  `_cell_fill_items` still bare in *those* bodies). Each time I patched my ad-hoc script. The actual defect
+  was that I snapshotted the baseline ONCE before a batch of conversions, so every conversion after the
+  first compared against a stale baseline. `convert()` now snapshots right before its own edit; the un-promote
+  map is derived by inverting the converter's own `rewrites`, and the injected imports it declared are the
+  only ones dropped. Nothing hand-built.
+- **A guard is only worth its rejection test.** The unit tests pin ACCEPT (faithful, docstring reflow, auto
+  `_state`, prior-increment `self.`) *and* REJECT (changed value, wrong attribute, dropped branch, smuggled
+  import, missing method form). Integration-proved on the real file: faithful → `[body-identity PROVED]`;
+  corrupt one written token → `BodyDiffers` naming the changed AST node.
+- Two of my own probe attempts were vacuous (the corruption string wasn't present at write time, so
+  `str.replace` no-opped and the check "passed"). An `assert TOK in s` in the probe caught it. **A mutation
+  test that silently fails to mutate reports a false pass** — assert the mutation applied.
+- Scope note: this proves the BODY is unchanged. It says nothing about whether `self._x` is bound to the
+  right widget — `self._x = x` lives at the creation site, outside the body. Only a runtime fingerprint
+  catches that (`save_session` / `compute_readouts` goldens). Stated in both module docstrings.
+
+**Risks / left open:**
+- `src/test_body_identity.py` reaches into `tools/refactor` via `sys.path` (with `importorskip`). Slightly
+  unusual, but it means `pytest src` — the gate everyone runs — guards the tool.
+- **NEXT INCREMENT:** `_ensure_exclusion_log` + `_append_exclusion_log` (the audit-trail writers). Data
+  integrity, deterministic → real before/after on the log file. Then `_toggle_cell_exclusion` itself.

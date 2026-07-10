@@ -268,6 +268,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Tooling: closure→method conversions now self-verify.** Every Phase-B increment claims "AST
+  body-identical", and three times the CHECK was wrong while the code was right (omitted `_state`;
+  un-promoted a sibling a previous increment had already `self.`-prefixed; docstring re-indentation). Root
+  cause: I hand-rebuilt the un-promote map each time. Fixed at the cause — `convert()` now snapshots the
+  source **immediately before its own edit** (so the baseline already holds every earlier increment's
+  rewrites and none of this one's) and calls the new `tools/refactor/body_identity.py` with its OWN
+  `rewrites` + `imports`. Nothing is reconstructed by hand; a corrupted conversion raises `BodyDiffers` and
+  prints the differing AST node. Proved end-to-end on the real file: a faithful conversion of
+  `_ensure_exclusion_log` prints `[body-identity PROVED]`; corrupting one written token aborts it. New
+  `src/test_body_identity.py` (10 tests) pins accept AND reject, including the three historical false
+  positives. Suite 673→683 passed; no production code changed.
+
 - 2026-07-10 — **Decomposition B2.24** (Phase B): converted the four DISPLAY leaves of the
   `_toggle_cell_exclusion` cluster — `_render_cell_fills`, `_refresh_cov_counts`, `_show_coverage_image`,
   `_rerender_coverage`; +2 widget promotions. All AST-proved body-identical. Split leaf-first because the
