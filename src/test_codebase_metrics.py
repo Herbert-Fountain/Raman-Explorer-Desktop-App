@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 4241        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 4169        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -97,7 +97,11 @@ MAX_FN_LINES = 4241        # targeting_window.open() — the god-method being de
                            # _lm_stage_from_fields / _update_err_circle / _update_laser_circle /
                            # _refresh_laser_label; +3 plot-item/label promotions); 4263→4241 (B2.29:
                            # converted _redraw_corners; +2 promotions incl. _polygon_item, whose binding is
-                           # conditional but present in BOTH try/except branches). Net: 7279→4241.
+                           # conditional but present in BOTH try/except branches); 4241→4169 (B2.30:
+                           # converted _refresh_fit_accuracy — the landmark fit RMS behind the pixel↔stage
+                           # transform; +2 promotions; the `Fit RMS:` line it writes is pinned by the
+                           # targeting_setup tree golden, MUTATION-PROVED with a 5% RMS error).
+                           # Net: 7279→4169.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

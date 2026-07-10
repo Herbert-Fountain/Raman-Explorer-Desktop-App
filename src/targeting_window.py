@@ -3212,6 +3212,83 @@ class TargetingWindow:
                 pass  # cosmetic — don't break the click handler
 
 
+    def _refresh_fit_accuracy(self):
+        """Fit over the complete landmarks and report RMS + per-landmark
+        residuals (worst highlighted in its table row) so a mistyped coord is
+        easy to spot. Publishes µm/px early (Explore Cell Area axis). Needs ≥3
+        complete landmarks (pixel + stage)."""
+        import numpy as _np
+        import landmarks as _lmk
+        lms = self._state["landmarks"]
+        comp = _lmk.complete_landmarks(lms)
+        bf = self._state.get("bf_img")
+        for rw in self._lm_row_widgets:                    # clear residual cells
+            rw["res"].setText("—")
+            rw["res"].setStyleSheet("color: gray; font-size: 11px;")
+        if len(comp) < 3 or bf is None:
+            self._lbl_fit_accuracy.setText(
+                f"Fit accuracy: need ≥3 complete landmarks "
+                f"(have {len(comp)}) + a BF image.")
+            self._lbl_fit_accuracy.setStyleSheet("color: gray;")
+            self._lbl_fit_accuracy.setToolTip("")
+            return
+        try:
+            from landmark_fit import fit_pixel_to_stage as _fps
+            _tc = self._cfg.get("targeting", {})
+            P, S = _lmk.landmark_arrays(lms)
+            cal = _fps(P, S,
+                       min_landmarks=int(_tc.get("landmark_min_count", 3)),
+                       source_size=bf.shape, auto_flip=True)
+        except Exception as exc:
+            self._lbl_fit_accuracy.setText(f"Fit accuracy: could not fit — {exc}")
+            self._lbl_fit_accuracy.setStyleSheet("color: #b00;")
+            return
+        umpp = abs(cal.transform.a)
+        if umpp:
+            self._state["um_per_px"] = umpp        # calibrate early (Explore axis)
+        rms_um = float(cal.rms_residual_um)
+        rms_px = rms_um / umpp if umpp else float("nan")
+        res = list(cal.residuals_um)
+        worst_um = float(max((abs(r) for r in res), default=rms_um))
+        worst_px = worst_um / umpp if umpp else float("nan")
+        self._state["_fit_worst_px"] = worst_px    # error-circle radius
+        # Map residuals back to the COMPLETE landmarks' table rows (in order).
+        comp_idx = [i for i, lm in enumerate(lms)
+                    if lm.get("pixel") is not None
+                    and lm.get("stage") is not None]
+        worst_k = int(_np.argmax([abs(r) for r in res])) if res else -1
+        for k, gi in enumerate(comp_idx):
+            if gi < len(self._lm_row_widgets) and k < len(res):
+                self._lm_row_widgets[gi]["res"].setText(f"{res[k]:.2f}")
+                self._lm_row_widgets[gi]["res"].setStyleSheet(
+                    ("color: #b00; font-weight: bold;" if k == worst_k
+                     else "color: #444;") + " font-size: 11px;")
+        adp = self._state.get("avg_cell_diam_px")
+        _pct = (f" ≈ {100.0 * rms_px / adp:.0f}% of a cell"
+                if adp and adp > 0 else "")
+        _max = float(_tc.get("landmark_max_rms_residual_um", 5.0))
+        ok = rms_um <= _max
+        self._lbl_fit_accuracy.setText(
+            f"Fit RMS: {rms_um:.2f} µm ({rms_px:.1f} px{_pct}) over "
+            f"{len(comp)} landmarks; worst {worst_um:.2f} µm"
+            + ("" if ok else " — high, recheck a landmark/coord")
+            + (f"; flip '{cal.flip_axis}'" if cal.flip_axis else ""))
+        self._lbl_fit_accuracy.setStyleSheet(
+            "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;")
+        try:
+            _pc = "   ".join(f"{lms[gi]['label']}: {res[k]:.2f} µm"
+                             for k, gi in enumerate(comp_idx) if k < len(res))
+            self._lbl_fit_accuracy.setToolTip(
+                f"Per-landmark residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
+        except Exception:
+            _logger.debug("fit-accuracy per-landmark tooltip update skipped", exc_info=True)
+        self._update_err_circle()
+        try:                                  # laser spot shares the µm/px
+            self._refresh_laser_label(); self._update_laser_circle()
+        except Exception:
+            _logger.debug("laser spot label and circle refresh skipped", exc_info=True)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4167,6 +4244,7 @@ class TargetingWindow:
         _lm_table_l.setContentsMargins(0, 0, 0, 0); _lm_table_l.setSpacing(2)
         grp2_layout.addWidget(_lm_table)
         _lm_row_widgets = []   # parallel to _state["landmarks"]; refs per row
+        self._lm_row_widgets = _lm_row_widgets   # Phase-B: the SAME list the table builder mutates in place (.clear()/index writes; never rebound)
         _btn_add_lm = QPushButton("Add landmark")
         _btn_add_lm.setToolTip("Add a landmark, then click the image at the exact "
                                "feature and type the WITec stage X/Y you read "
@@ -4210,12 +4288,13 @@ class TargetingWindow:
                 for i in range(min(len(_STAGE_TEST_DEFAULTS), len(lms))):
                     lms[i]["stage"] = None
             _rebuild_landmark_table()
-            _refresh_fit_accuracy()
+            self._refresh_fit_accuracy()
 
         chk_test_defaults.toggled.connect(_on_toggle_test_defaults)
         grp3_layout.addRow(chk_test_defaults)
         lbl_fit_accuracy = QLabel("Fit accuracy: place ≥3 landmarks + stage "
                                   "coords.")
+        self._lbl_fit_accuracy = lbl_fit_accuracy   # Phase-B: read by the _refresh_fit_accuracy method
         lbl_fit_accuracy.setWordWrap(True)
         lbl_fit_accuracy.setStyleSheet("color: gray;")
         grp3_layout.addRow(lbl_fit_accuracy)
@@ -4281,80 +4360,6 @@ class TargetingWindow:
             "laser spot (1.22·λ/NA). Drag it over a cell to compare the Raman "
             "footprint to the cell.")
         grp3_layout.addRow(btn_laser_spot)
-
-        def _refresh_fit_accuracy():
-            """Fit over the complete landmarks and report RMS + per-landmark
-            residuals (worst highlighted in its table row) so a mistyped coord is
-            easy to spot. Publishes µm/px early (Explore Cell Area axis). Needs ≥3
-            complete landmarks (pixel + stage)."""
-            lms = _state["landmarks"]
-            comp = _lmk.complete_landmarks(lms)
-            bf = _state.get("bf_img")
-            for rw in _lm_row_widgets:                    # clear residual cells
-                rw["res"].setText("—")
-                rw["res"].setStyleSheet("color: gray; font-size: 11px;")
-            if len(comp) < 3 or bf is None:
-                lbl_fit_accuracy.setText(
-                    f"Fit accuracy: need ≥3 complete landmarks "
-                    f"(have {len(comp)}) + a BF image.")
-                lbl_fit_accuracy.setStyleSheet("color: gray;")
-                lbl_fit_accuracy.setToolTip("")
-                return
-            try:
-                from landmark_fit import fit_pixel_to_stage as _fps
-                _tc = cfg.get("targeting", {})
-                P, S = _lmk.landmark_arrays(lms)
-                cal = _fps(P, S,
-                           min_landmarks=int(_tc.get("landmark_min_count", 3)),
-                           source_size=bf.shape, auto_flip=True)
-            except Exception as exc:
-                lbl_fit_accuracy.setText(f"Fit accuracy: could not fit — {exc}")
-                lbl_fit_accuracy.setStyleSheet("color: #b00;")
-                return
-            umpp = abs(cal.transform.a)
-            if umpp:
-                _state["um_per_px"] = umpp        # calibrate early (Explore axis)
-            rms_um = float(cal.rms_residual_um)
-            rms_px = rms_um / umpp if umpp else float("nan")
-            res = list(cal.residuals_um)
-            worst_um = float(max((abs(r) for r in res), default=rms_um))
-            worst_px = worst_um / umpp if umpp else float("nan")
-            _state["_fit_worst_px"] = worst_px    # error-circle radius
-            # Map residuals back to the COMPLETE landmarks' table rows (in order).
-            comp_idx = [i for i, lm in enumerate(lms)
-                        if lm.get("pixel") is not None
-                        and lm.get("stage") is not None]
-            worst_k = int(_np.argmax([abs(r) for r in res])) if res else -1
-            for k, gi in enumerate(comp_idx):
-                if gi < len(_lm_row_widgets) and k < len(res):
-                    _lm_row_widgets[gi]["res"].setText(f"{res[k]:.2f}")
-                    _lm_row_widgets[gi]["res"].setStyleSheet(
-                        ("color: #b00; font-weight: bold;" if k == worst_k
-                         else "color: #444;") + " font-size: 11px;")
-            adp = _state.get("avg_cell_diam_px")
-            _pct = (f" ≈ {100.0 * rms_px / adp:.0f}% of a cell"
-                    if adp and adp > 0 else "")
-            _max = float(_tc.get("landmark_max_rms_residual_um", 5.0))
-            ok = rms_um <= _max
-            lbl_fit_accuracy.setText(
-                f"Fit RMS: {rms_um:.2f} µm ({rms_px:.1f} px{_pct}) over "
-                f"{len(comp)} landmarks; worst {worst_um:.2f} µm"
-                + ("" if ok else " — high, recheck a landmark/coord")
-                + (f"; flip '{cal.flip_axis}'" if cal.flip_axis else ""))
-            lbl_fit_accuracy.setStyleSheet(
-                "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;")
-            try:
-                _pc = "   ".join(f"{lms[gi]['label']}: {res[k]:.2f} µm"
-                                 for k, gi in enumerate(comp_idx) if k < len(res))
-                lbl_fit_accuracy.setToolTip(
-                    f"Per-landmark residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
-            except Exception:
-                _logger.debug("fit-accuracy per-landmark tooltip update skipped", exc_info=True)
-            self._update_err_circle()
-            try:                                  # laser spot shares the µm/px
-                self._refresh_laser_label(); self._update_laser_circle()
-            except Exception:
-                _logger.debug("laser spot label and circle refresh skipped", exc_info=True)
 
         def _toggle_err_circle(on):
             r = _state.get("_fit_worst_px")
@@ -5523,7 +5528,7 @@ class TargetingWindow:
                                         _w2.blockSignals(True)
                                         _w2.setText(_n2)
                                         _w2.blockSignals(False)
-                        _refresh_fit_accuracy()
+                        self._refresh_fit_accuracy()
                     return _u
 
                 def _mk_z_upd(ii, zw):
@@ -5569,19 +5574,19 @@ class TargetingWindow:
             if 0 <= i < len(_state["landmarks"]):
                 del _state["landmarks"][i]
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); self._redraw_corners(); _refresh_fit_accuracy()
+            _rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
 
         def _quick_add_corners():
             _state["landmarks"] = _lmk.default_corner_landmarks()
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); self._redraw_corners(); _refresh_fit_accuracy()
+            _rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
             if _state.get("bf_img") is not None:
                 _arm_landmark(0)
 
         def _clear_all_landmarks():
             _state["landmarks"] = []
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); self._redraw_corners(); _refresh_fit_accuracy()
+            _rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
 
         def _update_corner_ui():
             if _state.get("bf_img") is None:
@@ -5605,7 +5610,7 @@ class TargetingWindow:
             for _i2, rw in enumerate(_lm_row_widgets):
                 rw["place"].setStyleSheet(
                     "border: 1px solid #aa4400;" if _i2 == ac else "")
-            _refresh_fit_accuracy()
+            self._refresh_fit_accuracy()
 
         _btn_add_lm.clicked.connect(_add_landmark)
         _btn_quick_corners.clicked.connect(_quick_add_corners)
@@ -6100,7 +6105,7 @@ class TargetingWindow:
                 _rebuild_landmark_table()
                 self._redraw_corners()
                 _update_corner_ui()
-                _refresh_fit_accuracy()
+                self._refresh_fit_accuracy()
             except Exception as _lme:
                 import traceback as _tb_lm
                 _tb_lm.print_exc()
@@ -6512,7 +6517,7 @@ class TargetingWindow:
 
             self._refresh_readouts_indicator()
             try:
-                _refresh_fit_accuracy()   # coords set via setText (no signal)
+                self._refresh_fit_accuracy()   # coords set via setText (no signal)
             except Exception:
                 _logger.debug("refreshing registration fit-accuracy readout failed", exc_info=True)
             # Refresh the Explore panel to the just-loaded session NOW (if it was

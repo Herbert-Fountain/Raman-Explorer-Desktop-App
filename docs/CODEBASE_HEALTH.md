@@ -275,6 +275,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.30** (Phase B): converted `_refresh_fit_accuracy` — it recomputes the
+  pixel↔stage similarity fit from the placed landmarks and reports RMS (µm and px), worst residual, landmark
+  count, and each row's residual. **This is the transform behind every acquisition coordinate.** +2
+  promotions (`lbl_fit_accuracy`, `_lm_row_widgets` — verified mutate-in-place, never rebound).
+  `[body-identity PROVED]`. The `Fit RMS: 2.21 µm (2.9 px) over 40 landmarks; worst 4.17 µm` line in the
+  `targeting_setup` tree golden is its output — **pinned, but never before tested**. Now mutation-proved:
+  inflating the reported RMS by 5% (a subtly mis-scaled transform) leaves the dangling-globals and `self._x`
+  guards green and fails only the tree golden. The ratchet also caught a stale ceiling guess (4172 vs the
+  true 4169). `open()` 4241→4169; subscripts 437; suite 683 passed; golden 27 passed.
+
 - 2026-07-10 — **Decomposition B2.29** (Phase B): converted `_redraw_corners` (draws the landmark corner
   markers and the dashed hull boundary); +2 promotions. **Resolved the question B2.28 deliberately left
   open:** `_polygon_item`'s binding is conditional (a `try/except` guarding a pyqtgraph quirk) but it is

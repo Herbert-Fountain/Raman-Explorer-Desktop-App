@@ -13,6 +13,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The landmark fit-accuracy readout promoted to a method, and its guard finally tested
+
+**What.** Converted `_refresh_fit_accuracy`, which recomputes the pixel↔stage similarity fit from the placed
+landmarks and reports its residuals: the RMS in micrometres and pixels, the worst single-landmark residual,
+how many landmarks were used, and the per-row residual shown beside each landmark in the table. It also
+drives the laser-spot label and the two overlay circles. `open()` 4,241 → 4,169 lines.
+
+**Why this one is the most consequential small function in the file.** The transform it evaluates is what
+converts a clicked bright-field pixel into the stage coordinate the microscope drives to. Its RMS is the
+number an operator looks at to decide whether the registration is good enough to acquire. A silent error
+here would not corrupt data visibly — it would move every acquisition target by a small, plausible amount,
+and the reported accuracy would look fine.
+
+**Verification, and a gap that had gone unexamined.** The `targeting_setup` tree golden already contained
+the line `Fit RMS: 2.21 µm (2.9 px) over 40 landmarks; worst 4.17 µm`, and I confirmed by reading the code
+that this string is produced by this method (`targeting_window.py:4340` before the move). So the output was
+pinned. But *pinned* is not the same as *guarded*: nobody had ever checked that the golden would actually
+fail if the number were wrong.
+
+So I mutation-tested it: inflate the reported RMS by 5% — the size of error a subtly mis-scaled transform
+would produce. The dangling-globals guard and the `self._x` existence guard **both stay green**, and only
+the tree golden fails. The guard is real. The conversion itself was proved AST-identical by the converter,
+which now performs that check inline and refuses to write a body it cannot prove unchanged.
+
+Two locals were promoted: the fit-accuracy label, and `_lm_row_widgets`, the list of per-row table widget
+references — verified to be mutated in place (`.clear()`, index writes) and never rebound, so the instance
+attribute and the surviving local remain the same object.
+
+*Verification calibration.* What is guarded is the **reported** RMS, worst residual and landmark count, for
+this session's 40 landmarks, as rendered into the widget tree. The transform's own mathematics lives in
+`landmarks.py` / `landmark_fit.py` and has its own unit tests; this method's arithmetic on top of it — the
+µm↔px conversion and the per-row residual assignment — is covered only by that one golden string. The
+"fewer than 3 landmarks" and "no stage coordinates yet" branches are not exercised: the fixture session
+always has a complete fit.
+
+---
+
 ## 2026-07-10 — The laser-spot physics promoted to methods (pure helpers; the computed value is guarded)
 
 **What.** Converted the three pure helpers that compute the illuminated spot on the sample:

@@ -925,3 +925,29 @@ passed / 10 skipped; golden 25→27 passed.
   Check whether `_lm_row_widgets` is a mutate-in-place container before promoting it.
 - Then `_update_corner_ui`, `_arm_landmark`, `_delete_landmark`, `_rebuild_landmark_table` (105 L) close the
   cluster, and a STEP-6 dual review is due on it.
+
+## 2026-07-10 — B2.30: `_refresh_fit_accuracy` (the pixel↔stage fit readout), guard mutation-proved
+
+**Landed:** `_refresh_fit_accuracy` → method (8 call sites rewired); +2 promotions.
+`open()` 4241→4169; subscripts 437; suite 683 passed / 10 skipped; golden 27 passed.
+
+**Struggles / surprises:**
+- **"Pinned" is not "guarded".** The tree golden has contained `Fit RMS: 2.21 µm (2.9 px) over 40 landmarks`
+  for a long time, so the output was pinned — but nobody had checked the golden would FAIL if the number were
+  wrong. Mutation: inflate reported RMS by 5%, the size of error a mis-scaled pixel↔stage transform gives.
+  Structural guards green; tree golden red. The guard is real. **Test the guard before trusting the pin.**
+- My first mutation attempt was VACUOUS: the target line had moved (indentation 12→8) when the method was
+  extracted, so `str.replace` no-opped and the golden "passed". The `assert OLD in s` caught it. Third time
+  this session that assert has saved a false pass — it is now reflex.
+- The ratchet caught a stale ceiling: I wrote 4172 from a pre-revert reading while the true value was 4169.
+  Re-read `actual` AFTER the last edit, never before. (Second time; the guard fired both times.)
+- `_lm_row_widgets` verified mutate-in-place (`.clear()`, index writes) with exactly one binding → safe
+  identity seam. Fourth container of this shape (`_bc_vals`, `_lod_detail_region`, `_cell_fill_items`).
+
+**Risks / left open:**
+- Guarded: the REPORTED rms/worst/count for this session's 40 landmarks, via one golden string. The fit
+  mathematics itself lives in `landmarks.py` / `landmark_fit.py` with its own unit tests; this method's
+  µm↔px conversion and per-row residual assignment are covered only by that string. The "<3 landmarks" and
+  "no stage coords" branches are never exercised (the fixture always has a complete fit).
+- **NEXT INCREMENT:** `_update_corner_ui`, `_arm_landmark`, `_delete_landmark`, then `_rebuild_landmark_table`
+  (105 L) closes the cluster — after which a **STEP-6 dual review of the landmark cluster is due**.
