@@ -1,0 +1,57 @@
+# Refactor SESSION_LOG — cross-iteration memory
+
+Append-only working log for the `targeting_window.open()` decomposition loop (newest at bottom of each
+day). Read the TAIL of this + the bottom of `docs/CODEBASE_HEALTH.md` Progress log to orient each iteration.
+Per increment: **Landed** (id + numbers), **Struggles/surprises**, **Risks/left open**.
+
+Tooling: `python tools/refactor/depgraph.py` (rank next cluster by yield/cost; `<name>` for leaf-first
+detail); `tools/refactor/convert_closure.py` (tokenize/ast closure→method: dry-run + eyeball, then apply).
+Gates: dangling-globals guard, `test_codebase_metrics.py` (ratchet MAX_FN_LINES *value*, not just comment!),
+full suite (~638), full golden (`RAMAN_GUI_GOLDEN=1`). Acquisition/science writers get a before/after
+worktree-diff (byte-identical fingerprint) + a permanent `gui_capture.py` scenario+golden.
+
+## 2026-07-09 → 07-10 — B2.2 through B2.13 (this session)
+
+**Landed (open() 7,279 → 5,563 = 23.6% below audit; subscripts 528-era → 437; suite 638; golden 15):**
+- B2.2–B2.4: the entire `_state`-only + thin-delegator closure tiers → methods (seam `self._state = _state`).
+- B2.5: promoted the GUI status writer `_log` → `self._log` + `status_box`→`self._status_box`, 188 call
+  sites rewritten via tokenize (a blind replace would corrupt `_ensure_exclusion_log(` etc.).
+- B2.6: the 2 closures `_log` unblocked (`_live_band_blanks`, `_ensure_band_fill`).
+- B2.7: `_compute_band_plan` cluster (8 closures) — built `convert_closure.py`/`depgraph.py`.
+- B2.8: `_export_gated_targets` (gated WITec export). B2.9: `_on_run` "Run pipeline" cluster (open()<6000).
+  B2.10: `_export_one_band`. B2.11: `_on_segment_mosaic` "Segment cells" cluster (3 closures + 12 promotions).
+- B2.12: converted `_overlay_pointlist_from_path`, found it UNCALLED. B2.13: investigated → it's
+  intentionally-dead (see below) → DELETED it (78 lines) + fixed the stale CI ceiling.
+- Acquisition guards (before/after proven byte-identical + permanent golden): `compute_bands`,
+  `export_gated`, `run_pipeline` scenarios in `gui_capture.py` + `*_fingerprint.json` goldens.
+
+**Struggles / surprises (READ THESE — they cost time):**
+- **CI ceiling bug (B2.13 found it):** from B2.5–B2.12 I ratcheted the `MAX_FN_LINES` *history comment* but
+  left the *value* at 6946. Test stayed green (open() < 6946) so it hid, but the guard was loose by ~1,383
+  lines. LESSON: after each increment, assert `m.MAX_FN_LINES == actual open() length`, not just edit prose.
+- **Converter only rewired `NAME(` calls at first:** `_export_gated_targets` is registered by VALUE in an
+  ops-dict (`targeting_shared['export_targets'] = _export_gated_targets`). Hardened `convert_closure.py` to
+  rewire EVERY non-attribute/non-def ref, not just calls. Re-check bare-value registrations on each convert.
+- **Windows console can't print `→`/`µ`/`·` (cp1252):** dry-run prints crash on UnicodeEncodeError. Route
+  converter dry-runs to a UTF-8 file (`PYTHONIOENCODING=utf-8` + write to file, then Read), don't print.
+- **JSON goldens for temp-path scenarios must be JSON-only:** export/run-pipeline scenarios set a per-run
+  temp Output-CSV path → the panel tree/image embed a volatile path → non-deterministic. Pin only the
+  fingerprint JSON (basename + coordinate SHA), drop the png/tree goldens for those.
+- **Dead code with a stale NOTE:** `_overlay_pointlist_from_path`'s comment claimed "session-load uses it,"
+  but `_restore_point_list` explicitly does `# path only; no stale overlay — gate workflow draws its own`
+  and CLEARS the overlay. The design deliberately dropped it. LESSON: for a delete-vs-restore call, read the
+  actual consumer code (here the restore path), not just git history / a comment — the comment lied.
+- **Cellpose isn't bit-deterministic:** `_on_segment_mosaic` re-segments; a before/after diff of a fresh
+  segmentation is meaningless. Rely on body-identity + dangling guard + the golden RENDER of the loaded
+  (already-segmented) session. State this in the notebook; do NOT fake a before/after.
+- **I twice stopped to "summarize at a milestone"** — Herb (correctly) hates this; the loop is the
+  continuation. Just start the next STEP 0. (Also in memory `feedback_dont_over_ask`.)
+
+**Risks / left open:**
+- STEP-6 DUAL REVIEW not yet done for the B2.7–B2.13 acquisition/segmentation clusters — do it next.
+- Phase B parent items still `[ ]`: open() is 5,563 with ~220 nested funcs — many clusters remain
+  (`_refresh_band_list`, `_save_session`, `_load_band_result`, `_restore_display`, `_on_segment_nuclei`, …).
+- P0 residual: `RamanDataset.validate()` FL re-keying by cell id (wide blast radius, deferred). P1: float32
+  at ingest + centroid-alloc; thread the permutation/PCA. P2/P3 untouched.
+- The spawned "resolve dead _overlay_pointlist_from_path" task was resolved inline (B2.13) but couldn't be
+  dismissed (already marked started) — ignore that chip.

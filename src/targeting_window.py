@@ -1776,84 +1776,6 @@ class TargetingWindow:
         _finish_ok(cells)
 
 
-    def _overlay_pointlist_from_path(self, path):
-        """Project a saved point_list.csv (stage µm) onto the BF using the
-        current BF + 4 corners + stage coords for the µm→pixel calibration
-        (cells = yellow, blanks = orange). Returns True on success; logs and
-        returns False otherwise. Shared by the 'Load existing CSV' button and
-        session load. Does NOT run cellpose."""
-        import numpy as _np
-        from landmark_fit import fit_pixel_to_stage
-        import csv as _csv
-        import os as _os
-
-        if self._state["bf_img"] is None:
-            self._log("ERROR: load a Bright Field image first.", color="red")
-            return False
-        if self._corner_count() < 3:
-            self._log(f"ERROR: need ≥3 complete landmarks first (have "
-                 f"{self._corner_count()}).", color="red")
-            return False
-        stage_pairs = self._read_stage_pairs()
-        if stage_pairs is None:
-            self._log("ERROR: fill in the stage coordinates for every placed "
-                 "landmark first (or tick 'Fill test defaults').",
-                 color="red")
-            return False
-
-        bf = self._state["bf_img"]
-        pixel_pts = _np.array(self._corner_pts(), dtype=float)
-        stage_pts = _np.array(stage_pairs, dtype=float)
-        tcfg = self._cfg.get("targeting", {})
-        try:
-            cal = fit_pixel_to_stage(
-                pixel_pts, stage_pts,
-                min_landmarks=int(tcfg.get("landmark_min_count", 3)),
-                source_size=bf.shape, auto_flip=True,
-            )
-        except Exception as exc:
-            self._log(f"ERROR fitting calibration: {exc}", color="red")
-            return False
-        self._state["um_per_px"] = abs(cal.transform.a)   # for Explore Cell Area
-
-        # Inverse map (stage µm → BF pixel), same algebra as the Run path.
-        _fwd = cal.transform
-        from registration import apply_inverse_similarity as _apinv
-
-        def _um_to_xy(x_um, y_um):
-            px = _apinv(_fwd, [[x_um, y_um]])[0]
-            return (float(px[0]), float(px[1]))
-
-        cell_xs, cell_ys, blank_xs, blank_ys = [], [], [], []
-        try:
-            with open(path) as f:
-                for row in _csv.reader(f):
-                    if not row or len(row) < 3:
-                        continue
-                    name = row[0]
-                    try:
-                        sx, sy = float(row[1]), float(row[2])
-                    except ValueError:
-                        continue   # skip header / non-numeric rows
-                    xp, yp = _um_to_xy(sx, sy)
-                    if str(name).startswith("blank"):
-                        blank_xs.append(xp); blank_ys.append(yp)
-                    else:
-                        cell_xs.append(xp); cell_ys.append(yp)
-        except Exception as exc:
-            self._log(f"ERROR reading CSV: {exc}", color="red")
-            return False
-
-        self._cells_item.setData(cell_xs, cell_ys)
-        self._blanks_item.setData(blank_xs, blank_ys)
-        self._update_dot_sizes()
-        self._state["point_list_path"] = path
-        self._log(f"Loaded point list: {_os.path.basename(path)} "
-             f"({len(cell_xs)} cells, {len(blank_xs)} blanks) — overlaid "
-             f"via current calibration.")
-        return True
-
-
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5493,12 +5415,9 @@ class TargetingWindow:
         # ---- Run pipeline ---------------------------------------------------
         btn_run.clicked.connect(self._on_run)
 
-        # NOTE: `_overlay_pointlist_from_path` (a TargetingWindow method) currently has NO call site —
-        # verified there is no reference to it anywhere in src/ (.py). The standalone "Load existing point
-        # list CSV" button was removed, and this comment's earlier claim that "session-load uses it to draw
-        # the bundled point list" is STALE: session-load does not actually call it. Kept for now pending a
-        # decision (see the spawned investigation task): either restore the session-load point-list overlay
-        # (if that render was dropped by mistake — a silent regression) or delete this as dead code.
+        # (The standalone "Load existing point list CSV" button + its overlay helper were removed as dead
+        # code — 2026-07-10. Session-load deliberately does NOT re-draw a saved point-list overlay; see
+        # `_restore_point_list` ("path only; no stale overlay — gate workflow draws its own").)
 
         # ---- Session save / load -------------------------------------------
         # A session is a single .zip bundle: manifest.json (corners, stage

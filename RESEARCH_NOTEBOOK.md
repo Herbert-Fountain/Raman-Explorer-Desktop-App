@@ -13,6 +13,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Resolved the `_overlay_pointlist_from_path` dead-code question (deleted); fixed a stale CI ceiling
+
+**The investigation (from the entry below).** B2.12 found `_overlay_pointlist_from_path` uncalled, despite a
+NOTE claiming session-load used it. Git history showed the initial commit *did* call it on session load
+("6. Point list overlay") and that call vanished in `533aeef` (a blank-targets feature commit). The stale
+NOTE plus the preserved data plumbing (sessions still bundle `point_list.csv` and restore `point_list_path`)
+initially looked like an accidental regression. **But reading the actual restore code settled it:**
+`_restore_point_list` is explicit — `# 6. Point list (path only; no stale overlay — gate workflow draws its
+own)` and it deliberately *clears* the target overlay (`_cells_item.setData([], [])`). So dropping the
+overlay-on-load was an **intentional design change** (a loaded session no longer re-draws a possibly-stale
+exported point list; the current gate/banding workflow draws its own targets), and the helper is genuinely
+dead — not a regression. Verdict: **deleted** `_overlay_pointlist_from_path` (78 lines) + the stale NOTE.
+This is the right call precisely because I checked the real restore logic before "restoring" an overlay the
+design had deliberately removed.
+
+**Methodological note — no scientific/data effect.** The deleted function only *drew* a saved point list on
+the bright-field for display; it computed nothing and had no callers, so removing it changes no data and no
+current behavior (the overlay was already not shown on load). Sessions still save/restore the point-list
+path and bundle the CSV unchanged.
+
+**A correctness fix to the CI guard itself (honest).** While ratcheting, I found the `MAX_FN_LINES` ceiling
+in `test_codebase_metrics.py` had been inadvertently left at **6946** from B2.5 through B2.12 — across those
+steps I updated the ratchet *history comment* but not the actual ceiling *value*. The test stayed green the
+whole time (open() was always well under 6946, so no false pass on real regressions), but the guard was
+looser than those commits stated: it would not have caught `open()` regrowing up to 6946. Corrected the
+value to the true current length (**5563**), and `MAX_SUBSCRIPTS` 441→**437** (the deleted function held 4
+`_state[...]` subscripts). The guard is now actually tight. Net Phase-B decomposition this session:
+`open()` **7,279 → 5,563** (23.6% below the audit baseline).
+
+**Verification.** `symtable` dangling-globals guard clean (no reference to the deleted function anywhere);
+the tightened metrics guard passes with ceiling == actual; full suite + GUI golden green. The spawned
+investigation task was resolved here and dismissed.
+
 ## 2026-07-09 — Targeting window: `_overlay_pointlist_from_path` promoted to a method; found to be uncalled (flagged)
 
 **What + finding.** `depgraph.py`'s next target was `_overlay_pointlist_from_path` (75 lines), which projects

@@ -197,6 +197,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.13: resolved the `_overlay_pointlist_from_path` dead-code question + fixed a stale CI
+  ceiling.** Investigation (git history + reading `_restore_point_list`) showed the overlay-on-session-load
+  was INTENTIONALLY removed (`# path only; no stale overlay — gate workflow draws its own`), so the helper
+  is genuinely dead — **deleted** it (78 lines) + the stale NOTE. *Honest guard fix:* found `MAX_FN_LINES`
+  had been left at **6946** since B2.4 (only the history comment was ratcheted, not the value) — test stayed
+  green but the guard was loose; corrected to the true **5563**, and `MAX_SUBSCRIPTS` 441→**437**. Net Phase
+  B: open() 7279→5563 (23.6% below audit). Dangling guard clean; tightened metrics pass; golden + suite green.
 - 2026-07-09 — **Decomposition B2.12** (Phase B, `targeting_window.open()`): converted
   `_overlay_pointlist_from_path` (75L, projects a saved point_list.csv onto the BF overlay) to a method.
   **Finding: it is uncalled/dead** — no reference anywhere in src/ despite a NOTE claiming session-load uses
