@@ -336,6 +336,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.51: `_load_fl_async` + `_read_fl_arrays` (interactive FL loader) → methods.** 2-closure
+  cluster converted leaf-first; `_flc`/`_np` → in-method imports; both `[body-identity PROVED]`. The Qt-free
+  leaf `_read_fl_arrays` (tiff → single-stain max-collapse → rotate → validate) is genuinely golden-covered
+  (restore loads FL synchronously through it). open() 3,142→3,090; subscripts 422 (flat). Suite 797; golden
+  27. Notebook entry. **Logged blocker:** `_apply_scan_from_path` (depgraph top) derives acquisition
+  coverage (`measured_ids`) so it needs the before/after + golden treatment, but is blocked until a paired
+  session+scan fixture exists — that IS the unbuilt coverage-golden P3 below (line ~254); do that first.
+
 - 2026-07-10 — **B2.50: `_on_rotate_fl` (interactive FL 90° rotate handler) → method.** Top of the depgraph
   ranking (yield/cost 15.5, leaf). One promotion `_flc` → in-method `import fl_channels as _flc` (module
   alias) so the nested worker resolves it; `_state` seam. `[body-identity PROVED]`; 1 call site rewired.

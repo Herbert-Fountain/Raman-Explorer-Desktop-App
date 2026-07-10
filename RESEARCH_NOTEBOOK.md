@@ -13,6 +13,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The asynchronous fluorescence loader became two methods (B2.51)
+
+**Motivation / what.** Continuing the `open()` decomposition, the interactive fluorescence-load path was
+lifted out into two `TargetingWindow` methods, converted leaf-first: `_read_fl_arrays` (the Qt-free half —
+read the tiff, collapse a multi-plane single-stain image to one intensity channel by per-pixel max, rotate,
+validate dimensions against the brightfield) and `_load_fl_async` (the interactive wrapper that runs
+`_read_fl_arrays` on a worker thread behind the busy dialog, then applies the result on the main thread).
+
+**Methodological note (why it touches the science).** `_read_fl_arrays` is where the raw fluorescence tiff
+becomes the intensity image that the per-cell FL readouts are later sampled from — the max-projection over
+color planes and the rotation both define what value each cell ultimately reports. This change is a pure
+relocation: the collapse (`collapse_single_stain`), rotation (`rotate_stack`), dimension check
+(`validate_fl_dims`) and the per-plane peak capture are byte-for-byte unchanged; the only edits are
+mechanical (`_state` → `self._state`; the `fl_channels` and `numpy` module aliases moved from captured names
+to in-method imports to preserve lazy-import startup). Notably `_read_fl_arrays` has no `_state` and no Qt —
+it stays a genuinely thread-safe pure function, now callable as a bound method from the worker lambda.
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (method bodies AST-identical to the
+closures modulo the documented mechanical rewrites). `open()` dropped 3,142 → 3,090 lines; `_state[`/`art[`
+subscripts held at 422; dangling-globals clean; all call sites now `self.`-prefixed — including a by-value
+`read_fl_arrays=self._read_fl_arrays` keyword passed into the session-load helper, which the tool rewired
+correctly. Full non-golden suite 797 passed; full GUI golden 27 scenarios passed. **Calibration:**
+`_read_fl_arrays` is genuinely exercised by the golden — session restore loads the fluorescence image
+synchronously through `_restore_fl` → `_load_fl_from_path` → `_read_fl_arrays`, so the golden's rendered FL
+reflects this code running, not merely a stored array. The `_load_fl_async` wrapper (the interactive button)
+is not itself golden-driven; body-identity is its guarantee, and everything it calls (`_read_fl_arrays`,
+`_apply_fl_loaded`) is covered.
+
+---
+
 ## 2026-07-10 — The interactive "rotate fluorescence 90°" handler became a method (B2.50)
 
 **Motivation / what.** Continuing the decomposition of the `open()` god-method, the fluorescence-rotate

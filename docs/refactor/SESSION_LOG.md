@@ -2152,3 +2152,35 @@ Suite 797; golden 27. Notebook entry (FL alignment is science-adjacent → hones
   `_export_remaining` (10.0, writes WITec targets — deterministic, needs real before/after fingerprint).
 - This is a NEW cluster start (post the FL-restore cluster which was reviewed + closed). A fresh dual review
   is due once this FL-interaction mini-cluster accumulates a few increments.
+
+## 2026-07-10 — B2.51: `_load_fl_async` + `_read_fl_arrays` (interactive FL loader) → methods
+
+**Landed:** the 2-closure FL-load cluster, converted leaf-first. `_read_fl_arrays` (Qt-free: tiff read →
+single-stain max-collapse → rotate → validate; no `_state`, no `self`) and `_load_fl_async` (worker-thread
+wrapper). Promotions `_flc`/`_np` → in-method imports on the leaf. Both `[body-identity PROVED]`; call sites
+rewired (3 for the leaf incl. a by-value `read_fl_arrays=self._read_fl_arrays` kwarg into the session-load
+helper; 1 for the wrapper). open() 3,142→3,090; subscripts 422 (flat); MAX_FN_LINES 3294 (main still longest).
+Suite 797; golden 27. Notebook entry.
+
+**Struggles / surprises:**
+- Clean cluster. Nice property: the leaf `_read_fl_arrays` IS golden-covered — restore loads FL
+  synchronously via `_restore_fl` → `_load_fl_from_path` → `_read_fl_arrays`, so the golden's rendered FL
+  actually runs this code (not render-of-a-stored-array). The async wrapper is button-only, body-identity.
+
+**BLOCKER LOGGED — `_apply_scan_from_path` (depgraph top, yield/cost 15.2) deferred, not skipped for ease.**
+It derives `_state["measured_ids"]` (acquisition coverage — feeds `_export_remaining`, i.e. which cells still
+need acquiring), so per the STEP-3 recipe it needs the real before/after fingerprint + a permanent golden.
+But it early-returns unless the session has BOTH `labels` and a `point_list_path`, and the golden session
+(Save_Session_21) has point_list = null (confirmed in prior fingerprint checks). So it cannot be
+before/after-proven or golden-guarded until a PAIRED fixture exists: a session bundle carrying labels + a
+point list whose cell ids overlap a scan-result fixture. Building that pairing IS the unbuilt P3 item
+(CODEBASE_HEALTH line 254, "the coverage/cell-fill/exclusion-overlay path is exercised by no golden"). Plan:
+do the coverage-golden fixture+scenario as its own focused increment (it unblocks `_apply_scan_from_path`,
+`_export_remaining`, and the P3 box together), THEN convert the two scan closures with the before/after proof.
+Meanwhile the clean unblocked FL/display leaves (`_load_fl_async` done here; `_place_or_remove_blank`,
+`_update_acq_estimate`, etc.) keep open() shrinking.
+
+**Risks / left open:**
+- open() 3,090, still not the longest (main 3,292). New FL-interaction mini-cluster now spans B2.50–B2.51;
+  a dual review is due once it reaches a natural cluster boundary (a couple more increments) or before any
+  completion claim.
