@@ -197,6 +197,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Acquisition-path behavioral guard added** (closes the B2.7 verification boundary): a
+  `compute_bands` GUI interaction scenario (`gui_capture.py`) drives the real "Compute Bands" click on
+  `Save_Session_21` and a new golden (`band_compute_fingerprint.json`) pins the numeric band-plan output
+  (n_bands, per-band cell ids, cell→band, transform, blank binning) — so a silent change to
+  `_compute_band_plan` / `_gated_cells_for_banding` now FAILS a test even though panels still render. Proved
+  B2.7 output-identical by running the same driver on a pre-B2.7 worktree (closures) vs HEAD (methods):
+  byte-identical fingerprints (20 bands, 5277 cells). First interaction scenario pinning *downstream
+  values* (partial progress on the P0 "2–3 interaction scenarios" item; synthetic-session-into-CI still
+  open).
 - 2026-07-09 — **Decomposition B2.7** (Phase B, `targeting_window.open()`): converted the `_compute_band_plan`
   cluster — **8 closures** (`_corner_pts`/`_corner_count`/`_read_stage_pairs`/`_focus_surface_or_none`/
   `_fl_cid_to_name`/`_fl_label_to_name`/`_gated_cells_for_banding`/`_compute_band_plan`) — leaf-first, plus

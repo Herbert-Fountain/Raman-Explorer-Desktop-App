@@ -163,6 +163,11 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
   session-restore first); convert the 182 prints on those paths.
 - [ ] **Synthetic-session GUI golden into CI** (built in A4) + 2–3 interaction scenarios pinning
   downstream values (gate slider → selection count; segment → exclude → ingest count).
+  *(2026-07-09 · partial)* First downstream-value interaction scenario landed: `compute_bands` in
+  `gui_capture.py` drives the real "Compute Bands" click and pins the numeric band-plan output via the
+  `band_compute_fingerprint.json` golden (guards `_compute_band_plan` + `_gated_cells_for_banding`). Pattern
+  established for the rest (gate-slider→count, segment→exclude→ingest). Still open: the synthetic-session
+  fixture + wiring `RAMAN_GUI_GOLDEN` into CI (today it runs on Herb's machine on the real session).
 
 ## Explicitly out of scope (later phases)
 

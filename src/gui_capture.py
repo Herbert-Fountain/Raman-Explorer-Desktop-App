@@ -58,7 +58,83 @@ def _scenario_band_a_1700(objs, out_dir, settle_ms, cap):
     cap("explore_band_a_1700", "scenario", _do)
 
 
-_SCENARIOS = {"band_a_1700": _scenario_band_a_1700}
+def _band_plan_fingerprint(bp):
+    """Deterministic, JSON-serializable summary of a computed focal-band plan — the scientific
+    output of _compute_band_plan + _gated_cells_for_banding. All lists/dicts sorted so it is
+    stable run-to-run (the band math is pure — no RNG); the transform is fingerprinted by applying
+    it to fixed points rather than depending on its repr."""
+    if bp is None:
+        return {"band_plan": None}
+
+    def rnd(x):
+        try:
+            return round(float(x), 4)
+        except Exception:
+            return None
+    band_cells = bp.get("band_cells") or {}
+    cell_band = bp.get("cell_band") or {}
+    cell_group = bp.get("cell_group") or {}
+    band_blanks = bp.get("band_blanks") or {}
+    plan = bp.get("plan")
+    try:
+        import numpy as _np
+        from registration import apply_similarity as _ap
+        _pts = _np.array([[0.0, 0.0], [1000.0, 0.0], [0.0, 1000.0], [1234.5, 678.9]])
+        tsig = [[rnd(a), rnd(b)] for a, b in _ap(bp["transform"], _pts).tolist()]
+    except Exception as _e:
+        tsig = f"ERR:{_e}"
+    return {
+        "n_bands": int(bp.get("n_bands", -1)),
+        "n_raw_bins": int(bp.get("n_raw_bins", -1)),
+        "tolerance_um": rnd(bp.get("tolerance_um")),
+        "z0_um": rnd(bp.get("z0_um")),
+        "band_cells": {str(k): sorted(int(c) for c in v) for k, v in sorted(band_cells.items())},
+        "cell_band": {str(k): int(v) for k, v in sorted(cell_band.items())},
+        "cell_ids": sorted(int(c) for c in (bp.get("cell_ids") or [])),
+        "n_cells": len(bp.get("cells") or []),
+        "cell_group": {str(k): str(v) for k, v in sorted(cell_group.items())},
+        "band_blanks": {str(k): sorted(int(p) for p in v) for k, v in sorted(band_blanks.items())},
+        "blank_stg_n": len(bp.get("blank_stg") or []),
+        "blank_ids_snap": [int(x) for x in (bp.get("blank_ids_snap") or [])],
+        "plan_n_bands": (int(plan.n_bands) if plan is not None else None),
+        "plan_extrapolated": (sorted(int(i) for i in plan.extrapolated_indices)
+                              if plan is not None else None),
+        "transform_sig": tsig,
+    }
+
+
+def _scenario_compute_bands(objs, out_dir, settle_ms, cap):
+    """Targeting Setup -> click 'Compute bands' (auto-confirming the recompute dialog) -> pin the
+    resulting focal-band-plan fingerprint (n_bands, per-band cell ids, cell->band, transform, blank
+    binning) to `band_compute_fingerprint.json`, plus a PNG/tree of the computed panel. Guards the
+    acquisition paths `_compute_band_plan` + `_gated_cells_for_banding` end-to-end — the static tour
+    only loads a session (which restores a stored plan; it never recomputes)."""
+    import json
+    import gui_probe as gp
+    from qtpy.QtWidgets import QPushButton, QMessageBox
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)  # auto-confirm recompute
+    router = objs["mode_router"]
+    shared = objs["targeting_shared"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        btn = gp.find(central, QPushButton, text="Compute bands")
+        if btn is None:
+            raise RuntimeError("'Compute bands' button not found on Targeting Setup")
+        gp.click(btn)
+        gp.settle(settle_ms)
+        bp = (shared.get("state") or {}).get("band_plan")
+        with open(os.path.join(out_dir, "band_compute_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(_band_plan_fingerprint(bp), f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_bands_computed"), rec)
+
+    cap("targeting_bands_computed", "scenario", _do)
+
+
+_SCENARIOS = {"band_a_1700": _scenario_band_a_1700, "compute_bands": _scenario_compute_bands}
 
 
 def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):

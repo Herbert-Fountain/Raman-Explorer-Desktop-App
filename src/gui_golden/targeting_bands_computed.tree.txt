@@ -1,0 +1,636 @@
+_DropWidget [1709x986]
+  QSplitter [1709x986]
+    QScrollArea [390x986]
+      QWidget#qt_scrollarea_viewport [376x984]
+        QWidget [376x3686]
+          QGroupBox [356x141]
+            QPushButton [334x26]  = {'text': 'Load Raman scan file…'}
+            QLabel [334x20]  = {'text': "<span style='color:#00b400'>■</span> measured&nbsp;&nbsp;<span style='color:#e02828'>■</span> remaining&nbsp;&nbsp;<span…"}
+            QLabel [334x20]  = {'text': '(no scan loaded)'}
+            QPushButton [334x28]  = {'text': 'Export remaining targets…'}
+          QGroupBox [356x877]
+            QWidget [334x24]
+              QLabel [158x24]  = {'text': 'Band ± tol:'}
+              QDoubleSpinBox [170x24]  = {'value': 2.0}
+                QLineEdit#qt_spinbox_lineedit [110x22]  = {'text': '2.00 µm', 'placeholder': ''}
+            QPushButton [334x26]  = {'text': 'Compute bands'}
+            QLabel [334x32]  = {'text': '20 bands · surface: 40/40 landmarks used, RMS 0.92 µm · 0 cells outside hull'}
+            QCheckBox [334x20]  = {'text': 'Show bands on image', 'checked': False}
+            QCheckBox [334x20]  = {'text': 'Highlight band (click a region)', 'checked': False}
+            QLabel [334x20]  = {'text': 'Bands (set-Z · #cells · status):'}
+            QListWidget [334x606]
+              QWidget#qt_scrollarea_viewport [332x604]
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30] (hidden)
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+                QWidget#bandrow [326x30]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+            QPushButton [334x26]  = {'text': 'Export all remaining bands'}
+            QPushButton [334x26]  = {'text': 'Load band result…'}
+          QGroupBox [356x1228]
+            QLabel [334x20]  = {'text': '✓ pixels placed — 40 complete landmark(s)'}
+            QWidget [334x17]
+              QLabel [48x17]  = {'text': 'name'}
+              QLabel [36x17]  = {'text': 'pixel'}
+              QLabel [60x17]  = {'text': 'stage X'}
+              QLabel [60x17]  = {'text': 'stage Y'}
+              QLabel [60x17]  = {'text': 'focus Z'}
+              QLabel [38x17]  = {'text': 'resid'}
+            QWidget [334x1118]
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P1', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8367', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-636.1', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '0', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.22'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P2', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8280.9', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-604.7', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '1.91', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.44'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P3', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8310.3', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-551.6', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '1.91', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.48'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P4', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8235.7', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-518.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '2.38', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.59'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P5', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8185', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-465.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '3.32', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.14'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P6', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8259.5', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-242.4', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '5.76', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.19'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P7', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8268.2', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-207.4', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '5.57', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.32'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P8', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8162.6', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-128.6', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '6.16', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.13'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P9', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8142.2', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-95.4', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '6.63', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.92'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P10', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '7616.1', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-376.1', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '3.81', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '4.04'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P11', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '7636.3', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-410.6', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '4.75', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.27'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P12', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '6169.3', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-440', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '2.37', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.87'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P14', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '6057.5', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-215.7', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '4.25', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.41'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P15', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '6035.5', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-223.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '4.25', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.15'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P16', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '5728.1', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '114.3', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '6.6', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '0.87'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P17', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '5243.3', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '337.9', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '8.01', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '0.42'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P18', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '5023.5', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '658.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '10.83', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.96'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P19', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '-119', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '-22', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '0.02', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.33'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P20', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '-22', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '501.7', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '6.6', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.45'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P21', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '-163.9', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '1397.2', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '14.59', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.92'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P22', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '132.5', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '3622.3', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '36.21', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.48'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P23', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '257', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '4007.4', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '39.5', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.76'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P24', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '331.7', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '4597.7', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '45.61', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '4.17'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P25', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '139.3', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '6029', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '58.3', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '3.03'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P26', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '642.6', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '8308.3', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '78.04', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.35'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P27', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '496', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '8342.8', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '79.92', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.33'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P28', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '4888', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '8354.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '79.92', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '3.95'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P29', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '5001', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '7721.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '73.81', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '0.63'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P30', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '5009.7', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '7286.1', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '70.05', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.85'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P31', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8681.2', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '8567.4', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '79.92', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '3.97'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P32', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '9074.2', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '8105.7', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '76.16', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.50'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P33', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8921.7', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '7142.9', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '67.7', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '3.92'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P34', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8709.7', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '6490', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '63.94', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.23'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P35', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8641', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '5740.9', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '58.3', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.12'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P36', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8686.1', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '5195.8', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '52.66', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '2.37'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P37', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8451.4', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '3043.1', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '36.68', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.88'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P38', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '8362.3', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '2997.8', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '35.27', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '1.41'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P38', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '3952.4', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '2865.3', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '32.45', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '0.52'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P39', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '4826.2', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '2422.5', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '29.16', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '0.80'}
+                QPushButton [21x26]  = {'text': '✕'}
+              QWidget [334x26]
+                QLineEdit [45x24]  = {'text': 'P40', 'placeholder': ''}
+                QPushButton [34x26]  = {'text': '✓'}
+                QLineEdit [57x24]  = {'text': '3771.9', 'placeholder': ''}
+                QLineEdit [58x24]  = {'text': '4870.4', 'placeholder': ''}
+                QLineEdit [57x24]  = {'text': '48.91', 'placeholder': ''}
+                QLabel [38x26]  = {'text': '0.28'}
+                QPushButton [21x26]  = {'text': '✕'}
+            QWidget [334x26]
+              QPushButton [99x26]  = {'text': 'Add landmark'}
+              QPushButton [125x26]  = {'text': 'Quick-add 4 corners'}
+              QPushButton [98x26]  = {'text': 'Clear all'}
+          QGroupBox [356x215]
+            QCheckBox [334x20]  = {'text': 'Fill test defaults (temp)', 'checked': False}
+            QLabel [334x38]  = {'text': 'Fit RMS: 2.21 µm (2.9 px) over 40 landmarks; worst 4.17 µm'}
+            QPushButton [334x26]  = {'text': 'Show error circle', 'checked': False}
+            QWidget [334x26]
+              QLabel [32x26]  = {'text': 'Obj:'}
+              QComboBox [64x26]  = {'current': '20×', 'items': ['20×', '50×']}
+                QFrame [100x30] (hidden)
+              QLabel [29x26]  = {'text': 'NA:'}
+              QLineEdit [64x24]  = {'text': '0.50', 'placeholder': ''}
+            QLabel [334x20]  = {'text': '532 nm spot Ø 1.30 µm  (1.7 px)'}
+            QPushButton [334x26]  = {'text': 'Show laser spot', 'checked': False}
+          QGroupBox [356x1165]
+            QLabel [334x20]  = {'text': 'Laser: 532 nm'}
+            QLabel [80x24]  = {'text': 'Laser power:'}
+            QDoubleSpinBox [233x24]  = {'value': 20.0}
+              QLineEdit#qt_spinbox_lineedit [173x22]  = {'text': '20.0 mW', 'placeholder': ''}
+            QLabel [65x26]  = {'text': 'Objective:'}
+            QComboBox [233x26]  = {'current': '50×', 'items': ['20×', '50×']}
+              QFrame [100x30] (hidden)
+                QListView [100x30]
+            QLabel [75x24]  = {'text': 'Integration:'}
+            QDoubleSpinBox [233x24]  = {'value': 1.0}
+              QLineEdit#qt_spinbox_lineedit [173x22]  = {'text': '1.00 s', 'placeholder': ''}
+            QLabel [95x24]  = {'text': 'Accumulations:'}
+            QSpinBox [233x24]  = {'value': 5}
+              QLineEdit#qt_spinbox_lineedit [173x22]  = {'text': '5', 'placeholder': ''}
+            QLabel [70x24]  = {'text': 'Points/cell:'}
+            QSpinBox [233x24]  = {'value': 5}
+              QLineEdit#qt_spinbox_lineedit [173x22]  = {'text': '5', 'placeholder': ''}
+            QCheckBox [334x20]  = {'text': 'Preview points per cell', 'checked': False}
+            QLabel [334x38]  = {'text': 'Whole sample (gated, in-hull): 21754 spots × 5 s → 30 h 12 min'}
+            QTableWidget [334x634]
+              QWidget#qt_scrollarea_viewport [332x602]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QHeaderView [0x602] (hidden)
+                QWidget#qt_scrollarea_viewport [0x600]
+                QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+              QHeaderView [332x30]
+                QWidget#qt_scrollarea_viewport [330x28]
+                QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+              QAbstractButton#qt_tableview_cornerbutton [0x24] (hidden)  = {'text': ''}
+              QWidget#qt_scrollarea_hcontainer [332x13] (hidden)
+                QScrollBar [332x15]
+            QLabel [334x38] (hidden)  = {'text': 'Compute bands to gate + get the per-band breakdown (the total then counts only gated, in-hull cells).'}
+            QLabel [334x20]  = {'text': 'Points/cell → whole-sample time:'}
+            QTableWidget [334x184]
+              QWidget#qt_scrollarea_viewport [332x152]
+              QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QScrollBar [100x15]
+              QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+                QScrollBar [15x30]
+              QHeaderView [0x152] (hidden)
+                QWidget#qt_scrollarea_viewport [0x150]
+                QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+              QHeaderView [332x30]
+                QWidget#qt_scrollarea_viewport [330x28]
+                QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+                QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+              QAbstractButton#qt_tableview_cornerbutton [0x24] (hidden)  = {'text': ''}
+            QLabel [334x32]  = {'text': 'Spectrometer integration time only — excludes stage/readout/refocus overhead. Spots ≈ cells × points/cell.'}
+      QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+        QScrollBar [100x15]
+      QWidget#qt_scrollarea_vcontainer [12x984]
+        QScrollBar [12x984]
+    PlotWidget [919x986]
+      QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+        QScrollBar [100x15]
+      QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
+        QScrollBar [15x30]
+      QWidget [917x984]
+    QScrollArea [390x986]
+      QWidget#qt_scrollarea_viewport [376x984]
+        QWidget [376x2302]
+          QGroupBox [356x81]
+            QPushButton [334x26]  = {'text': 'Open file…'}
+            QLabel [334x20]  = {'text': 'HDF7_2D_26_Brightfield.tif'}
+          QGroupBox [356x365]
+            QWidget [334x26]
+              QPushButton [164x26]  = {'text': 'Bright Field', 'checked': True}
+              QPushButton [164x26]  = {'text': 'Fluorescence 1', 'checked': True}
+            QWidget [334x26]
+              QPushButton [164x26]  = {'text': '⇋ Mirror H', 'checked': True}
+              QPushButton [164x26]  = {'text': '⇅ Flip V', 'checked': False}
+            QPushButton [334x26]  = {'text': '⟳ Rotate 90°'}
+            QWidget [334x26]
+              QLabel [164x26]  = {'text': 'FL colour'}
+              QComboBox [164x26]  = {'current': 'blue', 'items': ['blue', 'green', 'magenta', 'cyan', 'red', 'gray']}
+                QFrame [100x30] (hidden)
+            QLabel [334x20]  = {'text': 'FL opacity'}
+            QSlider [334x18]
+            QWidget [334x26]
+              QLabel [164x26]  = {'text': 'Adjusting'}
+              QComboBox [164x26]  = {'current': 'Bright Field', 'items': ['Bright Field', 'Fluorescence']}
+                QFrame [100x30] (hidden)
+            QLabel [334x20]  = {'text': 'Brightness'}
+            QSlider [334x18]
+            QLabel [334x20]  = {'text': 'Contrast'}
+            QSlider [334x18]
+            QPushButton [334x26]  = {'text': 'Reset'}
+          QGroupBox [356x117]
+            QDoubleSpinBox [640x480] (hidden)  = {'value': 0.363}
+              QLineEdit#qt_spinbox_lineedit [580x478]  = {'text': '0.363', 'placeholder': ''}
+            QLabel [48x24]  = {'text': 'Blanks:'}
+            QSpinBox [249x24]  = {'value': 40}
+              QLineEdit#qt_spinbox_lineedit [189x22]  = {'text': '40', 'placeholder': ''}
+            QLabel [79x26]  = {'text': 'Output CSV:'}
+            QWidget [249x26]
+              QLineEdit [184x24]  = {'text': 'output/point_list.csv', 'placeholder': 'output/point_list.csv'}
+              QPushButton [59x26]  = {'text': 'Browse…'}
+            QPushButton [249x26]  = {'text': 'Load band results…'}
+          QGroupBox [356x337]
+            QWidget [334x24]
+              QLabel [160x24]  = {'text': 'Cell diameter (px, 0=auto):'}
+              QSpinBox [168x24]  = {'value': 0}
+                QLineEdit#qt_spinbox_lineedit [108x22]  = {'text': '0', 'placeholder': ''}
+            QPushButton [334x26]  = {'text': 'Segment cells'}
+            QCheckBox [334x20]  = {'text': 'Exclude cells (click to remove artifacts)', 'checked': False}
+            QCheckBox [334x20]  = {'text': 'Exclude region (draw polygon over FL debris)', 'checked': False}
+            QPushButton [334x26]  = {'text': 'Clear region polygons'}
+            QCheckBox [334x20]  = {'text': 'Include region (draw polygon over GOOD areas)', 'checked': False}
+            QPushButton [334x26]  = {'text': 'Clear include polygons'}
+            QCheckBox [334x20]  = {'text': 'Place blank points (click empty spots)', 'checked': False}
+            QWidget [334x26]
+              QPushButton [164x26]  = {'text': 'Auto-pick blanks'}
+              QPushButton [164x26]  = {'text': 'Clear blanks'}
+            QLabel [334x20]  = {'text': 'blanks: 0 / 40'}
+            QLabel [334x20]  = {'text': '6422 cells segmented (1138 excluded)'}
+          QGroupBox [356x114]
+            QPushButton [334x26]  = {'text': 'Segment nuclei'}
+            QLabel [334x19]
+            QPushButton [334x28]  = {'text': 'Exclude cells with no nucleus'}
+          QGroupBox [356x279]
+            QPushButton [334x26]  = {'text': 'Load multichannel FL tiff…'}
+            QPushButton [334x26]  = {'text': 'Rotate FL 90°'}
+            QLabel [334x38]  = {'text': 'FL loaded: tmps1khqzjm.tif — 1 channel(s), 13294×14375 (rot 0°)'}
+            QWidget [334x26]
+              QWidget [334x26]
+                QLabel [37x26]  = {'text': 'Ch 0:'}
+                QLineEdit [141x24]  = {'text': 'Live&Dead', 'placeholder': 'channel 0 name'}
+                QComboBox [93x26]  = {'current': 'intensity', 'items': ['intensity', 'object']}
+                QPushButton [45x26]  = {'text': 'Gate…'}
+            QPushButton [334x26]  = {'text': 'Compute per-cell readouts'}
+            QCheckBox [334x20]  = {'text': 'Flat-field correct', 'checked': True}
+            QWidget [334x26]
+              QLabel [56x26]  = {'text': 'method:'}
+              QComboBox [124x26]  = {'current': 'local (patchy)', 'items': ['local (patchy)', 'smooth (poly)']}
+                QFrame [100x30] (hidden)
+            QLabel [334x20]  = {'text': '✓ readouts computed (6422 cells)'}
+          QPushButton [356x30]  = {'text': 'Run pipeline'}
+          QLabel [356x20]  = {'text': 'Status / log:'}
+          QPlainTextEdit [356x192]
+            QWidget#qt_scrollarea_viewport [354x190]
+            QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+              QScrollBar [100x15]
+            QWidget#qt_scrollarea_vcontainer [12x190] (hidden)
+              QScrollBar [12x190]
+          QGroupBox [356x657]
+            QLabel [334x20]  = {'text': '<b>Cells</b>'}
+            QWidget [334x20]
+              QCheckBox [25x20]  = {'text': '', 'checked': True}
+              QLabel [97x20]  = {'text': 'Cell fills (status)'}
+            QWidget [334x26]
+              QLabel [42x20]  = {'text': 'op'}
+              QSlider [84x18]
+            QWidget [334x20]
+              QCheckBox [25x20]  = {'text': '', 'checked': True}
+              QLabel [88x20]  = {'text': 'Excluded cells'}
+            QCheckBox [334x20]  = {'text': 'Edit cells (click to select)', 'checked': False}
+            QWidget [334x32]
+              QPushButton [101x26]  = {'text': 'Draw new'}
+              QPushButton [101x26]  = {'text': 'Redraw selected'}
+              QPushButton [100x26]  = {'text': 'Delete selected'}
+            QWidget [334x100]
+              QCheckBox [334x20]  = {'text': 'Scale bar', 'checked': True}
+              QWidget [334x78]
+                QLabel [48x24]  = {'text': 'Length'}
+                QDoubleSpinBox [100x24]  = {'value': 50.0}
+                QLabel [63x24]  = {'text': 'Thickness'}
+                QSpinBox [100x24]  = {'value': 6}
+                QLabel [34x24]  = {'text': 'Font'}
+                QSpinBox [100x24]  = {'value': 12}
+            QWidget [334x20]
+              QCheckBox [25x20]  = {'text': '', 'checked': True}
+              QLabel [78x20]  = {'text': 'Cell outlines'}
+            QWidget [334x34]
+              QLabel [42x28]  = {'text': 'op'}
+              QSlider [84x18]
+              QLabel [42x28]  = {'text': 'thick'}
+              QSlider [84x18]
+              QPushButton [28x28]  = {'text': ''}
+            QWidget [334x20]
+              QCheckBox [25x20]  = {'text': '', 'checked': True}
+              QLabel [63x20]  = {'text': 'Centroids'}
+            QWidget [334x34]
+              QLabel [42x28]  = {'text': 'op'}
+              QSlider [84x18]
+              QLabel [42x28]  = {'text': 'size'}
+              QSlider [84x18]
+              QPushButton [28x28]  = {'text': ''}
+            QLabel [334x20]  = {'text': '<b>Nuclei</b>'}
+            QWidget [334x20]
+              QCheckBox [25x20]  = {'text': '', 'checked': True}
+              QLabel [128x20]  = {'text': 'Nucleus (outline+fill)'}
+            QWidget [334x34]
+              QLabel [42x28]  = {'text': 'op'}
+              QSlider [84x18]
+              QLabel [42x28]  = {'text': 'thick'}
+              QSlider [84x18]
+              QPushButton [28x28]  = {'text': ''}
+            QWidget [334x20]
+              QCheckBox [25x20]  = {'text': '', 'checked': True}
+              QLabel [87x20]  = {'text': 'Raman points'}
+            QWidget [334x34]
+              QLabel [42x28]  = {'text': 'size'}
+              QSlider [84x18]
+              QPushButton [28x28]  = {'text': ''}
+              QPushButton [28x28]  = {'text': ''}
+            QCheckBox [334x20]  = {'text': 'Edit nuclei (click to select)', 'checked': False}
+            QWidget [334x32]
+              QPushButton [101x26]  = {'text': 'Draw new'}
+              QPushButton [101x26]  = {'text': 'Redraw selected'}
+              QPushButton [100x26]  = {'text': 'Delete selected'}
+      QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+        QScrollBar [100x15]
+      QWidget#qt_scrollarea_vcontainer [12x984]
+        QScrollBar [12x984]
+    QSplitterHandle#qt_splithandle_ [100x30] (hidden)
+    QSplitterHandle#qt_splithandle_ [5x986]
+    QSplitterHandle#qt_splithandle_ [5x986]

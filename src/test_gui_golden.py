@@ -77,6 +77,11 @@ def _rendered_band_a_1700(tmp_path_factory):
     return _capture(tmp_path_factory, "band_a_1700", ["explore_band_a_1700"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_compute_bands(tmp_path_factory):
+    return _capture(tmp_path_factory, "compute_bands", ["targeting_bands_computed"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -107,6 +112,30 @@ def _assert_image_golden(out, name):
         heat = np.clip(d.sum(axis=2) * 3, 0, 255).astype(np.uint8)
         Image.fromarray(heat).save(os.path.join(dd, f"{name}.diff.png"))
         pytest.fail(f"{name} image drift: mean={mean:.3f} frac>25={frac*100:.4f}% — see {dd}")
+
+
+def _assert_json_golden(out, name):
+    """Compare a JSON artifact (e.g. the computed band-plan fingerprint) to a committed golden.
+    Unlike the image/tree goldens this pins numeric SCIENTIFIC output, so a refactor that silently
+    changes band assignment / gated-cell selection fails here even though the panel still renders."""
+    import json
+    actual = os.path.join(out, f"{name}.json")
+    assert os.path.exists(actual), f"{name}.json not written"
+    os.makedirs(GOLDEN_DIR, exist_ok=True)
+    golden = os.path.join(GOLDEN_DIR, f"{name}.json")
+    with open(actual, encoding="utf-8") as f:
+        got = json.load(f)
+    if _BLESS or not os.path.exists(golden):
+        with open(golden, "w", encoding="utf-8") as f:
+            json.dump(got, f, indent=2, sort_keys=True)
+        pytest.skip(f"blessed json golden {name}")
+    with open(golden, encoding="utf-8") as f:
+        want = json.load(f)
+    if got != want:
+        keys = sorted(set(got) | set(want))
+        diffs = [f"  [{k}]: golden={str(want.get(k))[:80]} != actual={str(got.get(k))[:80]}"
+                 for k in keys if got.get(k) != want.get(k)]
+        pytest.fail(f"{name} fingerprint drift ({len(diffs)} field(s) changed):\n" + "\n".join(diffs[:30]))
 
 
 def _assert_text_golden(out, name):
@@ -146,3 +175,18 @@ def test_scenario_band_a_1700_image(_rendered_band_a_1700):
 
 def test_scenario_band_a_1700_text(_rendered_band_a_1700):
     _assert_text_golden(_rendered_band_a_1700, "explore_band_a_1700")
+
+
+# --- interaction golden: Compute Bands pins the focal-band plan (guards _compute_band_plan +
+# _gated_cells_for_banding, the acquisition target-selection + band-assignment paths the static tour
+# never exercises). The numeric fingerprint is the primary signal; the panel PNG/tree are the backstop.
+def test_scenario_compute_bands_fingerprint(_rendered_compute_bands):
+    _assert_json_golden(_rendered_compute_bands, "band_compute_fingerprint")
+
+
+def test_scenario_compute_bands_image(_rendered_compute_bands):
+    _assert_image_golden(_rendered_compute_bands, "targeting_bands_computed")
+
+
+def test_scenario_compute_bands_text(_rendered_compute_bands):
+    _assert_text_golden(_rendered_compute_bands, "targeting_bands_computed")

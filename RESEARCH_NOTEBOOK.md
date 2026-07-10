@@ -13,6 +13,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Behavioral proof + permanent guard for the focal-band acquisition paths
+
+**Motivation.** The previous entry (B2.7) converted `_compute_band_plan` and `_gated_cells_for_banding`
+— the two closures that decide **which cells become acquisition targets** and **how they are assigned to
+focal-Z bands for export** — from closures to methods. That entry honestly flagged a gap: the GUI golden
+loads a session (which *restores* a stored plan) but never drives the "Compute Bands" click that
+*recomputes* it, so those paths weren't behaviorally re-verified. Leaving a science-affecting path
+unverified is exactly the failure mode this project guards against, so it was closed rather than documented
+as a caveat.
+
+**What was implemented — a before/after equivalence proof, then a permanent regression test.** A headless
+driver boots the real app on `Save_Session_21` (which carries 40 focus-Z landmarks, so the full path runs),
+switches to Targeting Setup, clicks **Compute bands** (auto-confirming the recompute dialog), and captures
+a deterministic fingerprint of the resulting band plan: number of bands, the exact per-band cell-id lists,
+the cell→band map, the calibration transform (fingerprinted by applying it to fixed points), and the blank
+band-binning. The identical driver was run against a **git worktree checked out at the pre-B2.7 commit**
+(where these are still closures) and against current `HEAD` (methods). **The two fingerprints are
+byte-identical** — 20 bands, 5,277 cells assigned, same tolerance (2.0 µm), same z₀ (0.45 µm), same
+`band_cells`/`cell_band`/`transform`/`band_blanks`. This proves the closure→method refactor changed none of
+the acquisition-relevant output on real data.
+
+That check was then made permanent: a `compute_bands` interaction scenario in the GUI harness
+(`gui_capture.py`) writes the fingerprint, and a new golden test (`band_compute_fingerprint.json`) pins it.
+Unlike the image/tree goldens (which pass as long as a panel *renders*), this pins the **numeric scientific
+output**, so any future edit that silently changes band assignment or gated-cell selection fails the test.
+
+**Methodological decisions.** The fingerprint sorts every list/dict and rounds floats, because the band
+math is pure (no RNG); it is therefore stable run-to-run, which is what makes the before/after diff a valid
+equivalence test rather than a comparison of two noisy samples. The recompute-confirmation dialog is
+auto-answered "Yes" in the harness only (never in the app path). No acquisition value was changed; this
+entry adds *verification*, not behavior.
+
+**Verification.** Both fingerprint runs completed and returned identical JSON (diffed field-by-field). The
+new golden was blessed and then re-run WITHOUT bless to confirm it genuinely passes as a regression guard
+(3/3 compute-bands golden tests pass), and the full GUI golden suite stays green. The pre-refactor worktree
+was removed after the comparison.
+
 ## 2026-07-09 — Targeting window: the focal-band-planning closure cluster promoted to methods (internal refactor; data unchanged)
 
 **Motivation.** With the trivial closure tiers cleared, the remaining `open()` bulk sits in a few large,
