@@ -40,22 +40,24 @@ class TestThresholdSplit:
     def test_strictly_greater_is_positive(self):
         ids = np.array([1, 2, 3, 4])
         yv = np.array([0.0, 5.0, 10.0, 5.0])
-        pos_ids, npos, nneg = gating.threshold_split(yv, ids, t=5.0)
+        pos_ids, neg_ids, npos, nneg = gating.threshold_split(yv, ids, t=5.0)
         assert pos_ids == {3}                    # only 10 > 5; the two 5.0 are NOT > 5
+        assert neg_ids == {1, 2, 4}              # finite and <= 5 (used to label the negative group)
         assert npos == 1 and nneg == 3
 
     def test_nonfinite_excluded_from_both_counts(self):
         ids = np.array([1, 2, 3])
         yv = np.array([10.0, np.nan, 1.0])
-        pos_ids, npos, nneg = gating.threshold_split(yv, ids, t=5.0)
+        pos_ids, neg_ids, npos, nneg = gating.threshold_split(yv, ids, t=5.0)
         assert pos_ids == {1}
+        assert neg_ids == {3}                    # NaN cell 2 is in NEITHER set
         assert npos == 1 and nneg == 1           # the NaN cell is in neither count
 
     def test_all_below(self):
         ids = np.array([1, 2])
-        pos_ids, npos, nneg = gating.threshold_split(np.array([1.0, 2.0]), ids, t=5.0)
-        assert pos_ids == set() and npos == 0 and nneg == 2
+        pos_ids, neg_ids, npos, nneg = gating.threshold_split(np.array([1.0, 2.0]), ids, t=5.0)
+        assert pos_ids == set() and neg_ids == {1, 2} and npos == 0 and nneg == 2
 
     def test_counts_are_python_ints(self):
-        pos_ids, npos, nneg = gating.threshold_split(np.array([9.0]), np.array([1]), t=1.0)
+        pos_ids, neg_ids, npos, nneg = gating.threshold_split(np.array([9.0]), np.array([1]), t=1.0)
         assert type(npos) is int and type(nneg) is int and pos_ids == {1}

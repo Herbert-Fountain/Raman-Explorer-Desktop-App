@@ -36,12 +36,16 @@ def select_in_polygon(verts, xv, yv, ids):
 
 def threshold_split(yv, ids, t):
     """Split cells by a scalar threshold on ``yv`` (aligned to ``ids``): a cell is *positive* when
-    ``yv > t``. Non-finite values (NaN/inf) are neither positive nor counted as negative — they are
-    simply excluded, matching the FL readout which ignores cells with no measured intensity.
+    ``yv > t``, *negative* when its ``yv`` is finite and ``<= t``. Non-finite values (NaN/inf) are
+    excluded from BOTH groups, matching the FL readout which ignores cells with no measured intensity.
 
-    Returns ``(positive_ids, n_positive, n_negative)`` where ``positive_ids`` is a set of int ids."""
+    Returns ``(positive_ids, negative_ids, n_positive, n_negative)`` — both id sets are returned (not
+    just positives) because callers also label the negatives as a named group; deriving them from the
+    same mask here keeps that split in one place."""
     ids = np.asarray(ids)
     yv = np.asarray(yv, dtype=float)
     finite = np.isfinite(yv)
     pos = (yv > t) & finite
-    return ({int(c) for c in ids[pos]}, int(pos.sum()), int((finite & ~pos).sum()))
+    neg = finite & ~pos
+    return ({int(c) for c in ids[pos]}, {int(c) for c in ids[neg]},
+            int(pos.sum()), int(neg.sum()))

@@ -4314,13 +4314,12 @@ class TargetingWindow:
             _rerender_coverage()                       # rebuild status fills
             _refresh_cov_counts()                      # keep the tally consistent
             _apply_layer_display()                     # honor the Excluded-cells toggle
-            # Rebuild the analysis dataset so EVERY viewer/statistic drops (or re-admits,
-            # on restore) this cell's spectra — but only when acquired data exists.
-            if _state.get("band_results") is not None:
-                try:
-                    _build_from_band_results()
-                except Exception as _bre:
-                    print(f"[exclude] analysis rebuild skipped: {_bre}", flush=True)
+            # The exclusion is recorded on the cell (mosaic_cells[*]['excluded']); the analysis
+            # dataset drops (or re-admits) its spectra when Explore/Results next rebuilds via the
+            # analysis_ingest excluded_ids choke-point. (A bare _build_from_band_results() call used
+            # to sit here, but that is an ExploreWindow closure and was an unresolved global in this
+            # module since the E13 extraction — it never ran. Removed: rebuilding while the user is in
+            # Targeting Setup, not viewing analysis, had no visible effect anyway.)
             _n = sum(1 for c in cells if c.get("excluded"))
             _log(f"Cell {target.get('id')} {action} — {_n} excluded "
                  f"(purple; dropped from the point list and all analysis).")

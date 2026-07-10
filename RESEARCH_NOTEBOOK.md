@@ -45,6 +45,22 @@ points. This class of bug is exactly what the same-day "loud failure" work (rout
 with `napari_explorer` correctly no longer exposing it. Unit tests (15 passed), the full suite, and all 10
 GUI goldens pass.
 
+**Follow-on — a systematic scan found two more (one FL-gating-affecting).** Because this was clearly a
+*class* of bug (extraction/rename leftovers), I wrote a static resolver (`symtable`: a name used as a
+global that the module never defines and isn't a builtin is unresolvable) and ran it over all four
+window controllers. It found two more silent `NameError`s: **`ch_names`** in `explore_window._build_cells`
+(the BF+FL cells-mode builder — the "are there FL readouts?" test referenced an undefined name, so
+entering FL-gating mode would raise; fixed to test the built `art["fl"]` dict) and a dead
+`_build_from_band_results()` call in `targeting_window` (an ExploreWindow closure; removed — exclusions
+still propagate to analysis via the `analysis_ingest` `excluded_ids` choke-point on the next build). The
+same scan also caught a *same-day* regression I introduced while delegating the FL-threshold split to
+`gating.py` (P0-3): the threshold-*release* branch still referenced the removed `ids`/`finite`/`pos`
+locals, which would have `NameError`ed when a user released the stain-threshold line — so `threshold_split`
+now returns the negative id-set too and the branch uses it. **Data relevance:** the `ch_names` and
+threshold-release paths are both on the FL-gating flow that assigns live/dead groups, so a latent failure
+there would silently prevent grouping. All are now fixed, and a permanent guard
+(`test_no_dangling_globals.py`) fails the suite if any unresolvable global reference is ever reintroduced.
+
 ---
 
 ## 2026-07-09 — Data-integrity guard at the analysis choke-point

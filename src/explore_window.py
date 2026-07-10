@@ -1283,9 +1283,9 @@ class ExploreWindow:
             if _fl_log_y():                              # line is in log10 units
                 t = 10.0 ** t
             import gating as _gating
-            gated_ids, npos, nneg = _gating.threshold_split(yv, art["ids"], t)
+            positive_ids, negative_ids, npos, nneg = _gating.threshold_split(yv, art["ids"], t)
             _gated.clear()
-            _gated.update(gated_ids)
+            _gated.update(positive_ids)
             _sel["cid"] = None
             _recompute_scatter()                     # recolor dots (cheap)
             fl_count_lbl.setText(
@@ -1305,9 +1305,9 @@ class ExploreWindow:
                 _neg = (neg_name_w.text().strip() or "negative")
                 _pos = (pos_name_w.text().strip() or "positive")
                 _groups.clear()
-                for c in ids[finite & ~pos]:
+                for c in negative_ids:               # finite FL, at/below the line
                     _groups[int(c)] = _neg
-                for c in ids[pos]:
+                for c in positive_ids:               # above the line
                     _groups[int(c)] = _pos
                 _redraw_bf_fills()                   # positives → red fill on BF
                 # The '% stained' in the group summary is computed against this
@@ -1497,7 +1497,7 @@ class ExploreWindow:
             _spec_curve.setData([], []); _clear_pt_overlay()
             _redraw_bf_fills()
             _recompute_scatter()
-            if not ch_names:
+            if not _cids:                            # no FL channels/readouts on any cell (see above)
                 _thr_line.setVisible(False)
                 lbl_status.setText("No FL readouts yet — in Targeting Setup load "
                                    "an FL tiff and click 'Compute per-cell "
