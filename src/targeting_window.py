@@ -4054,6 +4054,40 @@ class TargetingWindow:
         return f"loaded {len(ids)} cells{_note}"
 
 
+    def _mk_row(self, parent_layout, layer, label, chk, controls):
+        from qtpy.QtWidgets import (QWidget as _QW, QHBoxLayout as _QHB,
+                                    QLabel as _QL, QCheckBox as _QChk)
+        # Line 1: checkbox + layer name.
+        top = _QW(); th = _QHB(top)
+        th.setContentsMargins(0, 0, 0, 0); th.setSpacing(4)
+        if chk is None:
+            chk = _QChk()
+            chk.setChecked(bool(self._state["layer_display"][layer]["visible"]))
+        chk.setText(""); chk.setToolTip(label)   # reparented boxes keep old text
+        th.addWidget(chk); th.addWidget(_QL(label)); th.addStretch(1)
+        parent_layout.addWidget(top)
+        # Line 2: the controls, indented under the name (so they always fit).
+        if controls:
+            bot = _QW(); bh = _QHB(bot)
+            bh.setContentsMargins(24, 0, 0, 6); bh.setSpacing(4)
+            for c in controls:
+                bh.addWidget(c)
+            bh.addStretch(1)
+            parent_layout.addWidget(bot)
+
+        def _on_vis(on):
+            self._state["layer_display"][layer]["visible"] = bool(on)
+            self._apply_layer_display()
+        chk.toggled.connect(_on_vis)
+
+        def _resync_chk(_c=chk, _lyr=layer):
+            _c.blockSignals(True)
+            _c.setChecked(bool(self._state["layer_display"][_lyr]["visible"]))
+            _c.blockSignals(False)
+        self._ld_resyncers.append(_resync_chk)
+        return chk
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6957,39 +6991,6 @@ class TargetingWindow:
             sld.valueChanged.connect(_changed)
             return sld
 
-        def _mk_row(parent_layout, layer, label, chk, controls):
-            from qtpy.QtWidgets import (QWidget as _QW, QHBoxLayout as _QHB,
-                                        QLabel as _QL, QCheckBox as _QChk)
-            # Line 1: checkbox + layer name.
-            top = _QW(); th = _QHB(top)
-            th.setContentsMargins(0, 0, 0, 0); th.setSpacing(4)
-            if chk is None:
-                chk = _QChk()
-                chk.setChecked(bool(_state["layer_display"][layer]["visible"]))
-            chk.setText(""); chk.setToolTip(label)   # reparented boxes keep old text
-            th.addWidget(chk); th.addWidget(_QL(label)); th.addStretch(1)
-            parent_layout.addWidget(top)
-            # Line 2: the controls, indented under the name (so they always fit).
-            if controls:
-                bot = _QW(); bh = _QHB(bot)
-                bh.setContentsMargins(24, 0, 0, 6); bh.setSpacing(4)
-                for c in controls:
-                    bh.addWidget(c)
-                bh.addStretch(1)
-                parent_layout.addWidget(bot)
-
-            def _on_vis(on):
-                _state["layer_display"][layer]["visible"] = bool(on)
-                self._apply_layer_display()
-            chk.toggled.connect(_on_vis)
-
-            def _resync_chk(_c=chk, _lyr=layer):
-                _c.blockSignals(True)
-                _c.setChecked(bool(_state["layer_display"][_lyr]["visible"]))
-                _c.blockSignals(False)
-            _ld_resyncers.append(_resync_chk)
-            return chk
-
         def _ctl_lbl(text):
             """Fixed-width control label so the slider columns line up across rows."""
             _l = QLabel(text); _l.setFixedWidth(42)
@@ -6998,7 +6999,7 @@ class TargetingWindow:
         grp_ld = QGroupBox("Display layers")
         _ld_l = QVBoxLayout(grp_ld)
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
-        _mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
+        self._mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
                 [_ctl_lbl("op"), _mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
         # Separate toggle to hide the manually-excluded (purple) outlines + fills.
         _exc_row = QWidget(); _exc_h = QHBoxLayout(_exc_row)
@@ -7387,20 +7388,20 @@ class TargetingWindow:
         _sb_font.valueChanged.connect(_on_sb_font)
         _ld_l.addWidget(_sb_row)
         self._refresh_scale_bar()
-        _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
+        self._mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
                 [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
                  _mk_color_btn("cell_outlines", "color")])
-        _mk_row(_ld_l, "cell_centroids", "Centroids", None,
+        self._mk_row(_ld_l, "cell_centroids", "Centroids", None,
                 [_ctl_lbl("op"), _mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
                  _ctl_lbl("size"), _mk_slider("cell_centroids", "size", 1, 40, 1),
                  _mk_color_btn("cell_centroids", "color")])
         _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
-        _mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
+        self._mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
                 [_ctl_lbl("op"), _mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), _mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
                  _mk_color_btn("nucleus_overlay", "color")])
-        _mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
+        self._mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
                 [_ctl_lbl("size"), _mk_slider("raman_points", "size", 1, 40, 1),
                  _mk_color_btn("raman_points", "color_nuclear"),
                  _mk_color_btn("raman_points", "color_cytoplasm")])

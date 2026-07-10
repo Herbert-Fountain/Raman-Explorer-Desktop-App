@@ -332,6 +332,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.38: `_mk_row` (display-layer row builder) → method.** Skipped the top depgraph target
+  `_apply_scan_from_path` (67 L, 16.8) — confirmed blocked the same way as `_load_band_result` (the golden
+  session has no scan, `manifest["scan"]` null, so it is neither golden-covered nor fixture-backed; logged).
+  Took the next unblocked: `_mk_row` (32 L, UI). Mechanical closure→method via `convert_closure`;
+  `_ld_resyncers` was ALREADY promoted (self-attr at creation site) so it was a REWRITE not a new promotion
+  (promote-list ≠ rewrite-list); `_state` seam applied through the two nested closures (`_on_vis`,
+  `_resync_chk`) too. `[body-identity PROVED]`; 5 call sites rewired. **Golden-covered** — it builds the
+  "Display layers" panel the Targeting Setup golden renders, so the golden IS the before/after. `open()`
+  3,518→3,485; MAX_FN_LINES 3519→3486; subscripts 437 (flat). Suite 772; golden 27.
+
 - 2026-07-10 — **B2.37: resumed decomposition — `_load_band_result` (the per-band WITec loader) → method.**
   Top depgraph yield/cost target (77 L). Mechanical closure→method via `convert_closure`: `cfg`→`self._cfg`,
   `_state` seam, module logger stays, one call site rewired. **`[body-identity PROVED]`.** It merges a band's

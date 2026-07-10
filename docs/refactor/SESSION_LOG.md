@@ -1582,3 +1582,28 @@ open() 3,596→3,518; MAX_FN_LINES 3598→3519; subscripts 437 (flat). Suite 772
   it: `_mk_row` (32 L, clean UI) and `_restore_gates_and_overlays` (88 L) are unblocked.
 - **NEXT:** continue open() decomposition; prefer the unblocked targets (`_mk_row`, `_restore_gates_and_overlays`)
   so progress isn't gated on the fixture, and revisit the band/scan loaders when the fixture lands.
+
+## 2026-07-10 — B2.38: _mk_row closure → method (unblocked UI target)
+
+**Landed:** `TargetingWindow._mk_row` (was a 32 L closure). `[body-identity PROVED]`; 5 call sites rewired.
+open() 3,518→3,485; MAX_FN_LINES 3519→3486; subscripts 437 (flat). Suite 772; golden 27.
+
+**Struggles / surprises:**
+- **Deliberately skipped the #1 depgraph target `_apply_scan_from_path`** — verified (not assumed) it's
+  blocked: the golden session has no scan (`manifest["scan"]` null, SESSION_LOG:790 + the `neither runs on
+  reopen` comment at targeting_window:3792), so it's neither golden-covered nor drivable without a real
+  scan.csv fixture. Same class as B2.37's `_load_band_result`. Logged; took the next unblocked.
+- **`_ld_resyncers` was already an instance attribute** (promoted at 6917, local kept for the other
+  closures). depgraph flags it as "promote-to-attr", but the right action was a REWRITE
+  (`rewrites={'_ld_resyncers':'self._ld_resyncers'}`), not a second promotion — the promote-list ≠
+  rewrite-list distinction. convert_closure rewrote it (and `_state`) inside the two NESTED closures too,
+  which is the case that's bitten the body-identity checker before; it passed cleanly this time.
+- MAX_FN_LINES: test counter = ast+1 again (ast 3485 → ceiling 3486). Set to the guard's own number.
+
+**Risks / left open:**
+- Two fixture-blocked science targets remain at/near the top: `_apply_scan_from_path` (scan) and
+  `_load_band_result` runtime (band merge) — both need a real WITec export from Herb; standing ask.
+- **NEXT unblocked depgraph targets:** `_restore_gates_and_overlays` (88 L, gates — check golden coverage
+  first, gates ARE in the save_session golden), `_export_remaining` (31 L), `_place_or_remove_blank` (44 L).
+- No dual review yet for the B2.37/B2.38 decomposition mini-cluster; both are body-identity-proved mechanical
+  conversions. Will review once a few more form a coherent cluster.
