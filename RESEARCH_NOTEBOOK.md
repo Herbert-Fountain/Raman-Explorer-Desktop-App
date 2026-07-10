@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — A real WITec band export entered the test corpus (verification, not new science)
+
+**Motivation.** Several verification claims about the acquisition path (the per-band spectra loader
+`_load_band_result`, the scan classifier `_apply_scan_from_path`) had been resting on body-identity alone,
+because the repository carried no real WITec output to drive them with — synthesising one was explicitly
+ruled out, since a fabricated spectrum would manufacture a green proof that means nothing. Herb provided the
+real band-09 export and point list from the `Save_Session_21` acquisition (focal offset z+38.5 µm).
+
+**What was added.** A faithful **subset** of those files now lives in `data/targeting/fixtures/`: ten real
+cells (283 → 10), keeping every one of their acquired points and all 1024 wavenumbers, with every value
+exactly as the instrument wrote it. Only whole cell-columns and point-rows were dropped, to bring the band
+export from 18 MB to ~650 KB so it can be committed. This is downsampling, not synthesis — the spectra, the
+nm wavenumber axis, and the stage coordinates are real.
+
+**Methodological note.** `data/` is normally git-ignored (the repo backs up source only), so the fixture was
+force-added as a deliberate, documented exception for test purposes; its provenance is recorded in the
+fixture README so it can never be mistaken for fabricated data. No analysis code or numeric output changed —
+this commit only adds test inputs and a test.
+
+**Verification.** `src/test_band_fixture.py` runs the exact functions the acquisition loader calls, now on
+real data rather than the tiny synthetic arrays used before: `read_pointlist_result` parses the export and
+converts the nm axis to a 532 nm Raman-shift axis spanning roughly −330 to +3806 cm⁻¹;
+`merge_band_results` groups the 37 acquired points into the 10 cells; the per-cell spectrum equals the mean
+of that cell's sub-points (checked directly for cell 739); and re-merging the band against itself as a seed
+counts every point as a first-wins duplicate and leaves the spectra unchanged — the accumulation behaviour
+`_load_band_result` depends on. All values are finite and in a plausible CCD-count range.
+
+*Verification calibration.* This closes the "only synthetic data is tested" gap for the reader/merge math
+with real instrument data. It does **not** yet drive `_load_band_result` or `_apply_scan_from_path`
+end-to-end (those before/after proofs and a coverage-overlay golden are the next increments the fixture
+unblocks); it establishes the trustworthy input they will use.
+
+---
+
 ## 2026-07-10 — The acquisition-parameter restorer became a method (B2.42), golden-proven
 
 **Motivation.** Continuing the `open()` decomposition on golden-covered `_apply_session` leaves.

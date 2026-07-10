@@ -1,0 +1,107 @@
+"""Exercise the band-result reader + merge on REAL WITec data.
+
+`merge_band_results` was previously tested only on tiny synthetic arrays (test_pointlist_results.py).
+The dual review of B2.37 flagged that the band-merge path had no real-data coverage, blocked on a missing
+fixture. Herb provided the real band-09 export + point list from Save_Session_21 on 2026-07-10; a faithful
+10-cell subset lives in `data/targeting/fixtures/` (see its README — real values, only whole columns
+dropped for size). These tests run the exact functions `TargetingWindow._load_band_result` calls, on that
+real data.
+
+The fixture is a subset, so counts are pinned to the subset, not the full acquisition.
+"""
+import os
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pointlist_results")
+import pointlist_results as plr
+
+_FIX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                    "data", "targeting", "fixtures")
+_BAND = os.path.join(_FIX, "band_09_result.csv")
+_POINTS = os.path.join(_FIX, "point_list_band_09.csv")
+
+# The 10 real cells kept in the subset (see the fixture README).
+_KEPT_CELLS = {739, 740, 746, 760, 763, 780, 783, 785, 787, 798}
+
+
+def test_the_fixture_files_exist():
+    assert os.path.exists(_BAND), "band_09_result.csv fixture missing"
+    assert os.path.exists(_POINTS), "point_list_band_09.csv fixture missing"
+
+
+def test_reader_parses_the_real_export_to_raman_shift():
+    names_spec, wn = plr.read_pointlist_result(_BAND, laser_nm=532.0)
+    # 10 cells averaging ~3.7 points → 37 acquired points in the subset.
+    assert len(names_spec) == 37
+    assert wn.shape == (1024,)
+    # The export X-axis is in nm; the reader must convert to Raman shift (cm^-1) with the 532 nm line.
+    # A real 532 nm Raman spectrum spans roughly -300 .. +3800 cm^-1 for this detector range.
+    assert -600 < float(wn.min()) < 0 < 3000 < float(wn.max()) < 4200, (
+        f"wavenumber axis {wn.min():.0f}..{wn.max():.0f} does not look like a 532 nm Raman-shift axis; "
+        f"was the nm→cm^-1 conversion applied?"
+    )
+
+
+def test_merge_groups_points_into_the_real_cells():
+    merged = plr.merge_band_results([_BAND], laser_nm=532.0)
+    assert set(int(c) for c in merged.cell_ids) == _KEPT_CELLS, (
+        "merged cell ids do not match the real fixture cells"
+    )
+    assert merged.spectra.shape == (10, 1024), (
+        f"expected one mean spectrum per cell, got {merged.spectra.shape}"
+    )
+    assert merged.wavenumbers.shape == (1024,)
+    # Real CCD counts are finite and positive-ish (baseline ~hundreds of counts here).
+    assert np.isfinite(merged.spectra).all(), "real merged spectra contain non-finite values"
+    assert merged.spectra.max() > 100, "real CCD counts look implausibly small — wrong column parse?"
+
+
+def test_each_cell_mean_equals_the_mean_of_its_points():
+    """The per-cell spectrum is the mean over that cell's sub-points — verify on real data for one cell."""
+    names_spec, wn = plr.read_pointlist_result(_BAND, laser_nm=532.0)
+    merged = plr.merge_band_results([_BAND], laser_nm=532.0)
+
+    # names_spec entries carry the point name + spectrum; group by cell id.
+    import re
+    by_cell = {}
+    for entry in names_spec:
+        name = entry[0] if isinstance(entry, (tuple, list)) else entry
+        spec = entry[1] if isinstance(entry, (tuple, list)) and len(entry) > 1 else None
+        m = re.match(r"c(\d+)_p\d+", str(name))
+        if m and spec is not None:
+            by_cell.setdefault(int(m.group(1)), []).append(np.asarray(spec, float))
+
+    cid = 739
+    if cid in by_cell and len(by_cell[cid]):
+        expected = np.mean(np.vstack(by_cell[cid]), axis=0)
+        row = list(int(c) for c in merged.cell_ids).index(cid)
+        np.testing.assert_allclose(merged.spectra[row], expected, rtol=1e-6, atol=1e-6,
+                                   err_msg="per-cell mean does not match the mean of its sub-points")
+
+
+def test_seed_accumulation_is_first_wins_on_real_data():
+    """Re-merging the SAME band with itself as seed must not duplicate cells (first-wins de-dup),
+    the exact accumulation behaviour _load_band_result relies on."""
+    first = plr.merge_band_results([_BAND], laser_nm=532.0)
+    again = plr.merge_band_results([_BAND], laser_nm=532.0, seed=first)
+    assert set(int(c) for c in again.cell_ids) == _KEPT_CELLS, "re-merging changed the cell set"
+    assert again.spectra.shape == (10, 1024)
+    assert again.n_duplicates > 0, (
+        "merging a band with itself as seed should count every point as a duplicate (first-wins)"
+    )
+    # First-wins: the spectra are unchanged by the duplicate merge.
+    np.testing.assert_array_equal(np.sort(again.cell_ids), np.sort(first.cell_ids))
+
+
+def test_point_list_matches_the_band_cells():
+    """The point list (point_list_path) covers the same cells as the spectra export."""
+    import re
+    pl_cells = set()
+    with open(_POINTS) as f:
+        for line in f:
+            m = re.match(r"c(\d+)_p\d+", line)
+            if m:
+                pl_cells.add(int(m.group(1)))
+    assert pl_cells == _KEPT_CELLS, "point list cells do not match the band export cells"

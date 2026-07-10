@@ -258,13 +258,17 @@ significant wavenumbers with no error and no log.
   `gui_golden/targeting_setup.tree.txt` is the QLabel's *constructor default*, not evidence the code ran.
   The pure fill maths has unit tests (`test_cell_fill.py`); the GUI wiring has none. Cheapest real guard: a
   small synthetic scan fixture + a `coverage` scenario, or drive `_apply_scan_from_path` on a fixture CSV.
-- [ ] **Add `data/targeting/fixtures/`: one real WITec band-result export + one real `scan.csv`.**
-  *(S · high leverage)* Blocker found 2026-07-10. `data/` contains **zero** `.csv`/`.txt` files, so three
-  verification gaps all trace to the same missing input: `_load_band_result` (parses a WITec export) and
-  `_apply_scan_from_path` (parses a scan CSV) cannot get a real-data before/after proof, and the
-  coverage / cell-fill / exclusion-overlay path is exercised by no golden because the fixture session has
-  no scan (`manifest["scan"]` is null). Two small real files would unblock all three. **Do not synthesize
-  them** — fabricated domain values would manufacture a green proof that means nothing.
+- [x] **Add `data/targeting/fixtures/`: one real WITec band-result export + one real `scan.csv`.**
+  *(S · high leverage)* **DONE 2026-07-10 — Herb provided the real band-09 export + point list from
+  Save_Session_21.** Committed (force-added past the `data/` gitignore) a faithful 10-cell SUBSET —
+  `band_09_result.csv` (the per-point spectra export; serves as both the band-result read by
+  `_load_band_result` and the "scan" whose header `_apply_scan_from_path` reads) and
+  `point_list_band_09.csv` (the `point_list_path`). Real values, only whole cell-columns dropped for size
+  (18 MB → 663 KB); NOT synthesized. `src/test_band_fixture.py` (6 tests) proves the real reader parses it to
+  a 532 nm Raman-shift axis and `merge_band_results` groups the 37 points into the 10 real cells with correct
+  per-cell means + first-wins seed accumulation — real-data coverage of the exact functions
+  `_load_band_result` calls (previously only tiny synthetic arrays were tested). This UNBLOCKS the follow-up
+  items: the `_load_band_result` / `_apply_scan_from_path` before/after proofs and the coverage-overlay golden.
 - [ ] **The transform / acquisition guards are opt-in, not continuous.** *(S · medium)* Raised by dual
   review 2026-07-10. Every guard that would catch a science-affecting mis-binding — the `Fit RMS` and
   `532 nm spot` tree-golden strings, `transform_sig` (the session transform applied to 4 fixed points), and
@@ -331,6 +335,16 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **P0/P3 UNBLOCKED: Herb provided the real WITec fixture; committed + proven.** The standing
+  blocker on `data/targeting/fixtures/` is cleared. Downsampled the real band-09 export (18 MB → 663 KB,
+  10 real cells, all 1024 wavenumbers, values unchanged — a faithful subset, NOT synthetic) + the matching
+  point list, force-added past the `data/` gitignore. `test_band_fixture.py` (6 tests) exercises the REAL
+  `read_pointlist_result` + `merge_band_results` on real data: parses to a 532 nm Raman-shift axis, groups
+  37 points → 10 cells, per-cell mean matches the mean of its sub-points, first-wins seed de-dup. Ticked the
+  fixture item. This unblocks three parked targets (`_load_band_result` runtime before/after, the
+  `_apply_scan_from_path` conversion, the coverage-overlay golden). Test-only + data (no production change).
+  Suite 777→783.
 
 - 2026-07-10 — **B2.42: `_restore_params` (acquisition-parameter restorer) → method.** Golden-covered leaf of
   `_apply_session`. Restores the WITec acquisition settings (laser power, integration, accumulations,

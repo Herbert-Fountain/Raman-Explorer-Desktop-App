@@ -1737,3 +1737,33 @@ golden 27. Notebook entry (acq params = acquisition-critical).
   `_apply_fl_loaded`+`_refresh_fl_status` FIRST), `_restore_bf` (dep `_apply_bf_loaded`). Then the dep leaves
   `_apply_fl_loaded`, `_apply_bf_loaded`, `_refresh_fl_status`, `_fl_lut`, `_make_overview`, `_show_fl_image`.
 - **DUAL REVIEW:** B2.40/B2.41/B2.42 (the session-restore-leaf cluster) — review due after 1-2 more.
+
+## 2026-07-10 — FIXTURE UNBLOCKED: real WITec band export committed (P3 item ticked)
+
+**Landed:** `data/targeting/fixtures/{band_09_result.csv (663 KB, 10 cells), point_list_band_09.csv, README.md}`
+(force-added past `data/` gitignore) + `src/test_band_fixture.py` (6 real-data tests). P3 fixture item ticked
+(3→4 checked). Suite 777→783. open() 3,332 (flat — no production change this iteration).
+
+**Struggles / surprises:**
+- **Herb provided the fixture mid-iteration** — pivoted off the in-flight `_refresh_fl_status` conversion
+  (nothing committed) to use it, since it unblocks 3 parked high-value targets and a checklist item.
+- **Both files are one format-family.** `_load_band_result` AND `_apply_scan_from_path` both read the WITec
+  per-point SPECTRA export (the 18 MB Acquired_* file); the header carries `c{cell}_p{pt}--Spectrum--…`
+  columns. The 30 KB point_list_* is the `point_list_path` (targets, `c{cell}_p{pt}, x, y`). So ONE spectra
+  file serves as both "band-result" and "scan"; the point list is the third needed input.
+- **Point list ↔ band export cell sets matched exactly** (283 each, 100% overlap) — different column ORDER
+  (band export in acquisition order c6245…, point list c739…) initially looked like a mismatch; verified the
+  SETS are identical before trusting them.
+- **Downsampled, not synthesized.** Kept 10 real cells × all points × all 1024 wn, values unchanged; dropped
+  whole columns only. `data/` is gitignored → `git add -f`. Documented provenance in the README so it can't
+  be mistaken for fabricated ([[feedback_working_style]] no-fabricated-values).
+- Real-data tests caught nothing wrong — the reader/merge behave correctly on real spectra — but they REPLACE
+  synthetic-only coverage with real coverage of the exact functions `_load_band_result` calls.
+
+**Risks / left open:**
+- **NEXT (now unblocked):** (1) `_apply_scan_from_path` conversion with a real before/after (worktree +
+  drive the scan-load button with this fixture); (2) `_load_band_result` runtime golden scenario (the dual
+  review's ask — drive it with the fixture, fingerprint merged spectra excluding band_timestamps);
+  (3) the coverage-overlay golden (load a session WITH this scan → coverage path runs). Each its own increment.
+- Fixture cells (739…798) are real segmentation ids from Save_Session_21, so they should match the session's
+  labels for the coverage/merge drives — verify when wiring those scenarios.
