@@ -4418,6 +4418,40 @@ class TargetingWindow:
                 _logger.warning(f"[session] FL image apply skipped: {_fe}")
 
 
+    def _on_rotate_fl(self):
+        import fl_channels as _flc
+        stack = self._state["fl"]["stack"]
+        if stack is None:
+            return
+        if self._state.get("_fl_rotating"):
+            self._log("Still rotating — please wait.", color="orange")
+            return
+        bf_hw = self._state["bf_img"].shape[:2]
+        # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
+        # worker thread behind the busy dialog so the window stays responsive.
+        self._state["_fl_rotating"] = True
+        self._show_loading("Rotating fluorescence 90° …")
+        def _on_done(res):
+            self._state["_fl_rotating"] = False
+            self._hide_loading()
+            if isinstance(res, Exception):
+                self._log(f"Rotate rejected: {res}", color="red")
+                return
+            self._state["fl"]["stack"] = res
+            self._state["fl"]["rot"] = (self._state["fl"]["rot"] + 1) % 4
+            self._show_fl_image()
+            self._refresh_fl_status()
+            self._log("Rotated FL 90°.")
+
+        def _rotate_fl():
+            rotated = _flc.rotate_stack(stack, 1)
+            _flc.validate_fl_dims(rotated, bf_hw)
+            return rotated
+
+        import qt_worker as _qw
+        self._state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6159,40 +6193,8 @@ class TargetingWindow:
                 return
             _load_fl_async(path)
 
-        def _on_rotate_fl():
-            stack = _state["fl"]["stack"]
-            if stack is None:
-                return
-            if _state.get("_fl_rotating"):
-                self._log("Still rotating — please wait.", color="orange")
-                return
-            bf_hw = _state["bf_img"].shape[:2]
-            # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
-            # worker thread behind the busy dialog so the window stays responsive.
-            _state["_fl_rotating"] = True
-            self._show_loading("Rotating fluorescence 90° …")
-            def _on_done(res):
-                _state["_fl_rotating"] = False
-                self._hide_loading()
-                if isinstance(res, Exception):
-                    self._log(f"Rotate rejected: {res}", color="red")
-                    return
-                _state["fl"]["stack"] = res
-                _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
-                self._show_fl_image()
-                self._refresh_fl_status()
-                self._log("Rotated FL 90°.")
-
-            def _rotate_fl():
-                rotated = _flc.rotate_stack(stack, 1)
-                _flc.validate_fl_dims(rotated, bf_hw)
-                return rotated
-
-            import qt_worker as _qw
-            _state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
-
         btn_load_fl.clicked.connect(_on_load_fl)
-        btn_rotate_fl.clicked.connect(_on_rotate_fl)
+        btn_rotate_fl.clicked.connect(self._on_rotate_fl)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once
         # cells + an FL stack are actually loaded — otherwise it's a no-op.

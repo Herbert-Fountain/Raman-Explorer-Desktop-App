@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The interactive "rotate fluorescence 90°" handler became a method (B2.50)
+
+**Motivation / what.** Continuing the decomposition of the `open()` god-method, the fluorescence-rotate
+button handler `_on_rotate_fl` — the last free-standing FL closure the dependency ranker surfaced — was
+lifted out of `open()` into a `TargetingWindow` method. It rotates the loaded FL stack by 90° on a worker
+thread (a multi-gigabyte transpose for a full-resolution mosaic) and updates the stored rotation index.
+
+**Methodological note (why it touches the science indirectly).** The FL rotation defines how the
+fluorescence image is aligned to the brightfield mosaic, and that alignment is what the per-cell FL readout
+step later samples through — so a change to this path *could* in principle move which FL pixels fall under
+each cell. This change does not: it is a pure relocation. The rotation itself (`fl_channels.rotate_stack`
+followed by `fl_channels.validate_fl_dims`) and every surrounding statement are byte-for-byte unchanged; the
+only edits are mechanical (`_state` → `self._state`, and the `fl_channels` module alias moved from a captured
+name to an in-method import so the lazy-import startup cost is preserved).
+
+**Verification.** The conversion tool emitted `[body-identity PROVED]`: the method body is AST-identical to
+the original closure modulo the two documented mechanical rewrites. `open()` dropped 3,174 → 3,142 lines;
+the `_state[`/`art[` subscript ceiling held at 422 (rewriting `_state[` to `self._state[` preserves the
+counted token); the dangling-globals guard is clean and the sole call site is now `self._on_rotate_fl`. Full
+non-golden suite 797 passed; full GUI golden 27 scenarios passed (the golden renders the loaded session's FL
+through the same `_show_fl_image` path this handler feeds). **Calibration:** the interactive rotate *action*
+is a button click and is not itself driven by any golden — the body-identity proof is what guarantees its
+behaviour is unchanged; the golden covers the FL *render* path, not the click.
+
+---
+
 ## 2026-07-10 — Fixed a gate-wipe regression: re-entering Explore on a scan-loaded session erased in-progress FL gating
 
 **Motivation.** The dual review of the FL-restore cluster caught a real regression I introduced two

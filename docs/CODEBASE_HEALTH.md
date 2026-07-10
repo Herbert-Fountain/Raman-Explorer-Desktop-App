@@ -336,6 +336,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.50: `_on_rotate_fl` (interactive FL 90° rotate handler) → method.** Top of the depgraph
+  ranking (yield/cost 15.5, leaf). One promotion `_flc` → in-method `import fl_channels as _flc` (module
+  alias) so the nested worker resolves it; `_state` seam. `[body-identity PROVED]`; 1 call site rewired.
+  open() 3,174→3,142; subscripts 422 (flat); MAX_FN_LINES 3294 (main() still longest). Suite 797; golden 27.
+  Notebook entry (FL alignment is science-adjacent — honest calibration: the rotate *click* isn't
+  golden-driven, body-identity is the guarantee; the golden covers the FL render path it feeds).
+
 - 2026-07-10 — **DUAL REVIEW (FL-restore cluster + pilot deletion) → fixed a gate-wipe regression I
   introduced.** Two-persona review of `09b0005^..34fadf0` returned 3 confirmed / 0 refuted; #1 and #2 were
   the same bug. **The bug:** the pilot deletion dropped `art["built_from"] = scan` from `_build()`, but

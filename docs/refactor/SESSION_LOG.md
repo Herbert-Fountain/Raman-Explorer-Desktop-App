@@ -2127,3 +2127,28 @@ not coincidences. **Two-sided mutation proof:** `if clear_readouts` → `if Fals
 test; → `if True` reddens only the "keeps" test; restored → both green. Full suite 797; golden unaffected
 (zero app-source change — app is byte-identical to `ebb42ea`, already 27-green this session). **All three
 dual-review findings from the FL-restore cluster are now resolved.**
+
+## 2026-07-10 — B2.50: `_on_rotate_fl` (interactive FL 90° rotate) → method
+
+**Landed:** `TargetingWindow._on_rotate_fl` (was a 31-L `open()` closure). Top of the depgraph ranking
+(yield/cost 15.5, leaf, 1 promotion). One promotion `_flc` → in-method `import fl_channels as _flc` (module
+alias, not a self-attr) so the nested `_rotate_fl` worker still resolves it; `_state` → `self._state` seam.
+`[body-identity PROVED]`; 1 call site rewired (`btn_rotate_fl.clicked.connect(self._on_rotate_fl)`).
+open() 3,174→3,142; subscripts 422 (flat); MAX_FN_LINES 3294 (unchanged — main() still the longest).
+Suite 797; golden 27. Notebook entry (FL alignment is science-adjacent → honest calibration note).
+
+**Struggles / surprises:**
+- Trivial clean leaf. The nested `_on_done`/`_rotate_fl` inner functions relocate verbatim; injecting the
+  `_flc` import at method top means both inner closures resolve it from the enclosing method scope.
+- Metric-count gotcha re-confirmed: my ad-hoc `_state\[` regex read 451, but the guard uses `\b_state\[`
+  (word boundary), which excludes names ending in `_state[` (e.g. `_fl_state[`) → authoritative 422. Always
+  compute the ratchet with the TEST's own regex, not an approximation.
+
+**Risks / left open:**
+- The rotate *action* is a button click, not golden-driven; body-identity is the guarantee, the golden
+  covers only the FL render path it feeds. Acceptable per the display/interaction proof recipe.
+- open() 3,142, still not the longest (main 3,292). Next depgraph leaves: `_apply_scan_from_path` (15.2,
+  BLOCKED-ish — writes/reads acquisition coverage, needs the real before/after), `_load_fl_async` (12.5),
+  `_export_remaining` (10.0, writes WITec targets — deterministic, needs real before/after fingerprint).
+- This is a NEW cluster start (post the FL-restore cluster which was reviewed + closed). A fresh dual review
+  is due once this FL-interaction mini-cluster accumulates a few increments.
