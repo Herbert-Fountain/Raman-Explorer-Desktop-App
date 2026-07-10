@@ -13,6 +13,54 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Integrity enforced where a Raman spectrum is married to a fluorescence value
+
+**Motivation.** The codebase audit named this the highest-consequence silent-correctness path: *"a misaligned
+`art` flows into the permutation tests and gating → confidently-wrong significant bands."* `art` is the
+analysis object holding, for each cell, its mean Raman spectrum, its centroid, its area and its fluorescence
+readouts. If a fluorescence value is ever attached to the wrong spectrum, the FL gate selects the wrong cells
+to acquire, and the group statistics compare the wrong populations. Nothing raises. A scatter of mismatched
+values still looks like a scatter.
+
+**What I found, by reading rather than assuming.** `RamanDataset.validate_or_raise()` existed and was called
+in exactly one place, `analysis_ingest`. But `art` is built at **two further sites**, both in
+`explore_window`, and both are where fluorescence is actually joined onto the cells: the BF+FL cell build,
+and the Raman+FL join. Neither validated anything.
+
+The roadmap also claimed the deferred work was "re-key FL by cell id; make FL align to obs order by
+construction." Reading both builders shows that **it already does**. The BF+FL path derives the cell ids and
+every fluorescence column from a single iteration over the same `cells` list, so row *i* describes the same
+cell in both. The Raman path joins fluorescence onto the spectra explicitly by cell id, in the spectra's own
+row order. The premise was stale.
+
+**What was implemented.** `art.validate_or_raise(...)` at both explore build sites, each naming its site.
+The check enforces that every fluorescence column has exactly one value per cell, and that the display-name
+map and the channel-id map agree. A failure now raises `DataModelError` and the analysis refuses to build.
+
+**The honest boundary, and why the checklist item stays open.** `validate()` compares *lengths and keys*. It
+therefore catches a truncated column, an extra column, and a name/id map that disagree. It does **not** catch
+a *reordering*: a permuted fluorescence column has the right length and the right keys, so it is accepted. I
+have pinned that fact in a test named `test_validate_does_NOT_catch_a_reordered_fl_channel`, so nobody — me
+included — mistakes this choke-point for more than it is. A reordering cannot arise today, because both
+builders align by construction; detecting one would require fluorescence stored per cell id rather than per
+row, which is the same change as the AnnData/`obs` migration and should be done there once, not twice.
+
+**Verification.** Five new tests: two pin the enforcement at each site so it cannot be quietly deleted, two
+pin what `validate()` catches, and one pins what it does not. Then the check that matters — a mutation in the
+**running application**: I made the Raman+FL join drop a single fluorescence row, so 6,422 spectra faced
+6,421 readouts. The dangling-globals and `self._x` guards stayed green. The session load failed with
+`DataModelError: data-model integrity check failed (explore_window: Raman + FL join)`. That is the audit's
+"loud failure" in place of silent wrongness, demonstrated rather than asserted. Full suite 710 → 715 passed;
+golden 27 passed, which also proves the new checks run on the real session and that it is aligned.
+
+*Verification calibration.* Enforcement is proved live at all three build sites. Alignment-by-construction is
+established by reading both builders, not by a test that could catch a future reordering — no such test can
+exist until FL is id-keyed. The codebase-metrics guard caught something worth mentioning: my first draft of
+the explanatory comments contained the literal text `art["fl"]`, and the stringly-typed-subscript counter
+counts occurrences in comments too. I reworded the prose rather than raise the ceiling.
+
+---
+
 ## 2026-07-10 — The Results embedding cache is now per session (closing the loop on the stale-UMAP bug)
 
 **Motivation.** Earlier today I found that the cached UMAP/t-SNE coordinates could be served for the wrong

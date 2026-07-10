@@ -1238,3 +1238,35 @@ coordinate) were all discovered *off* the plan, and the P0 list had gone untouch
 - **NEXT INCREMENT:** the remaining P0 — a tiny synthetic session fixture, which unblocks running the
   transform/acquisition goldens in CI (today they only run with `RAMAN_GUI_GOLDEN=1`, the dual-review
   finding). Then P3 `PCA(random_state=…)`, a one-line fix feeding an exported cell label.
+
+## 2026-07-10 — P0: enforce `validate()` at the FL join (the highest-consequence path)
+
+**Landed:** `art.validate_or_raise(...)` at both `explore_window` art-build sites; 5 tests. Suite 710→715
+passed; golden 27 passed. Subscripts 437 (unchanged). `open()` untouched. **Box NOT ticked** — see below.
+
+**Struggles / surprises:**
+- **The roadmap's premise was stale, and only reading the code showed it.** The item said "FL isn't re-keyed
+  by cell id; make FL align to obs order by construction." Both builders already do: the BF+FL path derives
+  ids and every FL column from ONE iteration over `cells`; the Raman path joins FL by cell id into the
+  spectra row order (the comment there even says so). **Before doing "wide blast radius" work, read whether
+  it is still needed.** What was actually missing was ENFORCEMENT — `validate_or_raise` was called at exactly
+  one of three build sites.
+- **`validate()` compares lengths and keys, not order.** A permuted FL column has the right length and keys
+  and is accepted. I pinned that with `test_validate_does_NOT_catch_a_reordered_fl_channel` rather than let
+  the choke-point be mistaken for more than it is. Catching a reordering needs id-keyed FL = the AnnData
+  `obs` migration (P2). Rewrote the item to say exactly what remains; did NOT tick it.
+- **Mutation in the running app, not in a fixture.** Dropped one FL row at the Raman join: structural guards
+  green, session load raised `DataModelError (explore_window: Raman + FL join)`. That is the difference
+  between "the check exists" and "the check fires".
+- **The metrics guard caught my comments.** My first draft explained the invariant using the literal text
+  `art["fl"]`; `test_stringly_subscripts_do_not_grow` counts `art[` in comments too. Reworded the prose
+  instead of raising the ceiling — the guard was right, the ceiling is a budget, not a target.
+
+**Risks / left open:**
+- Reordering remains undetectable by construction-independent means until FL is id-keyed (P2/AnnData).
+- Raising inside `_apply` (a worker callback) aborts the session load. That is the intended "loud failure",
+  but a user sees a traceback rather than a dialog. If a real session ever trips it, wrap with a status-bar
+  error. Not speculatively added.
+- **NEXT INCREMENT (bigger ticket, per Herb):** the remaining P0 — a tiny synthetic session fixture so the
+  transform/acquisition goldens run in CI (today they need `RAMAN_GUI_GOLDEN=1` + a private bundle). That
+  single fixture also unblocks the coverage-overlay golden and the `_apply_scan_from_path` proof.

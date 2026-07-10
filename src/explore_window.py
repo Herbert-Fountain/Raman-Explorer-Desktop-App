@@ -1485,6 +1485,13 @@ class ExploreWindow:
             # from the SAME non-excluded mosaic_cells list.
             art["built_from"] = _flc_u.cells_content_token(cells)
             art["point_spectra"] = None; art["gate_group"] = None   # no per-point here
+            # INTEGRITY CHOKE-POINT (roadmap P0). The ids and every FL column above are built by
+            # iterating the SAME `cells` list, so row i describes the same cell in both — by
+            # construction. Assert it anyway: an edit that reorders or filters one and not the other
+            # would attach fluorescence readouts to the wrong cells, and the FL gate thresholds on
+            # exactly those readouts. Nothing downstream would notice; a scatter of mismatched values
+            # still looks like a scatter. Raising is the point — loud failure, not silent wrongness.
+            art.validate_or_raise("explore_window: BF+FL cell build")
             _sync_fl_combo(list(art["fl"].keys()))
             _axis_state["x"] = "cell_area"
             _axis_state["y"] = "fluor"
@@ -1908,6 +1915,11 @@ class ExploreWindow:
                     _nm = _uniq[_cid]
                     art["fl"][_nm] = payload["fl"][_cid]
                     art["fl_cid"][_nm] = _cid
+                # INTEGRITY CHOKE-POINT (roadmap P0). The worker joined FL onto the Raman cells BY CELL
+                # ID, in the same id order as the spectra rows. This is the one place a Raman row and an
+                # FL value are married, and everything downstream — the FL gate, the group statistics,
+                # the exported point list — trusts that marriage. Check it.
+                art.validate_or_raise("explore_window: Raman + FL join")
                 _sync_fl_combo(list(art["fl"].keys()))
                 _sel["cid"] = None
                 _groups.clear(); _gated.clear(); _clear_gate()

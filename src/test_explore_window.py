@@ -83,3 +83,75 @@ def test_open_builds_shell_and_reuses_singleton(_app):
     assert "reapply_explore_orient" in shared
     again = ew.open()
     assert again is central                       # singleton reuse (guard hit)
+
+
+# --- P0 integrity choke-points (2026-07-10) -------------------------------------------------------
+#
+# `art` is where a Raman row and a fluorescence value are married. The FL gate thresholds on that
+# value and decides which cells are acquired; the group statistics compare those cells. A misaligned
+# `art` produces confidently-wrong significant wavenumbers with no error and no log — the single
+# highest-consequence silent-correctness path in the audit.
+#
+# `analysis_ingest` already validates the art it builds. explore_window builds art at TWO more sites —
+# the BF+FL cell build and the Raman+FL join — and validated neither. These tests pin the enforcement
+# so it cannot be quietly removed; the GUI golden proves it actually runs (a session load builds art,
+# and a mis-sized FL array makes the load fail loudly instead of scattering wrong points).
+
+def _explore_source():
+    import inspect
+    import explore_window
+    return inspect.getsource(explore_window)
+
+
+def test_bf_fl_cell_build_validates_the_art_it_produced():
+    src = _explore_source()
+    assert 'art.validate_or_raise("explore_window: BF+FL cell build")' in src, \
+        "the BF+FL build must validate before anything reads art['fl']"
+
+
+def test_raman_fl_join_validates_the_art_it_produced():
+    src = _explore_source()
+    assert 'art.validate_or_raise("explore_window: Raman + FL join")' in src, \
+        "the Raman+FL join is where a spectrum and an FL value are married; it must validate"
+
+
+def test_validate_catches_a_truncated_fl_channel():
+    """What the choke-point actually enforces: FL row count must equal the cell count."""
+    import numpy as np
+    import raman_dataset as rds
+    art = rds.RamanDataset()
+    art["ids"] = np.array([1, 2, 3])
+    art["fl"] = {"ch0": np.array([1.0, 2.0])}          # 2 values for 3 cells
+    art["fl_cid"] = {"ch0": 0}
+    with pytest.raises(rds.DataModelError, match=r"fl\['ch0'\] length 2 != n_obs 3"):
+        art.validate_or_raise("probe")
+
+
+def test_validate_catches_an_fl_cid_key_mismatch():
+    import numpy as np
+    import raman_dataset as rds
+    art = rds.RamanDataset()
+    art["ids"] = np.array([1, 2])
+    art["fl"] = {"ch0": np.array([1.0, 2.0])}
+    art["fl_cid"] = {"other": 0}                       # display name and cid map disagree
+    with pytest.raises(rds.DataModelError, match="fl keys"):
+        art.validate_or_raise("probe")
+
+
+def test_validate_does_NOT_catch_a_reordered_fl_channel():
+    """The honest boundary, pinned so nobody mistakes the choke-point for more than it is.
+
+    A permutation of an FL column has the right length and the right keys, so `validate()` accepts it.
+    Both build sites are aligned *by construction* — the BF+FL path iterates one `cells` list for both
+    ids and FL, and the Raman path joins by cell id into the spectra row order — so a reordering cannot
+    arise today. Detecting one would require FL stored per cell id rather than per row, which is the
+    AnnData/`obs` migration (P2), not this choke-point.
+    """
+    import numpy as np
+    import raman_dataset as rds
+    art = rds.RamanDataset()
+    art["ids"] = np.array([1, 2, 3])
+    art["fl"] = {"ch0": np.array([3.0, 2.0, 1.0])}     # reversed: every value on the wrong cell
+    art["fl_cid"] = {"ch0": 0}
+    ok, problems = art.validate()
+    assert ok and not problems, "if this ever starts failing, the model became id-keyed — update the docs"

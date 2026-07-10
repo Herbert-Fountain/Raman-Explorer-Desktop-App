@@ -88,9 +88,22 @@ significant wavenumbers with no error and no log.
 
 ### P0 — loud failure + integrity net *(do this before any new feature on spectra/gating/segmentation/ingest)*
 
-- [ ] **Enforce `RamanDataset.validate()` at the `analysis_ingest` choke-point and on session load; land the
-  deferred FL re-keying by cell id.** *(M · transformative)* Raise/log-loud when X-rows ≠ n_obs ≠ len(FL);
-  make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
+- [ ] **Land the id-keyed FL storage (the deferred "re-key by cell id").** *(M · transformative)*
+  ⚠ **ENFORCEMENT IS DONE (2026-07-10); this is the remaining storage change.** What landed: `validate()` is
+  now raised at **all three** art-build sites — `analysis_ingest` (already), plus the two in
+  `explore_window` that actually marry a Raman row to a fluorescence value (the BF+FL cell build and the
+  Raman+FL join), neither of which validated anything before. A mis-sized or mis-keyed FL column now raises
+  `DataModelError` naming the site, instead of scattering N spectra against N−1 readouts. Mutation-proved in
+  the running app: dropping one FL row makes the session load fail loudly. Also **verified by reading both
+  builders** that FL already aligns to obs order *by construction* — the BF+FL path iterates one `cells`
+  list for both ids and FL; the Raman path joins by cell id into the spectra row order. The roadmap's
+  premise that "FL isn't re-keyed by cell id" was stale for the *builders*.
+  **What genuinely REMAINS:** FL is still stored as a plain column parallel to the rows, so a *reordering*
+  (right length, right keys, wrong order) is undetectable — `validate()` accepts it, and it is pinned as
+  such by `test_validate_does_NOT_catch_a_reordered_fl_channel`. Detecting that needs FL held per cell id,
+  i.e. `obs`-indexed storage. **This is the same change as the AnnData/zarr migration (P2)** and should be
+  done there, once, rather than twice. Until then the invariant holds by construction and is enforced for
+  every failure mode that a length/key check can see.
 - [x] **Session-scope the Results embedding cache file.** *(S · medium)* **DONE 2026-07-10, both halves.**
   *Correctness:* `embedding_cache.data_fingerprint` now hashes the FULL spectra array (dtype + shape + every
   byte, 7.7 ms on a 33.8 MB session) behind a `v2-` scheme tag, so an entry can never be served for spectra
@@ -304,6 +317,21 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **P0: integrity now ENFORCED where a Raman row meets a fluorescence value.** Herb asked for
+  bigger-ticket work, so: the audit's "highest-consequence silent-correctness path". `validate_or_raise` was
+  called in exactly ONE place (`analysis_ingest`), but `art` is built at **two more sites** — both in
+  `explore_window`, both the places FL is actually joined onto the cells — and neither validated anything.
+  Both now do. A mis-sized or mis-keyed FL column raises `DataModelError` naming its site instead of
+  scattering 6,422 spectra against 6,421 readouts. **Mutation-proved in the running app:** drop one FL row →
+  the session load fails loudly; the dangling-globals and `self._x` guards stay green. **Also found the
+  roadmap's premise stale:** FL *already* aligns to obs order by construction at both builders (one iterates
+  a single `cells` list for ids and FL; the other joins by cell id into spectra row order) — verified by
+  reading them. **Box stays `[ ]`:** `validate()` compares lengths and keys, so a *reordering* is still
+  undetectable, pinned by `test_validate_does_NOT_catch_a_reordered_fl_channel`. Catching that needs
+  id-keyed FL storage = the AnnData/`obs` migration (P2); the item is rewritten to say exactly that. The
+  metrics guard also caught my explanatory comments containing literal `art["fl"]` (the subscript counter
+  counts comments) — reworded rather than raised the ceiling. Suite 710→715; golden 27.
 
 - 2026-07-10 — **P0 COMPLETE (first substantive tick): the Results embedding cache is now per session.**
   Pivoted off display-closure conversion — the last several increments carried near-zero risk — onto the P0
