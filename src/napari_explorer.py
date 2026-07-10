@@ -50,6 +50,14 @@ _T_START = _time.perf_counter()
 # and the [timing] lines reappear in app_log.txt. See project memory / docs.
 _TIMING_ON = bool(_os.environ.get("RAMAN_STARTUP_TIMING"))
 
+# Bound HERE, not further down with the other local imports, because `_t_mark` below is called at
+# MODULE level (immediately after the heavy imports) and would otherwise raise NameError on `_logger`
+# — but only when RAMAN_STARTUP_TIMING is set, so no ordinary run and no test would ever reveal it.
+# `app_logging` imports nothing but stdlib logging/os/sys, so hoisting it costs no startup time.
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("app")
+
 
 def _t_mark(msg):
     """Startup timing marker — prints '[timing] +<elapsed>s  <msg>' to stdout
@@ -57,7 +65,7 @@ def _t_mark(msg):
     No-op otherwise, so normal launches stay quiet."""
     if not _TIMING_ON:
         return
-    print(f"[timing] +{_time.perf_counter() - _T_START:6.2f}s  {msg}", flush=True)
+    _logger.info(f"[timing] +{_time.perf_counter() - _T_START:6.2f}s  {msg}")
 
 
 import argparse
@@ -99,9 +107,7 @@ from crash_logging import (install_crash_logging as _install_crash_logging,
                            wrap_excepthook as _wrap_excepthook,
                            write_session_end as _write_session_end)
 
-from app_logging import get_logger as _get_logger
-
-_logger = _get_logger("app")
+# `_logger` is bound near the top of this module, above `_t_mark`'s first call site.
 
 # Headless GUI-capture seam (test-support, see gui_capture.py). Normally None. A capture tool sets this
 # to a callable BEFORE calling main(); when set, main() builds the entire app as usual but, instead of
@@ -218,7 +224,7 @@ def main():
             _sapp.processEvents()
             _t_mark("early loading splash shown")
     except Exception as _exc:
-        print(f"[splash] early splash skipped: {_exc}", flush=True)
+        _logger.debug(f"[splash] early splash skipped: {_exc}")
         _splash = None
 
     # ----- Napari viewer setup ----------------------------------------------
@@ -226,7 +232,7 @@ def main():
     import napari   # noqa: E402
 
     _t_mark("data loaded; napari imported; constructing Viewer")
-    print(f"[napari_explorer] starting napari (PySide6 backend)...")
+    _logger.info(f"[napari_explorer] starting napari (PySide6 backend)...")
     # Create the viewer HIDDEN (show=False) so the user never sees napari's
     # blank canvas painting while main() builds all the panels. We show the
     # fully-built window (and drop the splash) right before napari.run().
@@ -275,7 +281,7 @@ def main():
             except Exception:
                 _logger.debug("setting napari window icon failed", exc_info=True)
     except Exception as _ic_e:
-        print(f"[napari_explorer] app icon not set: {_ic_e}")
+        _logger.debug(f"[napari_explorer] app icon not set: {_ic_e}")
 
     # Splash is now created EARLY (top of main(), before the heavy napari
     # import + Viewer construction) so the user gets immediate feedback. Just
@@ -403,7 +409,7 @@ def main():
         except Exception:
             _logger.debug("f5 full-repaint shortcut not installed", exc_info=True)
     except Exception as _exc:
-        print(f"[repaint] wake filter install failed: {_exc}", flush=True)
+        _logger.debug(f"[repaint] wake filter install failed: {_exc}")
 
     # ---- Shared Qt / pyqtgraph imports + plot theme (hoisted out of the removed Setup
     # body; consumed by the live Results/Targeting analysis builders below) ----
@@ -579,19 +585,19 @@ def main():
                 if cluster_cids & sel:
                     sel.difference_update(cluster_cids)
                     # Color cleanup happens in _selection_overlay_image_only.
-                    print(f"[cluster-deselect] cluster {target}: "
+                    _logger.debug(f"[cluster-deselect] cluster {target}: "
                           f"removed {len(cluster_cids)} cells")
                 else:
                     sel.update(cluster_cids)
                     for cid in cluster_cids:
                         colors[cid] = cluster_rgba_01
-                    print(f"[cluster-select] cluster {target}: "
+                    _logger.debug(f"[cluster-select] cluster {target}: "
                           f"added {len(cluster_cids)} cells "
                           f"(outline RGB={tuple(int(c*255) for c in cluster_rgba_01[:3])})")
             else:
                 for p in points:
                     cid = int(p.data())
-                    print(f"[clustering-click] cell {cid}")
+                    _logger.debug(f"[clustering-click] cell {cid}")
                     if diag is not None:
                         diag(cid)
                     if cid in sel:
@@ -2885,7 +2891,7 @@ def main():
     try:
         _threading.Thread(target=_prewarm_analysis_imports, daemon=True).start()
     except Exception as _exc:
-        print(f"[analysis] import pre-warm skipped: {_exc}", flush=True)
+        _logger.debug(f"[analysis] import pre-warm skipped: {_exc}")
 
     # Targeting Setup action is wired to its switch fn further below, once the
     # switch fn (which depends on the panel builder) is defined.
@@ -3145,7 +3151,7 @@ def main():
             import traceback as _tb_rp
             _trace = _tb_rp.format_exc()
             _tb_rp.print_exc()
-            print(f"[results] analysis panel build failed: {_rpe}", flush=True)
+            _logger.error(f"[results] analysis panel build failed: {_rpe}")
             # Show the failure IN the panel (not just the console) so it's never a
             # silent blank; keep built=False so reopening Results retries.
             try:
@@ -3222,12 +3228,12 @@ def main():
 
     def _safe_open_results():
         import traceback as _tb
-        print("[Results] action triggered — switching to panel…", flush=True)
+        _logger.debug("[Results] action triggered — switching to panel…")
         try:
             _mode_router.switch("Results")
-            print("[Results] switch call returned.", flush=True)
+            _logger.debug("[Results] switch call returned.")
         except Exception as _exc:
-            print(f"[Results] ERROR: {_exc}", flush=True)
+            _logger.error(f"[Results] ERROR: {_exc}")
             _tb.print_exc()
 
     # Help is a full-window MODE (see _help_action / _switch_to_help defined up
@@ -3251,22 +3257,22 @@ def main():
     # void with no feedback.
     def _safe_open_targeting_setup():
         import traceback as _tb
-        print("[Targeting Setup] action triggered — switching to panel…", flush=True)
+        _logger.debug("[Targeting Setup] action triggered — switching to panel…")
         try:
             _mode_router.switch("Targeting Setup")
-            print("[Targeting Setup] switch call returned.", flush=True)
+            _logger.debug("[Targeting Setup] switch call returned.")
         except Exception as _exc:
-            print(f"[Targeting Setup] ERROR: {_exc}", flush=True)
+            _logger.error(f"[Targeting Setup] ERROR: {_exc}")
             _tb.print_exc()
 
     def _safe_open_explore():
         import traceback as _tb
-        print("[Explore] action triggered — switching to panel…", flush=True)
+        _logger.debug("[Explore] action triggered — switching to panel…")
         try:
             _mode_router.switch("Explore")
-            print("[Explore] switch call returned.", flush=True)
+            _logger.debug("[Explore] switch call returned.")
         except Exception as _exc:
-            print(f"[Explore] ERROR: {_exc}", flush=True)
+            _logger.error(f"[Explore] ERROR: {_exc}")
             _tb.print_exc()
 
     # Actions were created up top (so the active-mode styler can reference them);
@@ -3321,7 +3327,7 @@ def main():
                 _a.setVisible(False)
                 _hidden_menu_actions.append(_a)
     except Exception as _exc:
-        print(f"[menu-cleanup] could not hide legacy menus: {_exc}", flush=True)
+        _logger.debug(f"[menu-cleanup] could not hide legacy menus: {_exc}")
 
     # Unhide escape hatch — a toggle at the bottom of the File menu. Session-only
     # (the tabs hide again on next launch). Added to _session_acts so the File
@@ -3329,8 +3335,8 @@ def main():
     if _file_menu is not None and _hidden_menu_actions:
         def _toggle_hidden_menus():
             _make_visible = _ash.toggle_hidden_menus(_hidden_menu_actions, _unhide_act)
-            print(f"[menu-cleanup] legacy menus "
-                  f"{'shown' if _make_visible else 'hidden'}.", flush=True)
+            _logger.debug(f"[menu-cleanup] legacy menus "
+                  f"{'shown' if _make_visible else 'hidden'}.")
         _unhide_sep = _file_menu.addSeparator()
         _unhide_act = _file_menu.addAction("Show Hidden Menus",
                                            _toggle_hidden_menus)
@@ -3344,7 +3350,7 @@ def main():
     try:
         _mode_router.switch("Targeting Setup")
     except Exception as _exc:
-        print(f"[startup] could not open Targeting Setup: {_exc}", flush=True)
+        _logger.warning(f"[startup] could not open Targeting Setup: {_exc}")
 
     # Headless GUI-capture seam: if a ready-callback was registered (gui_capture.py), hand it the live,
     # fully-wired app and return WITHOUT showing the window or entering napari.run(). The window is
@@ -3380,7 +3386,7 @@ def main():
         # size. showMaximized() both shows and maximizes the hidden window.
         viewer.window._qt_window.showMaximized()
     except Exception as _exc:
-        print(f"[startup] window show failed: {_exc}", flush=True)
+        _logger.debug(f"[startup] window show failed: {_exc}")
         try:
             viewer.show()
         except Exception:

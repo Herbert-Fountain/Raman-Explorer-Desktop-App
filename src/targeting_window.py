@@ -277,8 +277,7 @@ class TargetingWindow:
                     else:
                         out = [(pos[k][0], pos[k][1], None) for k in pos]
                 except Exception as _ape:
-                    print(f"[points] acquired-point reconstruct skipped: {_ape}",
-                          flush=True)
+                    _logger.debug(f"[points] acquired-point reconstruct skipped: {_ape}")
         self._state["acquired_points_disp"] = out
         return out
 
@@ -428,7 +427,7 @@ class TargetingWindow:
                               self._state["bf_img"].shape[:2])
                 self._state["labels"] = labels
             except Exception as _le:
-                print(f"[blanks] mask reconstruction failed: {_le}", flush=True)
+                _logger.warning(f"[blanks] mask reconstruction failed: {_le}")
                 labels = None
         return labels
 
@@ -2137,7 +2136,7 @@ class TargetingWindow:
             dlg.show(); dlg.raise_()
             _QApp.processEvents()        # paint it before the worker starts
         except Exception as _e:
-            print(f"[loading] indicator skipped: {_e}", flush=True)
+            _logger.debug(f"[loading] indicator skipped: {_e}")
 
 
     def _save_session(self):
@@ -2347,7 +2346,7 @@ class TargetingWindow:
             if results_snapshot:
                 results_csv = self._results_snapshot_csv(results_snapshot)
         except Exception as _re:
-            print(f"[session] results snapshot skipped: {_re}", flush=True)
+            _logger.warning(f"[session] results snapshot skipped: {_re}")
             results_snapshot = None
         try:
             _rc = self._results_embcache_path()
@@ -2474,7 +2473,7 @@ class TargetingWindow:
             self._bf_detail.setVisible(self._tgl_bf.isChecked())
             self._lod_detail_region["box"] = (cx0, cy0, cx1, cy1)
         except Exception as _exc:
-            print(f"[LOD-single] detail skipped: {_exc}", flush=True)
+            _logger.debug(f"[LOD-single] detail skipped: {_exc}")
             self._bf_detail.clear(); self._lod_detail_region["box"] = None
 
 
@@ -2517,7 +2516,7 @@ class TargetingWindow:
                     ff = _sm3.estimate_flatfield(plan, bfk, sample=80)
                     st["flatfield"] = ff
                 except Exception as _ffe:
-                    print(f"[LOD] flat-field skipped: {_ffe}", flush=True)
+                    _logger.debug(f"[LOD] flat-field skipped: {_ffe}")
             for idx, (tx, ty) in pos.items():
                 if idx not in paths:
                     continue
@@ -2540,7 +2539,7 @@ class TargetingWindow:
                                            cw / fac, ch / fac))
             self._bf_detail.setVisible(self._tgl_bf.isChecked())   # respect BF toggle
         except Exception as _exc:
-            print(f"[LOD] detail load skipped: {_exc}", flush=True)
+            _logger.debug(f"[LOD] detail load skipped: {_exc}")
             self._bf_detail.clear()
 
 
@@ -2604,7 +2603,7 @@ class TargetingWindow:
                 except Exception:
                     _logger.debug("loading indicator hide skipped", exc_info=True)
         except Exception as _e:
-            print(f"[preview] sample points failed: {_e}", flush=True)
+            _logger.debug(f"[preview] sample points failed: {_e}")
 
     def _on_compute_readouts(self):
         import fl_channels as _flc
@@ -2733,7 +2732,7 @@ class TargetingWindow:
                     _path.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
                 _path.closeSubpath()
         except Exception as _ce:
-            print(f"[nucleus] contour path skipped: {_ce}", flush=True)
+            _logger.debug(f"[nucleus] contour path skipped: {_ce}")
         self._nucleus_outline_item.setPath(_path)
         self._nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
         # Manual (hand-drawn) nuclei -> cyan outline on top of the magenta path.
@@ -2752,7 +2751,7 @@ class TargetingWindow:
                             _mpath.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
                         _mpath.closeSubpath()
         except Exception as _mce:
-            print(f"[nucleus] manual contour skipped: {_mce}", flush=True)
+            _logger.debug(f"[nucleus] manual contour skipped: {_mce}")
         self._nucleus_manual_item.setPath(_mpath)
 
 
@@ -3048,7 +3047,7 @@ class TargetingWindow:
             with open(path, "w", newline="", encoding="utf-8") as _f:
                 _csvx.writer(_f).writerows(_elog.migrate_rows(rows))
         except Exception as _e:
-            print(f"[exclusions] header migrate skipped: {_e}", flush=True)
+            _logger.warning(f"[exclusions] header migrate skipped: {_e}")
 
 
     def _append_exclusion_log(self, cell, action):
@@ -3636,8 +3635,8 @@ class TargetingWindow:
                 _br_tok = (f"bandresults:bundle:{bundle.get('path')}:"
                            f"{_eh}:{_res_r.spectra.shape[0]}")
             except Exception as _bre:
-                print(f"[session] bundled band-results rehydrate skipped: "
-                      f"{_bre}", flush=True)
+                _logger.warning(f"[session] bundled band-results rehydrate skipped: "
+                      f"{_bre}")
         if _res_r is None:
             _brn = _disp.get("band_results_npz")
             if _brn and _os.path.exists(_brn):
@@ -3652,8 +3651,8 @@ class TargetingWindow:
                     _br_tok = (f"bandresults:external:{_brn}:{_mt:.0f}:"
                                f"{_res_r.spectra.shape[0]}")
                 except Exception as _bre:
-                    print(f"[session] external band-results rehydrate skipped: "
-                          f"{_bre}", flush=True)
+                    _logger.warning(f"[session] external band-results rehydrate skipped: "
+                          f"{_bre}")
         if _res_r is not None:
             self._state["band_results"] = _res_r
             self._state["band_results_token"] = _br_tok
@@ -3671,8 +3670,7 @@ class TargetingWindow:
             self._state["sample_pts_cache"] = _spc_r.deserialize(
                 _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"))
         except Exception as _spce:
-            print(f"[session] sample-pts cache restore skipped: {_spce}",
-                  flush=True)
+            _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
             try:
                 _bcv = _disp.get("bc") or {}
@@ -3718,7 +3716,7 @@ class TargetingWindow:
                 self._apply_bc()
                 self._on_toggle_layers()
             except Exception as _de:
-                print(f"[session] display restore skipped: {_de}", flush=True)
+                _logger.warning(f"[session] display restore skipped: {_de}")
 
         # Focal Z-banding: bring the bands + overlay back automatically (no
         # manual "Compute bands"). The plan holds a fitted surface that can't be
@@ -3761,7 +3759,7 @@ class TargetingWindow:
             self._refresh_band_list()
             self._refresh_band_overlay()
         except Exception as _fbe:
-            print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
+            _logger.warning(f"[session] focal-band restore skipped: {_fbe}")
 
         # Re-render the GREEN coverage fill for measured cells. measured_ids is
         # restored above, but the coverage overlay is only drawn live by
@@ -3782,7 +3780,7 @@ class TargetingWindow:
                                      _present_cov)
                 self._apply_layer_display()   # show the vector fills per the toggle
         except Exception as _cove:
-            print(f"[session] coverage redraw skipped: {_cove}", flush=True)
+            _logger.debug(f"[session] coverage redraw skipped: {_cove}")
 
         self._refresh_readouts_indicator()
         try:
@@ -3799,8 +3797,7 @@ class TargetingWindow:
         try:
             self._explore_source.autobuild()
         except Exception as _abre:
-            print(f"[session] Explore refresh after load skipped: {_abre}",
-                  flush=True)
+            _logger.warning(f"[session] Explore refresh after load skipped: {_abre}")
         _res_note = " (incl. Results)" if "results.npz" in names else ""
         self._log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
 
@@ -4310,8 +4307,8 @@ class TargetingWindow:
             plot.addItem(_polygon_item)
             _polygon_item.setZValue(8)   # above _bf_detail (z=1) when zoomed in
         except Exception as _exc:
-            print(f"[Targeting Setup] WARNING: polygon-outline item failed to "
-                  f"create ({_exc}). Will proceed without it.", flush=True)
+            _logger.debug(f"[Targeting Setup] WARNING: polygon-outline item failed to "
+                  f"create ({_exc}). Will proceed without it.")
             _polygon_item = None
         self._polygon_item = _polygon_item   # Phase-B: bound in BOTH try/except branches (item or None), so always defined
         # pxMode=False → `size` is in DATA units (image pixels). This is just
@@ -5350,7 +5347,7 @@ class TargetingWindow:
                 lbl_acq_sens_hdr.setVisible(True)
                 tbl_acq_sens.setVisible(True)
             except Exception as _e:
-                print(f"[acq-time] estimate failed: {_e}", flush=True)
+                _logger.debug(f"[acq-time] estimate failed: {_e}")
 
         integration_spin.valueChanged.connect(_update_acq_estimate)
         accum_spin.valueChanged.connect(_update_acq_estimate)
@@ -6512,7 +6509,7 @@ class TargetingWindow:
             except Exception as _lme:
                 import traceback as _tb_lm
                 _tb_lm.print_exc()
-                print(f"[session] landmark restore skipped: {_lme}", flush=True)
+                _logger.warning(f"[session] landmark restore skipped: {_lme}")
 
         def _restore_params(bundle, manifest, names, path):
             # 4. Params
@@ -6556,8 +6553,7 @@ class TargetingWindow:
                     self._show_nucleus_overlay(_state["nucleus_mask"])
                     self._apply_layer_display()
                 except Exception as _nre:
-                    print(f"[session] nucleus overlay redraw skipped: {_nre}",
-                          flush=True)
+                    _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
 
         def _restore_point_list(bundle, manifest, names, path):
             # 6. Point list (path only; no stale overlay — gate workflow draws its own)
@@ -6573,7 +6569,7 @@ class TargetingWindow:
                 try:
                     _apply_scan_from_path(bundle["scan_path"])
                 except Exception as _sce:
-                    print(f"[session] scan apply skipped: {_sce}", flush=True)
+                    _logger.warning(f"[session] scan apply skipped: {_sce}")
 
         def _restore_stitch(bundle, manifest, names, path):
             # 9. Stitched montage → re-enable level-of-detail.
@@ -6614,7 +6610,7 @@ class TargetingWindow:
                 self._recompute_spatial_gates()
                 self._show_mosaic_cells()
             except Exception as _rge:
-                print(f"[session] gate recompute skipped: {_rge}", flush=True)
+                _logger.warning(f"[session] gate recompute skipped: {_rge}")
             # Restore the monotonic blank-id counter INDEPENDENTLY of blank_px (kept
             # monotonic via max), so a session saved with the blanks CLEARED — which
             # persists blank_seq but no blank_px — still advances it. Otherwise a blank
@@ -6646,7 +6642,7 @@ class TargetingWindow:
                     self._resync_layer_panel()
                     self._apply_layer_display()
                 except Exception as _lae:
-                    print(f"[session] layer_display apply skipped: {_lae}", flush=True)
+                    _logger.debug(f"[session] layer_display apply skipped: {_lae}")
             if bundle.get("nucleus_cell_status") is not None:
                 _state["nucleus_cell_status"] = dict(bundle["nucleus_cell_status"])
                 try:
@@ -6673,7 +6669,7 @@ class TargetingWindow:
                     _sb_thick.blockSignals(False)
                     self._refresh_scale_bar()
                 except Exception as _sbre:
-                    print(f"[session] scale_bar apply skipped: {_sbre}", flush=True)
+                    _logger.debug(f"[session] scale_bar apply skipped: {_sbre}")
 
         def _restore_fl(bundle, manifest, names, path):
             # 14. FL image (after cells so restored readouts survive).
@@ -6697,7 +6693,7 @@ class TargetingWindow:
                         _refresh_fl_status()
                         self._log("  restored fluorescence image")
                 except Exception as _fe:
-                    print(f"[session] FL image apply skipped: {_fe}", flush=True)
+                    _logger.warning(f"[session] FL image apply skipped: {_fe}")
 
         def _apply_session(bundle):
             """Main-thread half of a session open: push the decoded bundle into
@@ -7025,7 +7021,7 @@ class TargetingWindow:
                     _state["labels"] = _o2l(_state.get("mosaic_cells") or [],
                                             _state["bf_img"].shape[:2])
             except Exception as _re:
-                print(f"[cell-edit] labels rebuild skipped: {_re}", flush=True)
+                _logger.warning(f"[cell-edit] labels rebuild skipped: {_re}")
             try:
                 self._invalidate_sample_pts_cache()
             except Exception:
@@ -7146,7 +7142,7 @@ class TargetingWindow:
                             _sp.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
                         _sp.closeSubpath()
             except Exception as _se:
-                print(f"[nuc-edit] selection contour skipped: {_se}", flush=True)
+                _logger.debug(f"[nuc-edit] selection contour skipped: {_se}")
             _nuc_sel_item.setPath(_sp)
             _nuc_sel_item.setVisible(bool(_has_sel))
 

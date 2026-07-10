@@ -1305,3 +1305,47 @@ body_identity — was pinned to `targeting_window` by two constants and a hardco
   delete. Per the mission's dead-code rule: **verify it is truly unreferenced, then DELETE it as the
   increment** — do not convert dead code into a clean method. If it is still live, convert it.
 - After that, `napari_explorer._build_ask_widget` (816 L, yield/cost 81.6) is the single largest prize.
+
+## 2026-07-10 — FALSE TICK found; 57 GUI-path prints converted to graded logs
+
+**Landed:** all 57 `print()`s on the GUI app path → graded `_logger` calls (37 debug / 2 info / 14 warning /
+4 error), message text byte-identical per site. `RAMAN_LOG_LEVEL` override in `app_logging`. `_logger`
+hoisted above `_t_mark` in napari_explorer. New guard `src/test_no_bare_prints.py`. Suite 721→737 passed;
+golden 27 passed. Checklist 3→2 ticked (a box was UNTICKED, correctly).
+
+**The finding.** `- [x] Adopt app_logging … convert the 182 print()s` was ticked. It was false: 128
+library-path prints remained, and `app_logging`'s own docstring says it "does NOT mass-rewrite the existing
+prints". The box bundled two jobs; only the `except: pass` half had been done. **A lying checklist outranks
+any code change — the loop plans against it.** Rewrote the item to state exactly what is done and what is not.
+
+**Struggles / surprises:**
+- **The adversarial audit earned its keep.** Two reviewers, one hunting under-grading and one over-grading.
+  The over-grading pass returned an empty list (respectable). The under-grading pass found ONE real defect:
+  `[session] display restore skipped` looks cosmetic, but its `try` guards the SOLE restore of
+  `subtract_background` — the flag controlling mean-blank subtraction across the entire analysis — behind
+  ~34 throwing widget calls. I verified it in the source before accepting. debug → warning.
+- **That correction exposed a REAL LATENT BUG, not just a level mistake.** A science flag is restored inside
+  a display-only `try`, positioned after the calls that can throw. Making the log loud is a mitigation, not a
+  fix. **NEXT INCREMENT: hoist the `subtract_background` restore out of that try (or give it its own), and
+  guard it.**
+- **Two hazards a naive sweep would have shipped**, both predicted and then REPRODUCED before fixing:
+  (1) `_t_mark` is called at module level (line 90) before `_logger` is bound (line 104) → converting its
+  print gives `NameError`, but *only* with `RAMAN_STARTUP_TIMING=1`, so no test here would ever see it.
+  (2) The root level is INFO, so all 37 `debug` messages emit NOTHING — they would have silently vanished
+  from `app_log.txt`. Added `RAMAN_LOG_LEVEL`. **Converting a print to `debug` is a deletion unless you
+  check the level.**
+- **My own applier had the bug its own guard caught.** `_byte_cols_to_text(line, 0, col_offset)` returned
+  `b[:0]` — an empty prefix — so indentation was dropped. The `ast.parse` check inside the applier refused
+  to write. Fixed the helper. (Also: `ast` col_offsets are UTF-8 BYTE offsets, which matters in files
+  containing µ / — / ✓.)
+- Adding `_logger` to `embedding_cache` shifted its line numbers by +4 and stale-lined the plan; the applier
+  asserted plan-vs-disk and aborted. Re-anchored by ordinal. **Line numbers are not identifiers.**
+
+**Risks / left open:**
+- 90 library-path prints remain in dual-use pipeline modules, ratcheted so they cannot grow. They need care,
+  not a sweep: `preprocess._process_one` may run in a multiprocessing worker (parent logging config does not
+  propagate); `segment_mosaic.prog` / `stitch_montage.prog` are progress callbacks whose stdout IS the UX.
+- 10 `except: pass` handlers remain (embedding_cache 2, segment_mosaic 2, results_snapshot 3, stitch_montage
+  1, targeting_window 1, napari_explorer 1). Not audited this increment.
+- The 37 `debug` gradings are argued, not proved. A message mis-graded cosmetic is invisible to any test.
+  The 11 whose loss would hurt are pinned by name.

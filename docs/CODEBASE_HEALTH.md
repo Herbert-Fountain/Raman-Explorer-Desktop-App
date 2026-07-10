@@ -120,21 +120,31 @@ significant wavenumbers with no error and no log.
   survives until the same session is reopened. Six tests in `test_session_scratch.py`; mutation-proved
   (collapse the key to a constant → the "session B inherits A's coordinates" test fails). The `save_session`
   golden independently proves the load→save round-trip still finds the cache (`results_emb_path: <present>`).
-- [x] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
-  *(2026-07-09)* **The silent-failure risk (#2) is closed: every silent `except: pass` in the app path is
-  now loud.** ~97 sites converted across all four modules — `session_io` (3 swallows + ~24 save/load
-  `print`s → `raman.session`), `targeting_window` (43 → `raman.targeting`), `napari_explorer` (40 →
-  `raman.app`), `explore_window` (11 → `raman.explore`). Each site was graded by a parallel classification
-  pass: **8 data/session/science swallows** log at `warning` (e.g. sample-points cache not invalidated
-  after exclude/edit; restored segmentation failed to draw on load; blank-ROI fell back to whole image;
-  preprocessing sensitivity-variant dropped; autobuild-before-results-snapshot), the rest (cosmetic
-  repaints / styling / dialog teardown / startup) log at `debug` — discoverable when debugging, zero noise
-  at the default INFO level. Pattern: module-level `_logger = get_logger("<area>")` (NOT `_log` — the
-  builders' GUI `_log(msg, color=)` closures would shadow it); `pass` → `_logger.<level>("...",
-  exc_info=True)`, control flow unchanged. *One documented exception:* `napari_explorer:78`
-  (`_force_utf8_stdio`) stays `pass` — it runs at import before `sys.path`/`app_logging` exist.
-  **Residual:** the remaining ~150 `print()`s are informational/CLI/progress (not error swallows) —
-  lower value; convert opportunistically as regions are touched. The #2 risk itself is closed.
+- [ ] **Convert the remaining library-path `print()`s (the `except: pass` half IS done).** *(M · high)*
+  ⚠ **This box was previously ticked `[x]` and that was FALSE.** Corrected 2026-07-10 after counting: the
+  item bundled two jobs. The `except: pass` half is genuinely done (~97 sites; silent-failure risk #2 closed;
+  10 handlers remain and are all in non-GUI modules). The `print()` half was **not** — `app_logging`'s own
+  docstring says it "does NOT mass-rewrite the existing prints", and 128 library-path prints survived.
+  **Done 2026-07-10:** all **57** prints on the GUI app path (`targeting_window` 29, `napari_explorer` 23,
+  `explore_window` 4, `embedding_cache` 1) are now graded logger calls — 37 `debug`, 2 `info`, 14 `warning`,
+  4 `error`. Every message expression is byte-identical (the applier proved it per site); only the sink and
+  the level changed. Grading was done per-site and then adversarially audited from two directions
+  (under-grading / over-grading); the under-grading pass found one real defect — `[session] display restore
+  skipped` was graded cosmetic, but its `try` guards the **sole** restore of `subtract_background`, a Raman
+  analysis flag, behind ~34 throwing widget calls. Raised to `warning`.
+  Two hazards a naive mass-rewrite would have shipped, both caught and fixed: `_t_mark` is called at module
+  level *before* `_logger` is bound (a `NameError` reachable only with `RAMAN_STARTUP_TIMING=1`, so no test
+  would ever have seen it); and `debug` messages emit **nothing** at the default root level, so 37
+  diagnostics would have vanished from `app_log.txt` with no way back — hence the new `RAMAN_LOG_LEVEL`
+  override. Guards: `test_no_bare_prints.py` (0 prints on the GUI path; a ratchet on dual-use modules;
+  11 data/science diagnostics pinned at `warning`), all three classes mutation-proved.
+  **REMAINS:** 90 library-path prints in the dual-use pipeline modules (`cells` 18, `register_landmarks` 14,
+  `stitch_montage` 13, `preprocess` 9, `targeted_acquisition` 9, `segment_mosaic` 8, ratcheted so they
+  cannot grow). These need per-site care, not a sweep: `preprocess._process_one` may run in a multiprocessing
+  worker where the parent's logging config does not propagate, and `segment_mosaic.prog` /
+  `stitch_montage.prog` are progress callbacks whose stdout IS the user interface. Prints inside
+  `if __name__ == "__main__":` blocks stay — there, stdout is the contract.
+
 - [x] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
   *(L · high)* *(2026-07-09)* The P0-3 **risk** — cell-selection science untested inside Qt closures — is
   closed: the polygon lasso + FL-threshold split now live in a pure, tested `gating.py`
@@ -317,6 +327,19 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Found and corrected a FALSE TICK, then did the work.** `[x] Adopt app_logging … convert the
+  182 print()s` was ticked while **128 library-path prints remained**; `app_logging`'s own docstring says it
+  never mass-rewrote them. The checklist is this loop's ground truth, so a lying box outranks a code lift.
+  Converted all **57** prints on the GUI app path to graded logger calls (37 debug / 2 info / 14 warning /
+  4 error), proving each message expression byte-identical. Levels were graded per site and then
+  **adversarially audited in both directions**; the under-grading auditor found one real defect
+  (`[session] display restore skipped` guards the sole restore of `subtract_background`, a Raman analysis
+  flag — cosmetic → `warning`), which I confirmed first-hand before accepting. Two hazards a sweep would
+  have shipped: a `NameError` in `_t_mark` reachable only under `RAMAN_STARTUP_TIMING`, and the silent loss
+  of all 37 `debug` diagnostics from `app_log.txt` (root level is INFO) → added `RAMAN_LOG_LEVEL`. New guard
+  `test_no_bare_prints.py`, mutation-proved on all three of its guarantees. Box **stays `[ ]`**: 90
+  library-path prints remain in dual-use pipeline modules, ratcheted. Suite 721→737; golden 27.
 
 - 2026-07-10 — **Tooling: the refactor toolchain now targets all THREE god-methods, not one.** Audit risk #1
   names `targeting_window.open()` (halved: 7,279→3,598), `explore_window.open()` (2,036 L / 70 closures) and

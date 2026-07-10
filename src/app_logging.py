@@ -14,17 +14,37 @@ each region is extracted.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 _ROOT_NAME = "raman"
 _configured = False
+
+# Default INFO, overridable with `RAMAN_LOG_LEVEL=DEBUG` (also WARNING, ERROR, ...).
+#
+# This exists because grading a diagnostic as `debug` SUPPRESSES it: the stdout handler below is the
+# only sink, and at INFO a `logger.debug(...)` emits nothing at all. The cosmetic diagnostics that used
+# to be bare `print`s therefore stop appearing in `logs/app_log.txt` once converted — which is the
+# point of levels, but it silently removes information that was previously always present. This
+# override is how an operator gets it back when a session misbehaves and the repaint / overlay / cache
+# chatter is exactly what they need. An unset or unparseable value falls back to INFO rather than
+# crashing the application at import time.
+_LEVEL_ENV = "RAMAN_LOG_LEVEL"
+
+
+def _configured_level() -> int:
+    name = (os.environ.get(_LEVEL_ENV) or "").strip().upper()
+    if not name:
+        return logging.INFO
+    resolved = logging.getLevelName(name)          # str -> int for known names; str for unknown
+    return resolved if isinstance(resolved, int) else logging.INFO
 
 
 def _ensure_configured() -> logging.Logger:
     global _configured
     root = logging.getLogger(_ROOT_NAME)
     if not _configured:
-        root.setLevel(logging.INFO)
+        root.setLevel(_configured_level())
         h = logging.StreamHandler(sys.stdout)   # stdout -> already captured to app_log.txt
         h.setFormatter(logging.Formatter(
             "%(asctime)s %(levelname)s [%(name)s] %(message)s", datefmt="%H:%M:%S"))

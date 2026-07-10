@@ -13,6 +13,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The app's diagnostics became graded logs; what appears in `app_log.txt` has changed
+
+**Motivation.** The project checklist recorded that the application's `print()` diagnostics had been
+converted to the real logger. Counting them showed otherwise: 128 remained in code the application imports
+at runtime, including 29 in the targeting window and 23 in the main module. The logging module's own
+docstring is explicit that it "does NOT mass-rewrite the existing prints". A ticked box that is not true is
+worse than an unticked one, because everything downstream is planned against it.
+
+**Why this matters beyond tidiness.** A `print` has no level. In `logs/app_log.txt` a message reporting that
+the **landmark registration failed to restore** — after which any point list would drive the microscope to
+the wrong stage coordinates — looked exactly like a message reporting that a window icon failed to load.
+There was no way to filter, route, or search for the ones that matter.
+
+**What was implemented.** All 57 prints on the GUI application path (`targeting_window`, `napari_explorer`,
+`explore_window`, `embedding_cache`) are now calls on that module's logger, each graded: 37 `debug`
+(cosmetic — a repaint, an overlay, an icon), 2 `info` (lifecycle), 14 `warning` (the failure loses data,
+session state, science, or acquisition targets), 4 `error` (an operation the user explicitly asked for
+failed). The message text of every site is unchanged, character for character; the conversion tool proved
+that per site rather than asserting it.
+
+**A grading error, found by adversarial review.** Each site was graded, and the grading was then attacked
+from two directions — one reviewer hunting for diagnostics graded too quietly, another for diagnostics
+graded too loudly. The first found a genuine defect. The handler labelled `[session] display restore
+skipped` was graded cosmetic on the reasonable reading that its `try` block restores brightness, contrast,
+colour and rotation. It also restores `subtract_background` — and that is not a display setting. It is the
+flag that decides whether the mean blank spectrum is subtracted from **every cell's Raman spectrum** in the
+whole analysis; `explore_window` bakes it into the analysis build token. It is restored in exactly one
+place, and roughly thirty widget calls that can throw sit above it inside the same `try`. So a failure early
+in that block silently leaves the flag at its default, and the analysis is then built with the wrong
+background-subtraction state. I confirmed this by reading the code before accepting the correction. The
+message is now a `warning`. **The deeper defect — that a science flag is restored inside a display-only
+`try`, after the throwing calls — is real and is NOT fixed here; it is the next increment.**
+
+**Methodological consequence, stated plainly.** The default log level is `INFO`, so the 37 diagnostics graded
+`debug` **no longer appear in `logs/app_log.txt`**. Previously every one of them always did. This is the
+intended effect of having levels, but it removes information that used to be present, so there is now an
+escape hatch: launching with `RAMAN_LOG_LEVEL=DEBUG` restores the full chatter (`WARNING` or `ERROR` quieten
+it further; an unparseable value falls back to `INFO` rather than preventing the app from starting). If you
+are diagnosing a session where an overlay or a cache misbehaved, set that variable.
+
+**Verification.** The message expression at every one of the 57 sites was extracted before the edit and
+proved byte-identical afterwards, so only the sink and the level changed. A new guard,
+`test_no_bare_prints.py`, enforces three things, and each was mutation-proved to fail on the defect it
+claims to catch: no bare `print` on the GUI path (reintroduce one → red); eleven named data-losing
+diagnostics pinned at `warning` (downgrade the landmark one to `debug` → red); and a ratchet on the
+remaining pipeline modules (convert one without lowering the ceiling → red). Full suite 721 → 737 passed;
+GUI golden 27 passed, which exercises many of these sites during a real session load.
+
+*Verification calibration.* What is proved: the text of every message, the absence of prints, the levels of
+the eleven pinned sites, and that `RAMAN_STARTUP_TIMING` no longer raises. Two hazards were found by
+prediction and then reproduced rather than assumed — the startup-timing marker is called at module scope
+*before* the logger is bound, which would have raised `NameError`, but only with that environment variable
+set, so no test in this repo would ever have caught it. What is **not** proved: that every one of the 37
+`debug` gradings is correct. They were graded by reading each site, and audited from both directions, but a
+message mis-graded as cosmetic is invisible to any test. The eleven whose loss would hurt are pinned.
+
+---
+
 ## 2026-07-10 — Integrity enforced where a Raman spectrum is married to a fluorescence value
 
 **Motivation.** The codebase audit named this the highest-consequence silent-correctness path: *"a misaligned

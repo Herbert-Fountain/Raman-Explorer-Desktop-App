@@ -21,6 +21,10 @@ from contextlib import nullcontext
 
 import numpy as np
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("cache")
+
 
 # Bump when the fingerprint DEFINITION changes. The tag is embedded in every cache key, so entries
 # written under an older scheme can never be mistaken for current ones — and `save_embedding` evicts
@@ -133,4 +137,4 @@ def save_embedding(path, method, params, spec, coords, *, lock=None):
             path.parent.mkdir(parents=True, exist_ok=True)
             np.savez(path, **existing)
         except Exception as e:
-            print(f"[cache] failed to save embedding: {e}")
+            _logger.debug(f"[cache] failed to save embedding: {e}")

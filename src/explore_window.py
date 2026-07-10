@@ -669,7 +669,7 @@ class ExploreWindow:
             try:
                 _cbar.setLevels((float(_heat["vmin"]), float(_heat["vmax"])))
             except Exception as _exc:
-                print(f"[Explore] colorbar level update failed: {_exc}", flush=True)
+                _logger.debug(f"[Explore] colorbar level update failed: {_exc}")
 
         def _redraw_bf_fills():
             """Fill each measured cell's footprint on the BF. Default: green;
@@ -1432,11 +1432,10 @@ class ExploreWindow:
                     import fl_channels as _flc_e
                     labels = _flc_e.outlines_to_labels(cells, bf.shape[:2])
                     st["labels"] = labels
-                    print("[Explore] reconstructed cell mask from outlines for "
-                          "the BF overlay.", flush=True)
+                    _logger.info("[Explore] reconstructed cell mask from outlines for "
+                          "the BF overlay.")
                 except Exception as _re:
-                    print(f"[Explore] mask reconstruction skipped: {_re}",
-                          flush=True)
+                    _logger.debug(f"[Explore] mask reconstruction skipped: {_re}")
             from qtpy.QtCore import QRectF as _QRectF
             H, W = int(bf.shape[0]), int(bf.shape[1])
             _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
@@ -1606,7 +1605,7 @@ class ExploreWindow:
                     _spr.Popen(["xdg-open", folder])
                 return folder
             except Exception as _e:
-                print(f"[reveal] could not open output folder: {_e}", flush=True)
+                _logger.debug(f"[reveal] could not open output folder: {_e}")
                 return None
 
         def _on_export_targets():
