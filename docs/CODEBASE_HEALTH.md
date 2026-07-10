@@ -197,6 +197,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.4** (Phase B, `targeting_window.open()`): converted the last 4 thin
+  1-line `_state`-only delegators (`_cached_sample_points`, `_next_landmark_to_place`, `_point_on_cell`,
+  `_pick_cell`; each forwards to a module-global pure helper) to methods. **The entire `_state`-only
+  closure tier is now methods.** `open()` 6968→6946; CI ceiling ratcheted to 6946; subscripts 441.
+  Dangling guard clean; golden 10/10; suite 638. Next tier = closures reading >1 `open()` local, which
+  need those shared locals promoted to instance attributes first (the harder scope→self surgery).
 - 2026-07-09 — **Decomposition B2.3** (Phase B, `targeting_window.open()`): converted the 8 remaining
   *substantive* `_state`-only closures to `TargetingWindow` methods (`_confirm_band_recompute`,
   `_acq_cells_and_bands`, `_fl_name_for_index`, `_ensure_band_field`, `_hide_loading`,

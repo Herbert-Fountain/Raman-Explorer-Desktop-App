@@ -103,6 +103,15 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     (`_cached_sample_points`, `_next_landmark_to_place`, `_point_on_cell`, `_pick_cell`) — low value.
     Next: the higher-free-var-count clusters (closures reading a handful of `open()` locals), which need
     those shared locals promoted to instance attributes first.
+  - [x] **B2.4 · Convert the last 4 thin `_state`-only delegators to methods** *(2026-07-09)* —
+    `_cached_sample_points`, `_next_landmark_to_place`, `_point_on_cell`, `_pick_cell` (each a 1-line
+    forward to a module-global pure helper — `_tgeo` / `sample_pts_cache` / `_sample_points_for_cell`).
+    `open()` 6968→6946. **The `_state`-only closure tier is now empty — every closure that read only
+    `_state` is a `TargetingWindow` method.** Trivial + non-scientific, so no notebook entry (per
+    CLAUDE.md); tracked here + in the health log. **Next tier (the harder surgery):** closures whose free
+    vars are `_state` + a few `open()` locals — these need the shared locals (widgets, ops-dicts, plot
+    items) promoted to instance attributes before they can move. Rank them with the same `symtable`
+    free-var analysis (fewest extra free vars first).
 - [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
   `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
   god-method can't silently regrow. Ratcheted DOWN with each B2 increment.

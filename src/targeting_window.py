@@ -393,6 +393,28 @@ class TargetingWindow:
             self._state["_blank_diag"] = f"blank error: {_be}"
             return []
 
+    def _cached_sample_points(self, cell, n):
+        """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
+        points keyed by (N, cell_id). First preview at a given N pays the
+        compute; every later toggle (exclude, gate colour, band scope, show/hide)
+        is a pure cache hit + the cheap ÷fac / brush re-apply."""
+        import sample_pts_cache as _spc
+        return _spc.cached_points(
+            self._state.setdefault("sample_pts_cache", {}),
+            cell, n, _sample_points_for_cell)
+
+    def _next_landmark_to_place(self):
+        """Index whose pixel the next image-click fills: the armed landmark
+        (if still missing a pixel), else the first landmark without a pixel."""
+        return _tgeo.next_landmark_to_place(self._state["landmarks"], self._state.get("active_landmark"))
+
+    def _point_on_cell(self, x, y):
+        """True if (x, y) full-res px falls inside any cell outline."""
+        return _tgeo.point_on_cell(self._state.get("mosaic_cells") or [], x, y)
+
+    def _pick_cell(self, x, y):
+        return _tgeo.pick_cell(self._state.get("mosaic_cells") or [], x, y)
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -1895,16 +1917,6 @@ class TargetingWindow:
             "included cell (cyan). Recomputes when you change Points/cell or bands. "
             "Off = hidden.")
 
-        def _cached_sample_points(cell, n):
-            """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
-            points keyed by (N, cell_id). First preview at a given N pays the
-            compute; every later toggle (exclude, gate colour, band scope, show/hide)
-            is a pure cache hit + the cheap ÷fac / brush re-apply."""
-            import sample_pts_cache as _spc
-            return _spc.cached_points(
-                _state.setdefault("sample_pts_cache", {}),
-                cell, n, _sample_points_for_cell)
-
         def _update_sample_preview(*_a):
             try:
                 if not chk_preview_pts.isChecked():
@@ -1953,7 +1965,7 @@ class TargetingWindow:
                     for _c in _cells:
                         _b = _brush_for(_gcol.get(
                             _cgroup.get(int(_c.get("id", -1))), (0, 220, 255)))
-                        for _x, _y in _cached_sample_points(_c, _n):
+                        for _x, _y in self._cached_sample_points(_c, _n):
                             _xs.append(_x / _fac)
                             _ys.append(_y / _fac)
                             _brs.append(_b)
@@ -3067,11 +3079,6 @@ class TargetingWindow:
             """How many landmarks are complete (both pixel + stage)."""
             return _lmk.n_complete(_state["landmarks"])
 
-        def _next_landmark_to_place():
-            """Index whose pixel the next image-click fills: the armed landmark
-            (if still missing a pixel), else the first landmark without a pixel."""
-            return _tgeo.next_landmark_to_place(_state["landmarks"], _state.get("active_landmark"))
-
         def _lm_stage_from_fields(x_w, y_w):
             xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
             if xv is None or yv is None:
@@ -3699,7 +3706,7 @@ class TargetingWindow:
                 lbl_next_corner.setText("Next: (load BF first)")
                 lbl_next_corner.setStyleSheet("font-weight: bold;")
             else:
-                nxt = _next_landmark_to_place()
+                nxt = self._next_landmark_to_place()
                 if nxt is not None:
                     lbl_next_corner.setText(
                         f"Next: click image to place "
@@ -4143,7 +4150,7 @@ class TargetingWindow:
         def _click_landmark(event):
             if event.double():
                 return
-            slot = _next_landmark_to_place()
+            slot = self._next_landmark_to_place()
             if slot is None:
                 _log("All landmark pixels placed — 'Add landmark' to add "
                      "more, or a row's pixel button to re-place one.")
@@ -6050,10 +6057,6 @@ class TargetingWindow:
                     _logger.warning("blank roi polygon rasterization failed, fell back to whole image", exc_info=True)
             return _np.ones(shape, dtype=bool)
 
-        def _point_on_cell(x, y):
-            """True if (x, y) full-res px falls inside any cell outline."""
-            return _tgeo.point_on_cell(_state.get("mosaic_cells") or [], x, y)
-
         def _update_blank_count_label():
             try:
                 n = int(blank_spin.value())
@@ -6080,7 +6083,7 @@ class TargetingWindow:
                     _refresh_blank_overlay(); _update_blank_count_label()
                     _log(f"Blank removed ({len(bpx)} left).")
                     return
-            if _point_on_cell(x, y):
+            if self._point_on_cell(x, y):
                 _log("That spot is on a cell — pick an empty background area.",
                      color="orange")
                 return
@@ -6756,9 +6759,6 @@ class TargetingWindow:
         # --- Manual cell editing (sub-project B) ------------------------------
         import cell_edit as _ce
 
-        def _pick_cell(x, y):
-            return _tgeo.pick_cell(_state.get("mosaic_cells") or [], x, y)
-
         def _draw_cell_selection():
             _sel = _state.get("cell_edit_selected")
             _tgt = next((c for c in (_state.get("mosaic_cells") or [])
@@ -6795,7 +6795,7 @@ class TargetingWindow:
                 _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
 
         def _select_cell_at(x, y):
-            _c = _pick_cell(x, y)
+            _c = self._pick_cell(x, y)
             _state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
             _draw_cell_selection()
             if _c:
