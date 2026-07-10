@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Guarded the per-band WITec export (`_export_one_band`) — dual-review follow-up
+
+**Motivation.** A two-persona review of the B2.7–B2.13 decomposition (senior dev + data scientist; logged in
+`docs/refactor/SESSION_LOG.md`) confirmed every converted method is body-identical to its pre-refactor
+closure (the data scientist re-derived this by extracting each closure at the pre-change commit and diffing
+— only mechanical `self.` rebinds + injected imports). The one substantive gap it surfaced: `_export_one_band`
+(B2.10) — which writes each focal band's cells+blanks to a per-band WITec CSV (`<out>_band_NN_z±d.csv`, a
+real acquisition file, driven by the "Export all remaining bands" batch loop and the per-band Export button)
+— had **no forward regression golden**, unlike the gated/run-pipeline exports.
+
+**What was implemented.** A new `export_bands` GUI-golden scenario: load the real session → Compute Bands →
+export **every** band via `_export_one_band` → pin, per written file, its point count + a hash of the point
+list. Following the same review's finding #2 (a WITec list's *order* is the stage-visit sequence and blank
+interleave, which the earlier sorted-only hashes discarded), the new `_csv_hash` pins **both** a
+sorted-rows SHA (catches any coordinate change) **and** an order-sensitive SHA (catches a reordering) — and
+indeed band 01's two hashes differ, so the ordering is now genuinely guarded. The scenario reaches the
+`TargetingWindow` instance via the already-registered `export_targets` bound method and calls
+`_export_one_band` directly, so it avoids the batch button's `_reveal_folder` Explorer side-effect in the
+headless run.
+
+**Methodological decision — verification calibration (honest).** `_export_one_band` writes acquisition
+coordinates, so equivalence matters. Rather than a fresh before/after worktree run, the equivalence for the
+B2.10 conversion was already established — the data-scientist review statically extracted the pre-B2.10
+closure and diffed it against the committed method line-by-line and found it body-identical (the strongest
+form of the before/after argument). This new golden adds the *forward* net that B2.10 lacked. No acquisition
+coordinate changed; the export still calls the same tested pure functions (`_sample_points_for_cell`,
+`registration.apply_similarity`, `pointlist_export.write_point_list_csv`) and the same `_live_band_blanks`
+re-binning. Also fixed a stale comment the senior-dev review flagged (`_update_dot_sizes()` "defined below"
+→ it's a method).
+
+**Verification.** Blessed the `export_bands_fingerprint.json` golden (20 bands, 20 files, compact hashes),
+then re-ran WITHOUT bless to confirm it guards; full suite + full GUI golden green; dangling guard clean;
+metrics unchanged (test-only change, no `open()` or subscript delta).
+
 ## 2026-07-10 — Resolved the `_overlay_pointlist_from_path` dead-code question (deleted); fixed a stale CI ceiling
 
 **The investigation (from the entry below).** B2.12 found `_overlay_pointlist_from_path` uncalled, despite a

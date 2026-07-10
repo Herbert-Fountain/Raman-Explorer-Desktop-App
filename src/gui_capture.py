@@ -253,11 +253,96 @@ def _scenario_run_pipeline(objs, out_dir, settle_ms, cap):
     cap("targeting_run_pipeline", "scenario", _do)
 
 
+def _csv_hash(path):
+    """(n_points, order-insensitive sha, order-SENSITIVE sha) for a written point-list CSV.
+    Order matters for a WITec list (it is the stage-visit sequence + blank interleave), so both are
+    pinned — the sorted hash catches coordinate changes, the ordered hash also catches reorderings."""
+    import hashlib
+    import csv as _csv
+    rows = []
+    with open(path, newline="", encoding="utf-8") as f:
+        for r in _csv.reader(f):
+            rows.append(tuple(r))
+
+    def _norm(r):
+        out = []
+        for v in r:
+            try:
+                out.append(f"{float(v):.4f}")
+            except Exception:
+                out.append(str(v))
+        return tuple(out)
+    normed = [_norm(r) for r in rows]
+    return {
+        "n_points": len(rows),
+        "sorted_sha256": hashlib.sha256(repr(sorted(normed)).encode("utf-8")).hexdigest(),
+        "order_sha256": hashlib.sha256(repr(normed).encode("utf-8")).hexdigest(),
+    }
+
+
+def _scenario_export_bands(objs, out_dir, settle_ms, cap):
+    """Targeting Setup -> Compute bands -> export EVERY focal band's per-band WITec CSV
+    (`_export_one_band`) and pin each written file's summary + hashes. Guards the per-band export path
+    (batch loop + per-band Export button both call `_export_one_band`). Calls the method directly on the
+    TargetingWindow instance (reached via the registered `export_targets` bound method) rather than the
+    batch button, to avoid the button's `_reveal_folder` side effect in a headless run."""
+    import os as _os
+    import glob as _glob
+    import json
+    import gui_probe as gp
+    from qtpy.QtWidgets import QPushButton, QLineEdit, QMessageBox
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+    router = objs["mode_router"]
+    shared = objs["targeting_shared"]
+    qtw = objs["viewer"].window._qt_window
+    out_base = _os.path.join(out_dir, "bandexp.csv")
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        # point the Output CSV at a temp base so the per-band files land in out_dir
+        for w in central.findChildren(QLineEdit):
+            try:
+                if w.placeholderText().strip() == "output/point_list.csv":
+                    w.setText(out_base)
+                    break
+            except Exception:
+                pass
+        btn = gp.find(central, QPushButton, text="Compute bands")
+        if btn is None:
+            raise RuntimeError("'Compute bands' button not found")
+        gp.click(btn)
+        gp.settle(settle_ms)
+        st = shared.get("state") or {}
+        bp = st.get("band_plan")
+        if bp is None:
+            raise RuntimeError("no band_plan after Compute bands")
+        win = getattr(shared.get("export_targets"), "__self__", None)
+        if win is None:
+            raise RuntimeError("could not reach the TargetingWindow instance via export_targets")
+        summaries = {}
+        for _b in bp["plan"].bands:
+            summaries[int(_b.index)] = win._export_one_band(int(_b.index))
+        gp.settle(300)
+        files = {}
+        for p in sorted(_glob.glob(_os.path.splitext(out_base)[0] + "_band_*.csv")):
+            files[_os.path.basename(p)] = _csv_hash(p)
+        with open(_os.path.join(out_dir, "export_bands_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump({"n_bands": len(bp["plan"].bands),
+                       "summaries": {str(k): v for k, v in sorted(summaries.items())},
+                       "files": files}, f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_export_bands"), rec)
+
+    cap("targeting_export_bands", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "compute_bands": _scenario_compute_bands,
     "export_gated": _scenario_export_gated,
     "run_pipeline": _scenario_run_pipeline,
+    "export_bands": _scenario_export_bands,
 }
 
 

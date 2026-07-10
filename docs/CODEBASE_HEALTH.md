@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Dual-review follow-up: guarded `_export_one_band`.** STEP-6 review of B2.7–B2.13 (senior
+  dev + data scientist, both confirming body-identity; synthesis in SESSION_LOG) found the per-band WITec
+  export had no forward golden. Added an `export_bands` scenario (Compute Bands → export every band → pin
+  per-file point count + BOTH sorted & order-sensitive SHA — the order hash also closes review finding #2's
+  order-insensitivity for this path). Fixed a stale `_update_dot_sizes` comment (finding #4). Test-only; no
+  open()/subscript change. Golden + suite green. *Remaining review items: #2 add order hash to the existing
+  export_gated/run_pipeline fingerprints; #3 hash the per-cell dicts in band_compute_fingerprint.json so it
+  scales.*
 - 2026-07-10 — **B2.13: resolved the `_overlay_pointlist_from_path` dead-code question + fixed a stale CI
   ceiling.** Investigation (git history + reading `_restore_point_list`) showed the overlay-on-session-load
   was INTENTIONALLY removed (`# path only; no stale overlay — gate workflow draws its own`), so the helper

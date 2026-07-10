@@ -1,0 +1,127 @@
+{
+  "files": {
+    "bandexp_band_00_z+2.5.csv": {
+      "n_points": 441,
+      "order_sha256": "b31cfda9621bbe1e856296de5b9429706e5600fe51afa220d92ce0c4360920ba",
+      "sorted_sha256": "b31cfda9621bbe1e856296de5b9429706e5600fe51afa220d92ce0c4360920ba"
+    },
+    "bandexp_band_01_z+6.5.csv": {
+      "n_points": 1167,
+      "order_sha256": "b122712aad4bee28ff0b6f95f2b5f2ac7afc48875ff3117159a2326893fcc050",
+      "sorted_sha256": "abfbff5871dd6b31c97668bab10c3552ab74c3adabdfb237739a1d1f141475c2"
+    },
+    "bandexp_band_02_z+10.5.csv": {
+      "n_points": 1409,
+      "order_sha256": "776c2a61bc18c35de597916778f46ba5dc04e49c6f286904f848312e1f96fc4b",
+      "sorted_sha256": "75cd23b79769e86cd992cf70a3e635f1ad00434292c2288db5ee240d08c47709"
+    },
+    "bandexp_band_03_z+14.5.csv": {
+      "n_points": 1618,
+      "order_sha256": "8adb71867adc4f6fcee2858bda9a9e3fafa4cc2263d38235cd5b9857149cde05",
+      "sorted_sha256": "8adb71867adc4f6fcee2858bda9a9e3fafa4cc2263d38235cd5b9857149cde05"
+    },
+    "bandexp_band_04_z+18.5.csv": {
+      "n_points": 1467,
+      "order_sha256": "0fe26cddc7c45e8d3f905cbb370da86bb217c7b7826f8baccabd472cc9dd1423",
+      "sorted_sha256": "ce3ac60a6b94c702da42f4f8f8a9ebe309bf6eb1b349c85d2c088bad398ad407"
+    },
+    "bandexp_band_05_z+22.5.csv": {
+      "n_points": 1051,
+      "order_sha256": "0be8b6efdea629511e62c846a70da114fd0529e544ab8906131efb36f290e920",
+      "sorted_sha256": "5878f76e788fbc4d70b432dfd2497fa355c802d218dea1521e499a1026788da5"
+    },
+    "bandexp_band_06_z+26.5.csv": {
+      "n_points": 1005,
+      "order_sha256": "0ee9883830e478e9a7a3a6a7d2827caf7ab57fb54d056561c1c50bd147209fcd",
+      "sorted_sha256": "f00859bdc540917cf804c35dd921a273e36a40a3e2efe84624efecda7c785767"
+    },
+    "bandexp_band_07_z+30.5.csv": {
+      "n_points": 814,
+      "order_sha256": "20604d9e9f3f9cf5cf9b3206cce5ea636729bc96fcd71ae98bd1c23b5ccb0fbf",
+      "sorted_sha256": "dfce520ad8878cf2d4d1aad8bc0ab5c153c19e861de6b7610b88fcb19bfc74c5"
+    },
+    "bandexp_band_08_z+34.5.csv": {
+      "n_points": 1183,
+      "order_sha256": "cf02eb0baf1ce3c2ce1347515f940aa5244e0386b7b7cafd0602cc5e44a350f5",
+      "sorted_sha256": "7e99a13931a431064db0013c82bd821785bbb64137bab37a144c6e33245f3768"
+    },
+    "bandexp_band_09_z+38.5.csv": {
+      "n_points": 1268,
+      "order_sha256": "f5c0eb1c2a8b9ddbeb0e9baae181ff4ce8f84a9f78fac1e0a508907c78d7eda5",
+      "sorted_sha256": "9ce430cf86215f0162318b2b1f9ab97cabc52ded71b6916b9a443996a3af5923"
+    },
+    "bandexp_band_10_z+42.5.csv": {
+      "n_points": 1330,
+      "order_sha256": "b0f979abeb2500044c993669542520e81a931c85d112eca73f2808e8d98cc760",
+      "sorted_sha256": "761f2d42b9f648342f195073cfa48ca07d4feb6dcd454bd5991971c568d1ca38"
+    },
+    "bandexp_band_11_z+46.5.csv": {
+      "n_points": 1601,
+      "order_sha256": "949d2aaa327ecd3fda472e46e5a1d88434b59880c94d1790bc345d3cadde9e5d",
+      "sorted_sha256": "9339300d29d1f95d7c83508472ca28a2a74c3bcec9801b94bc2716061d8a4bbd"
+    },
+    "bandexp_band_12_z+50.5.csv": {
+      "n_points": 1529,
+      "order_sha256": "19c07b3684553592b8a7231fc46abafc042d42b44805bd5369a48f45a63ec1c5",
+      "sorted_sha256": "e0fb6bf99b8257b489ceb8c1f2dab59a734282a995b1d84c0a728c9b6e888643"
+    },
+    "bandexp_band_13_z+54.5.csv": {
+      "n_points": 1667,
+      "order_sha256": "819ab3b192f816cab5e7eff37888f53b80fa9a47489b4a44c6d19255eda7f167",
+      "sorted_sha256": "db5125c319a61386c91db07c9dd34939ed3a758cf8957db1b1fdceb8712ad5f2"
+    },
+    "bandexp_band_14_z+58.5.csv": {
+      "n_points": 1457,
+      "order_sha256": "0343d51c1849d5ef3e74e2f94921bd6f37a53719ff805c24b356c03bb2b42e02",
+      "sorted_sha256": "aac8873204b9170ca30d5b83e7b134a4daff492f95fc2080acea42831cdb39a0"
+    },
+    "bandexp_band_15_z+62.5.csv": {
+      "n_points": 1591,
+      "order_sha256": "c29b08d0ec543bf14925bf8a0cf8e870cb4eeee9a5c3319674704bddc055ddd8",
+      "sorted_sha256": "1034edb4a6bb9b7ac512ba7b8cd609e75e03bd625db648a97185b00146081633"
+    },
+    "bandexp_band_16_z+66.5.csv": {
+      "n_points": 1257,
+      "order_sha256": "5e0c097056a6dcd3d8700daed5e40950d2edf73644b0ee3683587c7220406fed",
+      "sorted_sha256": "92ae1da477c0f5b9556f669ae89bcee4017163854d041c3ae42e39fc86687124"
+    },
+    "bandexp_band_17_z+70.5.csv": {
+      "n_points": 867,
+      "order_sha256": "f36b4824dfafbf61e6b0cdb7b80def0d1761bdf5e016166d50d12235fdb642d8",
+      "sorted_sha256": "9c256a6f59abae9d125915e45e4e43219a1b6b610a4e35e19a15f84cb87484b7"
+    },
+    "bandexp_band_18_z+74.5.csv": {
+      "n_points": 570,
+      "order_sha256": "37907b7e905e097a47abcb8ce03322761a496cb1ca05b8d244a0abc128c8b1e2",
+      "sorted_sha256": "057cb66e03c9a0eff81ad4ed4ac9207234b536bc287064953b425c7680893e85"
+    },
+    "bandexp_band_19_z+78.5.csv": {
+      "n_points": 176,
+      "order_sha256": "bfdf9a14fb58258431c688eff5294116d9776c9b9be47e294354bf00ca1dc668",
+      "sorted_sha256": "c4a20228b8a427cc3b657d80d803f62948864d2305551e6aa0553a447d9a5ff4"
+    }
+  },
+  "n_bands": 20,
+  "summaries": {
+    "0": "band 0 (set-Z +2.5 \u00b5m): wrote 441 pts / 98 cells \u2192 bandexp_band_00_z+2.5.csv",
+    "1": "band 1 (set-Z +6.5 \u00b5m): wrote 1167 pts / 262 cells + 3 blanks \u2192 bandexp_band_01_z+6.5.csv",
+    "10": "band 10 (set-Z +42.5 \u00b5m): wrote 1330 pts / 299 cells + 3 blanks \u2192 bandexp_band_10_z+42.5.csv",
+    "11": "band 11 (set-Z +46.5 \u00b5m): wrote 1601 pts / 360 cells + 1 blanks \u2192 bandexp_band_11_z+46.5.csv",
+    "12": "band 12 (set-Z +50.5 \u00b5m): wrote 1529 pts / 345 cells + 11 blanks \u2192 bandexp_band_12_z+50.5.csv",
+    "13": "band 13 (set-Z +54.5 \u00b5m): wrote 1667 pts / 385 cells + 2 blanks \u2192 bandexp_band_13_z+54.5.csv",
+    "14": "band 14 (set-Z +58.5 \u00b5m): wrote 1457 pts / 330 cells + 2 blanks \u2192 bandexp_band_14_z+58.5.csv",
+    "15": "band 15 (set-Z +62.5 \u00b5m): wrote 1591 pts / 354 cells + 5 blanks \u2192 bandexp_band_15_z+62.5.csv",
+    "16": "band 16 (set-Z +66.5 \u00b5m): wrote 1257 pts / 283 cells + 2 blanks \u2192 bandexp_band_16_z+66.5.csv",
+    "17": "band 17 (set-Z +70.5 \u00b5m): wrote 867 pts / 192 cells + 1 blanks \u2192 bandexp_band_17_z+70.5.csv",
+    "18": "band 18 (set-Z +74.5 \u00b5m): wrote 570 pts / 126 cells + 1 blanks \u2192 bandexp_band_18_z+74.5.csv",
+    "19": "band 19 (set-Z +78.5 \u00b5m): wrote 176 pts / 42 cells \u2192 bandexp_band_19_z+78.5.csv",
+    "2": "band 2 (set-Z +10.5 \u00b5m): wrote 1409 pts / 321 cells + 2 blanks \u2192 bandexp_band_02_z+10.5.csv",
+    "3": "band 3 (set-Z +14.5 \u00b5m): wrote 1618 pts / 364 cells \u2192 bandexp_band_03_z+14.5.csv",
+    "4": "band 4 (set-Z +18.5 \u00b5m): wrote 1467 pts / 323 cells + 2 blanks \u2192 bandexp_band_04_z+18.5.csv",
+    "5": "band 5 (set-Z +22.5 \u00b5m): wrote 1051 pts / 238 cells + 1 blanks \u2192 bandexp_band_05_z+22.5.csv",
+    "6": "band 6 (set-Z +26.5 \u00b5m): wrote 1005 pts / 226 cells + 2 blanks \u2192 bandexp_band_06_z+26.5.csv",
+    "7": "band 7 (set-Z +30.5 \u00b5m): wrote 814 pts / 183 cells \u2192 bandexp_band_07_z+30.5.csv",
+    "8": "band 8 (set-Z +34.5 \u00b5m): wrote 1183 pts / 263 cells + 2 blanks \u2192 bandexp_band_08_z+34.5.csv",
+    "9": "band 9 (set-Z +38.5 \u00b5m): wrote 1268 pts / 283 cells \u2192 bandexp_band_09_z+38.5.csv"
+  }
+}

@@ -2124,7 +2124,7 @@ class TargetingWindow:
                   f"create ({_exc}). Will proceed without it.", flush=True)
             _polygon_item = None
         # pxMode=False → `size` is in DATA units (image pixels). This is just
-        # the initial size; _update_dot_sizes() (defined below) recomputes it on
+        # the initial size; the _update_dot_sizes() method recomputes it on
         # every zoom/resize — roughly constant on-screen when zoomed in, capped
         # at a fraction of the average cell when zoomed out. (Corner markers
         # above stay pxMode=True so they remain easy click targets at any zoom.)

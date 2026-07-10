@@ -55,3 +55,29 @@ worktree-diff (byte-identical fingerprint) + a permanent `gui_capture.py` scenar
   at ingest + centroid-alloc; thread the permutation/PCA. P2/P3 untouched.
 - The spawned "resolve dead _overlay_pointlist_from_path" task was resolved inline (B2.13) but couldn't be
   dismissed (already marked started) — ignore that chip.
+
+## 2026-07-10 — STEP-6 DUAL REVIEW of clusters B2.7–B2.13 (synthesis)
+
+Two independent reviews (subagents; I own synthesis + fixes). **Both confirm the refactor is
+body-identical** — the data-scientist independently extracted each pre-refactor closure (`b601f44^`) and
+diffed vs the committed method: every delta is a mechanical `self.` rebind or an injected import (no changed
+rounding/branch/dtype/default/accumulation). The senior-dev manually verified all 35 `self._X = X`
+promotions are assigned once at the creation site with no stale/reassigned widget, every `self._X` read
+resolves (a hand check beyond what `test_no_dangling_globals.py` can see — AttributeError ≠ NameError),
+nested closures close over the right locals, zero leftover bare calls. **No refactor-correctness bug found.**
+
+Real findings (all TEST-GUARD quality/completeness, to fix as their own increments — priority order):
+1. **[data-sci] `_export_one_band` is a live acquisition writer with NO golden** — per-band WITec CSV
+   (`<out>_band_NN_z±d.csv`), called from the batch loop (`_on_export_remaining`) + per-band Export button.
+   Body-identity is confirmed by review, but there's no forward regression net. → add an `export_bands`
+   scenario + golden. (THIS increment.)
+2. **[data-sci] export/run-pipeline fingerprints are order-INSENSITIVE** — `_export_fingerprint` hashes
+   `sorted(rows)`, so a future blank-interleave reorder (stage-visit order matters for background timing)
+   keeps the same hash. Immaterial to a body-identical refactor, but a guard hole. → add an `order_sha256`.
+3. **[data-sci] `band_compute_fingerprint.json` doesn't scale** — embeds per-cell dicts (`band_cells`,
+   `cell_band` 5,277 entries) → ~600 KB / 16k lines; at 52k–527k cells it's tens of MB with unreadable
+   rebless diffs. → hash the big per-cell dicts (keep scalars + `transform_sig` + samples readable).
+4. **[senior-dev] cosmetic:** stale comment `targeting_window.py:2127` ("`_update_dot_sizes()` (defined
+   below)") — it's now a method above open(), not a nested closure below. Fold into a nearby commit.
+
+Disagreements: none — the reviews are complementary (correctness vs guard-completeness) and consistent.

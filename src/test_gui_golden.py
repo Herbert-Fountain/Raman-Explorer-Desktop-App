@@ -92,6 +92,11 @@ def _rendered_run_pipeline(tmp_path_factory):
     return _capture(tmp_path_factory, "run_pipeline", ["targeting_run_pipeline"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_export_bands(tmp_path_factory):
+    return _capture(tmp_path_factory, "export_bands", ["targeting_export_bands"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -215,3 +220,10 @@ def test_scenario_export_gated_fingerprint(_rendered_export_gated):
 # export branch). JSON-only for the same reason as export_gated (per-run temp output path). ---
 def test_scenario_run_pipeline_fingerprint(_rendered_run_pipeline):
     _assert_json_golden(_rendered_run_pipeline, "run_pipeline_fingerprint")
+
+
+# --- interaction golden: per-band WITec export (guards _export_one_band, called by the batch loop +
+# per-band Export button). Computes bands, exports EVERY band's CSV, pins each file's summary + sorted
+# AND order-sensitive hash. Closes the B2.10 unguarded-acquisition-writer gap flagged in dual review. ---
+def test_scenario_export_bands_fingerprint(_rendered_export_bands):
+    _assert_json_golden(_rendered_export_bands, "export_bands_fingerprint")
