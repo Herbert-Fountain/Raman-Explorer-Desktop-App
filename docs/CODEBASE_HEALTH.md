@@ -332,6 +332,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **STEP-6 dual review of the B2.37–B2.39 decomposition cluster + its one actionable fix.**
+  Two personas (dev + data-scientist), adversarial verification. **2 findings, both CONFIRMED, 0 refuted, 0
+  defects in the converted code:** (1) `_restore_gates_and_overlays`'s unused `manifest/names/path` params
+  are intentional uniform-dispatch symmetry shared by all 11 `_restore_*` siblings — no change (reviewer
+  agreed); (2) `_load_band_result`'s science-critical band-merge WIRING (seed from existing band_results,
+  reader-reuse of already-read spectra, measured_ids union) has no committed *runtime* test — real, but
+  PRE-EXISTING (the closure had it) and fixture-blocked. Rather than defer entirely, added a STRUCTURAL
+  (AST) wiring guard `test_band_load_wiring.py` (5 tests) that pins exactly the named regressions
+  (seed=None/replace, dropped reader=, measured_ids overwrite) without needing the fixture; mutation-proved
+  all three go red. Honest that it's structural, not behavioural — the fixture-backed runtime test is still
+  the right follow-up. Test-only increment (production byte-identical, golden unaffected). Suite 772→777.
+
 - 2026-07-10 — **B2.39: `_restore_gates_and_overlays` (session gate/overlay restorer) → method.** Top
   unblocked depgraph target (88 L, `_apply_scan_from_path` still blocked). Restores saved FL gates
   (sanitize + name→cid migrate), region/include polygons, blanks + monotonic id counter, layer-display,

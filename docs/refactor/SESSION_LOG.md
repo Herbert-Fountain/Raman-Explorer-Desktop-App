@@ -1632,3 +1632,36 @@ golden 27. RESEARCH_NOTEBOOK entry (gates = science-adjacent).
   `_commit_nuc_draw` (98 L). Prefer golden-covered ones.
 - **DUAL REVIEW due soon:** B2.37/B2.38/B2.39 form a decomposition cluster (3 conversions). Will run the
   STEP-6 two-persona review on this cluster next iteration before continuing.
+
+## 2026-07-10 — STEP 6: dual review of B2.37–B2.39 + structural wiring guard
+
+**Landed:** dual review (dev + data-scientist, adversarial verify) of the 3-conversion cluster. 2 findings,
+both CONFIRMED, neither a defect in the converted code. Added `src/test_band_load_wiring.py` (5 AST tests)
+as the actionable fix. Suite 772→777; production byte-identical (golden unaffected). `open()` 3,400 (flat).
+
+**Findings:**
+- **NIT [no change] `_restore_gates_and_overlays(bundle, manifest, names, path)`** — unused manifest/names/path
+  are deliberate: all 11 `_restore_*` helpers share the uniform 4-arg dispatch signature (call sites
+  6781-6791). Renaming to `_x` would desync this one from its siblings. Reviewer agreed; left as-is.
+- **MINOR [fixed-structurally] `_load_band_result` band-merge wiring untested at runtime** — CONFIRMED and
+  decisively: the band-loader golden drives the PLURAL `_load_band_results` (bulk, no seed=/reader=), and
+  monkeypatches `merge_band_results` with a signature that can't even accept the singular method's kwargs,
+  so it structurally cannot exercise `_load_band_result`. Only `merge_band_results` math is unit-tested.
+  Gap is PRE-EXISTING (closure had it) + fixture-blocked + timestamp-nondeterministic. **Fix:** structural
+  AST guard pinning seed-from-band_results, reader-reuse, measured_ids union, _set_band_results commit, and
+  bands_collected record. Mutation-proved: seed=None → red, drop reader= → red, measured_ids overwrite → red.
+
+**Struggles / surprises:**
+- **Mutations rewrote CRLF→LF** via python write_text, so `git status` showed targeting_window.py modified
+  even though `git diff` was empty (autocrlf normalizes). `git checkout --` cleared the cosmetic flag; the
+  content was already identical to HEAD. Confirm with `git diff` (content), not `git status` (which counts
+  line-ending touches), when a revert should be a no-op.
+- The structural guard is honest about being weaker than behavioural: it pins WIRING (which calls/kwargs
+  exist), not RESULTS. That still catches the three named regressions; the fixture-backed runtime scenario
+  remains the real follow-up ([[project research fixture blocker]]).
+
+**Risks / left open:**
+- Cluster review CLEAN — no code defects. `_load_band_result` runtime still fixture-blocked; now structurally
+  guarded instead of body-identity-only.
+- **NEXT:** resume decomposition — next unblocked depgraph targets `_export_remaining` (31 L),
+  `_place_or_remove_blank` (44 L), `_commit_cell_draw` (72 L).
