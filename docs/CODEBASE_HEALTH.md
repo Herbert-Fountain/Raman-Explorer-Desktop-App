@@ -336,6 +336,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.43: `_refresh_fl_status` (FL status-label refresher) → method.** Resumed open()
+  decomposition after the acquisition-fix cluster. Golden-covered leaf of the FL-restore chain (FL is present
+  in the session, so it runs on load). Promoted `lbl_fl_status` (kept the local — used at 8 sites); converted
+  with the `_state` seam + widget rewrite. `[body-identity PROVED]`; 4 call sites rewired. Display-only (shows
+  FL channel count / dims), no science computation. `open()` 3,325→3,311; MAX_FN_LINES 3326→3312; subscripts
+  437 (flat). Suite 796; golden 27.
+
 - 2026-07-10 — **Resolved the deferred MAJOR: the last stale `cell_` regex (`explore_window._parse_scan`).**
   A naive regex fix would have been WORSE — the pilot reader assumes one spectrum per cell, so `c{id}_p{k}`
   multi-point columns would parse to DUPLICATE cell ids (silently wrong per-cell analysis). Instead extracted

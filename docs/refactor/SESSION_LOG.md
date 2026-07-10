@@ -1877,3 +1877,24 @@ to a thin wrapper. 5 tests. Suite 793→796; golden 27. open() 3,325 (flat); sub
   fixture. Cheap next increments.
 - **NEXT:** resume open() decomposition (golden-covered _apply_session leaves: _restore_stitch/_restore_fl),
   or knock out the two hygiene nits. The acquisition cluster is fully reviewed + fixed.
+
+## 2026-07-10 — B2.43: _refresh_fl_status closure → method (FL leaf, golden-covered)
+
+**Landed:** `TargetingWindow._refresh_fl_status` (was 14 L). Promoted `lbl_fl_status` (kept local, 8 uses).
+`[body-identity PROVED]`; 4 call sites rewired. open() 3,325→3,311; MAX_FN_LINES 3326→3312; subscripts 437
+(flat). Suite 796; golden 27.
+
+**Struggles / surprises:**
+- Clean leaf; only novelty was the promotion (lbl_fl_status not previously an instance attr). FL is present
+  in the golden session, so `_refresh_fl_status` runs on load → genuinely golden-covered (display-only).
+- Resumed the golden-covered `_apply_session` FL-restore chain. `_refresh_fl_status` is a dep of
+  `_apply_fl_loaded` and `_restore_fl`; converting it leaf-first unblocks those.
+
+**Risks / left open:**
+- **NEXT FL-chain leaves:** `_fl_lut` (6 L), `_make_overview` (9 L), then `_apply_fl_loaded` (has deps
+  `_rebuild_fl_rows`/`_refresh_fl_status`[done]/`_show_fl_image`), `_restore_fl` (deps `_apply_fl_loaded` +
+  `_refresh_fl_status`[done]). Convert deps before parents.
+- Two dual-review hygiene nits still open (latin-1 encoding; data/ gitignore negation) — cheap.
+- The coverage-golden P3 item (drive the scan-load with the fixture) is now UNBLOCKED but not yet built — a
+  larger increment; the scan-coverage fix is currently guarded by unit tests only.
+- Deletion of the pilot scan path: Herb decision (scan_path save/restore entanglement).

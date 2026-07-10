@@ -4250,6 +4250,22 @@ class TargetingWindow:
             self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
 
 
+    def _refresh_fl_status(self):
+        stack = self._state["fl"]["stack"]
+        if stack is None:
+            self._lbl_fl_status.setText("(no FL loaded)")
+            self._lbl_fl_status.setStyleSheet("color: gray;")
+            return
+        n, h, w = stack.shape
+        import os as _osfl
+        _fl_name = (self._state["fl"].get("orig_name")
+                    or _osfl.path.basename(self._state["fl"].get("path") or ""))
+        _fl_pfx = f"{_fl_name} — " if _fl_name else ""
+        self._lbl_fl_status.setText(f"FL loaded: {_fl_pfx}{n} channel(s), {h}×{w} "
+                              f"(rot {self._state['fl']['rot'] * 90}°)")
+        self._lbl_fl_status.setStyleSheet("color: black;")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5869,6 +5885,7 @@ class TargetingWindow:
         btn_rotate_fl.setEnabled(False)
         grp_fl_layout.addWidget(btn_rotate_fl)
         lbl_fl_status = QLabel("(no FL loaded)")
+        self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
         lbl_fl_status.setStyleSheet("color: gray;")
         lbl_fl_status.setWordWrap(True)
         grp_fl_layout.addWidget(lbl_fl_status)
@@ -5946,21 +5963,6 @@ class TargetingWindow:
                 _state["fl"]["channels"].append(_ch)
                 _gate_btn.clicked.connect(
                     (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
-
-        def _refresh_fl_status():
-            stack = _state["fl"]["stack"]
-            if stack is None:
-                lbl_fl_status.setText("(no FL loaded)")
-                lbl_fl_status.setStyleSheet("color: gray;")
-                return
-            n, h, w = stack.shape
-            import os as _osfl
-            _fl_name = (_state["fl"].get("orig_name")
-                        or _osfl.path.basename(_state["fl"].get("path") or ""))
-            _fl_pfx = f"{_fl_name} — " if _fl_name else ""
-            lbl_fl_status.setText(f"FL loaded: {_fl_pfx}{n} channel(s), {h}×{w} "
-                                  f"(rot {_state['fl']['rot'] * 90}°)")
-            lbl_fl_status.setStyleSheet("color: black;")
 
         def _make_overview(arr, max_side=5000):
             """A strided, display-only downsample of a big mosaic so the viewer
@@ -6047,7 +6049,7 @@ class TargetingWindow:
             btn_rotate_fl.setEnabled(True)
             btn_compute_readouts.setEnabled(True)
             _rebuild_fl_rows()
-            _refresh_fl_status()
+            self._refresh_fl_status()
             self._refresh_readouts_indicator()
             if announce:
                 if plane_peaks is not None:
@@ -6139,7 +6141,7 @@ class TargetingWindow:
                 _state["fl"]["stack"] = res
                 _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
                 _show_fl_image()
-                _refresh_fl_status()
+                self._refresh_fl_status()
                 self._log("Rotated FL 90°.")
 
             def _rotate_fl():
@@ -6357,7 +6359,7 @@ class TargetingWindow:
             tgl_fl.setEnabled(False); tgl_fl.blockSignals(False)
             for _c in (_state.get("mosaic_cells") or []):
                 _c.pop("fl", None)
-            _refresh_fl_status()
+            self._refresh_fl_status()
             self._refresh_readouts_indicator()
 
             # Clear corners
@@ -6756,7 +6758,7 @@ class TargetingWindow:
                                 _fl_r.channel_names):
                             _ch["name_w"].setText(_nm)
                         _state["fl"]["orig_name"] = _fl_r.orig_name
-                        _refresh_fl_status()
+                        self._refresh_fl_status()
                         self._log("  restored fluorescence image")
                 except Exception as _fe:
                     _logger.warning(f"[session] FL image apply skipped: {_fe}")
