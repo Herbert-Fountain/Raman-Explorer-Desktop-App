@@ -197,6 +197,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.6** (Phase B, `targeting_window.open()`): converted the 2 closures the
+  `_log` promotion unblocked — `_live_band_blanks` (re-bins placed blanks into the band plan for export)
+  and `_ensure_band_fill` (band-fill overlay cache) — now that their free vars are ⊆ `{_state, self}`.
+  Done via a script (delete-by-signature+indent-span, assert-1 call-site rewire) so no 66-line body was
+  hand-retyped. `open()` 6940→6828; ceiling ratcheted; subscripts 441. Dangling guard clean; golden 10/10;
+  suite 638. `{_state,self}` tier now empty — next needs promoting more shared locals (`_np`, `plot`, …).
 - 2026-07-09 — **Decomposition B2.5** (Phase B, `targeting_window.open()`): promoted the GUI status-line
   writer `_log` (the most-shared local — read by 63 closures, 188 calls) to a `TargetingWindow` method +
   `status_box`→`self._status_box`. The 188 call sites were rewired via a `tokenize`-driven pass (only exact

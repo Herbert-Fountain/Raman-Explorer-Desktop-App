@@ -112,7 +112,11 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     vars are `_state` + a few `open()` locals — these need the shared locals (widgets, ops-dicts, plot
     items) promoted to instance attributes before they can move. Rank them with the same `symtable`
     free-var analysis (fewest extra free vars first).
-  - [ ] **B2.5+ · The next tier — evidence (symtable scan, 2026-07-09, HEAD `08eea88`).** After B2.4,
+  - [~] **B2.5+ · The next tier — evidence (symtable scan, 2026-07-09, HEAD `08eea88`).**
+    **Status: B2.5 (promote `_log`) + B2.6 (convert the 2 closures it unblocked) DONE** — see the recommended
+    order below; item 1 (`_log`) is landed (188 call sites, tokenize-safe), and the 2 closures it made
+    `{_state,self}`-reducible (`_live_band_blanks`, `_ensure_band_fill`) are now methods. `open()` 6946→6828.
+    Items 2–4 (closure-chains, selective import strategy, mutable-local audit) remain. After B2.4,
     **197 closures remain** in `open()`. Ranked by *extra* free vars (beyond `_state`): the histogram is
     `{0:1, 1:45, 2:38, 3:26, 4:21, 5:19, 6:13, 7:10, 8:7, …}` — a long tail; the most-entangled read 24/28/30
     locals (`_run_cellpose_setup`, `_save_session`, `_on_run` — as B2 predicted, the *largest* closures are

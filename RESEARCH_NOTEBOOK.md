@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the 2 closures unblocked by the `_log` promotion (internal refactor; data unchanged)
+
+**Motivation.** The previous entry promoted the `_log` status-writer to a method, which removed `_log`
+from ~63 closures' free-variable sets. Two of those closures — `_live_band_blanks` and `_ensure_band_fill`
+— then read *only* `_state` and `self` (the latter because they call `self._log` / the already-promoted
+`self._ensure_band_field`), i.e. everything a method can satisfy. This entry converts them, realizing the
+first payoff of the `_log` promotion.
+
+**What was implemented.** Both became `TargetingWindow` methods. `_live_band_blanks(bp)` re-bins the
+currently-placed blank spots into the stored focal-band plan at export time (so blanks added after "Compute
+Bands" still export, with stable per-blank ids and an out-of-hull flag; on error it falls back to the
+compute-time snapshot). `_ensure_band_fill()` builds and caches the two-blue band-fill overlay. Bodies are
+unchanged except the mechanical `_state` → `self._state` rebind and the added `self` parameter; the nested
+`_from_snapshot()` helper inside `_live_band_blanks` stays nested (it closes over `bp`, not the instance).
+The 2 call sites were rewired to `self.…`. `open()` fell 6,940 → 6,828 lines.
+
+**Methodological decisions — the one acquisition-adjacent piece is preserved verbatim.** `_ensure_band_fill`
+is pure visualization (overlay colors) — no scientific effect. `_live_band_blanks` *is* acquisition-adjacent:
+it decides which blank background spots are written to each band's WITec point list (used later for
+background subtraction). Its computation is untouched — the same `registration.apply_similarity` →
+`focal_bands.band_index_field` → `bin_blanks_to_bands` pipeline with the same inputs, the same stable-id
+`blank_ids.synced` bookkeeping, and the same snapshot fallback on error. `self._state` is the identical
+`AppState` object, so the blank ids/sequence it writes back are stored exactly as before. No blank
+coordinate, band assignment, or export target changed.
+
+**Verification.** The closure deletion + call-site rewire were done by a script that removes each closure by
+its exact signature + indentation span and asserts each call site is rewired exactly once (no hand-retyped
+body to introduce a typo). `symtable` then confirmed the `{_state, self}`-reducible tier is empty (both
+converted) and the dangling-globals guard stayed clean. CI ceiling ratcheted 6,940 → 6,828, subscripts
+unchanged (441). Full suite green (**638 passed, 10 skipped**); the offscreen GUI golden matched all 10 on
+the real `Save_Session_21`.
+
 ## 2026-07-09 — Targeting window: the status-line writer `_log` promoted to a method (internal refactor; data unchanged)
 
 **Motivation.** After the `_state`-only closures were all converted (entries below), the next tier of

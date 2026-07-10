@@ -427,6 +427,118 @@ class TargetingWindow:
         sb = self._status_box.verticalScrollBar()
         sb.setValue(sb.maximum())
 
+    def _live_band_blanks(self, bp):
+        """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the
+        CURRENT placed blanks, re-binned into the stored band plan at call time so
+        blanks added AFTER Compute Bands are exported (the ``band_blanks``/
+        ``blank_stg`` in ``bp`` are only the compute-time snapshot). The stored plan
+        geometry (z0, n_raw_bins, transform, surface, tolerance, band_cells) does NOT
+        depend on the blank set, so re-binning keeps the blank band indices consistent
+        with the cells'.
+
+        ``blank_id`` is the STABLE per-blank id (``_state['blank_ids']``, kept parallel
+        to the placed blanks) so per-band exports never collide on a blank number even
+        when blanks are removed between exports; ``in_hull`` False marks a blank binned
+        by extrapolated Z (so export can warn). On any error it FALLS BACK to bp's
+        compute-time snapshot (never fewer blanks than the old snapshot-only path;
+        never raises into export)."""
+        import numpy as _np_lb
+        import blank_ids as _bid_lb
+        import focal_bands as _fbx_lb
+
+        def _from_snapshot():
+            _bb = bp.get("band_blanks") or {}
+            _stg = bp.get("blank_stg") or []
+            _sids = bp.get("blank_ids_snap") or []
+            out = {}
+            for _bidx, _poss in _bb.items():
+                lst = []
+                for _p in _poss:
+                    if 0 <= int(_p) < len(_stg):
+                        _x, _y = _stg[int(_p)]
+                        _id = _sids[int(_p)] if int(_p) < len(_sids) else int(_p) + 1
+                        lst.append((int(_id), float(_x), float(_y), True))
+                if lst:
+                    out[int(_bidx)] = lst
+            return out
+
+        _bpx = self._state.get("blank_px") or []
+        if not _bpx:
+            # No blanks currently placed (removed since compute) → export none.
+            return {}
+        try:
+            from registration import apply_similarity as _apsim_lb
+            _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+            _bpix = _np_lb.array([[bx / _fac, by / _fac] for bx, by in _bpx],
+                                 dtype=float)
+            _bstg = _apsim_lb(bp["transform"], _bpix)
+            _bb_idx, _bb_inh = _fbx_lb.band_index_field(
+                _bstg, bp["surface"], float(bp["tolerance_um"]),
+                float(bp["z0_um"]), int(bp["n_raw_bins"]))
+            # Stable id per position (self-healing any length drift vs blank_px).
+            _ids, _seq = _bid_lb.synced(self._state.get("blank_ids") or [], len(_bpx),
+                                        int(self._state.get("blank_seq", 0)))
+            self._state["blank_ids"] = _ids; self._state["blank_seq"] = _seq
+            _bb, _ = _fbx_lb.bin_blanks_to_bands(
+                _bb_idx, _bb_inh, bp.get("band_cells") or {})
+            _stgl = _bstg.tolist()
+            out = {}
+            for _bidx, _poss in _bb.items():
+                out[int(_bidx)] = [
+                    (int(_ids[_p]) if _p < len(_ids) else int(_p) + 1,
+                     float(_stgl[_p][0]), float(_stgl[_p][1]), bool(_bb_inh[_p]))
+                    for _p in _poss]
+            return out
+        except Exception as _lbe:
+            self._log(f"[bands] live blank re-bin failed ({_lbe}); using the "
+                 "compute-time blank snapshot instead.", color="orange")
+            return _from_snapshot()
+
+    def _ensure_band_fill(self):
+        """Build + cache the smoothed two-blue band FILL (dark = even band,
+        light = odd; collected bands greyed). This does the expensive bilinear
+        smoothing, so it is cached and only rebuilt when the plan or the
+        collected set changes — NOT on selection. Returns (rgba, (W, H))."""
+        cached = self._state.get("band_fill_rgba")
+        if cached is not None:
+            return cached
+        import numpy as _np_bo
+        from scipy.ndimage import zoom as _zoom
+        fld = self._ensure_band_field()
+        bp = self._state.get("band_plan")
+        if fld is None or bp is None:
+            return None
+        G = fld["G"]
+        idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
+        inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
+        in_band = _np_bo.isin(idx, _np_bo.array(
+            sorted(bp["band_cells"].keys()) or [-1]))
+        collected = self._state.get("bands_collected") or set()
+        exported = self._state.get("bands_exported") or set()
+        is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
+        is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
+                  & ~is_coll)
+        rgba = _np_bo.zeros((G, G, 4), dtype=_np_bo.uint8)
+        live = inh & in_band & ~is_coll & ~is_exp                     # remaining
+        _even = live & (idx % 2 == 0)
+        _odd = live & (idx % 2 == 1)
+        rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue
+        rgba[_even, 3] = 95
+        rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue
+        rgba[_odd, 3] = 95
+        _exp_m = inh & in_band & is_exp                              # exported
+        rgba[_exp_m, :3] = _np_bo.array([235, 160, 30], _np_bo.uint8)  # amber
+        rgba[_exp_m, 3] = 90
+        grey = inh & in_band & is_coll                               # complete
+        rgba[grey] = _np_bo.array([150, 150, 150, 55], dtype=_np_bo.uint8)
+        try:                                  # bilinear upscale -> smooth edges
+            rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
+        except Exception:
+            _logger.debug("bilinear upscale of band-fill overlay for smooth edges failed", exc_info=True)
+        cached = (rgba, (fld["W"], fld["H"]))
+        self._state["band_fill_rgba"] = cached
+        return cached
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3297,73 +3409,6 @@ class TargetingWindow:
             return True, (f"{plan.n_bands} bands · {note} · "
                           f"{len(plan.extrapolated_indices)} cells outside hull")
 
-        def _live_band_blanks(bp):
-            """Return ``{band_idx: [(blank_id, x_um, y_um, in_hull), ...]}`` for the
-            CURRENT placed blanks, re-binned into the stored band plan at call time so
-            blanks added AFTER Compute Bands are exported (the ``band_blanks``/
-            ``blank_stg`` in ``bp`` are only the compute-time snapshot). The stored plan
-            geometry (z0, n_raw_bins, transform, surface, tolerance, band_cells) does NOT
-            depend on the blank set, so re-binning keeps the blank band indices consistent
-            with the cells'.
-
-            ``blank_id`` is the STABLE per-blank id (``_state['blank_ids']``, kept parallel
-            to the placed blanks) so per-band exports never collide on a blank number even
-            when blanks are removed between exports; ``in_hull`` False marks a blank binned
-            by extrapolated Z (so export can warn). On any error it FALLS BACK to bp's
-            compute-time snapshot (never fewer blanks than the old snapshot-only path;
-            never raises into export)."""
-            import numpy as _np_lb
-            import blank_ids as _bid_lb
-            import focal_bands as _fbx_lb
-
-            def _from_snapshot():
-                _bb = bp.get("band_blanks") or {}
-                _stg = bp.get("blank_stg") or []
-                _sids = bp.get("blank_ids_snap") or []
-                out = {}
-                for _bidx, _poss in _bb.items():
-                    lst = []
-                    for _p in _poss:
-                        if 0 <= int(_p) < len(_stg):
-                            _x, _y = _stg[int(_p)]
-                            _id = _sids[int(_p)] if int(_p) < len(_sids) else int(_p) + 1
-                            lst.append((int(_id), float(_x), float(_y), True))
-                    if lst:
-                        out[int(_bidx)] = lst
-                return out
-
-            _bpx = _state.get("blank_px") or []
-            if not _bpx:
-                # No blanks currently placed (removed since compute) → export none.
-                return {}
-            try:
-                from registration import apply_similarity as _apsim_lb
-                _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-                _bpix = _np_lb.array([[bx / _fac, by / _fac] for bx, by in _bpx],
-                                     dtype=float)
-                _bstg = _apsim_lb(bp["transform"], _bpix)
-                _bb_idx, _bb_inh = _fbx_lb.band_index_field(
-                    _bstg, bp["surface"], float(bp["tolerance_um"]),
-                    float(bp["z0_um"]), int(bp["n_raw_bins"]))
-                # Stable id per position (self-healing any length drift vs blank_px).
-                _ids, _seq = _bid_lb.synced(_state.get("blank_ids") or [], len(_bpx),
-                                            int(_state.get("blank_seq", 0)))
-                _state["blank_ids"] = _ids; _state["blank_seq"] = _seq
-                _bb, _ = _fbx_lb.bin_blanks_to_bands(
-                    _bb_idx, _bb_inh, bp.get("band_cells") or {})
-                _stgl = _bstg.tolist()
-                out = {}
-                for _bidx, _poss in _bb.items():
-                    out[int(_bidx)] = [
-                        (int(_ids[_p]) if _p < len(_ids) else int(_p) + 1,
-                         float(_stgl[_p][0]), float(_stgl[_p][1]), bool(_bb_inh[_p]))
-                        for _p in _poss]
-                return out
-            except Exception as _lbe:
-                self._log(f"[bands] live blank re-bin failed ({_lbe}); using the "
-                     "compute-time blank snapshot instead.", color="orange")
-                return _from_snapshot()
-
         def _export_one_band(band_idx):
             """Write band `band_idx`'s cells as a WITec point-list CSV next to the
             Output CSV. Each cell expands to its sample points named
@@ -3410,7 +3455,7 @@ class TargetingWindow:
             # points → enables background subtraction. Re-binned LIVE from the current
             # placed blanks (_live_band_blanks), NOT bp's compute-time snapshot, so
             # blanks added AFTER Compute Bands are included in the export.
-            _band_blanks = _live_band_blanks(bp).get(int(band_idx), [])
+            _band_blanks = self._live_band_blanks(bp).get(int(band_idx), [])
             _nbk = 0; _n_out = 0
             for (_bid_, _bx, _by, _inh) in _band_blanks:
                 tgts.append(_TP(name=f"blank_{int(_bid_):03d}",
@@ -6350,51 +6395,6 @@ class TargetingWindow:
             [200, 180, 0], [120, 120, 120],
         ], dtype=_np.uint8)
 
-        def _ensure_band_fill():
-            """Build + cache the smoothed two-blue band FILL (dark = even band,
-            light = odd; collected bands greyed). This does the expensive bilinear
-            smoothing, so it is cached and only rebuilt when the plan or the
-            collected set changes — NOT on selection. Returns (rgba, (W, H))."""
-            cached = _state.get("band_fill_rgba")
-            if cached is not None:
-                return cached
-            import numpy as _np_bo
-            from scipy.ndimage import zoom as _zoom
-            fld = self._ensure_band_field()
-            bp = _state.get("band_plan")
-            if fld is None or bp is None:
-                return None
-            G = fld["G"]
-            idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
-            inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
-            in_band = _np_bo.isin(idx, _np_bo.array(
-                sorted(bp["band_cells"].keys()) or [-1]))
-            collected = _state.get("bands_collected") or set()
-            exported = _state.get("bands_exported") or set()
-            is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
-            is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
-                      & ~is_coll)
-            rgba = _np_bo.zeros((G, G, 4), dtype=_np_bo.uint8)
-            live = inh & in_band & ~is_coll & ~is_exp                     # remaining
-            _even = live & (idx % 2 == 0)
-            _odd = live & (idx % 2 == 1)
-            rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue
-            rgba[_even, 3] = 95
-            rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue
-            rgba[_odd, 3] = 95
-            _exp_m = inh & in_band & is_exp                              # exported
-            rgba[_exp_m, :3] = _np_bo.array([235, 160, 30], _np_bo.uint8)  # amber
-            rgba[_exp_m, 3] = 90
-            grey = inh & in_band & is_coll                               # complete
-            rgba[grey] = _np_bo.array([150, 150, 150, 55], dtype=_np_bo.uint8)
-            try:                                  # bilinear upscale -> smooth edges
-                rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
-            except Exception:
-                _logger.debug("bilinear upscale of band-fill overlay for smooth edges failed", exc_info=True)
-            cached = (rgba, (fld["W"], fld["H"]))
-            _state["band_fill_rgba"] = cached
-            return cached
-
         def _update_band_sel_edge():
             """Draw the selected band's boundary as a smooth thick outline (vector,
             antialiased). Fast — recomputed per selection; cleared when nothing is
@@ -6426,7 +6426,7 @@ class TargetingWindow:
                 _band_overlay_item.setVisible(False)
                 _band_sel_edge_item.setData([], [])
                 return
-            _fill = _ensure_band_fill()
+            _fill = self._ensure_band_fill()
             if _fill is None:
                 _band_overlay_item.setVisible(False)
                 _band_sel_edge_item.setData([], [])
