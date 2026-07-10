@@ -71,10 +71,19 @@ def _band_plan_fingerprint(bp):
             return round(float(x), 4)
         except Exception:
             return None
-    band_cells = bp.get("band_cells") or {}
-    cell_band = bp.get("cell_band") or {}
-    cell_group = bp.get("cell_group") or {}
-    band_blanks = bp.get("band_blanks") or {}
+    import hashlib
+
+    def _h(obj):
+        return hashlib.sha256(repr(obj).encode("utf-8")).hexdigest()
+    # Canonical (sorted) forms of the per-cell dicts. These grow O(n_cells), so we HASH them rather
+    # than embed them — the golden then stays small + scalable to 10-100x cells (the earlier version
+    # inlined all ~5k cell ids → ~600 KB). Human-readable scalars + per-band COUNTS + a small sample
+    # are kept so a drift diff is still legible before you reach for the hashes.
+    band_cells = {str(k): sorted(int(c) for c in v) for k, v in sorted((bp.get("band_cells") or {}).items())}
+    cell_band = {str(k): int(v) for k, v in sorted((bp.get("cell_band") or {}).items())}
+    cell_group = {str(k): str(v) for k, v in sorted((bp.get("cell_group") or {}).items())}
+    band_blanks = {str(k): sorted(int(p) for p in v) for k, v in sorted((bp.get("band_blanks") or {}).items())}
+    cell_ids = sorted(int(c) for c in (bp.get("cell_ids") or []))
     plan = bp.get("plan")
     try:
         import numpy as _np
@@ -88,18 +97,24 @@ def _band_plan_fingerprint(bp):
         "n_raw_bins": int(bp.get("n_raw_bins", -1)),
         "tolerance_um": rnd(bp.get("tolerance_um")),
         "z0_um": rnd(bp.get("z0_um")),
-        "band_cells": {str(k): sorted(int(c) for c in v) for k, v in sorted(band_cells.items())},
-        "cell_band": {str(k): int(v) for k, v in sorted(cell_band.items())},
-        "cell_ids": sorted(int(c) for c in (bp.get("cell_ids") or [])),
         "n_cells": len(bp.get("cells") or []),
-        "cell_group": {str(k): str(v) for k, v in sorted(cell_group.items())},
-        "band_blanks": {str(k): sorted(int(p) for p in v) for k, v in sorted(band_blanks.items())},
         "blank_stg_n": len(bp.get("blank_stg") or []),
         "blank_ids_snap": [int(x) for x in (bp.get("blank_ids_snap") or [])],
         "plan_n_bands": (int(plan.n_bands) if plan is not None else None),
         "plan_extrapolated": (sorted(int(i) for i in plan.extrapolated_indices)
                               if plan is not None else None),
         "transform_sig": tsig,
+        # small, human-readable: per-band cell/blank COUNTS + n cell-group tags + a 5-entry sample
+        "band_cell_counts": {k: len(v) for k, v in band_cells.items()},
+        "band_blank_counts": {k: len(v) for k, v in band_blanks.items()},
+        "n_cell_group": len(cell_group),
+        "cell_band_sample": dict(list(cell_band.items())[:5]),
+        # hashes pin the FULL per-cell assignment content (O(1) size, scales to any n_cells)
+        "band_cells_sha256": _h(band_cells),
+        "cell_band_sha256": _h(cell_band),
+        "cell_ids_sha256": _h(cell_ids),
+        "cell_group_sha256": _h(cell_group),
+        "band_blanks_sha256": _h(band_blanks),
     }
 
 
@@ -136,8 +151,10 @@ def _scenario_compute_bands(objs, out_dir, settle_ms, cap):
 
 def _export_fingerprint(summary, csv_path, point_list_path):
     """Deterministic summary of a gated WITec point-list export: the human-readable summary string
-    plus a hash of the written point list (headerless CSV -> ALL rows hashed, sorted so order doesn't
-    matter). The full coordinates are pinned via the hash, keeping the golden small."""
+    plus hashes of the written point list (headerless CSV, ALL rows). Both a SORTED-rows hash (catches
+    any coordinate change) and an ORDER-sensitive hash (catches a reordering — a WITec list's row order
+    IS the stage-visit sequence + blank interleave, which matters for background-subtraction timing).
+    The full coordinates are pinned via the hashes, keeping the golden small."""
     import hashlib
     import csv as _csv
     fp = {"summary": summary, "point_list_path": os.path.basename(point_list_path or "")}
@@ -157,11 +174,12 @@ def _export_fingerprint(summary, csv_path, point_list_path):
             except Exception:
                 out.append(str(v))
         return tuple(out)
-    normed = sorted(_norm(r) for r in rows)
+    normed = [_norm(r) for r in rows]
     fp["csv"] = {
         "n_points": len(rows),
         "n_cols": (len(rows[0]) if rows else 0),
-        "rows_sha256": hashlib.sha256(repr(normed).encode("utf-8")).hexdigest(),
+        "sorted_sha256": hashlib.sha256(repr(sorted(normed)).encode("utf-8")).hexdigest(),
+        "order_sha256": hashlib.sha256(repr(normed).encode("utf-8")).hexdigest(),
         "first5": [list(r) for r in rows[:5]],
         "last5": [list(r) for r in rows[-5:]],
     }

@@ -81,3 +81,14 @@ Real findings (all TEST-GUARD quality/completeness, to fix as their own incremen
    below)") — it's now a method above open(), not a nested closure below. Fold into a nearby commit.
 
 Disagreements: none — the reviews are complementary (correctness vs guard-completeness) and consistent.
+
+## 2026-07-10 — Review-follow-up increments
+- **[#1 + #4 DONE]** Added the `export_bands` GUI scenario/golden guarding `_export_one_band` (per-band WITec
+  export) with dual sorted+order hashes; fixed the stale `_update_dot_sizes` comment. Suite 638, golden 16.
+- **[#2 + #3 DONE, this increment]** Hardened the fingerprints: `_export_fingerprint` now emits BOTH
+  `sorted_sha256` and `order_sha256` (was sorted-only — a reorder was invisible); `_band_plan_fingerprint`
+  now HASHES the per-cell dicts (`band_cells`/`cell_band`/`cell_ids`/`cell_group`/`band_blanks`) instead of
+  embedding them (keeps scalars + per-band COUNTS + a 5-entry sample readable) — `band_compute_fingerprint.json`
+  was ~600 KB/16k lines (all ~5k cell ids inlined) and won't scale to 52k–527k cells. Re-blessed the
+  compute_bands / export_gated / run_pipeline goldens; the underlying app output is unchanged (format-only),
+  equivalence already proven earlier. All 4 dual-review findings now resolved.

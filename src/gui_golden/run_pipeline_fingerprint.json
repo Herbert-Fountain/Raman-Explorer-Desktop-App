@@ -56,7 +56,8 @@
     ],
     "n_cols": 3,
     "n_points": 5324,
-    "rows_sha256": "daf4103ad16c0a1b27db41fc8ebda097e8f81a9b92d034c6fe9ae172251a437a"
+    "order_sha256": "afed467845ed9ce11f62f4aedc83aa4c54e7596b6f8f810b2705b3264be09485",
+    "sorted_sha256": "daf4103ad16c0a1b27db41fc8ebda097e8f81a9b92d034c6fe9ae172251a437a"
   },
   "point_list_path": "run_pipeline_point_list.csv",
   "summary": null

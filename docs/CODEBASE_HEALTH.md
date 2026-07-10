@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Dual-review follow-up: hardened the acquisition fingerprints (findings #2 + #3 → all 4
+  resolved).** `_export_fingerprint` now emits BOTH a sorted-rows SHA and an order-sensitive SHA (a WITec
+  list's row order = stage-visit sequence + blank interleave; previously a reorder was invisible).
+  `_band_plan_fingerprint` now HASHES the per-cell dicts (`band_cells`/`cell_band`/`cell_ids`/`cell_group`/
+  `band_blanks`) instead of inlining ~5k cell ids — `band_compute_fingerprint.json` was ~600 KB/16k lines
+  and wouldn't scale to 52k–527k cells; kept scalars + per-band counts + a sample readable. Re-blessed the
+  compute_bands/export_gated/run_pipeline goldens (format-only; app output unchanged, equivalence already
+  proven). Golden + suite green.
 - 2026-07-10 — **Dual-review follow-up: guarded `_export_one_band`.** STEP-6 review of B2.7–B2.13 (senior
   dev + data scientist, both confirming body-identity; synthesis in SESSION_LOG) found the per-band WITec
   export had no forward golden. Added an `export_bands` scenario (Compute Bands → export every band → pin

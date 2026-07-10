@@ -13,6 +13,29 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Hardened the acquisition-output fingerprints (dual-review findings #2 + #3)
+
+**What + why (verification methodology, no data change).** Two remaining dual-review findings about the
+permanent goldens that pin the acquisition/band outputs: (#2) the export fingerprints hashed only the
+*sorted* point list, so a future change that kept the same coordinates but reordered them — and a WITec
+list's row order IS the stage-visit sequence and blank interleave, which affects background-subtraction
+timing — would have gone unnoticed; (#3) the band-plan fingerprint inlined the full per-cell dicts
+(`band_cells`, `cell_band`, ~5,000 cell ids), making `band_compute_fingerprint.json` ~600 KB / 16k lines and
+un-scalable to the 52k–527k cells this project targets. Fixed both: `_export_fingerprint` now records BOTH a
+sorted-rows SHA (catches any coordinate change) and an order-sensitive SHA (catches a reordering);
+`_band_plan_fingerprint` now HASHES the per-cell dicts (keeping the scalars, per-band counts, and a small
+sample human-readable) — the golden dropped to ~1.9 KB and scales O(1) in cell count.
+
+**Methodological decision.** This is a *guard-quality* change only — no acquisition coordinate, band
+assignment, or gated-cell selection changed; the underlying app output is identical (the band/export
+equivalence was already proven byte-for-byte earlier). The re-blessed goldens capture the same scientific
+content in a scalable, order-sensitive form. This strengthens the reproducibility guarantee for the paper's
+acquisition-targeting pipeline (the exported point list is now pinned including its acquisition order).
+
+**Verification.** Re-blessed the compute_bands / export_gated / run_pipeline goldens, then re-ran the full
+GUI golden WITHOUT bless to confirm they still guard; full suite green. Test-infrastructure change only —
+no `open()` or subscript delta.
+
 ## 2026-07-10 — Guarded the per-band WITec export (`_export_one_band`) — dual-review follow-up
 
 **Motivation.** A two-persona review of the B2.7–B2.13 decomposition (senior dev + data scientist; logged in
