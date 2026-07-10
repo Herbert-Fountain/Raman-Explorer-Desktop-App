@@ -97,6 +97,11 @@ def _rendered_export_bands(tmp_path_factory):
     return _capture(tmp_path_factory, "export_bands", ["targeting_export_bands"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_save_session(tmp_path_factory):
+    return _capture(tmp_path_factory, "save_session", ["targeting_save_session"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -227,3 +232,13 @@ def test_scenario_run_pipeline_fingerprint(_rendered_run_pipeline):
 # AND order-sensitive hash. Closes the B2.10 unguarded-acquisition-writer gap flagged in dual review. ---
 def test_scenario_export_bands_fingerprint(_rendered_export_bands):
     _assert_json_golden(_rendered_export_bands, "export_bands_fingerprint")
+
+
+# --- interaction golden: Save Session (guards _save_session, converted to a method in B2.17). Drives
+# the real save entry point and pins the `data` dict it assembles — every acquisition parameter read
+# off a widget into the manifest, plus the exact artifact selection. The write is intercepted (a real
+# save is a 1.65 GB zip; session_io's writer is tested separately). PCA-bearing caches are excluded
+# because PC1/PC2 are not bit-reproducible run-to-run (measured: up to 6.2e-15 absolute); the stable
+# columns of results_snapshot are still pinned. See _save_session_fingerprint. ---
+def test_scenario_save_session_fingerprint(_rendered_save_session):
+    _assert_json_golden(_rendered_save_session, "save_session_fingerprint")

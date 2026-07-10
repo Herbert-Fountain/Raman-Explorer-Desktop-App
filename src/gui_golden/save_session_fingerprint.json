@@ -1,0 +1,656 @@
+{
+  "artifacts": {
+    "band_results": {
+      "__dataclass__": "MergedResult",
+      "cell_ids": {
+        "dtype": "int64",
+        "sha256": "9358b0c7e0e895ed7c14b36a48bb3930",
+        "shape": [
+          2051
+        ]
+      },
+      "groups": {},
+      "n_blanks": 0,
+      "n_duplicates": 0,
+      "point_spectra": {
+        "n": 2051,
+        "sha256": "a02000621c5572634c7ddb16fc703cb7"
+      },
+      "spectra": {
+        "dtype": "float64",
+        "sha256": "6abb75baae716dca40c2efb3196f4cb0",
+        "shape": [
+          2051,
+          1024
+        ]
+      },
+      "wavenumbers": {
+        "dtype": "float64",
+        "sha256": "e616ebb62ad5994b6fe8bc444afc1251",
+        "shape": [
+          1024
+        ]
+      }
+    },
+    "bf_path": "<present>",
+    "bf_stored": "bright_field.tif",
+    "blank_ids": {
+      "n": 40,
+      "sha256": "c0965eb00233f658aff56f7396cd4a7f"
+    },
+    "blank_px": {
+      "n": 40,
+      "sha256": "e09176ddf090f49235a48bd98a8327d4"
+    },
+    "blank_seq": 40,
+    "exclusions_log_path": "<present>",
+    "fl_path": "<present>",
+    "fl_stored": "fluorescence.tif",
+    "gates": {
+      "0": {
+        "groups": [
+          {
+            "exclude": false,
+            "limit": 0,
+            "name": "negative",
+            "target": false
+          },
+          {
+            "exclude": false,
+            "limit": 0,
+            "name": "positive",
+            "target": false
+          }
+        ],
+        "thresholds": [
+          22873.883482927064
+        ]
+      }
+    },
+    "include_polys": [
+      {
+        "n": 136,
+        "sha256": "fd272fde821fdf1cf07d7cac1365355b"
+      }
+    ],
+    "labels": {
+      "dtype": "int32",
+      "sha256": "7ded9c04d2f9937a636e223860a09d16",
+      "shape": [
+        13294,
+        14375
+      ]
+    },
+    "layer_display": {
+      "cell_centroids": {
+        "color": [
+          0,
+          220,
+          0
+        ],
+        "opacity": 1.0,
+        "size": 6,
+        "visible": true
+      },
+      "cell_fills": {
+        "opacity": 1.0,
+        "visible": true
+      },
+      "cell_outlines": {
+        "color": [
+          255,
+          255,
+          0
+        ],
+        "opacity": 1.0,
+        "thickness": 1.0,
+        "visible": true
+      },
+      "excluded_cells": {
+        "visible": true
+      },
+      "nucleus_overlay": {
+        "color": [
+          200,
+          0,
+          200
+        ],
+        "opacity": 1.0,
+        "thickness": 1.5,
+        "visible": true
+      },
+      "raman_points": {
+        "color_cytoplasm": [
+          0,
+          221,
+          241
+        ],
+        "color_nuclear": [
+          230,
+          30,
+          230
+        ],
+        "size": 12,
+        "visible": true
+      }
+    },
+    "mosaic_cells_csv": {
+      "len": 4218228,
+      "sha256": "4434db4cbb039965e677850447e0afc8"
+    },
+    "nucleus_cell_status": null,
+    "nucleus_manual_mask": null,
+    "nucleus_mask": {
+      "dtype": "bool",
+      "sha256": "7f9352b307b11b4e85694dbbc4a3e565",
+      "shape": [
+        13294,
+        14375
+      ]
+    },
+    "point_list_path": "<present>",
+    "region_polys": [
+      [
+        [
+          4509.699370356768,
+          10181.085601442646
+        ],
+        [
+          4636.261743355301,
+          10037.64824537764
+        ],
+        [
+          4897.823980885604,
+          9999.679533478082
+        ],
+        [
+          5015.948862350902,
+          10244.366787941912
+        ],
+        [
+          5007.511370817667,
+          10531.241500071923
+        ],
+        [
+          4771.261607887071,
+          10640.928890003985
+        ],
+        [
+          4560.324319556181,
+          10581.866449271336
+        ]
+      ],
+      [
+        [
+          9011.054994778015,
+          5234.405887857355
+        ],
+        [
+          9133.321779014017,
+          5028.080689459101
+        ],
+        [
+          9446.630413618772,
+          5089.214081577103
+        ],
+        [
+          9484.838783692523,
+          5540.07284844736
+        ],
+        [
+          9163.888475073018,
+          5631.772936624361
+        ]
+      ],
+      [
+        [
+          12655.274983020383,
+          8785.955865598902
+        ],
+        [
+          12877.830890534218,
+          8629.226353265214
+        ],
+        [
+          13103.521388294728,
+          8854.916851025724
+        ],
+        [
+          13094.11761755471,
+          9158.972104953078
+        ],
+        [
+          12758.71646116062,
+          9090.011119526256
+        ]
+      ],
+      [
+        [
+          12874.696300287547,
+          7585.407801122859
+        ],
+        [
+          12978.137778427781,
+          7519.581405942711
+        ],
+        [
+          13097.252207801384,
+          7629.292064576292
+        ],
+        [
+          13072.175485827993,
+          7795.42534765
+        ],
+        [
+          12949.926466207718,
+          7795.42534765
+        ]
+      ],
+      [
+        [
+          10164.305724871263,
+          1221.343004208956
+        ],
+        [
+          10250.48045372427,
+          1181.749209871088
+        ],
+        [
+          10341.313276028792,
+          1249.291564918039
+        ],
+        [
+          10352.958509657576,
+          1407.666742269511
+        ],
+        [
+          10217.873799563673,
+          1377.389134834671
+        ]
+      ],
+      [
+        [
+          2237.84501569011,
+          5105.291702468843
+        ],
+        [
+          2231.575835196763,
+          4726.006282621319
+        ],
+        [
+          2369.497806050408,
+          4600.622672754369
+        ],
+        [
+          2720.571913677869,
+          4863.928253474964
+        ],
+        [
+          2789.532899104691,
+          5205.598590362403
+        ],
+        [
+          2563.842401344181,
+          5378.00105392946
+        ],
+        [
+          2256.652557170153,
+          5283.963346529247
+        ]
+      ],
+      [
+        [
+          2444.727971970578,
+          4211.933482166823
+        ],
+        [
+          2538.765679370791,
+          3939.224130706206
+        ],
+        [
+          2723.706503924543,
+          3973.704623419617
+        ],
+        [
+          2792.667489351365,
+          4387.470535980553
+        ],
+        [
+          2623.399616030983,
+          4503.450375107483
+        ]
+      ],
+      [
+        [
+          2980.74290415179,
+          4271.490696853624
+        ],
+        [
+          3128.068645745457,
+          4186.856760193433
+        ],
+        [
+          3247.183075119059,
+          4443.893160420681
+        ],
+        [
+          3084.184382292024,
+          4550.469228807588
+        ]
+      ],
+      [
+        [
+          2525.54179640109,
+          11732.869962915343
+        ],
+        [
+          2938.978881529639,
+          11386.93281005268
+        ],
+        [
+          3095.072474894499,
+          11475.526471151654
+        ],
+        [
+          3095.072474894499,
+          11707.557488315635
+        ],
+        [
+          2808.197762764486,
+          11935.369759713
+        ],
+        [
+          2517.104304867854,
+          11918.494776646528
+        ]
+      ],
+      [
+        [
+          12608.1521378182,
+          11250.181174001158
+        ],
+        [
+          12714.728206205109,
+          11149.874286107597
+        ],
+        [
+          12968.630016185683,
+          11275.257895974548
+        ],
+        [
+          12852.650177058755,
+          11438.256588801583
+        ],
+        [
+          12614.421318311548,
+          11403.776096088171
+        ]
+      ]
+    ],
+    "results_emb_path": "<present>",
+    "scale_bar": {
+      "angle": 0.0,
+      "font_size": 12,
+      "length_um": 50.0,
+      "pos": [
+        7187.5,
+        6647.0
+      ],
+      "thickness": 6,
+      "visible": true
+    },
+    "scan_path": "<absent>",
+    "stitch_plan": null,
+    "zip_path": "<present>"
+  },
+  "data_keys": [
+    "band_results",
+    "bf_path",
+    "bf_stored",
+    "blank_ids",
+    "blank_px",
+    "blank_seq",
+    "exclusions_log_path",
+    "fl_path",
+    "fl_stored",
+    "gates",
+    "include_polys",
+    "labels",
+    "layer_display",
+    "manifest",
+    "mosaic_cells_csv",
+    "nucleus_cell_status",
+    "nucleus_manual_mask",
+    "nucleus_mask",
+    "point_list_path",
+    "region_polys",
+    "results_csv",
+    "results_emb_path",
+    "results_snapshot",
+    "scale_bar",
+    "scan_path",
+    "stitch_plan",
+    "zip_path"
+  ],
+  "manifest": {
+    "acq_accumulations": 5,
+    "acq_integration_s": 1.0,
+    "acq_objective": "50\u00d7",
+    "app": "raman_cell_explorer.targeting_setup",
+    "avg_cell_diam_px": null,
+    "blanks": 40,
+    "bright_field": {
+      "sha256": null,
+      "shape": [
+        13294,
+        14375
+      ],
+      "stored_as": "bright_field.tif"
+    },
+    "display": {
+      "ask_results": [
+        {
+          "delta": {
+            "n": 668,
+            "sha256": "14d0fb95c4766aff5552f47dd92f31e5"
+          },
+          "fdr_sig": {
+            "n": 668,
+            "sha256": "0003d26e7edc936eabf11dbad2062182"
+          },
+          "fwer_sig": {
+            "n": 668,
+            "sha256": "d9b420e4bc6e5d4f6b0fe99aae067e77"
+          },
+          "group_a": "Dead",
+          "group_b": "Live",
+          "p_raw": {
+            "n": 668,
+            "sha256": "718a97f41da2bf3b27ede275ed9de965"
+          },
+          "params": {
+            "alpha": 0.05,
+            "correction": "fwer",
+            "fwer_threshold": 0.01282817053,
+            "git_commit": "d1e4327",
+            "n_a": 102,
+            "n_b": 1319,
+            "n_perm": 10000,
+            "saved_at": "2026-07-05T15:55:22",
+            "test": "two-tailed permutation (without replacement); delta=mean_B-mean_A; empirical (count+1)/(N+1) p; corrections max-stat FWER / permutation-FDR; CO-PRIMARY preprocessed + raw"
+          },
+          "raw": {
+            "delta": {
+              "n": 668,
+              "sha256": "daa356e0093a5bf7f9596a7f00e53ca3"
+            },
+            "fdr_sig": {
+              "n": 668,
+              "sha256": "8a5b493cdfff7165a633493908b8f753"
+            },
+            "fwer_sig": {
+              "n": 668,
+              "sha256": "f5698b420a69fb86163d3fb9c647681a"
+            },
+            "fwer_threshold": 41.638304801893,
+            "n_a": 102,
+            "n_b": 1319,
+            "p_raw": {
+              "n": 668,
+              "sha256": "4b2ed75afd484c1a3a6c22e43f8ee0d0"
+            },
+            "wavenumbers": {
+              "n": 668,
+              "sha256": "76dfe0e9f7a4b42d38e324c34722f6ea"
+            }
+          },
+          "template": "compare",
+          "wavenumbers": {
+            "n": 668,
+            "sha256": "76dfe0e9f7a4b42d38e324c34722f6ea"
+          }
+        }
+      ],
+      "band_audit": [],
+      "band_npts": {
+        "11": 3,
+        "12": 1,
+        "13": 1,
+        "15": 3,
+        "9": 4
+      },
+      "band_results_npz": null,
+      "band_timestamps": {
+        "11": "2026-07-05T14:03:01",
+        "12": "2026-07-05T19:19:40",
+        "13": "2026-07-05T11:03:22",
+        "15": "2026-07-05T10:01:56",
+        "4": "2026-07-05T08:00:09",
+        "9": "2026-07-05T16:55:47"
+      },
+      "bands_collected": [
+        4,
+        9,
+        11,
+        12,
+        13,
+        15
+      ],
+      "bands_exported": [
+        4,
+        9,
+        11,
+        12,
+        13,
+        15
+      ],
+      "bc": {
+        "bf": [
+          0,
+          0
+        ],
+        "fl": [
+          -30,
+          73
+        ]
+      },
+      "bf_visible": true,
+      "fl_color": "blue",
+      "fl_opacity": 38,
+      "fl_visible": true,
+      "flatfield": true,
+      "flatfield_method": "local",
+      "focal_band_tolerance_um": 2.0,
+      "focal_bands_computed": true,
+      "group_stats_result": null,
+      "measured_ids": {
+        "n": 2051,
+        "sha256": "acfd225dc8891f7b85b4a224c5101daf"
+      },
+      "sample_pts_cache": {
+        "n_values": {
+          "5": {
+            "n": 5278,
+            "sha256": "fa360a6dc49eb2000767c88e8246745c"
+          }
+        },
+        "sig": "d36c524af3a5f395a703f02b543a6dc2c2a834b0"
+      },
+      "show_bands": false,
+      "subtract_background": false,
+      "view_flip_h": true,
+      "view_flip_v": false,
+      "view_rot": 270
+    },
+    "fluorescence": {
+      "channel_names": [
+        "Live&Dead"
+      ],
+      "rot": 0,
+      "sha256": null,
+      "shape": [
+        1,
+        13294,
+        14375
+      ],
+      "stored_as": "fluorescence.tif"
+    },
+    "focal_tile_um": 0,
+    "landmarks": {
+      "n": 40,
+      "sha256": "9755a5feb2317203f3f4fa67a3fb72a4"
+    },
+    "laser_power_mw": 20.0,
+    "output_csv": "output/point_list.csv",
+    "pixel_size_um": 0.363,
+    "points_per_cell": 5,
+    "roi_source": "polygon",
+    "scan": null,
+    "schema_version": 3
+  },
+  "results_snapshot_stable": {
+    "area": {
+      "dtype": "float64",
+      "sha256": "0274b1db3d9521c1aa82c22a0adc51d3",
+      "shape": [
+        2044
+      ]
+    },
+    "area_label": "Cell Area (\u00b5m\u00b2)",
+    "band_a": {
+      "dtype": "float64",
+      "sha256": "d960b00024f4ae317a4343d6cf1619a8",
+      "shape": [
+        2044
+      ]
+    },
+    "band_b": {
+      "dtype": "float64",
+      "sha256": "ec648acaf9f2af42b0d3c8e20beb53a7",
+      "shape": [
+        2044
+      ]
+    },
+    "cluster_kmeans3": {
+      "dtype": "int32",
+      "sha256": "ffd92618018b9920f55aa70fc5d9b47d",
+      "shape": [
+        2044
+      ]
+    },
+    "group": {
+      "dtype": "object",
+      "sha256": "050a650bca8d0cc733dc973512a99ecc",
+      "shape": [
+        2044
+      ]
+    },
+    "ids": {
+      "dtype": "int64",
+      "sha256": "5fd6789df66378ecb2e3f4b25c30ec5b",
+      "shape": [
+        2044
+      ]
+    }
+  }
+}

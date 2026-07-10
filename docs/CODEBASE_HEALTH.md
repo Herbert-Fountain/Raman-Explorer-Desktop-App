@@ -194,6 +194,13 @@ significant wavenumbers with no error and no log.
   that produced the bundled `band_results.npz`.** *(S · high for the paper)* The manifest today has `app`,
   `created`, `schema_version` — nothing that says *which build* and *which preprocessing* produced the
   spectra in the bundle. This is the gap that matters when writing the methods section.
+- [ ] **Make the Results PCA bit-reproducible** *(S · medium)* — measured 2026-07-10: running identical
+  code on identical input moves PC1/PC2 by up to **6.2e-15 absolute** (threaded/randomized SVD), so the
+  `pca`/`pca_var` arrays stored in a session's `results.npz` / `results.csv` are not exactly reproducible.
+  `cluster_kmeans3`, `band_a`, `band_b`, `area` and `ids` ARE bit-identical, and no statistical test
+  consumes the PC scores, so this is a reproducibility-claim issue rather than a correctness one. Fix by
+  pinning the solver (`svd_solver`, `random_state`) and constraining BLAS threads for that call. Until
+  then the `save_session` golden excludes the PCA-bearing caches — see `_save_session_fingerprint`.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -233,6 +240,21 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Decomposition B2.17** (Phase B): converted `_save_session` (274 L, the largest remaining
+  closure and the one that assembles the session **manifest** — pixel size, laser power, integration time,
+  accumulations, objective, points/cell, blanks, focal tile). +11 promotions; `_SESSION_SCHEMA_VERSION`
+  lifted to module scope. **Proved output-identical**, not just body-identical: a driver boots the real app
+  offscreen, loads the real session, answers the file dialog, drives the real Save entry point and captures
+  the `data` dict handed to `session_io.write_session_zip`; run against a `git worktree` at the pre-change
+  commit and against the converted tree. **Surprise:** the fingerprints differed — so I ran the *unchanged*
+  tree twice as a control and got the SAME differing fields. Nothing attributable to the refactor; the
+  difference is `pca`/`pca_var` only, ≤6.2e-15 absolute (threaded/randomized SVD). `cluster_kmeans3`,
+  `band_a`, `band_b`, `area`, `ids` are bit-identical. New permanent `save_session` golden scenario
+  (blessed, re-run twice unblessed to confirm it guards and does not flake). **Mutation-tested:** binding
+  `self._accum_spin` to the wrong widget passes the dangling-globals AND `self._x` guards — the attribute
+  exists, it is merely wrong — and fails only the new golden. `open()` 5283→5019 (7279→5019 since audit);
+  subscripts 437; suite 673 passed; golden 16→17 passed.
 
 - 2026-07-10 — **Decomposition B2.16** (Phase B): converted the three leaf closures of the `_save_session`
   cluster — `_sessions_dir`, `_write_session_zip`, `_show_loading`. Every widget they read was already an

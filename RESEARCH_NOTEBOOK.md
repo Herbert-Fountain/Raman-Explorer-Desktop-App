@@ -13,6 +13,66 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Session save promoted to a method, proved output-identical; and PCA turns out not to be bit-reproducible
+
+**What.** Converted `_save_session` — a 274-line closure, the largest remaining in
+`TargetingWindow.open()` — into a method. It is the function that assembles the session manifest, i.e.
+every acquisition parameter the app records: pixel size, points per cell, blank count, laser power,
+integration time, accumulations, objective, focal tile size, and the artifact list bundled into the zip.
+Eleven locals were promoted to instance attributes and `_SESSION_SCHEMA_VERSION` was lifted to module
+scope. `open()` 5,283 → 5,019 lines (7,279 → 5,019 since the audit).
+
+**Methodological decision — why a byte-identity proof was required here.** Unlike the leaf conversions,
+this function *produces scientific metadata*. An AST comparison can prove the code is unchanged, but it
+cannot prove that `self._pxsz_spin` is the same object as the `pxsz_spin` it replaced. A promotion that
+bound the wrong widget would compile, pass every structural guard, and silently write a wrong laser power
+or a wrong accumulation count into every session saved thereafter — a fault that would surface only in a
+methods section, months later.
+
+So the save path was proved end-to-end. A driver boots the real application offscreen, loads the real
+session, answers the file dialog non-interactively, and drives the **real** Save Session entry point,
+intercepting the write to capture the `data` dictionary that `_save_session` hands to
+`session_io.write_session_zip`. That dictionary *is* the output of the function under refactor; the zip
+is a deterministic function of it and of `session_io`, which was not touched. (The zip itself can never
+be byte-compared: it embeds file mtimes and a `created` timestamp.) The driver was run against a
+`git worktree` checked out at the pre-change commit, then against the converted tree, and the two
+fingerprints compared.
+
+**An unexpected finding: PCA is not bit-reproducible.** The before/after fingerprints did **not** match —
+`results_snapshot` and `results_csv` differed. Rather than assume the refactor was at fault, I ran the
+*unchanged* pre-change tree a second time as a control. It produced exactly the same set of differing
+fields. Nothing was attributable to the conversion.
+
+The differing fields are `pca` and `pca_var` only. Running identical code on identical input, PC1/PC2 move
+by up to **6.2 × 10⁻¹⁵ absolute** (worst relative deviation 2.4 × 10⁻¹⁰, inflated because some scores sit
+near zero) — the signature of a threaded or randomized SVD, not of a logic difference. Everything else in
+the snapshot is bit-identical across runs: `band_a`, `band_b`, `area`, `ids`, `group`, and crucially
+`cluster_kmeans3`, so the k-means cluster assignments are stable. **The practical consequence is narrow
+but worth recording:** the PC1/PC2 coordinates stored in `results.csv` / `results.npz` inside a session are
+reproducible only to ~1e-15, not exactly. Nothing downstream depends on their exact bits, and no
+statistical test consumes them, but a paper claiming exact reproducibility of a PCA scatter would be
+overstating it. Pinning `random_state` and forcing a single BLAS thread would make them exact; that is now
+a roadmap item, not a change made here.
+
+**Verification.** With the PCA-bearing caches excluded (they are recomputable, and their nondeterminism is
+now measured rather than assumed), the before/after fingerprints are **identical**: 27 data keys, the full
+manifest, `band_results` with 2,051 cell ids and a (2051, 1024) spectra matrix hashed byte-for-byte,
+labels, both nucleus masks, gates, polygons, blanks. The conversion is also AST body-identical against the
+pre-change file. A permanent `save_session` golden scenario now guards this path: it drives the real Save
+button and pins the assembled `data`. Blessed, then re-run twice without blessing to confirm it both
+guards and does not flake on the PCA noise. I then mutation-tested it by binding `self._accum_spin` to the
+wrong widget: the dangling-globals guard and the `self._x` existence guard **both still pass** — the
+attribute exists, it is merely wrong — and only the new golden fails. That is exactly the class of error
+this proof was built to catch. Full suite 673 passed / 10 skipped; golden 17 passed.
+
+*Verification calibration.* What is proved is that the `data` dict handed to the writer is unchanged, on
+the real session, through the real UI entry point. What is *not* re-proved is `session_io`'s writer itself
+(untouched, and separately tested for a byte-exact save→load round-trip). The `save_session` golden
+intercepts the write rather than producing a 1.65 GB zip, so it guards what `_save_session` assembles, not
+the final archive bytes.
+
+---
+
 ## 2026-07-10 — Targeting window: the three `_save_session` leaves promoted to methods (internal refactor; data unchanged)
 
 **What.** Continued the Phase-B decomposition of `TargetingWindow.open()` by converting the three leaf

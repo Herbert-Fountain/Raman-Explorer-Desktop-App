@@ -271,6 +271,148 @@ def _scenario_run_pipeline(objs, out_dir, settle_ms, cap):
     cap("targeting_run_pipeline", "scenario", _do)
 
 
+def _save_session_fingerprint(data):
+    """Fingerprint the `data` dict that `_save_session` assembles and hands to
+    `session_io.write_session_zip` — the manifest (every acquisition parameter read off a widget)
+    plus the exact artifact selection.
+
+    We fingerprint `data`, not the written zip: the zip is a deterministic function of `data` and
+    `session_io`, while the zip file itself embeds mtimes and a `created` timestamp, so it can never
+    be byte-compared across runs. `data` IS what the save path produces.
+
+    Three classes of value are deliberately excluded, each for a measured reason:
+
+      * `created` — wall-clock timestamp.
+      * the extracted-image temp NAMES (`bf_path`, `fl_path`, `fluorescence.filename`, …) — a session
+        load extracts into a fresh randomly-named scratch dir every time, so the name is per-run.
+        Their PRESENCE is pinned; their random name is not.
+      * `results_snapshot` / `results_csv` — these carry PCA coordinates, and PCA here is **not
+        bit-reproducible**: running the identical code twice moves PC1/PC2 by up to 6.2e-15 absolute
+        (threaded/randomized SVD). Measured, not assumed — see the 2026-07-10 notebook entry. They are
+        a recomputable cache, not acquired data. `cluster_kmeans3`, `band_a`, `band_b`, `area` and
+        `ids` ARE bit-identical across runs, so those stay pinned via `results_snapshot_stable`.
+    """
+    import hashlib
+    import json as _json
+    import numpy as _np
+
+    # Anything bigger than this is HASHED rather than enumerated. A session carries a 4 MB
+    # mosaic-cells CSV and a per-point spectra dict with thousands of arrays; inlining them made a
+    # 7.8 MB golden. A rolling hash over the canonical sub-fingerprints is just as order- and
+    # content-sensitive, and keeps the golden human-readable.
+    _BIG_STR = 200
+    _BIG_CONTAINER = 24
+
+    def _h(b):
+        return hashlib.sha256(b).hexdigest()[:32]
+
+    def _hjson(o):
+        return _h(_json.dumps(o, sort_keys=True, separators=(",", ":"), default=str).encode())
+
+    def _fp(v, depth=0):
+        if depth > 6:
+            return "<deep>"
+        if v is None or isinstance(v, (bool, int)):
+            return v
+        if isinstance(v, float):
+            return round(v, 12)
+        if isinstance(v, str):
+            if os.path.isabs(v) or "\\" in v:
+                return "<path>" + os.path.basename(v)
+            return {"len": len(v), "sha256": _h(v.encode())} if len(v) > _BIG_STR else v
+        if isinstance(v, _np.ndarray):
+            a = _np.ascontiguousarray(v)
+            return {"dtype": str(a.dtype), "shape": list(a.shape), "sha256": _h(memoryview(a).cast("B"))}
+        if isinstance(v, (bytes, bytearray)):
+            return {"len": len(v), "sha256": _h(bytes(v))}
+        if isinstance(v, dict):
+            items = {str(k): _fp(v[k], depth + 1) for k in sorted(v, key=str)}
+            return items if len(items) <= _BIG_CONTAINER else {"n": len(items), "sha256": _hjson(items)}
+        if isinstance(v, (list, tuple)):
+            items = [_fp(x, depth + 1) for x in v]
+            return items if len(items) <= _BIG_CONTAINER else {"n": len(items), "sha256": _hjson(items)}
+        if hasattr(v, "__dataclass_fields__"):          # MergedResult (the acquired Raman)
+            import dataclasses
+            return {"__dataclass__": type(v).__name__,
+                    **{f.name: _fp(getattr(v, f.name), depth + 1)
+                       for f in sorted(dataclasses.fields(v), key=lambda f: f.name)}}
+        return {"type": type(v).__name__}
+
+    VOLATILE_PATHS = {"bf_path", "fl_path", "point_list_path", "scan_path",
+                      "exclusions_log_path", "results_emb_path", "zip_path"}
+    NONDETERMINISTIC = {"results_snapshot", "results_csv"}
+
+    manifest = {k: v for k, v in (data.get("manifest") or {}).items() if k != "created"}
+    for _sec in ("bright_field", "fluorescence"):       # drop the per-run extracted temp name
+        if isinstance(manifest.get(_sec), dict):
+            manifest[_sec] = {k: v for k, v in manifest[_sec].items() if k != "filename"}
+
+    artifacts = {}
+    for k, v in data.items():
+        if k == "manifest" or k in NONDETERMINISTIC:
+            continue
+        artifacts[k] = ("<present>" if v else "<absent>") if k in VOLATILE_PATHS else _fp(v)
+
+    snap = data.get("results_snapshot") or {}
+    stable = {k: _fp(snap[k]) for k in sorted(snap)
+              if k in ("ids", "band_a", "band_b", "area", "cluster_kmeans3", "group", "area_label")}
+
+    return {"data_keys": sorted(data),
+            "manifest": _fp(manifest),
+            "artifacts": artifacts,
+            "results_snapshot_stable": stable}
+
+
+def _scenario_save_session(objs, out_dir, settle_ms, cap):
+    """Drive the REAL Save Session entry point (`targeting_session_ops['save']`) and pin the `data`
+    dict it assembles. Guards the session-save path: every acquisition parameter read off a widget
+    into the manifest, and the exact set of artifacts bundled.
+
+    The write itself is intercepted rather than performed — a real save writes a 1.65 GB zip, and the
+    thing under guard is what `_save_session` PRODUCES, not `session_io`'s (separately tested) writer.
+    The file dialog is answered non-interactively.
+    """
+    import json
+    import gui_probe as gp
+    import targeting_window as tw
+    from qtpy.QtWidgets import QFileDialog
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    captured = {}
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        orig_write = tw.TargetingWindow._write_session_zip
+        orig_dlg = QFileDialog.getSaveFileName
+        tw.TargetingWindow._write_session_zip = lambda self, data: captured.setdefault("data", data)
+        QFileDialog.getSaveFileName = staticmethod(
+            lambda *a, **k: (os.path.join(out_dir, "probe_session.zip"), ""))
+        try:
+            save = (objs["targeting_session_ops"] or {}).get("save")
+            if save is None:
+                raise RuntimeError("targeting_session_ops['save'] not registered")
+            save()
+            gp.settle(max(settle_ms, 3000))     # the save dispatches to a worker thread
+        finally:
+            tw.TargetingWindow._write_session_zip = orig_write
+            QFileDialog.getSaveFileName = orig_dlg
+
+        data = captured.get("data")
+        if data is None:
+            raise RuntimeError("Save Session never reached _write_session_zip")
+        with open(os.path.join(out_dir, "save_session_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(_save_session_fingerprint(data), f, indent=2, sort_keys=True)
+
+        central = qtw.centralWidget()
+        if central is None:
+            raise RuntimeError("no central widget after switch")
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_save_session"), rec)
+
+    cap("targeting_save_session", "scenario", _do)
+
+
 def _csv_hash(path):
     """(n_points, order-insensitive sha, order-SENSITIVE sha) for a written point-list CSV.
     Order matters for a WITec list (it is the stage-visit sequence + blank interleave), so both are
@@ -361,6 +503,7 @@ _SCENARIOS = {
     "export_gated": _scenario_export_gated,
     "run_pipeline": _scenario_run_pipeline,
     "export_bands": _scenario_export_bands,
+    "save_session": _scenario_save_session,
 }
 
 

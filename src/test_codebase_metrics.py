@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 5283        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 5019        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -56,8 +56,12 @@ MAX_FN_LINES = 5283        # targeting_window.open() — the god-method being de
                            # +6 capture-offscreen guards above); 5335→5283 (B2.16: converted the three
                            # _save_session LEAVES — _sessions_dir / _write_session_zip / _show_loading;
                            # all promotions already existed [self._root/_central/_viewer/_state], so this
-                           # was pure name-rewrite + in-method imports; AST-proved body-identical).
-                           # Net: 7279→5283.
+                           # was pure name-rewrite + in-method imports; AST-proved body-identical);
+                           # 5283→5019 (B2.17: converted _save_session itself — 274 L, +11 widget/state
+                           # promotions, _SESSION_SCHEMA_VERSION lifted to module scope; AST body-identical
+                           # AND proved output-identical by driving the real Save button before/after and
+                           # fingerprinting the assembled `data` dict; new `save_session` golden scenario).
+                           # Net: 7279→5019.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

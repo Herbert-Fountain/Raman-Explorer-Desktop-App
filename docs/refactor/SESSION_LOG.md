@@ -358,3 +358,51 @@ subscripts 437 (unchanged); suite 673 passed / 10 skipped; golden 16 passed.
   byte-comparable directly (zipfile stores mtimes, and `manifest["created"]` is a timestamp): compare the
   **set of entry names + per-entry SHA-256**, and the manifest JSON with `created` removed. Then add a
   permanent `gui_capture.py` `save_session` scenario + golden fingerprint.
+
+## 2026-07-10 — B2.17: `_save_session` → method, PROVED output-identical (+ a PCA determinism finding)
+
+**Landed:** `_save_session` (274 L) converted; +11 promotions; `_SESSION_SCHEMA_VERSION` lifted to module
+scope; new permanent `save_session` golden scenario + `_save_session_fingerprint` helper.
+`open()` 5283→5019 (7279→5019 since the audit); subscripts 437; suite 673 passed / 10 skipped;
+golden 16→17 passed.
+
+**Struggles / surprises:**
+- **The before/after proof FAILED at first, and the failure was not mine.** `results_snapshot` /
+  `results_csv` differed. Instead of assuming the refactor broke something (or, worse, waving it away as
+  "probably noise"), I ran the **unchanged pre-change tree twice** as a control. Identical set of differing
+  fields ⇒ nothing attributable to the conversion. **Always run the control before believing a diff.**
+- **Finding: PCA is not bit-reproducible here.** Identical code, identical input: PC1/PC2 move ≤6.2e-15
+  absolute (2.4e-10 relative, inflated by near-zero scores). Threaded/randomized SVD.
+  `cluster_kmeans3`/`band_a`/`band_b`/`area`/`ids` are bit-identical, so clustering is stable. Logged as a
+  new P3 roadmap item + a notebook entry; the golden excludes the PCA-bearing caches for that reason,
+  which is a *measured* exclusion, not a convenient one.
+- **AST body-identity is necessary but NOT sufficient for a promotion cluster.** It cannot see that
+  `self._pxsz_spin is pxsz_spin`. Mutation test: bind `self._accum_spin = integration_spin` — the
+  dangling-globals guard passes, the new `self._x` existence guard passes (the attribute *exists*), and
+  only the `save_session` golden fails. A wrong-widget promotion silently writes a wrong `acq_accumulations`
+  into every saved session. **Any cluster with widget promotions that feed a manifest needs a runtime
+  fingerprint, not just a static proof.**
+- The `data` dict is the right thing to fingerprint, not the zip: the zip embeds mtimes + a `created`
+  timestamp so it can never be byte-compared, while `data` IS the function's output and the writer is a
+  deterministic, separately-tested function of it.
+- First golden bless produced a **7.8 MB** file — `_fp` enumerated `band_results.point_spectra` (2,051
+  entries) and inlined the 4 MB `mosaic_cells_csv` string. Fixed by hashing any string >200 chars and any
+  container >24 items with a rolling canonical-JSON sha. 14 KB, still fully order/content sensitive. (Same
+  mistake as the 600 KB band_plan golden — worth remembering the third time.)
+- `_capture` in `test_gui_golden.py` requires `<name>.png` to exist even for JSON-only goldens; a scenario
+  that never calls `_grab_and_tree` fails with a confusing "capture missing outputs".
+- `git worktree` checks out only TRACKED files, and this repo does not track raw data — so the worktree has
+  no `data/`. The driver takes CODE from the worktree and cwd/config/session from the main repo.
+- `_targeting_session_ops["save"] = _save_session` is a **by-value** registration; the converter's
+  rewire-every-reference hardening (added for `export_targets`) handled it correctly → `self._save_session`.
+
+**Risks / left open:**
+- `_SESSION_SCHEMA_VERSION` (writer, targeting_window) and `session_io._KNOWN_SCHEMA_VERSION` (reader) are
+  two separate `3`s that must be bumped together. Noted in a comment at the lifted constant; a single source
+  of truth would be better. Not changed here (would alter coupling, not body-identical).
+- The `save_session` golden intercepts the write, so it guards what `_save_session` ASSEMBLES, not the final
+  archive bytes. `session_io`'s writer has its own byte-exact round-trip test.
+- **NEXT INCREMENT:** `python tools/refactor/depgraph.py` — expect `_on_segment_nuclei` (266 L),
+  `_toggle_cell_exclusion` (271 L), `_load_band_result`, `_rebuild_landmark_table`, then the big
+  `_restore_display` (509 L / 20 closures). Note `_on_segment_nuclei` is Cellpose/aiSEGcell → NONDETERMINISTIC,
+  so no before/after re-run: rely on body-identity + the golden render + dangling guard, and say so.
