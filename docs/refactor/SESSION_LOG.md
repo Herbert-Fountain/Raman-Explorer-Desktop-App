@@ -951,3 +951,38 @@ passed / 10 skipped; golden 25→27 passed.
   "no stage coords" branches are never exercised (the fixture always has a complete fit).
 - **NEXT INCREMENT:** `_update_corner_ui`, `_arm_landmark`, `_delete_landmark`, then `_rebuild_landmark_table`
   (105 L) closes the cluster — after which a **STEP-6 dual review of the landmark cluster is due**.
+
+## 2026-07-10 — B2.31: CLOSED the landmark cluster (cycle broken; two guards caught two real mistakes)
+
+**Landed:** `_update_corner_ui`, `_arm_landmark`, `_delete_landmark`, `_rebuild_landmark_table` → methods;
++2 promotions (`lbl_next_corner`, `_lm_table_l`). `open()` 4169→**4027**; subscripts 437; suite 685 passed /
+10 skipped; golden 27 passed. The `_rebuild_landmark_table` cluster (13 closures, 284 L) is fully converted
+across B2.27–B2.31.
+
+**Struggles / surprises:**
+- **The body-identity checker refused to certify, and it was RIGHT to.** `_rebuild_landmark_table` nests a
+  documented per-row handler; when the outer closure drops 8→4 spaces, the INNER docstring's continuation
+  lines re-indent too. `_normalize_docstring` only touched the outermost. Fixed at the cause: it now walks
+  the whole subtree. Two new tests pin BOTH directions — nested reflow accepted, a real nested edit
+  (`b + 1` → `b + 2`) still rejected, so the tolerance is not a hole.
+- **Then the dangling-globals guard caught a genuine bug of mine.** `_update_corner_ui` reads
+  `_lm_row_widgets`, which B2.30 had already promoted — so my NEEDS check reported nothing to promote and I
+  passed no rewrite for it. Once the closure became a method the bare name was an unresolved global.
+  **The promote-list is NOT the rewrite-list.** Every free var that is now an instance attribute must be in
+  `rewrites`, whether or not this increment created it. Fixed by passing one shared `ATTRS` map to all four.
+- Two guards, two different failure modes, both caught before commit. The tooling is now doing the work the
+  eyeball used to fail at.
+- A compound line (`_lm_table = QWidget(); _lm_table_l = QVBoxLayout(_lm_table)`) broke the promotion
+  inserter: `ast.Assign.col_offset` is the column of the *statement*, mid-line, not the line's indent. Use
+  the line's leading whitespace. (Third distinct promotion-placement trap after multi-line constructors and
+  conditional `try/except` binding.)
+- The 2-cycle `_delete_landmark ⇄ _rebuild_landmark_table` was broken exactly as B2.15 documented: convert
+  the child with a forward `self._rebuild_landmark_table` rewrite; attributes resolve at call time and the
+  sibling lands in the same commit.
+
+**Risks / left open:**
+- **STEP-6 DUAL REVIEW of the landmark cluster (B2.27–B2.31) is DUE** before further conversion. It is the
+  most science-adjacent cluster in the file: the pixel↔stage transform behind every acquisition coordinate.
+- **NEXT after the review:** `_restore_gates_and_overlays` (183 L, 7 closures) and `_restore_display`
+  (378 L, 16 closures) are the remaining big ones; `_load_band_result` / `_apply_scan_from_path` stay
+  blocked on the missing WITec / scan fixtures.

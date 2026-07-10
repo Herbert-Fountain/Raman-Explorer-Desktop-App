@@ -3289,6 +3289,157 @@ class TargetingWindow:
             _logger.debug("laser spot label and circle refresh skipped", exc_info=True)
 
 
+    def _update_corner_ui(self):
+        import landmarks as _lmk
+        if self._state.get("bf_img") is None:
+            self._lbl_next_corner.setText("Next: (load BF first)")
+            self._lbl_next_corner.setStyleSheet("font-weight: bold;")
+        else:
+            nxt = self._next_landmark_to_place()
+            if nxt is not None:
+                self._lbl_next_corner.setText(
+                    f"Next: click image to place "
+                    f"'{self._state['landmarks'][nxt]['label']}'")
+                self._lbl_next_corner.setStyleSheet(
+                    "font-weight: bold; color: #aa4400;")
+            else:
+                nc = _lmk.n_complete(self._state["landmarks"])
+                self._lbl_next_corner.setText(
+                    f"✓ pixels placed — {nc} complete landmark(s)")
+                self._lbl_next_corner.setStyleSheet(
+                    "font-weight: bold; color: green;")
+        ac = self._state.get("active_landmark")
+        for _i2, rw in enumerate(self._lm_row_widgets):
+            rw["place"].setStyleSheet(
+                "border: 1px solid #aa4400;" if _i2 == ac else "")
+        self._refresh_fit_accuracy()
+
+
+    def _arm_landmark(self, i):
+        self._state["active_landmark"] = i
+        self._update_corner_ui()
+        lm = self._state["landmarks"][i] if 0 <= i < len(self._state["landmarks"]) else {}
+        self._log(f"Click the image to "
+             f"{'re-place' if lm.get('pixel') else 'place'} "
+             f"'{lm.get('label', '')}'.", color="#aa4400")
+
+
+    def _delete_landmark(self, i):
+        if 0 <= i < len(self._state["landmarks"]):
+            del self._state["landmarks"][i]
+        self._state["active_landmark"] = None
+        self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
+
+
+    def _rebuild_landmark_table(self):
+        """Rebuild the section-2 rows from _state['landmarks']. Called on
+        add / delete / place / restore — NOT on stage edits (those update the
+        model in place so the field keeps focus)."""
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+        from qtpy.QtGui import QDoubleValidator as _QDV_lm
+        while self._lm_table_l.count():
+            _w = self._lm_table_l.takeAt(0).widget()
+            if _w is not None:
+                _w.setParent(None)
+        self._lm_row_widgets.clear()
+        for i, lm in enumerate(self._state["landmarks"]):
+            row = QWidget(); rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(4)
+            name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
+            # 11px (matches the header) + 76px so "TOP-RIGHT"/"BOT-RIGHT"
+            # fit with margin and stay legible when the panel compresses.
+            name_w.setMaximumWidth(48)
+            name_w.setStyleSheet("font-size: 11px;")
+            place_w = QPushButton()
+            place_w.setMinimumWidth(34); place_w.setMaximumWidth(36)
+            px = lm.get("pixel")
+            # Compact: show a status glyph, not the (wide) pixel coord — the
+            # exact pixel goes in the tooltip so the column stays narrow.
+            place_w.setText("✓" if px else "set")
+            place_w.setToolTip(
+                f"pixel ({px[0]:.0f}, {px[1]:.0f}) — click to re-place" if px
+                else "Arm this landmark, then click the image to set its "
+                     "pixel (freehand — click the exact feature).")
+            x_w = QLineEdit(); x_w.setMaximumWidth(60)
+            x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+            y_w = QLineEdit(); y_w.setMaximumWidth(60)
+            y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+            # No QDoubleValidator on X/Y (same reason as the Z box below): it
+            # would reject a whole paste that carries a stray character.
+            # _lm_stage_from_fields extracts the numbers on commit.
+            st = lm.get("stage")
+            if st:
+                x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
+            z_w = QLineEdit(); z_w.setMaximumWidth(60)
+            # NB: intentionally NO QDoubleValidator here. A QDoubleValidator
+            # marks the whole string Invalid and Qt then rejects the ENTIRE
+            # paste whenever the clipboard carries a stray space/comma/newline
+            # (e.g. a value copied out of a comma list or a table cell) — which
+            # surfaced as "some Z boxes won't accept a paste". _mk_z_upd below
+            # tolerantly extracts + normalizes the number on commit instead.
+            z_w.setAlignment(Qt.AlignmentFlag.AlignRight)
+            _zz = lm.get("z")
+            if _zz is not None:
+                z_w.setText(f"{_zz:g}")
+            res_w = QLabel("—"); res_w.setMinimumWidth(38)
+            res_w.setStyleSheet("color: gray; font-size: 11px;")
+            del_w = QPushButton("✕"); del_w.setMaximumWidth(24)
+            del_w.setToolTip("Remove this landmark.")
+            for _w in (name_w, place_w, x_w, y_w, z_w, res_w, del_w):
+                rl.addWidget(_w)
+            rl.addStretch(1)
+            self._lm_table_l.addWidget(row)
+            self._lm_row_widgets.append({"place": place_w, "x": x_w, "y": y_w,
+                                    "z": z_w, "res": res_w})
+
+            def _mk_name_upd(ii, w):
+                def _u():
+                    if 0 <= ii < len(self._state["landmarks"]):
+                        self._state["landmarks"][ii]["label"] = (
+                            w.text().strip() or f"P{ii + 1}")
+                return _u
+
+            def _mk_stage_upd(ii, xw, yw):
+                def _u():
+                    if 0 <= ii < len(self._state["landmarks"]):
+                        _stg = self._lm_stage_from_fields(xw, yw)
+                        self._state["landmarks"][ii]["stage"] = _stg
+                        if _stg is not None:      # tidy messy pasted text
+                            for _w2, _v2 in ((xw, _stg[0]), (yw, _stg[1])):
+                                _n2 = f"{_v2:g}"
+                                if _w2.text() != _n2:
+                                    _w2.blockSignals(True)
+                                    _w2.setText(_n2)
+                                    _w2.blockSignals(False)
+                    self._refresh_fit_accuracy()
+                return _u
+
+            def _mk_z_upd(ii, zw):
+                """Persist the per-landmark focus Z (µm), tolerant of a messy
+                paste (via _lm_num) and normalizing the field. Blank/no-number
+                clears it. Feeds the Z-banding height map."""
+                def _u():
+                    if not (0 <= ii < len(self._state["landmarks"])):
+                        return
+                    _val = _lm_num(zw.text())
+                    self._state["landmarks"][ii]["z"] = _val
+                    if _val is not None:
+                        _norm = f"{_val:g}"
+                        if zw.text() != _norm:        # tidy the displayed text
+                            zw.blockSignals(True)
+                            zw.setText(_norm)
+                            zw.blockSignals(False)
+                return _u
+            name_w.editingFinished.connect(_mk_name_upd(i, name_w))
+            place_w.clicked.connect((lambda ii: (lambda: self._arm_landmark(ii)))(i))
+            x_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
+            y_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
+            z_w.editingFinished.connect(_mk_z_upd(i, z_w))
+            del_w.clicked.connect(
+                (lambda ii: (lambda: self._delete_landmark(ii)))(i))
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4229,6 +4380,7 @@ class TargetingWindow:
         grp2 = QGroupBox("2. Landmarks (pixel ↔ stage µm)")
         grp2_layout = QVBoxLayout(grp2)
         lbl_next_corner = QLabel("Next: (load BF first)")
+        self._lbl_next_corner = lbl_next_corner   # Phase-B: read by the landmark-table methods
         lbl_next_corner.setStyleSheet("font-weight: bold;")
         lbl_next_corner.setWordWrap(True)
         grp2_layout.addWidget(lbl_next_corner)
@@ -4241,6 +4393,7 @@ class TargetingWindow:
         _lm_hdr_l.addStretch(1)
         grp2_layout.addWidget(_lm_hdr)
         _lm_table = QWidget(); _lm_table_l = QVBoxLayout(_lm_table)
+        self._lm_table_l = _lm_table_l   # Phase-B: read by the landmark-table methods
         _lm_table_l.setContentsMargins(0, 0, 0, 0); _lm_table_l.setSpacing(2)
         grp2_layout.addWidget(_lm_table)
         _lm_row_widgets = []   # parallel to _state["landmarks"]; refs per row
@@ -4287,7 +4440,7 @@ class TargetingWindow:
             else:
                 for i in range(min(len(_STAGE_TEST_DEFAULTS), len(lms))):
                     lms[i]["stage"] = None
-            _rebuild_landmark_table()
+            self._rebuild_landmark_table()
             self._refresh_fit_accuracy()
 
         chk_test_defaults.toggled.connect(_on_toggle_test_defaults)
@@ -5449,174 +5602,30 @@ class TargetingWindow:
                     _logger.debug("composite assembly time-span logging skipped", exc_info=True)
             return f"loaded {len(ids)} cells{_note}"
 
-        def _rebuild_landmark_table():
-            """Rebuild the section-2 rows from _state['landmarks']. Called on
-            add / delete / place / restore — NOT on stage edits (those update the
-            model in place so the field keeps focus)."""
-            from qtpy.QtGui import QDoubleValidator as _QDV_lm
-            while _lm_table_l.count():
-                _w = _lm_table_l.takeAt(0).widget()
-                if _w is not None:
-                    _w.setParent(None)
-            _lm_row_widgets.clear()
-            for i, lm in enumerate(_state["landmarks"]):
-                row = QWidget(); rl = QHBoxLayout(row)
-                rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(4)
-                name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
-                # 11px (matches the header) + 76px so "TOP-RIGHT"/"BOT-RIGHT"
-                # fit with margin and stay legible when the panel compresses.
-                name_w.setMaximumWidth(48)
-                name_w.setStyleSheet("font-size: 11px;")
-                place_w = QPushButton()
-                place_w.setMinimumWidth(34); place_w.setMaximumWidth(36)
-                px = lm.get("pixel")
-                # Compact: show a status glyph, not the (wide) pixel coord — the
-                # exact pixel goes in the tooltip so the column stays narrow.
-                place_w.setText("✓" if px else "set")
-                place_w.setToolTip(
-                    f"pixel ({px[0]:.0f}, {px[1]:.0f}) — click to re-place" if px
-                    else "Arm this landmark, then click the image to set its "
-                         "pixel (freehand — click the exact feature).")
-                x_w = QLineEdit(); x_w.setMaximumWidth(60)
-                x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
-                y_w = QLineEdit(); y_w.setMaximumWidth(60)
-                y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
-                # No QDoubleValidator on X/Y (same reason as the Z box below): it
-                # would reject a whole paste that carries a stray character.
-                # _lm_stage_from_fields extracts the numbers on commit.
-                st = lm.get("stage")
-                if st:
-                    x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
-                z_w = QLineEdit(); z_w.setMaximumWidth(60)
-                # NB: intentionally NO QDoubleValidator here. A QDoubleValidator
-                # marks the whole string Invalid and Qt then rejects the ENTIRE
-                # paste whenever the clipboard carries a stray space/comma/newline
-                # (e.g. a value copied out of a comma list or a table cell) — which
-                # surfaced as "some Z boxes won't accept a paste". _mk_z_upd below
-                # tolerantly extracts + normalizes the number on commit instead.
-                z_w.setAlignment(Qt.AlignmentFlag.AlignRight)
-                _zz = lm.get("z")
-                if _zz is not None:
-                    z_w.setText(f"{_zz:g}")
-                res_w = QLabel("—"); res_w.setMinimumWidth(38)
-                res_w.setStyleSheet("color: gray; font-size: 11px;")
-                del_w = QPushButton("✕"); del_w.setMaximumWidth(24)
-                del_w.setToolTip("Remove this landmark.")
-                for _w in (name_w, place_w, x_w, y_w, z_w, res_w, del_w):
-                    rl.addWidget(_w)
-                rl.addStretch(1)
-                _lm_table_l.addWidget(row)
-                _lm_row_widgets.append({"place": place_w, "x": x_w, "y": y_w,
-                                        "z": z_w, "res": res_w})
-
-                def _mk_name_upd(ii, w):
-                    def _u():
-                        if 0 <= ii < len(_state["landmarks"]):
-                            _state["landmarks"][ii]["label"] = (
-                                w.text().strip() or f"P{ii + 1}")
-                    return _u
-
-                def _mk_stage_upd(ii, xw, yw):
-                    def _u():
-                        if 0 <= ii < len(_state["landmarks"]):
-                            _stg = self._lm_stage_from_fields(xw, yw)
-                            _state["landmarks"][ii]["stage"] = _stg
-                            if _stg is not None:      # tidy messy pasted text
-                                for _w2, _v2 in ((xw, _stg[0]), (yw, _stg[1])):
-                                    _n2 = f"{_v2:g}"
-                                    if _w2.text() != _n2:
-                                        _w2.blockSignals(True)
-                                        _w2.setText(_n2)
-                                        _w2.blockSignals(False)
-                        self._refresh_fit_accuracy()
-                    return _u
-
-                def _mk_z_upd(ii, zw):
-                    """Persist the per-landmark focus Z (µm), tolerant of a messy
-                    paste (via _lm_num) and normalizing the field. Blank/no-number
-                    clears it. Feeds the Z-banding height map."""
-                    def _u():
-                        if not (0 <= ii < len(_state["landmarks"])):
-                            return
-                        _val = _lm_num(zw.text())
-                        _state["landmarks"][ii]["z"] = _val
-                        if _val is not None:
-                            _norm = f"{_val:g}"
-                            if zw.text() != _norm:        # tidy the displayed text
-                                zw.blockSignals(True)
-                                zw.setText(_norm)
-                                zw.blockSignals(False)
-                    return _u
-                name_w.editingFinished.connect(_mk_name_upd(i, name_w))
-                place_w.clicked.connect((lambda ii: (lambda: _arm_landmark(ii)))(i))
-                x_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
-                y_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
-                z_w.editingFinished.connect(_mk_z_upd(i, z_w))
-                del_w.clicked.connect(
-                    (lambda ii: (lambda: _delete_landmark(ii)))(i))
-
-        def _arm_landmark(i):
-            _state["active_landmark"] = i
-            _update_corner_ui()
-            lm = _state["landmarks"][i] if 0 <= i < len(_state["landmarks"]) else {}
-            self._log(f"Click the image to "
-                 f"{'re-place' if lm.get('pixel') else 'place'} "
-                 f"'{lm.get('label', '')}'.", color="#aa4400")
-
         def _add_landmark():
             n = len(_state["landmarks"])
             _state["landmarks"].append(
                 {"label": f"P{n + 1}", "pixel": None, "stage": None, "z": None})
-            _rebuild_landmark_table()
-            _arm_landmark(len(_state["landmarks"]) - 1)
-
-        def _delete_landmark(i):
-            if 0 <= i < len(_state["landmarks"]):
-                del _state["landmarks"][i]
-            _state["active_landmark"] = None
-            _rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
+            self._rebuild_landmark_table()
+            self._arm_landmark(len(_state["landmarks"]) - 1)
 
         def _quick_add_corners():
             _state["landmarks"] = _lmk.default_corner_landmarks()
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
+            self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
             if _state.get("bf_img") is not None:
-                _arm_landmark(0)
+                self._arm_landmark(0)
 
         def _clear_all_landmarks():
             _state["landmarks"] = []
             _state["active_landmark"] = None
-            _rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
-
-        def _update_corner_ui():
-            if _state.get("bf_img") is None:
-                lbl_next_corner.setText("Next: (load BF first)")
-                lbl_next_corner.setStyleSheet("font-weight: bold;")
-            else:
-                nxt = self._next_landmark_to_place()
-                if nxt is not None:
-                    lbl_next_corner.setText(
-                        f"Next: click image to place "
-                        f"'{_state['landmarks'][nxt]['label']}'")
-                    lbl_next_corner.setStyleSheet(
-                        "font-weight: bold; color: #aa4400;")
-                else:
-                    nc = _lmk.n_complete(_state["landmarks"])
-                    lbl_next_corner.setText(
-                        f"✓ pixels placed — {nc} complete landmark(s)")
-                    lbl_next_corner.setStyleSheet(
-                        "font-weight: bold; color: green;")
-            ac = _state.get("active_landmark")
-            for _i2, rw in enumerate(_lm_row_widgets):
-                rw["place"].setStyleSheet(
-                    "border: 1px solid #aa4400;" if _i2 == ac else "")
-            self._refresh_fit_accuracy()
+            self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
 
         _btn_add_lm.clicked.connect(_add_landmark)
         _btn_quick_corners.clicked.connect(_quick_add_corners)
         btn_reset_corners.clicked.connect(_clear_all_landmarks)
-        _rebuild_landmark_table()
-        _update_corner_ui()
+        self._rebuild_landmark_table()
+        self._update_corner_ui()
 
         # ---- Loading indicator (busy dialog) --------------------------------
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
@@ -5717,7 +5726,7 @@ class TargetingWindow:
             _state["bf_orig_name"] = short
             lbl_bf_filename.setText(short)
             lbl_bf_filename.setStyleSheet("color: black;")
-            _update_corner_ui()
+            self._update_corner_ui()
             lbl_next_corner.setText(f"Next: {_CORNER_LABELS[0]}")
             lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
             self._log(f"Loaded BF: {short}")
@@ -5781,9 +5790,9 @@ class TargetingWindow:
             load. A session restore repopulates landmarks afterwards."""
             _state["landmarks"] = _lmk.default_corner_landmarks()
             _state["active_landmark"] = None
-            _rebuild_landmark_table()
+            self._rebuild_landmark_table()
             self._redraw_corners()
-            _update_corner_ui()
+            self._update_corner_ui()
 
         # E15: canvas click dispatch. Each click MODE is a small handler closure (verbatim bodies over
         # the coupled targeting state); CanvasClickDispatcher routes a click to the highest-priority
@@ -5871,7 +5880,7 @@ class TargetingWindow:
                 _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
                                f"click to re-place")
             self._redraw_corners()
-            _update_corner_ui()
+            self._update_corner_ui()
             self._log(f"'{_state['landmarks'][slot]['label']}': pixel "
                  f"({x_pix:.1f}, {y_pix:.1f})")
 
@@ -6102,9 +6111,9 @@ class TargetingWindow:
                         manifest.get("corner_pixel_pts"),
                         manifest.get("stage_coords_um"))
                 _state["active_landmark"] = None
-                _rebuild_landmark_table()
+                self._rebuild_landmark_table()
                 self._redraw_corners()
-                _update_corner_ui()
+                self._update_corner_ui()
                 self._refresh_fit_accuracy()
             except Exception as _lme:
                 import traceback as _tb_lm

@@ -275,6 +275,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.31** (Phase B): **CLOSED the landmark cluster** — `_update_corner_ui`,
+  `_arm_landmark`, `_delete_landmark`, `_rebuild_landmark_table` (105 L). Contains a 2-CYCLE
+  (`_delete_landmark` ⇄ `_rebuild_landmark_table`) broken by a forward `self.`-rewrite. +2 promotions.
+  All four `[body-identity PROVED]`. **Two guards each caught a real mistake:** (1) the checker itself
+  refused to certify `_rebuild_landmark_table` because it nests a documented handler whose docstring
+  re-indents — a checker bug, fixed at the cause in `body_identity.py` (normalize EVERY docstring in the
+  subtree) with two new pinned tests (nested reflow accepted; a real nested change still rejected);
+  (2) the dangling-globals guard then caught `_update_corner_ui` referencing `_lm_row_widgets` as a bare
+  name. **Lesson: the promote-list is not the rewrite-list** — a free var already promoted by an earlier
+  increment still must be passed as a rewrite. `open()` 4169→**4027**; subscripts 437; suite 683→685 passed;
+  golden 27 passed. A STEP-6 dual review of this cluster is due next.
+
 - 2026-07-10 — **Decomposition B2.30** (Phase B): converted `_refresh_fit_accuracy` — it recomputes the
   pixel↔stage similarity fit from the placed landmarks and reports RMS (µm and px), worst residual, landmark
   count, and each row's residual. **This is the transform behind every acquisition coordinate.** +2

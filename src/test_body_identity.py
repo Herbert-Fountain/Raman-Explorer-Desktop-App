@@ -122,3 +122,58 @@ def test_missing_method_form_is_reported_not_silently_passed():
 
 def test_invert_ignores_non_self_targets():
     assert bi._invert({"a": "self._a", "b": "module.b"}) == {"_a": "a"}
+
+
+def test_a_nested_functions_docstring_reindentation_is_not_a_body_change():
+    """Caught on `_rebuild_landmark_table`, which nests a documented per-row handler: when the outer
+    closure drops from 8 spaces to 4, the INNER function's docstring continuation lines re-indent too.
+    Normalizing only the outermost docstring made the checker cry wolf."""
+    before = '''
+class W:
+    def open(self):
+        def _f(a):
+            """Outer.
+            continued."""
+            def _inner(b):
+                """Inner doc.
+                continued deeper."""
+                return b
+            return _inner(a)
+'''
+    after = '''
+class W:
+    def _f(self, a):
+        """Outer.
+        continued."""
+        def _inner(b):
+            """Inner doc.
+            continued deeper."""
+            return b
+        return _inner(a)
+    def open(self):
+        pass
+'''
+    assert bi.assert_body_identical(before, after, "_f", {}, []) is True
+
+
+def test_a_nested_functions_real_change_is_still_rejected():
+    """The nested-docstring tolerance must not become a hole: a real edit inside the nested body fails."""
+    before = '''
+class W:
+    def open(self):
+        def _f(a):
+            def _inner(b):
+                return b + 1
+            return _inner(a)
+'''
+    after = '''
+class W:
+    def _f(self, a):
+        def _inner(b):
+            return b + 2
+        return _inner(a)
+    def open(self):
+        pass
+'''
+    with pytest.raises(bi.BodyDiffers):
+        bi.assert_body_identical(before, after, "_f", {}, [])

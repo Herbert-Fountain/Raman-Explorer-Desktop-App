@@ -56,11 +56,21 @@ def _parse_imports(imports):
     return plain, froms
 
 
-def _normalize_docstring(fn):
-    body = fn.body
-    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
-            and isinstance(body[0].value.value, str)):
-        body[0].value.value = " ".join(body[0].value.value.split())
+def _normalize_docstrings(fn):
+    """Collapse whitespace in EVERY docstring in the subtree, not just the outermost.
+
+    A closure at 8 spaces becomes a method at 4, so its docstring's continuation lines re-indent — and
+    so do those of any function or class nested INSIDE it. Missing the nested ones made the checker
+    report a difference where the code was identical (caught on `_rebuild_landmark_table`, which nests
+    a documented per-row handler).
+    """
+    for node in ast.walk(fn):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
+            continue
+        body = node.body
+        if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)):
+            body[0].value.value = " ".join(body[0].value.value.split())
     return fn
 
 
@@ -84,8 +94,8 @@ def assert_body_identical(before_src, after_src, name, rewrites, imports):
         def visit_ImportFrom(self, node):
             return None if any((node.module, a.name, a.asname) in froms for a in node.names) else node
 
-    closure = _normalize_docstring(_find(before_src, name, want_self=False))
-    method = _normalize_docstring(DropInjected().visit(Unpromote().visit(
+    closure = _normalize_docstrings(_find(before_src, name, want_self=False))
+    method = _normalize_docstrings(DropInjected().visit(Unpromote().visit(
         _find(after_src, name, want_self=True))))
     method.args.args = method.args.args[1:]              # drop the `self` the converter added
 
