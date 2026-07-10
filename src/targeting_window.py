@@ -2493,6 +2493,68 @@ class TargetingWindow:
             self._bf_detail.clear()
 
 
+    def _update_sample_preview(self, *_a):
+        import pyqtgraph as _pg_setup
+        try:
+            if not self._chk_preview_pts.isChecked():
+                self._sample_pts_item.setData([], [])
+                return
+            # Scope to the cells that will actually be exported: the banded /
+            # gated cells (coloured by gate) once bands are computed; else fall
+            # back to every included cell (cyan) so it still works pre-banding.
+            bp = self._state.get("band_plan")
+            if bp is not None:
+                _cells = bp.get("cells") or []
+                _cgroup = bp.get("cell_group") or {}
+            else:
+                _cells = [c for c in (self._state.get("mosaic_cells") or [])
+                          if not c.get("excluded")]
+                _cgroup = {}
+            _n = int(self._pts_per_cell_spin.value())
+            if not _cells:
+                self._sample_pts_item.setData([], [])
+                return
+            try:
+                self._show_loading(f"Placing {_n} points/cell over "
+                              f"{len(_cells)} cells…")
+            except Exception:
+                _logger.debug("sample-points loading indicator display skipped", exc_info=True)
+            try:
+                # Display is in overview coords (÷fac), same as the green
+                # centroids — divide our cell-frame points to match.
+                _fac = (self._state.get("stitch") or {}).get("overview_factor",
+                                                        1) or 1
+                _pal = [(0, 200, 255), (255, 80, 200), (120, 255, 120),
+                        (255, 180, 40), (200, 120, 255), (255, 255, 120)]
+                _groups = sorted(
+                    {_cgroup.get(int(c.get("id", -1))) for c in _cells}
+                    - {None})
+                _gcol = {g: _pal[i % len(_pal)] for i, g in enumerate(_groups)}
+                _brush_cache = {}
+
+                def _brush_for(_col):
+                    _b = _brush_cache.get(_col)
+                    if _b is None:
+                        _b = _pg_setup.mkBrush(_col[0], _col[1], _col[2], 220)
+                        _brush_cache[_col] = _b
+                    return _b
+                _xs, _ys, _brs = [], [], []
+                for _c in _cells:
+                    _b = _brush_for(_gcol.get(
+                        _cgroup.get(int(_c.get("id", -1))), (0, 220, 255)))
+                    for _x, _y in self._cached_sample_points(_c, _n):
+                        _xs.append(_x / _fac)
+                        _ys.append(_y / _fac)
+                        _brs.append(_b)
+                self._sample_pts_item.setData(_xs, _ys, brush=_brs)
+            finally:
+                try:
+                    self._hide_loading()
+                except Exception:
+                    _logger.debug("loading indicator hide skipped", exc_info=True)
+        except Exception as _e:
+            print(f"[preview] sample points failed: {_e}", flush=True)
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3114,7 +3176,7 @@ class TargetingWindow:
                 self._refresh_band_list()
                 self._refresh_band_overlay()  # defined later; resolved at call time
                 if chk_preview_pts.isChecked():   # re-scope preview to new bands
-                    _update_sample_preview()
+                    self._update_sample_preview()
             finally:
                 self._hide_loading()
         btn_compute_bands.clicked.connect(_on_compute_bands)
@@ -3913,79 +3975,20 @@ class TargetingWindow:
         # _update_sample_preview) but ADDED to the right-panel Acquisition form,
         # directly under the Points/cell spinner (see that section).
         chk_preview_pts = QCheckBox("Preview points per cell")
+        self._chk_preview_pts = chk_preview_pts   # Phase-B: read by the _update_sample_preview method
         chk_preview_pts.setToolTip(
             "Show the Raman sample points that WILL be exported: for the banded / "
             "gated cells (coloured by FL gate) once bands are computed, else every "
             "included cell (cyan). Recomputes when you change Points/cell or bands. "
             "Off = hidden.")
 
-        def _update_sample_preview(*_a):
-            try:
-                if not chk_preview_pts.isChecked():
-                    _sample_pts_item.setData([], [])
-                    return
-                # Scope to the cells that will actually be exported: the banded /
-                # gated cells (coloured by gate) once bands are computed; else fall
-                # back to every included cell (cyan) so it still works pre-banding.
-                bp = _state.get("band_plan")
-                if bp is not None:
-                    _cells = bp.get("cells") or []
-                    _cgroup = bp.get("cell_group") or {}
-                else:
-                    _cells = [c for c in (_state.get("mosaic_cells") or [])
-                              if not c.get("excluded")]
-                    _cgroup = {}
-                _n = int(pts_per_cell_spin.value())
-                if not _cells:
-                    _sample_pts_item.setData([], [])
-                    return
-                try:
-                    self._show_loading(f"Placing {_n} points/cell over "
-                                  f"{len(_cells)} cells…")
-                except Exception:
-                    _logger.debug("sample-points loading indicator display skipped", exc_info=True)
-                try:
-                    # Display is in overview coords (÷fac), same as the green
-                    # centroids — divide our cell-frame points to match.
-                    _fac = (_state.get("stitch") or {}).get("overview_factor",
-                                                            1) or 1
-                    _pal = [(0, 200, 255), (255, 80, 200), (120, 255, 120),
-                            (255, 180, 40), (200, 120, 255), (255, 255, 120)]
-                    _groups = sorted(
-                        {_cgroup.get(int(c.get("id", -1))) for c in _cells}
-                        - {None})
-                    _gcol = {g: _pal[i % len(_pal)] for i, g in enumerate(_groups)}
-                    _brush_cache = {}
-
-                    def _brush_for(_col):
-                        _b = _brush_cache.get(_col)
-                        if _b is None:
-                            _b = _pg_setup.mkBrush(_col[0], _col[1], _col[2], 220)
-                            _brush_cache[_col] = _b
-                        return _b
-                    _xs, _ys, _brs = [], [], []
-                    for _c in _cells:
-                        _b = _brush_for(_gcol.get(
-                            _cgroup.get(int(_c.get("id", -1))), (0, 220, 255)))
-                        for _x, _y in self._cached_sample_points(_c, _n):
-                            _xs.append(_x / _fac)
-                            _ys.append(_y / _fac)
-                            _brs.append(_b)
-                    _sample_pts_item.setData(_xs, _ys, brush=_brs)
-                finally:
-                    try:
-                        self._hide_loading()
-                    except Exception:
-                        _logger.debug("loading indicator hide skipped", exc_info=True)
-            except Exception as _e:
-                print(f"[preview] sample points failed: {_e}", flush=True)
-        chk_preview_pts.toggled.connect(_update_sample_preview)
+        chk_preview_pts.toggled.connect(self._update_sample_preview)
 
         def _on_ppc_changed(*_a):
             # Points/cell drives both the sample-point preview (when shown) and the
             # acquisition time estimate (always).
             if chk_preview_pts.isChecked():
-                _update_sample_preview()
+                self._update_sample_preview()
             _acb = _state.get("_update_acq_estimate")
             if _acb:
                 _acb()

@@ -491,3 +491,26 @@ golden 19→21 passed.
   NONDETERMINISTIC, so no before/after re-run: body-identity + golden render + dangling guard, and say so
   in the notebook), then `_toggle_cell_exclusion`, `_load_band_result`, `_rebuild_landmark_table`,
   `_restore_display` (509 L / 20 closures).
+
+## 2026-07-10 — B2.19: `_update_sample_preview` → method
+
+**Landed:** `_update_sample_preview` converted; +1 promotion (`chk_preview_pts`); `pyqtgraph` in-method.
+`open()` 4901→4842; subscripts 437; suite 673 passed / 10 skipped; golden 21 passed. AST body-identical.
+
+**Struggles / surprises:**
+- Nothing hard. Worth noting *why* this needed no output-identity proof: it only DRAWS the sample dots.
+  The math that places them (`_cached_sample_points`) and the code that writes them to a WITec point list
+  (`_export_gated_targets`) are already methods, and both are pinned by the `export_gated` /
+  `export_bands` golden fingerprints. The preview reads that math; it does not own it.
+- Signature is `(*_a)` (a Qt signal slot), so the method is `def _update_sample_preview(self, *_a)`. The
+  converter handled it; the AST comparison drops `self` and matches.
+- `_sample_pts_item` was already promoted by an earlier increment — the "4 promotions" depgraph reports is
+  again the count of non-closure locals, not of locals still needing promotion.
+
+**Risks / left open:**
+- **NEXT INCREMENT:** depgraph top. `_on_segment_nuclei` (266 L, 5 closures) is the next big one and is
+  **NONDETERMINISTIC** (Cellpose / aiSEGcell): do NOT fake a before/after re-run. Rely on body-identity +
+  the golden render of the loaded session + the dangling and `self._x` guards, and say so explicitly in the
+  notebook. Then `_toggle_cell_exclusion` (271 L — touches the exclusions audit trail, which IS data
+  integrity: it needs a real before/after on the audit log), `_load_band_result`, `_rebuild_landmark_table`,
+  and finally `_restore_display` (509 L / 20 closures).

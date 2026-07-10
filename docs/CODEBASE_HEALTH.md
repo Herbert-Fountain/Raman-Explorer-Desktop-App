@@ -250,6 +250,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.19** (Phase B): converted `_update_sample_preview` (the per-cell
+  sample-dot preview drawn on the Targeting Setup bright field); +1 promotion (`chk_preview_pts`),
+  `pyqtgraph` imported in-method. AST-proved body-identical. Display only — it draws the dots the export
+  would place, it does not compute or write them (`_cached_sample_points` and `_export_gated_targets` are
+  already methods and already golden-guarded). `open()` 4901→4842; subscripts 437; suite 673 passed;
+  golden 21 passed.
+
 - 2026-07-10 — **Decomposition B2.18** (Phase B): converted the `_lod_update` zoom level-of-detail cluster
   (`_lod_update_single` + `_lod_update`); +3 promotions (`_bf_item`, `_bf_detail`, and
   `_lod_detail_region` — a mutate-in-place dict, so the identity seam holds). Pure display path, no science
