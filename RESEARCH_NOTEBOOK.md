@@ -46,13 +46,27 @@ fields. Nothing was attributable to the conversion.
 The differing fields are `pca` and `pca_var` only. Running identical code on identical input, PC1/PC2 move
 by up to **6.2 × 10⁻¹⁵ absolute** (worst relative deviation 2.4 × 10⁻¹⁰, inflated because some scores sit
 near zero) — the signature of a threaded or randomized SVD, not of a logic difference. Everything else in
-the snapshot is bit-identical across runs: `band_a`, `band_b`, `area`, `ids`, `group`, and crucially
-`cluster_kmeans3`, so the k-means cluster assignments are stable. **The practical consequence is narrow
-but worth recording:** the PC1/PC2 coordinates stored in `results.csv` / `results.npz` inside a session are
-reproducible only to ~1e-15, not exactly. Nothing downstream depends on their exact bits, and no
-statistical test consumes them, but a paper claiming exact reproducibility of a PCA scatter would be
-overstating it. Pinning `random_state` and forcing a single BLAS thread would make them exact; that is now
-a roadmap item, not a change made here.
+the snapshot is bit-identical across runs: `band_a`, `band_b`, `area`, `ids`, `group`, and
+`cluster_kmeans3`.
+
+**Corrected after review (same day).** My first draft of this entry said "no statistical test consumes
+them," and stopped there. That is true but understates the exposure, and the reviewer was right to push on
+it. `cluster_kmeans3` is not merely a display artifact: it is a **per-cell label exported to `results.csv`
+and stored in the session**, and it is computed by `KMeans.fit_predict` on the PCA coordinates
+(`results_snapshot.py:64`). K-means itself is seeded (`random_state=42`), and the labels came out
+bit-identical across every run I measured — but they are stable *because measured on this dataset*, not
+stable *by construction*. A cell sitting near a cluster boundary could flip on a 1e-15 coordinate change.
+The root cause is narrower than I first wrote: **`PCA` is instantiated without `random_state`**
+(`results_snapshot.py:57`, `napari_explorer.py:1011`), and at 2,051 cells × 1,024 wavenumbers with 10
+components scikit-learn selects the *randomized* SVD solver, which consumes that seed. The residual ~1e-15
+after seeding is BLAS reduction order, so an exact fix needs both the seed and a pinned thread count.
+
+**The practical consequence, stated accurately:** the PC1/PC2 coordinates stored in `results.csv` /
+`results.npz` are reproducible only to ~1e-15, and the k-means labels derived from them are reproducible in
+practice but not guaranteed. No permutation test, no per-wavenumber statistic, and no WITec export consumes
+either. A paper should not claim exact reproducibility of the PCA scatter or of the cluster labels until
+`random_state` is pinned. That is now an explicit roadmap item (P3), not a change made here — it alters
+numeric output and belongs in its own verified increment.
 
 **Verification.** With the PCA-bearing caches excluded (they are recomputable, and their nondeterminism is
 now measured rather than assumed), the before/after fingerprints are **identical**: 27 data keys, the full

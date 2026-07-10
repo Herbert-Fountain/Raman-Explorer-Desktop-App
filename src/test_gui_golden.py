@@ -17,6 +17,7 @@ so it is SKIPPED unless `RAMAN_GUI_GOLDEN=1` — the fast `pytest src` unit suit
 Regenerate with `RAMAN_GUI_BLESS=1`; override the bundle with `RAMAN_GUI_SESSION=...`. On drift, the
 actual render + an amplified diff heatmap are written to a temp dir and the path is printed.
 """
+import json
 import os
 import tempfile
 
@@ -242,3 +243,23 @@ def test_scenario_export_bands_fingerprint(_rendered_export_bands):
 # columns of results_snapshot are still pinned. See _save_session_fingerprint. ---
 def test_scenario_save_session_fingerprint(_rendered_save_session):
     _assert_json_golden(_rendered_save_session, "save_session_fingerprint")
+
+
+# --- WIDGET-BINDING probe (dual-review follow-up). The fingerprint above pins VALUES, and values
+# cannot detect a cross-binding between two widgets holding the same number — in the real session
+# `acq_accumulations` and `points_per_cell` are BOTH 5, so `self._accum_spin = pts_per_cell_spin`
+# would pass it. Phase 2 gives every acquisition widget a distinct value and pins what the manifest
+# reports, so an alias (last-write-wins) or a read-site swap moves the golden. ---
+def test_scenario_save_session_widget_binding(_rendered_save_session):
+    _assert_json_golden(_rendered_save_session, "save_session_binding")
+
+
+def test_save_session_binding_probe_values_are_pairwise_distinct(_rendered_save_session):
+    """Guard the guard: if two probe values collide, the binding test silently stops discriminating —
+    which is the exact defect (5 == 5) this probe was added to fix."""
+    with open(os.path.join(_rendered_save_session, "save_session_binding.json"), encoding="utf-8") as f:
+        b = json.load(f)
+    vals = list(b["probe_values"].values())
+    assert b["all_distinct"] and len(set(vals)) == len(vals), f"probe values collide: {vals}"
+    # and the manifest must report exactly the probes, field for field
+    assert sorted(b["manifest_reports"].values()) == sorted(vals)

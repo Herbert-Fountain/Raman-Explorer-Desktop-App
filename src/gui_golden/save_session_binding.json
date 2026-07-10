@@ -1,0 +1,21 @@
+{
+  "all_distinct": true,
+  "manifest_reports": {
+    "acq_accumulations": 9,
+    "acq_integration_s": 2.25,
+    "blanks": 13,
+    "focal_tile_um": 17,
+    "laser_power_mw": 3.5,
+    "pixel_size_um": 0.137,
+    "points_per_cell": 7
+  },
+  "probe_values": {
+    "_accum_spin": 9,
+    "_blank_spin": 13,
+    "_focal_tile_spin": 17,
+    "_integration_spin": 2.25,
+    "_laser_power_spin": 3.5,
+    "_pts_per_cell_spin": 7,
+    "_pxsz_spin": 0.137
+  }
+}

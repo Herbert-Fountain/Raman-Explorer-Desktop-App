@@ -406,3 +406,58 @@ golden 16→17 passed.
   `_toggle_cell_exclusion` (271 L), `_load_band_result`, `_rebuild_landmark_table`, then the big
   `_restore_display` (509 L / 20 closures). Note `_on_segment_nuclei` is Cellpose/aiSEGcell → NONDETERMINISTIC,
   so no before/after re-run: rely on body-identity + the golden render + dangling guard, and say so.
+
+## 2026-07-10 — STEP-6 DUAL REVIEW of the `_save_session` cluster (B2.16 + B2.17), and its fix
+
+**(A) Senior developer.** Independently re-derived the claims by reading the code rather than trusting the
+commit messages. Verified all 11 promotions bind the right widget; confirmed `_bc_vals` is only ever
+mutated in place (5 write sites, all `__setitem__`) so the identity seam holds; confirmed `_show_loading`'s
+imports are inside the guard and nothing can escape its best-effort contract; confirmed
+`_SESSION_SCHEMA_VERSION` has no leftover shadowing local; confirmed the gui_capture monkeypatches are
+restored in a `finally` and cannot leak (the golden runs gui_capture in a **subprocess**); re-derived
+`open()` = 5019 directly rather than trusting the ratchet (this file had a real stale-ceiling bug once).
+**No findings.**
+
+**(B) Data scientist.** Confirmed the proof object is sound (fingerprint `data`, not the zip) and the
+PCA exclusion is honest — `band_a`/`band_b` (the quantitative readout) and the content-hashed
+`band_results.spectra` remain pinned, so a single changed spectrum WOULD be caught. Two real findings:
+
+1. **The golden had an equal-value blind spot (REAL, now fixed).** In the real session
+   `acq_accumulations == 5` and `points_per_cell == 5`. A cross-binding
+   `self._accum_spin = pts_per_cell_spin` fingerprints as 5 either way → golden green, before/after proof
+   green, every saved session silently records a wrong accumulation count. My own mutation test had
+   accidentally picked a *differently*-valued widget (`integration_spin` = 1.0) and so missed it. **The
+   guard was checking values, not bindings.**
+2. **The notebook over-claimed on PCA (REAL, now corrected).** "No statistical test consumes them" is true
+   but understates it: `cluster_kmeans3` is a per-cell label **exported to results.csv and stored in the
+   session**, computed by `KMeans.fit_predict` on the nondeterministic PCA coords. Stable *because
+   measured*, not *by construction*. Root cause is narrower than I wrote: `PCA()` has **no `random_state`**
+   (`results_snapshot.py:57`, `napari_explorer.py:1011`) and sklearn picks the *randomized* solver at these
+   dimensions. Verified first-hand (sklearn 1.8, `svd_solver='auto'`, 10 < 0.8·min(2051,1024)). Both KMeans
+   sites are already seeded.
+
+**Reconciliation / disagreement.** A said "no findings"; B found two. Not a contradiction — A reviewed the
+diff as a code change (it is correct), B reviewed it as a *scientific guarantee* (the guarantee had a hole).
+The lesson is that the two lenses are not redundant: a refactor can be perfectly faithful and its *proof*
+still be too weak. B's finding is about my verification, not my code.
+
+**Fix landed (this increment):** phase-2 widget-binding probe in `_scenario_save_session` — set every
+acquisition widget to a DISTINCT value, save again, pin what the manifest reports. An alias loses a value to
+last-write-wins; a read-site swap reports its neighbour's number. Plus
+`test_save_session_binding_probe_values_are_pairwise_distinct` (guard the guard: if two probe values ever
+collide, the probe silently stops discriminating — the exact 5==5 defect). Phase 1 still covers the third
+case (an attribute bound to an *unrelated* widget), because `_restore_params` writes the *local* widget, so
+the restored value would never reach the manifest.
+
+**Mutation-proved, both halves:** with `self._accum_spin = pts_per_cell_spin` (both 5), the phase-1
+value-fingerprint golden **PASSES** (the blind spot, confirmed empirically) and the phase-2 binding probe
+**FAILS**. Notebook corrected; the PCA root cause is now a sharpened P3 item with file:line.
+
+**Risks / left open:**
+- Phase 2 cannot catch an attribute bound to a widget that is in neither the promoted set nor the manifest;
+  phase 1 covers the realistic form of that. Full independent identification would need label-walking the
+  form layouts, and `pxsz_spin`/`focal_tile_spin` have no `addRow` label to walk.
+- PCA `random_state` NOT fixed here: it changes numeric output and belongs in its own verified increment.
+- **NEXT INCREMENT:** back to depgraph. `_on_segment_nuclei` (Cellpose/aiSEGcell → NONDETERMINISTIC: no
+  before/after re-run; rely on body-identity + golden render + dangling guard, and say so),
+  `_toggle_cell_exclusion`, `_load_band_result`, `_rebuild_landmark_table`, then `_restore_display`.

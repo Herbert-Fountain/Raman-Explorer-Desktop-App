@@ -381,14 +381,18 @@ def _scenario_save_session(objs, out_dir, settle_ms, cap):
     qtw = objs["viewer"].window._qt_window
     captured = {}
 
-    def _do(rec):
-        router.switch("Targeting Setup")
-        gp.settle(settle_ms)
+    def _run_save(seq):
+        """Drive the real Save entry point once; return the `data` dict it assembled."""
         orig_write = tw.TargetingWindow._write_session_zip
         orig_dlg = QFileDialog.getSaveFileName
-        tw.TargetingWindow._write_session_zip = lambda self, data: captured.setdefault("data", data)
+
+        def _intercept(self, data):
+            captured["win"] = self          # the live TargetingWindow, for the binding probe
+            captured[seq] = data
+
+        tw.TargetingWindow._write_session_zip = _intercept
         QFileDialog.getSaveFileName = staticmethod(
-            lambda *a, **k: (os.path.join(out_dir, "probe_session.zip"), ""))
+            lambda *a, **k: (os.path.join(out_dir, f"probe_session_{seq}.zip"), ""))
         try:
             save = (objs["targeting_session_ops"] or {}).get("save")
             if save is None:
@@ -398,12 +402,61 @@ def _scenario_save_session(objs, out_dir, settle_ms, cap):
         finally:
             tw.TargetingWindow._write_session_zip = orig_write
             QFileDialog.getSaveFileName = orig_dlg
+        if captured.get(seq) is None:
+            raise RuntimeError(f"Save Session ({seq}) never reached _write_session_zip")
+        return captured[seq]
 
-        data = captured.get("data")
-        if data is None:
-            raise RuntimeError("Save Session never reached _write_session_zip")
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+
+        # --- phase 1: the real session's values -> pin the manifest + every artifact ---
+        data = _run_save("real")
         with open(os.path.join(out_dir, "save_session_fingerprint.json"), "w", encoding="utf-8") as f:
             json.dump(_save_session_fingerprint(data), f, indent=2, sort_keys=True)
+
+        # --- phase 2: the WIDGET-BINDING probe ---------------------------------------------
+        # Phase 1 pins VALUES, and values cannot detect a cross-binding between two widgets that
+        # happen to hold the same number. In the real session `acq_accumulations` and
+        # `points_per_cell` are BOTH 5, so `self._accum_spin = pts_per_cell_spin` would sail
+        # through phase 1 and silently write a wrong accumulation count into every saved session.
+        #
+        # So: give every acquisition widget a DISTINCT value, save again, and pin what the manifest
+        # reports. Now an alias (two attributes, one widget) loses one value to last-write-wins, and
+        # a read-site swap (a manifest field reading the wrong attribute) reports its neighbour's
+        # number. Either way the golden moves. Phase 1 covers the remaining case — an attribute bound
+        # to an unrelated widget — because `_restore_params` writes the *local* widget, so the
+        # restored value would never reach the manifest.
+        # `_save_session` refuses to start while a save is in flight. Phase 1's `_on_done` clears the
+        # flag, but the write was intercepted, so clear it defensively before driving the button again.
+        state = (objs["targeting_shared"] or {}).get("state")
+        if state is not None:
+            state["_saving"] = False
+        win = captured["win"]
+        probes = [("_pxsz_spin", 0.137), ("_blank_spin", 13), ("_pts_per_cell_spin", 7),
+                  ("_focal_tile_spin", 17), ("_laser_power_spin", 3.5),
+                  ("_integration_spin", 2.25), ("_accum_spin", 9)]
+        for attr, val in probes:
+            getattr(win, attr).setValue(val)
+        gp.settle(300)
+
+        data2 = _run_save("probe")
+        m2 = data2["manifest"]
+        binding = {
+            "probe_values": {a: v for a, v in probes},
+            "manifest_reports": {
+                "pixel_size_um": m2["pixel_size_um"],
+                "blanks": m2["blanks"],
+                "points_per_cell": m2["points_per_cell"],
+                "focal_tile_um": m2["focal_tile_um"],
+                "laser_power_mw": m2["laser_power_mw"],
+                "acq_integration_s": m2["acq_integration_s"],
+                "acq_accumulations": m2["acq_accumulations"],
+            },
+            "all_distinct": len(set(v for _, v in probes)) == len(probes),
+        }
+        with open(os.path.join(out_dir, "save_session_binding.json"), "w", encoding="utf-8") as f:
+            json.dump(binding, f, indent=2, sort_keys=True)
 
         central = qtw.centralWidget()
         if central is None:

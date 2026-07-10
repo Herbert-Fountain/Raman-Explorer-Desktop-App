@@ -195,12 +195,21 @@ significant wavenumbers with no error and no log.
   `created`, `schema_version` — nothing that says *which build* and *which preprocessing* produced the
   spectra in the bundle. This is the gap that matters when writing the methods section.
 - [ ] **Make the Results PCA bit-reproducible** *(S · medium)* — measured 2026-07-10: running identical
-  code on identical input moves PC1/PC2 by up to **6.2e-15 absolute** (threaded/randomized SVD), so the
-  `pca`/`pca_var` arrays stored in a session's `results.npz` / `results.csv` are not exactly reproducible.
-  `cluster_kmeans3`, `band_a`, `band_b`, `area` and `ids` ARE bit-identical, and no statistical test
-  consumes the PC scores, so this is a reproducibility-claim issue rather than a correctness one. Fix by
-  pinning the solver (`svd_solver`, `random_state`) and constraining BLAS threads for that call. Until
-  then the `save_session` golden excludes the PCA-bearing caches — see `_save_session_fingerprint`.
+  code on identical input moves PC1/PC2 by up to **6.2e-15 absolute**, so the `pca`/`pca_var` arrays stored
+  in a session's `results.npz` / `results.csv` are not exactly reproducible.
+  **Root cause, verified:** `PCA(n_components=...)` is constructed with **no `random_state`** at
+  `results_snapshot.py:57` and `napari_explorer.py:1011`. At 2,051 cells × 1,024 wavenumbers with 10
+  components, sklearn's `svd_solver='auto'` selects the **randomized** solver (10 < 0.8·min(shape)), which
+  consumes that seed. Both `KMeans` sites already pass `random_state=42` (`results_snapshot.py:64`,
+  `napari_explorer.py:904`). Seeding PCA is the one-line fix; the residual ~1e-15 is BLAS reduction order,
+  so an *exact* result also needs a pinned thread count.
+  **Why it matters more than a scatter plot:** `cluster_kmeans3` is a per-cell label **exported to
+  `results.csv` and stored in the session**, computed by `KMeans.fit_predict` on those PCA coords. The
+  labels are bit-identical on this dataset (measured) — stable *because measured*, not stable *by
+  construction*; a boundary cell could flip. No permutation test, per-wavenumber statistic, or WITec export
+  consumes them. Until this is fixed, do not claim exact reproducibility of the PCA scatter or the cluster
+  labels. The `save_session` golden excludes the PCA-bearing caches for this measured reason — see
+  `_save_session_fingerprint`.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -240,6 +249,21 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Dual-review follow-up: the `save_session` golden had an equal-value blind spot.** Persona
+  B (data scientist) found that the fingerprint pins VALUES, not BINDINGS — and in the real session
+  `acq_accumulations` and `points_per_cell` are BOTH 5, so `self._accum_spin = pts_per_cell_spin` would pass
+  it and silently write a wrong accumulation count into every saved session. (My own B2.17 mutation test had
+  accidentally picked a differently-valued widget and missed it.) Fixed with a phase-2 **widget-binding
+  probe**: give every acquisition widget a distinct value, save again, pin what the manifest reports — an
+  alias loses a value to last-write-wins, a read-site swap reports its neighbour's number. Plus a
+  guard-the-guard test that fails if two probe values ever collide. **Mutation-proved both halves:** with the
+  equal-value cross-binding applied, the phase-1 fingerprint golden PASSES and the phase-2 probe FAILS.
+  Also corrected the notebook's PCA claim — `cluster_kmeans3` is an *exported* per-cell label derived from
+  the nondeterministic PCA coords — and sharpened the P3 item with the verified root cause: `PCA()` has no
+  `random_state` (`results_snapshot.py:57`, `napari_explorer.py:1011`) and sklearn selects the randomized
+  solver at these dimensions. No production code changed (`targeting_window.py` byte-identical to B2.17).
+  Suite 673 passed; golden 17→19 passed.
 
 - 2026-07-10 — **Decomposition B2.17** (Phase B): converted `_save_session` (274 L, the largest remaining
   closure and the one that assembles the session **manifest** — pixel size, laser power, integration time,
