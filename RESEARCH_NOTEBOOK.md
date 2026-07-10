@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The pixel↔stage landmark restorer became a method (B2.41), golden-proven
+
+**Motivation.** Continuing the `open()` decomposition on golden-covered `_apply_session` leaves.
+`_restore_landmarks` restores the **landmark registration** — the pixel↔stage-coordinate mapping. This is
+acquisition-critical: the registration is what converts a cell's image position into the stage coordinates
+the WITec microscope drives to, so a mis-restored landmark set would send the stage to the wrong place. It
+prefers the modern `manifest["landmarks"]` field and falls back to the legacy `corner_pixel_pts` +
+`stage_coords_um` for old sessions, and it is wrapped so a malformed record can never abort the rest of the
+restore.
+
+**What was implemented.** A mechanical closure→method conversion. The one non-`self` free name, `_lmk`, is
+the `landmarks` module (aliased `import landmarks as _lmk`), so it was handled as an **in-method import**,
+not promoted to an instance attribute — a module belongs in an import, never on `self`. Everything else is
+the `self._state` seam and existing methods (`_rebuild_landmark_table`, `_redraw_corners`,
+`_update_corner_ui`, `_refresh_fit_accuracy`). No logic changed; `[body-identity PROVED]`, and a check
+confirmed no `self._lmk` leaked.
+
+**Verification.** Golden-covered and proven: the `save_session` golden loads the real `Save_Session_21`,
+whose `landmarks` are present in the fingerprint, so this restorer runs during the golden with a real
+registration and the restored landmarks come out identical after the refactor. Body-identity + the golden +
+the dangling/self-attrs guards.
+
+*Verification calibration.* Strong case: body-identity plus a committed golden exercising the real saved
+landmark registration and reporting an unchanged fingerprint. The `sanitize_landmarks` / `corners_to_landmarks`
+math is unchanged code, not re-derived. No nondeterminism. `open()` 3,384 → 3,360 lines.
+
+---
+
 ## 2026-07-10 — The session label/nucleus-mask restorer became a method (B2.40), golden-proven
 
 **Motivation.** Continuing the `open()` decomposition on golden-covered targets. `_restore_labels` is a

@@ -4195,6 +4195,32 @@ class TargetingWindow:
                 _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
 
 
+    def _restore_landmarks(self, bundle, manifest, names, path):
+        # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
+        #    legacy corner_pixel_pts + stage_coords_um for old sessions.
+        #    Guarded: a malformed landmark record must NEVER abort the rest of
+        #    the restore (cells, gates, flat-field all come later) — mirrors
+        #    the try/except every other step already has.
+        import landmarks as _lmk
+        try:
+            if manifest.get("landmarks"):
+                self._state["landmarks"] = _lmk.sanitize_landmarks(
+                    manifest["landmarks"])
+            else:
+                self._state["landmarks"] = _lmk.corners_to_landmarks(
+                    manifest.get("corner_pixel_pts"),
+                    manifest.get("stage_coords_um"))
+            self._state["active_landmark"] = None
+            self._rebuild_landmark_table()
+            self._redraw_corners()
+            self._update_corner_ui()
+            self._refresh_fit_accuracy()
+        except Exception as _lme:
+            import traceback as _tb_lm
+            _tb_lm.print_exc()
+            _logger.warning(f"[session] landmark restore skipped: {_lme}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6655,30 +6681,6 @@ class TargetingWindow:
             lbl_bf_filename.setText(_orig)
             lbl_bf_filename.setStyleSheet("color: black;")
 
-        def _restore_landmarks(bundle, manifest, names, path):
-            # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
-            #    legacy corner_pixel_pts + stage_coords_um for old sessions.
-            #    Guarded: a malformed landmark record must NEVER abort the rest of
-            #    the restore (cells, gates, flat-field all come later) — mirrors
-            #    the try/except every other step already has.
-            try:
-                if manifest.get("landmarks"):
-                    _state["landmarks"] = _lmk.sanitize_landmarks(
-                        manifest["landmarks"])
-                else:
-                    _state["landmarks"] = _lmk.corners_to_landmarks(
-                        manifest.get("corner_pixel_pts"),
-                        manifest.get("stage_coords_um"))
-                _state["active_landmark"] = None
-                self._rebuild_landmark_table()
-                self._redraw_corners()
-                self._update_corner_ui()
-                self._refresh_fit_accuracy()
-            except Exception as _lme:
-                import traceback as _tb_lm
-                _tb_lm.print_exc()
-                _logger.warning(f"[session] landmark restore skipped: {_lme}")
-
         def _restore_params(bundle, manifest, names, path):
             # 4. Params
             if manifest.get("pixel_size_um") is not None:
@@ -6780,7 +6782,7 @@ class TargetingWindow:
             # Restore each sub-dataset in the original order (see the _restore_* helpers
             # defined just above). Each is guarded; a bad one never aborts the rest.
             _restore_bf(bundle, manifest, names, path)
-            _restore_landmarks(bundle, manifest, names, path)
+            self._restore_landmarks(bundle, manifest, names, path)
             _restore_params(bundle, manifest, names, path)
             self._restore_labels(bundle, manifest, names, path)
             _restore_point_list(bundle, manifest, names, path)

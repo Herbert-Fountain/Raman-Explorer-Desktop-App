@@ -332,6 +332,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.41: `_restore_landmarks` (pixel↔stage registration restorer) → method.** Golden-covered
+  leaf of `_apply_session`. Acquisition-critical: landmarks map cell pixels → WITec stage coordinates. The one
+  free name `_lmk` is the `landmarks` MODULE → handled as an in-method import, NOT a self-attr (a module never
+  goes on self); verified no `self._lmk` leaked. `[body-identity PROVED]`. Golden-covered: the real session's
+  `landmarks` are in the fingerprint, so the restorer runs during the golden and the registration is unchanged.
+  `open()` 3,384→3,360; MAX_FN_LINES 3385→3361; subscripts 437 (flat). Suite 777; golden 27. Notebook entry.
+
 - 2026-07-10 — **B2.40: `_restore_labels` (session segmentation/nucleus-mask restorer) → method.** Pivoted
   from the top depgraph targets (`_apply_scan_from_path` and `_export_remaining` are BOTH blocked — both
   need scan-derived state the golden session lacks; `_export_remaining` writes acquisition targets and is

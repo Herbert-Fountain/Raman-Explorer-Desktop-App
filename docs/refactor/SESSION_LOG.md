@@ -1690,3 +1690,26 @@ open() 3,400→3,384; MAX_FN_LINES 3401→3385; subscripts 437 (flat). Suite 777
 - **NEXT unblocked (golden-covered `_apply_session` leaves):** `_restore_params` (27 L, acq params —
   strongly golden-pinned), `_restore_landmarks` (23 L, pixel→stage — acquisition-critical), `_restore_stitch`
   (10 L), `_restore_fl` (23 L, FL image). Prefer these — they decompose the 435 L cluster AND are golden-proven.
+
+## 2026-07-10 — B2.41: _restore_landmarks closure → method (acquisition-critical, golden-covered)
+
+**Landed:** `TargetingWindow._restore_landmarks` (was 23 L). `_lmk` module → in-method import (not a
+promotion). `[body-identity PROVED]`; no self._lmk leak. open() 3,384→3,360; MAX_FN_LINES 3385→3361;
+subscripts 437 (flat). Suite 777; golden 27. Notebook entry (pixel↔stage = acquisition-critical).
+
+**Struggles / surprises:**
+- **The one "promotion" was a MODULE, not a widget.** depgraph flags `_lmk` as "promote-to-attr / import";
+  symtable showed it free (open-local `import landmarks as _lmk`), so the right move is inject an in-method
+  import, NEVER `self._lmk` (the B2.25 lesson: a module belongs in an import). convert_closure's `imports=`
+  param did it; verified `grep self._lmk` is empty afterward.
+- Clean golden-covered leaf; `landmarks` present in the fingerprint so the restore path really runs.
+
+**Risks / left open:**
+- Fixture-blocked trio unchanged (`_apply_scan_from_path`, `_export_remaining`, `_load_band_result` runtime).
+- **NEXT golden-covered `_apply_session` leaves:** `_restore_params` (27 L, acq params — but need to confirm
+  the params are golden-pinned), `_restore_stitch` (10 L), `_restore_fl` (23 L, has closure-deps
+  `_apply_fl_loaded`/`_refresh_fl_status` so those leaves come FIRST), `_restore_bf` (dep `_apply_bf_loaded`).
+  Note the leaf-first order: `_apply_fl_loaded`/`_apply_bf_loaded`/`_refresh_fl_status` must convert before
+  their parents.
+- **DUAL REVIEW:** B2.40/B2.41 (+ future restore leaves) form a "session-restore leaf" cluster; review after
+  a few more.
