@@ -38,7 +38,9 @@ MAX_FN_LINES = 6946        # targeting_window.open() — the god-method being de
                            # per-band WITec export helper, standalone, both widgets already promoted in B2.8);
                            # 5915→5639 (B2.11: converted the _on_segment_mosaic "Segment cells" cluster —
                            # 3 closures [_refresh_readouts_indicator/_show_mosaic_cells/_on_segment_mosaic]
-                           # + 12 widget/plot-item promotions). Net: 7279→5639.
+                           # + 12 widget/plot-item promotions); 5639→5566 (B2.12: converted
+                           # _overlay_pointlist_from_path — found it's uncalled/dead [stale NOTE], flagged for
+                           # a delete-or-restore decision). Net: 7279→5566.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

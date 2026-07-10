@@ -197,6 +197,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.12** (Phase B, `targeting_window.open()`): converted
+  `_overlay_pointlist_from_path` (75L, projects a saved point_list.csv onto the BF overlay) to a method.
+  **Finding: it is uncalled/dead** — no reference anywhere in src/ despite a NOTE claiming session-load uses
+  it (stale). Corrected the NOTE + spawned an investigation task (restore-a-silent-overlay-regression vs
+  delete-dead-code). `open()` 5639→5566; ceiling ratcheted; subscripts 441. Dangling guard clean; golden +
+  suite green.
 - 2026-07-09 — **Decomposition B2.11** (Phase B, `targeting_window.open()`): converted the
   `_on_segment_mosaic` "Segment cells" cluster — 3 closures (`_refresh_readouts_indicator`/
   `_show_mosaic_cells`/`_on_segment_mosaic` 212L) + 12 widget/plot-item promotions (the 7 `_mosaic_*_item`

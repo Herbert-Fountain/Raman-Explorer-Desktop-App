@@ -13,6 +13,28 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: `_overlay_pointlist_from_path` promoted to a method; found to be uncalled (flagged)
+
+**What + finding.** `depgraph.py`'s next target was `_overlay_pointlist_from_path` (75 lines), which projects
+a saved `point_list.csv` (stage µm) onto the bright-field overlay via the current landmark calibration. It
+became a `TargetingWindow` method (its 2 plot-item deps were already promoted in B2.9; `numpy` imports
+in-method, `cfg` → `self._cfg`). `open()` 5,639 → 5,566. **In converting it I found it has no call site
+anywhere in `src/` — it is dead code.** A nearby NOTE comment claimed "session-load uses it to draw the
+bundled point list," but that is stale: session-load does not call it, and the standalone "Load existing
+CSV" button that used to was removed.
+
+**Methodological decision.** This is potentially significant, so it was flagged rather than silently
+resolved: either loaded sessions are *supposed* to re-draw their bundled point-list overlay and that call
+was dropped by mistake (a silent display regression on acquisition data), or the overlay-on-load is
+intentionally gone and this is dead code to delete. I did **not** guess between those — the conversion is
+behavior-preserving (dead→dead), the false NOTE was corrected to state the function is currently uncalled,
+and a separate investigation task was spawned to decide restore-vs-delete (checking git history for when the
+call site disappeared and whether session-load draws the point list another way now).
+
+**Verification.** Body-identical conversion of an uncalled function; `symtable` dangling-globals guard clean;
+CI ceiling ratcheted 5,639 → 5,566, subscripts unchanged (441); full suite + GUI golden green. (Being
+uncalled, the function itself isn't exercised by any test — which is exactly the finding.)
+
 ## 2026-07-09 — Targeting window: the "Segment cells" mosaic cluster promoted to methods (internal refactor; data unchanged)
 
 **Motivation + what.** Continuing the decomposition; `depgraph.py`'s top target was the `_on_segment_mosaic`
