@@ -13,6 +13,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The laser-spot physics promoted to methods (pure helpers; the computed value is guarded)
+
+**What.** Converted the three pure helpers that compute the illuminated spot on the sample:
+`_laser_na()` (reads the objective's numerical aperture from its field), `_laser_spot_diam_um()` (the
+diffraction-limited spot diameter, 1.22·λ/NA), and `_laser_spot_radius_px()` (that radius expressed in
+bright-field pixels using the fitted `um_per_px`). Two locals were promoted: the NA field, and `_laser_nm`,
+the excitation wavelength read from config. `open()` 4,313 → 4,295 lines.
+
+**Why it matters despite being small.** These three produce a *physical* number that is displayed to the
+operator and drawn as the laser circle over each targeted cell, and the same quantity is what a future
+PSF-weighted single-cell purity score would be built on. Nothing here writes acquisition data, but a wrong
+value would misrepresent the measured spot size, which is the kind of number that ends up in a methods
+section unexamined.
+
+**Verification.** All three were proved AST-identical by the converter itself, which now performs that check
+inline and aborts on any difference. Beyond that, I checked — rather than assumed — that the computed value
+is actually pinned: the `targeting_setup` tree golden contains the literal string
+`532 nm spot Ø 1.30 µm  (1.7 px)`. That is the real output of all three functions chained together, and it
+reconciles with the physics: 1.22 × 0.532 µm / 0.50 = 1.298 µm, and 1.30 µm ÷ 0.765 µm/px = 1.7 px, where
+0.765 µm/px is the calibration implied by the session's own landmark fit (2.21 µm over 2.9 px).
+
+I then mutation-tested that claim by binding `self._laser_nm` to 405 nm instead of the config's 532 nm — a
+wrong excitation wavelength, which would silently rescale every reported spot size. The dangling-globals
+guard and the `self._x` existence guard **both stay green**: the attribute exists, it simply holds the wrong
+number. Only the tree golden fails. Full suite 683 passed / 10 skipped; golden 27 passed.
+
+*Verification calibration.* What is guarded is the value produced for **this** session's NA (0.50) and
+calibration, at 532 nm — which is the only excitation this instrument uses. The `NA is invalid → None`
+branches, and the "run fit for px" path taken when no calibration exists yet, are exercised by neither the
+golden nor a unit test; they are reached only from UI states the fixture session never occupies.
+
+---
+
 ## 2026-07-10 — The band-result ingest promoted to a method, and how it was proved without a WITec fixture
 
 **What.** Converted `_set_band_results(res)`, the point at which a merged band result becomes the **active

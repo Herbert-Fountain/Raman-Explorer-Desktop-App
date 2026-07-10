@@ -842,3 +842,32 @@ passed / 10 skipped; golden 25→27 passed.
   the next unblocked cluster. `_restore_display` (509 L / 20 closures) remains the biggest.
 - Standing ask for Herb: `data/targeting/fixtures/` with one real WITec band export + one real `scan.csv`
   closes three verification gaps (`_load_band_result`, `_apply_scan_from_path`, the coverage overlay golden).
+
+## 2026-07-10 — B2.27: the laser-spot physics leaves (`_rebuild_landmark_table` cluster)
+
+**Landed:** `_laser_na`, `_laser_spot_diam_um`, `_laser_spot_radius_px` → methods; +2 promotions
+(`na_edit`, `_laser_nm`). `open()` 4313→4295; subscripts 437; suite 683 passed / 10 skipped; golden 27.
+
+**Struggles / surprises:**
+- depgraph's top two (`_load_band_result` 38.5, `_apply_scan_from_path` 16.8) are the logged fixture
+  blockers, so this took the top UNBLOCKED cluster and carved off its pure sub-DAG:
+  `_laser_na → _laser_spot_diam_um → _laser_spot_radius_px`. 18 lines, zero risk, and it shrinks a 13-closure
+  cluster. Blocked ≠ stuck: there is almost always a leaf.
+- **The tree golden already guarded these and I nearly missed it.** Grepping
+  `gui_golden/targeting_setup.tree.txt` found `532 nm spot Ø 1.30 µm  (1.7 px)` — the chained output of all
+  three functions. Checked the arithmetic against the physics rather than trusting the string: 1.22×0.532/0.50
+  = 1.298 µm ✓, and 1.30/0.765 = 1.7 px where 0.765 µm/px is implied by the session's own fit (2.21 µm / 2.9 px)
+  — NOT `pxsz_spin` (0.363). Two different pixel scales live in this app; don't conflate them.
+- Mutation chosen to be scientifically meaningful, not cosmetic: bind `self._laser_nm = 405.0`. Herb only ever
+  uses 532 nm, so a wrong wavelength would rescale every reported spot size and never look obviously wrong.
+  Structural guards green; tree golden red.
+
+**Risks / left open:**
+- The `NA invalid → None` branches and the `"run fit for px"` path (no calibration yet) are exercised by
+  neither the golden nor a unit test — the fixture session never occupies those UI states.
+- **NEXT INCREMENT:** the rest of the `_rebuild_landmark_table` cluster, leaf-first: `_lm_stage_from_fields`
+  (5 L), `_update_err_circle` (8 L), `_redraw_corners` (23 L), then `_refresh_laser_label` (10 L),
+  `_refresh_fit_accuracy` (73 L), `_update_corner_ui`, `_arm_landmark`, `_delete_landmark`, and finally
+  `_rebuild_landmark_table` (105 L). Landmarks drive the pixel↔stage transform, so `_refresh_fit_accuracy`
+  (which reports fit RMS) and anything touching `_lmk.sanitize_landmarks` deserve a real look before
+  conversion — the fit RMS string IS in the tree golden (`Fit RMS: 2.21 µm (2.9 px) over 40 landmarks`).

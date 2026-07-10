@@ -275,6 +275,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.27** (Phase B): converted the pure laser-spot physics leaves of the
+  `_rebuild_landmark_table` cluster — `_laser_na`, `_laser_spot_diam_um` (1.22·λ/NA), `_laser_spot_radius_px`;
+  +2 promotions (`na_edit`, `_laser_nm`). Taken because the two higher-ranked clusters (`_load_band_result`,
+  `_apply_scan_from_path`) are the logged fixture blockers. All three `[body-identity PROVED]` by the
+  self-verifying converter. **Coverage checked, not assumed:** the `targeting_setup` tree golden pins the
+  literal `532 nm spot Ø 1.30 µm  (1.7 px)`, which reconciles with the physics (1.22×0.532/0.50 = 1.298 µm;
+  1.30 µm ÷ 0.765 µm/px = 1.7 px). Mutation-proved: binding `self._laser_nm` to 405 nm — a wrong excitation
+  wavelength that would rescale every reported spot size — leaves the dangling-globals and `self._x` guards
+  green and fails only the tree golden. `open()` 4313→4295; subscripts 437; suite 683 passed; golden 27 passed.
+
 - 2026-07-10 — **Decomposition B2.26** (Phase B): converted `_set_band_results` — the ingest that makes a
   `MergedResult` the **ACTIVE Raman analysis source** (stores it, bumps the generation counter, mints
   Explore's rebuild token). Blocked from a normal proof by the missing WITec fixture, so the driver clicks

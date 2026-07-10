@@ -3123,6 +3123,29 @@ class TargetingWindow:
                  f"{_abe}", color="orange")
 
 
+    def _laser_na(self):
+        try:
+            v = float(self._na_edit.text())
+            return v if v > 0 else None
+        except (ValueError, TypeError):
+            return None
+
+
+    def _laser_spot_diam_um(self):
+        """Diffraction-limited spot diameter (µm), or None if NA invalid."""
+        na = self._laser_na()
+        return (1.22 * (self._laser_nm / 1000.0) / na) if na else None
+
+
+    def _laser_spot_radius_px(self):
+        """Spot radius in BF pixels, or None if no calibration / NA yet."""
+        d = self._laser_spot_diam_um()
+        umpp = self._state.get("um_per_px")
+        if not d or not umpp or umpp <= 0:
+            return None
+        return (d / 2.0) / umpp
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4137,6 +4160,7 @@ class TargetingWindow:
         from qtpy.QtWidgets import QComboBox as _QComboLS, QLineEdit as _QLineLS
         from qtpy.QtGui import QDoubleValidator as _QDVLS
         _laser_nm = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+        self._laser_nm = _laser_nm   # Phase-B: excitation wavelength from config (always 532 nm in practice); read by the laser-spot methods
         laser_obj_combo = _QComboLS()
         laser_obj_combo.setToolTip(f"Raman laser: {_laser_nm:.0f} nm")
         # (label, NA). Add objectives here as their NA is characterised; the spot
@@ -4157,6 +4181,7 @@ class TargetingWindow:
         laser_obj_combo.setMinimumContentsLength(4)
         laser_obj_combo.setMaximumWidth(64)
         na_edit = _QLineLS("0.50")
+        self._na_edit = na_edit   # Phase-B: objective NA field; read by the laser-spot methods
         na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
         na_edit.setMaximumWidth(64)
         na_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -4290,39 +4315,19 @@ class TargetingWindow:
         btn_err_circle.toggled.connect(_toggle_err_circle)
 
         # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
-        def _laser_na():
-            try:
-                v = float(na_edit.text())
-                return v if v > 0 else None
-            except (ValueError, TypeError):
-                return None
-
-        def _laser_spot_diam_um():
-            """Diffraction-limited spot diameter (µm), or None if NA invalid."""
-            na = _laser_na()
-            return (1.22 * (_laser_nm / 1000.0) / na) if na else None
-
-        def _laser_spot_radius_px():
-            """Spot radius in BF pixels, or None if no calibration / NA yet."""
-            d = _laser_spot_diam_um()
-            umpp = _state.get("um_per_px")
-            if not d or not umpp or umpp <= 0:
-                return None
-            return (d / 2.0) / umpp
-
         def _refresh_laser_label():
-            d = _laser_spot_diam_um()
+            d = self._laser_spot_diam_um()
             if not d:
                 lbl_laser_spot.setText("Spot: enter NA")
                 lbl_laser_spot.setStyleSheet("color: gray;")
                 return
-            r = _laser_spot_radius_px()
+            r = self._laser_spot_radius_px()
             px = f"  ({2 * r:.1f} px)" if r else "  (run fit for px)"
             lbl_laser_spot.setText(f"{_laser_nm:.0f} nm spot Ø {d:.2f} µm{px}")
             lbl_laser_spot.setStyleSheet("color: #0a6a0a;")
 
         def _update_laser_circle():
-            r = _laser_spot_radius_px()
+            r = self._laser_spot_radius_px()
             if not _laser_circle.isVisible() or not r or r <= 0:
                 return
             p = _laser_circle.pos(); s = _laser_circle.size()
@@ -4331,7 +4336,7 @@ class TargetingWindow:
             _laser_circle.setPos([cx - r, cy - r])
 
         def _toggle_laser_circle(on):
-            r = _laser_spot_radius_px()
+            r = self._laser_spot_radius_px()
             if on and (not r or r <= 0):
                 self._log("Pick 4 corners + stage coords first (need µm/px to size "
                      "the laser spot).", color="orange")
