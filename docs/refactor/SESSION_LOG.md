@@ -1474,3 +1474,30 @@ tests with AST placement guards + corrected 3 overclaiming comments in explore_w
 
 **Risks / left open:** three confirmed findings above deferred to their own increments (UX, _SEED, stale
 key). None is a live miscompute. Fact #3 (runtime raise unpinned) tracked.
+
+## 2026-07-10 — REVIEW-FIX 1/3: roll back the session key on a failed load
+
+**Landed:** `read_session` → wrapper (owns `_current_session_path`, rolls back on exception) + verbatim
+`_read_session_impl`. 3 tests in test_session_scratch.py. Suite 759→762; golden 27. `open()` untouched.
+
+**Struggles / surprises:**
+- **The robust fix would have re-indented 340 lines** (wrap the whole body in try/except-reraise). Avoided
+  that noisy, error-prone diff by keeping the body as a separate `_read_session_impl` and adding a 22-line
+  wrapper — same exception safety, ~15-line diff, body byte-identical. **When exception-safety needs a try
+  around a huge block, extract the block into a helper instead of re-indenting it.**
+- Chose restore-on-failure over the reviewer's lighter "move the assignment after the manifest parse": the
+  latter only covers corrupt-zip/missing-manifest, while restore-on-failure covers a raise ANYWHERE in the
+  341-line read (decode, sub-dataset parse, cache restore). Robust over fast.
+- Pinned the SUCCESS direction too (`test_a_successful_load_advances_the_session_key`), not just the
+  rollback — a rollback that also fired on success would be silently wrong, and only a both-directions test
+  catches that.
+
+**Risks / left open:**
+- Two dual-review findings still open, each its own next increment:
+  1. **Raman+FL DataModelError UX** — the join's `validate_or_raise` runs on the main thread after
+     `_ex_hide_busy()` and after the `payload is Exception` red-status branch, so a raise escapes the
+     QueuedConnection slot (async) or logs generically (sync) instead of the "refuse + explain" red status.
+  2. **`_SEED` not shared** — results_snapshot has `_SEED=42`; napari_explorer + embedding_cache hardcode
+     bare 42. Hoist one shared constant + assert-equal test.
+- The broader "read_session succeeds but the APPLY half later fails" case still advances the key (apply is
+  in targeting_window, out of read_session's scope). Not in this finding; noted.

@@ -394,6 +394,30 @@ def write_session_zip(data):
 
 
 def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path):
+    """Qt-free half of a session open: read the zip, decode the BF/FL images, and parse every
+    sub-dataset into a plain bundle (see `_read_session_impl` for the body).
+
+    This wrapper owns `_current_session_path`. The impl needs it set to `path` while it runs, because
+    the injected `results_embcache_path()` names the restored embedding-cache file with
+    `current_session_key()`. But a load that FAILS must not leave the key pointing at the session it
+    could not open while the previously-loaded session is still the one live in the app — a later
+    Results embedding read/write would then address the wrong session's cache file. So the key is
+    advanced for the duration of the read and rolled back if the read raises; it stays advanced only
+    when a bundle is returned.
+    """
+    global _current_session_path
+    _prev_session_path = _current_session_path
+    _current_session_path = path
+    try:
+        return _read_session_impl(
+            path, read_bf_arrays=read_bf_arrays, read_fl_arrays=read_fl_arrays,
+            exclusions_log_path=exclusions_log_path, results_embcache_path=results_embcache_path)
+    except BaseException:
+        _current_session_path = _prev_session_path
+        raise
+
+
+def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path):
     # Injected builder helpers (were closures over the app config in TargetingWindow); rebind to the
     # names the verbatim body below uses.
     _read_bf_arrays = read_bf_arrays
@@ -403,14 +427,10 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
     """Qt-free half of a session open: read the zip, DECODE the BF/FL
     images (via the same _read_*_arrays used by interactive loads), and
     parse every sub-dataset into a plain bundle. Heavy I/O + decode;
-    safe on a worker thread (no Qt, no _state mutation)."""
+    safe on a worker thread (no Qt, no _state mutation). `_current_session_path` is managed by the
+    `read_session` wrapper, which advances it before this runs and rolls it back if this raises."""
     import json as _json, os as _os, io as _io
     import zipfile as _zip, tempfile as _tf
-    # Record which session is opening BEFORE anything asks for a per-session path. The injected
-    # `results_embcache_path()` is called further down to place the restored embedding cache, and it
-    # names that file with `current_session_key()`.
-    global _current_session_path
-    _current_session_path = path
 
     bundle = {"path": path, "warnings": [], "skipped": []}
     with _zip.ZipFile(path, "r") as z:

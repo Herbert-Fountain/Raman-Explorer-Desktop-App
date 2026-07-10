@@ -332,6 +332,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Dual-review follow-up (1 of 3): a failed session load no longer steals the live session's
+  key.** `read_session` advanced `_current_session_path` to the opening session at its very top (needed so
+  the injected `results_embcache_path()` names the restored cache correctly) but never rolled it back — a
+  corrupt-zip / missing-manifest failure left the key pointing at the session it could not open while the
+  previously-loaded session was still live, so a later Results embedding read/write addressed the wrong
+  session's cache file. Split `read_session` into a thin key-managing wrapper + `_read_session_impl` (body
+  byte-unchanged, so no re-indent of 340 lines): the wrapper advances the key, and rolls it back if the read
+  raises. Three tests (advance on success, roll back on failure, stay `nosession` on a failed first load);
+  mutation-proved (drop the rollback → the failure tests go red). Correctness was always protected by the
+  in-file fingerprint, so this fixes wasted recompute + a wrong-named cache file, not a miscompute. Suite
+  759→762; golden 27. Two review findings remain (a Raman+FL DataModelError-UX gap; `_SEED` not shared).
+
 - 2026-07-10 — **STEP-6 dual review of the 6-commit correctness cluster; fixed its most serious finding.**
   Two independent personas (senior dev + data scientist) reviewed the cluster (cache-scoping → PCA seed);
   every finding was adversarially verified against source before action. **6 findings: 5 CONFIRMED (1 major,

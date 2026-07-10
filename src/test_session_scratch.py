@@ -339,3 +339,58 @@ def test_a_session_without_a_cache_cannot_inherit_the_previous_ones(scratch, tmp
     assert b_cache != a_cache, "both sessions resolved to the SAME cache file"
     assert not b_cache.exists(), "session B inherited session A's cached coordinates"
     assert a_cache.exists(), "session A's cache was clobbered by loading B"
+
+
+# --- a FAILED load must not steal the live session's key (2026-07-10 dual-review finding) ----------
+#
+# `read_session` advances `_current_session_path` to the session being opened, because the injected
+# `results_embcache_path()` names the restored cache with `current_session_key()`. But the read half
+# runs BEFORE the apply half swaps app state. If the read raises (corrupt zip, missing manifest), the
+# previously-loaded session is still the live one — so the key must roll back to it, or a later Results
+# embedding read/write addresses the wrong session's cache file. (Correctness is still protected by the
+# in-file fingerprint, so this is efficiency + a correct key, not a miscompute.)
+
+def test_a_successful_load_advances_the_session_key(scratch, tmp_path):
+    import os
+    zp = tmp_path / "good.zip"
+    _session_zip(zp)
+    session_io.read_session(str(zp), **_helpers(tmp_path, []))
+    assert session_io._current_session_path == str(zp)
+    expected = session_io.current_session_key()
+    # and it is the key OF THIS path, not some stale value
+    import hashlib
+    assert expected == hashlib.sha256(os.path.abspath(str(zp)).encode("utf-8")).hexdigest()[:16]
+
+
+def test_a_failed_load_rolls_back_to_the_previous_session_key(scratch, tmp_path, monkeypatch):
+    # A previously-loaded, still-live session.
+    good = tmp_path / "LIVE.zip"
+    _session_zip(good)
+    session_io.read_session(str(good), **_helpers(tmp_path, []))
+    live_key = session_io.current_session_key()
+    assert session_io._current_session_path == str(good)
+
+    # Now attempt to open a corrupt session: a zip with no manifest.json.
+    bad = tmp_path / "CORRUPT.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("not_a_manifest.txt", b"garbage")
+
+    with pytest.raises(Exception):
+        session_io.read_session(str(bad), **_helpers(tmp_path, []))
+
+    # The failed load must NOT have advanced the key to the corrupt session.
+    assert session_io._current_session_path == str(good), \
+        "a failed load left the session key pointing at the session it could not open"
+    assert session_io.current_session_key() == live_key
+
+
+def test_a_failed_first_load_leaves_the_key_at_nosession(scratch, tmp_path, monkeypatch):
+    """With nothing loaded yet, a failed load must not fabricate a current session."""
+    monkeypatch.setattr(session_io, "_current_session_path", None)
+    bad = tmp_path / "CORRUPT.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("nope.txt", b"x")
+    with pytest.raises(Exception):
+        session_io.read_session(str(bad), **_helpers(tmp_path, []))
+    assert session_io._current_session_path is None
+    assert session_io.current_session_key() == "nosession"
