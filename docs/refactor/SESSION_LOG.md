@@ -2040,3 +2040,22 @@ Suite 793; golden 27.
 - open() 3,238, no longer the longest fn (main 3,292). Metrics ceiling tracks main now.
 - Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.
 - **DUAL REVIEW** due after the FL cluster completes (B2.43–47 + the pilot deletion + the 2 nits).
+
+## 2026-07-10 — B2.48: _apply_fl_loaded → method (FL loader, gate-integrity preserved)
+
+**Landed:** `TargetingWindow._apply_fl_loaded` (was 41 L). Promoted `_btn_rotate_fl`/`_btn_compute_readouts`;
+4 already promoted → rewrites. `[body-identity PROVED]`; 3 call sites rewired. open() 3,238→3,198; subscripts
+422 (flat). Suite 793; golden 27. Notebook entry (FL-gate integrity).
+
+**Struggles / surprises:**
+- Carries real data-integrity logic (drop stale gates/readouts on a NEW FL, since plane→stain mapping may
+  change; restore keeps its gates). Body-identity guarantees it's byte-unchanged — the relocation can't alter
+  the plane-index-vs-stain guard.
+- Golden-covered via `_restore_fl` → `_apply_fl_loaded(clear_readouts=False)` on session load; golden green.
+
+**Risks / left open:**
+- **`_restore_fl` is the LAST leaf of the FL-restore chain** (its deps `_apply_fl_loaded`[done] +
+  `_refresh_fl_status`[done] are converted). Converting it completes the FL cluster.
+- open() 3,198, still not the longest (main 3,292).
+- **DUAL REVIEW** due right after `_restore_fl` — the FL cluster (B2.43–48) + the pilot deletion + the 2 nits.
+- Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.

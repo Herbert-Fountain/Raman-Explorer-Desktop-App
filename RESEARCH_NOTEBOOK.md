@@ -13,6 +13,25 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The main-thread FL loader became a method (B2.48), gate-integrity logic preserved
+
+**Motivation / what.** Continuing the FL-restore chain, `_apply_fl_loaded` — the GUI-thread half of loading a
+fluorescence image — was converted from a closure to a `TargetingWindow` method. It stores the collapsed FL
+stack and refreshes the overlay and dependent UI. It also carries one piece of data-integrity logic worth
+naming: when a *genuinely new* FL is loaded (`clear_readouts=True`), it drops the previous FL's per-cell
+readouts and its id-keyed **gates**, because a new FL may map plane indices to different stains, so an old
+gate silently applied to a different stain would be a wrong threshold. Session restore passes
+`clear_readouts=False` and deliberately keeps its restored gates.
+
+**Verification calibration.** Pure closure→method relocation: `[body-identity PROVED]`, so the gate/readout
+clearing logic is byte-for-byte unchanged — the plane-index-vs-stain guard behaves exactly as before. Two
+widgets were newly promoted (`_btn_rotate_fl`, `_btn_compute_readouts`); four (`_bc_vals`, the two B/C
+sliders, `_tgl_fl`) were already instance attributes. Golden-covered: the session carries fluorescence, so
+`_restore_fl` calls this method (with `clear_readouts=False`) during the golden's load, and the golden is
+unchanged. No numeric output changes. `open()` 3,238 → 3,198.
+
+---
+
 ## 2026-07-10 — The pilot whole-region area-scan analysis was removed (Herb-authorised)
 
 **Motivation.** The pilot area-scan path — `explore_window._parse_scan` and the scan branch of

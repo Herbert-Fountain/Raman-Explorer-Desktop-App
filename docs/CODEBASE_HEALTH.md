@@ -336,6 +336,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.48: `_apply_fl_loaded` (main-thread FL loader) → method.** FL-chain parent (all deps now
+  done). Carries FL-gate-integrity logic (drops stale readouts + id-keyed gates on a genuinely-new FL, since
+  plane indices may map to different stains; session restore keeps its gates via `clear_readouts=False`) —
+  preserved BYTE-IDENTICAL (`[body-identity PROVED]`). Promoted 2 buttons (`_btn_rotate_fl`,
+  `_btn_compute_readouts`); 4 already promoted → rewrites. 3 call sites rewired. Golden-covered (session
+  restore calls it). `open()` 3,238→3,198 (main 3,292 longest, ceiling 3,294); subscripts 422 (flat). Suite
+  793; golden 27. Notebook entry. **Only `_restore_fl` left to close the FL-restore chain.**
+
 - 2026-07-10 — **B2.47: `_rebuild_fl_rows` (FL channel-rows UI) → method.** FL-chain leaf. Promoted
   `_fl_rows_layout` (kept local, 5 uses); the 6 Qt widget classes (`QWidget`/`QHBoxLayout`/`QLabel`/
   `QComboBox`/`QPushButton`/`QLineEdit`) became an in-method import (never hoisted, preserves lazy startup);

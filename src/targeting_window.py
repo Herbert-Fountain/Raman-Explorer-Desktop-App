@@ -4350,6 +4350,49 @@ class TargetingWindow:
                 (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
 
 
+    def _apply_fl_loaded(self, res, announce=True, clear_readouts=True):
+        """Main-thread half of an FL load: store the collapsed stack and
+        refresh the overlay + dependent UI. MUST run on the GUI thread."""
+        path = res["path"]; stack = res["stack"]
+        n_in = res["n_in"]; plane_peaks = res["plane_peaks"]
+        if clear_readouts:
+            for _c in (self._state.get("mosaic_cells") or []):
+                _c.pop("fl", None)        # old readouts are stale for a new FL
+            # A genuinely-new FL may map plane indices to different stains, so id-keyed
+            # gates from the previous FL are stale — drop them. (Session restore passes
+            # clear_readouts=False and keeps its restored gates.) Guards the plane-index
+            # identity against silently applying an old gate to a different stain.
+            if (self._state.get("fl") or {}).get("gates"):
+                self._state["fl"]["gates"] = {}
+        self._state["fl"]["stack"] = stack
+        self._state["fl"]["path"] = path
+        self._state["fl"]["orig_name"] = None   # restore overrides with the real name
+        self._bc_vals["fl"] = [0, 0]
+        if self._bc_target() == "fl":
+            for _s in (self._sld_bright, self._sld_contrast):
+                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+        self._show_fl_image()
+        self._tgl_fl.setEnabled(True)
+        self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(True)
+        self._tgl_fl.blockSignals(False)
+        self._on_toggle_layers()
+        self._btn_rotate_fl.setEnabled(True)
+        self._btn_compute_readouts.setEnabled(True)
+        self._rebuild_fl_rows()
+        self._refresh_fl_status()
+        self._refresh_readouts_indicator()
+        if announce:
+            if plane_peaks is not None:
+                self._log(f"FL tiff had {n_in} color planes (peak per plane: "
+                     f"{plane_peaks}); collapsed to 1 channel by max "
+                     f"projection. If more than one peak is high this image "
+                     f"may be multi-stain - tell me and I'll keep the "
+                     f"channels separate.", color="gray")
+            self._log(f"Loaded FL: {stack.shape[0]} channel(s) at "
+                 f"{stack.shape[1]}×{stack.shape[2]}.")
+        return True
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5957,6 +6000,7 @@ class TargetingWindow:
                                "It must match the BF size.")
         grp_fl_layout.addWidget(btn_load_fl)
         btn_rotate_fl = QPushButton("Rotate FL 90°")
+        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
         btn_rotate_fl.setEnabled(False)
         grp_fl_layout.addWidget(btn_rotate_fl)
         lbl_fl_status = QLabel("(no FL loaded)")
@@ -5971,6 +6015,7 @@ class TargetingWindow:
         _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
         grp_fl_layout.addWidget(_fl_rows_holder)
         btn_compute_readouts = QPushButton("Compute per-cell readouts")
+        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _apply_fl_loaded method
         btn_compute_readouts.setEnabled(False)
         btn_compute_readouts.setToolTip("For each intensity channel, compute each "
                                         "cell's mean intensity inside its outline.")
@@ -6031,48 +6076,6 @@ class TargetingWindow:
             return {"path": path, "stack": stack,
                     "n_in": n_in, "plane_peaks": plane_peaks}
 
-        def _apply_fl_loaded(res, announce=True, clear_readouts=True):
-            """Main-thread half of an FL load: store the collapsed stack and
-            refresh the overlay + dependent UI. MUST run on the GUI thread."""
-            path = res["path"]; stack = res["stack"]
-            n_in = res["n_in"]; plane_peaks = res["plane_peaks"]
-            if clear_readouts:
-                for _c in (_state.get("mosaic_cells") or []):
-                    _c.pop("fl", None)        # old readouts are stale for a new FL
-                # A genuinely-new FL may map plane indices to different stains, so id-keyed
-                # gates from the previous FL are stale — drop them. (Session restore passes
-                # clear_readouts=False and keeps its restored gates.) Guards the plane-index
-                # identity against silently applying an old gate to a different stain.
-                if (_state.get("fl") or {}).get("gates"):
-                    _state["fl"]["gates"] = {}
-            _state["fl"]["stack"] = stack
-            _state["fl"]["path"] = path
-            _state["fl"]["orig_name"] = None   # restore overrides with the real name
-            _bc_vals["fl"] = [0, 0]
-            if self._bc_target() == "fl":
-                for _s in (sld_bright, sld_contrast):
-                    _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            self._show_fl_image()
-            tgl_fl.setEnabled(True)
-            tgl_fl.blockSignals(True); tgl_fl.setChecked(True)
-            tgl_fl.blockSignals(False)
-            self._on_toggle_layers()
-            btn_rotate_fl.setEnabled(True)
-            btn_compute_readouts.setEnabled(True)
-            self._rebuild_fl_rows()
-            self._refresh_fl_status()
-            self._refresh_readouts_indicator()
-            if announce:
-                if plane_peaks is not None:
-                    self._log(f"FL tiff had {n_in} color planes (peak per plane: "
-                         f"{plane_peaks}); collapsed to 1 channel by max "
-                         f"projection. If more than one peak is high this image "
-                         f"may be multi-stain - tell me and I'll keep the "
-                         f"channels separate.", color="gray")
-                self._log(f"Loaded FL: {stack.shape[0]} channel(s) at "
-                     f"{stack.shape[1]}×{stack.shape[2]}.")
-            return True
-
         def _load_fl_from_path(path, announce=True, clear_readouts=True):
             """Synchronous FL load — used by session restore. Returns True on
             success. (Interactive loads use _load_fl_async.)"""
@@ -6085,7 +6088,7 @@ class TargetingWindow:
             except Exception as exc:
                 self._log(f"FL rejected: {exc}", color="red")
                 return False
-            return _apply_fl_loaded(res, announce=announce,
+            return self._apply_fl_loaded(res, announce=announce,
                                     clear_readouts=clear_readouts)
 
         def _load_fl_async(path):
@@ -6111,7 +6114,7 @@ class TargetingWindow:
                     self._log(f"FL rejected: {res}", color="red")
                     return
                 try:
-                    _apply_fl_loaded(res)
+                    self._apply_fl_loaded(res)
                 except Exception as exc:
                     self._log(f"ERROR displaying FL: {exc}", color="red")
 
@@ -6762,7 +6765,7 @@ class TargetingWindow:
                     })
                     _state.setdefault("fl", _app_state.FLState.new_state_dict())
                     _state["fl"]["rot"] = _fl_r.rot
-                    if _apply_fl_loaded(bundle["fl"], announce=False,
+                    if self._apply_fl_loaded(bundle["fl"], announce=False,
                                         clear_readouts=False):
                         for _ch, _nm in zip(
                                 _state["fl"].get("channels", []),
