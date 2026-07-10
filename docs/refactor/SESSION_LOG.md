@@ -1993,3 +1993,31 @@ golden 27.
 - Coverage-overlay removal + coverage-golden still awaiting Herb / unbuilt.
 - **DUAL REVIEW:** B2.43/44/45 (FL-chain leaves) + the deletion + the 2 nits form a cluster; review due after
   1-2 more FL conversions or now. Will run it at the FL-cluster boundary.
+
+## 2026-07-10 — B2.46: _show_fl_image → method + MILESTONE (open() no longer the longest fn)
+
+**Landed:** `TargetingWindow._show_fl_image` (was 24 L). Rewrite-only (3 widgets already promoted); `_np`
+in-method. `[body-identity PROVED]`; 2 call sites rewired. open() 3,292→3,267; subscripts 422 (flat). Suite
+793; golden 27.
+
+**MILESTONE:** open() (3,267) is now SHORTER than napari_explorer.main() (3,294). Since B2.0 open() has gone
+7,279→3,267 (55% reduced). The metrics ceiling now tracks main() (the longest), not open() — so shrinking
+open() further won't lower MAX_FN_LINES. Updated the ceiling comment to say so.
+
+**Struggles / surprises:**
+- **My promotion-state grep had a leading-underscore bug** (`self\._$w` with w=`_fl_item` searched
+  `self.__fl_item`, double underscore → false "not promoted"). `_fl_item` WAS already promoted at 4445.
+  Verified the actual self-attr assignments before converting. **Verify the grep, not just its output.**
+- The metrics "grew to 3294" looked like a regression but was the milestone: main() (untouched) is now the
+  longest. Investigated (top-3 longest) rather than blindly bumping the ceiling.
+
+**Risks / left open:**
+- **STRATEGIC:** open() is decomposed below main(). The mission's STEP-1 ("if open() still large, depgraph")
+  still applies (open() at 3,267 is far larger than normal methods), but the OTHER two god-methods
+  (napari_explorer.main 3,294; explore_window.open 1,938) are now comparable/larger. Continue open() for now
+  (the toolchain + golden are proven on it), but main() is the emerging top target — the toolchain is already
+  retargetable (`--file=`, `convert(path=)`).
+- **NEXT FL leaves:** `_rebuild_fl_rows`, then `_apply_fl_loaded` (deps now all done: _rebuild_fl_rows,
+  _refresh_fl_status, _show_fl_image), then `_restore_fl`.
+- Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.
+- **DUAL REVIEW** due after the FL cluster (B2.43–46 + deletion + nits).

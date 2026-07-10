@@ -4291,6 +4291,33 @@ class TargetingWindow:
         return ov, ds, H, W
 
 
+    def _show_fl_image(self):
+        """(Re)display the current FL channel as the colorized overlay layer,
+        recomputing its percentile base levels and re-applying its B/C."""
+        import numpy as _np
+        stack = self._state["fl"].get("stack")
+        if stack is None:
+            return
+        img = _np.asarray(stack[0])
+        from qtpy.QtCore import QRectF as _QRectF
+        ov, ds, H_full, W_full = self._make_overview(img)
+        lo = float(_np.percentile(ov, 2.0))
+        hi = float(_np.percentile(ov, 98.0))
+        if hi <= lo:
+            hi = lo + 1.0
+        self._state["fl_base_levels"] = (lo, hi)
+        # Show the FL as a fixed overview mapped onto the full-res box (same
+        # as the BF), so zoom/pan blits a small image instead of re-rendering
+        # the whole mosaic each frame.
+        self._fl_item.setOpts(autoDownsample=False)
+        self._fl_item.setImage(ov, autoLevels=False)
+        if ds > 1:
+            self._fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
+        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentText()))
+        self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
+        self._apply_levels("fl")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5980,31 +6007,6 @@ class TargetingWindow:
                 _gate_btn.clicked.connect(
                     (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
 
-        def _show_fl_image():
-            """(Re)display the current FL channel as the colorized overlay layer,
-            recomputing its percentile base levels and re-applying its B/C."""
-            stack = _state["fl"].get("stack")
-            if stack is None:
-                return
-            img = _np.asarray(stack[0])
-            from qtpy.QtCore import QRectF as _QRectF
-            ov, ds, H_full, W_full = self._make_overview(img)
-            lo = float(_np.percentile(ov, 2.0))
-            hi = float(_np.percentile(ov, 98.0))
-            if hi <= lo:
-                hi = lo + 1.0
-            _state["fl_base_levels"] = (lo, hi)
-            # Show the FL as a fixed overview mapped onto the full-res box (same
-            # as the BF), so zoom/pan blits a small image instead of re-rendering
-            # the whole mosaic each frame.
-            _fl_item.setOpts(autoDownsample=False)
-            _fl_item.setImage(ov, autoLevels=False)
-            if ds > 1:
-                _fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
-            _fl_item.setLookupTable(self._fl_lut(fl_color_combo.currentText()))
-            _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
-            self._apply_levels("fl")
-
         def _read_fl_arrays(path, bf_hw, rot):
             """Qt-free half of an FL load: read the tiff, collapse the single
             stain (per-pixel max over planes), rotate, and validate dimensions.
@@ -6047,7 +6049,7 @@ class TargetingWindow:
             if self._bc_target() == "fl":
                 for _s in (sld_bright, sld_contrast):
                     _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            _show_fl_image()
+            self._show_fl_image()
             tgl_fl.setEnabled(True)
             tgl_fl.blockSignals(True); tgl_fl.setChecked(True)
             tgl_fl.blockSignals(False)
@@ -6146,7 +6148,7 @@ class TargetingWindow:
                     return
                 _state["fl"]["stack"] = res
                 _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
-                _show_fl_image()
+                self._show_fl_image()
                 self._refresh_fl_status()
                 self._log("Rotated FL 90°.")
 

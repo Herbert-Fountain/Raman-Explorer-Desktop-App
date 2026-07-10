@@ -336,6 +336,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.46: `_show_fl_image` (FL overlay display) → method — and a MILESTONE: `open()` is no
+  longer the longest function.** Rewrite-only (all 3 widgets `_fl_item`/`_fl_color_combo`/`_sld_fl_opacity`
+  already promoted — a grep leading-underscore bug briefly hid that `_fl_item` was promoted; verified in
+  source); `_np` in-method; `_state` seam. `[body-identity PROVED]`; 2 call sites rewired. Display-only
+  (percentile FL overlay levels; no science), golden-covered. **`open()` 3,292→3,267 — now SHORTER than
+  `napari_explorer.main()` (3,294), which is the new longest function / next god-method to shrink.**
+  MAX_FN_LINES stays 3,294 (it tracks the longest = main now; the comment was updated). Subscripts 422
+  (flat). Suite 793; golden 27. `open()` down 7,279→3,267 = **55% reduced** since the audit.
+
 - 2026-07-10 — **B2.45: `_make_overview` (display downsample) → method.** FL-chain leaf. Pure helper (strided
   display-only downsample of a big mosaic; full-res array untouched, still drives analysis). Only free name
   `_np` → in-method numpy import; no state/widgets. `[body-identity PROVED]`; 2 call sites rewired. `open()`

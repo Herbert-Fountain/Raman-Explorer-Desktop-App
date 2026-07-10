@@ -13,7 +13,10 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 3294        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 3294        # LONGEST function anywhere in src/. As of 2026-07-10 (B2.46) this is now
+                           # napari_explorer.main() (~3,294), NOT targeting_window.open() — decomposing open()
+                           # dropped it to 3,267, so main() overtook it as the god-method to shrink next. This
+                           # ceiling tracks whichever function is longest; it only falls when THAT one shrinks.
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
