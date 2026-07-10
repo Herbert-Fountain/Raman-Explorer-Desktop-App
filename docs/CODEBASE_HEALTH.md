@@ -332,6 +332,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Dual-review follow-up (3 of 3, cluster CLEARED): integrity failures now surface as
+  "refuse + explain" at both explore build sites.** `DataModelError`'s docstring promises the failure is
+  surfaced as a red status; the worker-side ingest path did that (the `payload is Exception` branch), but
+  the two MAIN-THREAD validate sites let it escape — in `_apply` (async, QueuedConnection slot) as an
+  uncaught traceback, in `_build_cells` (sync) as a generic log with a half-updated panel. Both now catch
+  `DataModelError` and set the same red status the worker path uses, stopping before drawing a scatter from
+  data just declared inconsistent. Structural guard `test_validate_failure_is_caught_and_shown_not_left_to_escape`
+  (AST: the validate is inside a try catching DataModelError whose handler sets `lbl_status`); mutation-proved
+  (unwrap → red). Happy path unchanged (aligned data never raises) → golden identical. Suite 770→772; golden
+  27. **All three STEP-6 dual-review findings are now fixed; the correctness cluster is clean.**
+
 - 2026-07-10 — **Dual-review follow-up (2 of 3): the analysis seed is now one shared fact.** Every
   stochastic estimator on the analysis path — PCA + KMeans in `results_snapshot`, UMAP + t-SNE in
   `embedding_cache`, the live PCA + cluster-overlay KMeans in `napari_explorer` — carried its own literal

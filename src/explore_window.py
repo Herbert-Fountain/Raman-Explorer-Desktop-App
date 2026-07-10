@@ -1493,7 +1493,14 @@ class ExploreWindow:
             # id-keyed FL storage, i.e. the AnnData/obs migration. So this raises on a truncated,
             # extra, or mis-keyed FL column — an edit that filters one list and not the other — not on
             # a permutation, which cannot arise while both are built from one `cells` list.
-            art.validate_or_raise("explore_window: BF+FL cell build")
+            # As in the Raman+FL join, a failure is surfaced as a red "refuse + explain" status rather
+            # than escaping to _build_cells' callers as an uncaught traceback.
+            try:
+                art.validate_or_raise("explore_window: BF+FL cell build")
+            except _rds.DataModelError as _dme:
+                lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
+                lbl_status.setStyleSheet("color: #b00;")
+                return
             _sync_fl_combo(list(art["fl"].keys()))
             _axis_state["x"] = "cell_area"
             _axis_state["y"] = "fluor"
@@ -1923,7 +1930,19 @@ class ExploreWindow:
                 # the exported point list — trusts that marriage. `validate_or_raise` catches a
                 # truncated, extra, or mis-keyed FL column (length / key-set mismatch), NOT a same-length
                 # reordering (which needs id-keyed storage; see test_validate_does_NOT_catch_a_reordered_fl_channel).
-                art.validate_or_raise("explore_window: Raman + FL join")
+                # A failure is surfaced as "refuse + explain" (a red status), the same treatment the
+                # worker-side ingest failure gets in the `payload is Exception` branch above — NOT left to
+                # escape this QueuedConnection slot as an uncaught traceback, and NOT drawing a scatter
+                # from data we just declared inconsistent.
+                try:
+                    art.validate_or_raise("explore_window: Raman + FL join")
+                except _rds.DataModelError as _dme:
+                    lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
+                    lbl_status.setStyleSheet("color: #b00;")
+                    if _build_busy.get("pending"):
+                        _build_busy["pending"] = False
+                        _build_from_band_results()
+                    return
                 _sync_fl_combo(list(art["fl"].keys()))
                 _sel["cid"] = None
                 _groups.clear(); _gated.clear(); _clear_gate()

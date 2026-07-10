@@ -1528,3 +1528,28 @@ sha unchanged). `open()` untouched.
   Aligned-by-construction so it can't fire on real data; next increment.
 - After that finding: resume decomposition (`explore_window.open()` 2,051 L via the retargeted toolchain, or
   `napari_explorer._build_ask_widget` 816 L).
+
+## 2026-07-10 — REVIEW-FIX 3/3: integrity errors route to red status (cluster cleared)
+
+**Landed:** both explore_window validate sites (`_build_cells` BF+FL, `_apply` Raman+FL) now catch
+`DataModelError` → red `lbl_status`, matching the worker-side ingest path. Structural guard added to
+test_explore_window.py. Suite 770→772; golden 27. `open()` untouched. **All 3 dual-review findings cleared.**
+
+**Struggles / surprises:**
+- The finding named only the async `_apply` site, but `_build_cells` (sync) had the identical escape. Fixed
+  BOTH for consistency — the same "marry FL + validate" pattern, same `lbl_status`/`_rds` in scope. Leaving
+  one would just be a new deferred finding.
+- **Test bug: `ast` used in a helper but imported only inside a SIBLING helper** → NameError, not an
+  assertion. The handlers WERE detected correctly (routing works); the test just couldn't inspect them.
+  Fixed with a local import. Lesson: a helper that walks AST needs its own `import ast`; don't rely on a
+  sibling's local import.
+- The guard is structural (validate is inside a try catching DataModelError whose handler touches
+  lbl_status), honest about not rendering-testing the red status — same class as the placement guard. The
+  runtime-render proof still needs the FL-marry helper extraction (fact #3, tracked).
+
+**Risks / left open:**
+- **Dual-review cluster is now fully cleared** (stale-key rollback, shared seed, integrity-error routing).
+- Fact #3 from the placement-guard increment still stands: no committed test drives a REAL misaligned FL
+  through the runtime path (needs the marry step extracted to a module-level helper). Small refactor, logged.
+- **NEXT ITERATION: resume decomposition.** `explore_window.open()` = 2,051 L via the retargeted toolchain
+  (top leaf `_parse_scan` is LIVE → convert, not delete), or `napari_explorer._build_ask_widget` (816 L).

@@ -198,3 +198,77 @@ def test_validate_does_NOT_catch_a_reordered_fl_channel():
     art["fl_cid"] = {"ch0": 0}
     ok, problems = art.validate()
     assert ok and not problems, "if this ever starts failing, the model became id-keyed — update the docs"
+
+
+# --- integrity failures surface as "refuse + explain", not as a traceback (dual-review 2026-07-10) --
+#
+# `DataModelError`'s docstring promises the failure is "surfaced as refuse + explain". The worker-side
+# ingest failure already does that (the `payload is Exception` branch sets a red status label). The two
+# MAIN-THREAD validate sites used to just let the exception escape — in `_apply` it left the
+# QueuedConnection slot as an uncaught traceback (crash log only); in `_build_cells` it propagated to
+# the caller and logged generically, leaving the panel half-updated. These tests pin that each site now
+# catches DataModelError and shows the red status instead. Structural (AST): they prove the routing
+# EXISTS, not that it renders — the FL-marry step is not yet extracted to a runtime-testable helper
+# (tracked in SESSION_LOG).
+
+def _validate_site_handlers(method_name, label):
+    """The ExceptHandlers of the try that lexically encloses the validate_or_raise(label) call."""
+    import ast
+    src = _explore_source()
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == method_name)
+
+    parent = {}
+    for node in ast.walk(fn):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+
+    call = next(c for c in ast.walk(fn)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                and c.func.attr == "validate_or_raise" and c.args
+                and isinstance(c.args[0], ast.Constant) and c.args[0].value == label)
+
+    # Walk up to the nearest enclosing Try whose *body* (not handler) contains the call.
+    node = call
+    while node in parent:
+        node = parent[node]
+        if isinstance(node, ast.Try):
+            return node.handlers, ast.get_source_segment(src, node)
+    return [], ""
+
+
+def _handles_data_model_error(handlers):
+    import ast
+    for h in handlers:
+        t = h.type
+        names = []
+        if isinstance(t, ast.Name):
+            names = [t.id]
+        elif isinstance(t, ast.Attribute):
+            names = [t.attr]
+        elif isinstance(t, ast.Tuple):
+            names = [getattr(e, "id", getattr(e, "attr", "")) for e in t.elts]
+        if any(n in ("DataModelError", "Exception", "BaseException") for n in names):
+            return h
+    return None
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("method,label", [
+    ("_build_cells", "explore_window: BF+FL cell build"),
+    ("_apply", "explore_window: Raman + FL join"),
+])
+def test_validate_failure_is_caught_and_shown_not_left_to_escape(method, label):
+    handlers, try_src = _validate_site_handlers(method, label)
+    assert handlers, (
+        f"{method}: validate_or_raise({label!r}) is not inside a try/except — a DataModelError would "
+        f"escape instead of being surfaced as a red status"
+    )
+    handler = _handles_data_model_error(handlers)
+    assert handler is not None, f"{method}: the enclosing try does not catch DataModelError"
+    body_src = " ".join(l for l in try_src.splitlines())
+    assert "lbl_status" in body_src and ("setText" in body_src or "setStyleSheet" in body_src), (
+        f"{method}: the integrity-error handler must set the red status label (refuse + explain)"
+    )
