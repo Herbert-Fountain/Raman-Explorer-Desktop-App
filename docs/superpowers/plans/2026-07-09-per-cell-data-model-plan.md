@@ -112,6 +112,38 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     vars are `_state` + a few `open()` locals — these need the shared locals (widgets, ops-dicts, plot
     items) promoted to instance attributes before they can move. Rank them with the same `symtable`
     free-var analysis (fewest extra free vars first).
+  - [ ] **B2.5+ · The next tier — evidence (symtable scan, 2026-07-09, HEAD `08eea88`).** After B2.4,
+    **197 closures remain** in `open()`. Ranked by *extra* free vars (beyond `_state`): the histogram is
+    `{0:1, 1:45, 2:38, 3:26, 4:21, 5:19, 6:13, 7:10, 8:7, …}` — a long tail; the most-entangled read 24/28/30
+    locals (`_run_cellpose_setup`, `_save_session`, `_on_run` — as B2 predicted, the *largest* closures are
+    the *most* coupled, so leave them for last). The frequency of each shared free var across all remaining
+    closures (i.e. what to promote to unblock the most conversions) is led by:
+    `_log` (63) · `self` (34) · `_np` (28) · `plot` (17) · `_region_inprog`/`_redraw_region_inprog` (17/16) ·
+    `_apply_layer_display` (14) · `_lmk` (13) · `central` (12) · `_show_mosaic_cells` (10) · `_show_loading` (9).
+    **Recommended order + the traps found:**
+    1. **`_log` is the critical blocker (63 closures).** It is the GUI *status-line writer* `_log(msg, color=)`
+       (its only free var is the `status_box` widget) — **not** a Python logger (that stays `_logger`). To
+       unblock: promote `status_box` → `self._status_box`, convert `_log` → a `self._log(msg, color=)` method,
+       rewire ~63 call sites. **⚠ The GUI golden will NOT verify this** — it renders the modes statically and
+       never drives the interactions that call `_log`, so a breakage would pass the golden. Do it behind an
+       *added* golden interaction scenario (or a targeted unit test that pins a status write), not on the
+       static golden alone. Watch the `_log(` substring sweep for collisions (it is safe against `_logger`,
+       `_load_dlg(`, `catalog(` — none contain the literal `_log(` — but re-verify with a count before/after).
+    2. **Closure-chains collapse cheaply:** ~15 of the "1 extra free var" closures read only *one other
+       closure* (`_on_flip_h`→`_apply_view_flip`, `_on_sb_{vis,len,thick,font}`→`_refresh_scale_bar`,
+       `_on_rotate`→`_apply_view_rot`, `_refresh_band_list_soon`→`_refresh_band_list`, …). Convert the leaf →
+       the caller's only free var becomes `self` → it converts next. Do these in leaf-first waves.
+    3. **Do NOT blindly hoist the local imports.** `_np`/`_lmk`/`Qt`/`QFileDialog`/`_pg_setup` are imported
+       *inside* `open()` on purpose — a lazy-import startup optimization (see the `startup_performance` note;
+       module-import of qtpy widgets at load time would also risk Qt init-order issues). Hoisting `_np`/`_lmk`
+       (cheap, already-loaded, side-effect-free) is arguably fine and would drop them as free vars, but
+       measure startup first; hoisting the qtpy imports is **not** a free lunch. Prefer `import … as _x`
+       *inside the converted method* (as B2.2–B2.4 already do for numpy/focal_bands/registration) over a
+       module-level hoist when in doubt.
+    4. **Mutable shared locals need care:** `_region_inprog`/`_redraw_region_inprog`/`_bc_vals` are *mutated*
+       across closures (drawing state). Promote them to instance attributes (`self._region_inprog`) — but a
+       closure that *rebinds* (not just mutates) one needs `self._x = …`, so audit for `nonlocal`/rebind
+       before moving, or the method and the remaining closures will desync.
 - [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
   `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
   god-method can't silently regrow. Ratcheted DOWN with each B2 increment.
