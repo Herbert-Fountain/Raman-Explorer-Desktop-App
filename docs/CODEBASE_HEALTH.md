@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.15** (Phase B, `targeting_window.open()`): converted the
+  `_refresh_band_list` cluster — 5 closures (`_update_band_sel_edge`, `_refresh_band_overlay`,
+  `_refresh_band_list`, `_export_band_from_button`, `_refresh_band_list_soon`) + 4 widget promotions.
+  **Contained a closure CYCLE** (`soon → list → export_btn → soon`) that leaf-first cannot do; broken by a
+  forward `self._refresh_band_list` rewrite (attributes resolve at call time). `open()` 5472→5330; ceiling
+  ratcheted (value+comment); subscripts 437. Ran the explicit `self._x` existence audit the dangling guard
+  can't do (43 methods / 39 attrs / 80 refs, **0 missing**). Golden + suite green; `compute_bands` renders
+  the band list + overlay, so these paths are exercised on the real session.
 - 2026-07-10 — **Decomposition B2.14** (Phase B, `targeting_window.open()`): converted `_open_gate_dialog`
   (90L, single closure) — the FL gate-config modal dialog (histogram + draggable threshold → `fl.gates`).
   Qt/fl_channels/numpy/pyqtgraph import in-method; `central`→`self._central` (already promoted). `open()`

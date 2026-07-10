@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Targeting window: the band-list cluster promoted to methods, incl. a closure CYCLE (internal refactor; data unchanged)
+
+**What.** Converted the `_refresh_band_list` cluster (5 closures, 141 lines) to `TargetingWindow` methods:
+`_update_band_sel_edge` (draws the selected band's outline), `_refresh_band_overlay` (shows/hides the
+band-fill image), `_refresh_band_list` (rebuilds the per-band rows: index, set-Z, cell count, status, and a
+per-row Export button), `_export_band_from_button` (that button's handler), and `_refresh_band_list_soon`
+(a deferred rebuild). Four widgets promoted to instance attributes (`_band_sel_edge_item`,
+`_band_overlay_item`, `chk_show_bands`, `band_list`); Qt classes import in-method. `open()` 5,472 → 5,330.
+
+**The interesting part — a dependency CYCLE.** These closures are not a DAG:
+`_refresh_band_list_soon → _refresh_band_list → _export_band_from_button → _refresh_band_list_soon`. The
+leaf-first converter cannot handle that: whichever you convert first, its method body still calls a sibling
+that is a bare closure, which a method cannot see. The cycle was broken by converting
+`_refresh_band_list_soon` with an explicit *forward* rewrite of its body call to `self._refresh_band_list` —
+safe because Python resolves attributes at call time, and nothing executes between conversions. The
+remaining two then converted in ordinary dependency order.
+
+**Methodological decision — no acquisition or science change.** Bodies are identical bar the mechanical
+`self.` rebinds. The only acquisition touch is `_export_band_from_button`, which simply delegates to the
+unchanged `self._export_one_band(band_idx)` (the per-band WITec CSV writer, already pinned by the
+`export_bands` golden) and then refreshes the UI. No band assignment, coordinate, or exported file changed.
+
+**Verification — including a check the dangling guard cannot do.** A missing method reference after this
+kind of conversion raises `AttributeError`, not `NameError`, so `test_no_dangling_globals.py` is blind to it
+(flagged in the dual review). I therefore ran an explicit audit: every `self._x` referenced outside nested
+classes must be either a `TargetingWindow` method or an assigned attribute — **43 methods, 39 attributes,
+80 references, zero missing**. (One initial "miss", `_bar_len`, was a false positive: it belongs to the
+nested `_ScaleBarROI` class, whose `self` is a different object.) Plus: `symtable` dangling guard clean;
+zero bare closure refs; CI ceiling ratcheted 5,472 → 5,330 (value + comment), subscripts unchanged (437);
+full suite + GUI golden green — and the `compute_bands` golden scenario *does* render this band list and
+overlay after Compute Bands, so these paths are exercised on the real session, not merely built.
+
 ## 2026-07-10 — Targeting window: the FL gate-config dialog promoted to a method (internal refactor; data unchanged)
 
 **What.** Converted `_open_gate_dialog` (90 lines, single closure) — the modal dialog that shows a channel's

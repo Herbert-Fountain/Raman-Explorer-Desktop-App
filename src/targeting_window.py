@@ -1872,6 +1872,158 @@ class TargetingWindow:
              f"exclude={_excl or 'none'}, target={_tgt or 'none'}.")
 
 
+    def _update_band_sel_edge(self):
+        """Draw the selected band's boundary as a smooth thick outline (vector,
+        antialiased). Fast — recomputed per selection; cleared when nothing is
+        selected."""
+        import numpy as _np_bo
+        sel = self._state.get("selected_band")
+        fld = self._state.get("band_field")
+        if sel is None or fld is None:
+            self._band_sel_edge_item.setData([], [])
+            return
+        G = fld["G"]; W = fld["W"]; H = fld["H"]
+        idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
+        inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
+        mask = (inh & (idx == int(sel))).astype(float)
+        try:
+            from skimage.measure import find_contours as _fc
+            conts = _fc(mask, 0.5)
+        except Exception:
+            conts = []
+        xs = []; ys = []
+        for c in conts:                       # c is (row=y, col=x) coarse grid
+            xs.extend((c[:, 1] / (G - 1) * (W - 1)).tolist())
+            ys.extend((c[:, 0] / (G - 1) * (H - 1)).tolist())
+            xs.append(float("nan")); ys.append(float("nan"))   # break contours
+        self._band_sel_edge_item.setData(xs, ys, connect="finite")
+
+
+    def _refresh_band_overlay(self):
+        if not self._chk_show_bands.isChecked():
+            self._band_overlay_item.setVisible(False)
+            self._band_sel_edge_item.setData([], [])
+            return
+        _fill = self._ensure_band_fill()
+        if _fill is None:
+            self._band_overlay_item.setVisible(False)
+            self._band_sel_edge_item.setData([], [])
+            return
+        rgba, (W, H) = _fill
+        from qtpy.QtCore import QRectF as _QRectF_b
+        self._band_overlay_item.setImage(rgba, levels=(0, 255))
+        self._band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(W), float(H)))
+        self._band_overlay_item.setVisible(True)
+        self._update_band_sel_edge()
+
+
+    def _refresh_band_list_soon(self):
+        # Rebuild on the NEXT event-loop turn. Used from row / Export-button
+        # click handlers because _refresh_band_list clears the list — which
+        # destroys the very row widget (and button) being clicked; doing that
+        # synchronously inside the click is a use-after-free.
+        from qtpy.QtCore import QTimer as _QTz
+        _QTz.singleShot(0, self._refresh_band_list)
+
+
+    def _export_band_from_button(self, band_idx):
+        """Per-row Export button: highlight + export this band and open its
+        folder. The list rebuild is DEFERRED so the clicked button isn't
+        destroyed mid-click."""
+        self._state["selected_band"] = int(band_idx)
+        _msg = self._export_one_band(band_idx)
+        self._state.analysis.invalidate(fill_only=True)   # re-tint (exported status changed)
+        self._refresh_band_overlay()
+        self._log("[bands] " + _msg)
+        _reveal_folder(self._state.get("point_list_path"))
+        self._refresh_band_list_soon()
+
+
+    def _refresh_band_list(self):
+        from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+        from qtpy.QtWidgets import QListWidgetItem as _QLWI
+        from qtpy.QtCore import QSize as _QSize_bl
+        self._band_list.blockSignals(True)
+        self._band_list.clear()
+        bp = self._state.get("band_plan")
+        _sel = self._state.get("selected_band")
+        _sel_row = -1
+        _row_h = 0
+        if bp is not None:
+            done = self._state.get("bands_collected") or set()
+            exp = self._state.get("bands_exported") or set()
+            ts = self._state.get("band_timestamps") or {}
+            bnpts = self._state.get("band_npts") or {}
+            for _i, _b in enumerate(bp["plan"].bands):
+                _nc = len(bp["band_cells"].get(_b.index, []))
+                _bn = bnpts.get(int(_b.index))     # points/cell this band used
+                _bn_s = f"  · {_bn} pts/cell" if _bn else ""
+                if _b.index in done:
+                    _when = ts.get(int(_b.index))
+                    _mk = ("✓ complete" + _bn_s
+                           + (f"  {_when}" if _when else ""))
+                    _col = "#0a8a0a"
+                elif _b.index in exp:
+                    _mk = "exported" + _bn_s; _col = "#b8860b"
+                else:
+                    _mk = "remaining"; _col = "#444"
+                _is_sel = (_sel is not None and int(_b.index) == int(_sel))
+                # Each row is [label | Export button]. Clicking the row only
+                # HIGHLIGHTS the band (see _on_band_row_clicked); the button is
+                # the only thing that exports.
+                _row = QWidget()
+                _row.setObjectName("bandrow")
+                if _is_sel:                       # highlight the selected band
+                    _row.setStyleSheet("#bandrow { background: #cfe0ff; }")
+                _rl = QHBoxLayout(_row)
+                _rl.setContentsMargins(6, 2, 6, 2)
+                _rl.setSpacing(6)
+                _lbl = QLabel(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
+                              f"{_nc} cells  —  {_mk}")
+                _lbl.setStyleSheet(f"color: {_col};")
+                _rl.addWidget(_lbl, 1)
+                _btn = QPushButton("Export")
+                _btn.setMaximumWidth(64)
+                _btn.setToolTip("Export this band's cells as a WITec point "
+                                "list and open the file location.")
+                _btn.clicked.connect(
+                    lambda _=False, _bi=int(_b.index):
+                    self._export_band_from_button(_bi))
+                _rl.addWidget(_btn)
+                _item = _QLWI()
+                self._band_list.addItem(_item)
+                # Width 0 (not the row's full sizeHint width): the list has its
+                # horizontal scrollbar OFF, so if any row's content (e.g. a long
+                # "✓ complete … <timestamp>" label) is wider than the viewport,
+                # a full-width sizeHint makes the LIST size every row to that
+                # width and pushes the right-pinned Export button off-screen for
+                # ALL rows. A 0-width hint lets rows stretch to the viewport so
+                # the Export button stays visible; the long label clips instead.
+                _item.setSizeHint(_QSize_bl(0, _row.sizeHint().height()))
+                self._band_list.setItemWidget(_item, _row)
+                _row_h = max(_row_h, _row.sizeHint().height())
+                if _is_sel:
+                    _sel_row = _i
+        self._band_list.blockSignals(False)
+        if _sel_row >= 0:
+            self._band_list.setCurrentRow(_sel_row)    # indicate the selected band
+        # Size the list to fit ALL rows so the outer panel scrolls, not this
+        # sub-list (no scroll-inside-a-scroll).
+        _cnt = self._band_list.count()
+        if _cnt:
+            _rh = _row_h or self._band_list.sizeHintForRow(0) or 28
+            self._band_list.setFixedHeight(
+                _rh * _cnt + 2 * self._band_list.frameWidth() + 4)
+        else:
+            self._band_list.setFixedHeight(24)
+        # Refresh the acquisition time estimate (per-band cells changed). Via a
+        # _state slot because this function also runs during the initial UI
+        # build, before the acquisition section (and its callback) exist.
+        _acb = self._state.get("_update_acq_estimate")
+        if _acb:
+            _acb()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2060,6 +2212,7 @@ class TargetingWindow:
         _band_overlay_item.setZValue(4)
         _band_overlay_item.setVisible(False)
         plot.addItem(_band_overlay_item)
+        self._band_overlay_item = _band_overlay_item   # Phase-B: read by _refresh_band_overlay method
         # Nucleus-segmentation overlay (aiSEGcell). Same overview-RGBA + setRect
         # mechanism as _coverage_item/_band_overlay_item so pan/zoom never
         # re-downsamples a gigapixel RGBA. Above coverage (z=5) so nuclei read
@@ -2094,6 +2247,7 @@ class TargetingWindow:
             pen=_pg_setup.mkPen((255, 235, 0), width=4))
         _band_sel_edge_item.setZValue(8)
         plot.addItem(_band_sel_edge_item)
+        self._band_sel_edge_item = _band_sel_edge_item   # Phase-B: read by _update_band_sel_edge method
         _corners_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('white', width=2),
             brush=_pg_setup.mkBrush('red'),
@@ -2415,6 +2569,7 @@ class TargetingWindow:
         lbl_fb_status.setStyleSheet("font-size: 11px; color: #333;")
         grp_fb_l.addWidget(lbl_fb_status)
         chk_show_bands = QCheckBox("Show bands on image")
+        self._chk_show_bands = chk_show_bands   # Phase-B: read by _refresh_band_overlay method
         grp_fb_l.addWidget(chk_show_bands)
         chk_band_click = QCheckBox("Highlight band (click a region)")
         chk_band_click.setToolTip("When on, click a band region on the image (or a "
@@ -2434,6 +2589,7 @@ class TargetingWindow:
         chk_band_click.toggled.connect(_toggle_band_click)
         grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
         band_list = _QLW()
+        self._band_list = band_list   # Phase-B: read by _refresh_band_list method
         band_list.setToolTip(
             "Click a band to highlight it on the image; use its Export button to "
             "export that band (and open the file location).")
@@ -2463,97 +2619,6 @@ class TargetingWindow:
         grp_fb_l.addWidget(btn_export_remaining_bands)
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
-        def _refresh_band_list():
-            from qtpy.QtWidgets import QListWidgetItem as _QLWI
-            from qtpy.QtCore import QSize as _QSize_bl
-            band_list.blockSignals(True)
-            band_list.clear()
-            bp = _state.get("band_plan")
-            _sel = _state.get("selected_band")
-            _sel_row = -1
-            _row_h = 0
-            if bp is not None:
-                done = _state.get("bands_collected") or set()
-                exp = _state.get("bands_exported") or set()
-                ts = _state.get("band_timestamps") or {}
-                bnpts = _state.get("band_npts") or {}
-                for _i, _b in enumerate(bp["plan"].bands):
-                    _nc = len(bp["band_cells"].get(_b.index, []))
-                    _bn = bnpts.get(int(_b.index))     # points/cell this band used
-                    _bn_s = f"  · {_bn} pts/cell" if _bn else ""
-                    if _b.index in done:
-                        _when = ts.get(int(_b.index))
-                        _mk = ("✓ complete" + _bn_s
-                               + (f"  {_when}" if _when else ""))
-                        _col = "#0a8a0a"
-                    elif _b.index in exp:
-                        _mk = "exported" + _bn_s; _col = "#b8860b"
-                    else:
-                        _mk = "remaining"; _col = "#444"
-                    _is_sel = (_sel is not None and int(_b.index) == int(_sel))
-                    # Each row is [label | Export button]. Clicking the row only
-                    # HIGHLIGHTS the band (see _on_band_row_clicked); the button is
-                    # the only thing that exports.
-                    _row = QWidget()
-                    _row.setObjectName("bandrow")
-                    if _is_sel:                       # highlight the selected band
-                        _row.setStyleSheet("#bandrow { background: #cfe0ff; }")
-                    _rl = QHBoxLayout(_row)
-                    _rl.setContentsMargins(6, 2, 6, 2)
-                    _rl.setSpacing(6)
-                    _lbl = QLabel(f"#{_b.index:02d}  z {_b.set_z_um:+.1f} µm  "
-                                  f"{_nc} cells  —  {_mk}")
-                    _lbl.setStyleSheet(f"color: {_col};")
-                    _rl.addWidget(_lbl, 1)
-                    _btn = QPushButton("Export")
-                    _btn.setMaximumWidth(64)
-                    _btn.setToolTip("Export this band's cells as a WITec point "
-                                    "list and open the file location.")
-                    _btn.clicked.connect(
-                        lambda _=False, _bi=int(_b.index):
-                        _export_band_from_button(_bi))
-                    _rl.addWidget(_btn)
-                    _item = _QLWI()
-                    band_list.addItem(_item)
-                    # Width 0 (not the row's full sizeHint width): the list has its
-                    # horizontal scrollbar OFF, so if any row's content (e.g. a long
-                    # "✓ complete … <timestamp>" label) is wider than the viewport,
-                    # a full-width sizeHint makes the LIST size every row to that
-                    # width and pushes the right-pinned Export button off-screen for
-                    # ALL rows. A 0-width hint lets rows stretch to the viewport so
-                    # the Export button stays visible; the long label clips instead.
-                    _item.setSizeHint(_QSize_bl(0, _row.sizeHint().height()))
-                    band_list.setItemWidget(_item, _row)
-                    _row_h = max(_row_h, _row.sizeHint().height())
-                    if _is_sel:
-                        _sel_row = _i
-            band_list.blockSignals(False)
-            if _sel_row >= 0:
-                band_list.setCurrentRow(_sel_row)    # indicate the selected band
-            # Size the list to fit ALL rows so the outer panel scrolls, not this
-            # sub-list (no scroll-inside-a-scroll).
-            _cnt = band_list.count()
-            if _cnt:
-                _rh = _row_h or band_list.sizeHintForRow(0) or 28
-                band_list.setFixedHeight(
-                    _rh * _cnt + 2 * band_list.frameWidth() + 4)
-            else:
-                band_list.setFixedHeight(24)
-            # Refresh the acquisition time estimate (per-band cells changed). Via a
-            # _state slot because this function also runs during the initial UI
-            # build, before the acquisition section (and its callback) exist.
-            _acb = _state.get("_update_acq_estimate")
-            if _acb:
-                _acb()
-
-        def _refresh_band_list_soon():
-            # Rebuild on the NEXT event-loop turn. Used from row / Export-button
-            # click handlers because _refresh_band_list clears the list — which
-            # destroys the very row widget (and button) being clicked; doing that
-            # synchronously inside the click is a use-after-free.
-            from qtpy.QtCore import QTimer as _QTz
-            _QTz.singleShot(0, _refresh_band_list)
-
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
             # the sample-points preview uses): fitting the surface + evaluating it
@@ -2574,8 +2639,8 @@ class TargetingWindow:
             try:
                 ok, note = self._compute_band_plan()
                 lbl_fb_status.setText(note if ok else ("⚠ " + note))
-                _refresh_band_list()
-                _refresh_band_overlay()  # defined later; resolved at call time
+                self._refresh_band_list()
+                self._refresh_band_overlay()  # defined later; resolved at call time
                 if chk_preview_pts.isChecked():   # re-scope preview to new bands
                     _update_sample_preview()
             finally:
@@ -2584,11 +2649,11 @@ class TargetingWindow:
 
         def _on_show_bands_toggled(*_a):
             if not chk_show_bands.isChecked():
-                _refresh_band_overlay()      # just hides the item; cheap
+                self._refresh_band_overlay()      # just hides the item; cheap
                 return
             _show_loading("Rendering focal bands …")   # rebuilds the grid
             try:
-                _refresh_band_overlay()
+                self._refresh_band_overlay()
             finally:
                 self._hide_loading()
         chk_show_bands.toggled.connect(_on_show_bands_toggled)
@@ -2611,8 +2676,8 @@ class TargetingWindow:
             for _bi in todo:
                 self._log("[bands] " + self._export_one_band(_bi))
             _state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
-            _refresh_band_list()
-            _refresh_band_overlay()
+            self._refresh_band_list()
+            self._refresh_band_overlay()
             self._log(f"[bands] exported {len(todo)} remaining band(s).")
             _reveal_folder(_state.get("point_list_path"))
         btn_export_remaining_bands.clicked.connect(_on_export_remaining)
@@ -4410,19 +4475,7 @@ class TargetingWindow:
             selection — the fill colours the bands, only the thin edge moves)."""
             _state["selected_band"] = int(band_idx)
             _apply_band_row_highlight()           # instant list highlight, no rebuild
-            _update_band_sel_edge()               # cheap edge redraw (~1 ms)
-
-        def _export_band_from_button(band_idx):
-            """Per-row Export button: highlight + export this band and open its
-            folder. The list rebuild is DEFERRED so the clicked button isn't
-            destroyed mid-click."""
-            _state["selected_band"] = int(band_idx)
-            _msg = self._export_one_band(band_idx)
-            _state.analysis.invalidate(fill_only=True)   # re-tint (exported status changed)
-            _refresh_band_overlay()
-            self._log("[bands] " + _msg)
-            _reveal_folder(_state.get("point_list_path"))
-            _refresh_band_list_soon()
+            self._update_band_sel_edge()               # cheap edge redraw (~1 ms)
 
         def _handle_band_click(x_px, y_px):
             # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
@@ -4499,8 +4552,8 @@ class TargetingWindow:
                 self._log(f"[bands] band loaded, but adding it to the Raman analysis "
                      f"failed ({_mbe}); the spectral viewer is unchanged.",
                      color="orange")
-            _refresh_band_list()
-            _refresh_band_overlay()
+            self._refresh_band_list()
+            self._refresh_band_overlay()
             _ts = _state.get("band_timestamps") or {}
             if len(_ts) >= 2:                     # composite-assembly time span
                 _vals = sorted(_ts.values())
@@ -6135,8 +6188,8 @@ class TargetingWindow:
                 chk_show_bands.blockSignals(True)
                 chk_show_bands.setChecked(bool(_disp.get("show_bands")))
                 chk_show_bands.blockSignals(False)
-                _refresh_band_list()
-                _refresh_band_overlay()
+                self._refresh_band_list()
+                self._refresh_band_overlay()
             except Exception as _fbe:
                 print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
 
@@ -6371,49 +6424,6 @@ class TargetingWindow:
             [255, 127, 0], [166, 86, 40], [247, 129, 191], [0, 176, 176],
             [200, 180, 0], [120, 120, 120],
         ], dtype=_np.uint8)
-
-        def _update_band_sel_edge():
-            """Draw the selected band's boundary as a smooth thick outline (vector,
-            antialiased). Fast — recomputed per selection; cleared when nothing is
-            selected."""
-            import numpy as _np_bo
-            sel = _state.get("selected_band")
-            fld = _state.get("band_field")
-            if sel is None or fld is None:
-                _band_sel_edge_item.setData([], [])
-                return
-            G = fld["G"]; W = fld["W"]; H = fld["H"]
-            idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
-            inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
-            mask = (inh & (idx == int(sel))).astype(float)
-            try:
-                from skimage.measure import find_contours as _fc
-                conts = _fc(mask, 0.5)
-            except Exception:
-                conts = []
-            xs = []; ys = []
-            for c in conts:                       # c is (row=y, col=x) coarse grid
-                xs.extend((c[:, 1] / (G - 1) * (W - 1)).tolist())
-                ys.extend((c[:, 0] / (G - 1) * (H - 1)).tolist())
-                xs.append(float("nan")); ys.append(float("nan"))   # break contours
-            _band_sel_edge_item.setData(xs, ys, connect="finite")
-
-        def _refresh_band_overlay():
-            if not chk_show_bands.isChecked():
-                _band_overlay_item.setVisible(False)
-                _band_sel_edge_item.setData([], [])
-                return
-            _fill = self._ensure_band_fill()
-            if _fill is None:
-                _band_overlay_item.setVisible(False)
-                _band_sel_edge_item.setData([], [])
-                return
-            rgba, (W, H) = _fill
-            from qtpy.QtCore import QRectF as _QRectF_b
-            _band_overlay_item.setImage(rgba, levels=(0, 255))
-            _band_overlay_item.setRect(_QRectF_b(0.0, 0.0, float(W), float(H)))
-            _band_overlay_item.setVisible(True)
-            _update_band_sel_edge()
 
         def _render_cell_fills(measured, target, present):
             """Fill each cell's stored outline polygon by coverage status, as one

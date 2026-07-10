@@ -109,3 +109,32 @@ Landed: open() 5563→5472 (91 lines); subscripts 437; single closure; FL gate-c
 fl.gates from user input, no science computed). Ceiling ratcheted VALUE+comment (5472). suite 638, golden 16.
 Struggle: none — clean single closure. Deps were Qt classes + modules (import in-method) + already-promoted
 `central`. Applied the B2.13 lesson: printed `ceiling` in the metrics check to confirm VALUE==actual.
+
+## 2026-07-10 — B2.15: the _refresh_band_list cluster (5 closures, incl. a CYCLE)
+**Landed:** open() 5472→5330 (142 lines); subscripts 437; suite 638; golden 16. Converted
+`_update_band_sel_edge`, `_refresh_band_overlay`, `_refresh_band_list_soon`, `_export_band_from_button`,
+`_refresh_band_list`; promoted `_band_sel_edge_item`, `_band_overlay_item`, `chk_show_bands`, `band_list`;
+Qt classes import in-method.
+
+**Struggles / surprises:**
+- **CYCLE recipe CONFIRMED WORKING** (`soon → list → export_btn → soon`). Convert the non-cycle leaves
+  first, then break the cycle by converting ONE member with an explicit forward rewrite of its sibling call
+  (`rewrites={'_refresh_band_list': 'self._refresh_band_list'}`) — safe because Python resolves the
+  attribute at CALL time and nothing executes mid-conversion. After that the remaining members convert in
+  ordinary dependency order (each earlier conversion's global rewire already `self.`-prefixed their bodies).
+  No sibling-rewrites needed for the rest. Total: 1 forward rewrite broke the whole cycle.
+- **The `self._x` existence audit is essential and NOT covered by any test.** A missing method after a
+  conversion is an AttributeError, not a NameError, so `test_no_dangling_globals.py` is blind. Ran it by
+  hand: 43 methods / 39 assigned attrs / 80 refs → 0 missing. **Gotcha:** a naive regex over the whole file
+  false-positives on nested classes (`_ScaleBarROI._bar_len` has its own `self`) — exclude nested ClassDef
+  spans.
+- Reminder (cost me a corrupted doc earlier): never put backtick content inside `python -c "..."` in bash —
+  bash executes the backticks as command substitution. Use the Edit tool or a single-quoted heredoc.
+
+**Risks / left open:**
+- **NEXT INCREMENT (high value):** make the `self._x` existence audit a permanent test
+  (`src/test_self_attrs_exist.py`) — it closes the exact gap the senior-dev review identified and guards
+  every future closure→method conversion. Must exclude nested ClassDef spans.
+- Remaining big clusters: `_save_session` (324L/29 promotions — should delegate to `session_io`),
+  `_load_band_result` (373L), `_on_segment_nuclei` (266L), `_toggle_cell_exclusion` (271L),
+  `_restore_display` (650L/25 closures).
