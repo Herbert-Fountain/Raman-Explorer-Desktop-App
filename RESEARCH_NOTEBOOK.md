@@ -13,6 +13,74 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Session loads leaked 337 GB of temp images; the extracts now have a managed lifetime
+
+**Motivation.** A routine test run died with `OSError: [Errno 28] No space left on device`. The system
+drive had 115 MB free of 952 GB. The cause was not the test: `%TEMP%` held **476 orphaned `tmp*.tif`
+files totalling 337 GB**, the oldest dating to 3 July. Every one had been written by this application.
+This belongs in the notebook rather than in a housekeeping note, because a full disk does not announce
+itself as a disk problem — it surfaces as an unrelated component failing to write, and any acquisition or
+export running when the drive filled would have failed the same way.
+
+**What was wrong.** `session_io.read_session()` extracts five artifacts out of the session `.zip` to real
+files on disk — the bright-field mosaic, the fluorescence stack, `point_list.csv`, `scan.csv`, and the
+banded-Raman `.npz` — because the image decoders and the apply half read them from a path. All five were
+created with `tempfile.NamedTemporaryFile(delete=False)` and **never removed**. A full-resolution BF
+mosaic is ~700 MB, so each session opened cost roughly a gigabyte, permanently. A file census confirmed
+the mechanism exactly: 401 orphaned `.png` (bright fields stored as PNG), 223 `.csv` (the point list and
+the scan, two per load), 196 `.npz` (band results), plus the `.tif` mosaics — every extract site, leaking.
+
+**The decision that shaped the fix.** The obvious repair — unlink the temps when `read_session` returns —
+is wrong, and quietly so. `write_session_zip()` re-opens `bf_path` and `fl_path` to re-embed the
+*original* bytes when a session is saved. It must, because the in-memory bright field is a float32
+**grayscale collapse** of the source image (`img.mean(axis=-1)`), which cannot reproduce a colour mosaic.
+The extracts therefore have to survive for as long as the session is open; that is *why* they were created
+with `delete=False`. The leak is a **lifetime** bug, not a missing `unlink`. This is not a theoretical
+distinction: I applied the naive fix and ran the suite, and it passed all 18 pre-existing session tests —
+it would have shipped a silent regression in which any *loaded* session could no longer be *saved*.
+
+**What was implemented.** Each load now extracts into its own directory beneath a dedicated scratch root
+(`%TEMP%/raman_explorer_sessions/pid<N>_<rand>/`), and four rules bound the lifetime:
+
+- the previous session's directory is dropped by `commit_session_scratch()`, which the apply half calls
+  *after* the new bundle has replaced application state — never at the end of the read, which runs on a
+  worker thread while the old session is still on screen and still saveable;
+- a load that **fails** therefore leaves the still-open session's files intact;
+- this process's directories are removed at interpreter exit;
+- directories owned by processes that are **no longer running** are swept at the next load, which is what
+  reclaims files left behind by a crash or a kill (the 476 orphans were exactly this).
+
+The dedicated root is what makes the sweep safe. Deleting bare `tmp*` files out of the shared system temp
+directory could destroy another application's data; a `pid<N>_` directory we created is provably ours. The
+liveness predicate `_pid_alive()` deliberately **errs toward "alive"** on every ambiguity — access denied,
+an unexpected API failure, a process that exits with code 259 — so a wrong guess can only defer a cleanup,
+never delete a running instance's open session.
+
+**Verification.** A new `src/test_session_scratch.py` (16 tests) pins both directions of the bug, which
+pull against each other: extracts must not accumulate (commit reclaims the superseded directory, the sweep
+reclaims a dead owner's, `atexit` reclaims this process's, and N loads leave at most one session behind),
+and extracts must not be dropped early (`test_load_then_save_round_trips_the_extracted_bright_field`).
+I mutation-tested that last guard by applying the naive fix in place: the pre-existing suite stayed green
+and the new guard went red, which is the evidence that it guards something real. The sweep's blast radius
+is pinned too — it must leave foreign filenames untouched. End-to-end, the `atexit` path was confirmed by
+observing the scratch root left empty after a full suite run, and by the golden harness (six real app
+boots, each loading the real session) completing without growing `%TEMP%`.
+
+*Verification calibration.* What is proven is the lifetime contract and the round-trip of the extracted
+bright field, at the `session_io` API. What is exercised but not asserted is the interactive Save-after-
+Load path through the GUI: `_apply_session` calls `commit_session_scratch()` and the golden confirms the
+load still renders identically, but no test drives Save on a session that was itself loaded. The narrow
+window between `read_session` returning on the worker thread and `_apply_session` running on the GUI
+thread is *why* the commit lives in the apply half rather than at the end of the read; it is reasoned, not
+measured.
+
+**No scientific data is affected.** Nothing about the images, spectra, gating or exports changes: the same
+bytes are extracted, decoded, and re-embedded. What changes is that they stop accumulating on disk. The
+23 GB of pre-existing orphans from earlier runs were removed by hand; the sweep would have reclaimed them
+on the next load in any case.
+
+---
+
 ## 2026-07-10 — Targeting window: the band-list cluster promoted to methods, incl. a closure CYCLE (internal refactor; data unchanged)
 
 **What.** Converted the `_refresh_band_list` cluster (5 closures, 141 lines) to `TargetingWindow` methods:

@@ -11,6 +11,11 @@ close over app config in the builder.
 """
 from __future__ import annotations
 
+import atexit as _atexit
+import os as _os
+import shutil as _shutil
+import tempfile as _tempfile
+
 import numpy as _np
 
 from app_logging import get_logger as _get_logger
@@ -23,6 +28,147 @@ _log = _get_logger("session")
 # already optional + guarded); a real migration chain would branch here on version once the layout
 # changes.
 _KNOWN_SCHEMA_VERSION = 3
+
+
+# ---------------------------------------------------------------------------------------------
+# Session scratch: extracted files whose lifetime is the OPEN SESSION, not the load call.
+#
+# `read_session` extracts the bright-field image, the fluorescence stack, the point list, the scan
+# and the banded-Raman npz out of the session zip into real files on disk, because the image
+# decoders and the apply half read them from a path. Those files CANNOT simply be deleted when the
+# load returns: `write_session_zip` re-opens `bf_path` / `fl_path` to re-embed the ORIGINAL bytes
+# (the in-memory bright field is a float32 grayscale collapse, so it cannot round-trip a colour
+# mosaic), so they must survive for as long as the session stays open. That is why they are
+# created with `delete=False`.
+#
+# Nothing ever removed them. A full-resolution mosaic is ~700 MB, and on the acquisition PC 476
+# orphaned extracts totalling 337 GB filled the system drive, at which point unrelated work began
+# failing with `OSError: [Errno 28] No space left on device`.
+#
+# The lifetime is therefore managed explicitly:
+#   * each load extracts into its OWN directory beneath a dedicated scratch root;
+#   * the previous session's directory is dropped by `commit_session_scratch()`, which the apply
+#     half calls once the new bundle has replaced app state — never earlier, because a load that
+#     fails must leave the still-open session's files intact;
+#   * this process's directories are dropped at interpreter exit;
+#   * directories owned by processes that are NO LONGER RUNNING are swept at the next load, which
+#     is what reclaims files left behind by a crash or a kill.
+#
+# The dedicated root is what makes the sweep safe: we never delete a `tmp*` file in the shared
+# system temp directory that we cannot prove we created.
+# ---------------------------------------------------------------------------------------------
+
+_SCRATCH_ROOT_NAME = "raman_explorer_sessions"
+
+_scratch_dir = None          # this process's CURRENT session scratch (its paths are live)
+_stale_scratch = []          # dirs of superseded loads; dead once the next load is applied
+_atexit_registered = False
+
+
+def _scratch_root():
+    return _os.path.join(_tempfile.gettempdir(), _SCRATCH_ROOT_NAME)
+
+
+def _pid_alive(pid):
+    """True if `pid` names a running process.
+
+    Errs toward True on every ambiguity (access denied, an unexpected API failure, a process that
+    happened to exit with code 259). A scratch directory is deleted only on a POSITIVE finding
+    that its owner is gone, so a wrong guess here can never destroy a live session's files — it
+    only defers that directory's cleanup to a later run.
+    """
+    pid = int(pid)
+    if pid == _os.getpid():
+        return True
+    if _os.name == "nt":
+        import ctypes as _ct
+        _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        _ERROR_ACCESS_DENIED = 5
+        _STILL_ACTIVE = 259
+        _k32 = _ct.windll.kernel32
+        handle = _k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            # No such process → ERROR_INVALID_PARAMETER. Access denied instead means the process
+            # EXISTS but belongs to another user / is elevated: alive, and not ours to clean up.
+            return _ct.GetLastError() == _ERROR_ACCESS_DENIED
+        try:
+            code = _ct.c_ulong()
+            if not _k32.GetExitCodeProcess(handle, _ct.byref(code)):
+                return True
+            return code.value == _STILL_ACTIVE
+        finally:
+            _k32.CloseHandle(handle)
+    try:
+        _os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True                              # exists, just not ours to signal
+    return True
+
+
+def _rmtree_quiet(directory):
+    """Remove a scratch directory. A failure here wastes disk but does not break the session, so it
+    is logged rather than raised — a load must never die because a stale temp was locked."""
+    try:
+        _shutil.rmtree(directory)
+    except OSError as exc:
+        _log.warning("session scratch cleanup failed for %s: %s", directory, exc)
+
+
+def _sweep_dead_scratch():
+    """Drop scratch directories whose owning process has exited (crash, kill, hard exit)."""
+    root = _scratch_root()
+    try:
+        names = _os.listdir(root)
+    except OSError:
+        return                                   # no root yet, or unreadable → nothing to sweep
+    for name in names:
+        if not name.startswith("pid"):
+            continue                             # not ours: leave it alone
+        owner = name[3:].split("_", 1)[0]
+        if not owner.isdigit() or _pid_alive(owner):
+            continue
+        _rmtree_quiet(_os.path.join(root, name))
+
+
+def _begin_session_scratch():
+    """Create and return the scratch directory for the load that is starting.
+
+    The previous session's directory is NOT removed here: that session is still the one in app
+    state until this load succeeds and the caller applies it (see `commit_session_scratch`).
+    """
+    global _scratch_dir, _atexit_registered
+    _os.makedirs(_scratch_root(), exist_ok=True)
+    _sweep_dead_scratch()
+    if not _atexit_registered:
+        _atexit.register(_drop_all_scratch)
+        _atexit_registered = True
+    if _scratch_dir is not None:
+        _stale_scratch.append(_scratch_dir)
+    _scratch_dir = _tempfile.mkdtemp(prefix="pid%d_" % _os.getpid(), dir=_scratch_root())
+    return _scratch_dir
+
+
+def commit_session_scratch():
+    """Drop the extracts of every session superseded by the one now in app state.
+
+    The apply half calls this AFTER installing the freshly-loaded bundle: only then is the previous
+    session's `bf_path` unreachable. Calling it any earlier — at the end of `read_session`, say,
+    which runs on a worker thread while the old session is still displayed — would delete files a
+    concurrent Save Session still needs. Idempotent.
+    """
+    while _stale_scratch:
+        _rmtree_quiet(_stale_scratch.pop())
+
+
+def _drop_all_scratch():
+    """atexit hook: this process's extracts die with the interpreter."""
+    global _scratch_dir
+    commit_session_scratch()
+    if _scratch_dir is not None:
+        _rmtree_quiet(_scratch_dir)
+        _scratch_dir = None
 
 
 def write_session_zip(data):
@@ -263,9 +409,13 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
         # below also parse while the decodes run. bf_hw is taken from the
         # manifest so the FL decode needn't wait on the BF decode.
         import threading as _threading
+        # Everything extracted below outlives this call (the apply half and a later Save re-read
+        # these paths), so it goes into a directory whose lifetime we manage rather than loose
+        # `delete=False` temps nobody ever collects. See the scratch note at the top of the module.
+        _scr = _begin_session_scratch()
         bf_stored = manifest["bright_field"]["stored_as"]
         _suffix = _os.path.splitext(bf_stored)[1] or ".png"
-        _tmp = _tf.NamedTemporaryFile(delete=False, suffix=_suffix)
+        _tmp = _tf.NamedTemporaryFile(delete=False, suffix=_suffix, dir=_scr)
         _tmp.write(z.read(bf_stored)); _tmp.close()
 
         _flm = manifest.get("fluorescence")
@@ -273,7 +423,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
         if _flm and _flm.get("stored_as") in names:
             _fls = _flm["stored_as"]
             _sfx = _os.path.splitext(_fls)[1] or ".tif"
-            _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx)
+            _tmpf = _tf.NamedTemporaryFile(delete=False, suffix=_sfx, dir=_scr)
             _tmpf.write(z.read(_fls)); _tmpf.close()
             _fl_tmp = _tmpf.name
             _fl_rot = int(_flm.get("rot", 0))
@@ -333,12 +483,12 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
         # Point list + scan: extract to temp files (read on disk later).
         bundle["point_list_path"] = None
         if "point_list.csv" in names:
-            _tmpc = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
+            _tmpc = _tf.NamedTemporaryFile(delete=False, suffix=".csv", dir=_scr)
             _tmpc.write(z.read("point_list.csv")); _tmpc.close()
             bundle["point_list_path"] = _tmpc.name
         bundle["scan_path"] = None
         if "scan.csv" in names:
-            _tmps = _tf.NamedTemporaryFile(delete=False, suffix=".csv")
+            _tmps = _tf.NamedTemporaryFile(delete=False, suffix=".csv", dir=_scr)
             _tmps.write(z.read("scan.csv")); _tmps.close()
             bundle["scan_path"] = _tmps.name
         # Exclusions audit trail → restore to the working path so it
@@ -367,7 +517,7 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
         bundle["band_results_npz_path"] = None
         if "band_results.npz" in names:
             try:
-                _tmpbr = _tf.NamedTemporaryFile(delete=False, suffix=".npz")
+                _tmpbr = _tf.NamedTemporaryFile(delete=False, suffix=".npz", dir=_scr)
                 _tmpbr.write(z.read("band_results.npz")); _tmpbr.close()
                 bundle["band_results_npz_path"] = _tmpbr.name
             except Exception as _bre:

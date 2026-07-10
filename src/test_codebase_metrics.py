@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 5330        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 5335        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -51,7 +51,9 @@ MAX_FN_LINES = 5330        # targeting_window.open() — the god-method being de
                            # 5563→5472 (B2.14: converted _open_gate_dialog — the FL gate-config dialog,
                            # single closure); 5472→5330 (B2.15: converted the _refresh_band_list cluster —
                            # 5 closures incl. a 3-CYCLE broken by a forward self.-rewrite; +4 widget
-                           # promotions). Net: 7279→5330.
+                           # promotions); 5330→5335 (+5: the session-scratch commit call + its note in
+                           # _apply_session — a necessary leak bugfix, not regrowth; same class as the
+                           # +6 capture-offscreen guards above). Net: 7279→5335.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

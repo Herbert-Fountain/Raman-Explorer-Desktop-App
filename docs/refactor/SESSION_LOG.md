@@ -138,3 +138,52 @@ Qt classes import in-method.
 - Remaining big clusters: `_save_session` (324L/29 promotions — should delegate to `session_io`),
   `_load_band_result` (373L), `_on_segment_nuclei` (266L), `_toggle_cell_exclusion` (271L),
   `_restore_display` (650L/25 closures).
+
+## 2026-07-10 — BUGFIX: the session temp-file leak (a red gate, fixed at the cause)
+
+**Landed:** `session_io` session-scratch lifetime. `read_session()`'s five `NamedTemporaryFile(delete=False)`
+extracts (BF image, FL stack, `point_list.csv`, `scan.csv`, band-results `.npz`) now go into a per-load dir
+under `%TEMP%/raman_explorer_sessions/pid<N>_<rand>/`, reclaimed by `commit_session_scratch()` (called from
+`_apply_session`), `atexit`, and a dead-owner sweep. New `src/test_session_scratch.py` (16 tests).
+Suite 638→654 passed / 10 skipped; golden 16 passed. `open()` 5330→5335 (+5, necessary bugfix);
+subscripts 437 (unchanged).
+
+**Struggles / surprises:**
+- **The red gate was NOT a code defect in the increment under test.** Three golden runs errored 16×. First
+  hypothesis (concurrent Qt/GL instances) was a real but secondary effect. Actual cause:
+  `OSError: [Errno 28] No space left on device` — C: had 115 MB free of 952 GB, from **476 orphaned
+  `tmp*.tif` totalling 337 GB**, oldest 3 July. Lesson: when a gate goes red in a way that has nothing to
+  do with the diff, read the *whole* error, don't pattern-match to the change you just made.
+- **The obvious fix is wrong, and the existing tests certify it.** Unlinking the extracts at the end of
+  `read_session` passes ALL 18 pre-existing session tests — and silently breaks Save-after-Load, because
+  `write_session_zip()` re-opens `bf_path` to re-embed the ORIGINAL bytes (the in-memory BF is a float32
+  grayscale collapse via `img.mean(axis=-1)`, so it cannot round-trip a colour mosaic). I confirmed this by
+  applying the naive fix and running the suite. **Mutation-test any guard you write for a bug like this**:
+  a test that passes both before and after the "fix" is guarding nothing.
+- **`delete=False` was not sloppiness — it was load-bearing.** The temps must outlive the load. The bug is
+  a *lifetime* bug. Reading the consumer (`write_session_zip` line 38) is what revealed it; the extract site
+  alone reads exactly like a missing `unlink`. Same lesson as the dead `_overlay_pointlist_from_path`
+  investigation: **read the consumer, not the comment.**
+- **Commit point matters.** `read_session` runs on a worker thread; `_apply_session` on the GUI thread. If
+  the previous session's dir were dropped at the end of the read, a Save in that window would hit deleted
+  files. Dropping it in the apply half also means a *failed* load never destroys the still-open session.
+- **Sweeping needs ownership proof.** Deleting bare `tmp*` from the shared system temp could eat another
+  app's files. A dedicated root + `pid<N>_` prefix makes "did we create this?" answerable. `_pid_alive()`
+  errs toward True on every ambiguity (access denied, API failure, exit-code-259) — a wrong guess must only
+  defer a cleanup, never delete a live instance's session.
+- Census confirming the mechanism (post-hoc, in `%TEMP%`): 401 `.png` + 223 `.csv` + 196 `.npz` + `.tif`
+  mosaics — i.e. **every one of the five extract sites** was leaking, not just the images.
+- Empirical end-to-end check: scratch root observed **empty** after a full suite run (atexit path), and
+  holding exactly **1** directory during a 6-boot golden run (bound holds under repeated real loads).
+
+**Risks / left open:**
+- The interactive **Save-on-a-loaded-session** path is exercised but not asserted end-to-end through the
+  GUI; the round-trip is pinned at the `session_io` API level. A `gui_capture` scenario that loads then
+  saves would close this. Logged, not done (would be its own increment).
+- `stitch_montage.py:797` also uses `NamedTemporaryFile(delete=False)`, but for a `.dat` memmap with a
+  `try:`/cleanup, and it is the legacy stitch path. Not part of this leak; not touched.
+- The 23 GB of pre-existing orphans were deleted by hand. Nothing in the app deletes bare `tmp*` files and
+  nothing should.
+- **NEXT INCREMENT (unchanged, high value):** make the `self._x` existence audit a permanent test
+  (`src/test_self_attrs_exist.py`); it closes the gap the senior-dev review identified and guards every
+  future closure→method conversion. Must exclude nested `ClassDef` spans.

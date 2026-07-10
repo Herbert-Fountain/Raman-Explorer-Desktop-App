@@ -6267,6 +6267,11 @@ class TargetingWindow:
             _restore_fl(bundle, manifest, names, path)
             _restore_display(bundle, manifest, names, path)
 
+            # This bundle IS the open session now, so the previous one's extracted images are
+            # unreachable and can go. Committing HERE, not at the end of the worker-thread read,
+            # is what keeps a failed load from deleting the still-displayed session's files.
+            _sio.commit_session_scratch()
+
         def _load_session():
             """Interactive session open: read + decode on a worker thread behind
             the busy dialog, then apply on the main thread when ready."""

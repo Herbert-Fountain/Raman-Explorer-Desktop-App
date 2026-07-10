@@ -197,6 +197,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Bugfix: the session temp-file leak (found by a red gate, fixed at the cause).** A golden
+  run failed with `ENOSPC`; the drive was full from **476 orphaned `tmp*.tif` = 337 GB** written by
+  `session_io.read_session()`, whose five `NamedTemporaryFile(delete=False)` extracts were never removed
+  (a census found leaked `.png`/`.csv`/`.npz` from every site too). The naive unlink-at-end-of-load is
+  **wrong**: `write_session_zip()` re-reads `bf_path` to re-embed the original bytes, since the in-memory
+  BF is a float32 grayscale collapse — so a loaded session could no longer be saved. Verified by applying
+  the naive fix: **all 18 pre-existing session tests passed**. Replaced with a managed lifetime — a
+  per-load dir under a dedicated scratch root, dropped by `commit_session_scratch()` from the *apply* half
+  (so a failed load never deletes the live session), at `atexit`, and by a dead-owner sweep that reclaims
+  crash leftovers. `_pid_alive()` errs toward "alive" so a wrong guess can never delete a running
+  instance's session. New `src/test_session_scratch.py` (16 tests) pins both directions; the round-trip
+  guard was mutation-tested against the naive fix. Suite 638→654 passed; golden 16 passed. `open()`
+  5330→5335 (+5: the commit call + note — a necessary bugfix, same class as the capture-guard +6).
+
 - 2026-07-10 — **Decomposition B2.15** (Phase B, `targeting_window.open()`): converted the
   `_refresh_band_list` cluster — 5 closures (`_update_band_sel_edge`, `_refresh_band_overlay`,
   `_refresh_band_list`, `_export_band_from_button`, `_refresh_band_list_soon`) + 4 widget promotions.
