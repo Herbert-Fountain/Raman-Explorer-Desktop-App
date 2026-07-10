@@ -3975,6 +3975,85 @@ class TargetingWindow:
         self._place_scalebar_text(_Ldisp)      # updateTransform no-ops while hidden
 
 
+    def _load_band_result(self, path):
+        """Load a band's WITec result file: accumulate coverage (its cells ->
+        measured), identify + mark the matching band COMPLETE, and refresh the
+        band list, overlay, and section-5 coverage. Bands load in any order."""
+        import numpy as _np_lb
+        import pointlist_results as _plr
+        import focal_bands as _fbx
+        try:
+            _laser = float((self._cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+        except Exception:
+            _laser = 532.0
+        try:
+            names_spec, _wn = _plr.read_pointlist_result(path, laser_nm=_laser)
+        except Exception as exc:
+            return f"ERROR: could not read — {exc}"
+        ids = []
+        for _nm in names_spec:
+            try:
+                _p = _plr.parse_point_name(_nm)
+                if _p.kind == "cell":
+                    ids.append(int(_p.cell_id))
+            except ValueError:
+                _logger.debug("unparseable point name skipped while collecting cell ids", exc_info=True)
+        self._state["measured_ids"] = (set(self._state.get("measured_ids") or set())
+                                  | set(ids))
+        bp = self._state.get("band_plan")
+        _note = ""
+        if bp is not None:
+            _bi, _nm_, _nu_ = _fbx.identify_collected_band(ids, bp["cell_band"])
+            if _bi is None:
+                _note = " (no band matched — stale plan?)"
+            else:
+                self._state.setdefault("bands_collected", set()).add(int(_bi))
+                from datetime import datetime as _dt_lb
+                _now = _dt_lb.now().isoformat(timespec="seconds")
+                self._state.setdefault("band_timestamps", {})[int(_bi)] = _now
+                _note = f" → band {_bi} COMPLETE ({_nm_} cells) @ {_now}"
+        self._state.analysis.invalidate(fill_only=True)   # collected-status changed → re-tint fill only
+        try:                                   # refresh section-5 coverage green
+            _labels = self._state.get("labels")
+            if _labels is not None and bp is not None:
+                _present = {int(v) for v in _np_lb.unique(_labels) if v != 0}
+                _target = set(int(k) for k in bp["cell_band"].keys())
+                _measured = self._state.get("measured_ids") or set()
+                self._show_coverage_image(_labels, _measured, _target, _present)
+                self._apply_layer_display()   # show the vector fills per the toggle
+        except Exception:
+            _logger.debug("section-5 coverage image refresh after band load skipped", exc_info=True)
+        # Auto-feed the Explore Raman analysis: merge this band's spectra into the
+        # running band_results (seed=existing) so the spectral viewer lights up as
+        # bands are collected — no separate "Load band results…" step needed. Reuse
+        # the names_spec/_wn already read above (no second file read). A merge
+        # failure (e.g. a wavenumber-axis mismatch vs. earlier bands) must NOT break
+        # the coverage / completion tracking, so it is guarded and only logged.
+        try:
+            _resm = _plr.merge_band_results(
+                [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
+                seed=self._state.get("band_results"))
+            self._set_band_results(_resm)
+        except Exception as _mbe:
+            self._log(f"[bands] band loaded, but adding it to the Raman analysis "
+                 f"failed ({_mbe}); the spectral viewer is unchanged.",
+                 color="orange")
+        self._refresh_band_list()
+        self._refresh_band_overlay()
+        _ts = self._state.get("band_timestamps") or {}
+        if len(_ts) >= 2:                     # composite-assembly time span
+            _vals = sorted(_ts.values())
+            try:
+                from datetime import datetime as _dt2
+                _span = (_dt2.fromisoformat(_vals[-1])
+                         - _dt2.fromisoformat(_vals[0]))
+                self._log(f"[bands] composite assembly: {len(_ts)} bands over "
+                     f"{_span} ({_vals[0]} → {_vals[-1]})")
+            except Exception:
+                _logger.debug("composite assembly time-span logging skipped", exc_info=True)
+        return f"loaded {len(ids)} cells{_note}"
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4666,7 +4745,7 @@ class TargetingWindow:
                 None, "Load a band result file", "",
                 "WITec export (*.csv *.txt);;All files (*)")
             if _f:
-                self._log("[bands] " + _load_band_result(_f))
+                self._log("[bands] " + self._load_band_result(_f))
         btn_load_band_result.clicked.connect(_on_load_band_result)
         cov_layout.addStretch(1)
 
@@ -5968,84 +6047,6 @@ class TargetingWindow:
             _has_cells = bi in (_state.get("band_plan") or {}).get("band_cells", {})
             self._log(f"[bands] highlighted band {bi}"
                  + ("" if _has_cells else " (no cells here)") + ".")
-
-        def _load_band_result(path):
-            """Load a band's WITec result file: accumulate coverage (its cells ->
-            measured), identify + mark the matching band COMPLETE, and refresh the
-            band list, overlay, and section-5 coverage. Bands load in any order."""
-            import numpy as _np_lb
-            import pointlist_results as _plr
-            import focal_bands as _fbx
-            try:
-                _laser = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
-            except Exception:
-                _laser = 532.0
-            try:
-                names_spec, _wn = _plr.read_pointlist_result(path, laser_nm=_laser)
-            except Exception as exc:
-                return f"ERROR: could not read — {exc}"
-            ids = []
-            for _nm in names_spec:
-                try:
-                    _p = _plr.parse_point_name(_nm)
-                    if _p.kind == "cell":
-                        ids.append(int(_p.cell_id))
-                except ValueError:
-                    _logger.debug("unparseable point name skipped while collecting cell ids", exc_info=True)
-            _state["measured_ids"] = (set(_state.get("measured_ids") or set())
-                                      | set(ids))
-            bp = _state.get("band_plan")
-            _note = ""
-            if bp is not None:
-                _bi, _nm_, _nu_ = _fbx.identify_collected_band(ids, bp["cell_band"])
-                if _bi is None:
-                    _note = " (no band matched — stale plan?)"
-                else:
-                    _state.setdefault("bands_collected", set()).add(int(_bi))
-                    from datetime import datetime as _dt_lb
-                    _now = _dt_lb.now().isoformat(timespec="seconds")
-                    _state.setdefault("band_timestamps", {})[int(_bi)] = _now
-                    _note = f" → band {_bi} COMPLETE ({_nm_} cells) @ {_now}"
-            _state.analysis.invalidate(fill_only=True)   # collected-status changed → re-tint fill only
-            try:                                   # refresh section-5 coverage green
-                _labels = _state.get("labels")
-                if _labels is not None and bp is not None:
-                    _present = {int(v) for v in _np_lb.unique(_labels) if v != 0}
-                    _target = set(int(k) for k in bp["cell_band"].keys())
-                    _measured = _state.get("measured_ids") or set()
-                    self._show_coverage_image(_labels, _measured, _target, _present)
-                    self._apply_layer_display()   # show the vector fills per the toggle
-            except Exception:
-                _logger.debug("section-5 coverage image refresh after band load skipped", exc_info=True)
-            # Auto-feed the Explore Raman analysis: merge this band's spectra into the
-            # running band_results (seed=existing) so the spectral viewer lights up as
-            # bands are collected — no separate "Load band results…" step needed. Reuse
-            # the names_spec/_wn already read above (no second file read). A merge
-            # failure (e.g. a wavenumber-axis mismatch vs. earlier bands) must NOT break
-            # the coverage / completion tracking, so it is guarded and only logged.
-            try:
-                _resm = _plr.merge_band_results(
-                    [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
-                    seed=_state.get("band_results"))
-                self._set_band_results(_resm)
-            except Exception as _mbe:
-                self._log(f"[bands] band loaded, but adding it to the Raman analysis "
-                     f"failed ({_mbe}); the spectral viewer is unchanged.",
-                     color="orange")
-            self._refresh_band_list()
-            self._refresh_band_overlay()
-            _ts = _state.get("band_timestamps") or {}
-            if len(_ts) >= 2:                     # composite-assembly time span
-                _vals = sorted(_ts.values())
-                try:
-                    from datetime import datetime as _dt2
-                    _span = (_dt2.fromisoformat(_vals[-1])
-                             - _dt2.fromisoformat(_vals[0]))
-                    self._log(f"[bands] composite assembly: {len(_ts)} bands over "
-                         f"{_span} ({_vals[0]} → {_vals[-1]})")
-                except Exception:
-                    _logger.debug("composite assembly time-span logging skipped", exc_info=True)
-            return f"loaded {len(ids)} cells{_note}"
 
         def _add_landmark():
             n = len(_state["landmarks"])

@@ -332,6 +332,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.37: resumed decomposition — `_load_band_result` (the per-band WITec loader) → method.**
+  Top depgraph yield/cost target (77 L). Mechanical closure→method via `convert_closure`: `cfg`→`self._cfg`,
+  `_state` seam, module logger stays, one call site rewired. **`[body-identity PROVED]`.** It merges a band's
+  spectra into the running Raman `band_results`, so it is science-touching — but a before/after golden was
+  deliberately NOT added: it is driven only by the live "Load band result…" button (not the session-load
+  path the golden exercises), blessing a scenario needs a real WITec per-band export the repo doesn't carry
+  (standing blocker), and it writes `band_timestamps` from `datetime.now()` (nondeterministic), so a
+  fingerprint would differ regardless. Guarantee = body-identity + dangling guard + self-attrs guard + the
+  full golden confirming the app loads/renders the real session unchanged. `open()` 3,596→3,518;
+  MAX_FN_LINES ratcheted 3598→3519; subscripts 437 (flat). Suite 772→772 (net; +0 tests, mechanical); golden 27.
+
 - 2026-07-10 — **Dual-review follow-up (3 of 3, cluster CLEARED): integrity failures now surface as
   "refuse + explain" at both explore build sites.** `DataModelError`'s docstring promises the failure is
   surfaced as a red status; the worker-side ingest path did that (the `payload is Exception` branch), but

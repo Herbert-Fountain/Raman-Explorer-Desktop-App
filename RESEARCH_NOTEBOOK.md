@@ -13,6 +13,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The per-band WITec result loader became a method (B2.37), verified by body-identity
+
+**Motivation.** Resuming the decomposition of `targeting_window.open()` (the god-method), the highest
+value/cost target was `_load_band_result` — the handler behind the "Load band result…" button. It reads one
+band's WITec point-list export, marks the cells it measured, identifies and completes the matching focal
+band, and — the part that matters scientifically — **merges that band's spectra into the running
+`band_results`** so the Explore spectral viewer fills in as bands are collected. It was a 77-line closure
+nested in `open()`.
+
+**What was implemented.** A mechanical closure→method conversion via the project's `convert_closure` tool:
+the closure body becomes `TargetingWindow._load_band_result(self, path)`, `cfg` is rewritten to `self._cfg`,
+the `_state` accesses go through the `self._state` identity seam, the module logger stays module-level, and
+the one call site (inside the button-handler closure) is rewired to `self._load_band_result`. No logic was
+changed; the merge still calls `pointlist_results.merge_band_results` with the existing `band_results` as
+the seed, and still reuses the already-read `(names_spec, _wn)` rather than re-reading the file.
+
+**Verification, and why it is by body-identity rather than a before/after fingerprint.** The conversion is
+proved *output-identical by construction*: the tool's AST body-identity check confirms the method body is
+identical to the closure body modulo the documented rewrites (self-prefixing, the `_state` seam, injected
+imports), and it passed (`[body-identity PROVED]`). This is the appropriate proof here, and I want to be
+explicit about why I did **not** add the usual before/after golden that the workflow prefers for
+science-touching code:
+
+1. `_load_band_result` is driven only by the live "Load band result…" acquisition button, not by the
+   session-load path the GUI golden exercises — so the golden render does not reach it, and blessing a new
+   scenario for it would require driving that button.
+2. Driving it requires a **real WITec per-band export** as a fixture, which the repo does not carry (raw
+   data is not tracked) and which remains a standing ask to Herb. This is the long-recorded blocker for
+   `_load_band_result` / `_apply_scan_from_path`.
+3. Even with that fixture, the method writes `band_timestamps` from `datetime.now()`, so a byte-for-byte
+   before/after fingerprint of the resulting state would differ on the timestamp — a genuine
+   nondeterminism, exactly the case where the workflow says *not* to fake a before/after.
+
+So the guarantee rests on: the body-identity proof (the method **is** the closure), the dangling-globals
+guard (no bare closure reference survives), the self-attrs guard (every promoted `self._x` exists), and the
+full GUI golden confirming the application still loads and renders the real session identically. The
+scientific merge path is unchanged code, not re-derived numbers.
+
+*Verification calibration.* What is proved: the extracted method is behaviourally identical to the closure,
+and the app is unbroken end-to-end. What is **not** proved by a committed runtime test: that driving the
+"Load band result…" button with a real export produces the identical merged `band_results` — because no such
+fixture exists and the path is timestamp-nondeterministic. When the fixture arrives, the right follow-up is a
+scenario that drives the button and fingerprints the merged spectra with the timestamp field excluded.
+`open()` 3,596 → 3,518 lines.
+
+---
+
 ## 2026-07-10 — The Results PCA is now seeded, and its silent failures are loud
 
 **Motivation.** Two problems in the same function, `results_snapshot.compute_snapshot`, found while

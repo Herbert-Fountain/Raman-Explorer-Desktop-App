@@ -1553,3 +1553,32 @@ test_explore_window.py. Suite 770→772; golden 27. `open()` untouched. **All 3 
   through the runtime path (needs the marry step extracted to a module-level helper). Small refactor, logged.
 - **NEXT ITERATION: resume decomposition.** `explore_window.open()` = 2,051 L via the retargeted toolchain
   (top leaf `_parse_scan` is LIVE → convert, not delete), or `napari_explorer._build_ask_widget` (816 L).
+
+## 2026-07-10 — B2.37: _load_band_result closure → method (decomposition resumed)
+
+**Landed:** `TargetingWindow._load_band_result` (was a 77 L closure in open()). `[body-identity PROVED]`.
+open() 3,596→3,518; MAX_FN_LINES 3598→3519; subscripts 437 (flat). Suite 772; golden 27.
+
+**Struggles / surprises:**
+- **Science-touching + fixture-blocked + nondeterministic all at once.** This closure merges band spectra
+  into `band_results` (science), is driven only by a live-acquisition button the golden never reaches, needs
+  a real WITec export the repo doesn't carry, AND stamps `datetime.now()`. So the STEP-3 before/after golden
+  is not achievable, and the mission's own nondeterministic fallback applies: rely on body-identity +
+  dangling + self-attrs guards + the golden render of the app. Documented the calibration honestly in the
+  notebook rather than fake a proof. This is why _load_band_result sat at the top of depgraph for many
+  iterations — it was treated as fully blocked; body-identity is the path through.
+- **MAX_FN_LINES off-by-one.** My ast `end_lineno-lineno+1` said 3518; the metrics test's own counter said
+  3519. Set the ceiling to the TEST's number (it's the source of truth for its own ratchet), still a ratchet
+  down from 3598. Lesson: ratchet to the guard's measurement, not a parallel one.
+- convert_closure handled it cleanly (leaf, no closure-deps); the only rewrite beyond the `_state` seam was
+  `cfg`→`self._cfg`. The button-handler closure `_on_load_band_result` stays a closure and now calls
+  `self._load_band_result` (it closes over open's `self`).
+
+**Risks / left open:**
+- **Runtime merge behaviour of `_load_band_result` is unpinned by any committed test** (fixture-blocked +
+  timestamp-nondeterministic). Body-identity covers the refactor; a real WITec per-band export would let a
+  future scenario fingerprint the merged spectra (timestamp field excluded). Standing ask to Herb.
+- `_apply_scan_from_path` (next depgraph target, 67 L) is the SAME kind of blocker (reads a real scan). After
+  it: `_mk_row` (32 L, clean UI) and `_restore_gates_and_overlays` (88 L) are unblocked.
+- **NEXT:** continue open() decomposition; prefer the unblocked targets (`_mk_row`, `_restore_gates_and_overlays`)
+  so progress isn't gated on the fixture, and revisit the band/scan loaders when the fixture lands.
