@@ -70,16 +70,18 @@ def convert(name, rewrites=None, imports=None, dry_run=False):
     anchor = "    def open(self):"
     assert src2.count(anchor) == 1
     src2 = src2.replace(anchor, method + "\n\n" + anchor, 1)
-    # rewire external call sites NAME( -> self.NAME(
+    # rewire EVERY external reference to the closure name -> self.NAME (a unique closure name
+    # always means the closure, whether called `NAME(` or passed by value `= NAME`; the latter
+    # happens e.g. when a closure is registered in an ops-dict). Skip attribute access (`.NAME`)
+    # and the method def line (`def NAME`).
     toks = list(tokenize.generate_tokens(io.StringIO(src2).readline))
     edits = []
     for i, t in enumerate(toks):
         if t.type == tokenize.NAME and t.string == name:
-            prev = toks[i-1]; nxt = toks[i+1] if i+1 < len(toks) else None
+            prev = toks[i-1]
             if prev.type == tokenize.OP and prev.string == ".": continue
             if prev.type == tokenize.NAME and prev.string == "def": continue
-            if nxt and nxt.type == tokenize.OP and nxt.string == "(":
-                edits.append((t.start[0], t.start[1]))
+            edits.append((t.start[0], t.start[1]))
     sl = src2.split("\n")
     for row, col in sorted(edits, key=lambda e: (-e[0], -e[1])):
         l = sl[row-1]; assert l[col:col+len(name)] == name

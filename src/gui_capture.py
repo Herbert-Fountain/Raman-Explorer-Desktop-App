@@ -134,7 +134,88 @@ def _scenario_compute_bands(objs, out_dir, settle_ms, cap):
     cap("targeting_bands_computed", "scenario", _do)
 
 
-_SCENARIOS = {"band_a_1700": _scenario_band_a_1700, "compute_bands": _scenario_compute_bands}
+def _export_fingerprint(summary, csv_path, point_list_path):
+    """Deterministic summary of a gated WITec point-list export: the human-readable summary string
+    plus a hash of the written point list (headerless CSV -> ALL rows hashed, sorted so order doesn't
+    matter). The full coordinates are pinned via the hash, keeping the golden small."""
+    import hashlib
+    import csv as _csv
+    fp = {"summary": summary, "point_list_path": os.path.basename(point_list_path or "")}
+    if not csv_path or not os.path.exists(csv_path):
+        fp["csv"] = None
+        return fp
+    rows = []
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        for r in _csv.reader(f):
+            rows.append(tuple(r))
+
+    def _norm(r):
+        out = []
+        for v in r:
+            try:
+                out.append(f"{float(v):.4f}")
+            except Exception:
+                out.append(str(v))
+        return tuple(out)
+    normed = sorted(_norm(r) for r in rows)
+    fp["csv"] = {
+        "n_points": len(rows),
+        "n_cols": (len(rows[0]) if rows else 0),
+        "rows_sha256": hashlib.sha256(repr(normed).encode("utf-8")).hexdigest(),
+        "first5": [list(r) for r in rows[:5]],
+        "last5": [list(r) for r in rows[-5:]],
+    }
+    return fp
+
+
+def _scenario_export_gated(objs, out_dir, settle_ms, cap):
+    """Targeting Setup -> point the Output CSV at a temp file -> trigger the gated WITec point-list
+    export (`targeting_shared['export_targets']` == `_export_gated_targets`) -> pin its summary + a
+    hash of the written point list. Guards the acquisition EXPORT path end-to-end; the static tour
+    loads a session but never exports."""
+    import json
+    import gui_probe as gp
+    from qtpy.QtWidgets import QLineEdit
+    router = objs["mode_router"]
+    shared = objs["targeting_shared"]
+    qtw = objs["viewer"].window._qt_window
+    out_csv = os.path.join(out_dir, "exported_point_list.csv")
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        edit = None
+        for w in central.findChildren(QLineEdit):
+            try:
+                if w.placeholderText().strip() == "output/point_list.csv":
+                    edit = w
+                    break
+            except Exception:
+                pass
+        if edit is None:
+            raise RuntimeError("Output CSV line-edit not found on Targeting Setup")
+        edit.setText(out_csv)
+        gp.settle(200)
+        fn = shared.get("export_targets")
+        if fn is None:
+            raise RuntimeError("targeting_shared['export_targets'] not registered")
+        summary = fn()
+        gp.settle(300)
+        with open(os.path.join(out_dir, "export_gated_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(_export_fingerprint(summary, out_csv,
+                                          (shared.get("state") or {}).get("point_list_path")),
+                      f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_export_gated"), rec)
+
+    cap("targeting_export_gated", "scenario", _do)
+
+
+_SCENARIOS = {
+    "band_a_1700": _scenario_band_a_1700,
+    "compute_bands": _scenario_compute_bands,
+    "export_gated": _scenario_export_gated,
+}
 
 
 def run_capture(session_path, out_dir, settle_ms=2500, scenario=None):

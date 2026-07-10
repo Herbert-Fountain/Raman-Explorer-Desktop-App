@@ -28,7 +28,9 @@ MAX_FN_LINES = 6946        # targeting_window.open() — the god-method being de
                            # the _compute_band_plan cluster — 8 closures leaf-first via a tokenize/ast
                            # converter: _corner_count/_corner_pts/_read_stage_pairs/_focus_surface_or_none/
                            # _fl_cid_to_name/_fl_label_to_name/_gated_cells_for_banding/_compute_band_plan;
-                           # +1 widget promotion band_tol_spin→self._band_tol_spin). Net: 7279→6584.
+                           # +1 widget promotion band_tol_spin→self._band_tol_spin); 6584→6388 (B2.8:
+                           # converted _export_gated_targets — the WITec point-list export path — standalone,
+                           # +3 widget promotions pts_per_cell_spin/focal_tile_spin/out_csv_edit). Net: 7279→6388.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

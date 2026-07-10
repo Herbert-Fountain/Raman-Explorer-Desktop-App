@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.8** (Phase B, `targeting_window.open()`): converted `_export_gated_targets`
+  — the WITec point-list **export** path — to a method (standalone: its deps were converted in B2.7),
+  + 3 widget promotions (`pts_per_cell_spin`/`focal_tile_spin`/`out_csv_edit`). Picked by the now-robust
+  `depgraph.py` (highest line-yield ÷ cost). Converter hardened to rewire *bare* references (the ops-dict
+  `targeting_shared['export_targets'] = _export_gated_targets`), not just calls. `open()` 6584→6388; ceiling
+  ratcheted; subscripts 441. **Proved output-identical** (pre-B2.8 worktree vs HEAD: same summary, same
+  23,467-point CSV, same SHA-256) + added a permanent `export_gated` golden. Dangling guard clean; golden +
+  suite green.
 - 2026-07-09 — **Acquisition-path behavioral guard added** (closes the B2.7 verification boundary): a
   `compute_bands` GUI interaction scenario (`gui_capture.py`) drives the real "Compute Bands" click on
   `Save_Session_21` and a new golden (`band_compute_fingerprint.json`) pins the numeric band-plan output

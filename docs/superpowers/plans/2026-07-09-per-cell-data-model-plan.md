@@ -114,7 +114,13 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     free-var analysis (fewest extra free vars first).
   - [~] **B2.5+ · The next tier — evidence (symtable scan, 2026-07-09, HEAD `08eea88`).**
     **Status: B2.5 (`_log`) + B2.6 (its 2 unblocked closures) + B2.7 (the `_compute_band_plan` cluster, 8
-    closures) DONE.** `open()` 6946→6584. **Method that worked well (reuse it):** a dependency-graph analysis
+    closures) + B2.8 (`_export_gated_targets`, the WITec export path, standalone + 3 widget promotions)
+    DONE.** `open()` 6946→6388. The acquisition paths (band compute + gated export) each have a before/after
+    output-identity proof + a permanent golden (`compute_bands`, `export_gated` scenarios). **Method note:**
+    `depgraph.py` (no-arg) ranks the next cluster by line-yield ÷ cost — it picked `_export_gated_targets`
+    (yield/cost 28) over the tentatively-planned `_on_segment_mosaic` (17.9). Run it to choose the next one;
+    current front-runners after B2.8 are `_on_run` (395 L cluster) and `_on_segment_mosaic` (287 L, 12
+    plot-item promotions). **Method that worked well (reuse it):** a dependency-graph analysis
     (`depgraph`) picks the highest line-yield closure whose transitive closure-deps are small, then a
     tokenize/ast **converter** (`convert_closure.py`) does each conversion leaf-first — dedent→add self→
     rewrite `_state`/widget name-tokens (comment/string-safe)→inject module imports→rewire call sites; leaf-

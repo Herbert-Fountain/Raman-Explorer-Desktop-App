@@ -82,6 +82,11 @@ def _rendered_compute_bands(tmp_path_factory):
     return _capture(tmp_path_factory, "compute_bands", ["targeting_bands_computed"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_export_gated(tmp_path_factory):
+    return _capture(tmp_path_factory, "export_gated", ["targeting_export_gated"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -190,3 +195,12 @@ def test_scenario_compute_bands_image(_rendered_compute_bands):
 
 def test_scenario_compute_bands_text(_rendered_compute_bands):
     _assert_text_golden(_rendered_compute_bands, "targeting_bands_computed")
+
+
+# --- interaction golden: the gated WITec point-list export (guards _export_gated_targets, the
+# acquisition export path). ONLY the JSON fingerprint (summary + hash of the written point list) is
+# pinned: the scenario points the Output CSV at a per-run temp path, so the panel's image/tree embed a
+# volatile path and can't be a stable golden — but the fingerprint stores only the basename + coordinate
+# hash, so it is deterministic and is the real scientific signal here. ---
+def test_scenario_export_gated_fingerprint(_rendered_export_gated):
+    _assert_json_golden(_rendered_export_gated, "export_gated_fingerprint")

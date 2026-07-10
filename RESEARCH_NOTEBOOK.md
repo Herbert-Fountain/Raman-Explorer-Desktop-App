@@ -13,6 +13,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the WITec point-list export promoted to a method + proven output-identical
+
+**Motivation.** Continuing the high-yield decomposition of `targeting_window.open()`. A cost-ranked
+dependency analysis (line-yield ÷ conversion-cost) picked `_export_gated_targets` — the function that writes
+the **WITec point-list CSV the microscope acquires from** — as the best next target: 199 lines, and (because
+its geometry/FL helpers were already converted in B2.7) it now depends on *no* other closures, so it moves
+alone. This is the most acquisition-critical path in the file, so it got the same before/after proof + a
+permanent guard as the focal-band paths.
+
+**What was implemented.** `_export_gated_targets` became a `TargetingWindow` method; three widgets it reads
+(`pts_per_cell_spin`, `focal_tile_spin`, `out_csv_edit`) were promoted to instance attributes at their
+creation sites (local kept for the other closures that use them); `landmarks`/`numpy` import in-method;
+`cfg` → `self._cfg`. Its nested export helpers (`_exp`, `_exp_combined`, `_write_targets`, `_tnote`) stay
+nested, closing over the method's locals. `open()` fell 6,584 → 6,388 lines. The conversion was done with
+the `tokenize`/`ast` converter, which for this one had to be hardened: the export is registered in an
+ops-dict by *value* (`targeting_shared['export_targets'] = _export_gated_targets`, so the Explore FL-gate
+panel can trigger it), not called there — so the converter now rewrites **every** non-attribute reference to
+the closure name to `self.…`, not just `NAME(` call sites. A call-only rewrite would have left that
+registration pointing at a deleted local (a dangling global that silently breaks the Explore-panel export).
+
+**Methodological decisions — the exported acquisition coordinates are unchanged.** This method produces the
+physical point list the Raman instrument drives to, so byte-for-byte preservation matters. The body is
+unchanged except the mechanical `self._state` / `self._cfg` / `self._<widget>` rebinds (all to the identical
+objects); every scientific step still calls the same tested pure functions — `landmark_fit.fit_pixel_to_stage`
+for the pixel→stage calibration, `landmarks.convex_hull_polygon` / `cells_inside_hull` for the trust-region
+clip, `fl_channels.resolve_gates` / `cap_gate_targets` for FL gating, `_sample_points_for_cell` for
+per-cell point placement, and `pointlist_export.write_point_list_csv` for the file.
+
+**Verification — proved output-identical, then guarded.** A headless driver loaded `Save_Session_21`,
+pointed the Output CSV at a temp file, invoked the registered export, and fingerprinted it (the summary
+string + a SHA-256 over the full written point list). Run against a **pre-B2.8 worktree** (closure) and
+current `HEAD` (method), the results are **byte-identical**: same summary ("exported 23,428 points from
+5,277 gated-in cells; 40 blanks; dropped 7 outside the landmark hull; 5 pts/cell"), same 23,467-row point
+list, **same SHA-256**. That proves the refactor changed nothing the instrument would acquire. The check was
+then made permanent as an `export_gated` GUI scenario + `export_gated_fingerprint.json` golden (parallel to
+the `compute_bands` guard), so any future edit that changes the exported coordinates fails a test. Dangling
+guard clean; CI ceiling ratcheted 6,584 → 6,388, subscripts unchanged (441); full suite + GUI golden green;
+the pre-B2.8 worktree was removed after the comparison.
+
 ## 2026-07-09 — Behavioral proof + permanent guard for the focal-band acquisition paths
 
 **Motivation.** The previous entry (B2.7) converted `_compute_band_plan` and `_gated_cells_for_banding`

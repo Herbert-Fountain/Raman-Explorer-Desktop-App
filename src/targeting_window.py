@@ -791,6 +791,208 @@ class TargetingWindow:
         return True, (f"{plan.n_bands} bands · {note} · "
                       f"{len(plan.extrapolated_indices)} cells outside hull")
 
+    def _export_gated_targets(self):
+        """Calibrate (corners + stage coords) and export the gated cells to
+        WITec point list(s): one file per group marked 'target', else all
+        gated-in cells to one file. Returns a human-readable summary; on a
+        problem returns a string starting with 'ERROR:'. Exposed (via
+        _targeting_shared) so the Explore Fluorescence-gate panel can trigger
+        the export directly without switching to Run pipeline."""
+        import landmarks as _lmk
+        import numpy as _np
+        cells_all = self._state.get("mosaic_cells") or []
+        if not cells_all:
+            return "ERROR: segment cells in Targeting Setup first."
+        if self._corner_count() < 3:
+            return ("ERROR: place ≥3 complete landmarks (pixel + stage) in "
+                    "Targeting Setup, then export.")
+        stage_pairs = self._read_stage_pairs()
+        if stage_pairs is None:
+            return ("ERROR: fill in the stage coordinates for every placed "
+                    "landmark in Targeting Setup, then export.")
+        out_path = (self._out_csv_edit.text().strip()
+                    or self._out_csv_edit.placeholderText().strip())
+        if not out_path:
+            return "ERROR: set an Output CSV path in Targeting Setup."
+        try:
+            from landmark_fit import fit_pixel_to_stage as _fps
+            from registration import apply_similarity as _apsim
+            from targeting import TargetPoint as _TP
+            from pointlist_export import write_point_list_csv as _wplc
+            import fl_channels as _flcx
+            import os as _osx2, re as _rex2
+            tcfg = self._cfg.get("targeting", {})
+            cal2 = _fps(
+                _np.array(self._corner_pts(), dtype=float),
+                _np.array(stage_pairs, dtype=float),
+                min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                source_size=self._state["bf_img"].shape, auto_flip=True)
+        except Exception as exc:
+            return f"ERROR: calibration failed — {exc}"
+        self._state["um_per_px"] = abs(cal2.transform.a)
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        cells = [c for c in cells_all if not c.get("excluded")]
+        # Clip to the calibration trust region: drop cells outside the convex
+        # hull of the landmarks. Their stage coords would need the fit
+        # extrapolated past the outer fiducials, so we never emit them (the
+        # "no coordinates beyond the outer points" rule). Cell pixel coords
+        # (c["x"], c["y"]) and the landmark pixels both live in the overview
+        # space the fit maps from, so the hull test is done in that space
+        # (divide by `fac` to match _corner_pts()). Concave good-tissue
+        # filtering stays with the FL gates below.
+        _n_out_hull = 0
+        _hull = _lmk.convex_hull_polygon(self._corner_pts())
+        if _hull is not None and cells:
+            cells, _n_out_hull = _lmk.cells_inside_hull(cells, _hull, fac)
+            if not cells:
+                return ("ERROR: no cells fall inside the landmark convex "
+                        "hull — add landmarks that enclose the cells.")
+        _hull_note = (f"  (dropped {_n_out_hull} outside landmark hull)"
+                      if _n_out_hull else "")
+        gates = (self._state.get("fl") or {}).get("gates") or {}
+        g_excl, g_targets = _flcx.resolve_gates(cells, gates)
+        cells = [c for c in cells if c.get("id") not in g_excl]
+        if not cells:
+            return "ERROR: all cells are excluded — nothing to export."
+        from targeting import _interleave_cells_and_blanks as _interleave
+        _blanks = self._build_blank_targets(cal2.transform)
+
+        # Sample points per cell (default 1 = the classic centroid-only export;
+        # >1 places deliberate points inside each cell for spatial/gradient
+        # sampling). Each cell expands to points named c{id}_p{k}, p0 = centre.
+        _npts = int(self._pts_per_cell_spin.value())
+        _pc_note = f"  [{_npts} pts/cell]" if _npts > 1 else ""
+        # Focal-plane tiling: 0 = one file; >0 splits each written list into
+        # square tiles of that side (µm) so each file shares one focal plane.
+        _tile_um = float(self._focal_tile_spin.value())
+        _tiles_written = [0]
+
+        def _tnote():
+            return (f"  (split into {_tiles_written[0]} focal tiles of "
+                    f"{int(_tile_um)} µm → *_tile_cCC_rRR)"
+                    if _tile_um > 0 else "")
+
+        def _write_targets(tgts, blanks, path):
+            """Write `tgts` (+ interleaved blanks) to `path` as a single file.
+            Focal Z-banding is now the interactive right-panel flow ("4. Focal
+            Z-banding"), not part of this whole-population export."""
+            if _tile_um <= 0 or not tgts:
+                _wplc(_interleave(tgts, blanks), path)
+                return
+            from pointlist_export import assign_focal_tiles as _aft
+            _base, _ext = _osx2.path.splitext(path)
+            _all = list(tgts) + list(blanks)
+            _order, _tmap = _aft([(t.x_um, t.y_um) for t in _all], _tile_um)
+            for _c, _r in _order:
+                _mem = [_all[i] for i in _tmap[(_c, _r)]]
+                _cellpts = [m for m in _mem
+                            if getattr(m, "kind", "cell") != "blank"]
+                _blpts = [m for m in _mem
+                          if getattr(m, "kind", "cell") == "blank"]
+                if not _cellpts:
+                    continue
+                _wplc(_interleave(_cellpts, _blpts),
+                      f"{_base}_tile_c{_c:02d}_r{_r:02d}{_ext}")
+                _tiles_written[0] += 1
+
+        def _exp(subset, path, prefix):
+            if not subset:
+                return 0
+            rows = []                              # (name, x, y, cell_id)
+            for _i, c in enumerate(subset):
+                _cid = int(c.get("id", _i + 1))
+                for _k, (_px, _py) in enumerate(
+                        _sample_points_for_cell(c, _npts)):
+                    rows.append((f"{prefix}c{_cid}_p{_k}", _px, _py, _cid))
+            if not rows:
+                return 0
+            pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
+                            dtype=float)
+            stg = _apsim(cal2.transform, pix)
+            tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
+                        y_um=float(stg[j, 1]), kind="cell",
+                        source_label=rows[j][3]) for j in range(len(rows))]
+            _write_targets(tgts, _blanks, path)   # one file, or per focal tile
+            return len(rows)
+
+        def _exp_combined(items, path):
+            """One file for MANY groups: `items` is a list of (prefix, cell).
+            Each point keeps its group prefix so both populations are labeled
+            in a single WITec list; blanks are interleaved once."""
+            if not items:
+                return 0
+            rows = []
+            for _pfx, c in items:
+                _cid = int(c.get("id", 1))
+                for _k, (_px, _py) in enumerate(
+                        _sample_points_for_cell(c, _npts)):
+                    rows.append((f"{_pfx}c{_cid}_p{_k}", _px, _py, _cid))
+            if not rows:
+                return 0
+            pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
+                            dtype=float)
+            stg = _apsim(cal2.transform, pix)
+            tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
+                        y_um=float(stg[j, 1]), kind="cell",
+                        source_label=rows[j][3]) for j in range(len(rows))]
+            _write_targets(tgts, _blanks, path)
+            return len(rows)
+
+        if g_targets:
+            by_id = {c.get("id"): c for c in cells}
+            # Cap each targeted group to its per-gate 'limit' (top-N by the
+            # extremes-of-FL rule) before writing anything.
+            g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
+            # Default True: one combined labeled file (matches the Explore
+            # checkbox, which now defaults checked). Only an explicit uncheck
+            # sets this False.
+            combine = bool((self._state.get("fl") or {}).get("combine_export", True))
+            if combine:
+                # ONE labeled file: every targeted gate, each point prefixed
+                # by its group so both populations are captured/labeled in one
+                # run.
+                items, parts = [], []
+                for label, ids in g_capped.items():
+                    # '{cid}:{group}' -> '{name}:{group}' for the labeled point prefix.
+                    safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
+                                     self._fl_label_to_name(label)).strip("_")
+                    subset = [by_id[i] for i in ids if i in by_id]
+                    items.extend((f"{safe}_", c) for c in subset)
+                    parts.append(f"{len(subset)} {label.split(':')[-1]}")
+                _exp_combined(items, out_path)
+                self._state["point_list_path"] = out_path
+                _bn = self._state.get("_blank_diag")
+                return ("Exported " + ", ".join(parts) + " cells → "
+                        + _osx2.path.basename(out_path)
+                        + (f"; {_bn}" if _bn else "")
+                        + (f"  (dropped {len(g_excl)} gate-excluded)"
+                           if g_excl else "")
+                        + _hull_note + _pc_note + _tnote())
+            base, ext = _osx2.path.splitext(out_path)
+            parts = []
+            for label, ids in g_capped.items():
+                subset = [by_id[i] for i in ids if i in by_id]
+                safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
+                                 self._fl_label_to_name(label)).strip("_")
+                gpath = f"{base}_{safe}{ext}"
+                n = _exp(subset, gpath, prefix=f"{safe}_")
+                parts.append(f"{n} pts → {_osx2.path.basename(gpath)}")
+            self._state["point_list_path"] = out_path
+            _bn = self._state.get("_blank_diag")
+            return ("Exported " + "; ".join(parts)
+                    + (f"; {_bn}" if _bn else "")
+                    + (f"  (dropped {len(g_excl)} gate-excluded)"
+                       if g_excl else "")
+                    + _hull_note + _pc_note + _tnote())
+        n = _exp(cells, out_path, prefix="")
+        self._state["point_list_path"] = out_path
+        _bn = self._state.get("_blank_diag")
+        return (f"No group marked 'target' — exported {n} points from "
+                f"{len(cells)} gated-in cell(s)"
+                + (f"; {_bn}" if _bn else "")
+                + _hull_note + _pc_note + _tnote()
+                + f" → {_osx2.path.basename(out_path)}.")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2132,6 +2334,7 @@ class TargetingWindow:
         # spread) for within-cell spatial / gradient sampling. Each point exports
         # as its own WITec target named c{id}_p{k}.
         pts_per_cell_spin = QSpinBox()
+        self._pts_per_cell_spin = pts_per_cell_spin   # Phase-B: read by _export_gated_targets method
         pts_per_cell_spin.setRange(1, 50)
         try:
             pts_per_cell_spin.setValue(int(cfg["targeting"]["points_per_cell"]))
@@ -2153,9 +2356,11 @@ class TargetingWindow:
         focal_tile_spin = QSpinBox()
         focal_tile_spin.setRange(0, 100000); focal_tile_spin.setValue(0)
         focal_tile_spin.setVisible(False)
+        self._focal_tile_spin = focal_tile_spin   # Phase-B: read by _export_gated_targets method
 
         out_csv_edit = QLineEdit()
         out_csv_edit.setPlaceholderText("output/point_list.csv")
+        self._out_csv_edit = out_csv_edit   # Phase-B: read by _export_gated_targets method
         browse_btn = QPushButton("Browse…")
         out_row = QWidget()
         out_row_layout = QHBoxLayout(out_row)
@@ -6195,206 +6400,7 @@ class TargetingWindow:
         blank_spin.valueChanged.connect(lambda _=None: _update_blank_count_label())
         _update_blank_count_label()
 
-        def _export_gated_targets():
-            """Calibrate (corners + stage coords) and export the gated cells to
-            WITec point list(s): one file per group marked 'target', else all
-            gated-in cells to one file. Returns a human-readable summary; on a
-            problem returns a string starting with 'ERROR:'. Exposed (via
-            _targeting_shared) so the Explore Fluorescence-gate panel can trigger
-            the export directly without switching to Run pipeline."""
-            cells_all = _state.get("mosaic_cells") or []
-            if not cells_all:
-                return "ERROR: segment cells in Targeting Setup first."
-            if self._corner_count() < 3:
-                return ("ERROR: place ≥3 complete landmarks (pixel + stage) in "
-                        "Targeting Setup, then export.")
-            stage_pairs = self._read_stage_pairs()
-            if stage_pairs is None:
-                return ("ERROR: fill in the stage coordinates for every placed "
-                        "landmark in Targeting Setup, then export.")
-            out_path = (out_csv_edit.text().strip()
-                        or out_csv_edit.placeholderText().strip())
-            if not out_path:
-                return "ERROR: set an Output CSV path in Targeting Setup."
-            try:
-                from landmark_fit import fit_pixel_to_stage as _fps
-                from registration import apply_similarity as _apsim
-                from targeting import TargetPoint as _TP
-                from pointlist_export import write_point_list_csv as _wplc
-                import fl_channels as _flcx
-                import os as _osx2, re as _rex2
-                tcfg = cfg.get("targeting", {})
-                cal2 = _fps(
-                    _np.array(self._corner_pts(), dtype=float),
-                    _np.array(stage_pairs, dtype=float),
-                    min_landmarks=int(tcfg.get("landmark_min_count", 3)),
-                    source_size=_state["bf_img"].shape, auto_flip=True)
-            except Exception as exc:
-                return f"ERROR: calibration failed — {exc}"
-            _state["um_per_px"] = abs(cal2.transform.a)
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            cells = [c for c in cells_all if not c.get("excluded")]
-            # Clip to the calibration trust region: drop cells outside the convex
-            # hull of the landmarks. Their stage coords would need the fit
-            # extrapolated past the outer fiducials, so we never emit them (the
-            # "no coordinates beyond the outer points" rule). Cell pixel coords
-            # (c["x"], c["y"]) and the landmark pixels both live in the overview
-            # space the fit maps from, so the hull test is done in that space
-            # (divide by `fac` to match _corner_pts()). Concave good-tissue
-            # filtering stays with the FL gates below.
-            _n_out_hull = 0
-            _hull = _lmk.convex_hull_polygon(self._corner_pts())
-            if _hull is not None and cells:
-                cells, _n_out_hull = _lmk.cells_inside_hull(cells, _hull, fac)
-                if not cells:
-                    return ("ERROR: no cells fall inside the landmark convex "
-                            "hull — add landmarks that enclose the cells.")
-            _hull_note = (f"  (dropped {_n_out_hull} outside landmark hull)"
-                          if _n_out_hull else "")
-            gates = (_state.get("fl") or {}).get("gates") or {}
-            g_excl, g_targets = _flcx.resolve_gates(cells, gates)
-            cells = [c for c in cells if c.get("id") not in g_excl]
-            if not cells:
-                return "ERROR: all cells are excluded — nothing to export."
-            from targeting import _interleave_cells_and_blanks as _interleave
-            _blanks = self._build_blank_targets(cal2.transform)
-
-            # Sample points per cell (default 1 = the classic centroid-only export;
-            # >1 places deliberate points inside each cell for spatial/gradient
-            # sampling). Each cell expands to points named c{id}_p{k}, p0 = centre.
-            _npts = int(pts_per_cell_spin.value())
-            _pc_note = f"  [{_npts} pts/cell]" if _npts > 1 else ""
-            # Focal-plane tiling: 0 = one file; >0 splits each written list into
-            # square tiles of that side (µm) so each file shares one focal plane.
-            _tile_um = float(focal_tile_spin.value())
-            _tiles_written = [0]
-
-            def _tnote():
-                return (f"  (split into {_tiles_written[0]} focal tiles of "
-                        f"{int(_tile_um)} µm → *_tile_cCC_rRR)"
-                        if _tile_um > 0 else "")
-
-            def _write_targets(tgts, blanks, path):
-                """Write `tgts` (+ interleaved blanks) to `path` as a single file.
-                Focal Z-banding is now the interactive right-panel flow ("4. Focal
-                Z-banding"), not part of this whole-population export."""
-                if _tile_um <= 0 or not tgts:
-                    _wplc(_interleave(tgts, blanks), path)
-                    return
-                from pointlist_export import assign_focal_tiles as _aft
-                _base, _ext = _osx2.path.splitext(path)
-                _all = list(tgts) + list(blanks)
-                _order, _tmap = _aft([(t.x_um, t.y_um) for t in _all], _tile_um)
-                for _c, _r in _order:
-                    _mem = [_all[i] for i in _tmap[(_c, _r)]]
-                    _cellpts = [m for m in _mem
-                                if getattr(m, "kind", "cell") != "blank"]
-                    _blpts = [m for m in _mem
-                              if getattr(m, "kind", "cell") == "blank"]
-                    if not _cellpts:
-                        continue
-                    _wplc(_interleave(_cellpts, _blpts),
-                          f"{_base}_tile_c{_c:02d}_r{_r:02d}{_ext}")
-                    _tiles_written[0] += 1
-
-            def _exp(subset, path, prefix):
-                if not subset:
-                    return 0
-                rows = []                              # (name, x, y, cell_id)
-                for _i, c in enumerate(subset):
-                    _cid = int(c.get("id", _i + 1))
-                    for _k, (_px, _py) in enumerate(
-                            _sample_points_for_cell(c, _npts)):
-                        rows.append((f"{prefix}c{_cid}_p{_k}", _px, _py, _cid))
-                if not rows:
-                    return 0
-                pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
-                                dtype=float)
-                stg = _apsim(cal2.transform, pix)
-                tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
-                            y_um=float(stg[j, 1]), kind="cell",
-                            source_label=rows[j][3]) for j in range(len(rows))]
-                _write_targets(tgts, _blanks, path)   # one file, or per focal tile
-                return len(rows)
-
-            def _exp_combined(items, path):
-                """One file for MANY groups: `items` is a list of (prefix, cell).
-                Each point keeps its group prefix so both populations are labeled
-                in a single WITec list; blanks are interleaved once."""
-                if not items:
-                    return 0
-                rows = []
-                for _pfx, c in items:
-                    _cid = int(c.get("id", 1))
-                    for _k, (_px, _py) in enumerate(
-                            _sample_points_for_cell(c, _npts)):
-                        rows.append((f"{_pfx}c{_cid}_p{_k}", _px, _py, _cid))
-                if not rows:
-                    return 0
-                pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
-                                dtype=float)
-                stg = _apsim(cal2.transform, pix)
-                tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
-                            y_um=float(stg[j, 1]), kind="cell",
-                            source_label=rows[j][3]) for j in range(len(rows))]
-                _write_targets(tgts, _blanks, path)
-                return len(rows)
-
-            if g_targets:
-                by_id = {c.get("id"): c for c in cells}
-                # Cap each targeted group to its per-gate 'limit' (top-N by the
-                # extremes-of-FL rule) before writing anything.
-                g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
-                # Default True: one combined labeled file (matches the Explore
-                # checkbox, which now defaults checked). Only an explicit uncheck
-                # sets this False.
-                combine = bool((_state.get("fl") or {}).get("combine_export", True))
-                if combine:
-                    # ONE labeled file: every targeted gate, each point prefixed
-                    # by its group so both populations are captured/labeled in one
-                    # run.
-                    items, parts = [], []
-                    for label, ids in g_capped.items():
-                        # '{cid}:{group}' -> '{name}:{group}' for the labeled point prefix.
-                        safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
-                                         self._fl_label_to_name(label)).strip("_")
-                        subset = [by_id[i] for i in ids if i in by_id]
-                        items.extend((f"{safe}_", c) for c in subset)
-                        parts.append(f"{len(subset)} {label.split(':')[-1]}")
-                    _exp_combined(items, out_path)
-                    _state["point_list_path"] = out_path
-                    _bn = _state.get("_blank_diag")
-                    return ("Exported " + ", ".join(parts) + " cells → "
-                            + _osx2.path.basename(out_path)
-                            + (f"; {_bn}" if _bn else "")
-                            + (f"  (dropped {len(g_excl)} gate-excluded)"
-                               if g_excl else "")
-                            + _hull_note + _pc_note + _tnote())
-                base, ext = _osx2.path.splitext(out_path)
-                parts = []
-                for label, ids in g_capped.items():
-                    subset = [by_id[i] for i in ids if i in by_id]
-                    safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
-                                     self._fl_label_to_name(label)).strip("_")
-                    gpath = f"{base}_{safe}{ext}"
-                    n = _exp(subset, gpath, prefix=f"{safe}_")
-                    parts.append(f"{n} pts → {_osx2.path.basename(gpath)}")
-                _state["point_list_path"] = out_path
-                _bn = _state.get("_blank_diag")
-                return ("Exported " + "; ".join(parts)
-                        + (f"; {_bn}" if _bn else "")
-                        + (f"  (dropped {len(g_excl)} gate-excluded)"
-                           if g_excl else "")
-                        + _hull_note + _pc_note + _tnote())
-            n = _exp(cells, out_path, prefix="")
-            _state["point_list_path"] = out_path
-            _bn = _state.get("_blank_diag")
-            return (f"No group marked 'target' — exported {n} points from "
-                    f"{len(cells)} gated-in cell(s)"
-                    + (f"; {_bn}" if _bn else "")
-                    + _hull_note + _pc_note + _tnote()
-                    + f" → {_osx2.path.basename(out_path)}.")
-        _targeting_shared["export_targets"] = _export_gated_targets
+        _targeting_shared["export_targets"] = self._export_gated_targets
 
         # ---- Collection coverage (right panel) -----------------------------
         _BAND_PALETTE = _np.array([
