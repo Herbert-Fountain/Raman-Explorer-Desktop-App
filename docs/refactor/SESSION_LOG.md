@@ -633,3 +633,50 @@ golden 23 passed.
   real before/after: drive the exclusion toggle on the real session in a pre-change worktree and diff the
   audit-log rows + the resulting excluded-cell set. Then `_load_band_result`, `_rebuild_landmark_table`,
   `_restore_display` (509 L / 20 closures).
+
+## 2026-07-10 — STEP-6 DUAL REVIEW of the nuclei cluster (B2.21–B2.23), and its fix
+
+**(A) Senior developer.** Verified by reading the code, not the commit messages: every promotion binds the
+right object and lands after the full (sometimes multi-line) constructor statement; `_cell_fill_items`,
+`_lod_detail_region` and `_bc_vals` are all single-bind mutate-in-place dicts, never rebound; the
+`_NucSegSignals` class object is created once per `open()` and `self._NucSegSignals()` instantiates a fresh
+QObject exactly as the bare call did, with the `qtpy` import still lazy; `_EXCL_PURPLE` / `_REGION_GREY`
+have exactly one definition site and no surviving shadow; `import nucleus_seg as _nuc` in `open()` is still
+used at 4715; no injected import escaped a try/except guard. He also re-derived `open()` = 4518 against the
+ratchet rather than trusting it. **No findings.**
+
+**(B) Data scientist. TWO REAL FINDINGS — both about my CLAIMS, not my code. Both verified first-hand.**
+1. **The notebook lied.** I wrote that the golden "exercises the nucleus overlay, outlines and per-cell
+   coverage status." `nucleus_cell_status` is **`null`** in `save_session_fingerprint.json`. The golden loads
+   a session whose mask is already stored, round-trips it and renders it; it never calls
+   `segment_nuclei_prob`, never recomputes `coverage_two_pass`, never fills `nucleus_cell_status`. That
+   number drives "exclude cells with no nucleus", which removes cells from ALL analysis. The real guard is
+   `test_nucleus_seg.py::test_coverage_two_pass_*` — which **predate this refactor**, so the increment added
+   no guard, and my claim overstated the net.
+2. **"Nondeterministic ⇒ impossible" was too strong.** `segment_nuclei_prob` runs `.eval()` under
+   `torch.no_grad()`: no dropout, no sampling. On **CPU the forward is bit-deterministic**; the GPU's cuDNN
+   kernel selection is controllable with `manual_seed` / `use_deterministic_algorithms` /
+   `cudnn.deterministic`, none of which `nucleus_seg` sets. A proof IS feasible by forcing `device="cpu"`.
+   The decision to skip stands — re-running a 158 MB checkpoint over 191 megapixels buys ~nothing over AST
+   body-identity for a rewrite touching no numerics — but the justification had to become
+   **"feasible, low-value, costly"** rather than an imagined impossibility.
+
+**Reconciliation.** A reviewed the change; B reviewed the *guarantee*. Same split as the `_save_session`
+review: the code was right both times and the claims about it were not. **The lesson is now twice-proved —
+a refactor can be perfectly faithful while the sentence describing its verification is false.** Write the
+verification claim only after checking the artifact it names (I could have opened
+`save_session_fingerprint.json` and grepped `nucleus_cell_status` in ten seconds).
+
+**Landed as this increment:** notebook + session-log corrections (docs only, no production code); the two
+genuine gaps B identified — nothing pins the labels/cids/thresholds handoff into `coverage_two_pass`, the
+no-cells fallback `_mask = _prob >= 0.5` is untested, and `nucleus_seg` sets no determinism flags — are now
+a P3 roadmap item.
+
+**Risks / left open:**
+- Memory (B, informational): at full resolution `_prob` f32 ≈764 MB and `_labels` int32 ≈764 MB co-reside,
+  and `_show_nucleus_overlay` upcasts the mask to float64 for `find_contours` (~1.53 GB transient). Peak
+  ≈3–4 GB, linear in area. **Entirely pre-existing** — allocations are identical before and after the
+  conversion — but it will OOM at 10–100× area. Worth its own ticket, not this one.
+- **NEXT INCREMENT:** `_toggle_cell_exclusion` (247 L, 8 closures). Writes the exclusions audit trail =
+  data integrity. Deterministic → it DOES get a real before/after: drive the toggle on the real session in a
+  pre-change worktree, diff the audit-log rows + the resulting excluded-cell set.

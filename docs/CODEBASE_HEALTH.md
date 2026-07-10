@@ -210,6 +210,17 @@ significant wavenumbers with no error and no log.
   consumes them. Until this is fixed, do not claim exact reproducibility of the PCA scatter or the cluster
   labels. The `save_session` golden excludes the PCA-bearing caches for this measured reason — see
   `_save_session_fingerprint`.
+- [ ] **Guard the nucleus-coverage handoff, and make nucleus segmentation reproducible on demand.**
+  *(S · medium)* Found by dual review, 2026-07-10. `nucleus_cell_status` drives *"exclude cells with no
+  nucleus"* — which removes cells from ALL downstream analysis — and underpins the paired
+  nuclear-vs-cytoplasm Raman test. `coverage_two_pass` itself is unit-tested on a synthetic prob-map
+  (`test_nucleus_seg.py:134,153`), but **nothing pins that `_on_segment_nuclei` passes the right labels /
+  cell ids / thresholds into it**, and the no-cells fallback `_mask = _prob >= 0.5`
+  (`targeting_window.py:2858`) has no test. Separately, `nucleus_seg.segment_nuclei_prob` sets no
+  `manual_seed`, no `use_deterministic_algorithms`, no `cudnn.deterministic`, and picks
+  `cuda if available else cpu` — on CPU the eval-mode forward is already bit-deterministic, so a
+  reproducible re-run is achievable by forcing the device; adding the flags would make it so on GPU too,
+  and would let this path get the same before/after proof the save and readouts paths have.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -249,6 +260,20 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Dual-review follow-up (nuclei cluster): two false claims in the record, corrected.**
+  Persona A (senior dev) independently re-verified every promotion, the `_NucSegSignals` class-object
+  promotion, the constant lift, that `import nucleus_seg as _nuc` is not orphaned, and even re-derived
+  `open()` = 4518 — no findings. Persona B (data scientist) found that **my notebook lied twice**, and both
+  were verified first-hand before fixing: (1) I claimed the golden "exercises … per-cell coverage status" —
+  it does not; `nucleus_cell_status` is `null` in `save_session_fingerprint.json`, and the real guard is
+  `test_nucleus_seg.py::test_coverage_two_pass_*`, which predate this refactor. (2) I justified skipping the
+  before/after as "inherent to a nondeterministic model" — too strong: `segment_nuclei_prob` runs `.eval()`
+  under `no_grad()`, so on CPU the forward is bit-deterministic and the GPU case is controllable with the
+  standard flags. The decision to skip stands, but for the honest reason (feasible, low-value, costly), not
+  an imagined impossibility. Notebook + session log corrected; the two genuine gaps B named (nothing pins
+  the labels/cids/thresholds handoff into `coverage_two_pass`; the no-cells fallback is untested; no seeding
+  in `nucleus_seg`) are now a P3 roadmap item. Docs only — no production code changed.
 
 - 2026-07-10 — **Decomposition B2.23** (Phase B): converted `_on_segment_nuclei` — the aiSEGcell nucleus
   segmentation handler, and the last node of that cluster. +3 promotions, including the nested

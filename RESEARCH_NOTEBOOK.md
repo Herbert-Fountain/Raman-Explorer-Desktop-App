@@ -29,27 +29,44 @@ in practice, but a real behavioural change. Instead the **class object itself** 
 attribute at its definition site, exactly as a widget would be: constructed once, in `open()`, and read as
 `self._NucSegSignals` from the method. The lazy import is preserved and the body stays identical.
 
-**Verification, and its honest limits.** This function's output is produced by a neural network. Re-running
-it is not guaranteed to reproduce bit-identical results — torch, cuDNN kernel selection, and thread counts
-all admit nondeterminism — so a before/after comparison of the kind I ran for the session save and the
-fluorescence readouts would prove nothing here, and a comparison that *appeared* to pass would be worse than
-none: it would license a false claim. **I did not run one, and I am recording that rather than papering over
-it.**
+**Verification, and its honest limits.** I did not run a before/after comparison of this function's output,
+of the kind I ran for the session save and the fluorescence readouts. The conversion is instead established
+by proving the method body AST-identical to the closure it replaced (no statement, constant or branch
+changed), by the dangling-globals guard (every call site rewired), by the `self._x` existence guard (every
+promoted attribute defined), and by the golden render of the loaded session. The full suite (673) and all
+23 golden scenarios pass.
 
-What *is* established: the method body is proved AST-identical to the closure it replaced, so no statement,
-constant or branch changed; the dangling-globals guard proves every call site was rewired; the `self._x`
-existence guard proves every promoted attribute is defined; and the golden render of the loaded session
-still matches, which exercises the nucleus overlay, outlines and per-cell coverage status that this
-function's stored output feeds. The full suite (673) and all 23 golden scenarios pass.
+*Verification calibration — corrected after review, and the correction matters.* My first draft of this
+entry made two claims that do not survive checking, and both are recorded here rather than quietly edited
+away.
 
-*Verification calibration.* The segmentation **inference itself was never re-executed** in this
-verification — the golden loads a session whose nucleus mask is already stored. So what is guarded is that
-the surrounding orchestration (checkpoint resolution, thresholding, coverage computation, the worker-thread
-signal wiring, the UI updates) is textually unchanged and still renders identically; what is *not* guarded
-is the numerical output of a fresh `segment_nuclei_prob` call. That gap is inherent to a nondeterministic
-model, not an oversight, and it is the reason the conversion was kept to a pure mechanical rewrite with no
-logic touched. The two-pass coverage computation it calls (`nucleus_seg.coverage_two_pass`) is pure and has
-its own unit tests.
+First, I wrote that the golden "exercises the nucleus overlay, outlines **and per-cell coverage status**."
+The coverage-status clause is **false**. `nucleus_cell_status` is `null` in
+`gui_golden/save_session_fingerprint.json`; the golden loads a session whose nucleus mask is already stored,
+round-trips that mask (its bytes *are* content-hashed) and renders it — it never calls
+`segment_nuclei_prob`, never recomputes `coverage_two_pass`, and never populates `nucleus_cell_status`. This
+number is not incidental: it drives *"exclude cells with no nucleus"*, which removes cells from **all**
+downstream analysis, and it underpins the paired nuclear-vs-cytoplasm Raman test. What genuinely guards it
+is `src/test_nucleus_seg.py::test_coverage_two_pass_auto_relaxed_none` and `…_empty_cellids`, which pin a
+fixed synthetic probability map and label image at the same `hi=0.5, lo=0.3` thresholds the handler passes.
+Those tests predate this refactor; this increment added no new guard, and saying otherwise overstated the
+net.
+
+Second, I justified skipping the before/after as "inherent to a nondeterministic model." That is too strong.
+`nucleus_seg.segment_nuclei_prob` runs the network in `.eval()` mode under `torch.no_grad()`, so there is no
+dropout and no sampling in the forward pass; on **CPU the forward is already bit-deterministic**, and the
+GPU's cuDNN kernel-selection nondeterminism is controllable with the standard flags (`manual_seed`,
+`use_deterministic_algorithms`, `cudnn.deterministic`), none of which this module currently sets. So a
+reproducible before/after **is** achievable by forcing `device="cpu"`. The decision to skip it still stands,
+but for the right reason: re-running a 158 MB checkpoint over a 191-megapixel tiled inference buys almost
+nothing over AST body-identity for a rewrite that touches no numerics. **Feasible but low-value and costly**
+— not impossible.
+
+What remains genuinely unguarded, stated plainly: nothing pins that `_on_segment_nuclei` passes the correct
+labels, cell ids and thresholds *into* `coverage_two_pass` (body-identity covers it for this mechanical
+rewrite, but would not cover a future edit), and the no-cells fallback `_mask = _prob >= 0.5` has no test.
+Both are recorded on the roadmap. Thresholds are fixed constants, not data-dependent, and this cluster
+introduces no RNG.
 
 ---
 
