@@ -148,7 +148,7 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
        across closures (drawing state). Promote them to instance attributes (`self._region_inprog`) — but a
        closure that *rebinds* (not just mutates) one needs `self._x = …`, so audit for `nonlocal`/rebind
        before moving, or the method and the remaining closures will desync.
-- [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
+- [x] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
   `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
   god-method can't silently regrow. Ratcheted DOWN with each B2 increment.
 
