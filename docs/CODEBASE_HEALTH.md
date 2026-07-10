@@ -197,6 +197,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Guard: `src/test_self_attrs_exist.py` (dual-review follow-up, closes the last B2 hole).**
+  A closure→method conversion has two halves; the symtable dangling-globals guard only covers one. Miss a
+  *call-site rewire* and you get an unresolved global (`NameError`) → caught. Miss a *widget promotion*
+  (`self._x = x`) and you get `self._x` with no assignment anywhere: an `AttributeError` raised only when a
+  user clicks that widget. Now cross-checked statically for every class in `src/`: attributes READ off
+  `self` vs attributes DEFINED (methods, class-level, and stores anywhere in the class, incl. inside the
+  giant `open()` builder). Nested `ClassDef`s are excluded (`_ScaleBarROI` has its own `self` — a real
+  false positive during the manual B2 audit); nested *functions* are not, since that is where converted
+  closures reach for promoted widgets. Classes WITH bases are checked for `_`-prefixed attrs only (a
+  subclass may inherit `self.setAcceptDrops` from `QWidget`); base-less classes are checked for all.
+  **Mutation-tested:** deleting the real `self._band_list = band_list` promotion leaves **all 654 existing
+  tests green** and turns only this guard red. Codebase is clean today (0 private-missing). Suite
+  654→666 passed; golden 16 passed. No production code changed.
+
 - 2026-07-10 — **Bugfix: the session temp-file leak (found by a red gate, fixed at the cause).** A golden
   run failed with `ENOSPC`; the drive was full from **476 orphaned `tmp*.tif` = 337 GB** written by
   `session_io.read_session()`, whose five `NamedTemporaryFile(delete=False)` extracts were never removed

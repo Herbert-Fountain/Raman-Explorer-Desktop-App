@@ -187,3 +187,41 @@ subscripts 437 (unchanged).
 - **NEXT INCREMENT (unchanged, high value):** make the `self._x` existence audit a permanent test
   (`src/test_self_attrs_exist.py`); it closes the gap the senior-dev review identified and guards every
   future closure→method conversion. Must exclude nested `ClassDef` spans.
+
+## 2026-07-10 — GUARD: `test_self_attrs_exist.py` (the review follow-up, now landed)
+
+**Landed:** the `self._x` existence audit is a permanent test (12 tests). Cross-checks, for every class in
+`src/`, the attributes read off `self` against the attributes the class defines. Suite 654→666 passed / 10
+skipped; golden 16 passed. `open()` 5335 (unchanged); subscripts 437 (unchanged). No production code
+changed — `src/targeting_window.py` is byte-identical to the previous commit.
+
+**Struggles / surprises:**
+- **The blindness is total, not partial.** With a real promotion (`self._band_list = band_list`) deleted,
+  the ENTIRE 654-test suite passes — dangling-globals guard included. Only the new guard goes red. That is
+  the whole justification for the test, and it is now measured rather than asserted. (Ran the full suite
+  under mutation, not a subset, precisely because "the suite is blind to this" is the load-bearing claim.)
+- **Scoping had to be derived from evidence, not guessed.** A probe over every class in `src/` found
+  **0 private-missing** and exactly **5 public-missing**, all genuinely inherited from external bases:
+  `_DropWidget(QWidget).setAcceptDrops`, and `_ScaleBarROI(pg.ROI)`'s `pen`/`state`/`pixelWidth`/
+  `pixelHeight`. So the rule is: a class WITH bases is checked for `_`-prefixed attrs only; a class with NO
+  bases must define everything it reads. Strict where it can be, quiet where it must be — and every
+  Phase-B promotion is `_`-prefixed, so the decomposition is fully covered by the strict half.
+- Nested `ClassDef`s excluded (own `self`), nested `FunctionDef`s NOT excluded (same `self`, and that is
+  exactly where converted closures read promoted widgets). Both directions pinned by their own unit tests,
+  so a future edit cannot silently loosen the scoping.
+- Walking `ast.Attribute` nodes and splitting on `ctx` (Store/Del vs Load) gets tuple unpacking, `AnnAssign`,
+  `for self.x in`, and `with ... as self.x` for free — no special-casing of assignment targets needed.
+- `setattr(self, k, v)` classes are detected and skipped rather than silently mis-analysed; none exist today.
+- Added `test_the_decomposition_targets_are_actually_covered` — if `TargetingWindow`/`ExploreWindow` ever
+  stop being found, the audit would quietly cover nothing. Guard the guard.
+
+**Risks / left open:**
+- The guard proves an attribute is *assigned somewhere in the class*, not that the assignment *runs before*
+  the read (e.g. a promotion inside a branch of `open()` that never executes). Ordering/flow is out of reach
+  for a static check of this kind; the golden's real-app boot is what covers it.
+- Attributes injected from OUTSIDE a class (`win._x = ...` in another module) would be false positives.
+  None exist today; if one appears, the failure message points at the class and the fix is a real promotion.
+- **NEXT INCREMENT:** back to Phase B. `python tools/refactor/depgraph.py` for the top yield/cost cluster —
+  remaining big ones: `_restore_display` (650L/25 closures), `_load_band_result` (373L), `_save_session`
+  (324L/29 promotions — should delegate to `session_io`), `_toggle_cell_exclusion` (271L),
+  `_on_segment_nuclei` (266L).
