@@ -13,6 +13,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Fixed a gate-wipe regression: re-entering Explore on a scan-loaded session erased in-progress FL gating
+
+**Motivation.** The dual review of the FL-restore cluster caught a real regression I introduced two
+increments earlier when the pilot area-scan analysis was removed. It is worth a methods-notebook entry
+because the bug silently affected **which cells get acquired**: the fluorescence gate in the Explore tab
+decides which cells are written to the WITec point list, and this bug could reset that gate without any
+visible signal.
+
+**The bug.** When the pilot analysis was deleted, `_build()` in `src/explore_window.py` stopped writing the
+scan file path into `art["built_from"]` — but `_maybe_autobuild` (the guard that runs every time the user
+enters the Explore tab) still had a branch that compared the *scan path* against `art["built_from"]`. After
+the deletion, `built_from` is only ever written by `_build_cells`, which stores a **content token** derived
+from the current cell set, never a path. So the comparison `scan_path != built_from` was structurally always
+true, and every re-entry into Explore for a scan-loaded session re-ran `_build_cells()`, which clears the
+group assignments, the gate, and the selection. A user who had drawn a fluorescence gate, then clicked away
+and back, would silently lose it — and with it the record of which cells to acquire.
+
+**What was implemented.** Removed the vestigial scan branch entirely. Scan-loaded sessions now fall through
+to the same idempotent cells-token guard the non-scan path already used: the build only re-runs when the
+cell set's content token actually changes, so re-entering Explore with unchanged cells is a genuine no-op and
+in-progress gating survives. `scan_path` no longer drives any Explore build — it remains only an input to the
+separate Targeting coverage overlay.
+
+**Methodological note.** No change to how any Raman or fluorescence quantity is computed; this is purely a
+control-flow idempotency fix. Its scientific relevance is integrity of the acquisition target set, not the
+numbers themselves — it prevents a silent reset of the user's cell-selection gate.
+
+**Verification.** Two AST-level structural guards were added to `src/test_explore_window.py`: one asserts
+`_maybe_autobuild` contains no `scan_path` reference in code (walking the parse tree, so the explanatory
+comment that mentions the name does not false-trip it), the other asserts the non-band build is guarded by
+`cells_content_token(...)`. Both were mutation-proven: re-injecting a `scan = st.get("scan_path")` line turns
+the first guard RED, and removing it turns it GREEN again. Full non-golden suite (795 passed, 10 skipped) and
+the full GUI golden (27 scenarios) both pass unchanged. What remains *unproven by an automated test* is the
+end-to-end runtime gate-preservation on a real scan-only session — the golden session carries banded results,
+so `_maybe_autobuild` takes the band branch and returns before reaching this code; the structural guards pin
+the fix's invariant, but no committed test drives the scan-only re-entry with a live gate. That gap is
+recorded in the session log.
+
+---
+
 ## 2026-07-10 — The session FL-image restorer became a method (B2.49), completing the FL-restore chain
 
 **Motivation / what.** `_restore_fl` — the session-load step that brings the fluorescence image back — was

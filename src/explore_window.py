@@ -1934,17 +1934,18 @@ class ExploreWindow:
                     _build_from_band_results(sync=sync)
                 _update_counts()
                 return
-            scan = st.get("scan_path")
-            if scan:
-                if scan != art.get("built_from"):
-                    _build()
-            else:
-                cells = [c for c in (st.get("mosaic_cells") or [])
-                         if not c.get("excluded")]
-                import fl_channels as _flc_t
-                token = _flc_t.cells_content_token(cells)
-                if cells and art.get("built_from") != token:
-                    _build_cells()
+            # No banded Raman → the cell/FL dot plot. `scan_path` no longer drives an Explore build
+            # (the pilot area-scan analysis was removed 2026-07-10); it only feeds the Targeting
+            # coverage overlay. Guard the build on the cells CONTENT TOKEN — the same value
+            # `_build_cells` writes to `built_from` — so re-entry with unchanged cells is a no-op and
+            # the user's in-progress FL gate / groups / selection survive. (Keying on `scan_path`
+            # here compared a path against a token: never equal → rebuild every re-entry → gate-wipe.)
+            cells = [c for c in (st.get("mosaic_cells") or [])
+                     if not c.get("excluded")]
+            import fl_channels as _flc_t
+            token = _flc_t.cells_content_token(cells)
+            if cells and art.get("built_from") != token:
+                _build_cells()
 
         _explore_ops["autobuild"] = _maybe_autobuild
         # Expose the live `art` dict (ids / preprocessed spectra / wn / area …)

@@ -336,6 +336,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **DUAL REVIEW (FL-restore cluster + pilot deletion) → fixed a gate-wipe regression I
+  introduced.** Two-persona review of `09b0005^..34fadf0` returned 3 confirmed / 0 refuted; #1 and #2 were
+  the same bug. **The bug:** the pilot deletion dropped `art["built_from"] = scan` from `_build()`, but
+  `_maybe_autobuild` still compared the scan PATH to `built_from` — which `_build_cells` only writes as a
+  cells CONTENT TOKEN. Path != token is always true → every Explore re-entry on a scan-loaded session re-ran
+  `_build_cells()`, clearing `_groups`/`_gated`/selection, i.e. silently resetting the FL gate that decides
+  which cells reach the WITec point list. **Fix:** deleted the vestigial scan branch; scan-loaded sessions
+  fall through to the idempotent cells-token guard, so unchanged-cells re-entry is a no-op and gating
+  survives. Two AST guards in `test_explore_window.py` (no `scan_path` in the method; build guarded on
+  `cells_content_token`), mutation-proven RED→GREEN. Suite 795; golden 27. Notebook entry.
+  **Deferred (finding #3, own increment):** `_apply_fl_loaded`'s `clear_readouts=True` gate-drop branch has
+  no behavioral test — add + mutation-prove next. See `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-10 — **B2.49: `_restore_fl` (session FL-image restorer) → method — FL-restore CHAIN COMPLETE.**
   Zero promotions (only `_state` seam; `app_state` in-method). `[body-identity PROVED]`; 1 call site rewired.
   Restores FLState (rot/channel-names/orig-name) + re-applies the stack via

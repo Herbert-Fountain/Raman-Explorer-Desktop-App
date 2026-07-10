@@ -272,3 +272,39 @@ def test_validate_failure_is_caught_and_shown_not_left_to_escape(method, label):
     assert "lbl_status" in body_src and ("setText" in body_src or "setStyleSheet" in body_src), (
         f"{method}: the integrity-error handler must set the red status label (refuse + explain)"
     )
+
+
+# --- _maybe_autobuild must be idempotent for scan-loaded sessions (dual-review 2026-07-10) -----------
+#
+# The pilot-scan deletion left `_maybe_autobuild` with a vestigial scan branch that compared the scan
+# FILE PATH against `art["built_from"]` — but `_build_cells` writes a cells CONTENT TOKEN there, never a
+# path, so the guard was always true. Every re-entry into Explore rebuilt the dot plot and wiped the
+# user's in-progress FL gate/groups/selection (the gate decides which cells reach the WITec point list).
+# The fix folds the scan case into the idempotent cells-token path. These guard that:
+
+def test_maybe_autobuild_does_not_key_a_build_on_the_scan_path():
+    """`scan_path` must not drive an Explore build — it only feeds the Targeting coverage overlay. A
+    scan-path-vs-built_from comparison is never idempotent (path != token) → gate-wipe on re-entry."""
+    import ast
+    src = _explore_source()
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == "_maybe_autobuild")
+    scan_consts = [n for n in ast.walk(fn)
+                   if isinstance(n, ast.Constant) and n.value == "scan_path"]
+    assert not scan_consts, (
+        "_maybe_autobuild references 'scan_path' in code — the vestigial scan branch is back. It must not "
+        "drive a build; scan-loaded sessions go through the idempotent cells-token path."
+    )
+
+
+def test_maybe_autobuild_guards_the_cell_build_on_the_content_token():
+    """The non-band build must be guarded by cells_content_token(...) so re-entry with unchanged cells is
+    a no-op (idempotent), preserving in-progress gating."""
+    import ast
+    src = _explore_source()
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == "_maybe_autobuild")
+    calls = [n for n in ast.walk(fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "cells_content_token"]
+    assert calls, "the non-band autobuild path must guard on cells_content_token(cells), not a raw path"

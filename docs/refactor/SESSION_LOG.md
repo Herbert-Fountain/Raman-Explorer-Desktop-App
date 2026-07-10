@@ -2079,3 +2079,35 @@ across the cluster.
 - After review: next depgraph targets on open() (still 3,174, not the longest — main 3,292). Or pivot toward
   napari_explorer.main() (now the biggest god-method) via the retargeted toolchain.
 - Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.
+
+## 2026-07-10 — DUAL REVIEW of the FL-restore cluster + pilot deletion → 1 regression fixed
+
+**Review scope:** the FL-restore cluster (B2.43–B2.49) + the pilot area-scan deletion + the 2 hygiene nits
+(range `09b0005^..34fadf0`). Persona A (senior dev, diff lens) + Persona B (data scientist, domain lens).
+Result: **3 confirmed findings, 0 refuted** — findings #1 and #2 are the SAME bug seen from both lenses.
+
+**Finding #1/#2 (MAJOR, FIXED this increment) — Explore re-entry wipes in-progress FL gating on scan-loaded
+sessions.** The pilot deletion removed `art["built_from"] = scan` from `_build()`, but left
+`_maybe_autobuild`'s scan branch comparing the scan PATH against `built_from` (which `_build_cells` only ever
+writes as a cells CONTENT TOKEN). Path != token is structurally always true → every Explore re-entry re-ran
+`_build_cells()` → cleared `_groups`/`_gated`/selection. Since the FL gate decides which cells reach the
+WITec point list, this could silently reset the acquisition target set. Both personas confirmed with exact
+line numbers and framed it as a git-diff regression.
+  - **Fix:** removed the vestigial scan branch; scan-loaded sessions fall through to the idempotent
+    cells-token guard (`built_from != cells_content_token(cells)`). Re-entry with unchanged cells is now a
+    no-op. `scan_path` no longer drives any Explore build (only the Targeting coverage overlay).
+  - **Guards (mutation-proven):** `test_maybe_autobuild_does_not_key_a_build_on_the_scan_path` (AST: no
+    `scan_path` constant in the method — comment mentioning it is invisible to the AST walk) +
+    `test_maybe_autobuild_guards_the_cell_build_on_the_content_token`. Re-injecting the scan line → RED;
+    removed → GREEN. Full suite 795 + golden 27 green.
+  - **Left unproven:** end-to-end runtime gate-preservation on a real scan-only re-entry — the golden session
+    carries banded results, so `_maybe_autobuild` takes the band branch and returns before this code. The
+    structural guards pin the invariant; no committed test drives the scan-only path with a live gate. Would
+    need a headless scenario that seeds `mosaic_cells` + a gate, no `band_results`, then calls autobuild
+    twice and asserts the gate survives.
+
+**Finding #3 (MINOR, DEFERRED to its own increment) — `_apply_fl_loaded`'s `clear_readouts=True` gate-drop
+branch is untested.** On genuinely-new FL it drops stale readouts + id-keyed gates (the plane→stain guard),
+but no headless test seeds `_state["mosaic_cells"][i]["fl"]` + `_state["fl"]["gates"]`, calls
+`_apply_fl_loaded(res, clear_readouts=True)`, and asserts both cleared while `clear_readouts=False` preserves
+them. Next increment: add + mutation-prove that behavioral test.
