@@ -13,6 +13,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Nucleus segmentation promoted to a method; why this one gets no before/after proof
+
+**What.** Converted `_on_segment_nuclei`, the handler that runs aiSEGcell over the bright field to produce a
+nucleus probability map, thresholds it into a nucleus mask, and computes per-cell nucleus coverage. It is
+the last node of the nucleus cluster; its four dependencies were converted in the two preceding increments.
+`open()` 4,632 → 4,518 lines — 7,279 → 4,518 since the audit began.
+
+**A design decision worth recording.** `_NucSegSignals`, a small `QObject` subclass carrying the worker
+thread's completion signal, is *defined inside* `open()`, and its base class is imported lazily so that the
+Qt import cost is not paid at module import. Two tempting moves were both wrong. Lifting the class to module
+scope would force `qtpy` to be imported when `targeting_window` is imported, undoing deliberate startup
+work. Moving the class definition *into* the method would rebuild the class object on every click — harmless
+in practice, but a real behavioural change. Instead the **class object itself** is promoted to an instance
+attribute at its definition site, exactly as a widget would be: constructed once, in `open()`, and read as
+`self._NucSegSignals` from the method. The lazy import is preserved and the body stays identical.
+
+**Verification, and its honest limits.** This function's output is produced by a neural network. Re-running
+it is not guaranteed to reproduce bit-identical results — torch, cuDNN kernel selection, and thread counts
+all admit nondeterminism — so a before/after comparison of the kind I ran for the session save and the
+fluorescence readouts would prove nothing here, and a comparison that *appeared* to pass would be worse than
+none: it would license a false claim. **I did not run one, and I am recording that rather than papering over
+it.**
+
+What *is* established: the method body is proved AST-identical to the closure it replaced, so no statement,
+constant or branch changed; the dangling-globals guard proves every call site was rewired; the `self._x`
+existence guard proves every promoted attribute is defined; and the golden render of the loaded session
+still matches, which exercises the nucleus overlay, outlines and per-cell coverage status that this
+function's stored output feeds. The full suite (673) and all 23 golden scenarios pass.
+
+*Verification calibration.* The segmentation **inference itself was never re-executed** in this
+verification — the golden loads a session whose nucleus mask is already stored. So what is guarded is that
+the surrounding orchestration (checkpoint resolution, thresholding, coverage computation, the worker-thread
+signal wiring, the UI updates) is textually unchanged and still renders identically; what is *not* guarded
+is the numerical output of a fresh `segment_nuclei_prob` call. That gap is inherent to a nondeterministic
+model, not an oversight, and it is the reason the conversion was kept to a pure mechanical rewrite with no
+logic touched. The two-pass coverage computation it calls (`nucleus_seg.coverage_two_pass`) is pure and has
+its own unit tests.
+
+---
+
 ## 2026-07-10 — Per-cell fluorescence readouts promoted to a method, proved byte-identical, and now permanently guarded
 
 **What.** Converted `_on_compute_readouts` — the handler behind *Compute per-cell readouts* — into a

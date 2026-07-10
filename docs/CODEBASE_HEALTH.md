@@ -250,6 +250,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.23** (Phase B): converted `_on_segment_nuclei` — the aiSEGcell nucleus
+  segmentation handler, and the last node of that cluster. +3 promotions, including the nested
+  **`_NucSegSignals` CLASS object** promoted to an instance attribute at its definition site rather than
+  lifted to module scope (which would force an eager `qtpy` import and undo the lazy-startup work) or moved
+  into the method (which would rebuild the class per click). Constructed once in `open()`, read as
+  `self._NucSegSignals`. AST-proved body-identical. **NONDETERMINISTIC (torch inference): no before/after
+  re-run was performed, and that is recorded rather than papered over** — a comparison that appeared to pass
+  would license a false claim. Guarded instead by body-identity + the dangling-globals and `self._x` guards
+  + the golden render of the loaded session (whose stored nucleus mask drives the overlay/outlines/coverage
+  this feeds). The ratchet also caught a typo: I set the ceiling to 4516 when `open()` was 4518, and
+  `test_longest_function_does_not_grow` failed — the B2.13 stale-ceiling bug in miniature, caught this time.
+  `open()` 4632→4518 (7279→4518 since the audit); subscripts 437; suite 673 passed; golden 23 passed.
+
 - 2026-07-10 — **Decomposition B2.22** (Phase B): converted `_apply_layer_display` — the single source of
   truth pushing `_state["layer_display"]` (visibility / opacity / colour / thickness / size) onto every
   controlled plot item; **15 call sites rewired**. +3 promotions (`_coverage_item`, `_nuc_sel_item`, and

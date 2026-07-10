@@ -599,3 +599,37 @@ passed / 10 skipped; golden 23 passed.
   (a nested QObject class) and `_btn_excl_nonuc` / `_nuc_status` / `_nuc` — check each before assuming.
 - Then `_toggle_cell_exclusion` (247 L, 8 closures) — touches the exclusions audit trail, which IS data
   integrity: it needs a real before/after on the log file, not just a render.
+
+## 2026-07-10 — B2.23: `_on_segment_nuclei` → method (NONDETERMINISTIC; no before/after, and said so)
+
+**Landed:** `_on_segment_nuclei` converted; +3 promotions (`_btn_excl_nonuc`, `_nuc_status`, and the nested
+`_NucSegSignals` class object). AST body-identical. The nucleus cluster (5 closures, 266 L) is now fully
+converted across B2.21–B2.23. `open()` 4632→4518; subscripts 437; suite 673 passed / 10 skipped;
+golden 23 passed.
+
+**Struggles / surprises:**
+- **Promoting a nested CLASS, not a widget.** `_NucSegSignals(QObject)` is defined inside `open()` with a
+  lazily-imported base. Lifting it to module scope would force an eager `qtpy` import at module import and
+  undo deliberate startup work; moving it into the method would rebuild the class object on every click (a
+  real behavioural change, if a benign one). Promoting the **class object** to `self._NucSegSignals` at its
+  definition site keeps it constructed exactly once and the body identical. New pattern; reuse it.
+- **The ratchet caught me.** I set `MAX_FN_LINES = 4516` from a stale reading while the true value was 4518,
+  and `test_longest_function_does_not_grow` went red. That is the B2.13 stale-ceiling bug in miniature —
+  except this time the guard exists and it fired. Always re-read `actual` after the edit, never before.
+- Checked that the `open()`-scope `import nucleus_seg as _nuc` is not orphaned by the conversion: it still
+  has users at lines 4715/4718 in `open()`'s own body. Confirmed with an AST enclosing-scope lookup rather
+  than by eyeballing indentation.
+- Nearly launched two concurrent golden runs (a stray `&` in a shell chain backgrounded the whole command).
+  Killed it before it could collide — concurrent Qt/GL app boots previously produced spurious 16× failures.
+
+**Risks / left open:**
+- **The segmentation inference was never re-executed.** The golden loads a session whose nucleus mask is
+  already stored, so what is guarded is the surrounding orchestration (checkpoint resolution, thresholding,
+  coverage, worker-signal wiring, UI updates) being textually unchanged and rendering identically — not the
+  numerical output of a fresh `segment_nuclei_prob` call. Inherent to a nondeterministic model; recorded in
+  the notebook, and the reason the conversion was kept to a pure mechanical rewrite.
+- **NEXT INCREMENT:** `_toggle_cell_exclusion` (247 L, 8 closures). It writes the **exclusions audit trail**,
+  which is data integrity (an excluded cell must drop out of ALL analysis). Deterministic → it DOES get a
+  real before/after: drive the exclusion toggle on the real session in a pre-change worktree and diff the
+  audit-log rows + the resulting excluded-cell set. Then `_load_band_result`, `_rebuild_landmark_table`,
+  `_restore_display` (509 L / 20 closures).

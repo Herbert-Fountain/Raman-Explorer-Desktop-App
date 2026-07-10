@@ -2785,6 +2785,126 @@ class TargetingWindow:
         self._refresh_nucleus_points()   # colors/size/visibility from raman_points
 
 
+    def _on_segment_nuclei(self):
+        import nucleus_seg as _nuc
+        from qtpy.QtCore import Qt
+        import threading
+        bf = self._state.get("bf_img")
+        if bf is None:
+            self._log("Load a Bright Field image first.", color="orange")
+            return
+        if self._state.get("_nuc_seg_running"):
+            self._log("Nucleus segmentation already running — please wait.",
+                 color="orange")
+            return
+        if not _nuc.aisegcell_available():
+            self._log("aiSEGcell is not installed. Run: pip install aisegcell",
+                 color="red")
+            return
+
+        ckpt = _nuc.default_checkpoint_path()
+        need_download = not ckpt.exists()
+        if need_download:
+            from qtpy.QtWidgets import QMessageBox as _QMB
+            ans = _QMB.question(
+                self._central, "Download nucleus model?",
+                "The aiSEGcell nucleus model (~158 MB) is not downloaded "
+                "yet. Download it now? (one-time)")
+            if ans != _QMB.StandardButton.Yes:
+                return
+            self._log("Downloading aiSEGcell nucleus model (~158 MB)…")
+
+        from qtpy.QtWidgets import QProgressDialog as _QPDnuc
+        self._state["_nuc_seg_running"] = True
+        self._nuc_status.setText("Segmenting nuclei…")
+        dlg = _QPDnuc("Segmenting nuclei…", None, 0, 100, self._central)
+        dlg.setWindowTitle("Nucleus segmentation")
+        dlg.setCancelButton(None)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        import napari_explorer as _ne_cap
+        _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+
+        sig = self._NucSegSignals()
+        self._state["_nuc_seg_sig"] = sig     # keep a ref so it isn't GC'd
+
+        def _on_prog(frac):
+            dlg.setValue(max(0, min(100, int(frac * 100))))
+
+        def _on_done(res):
+            self._state["_nuc_seg_running"] = False
+            try:
+                dlg.reset(); dlg.close(); dlg.deleteLater()
+            except Exception:
+                _logger.debug("nucleus segmentation progress dialog cleanup failed", exc_info=True)
+            if isinstance(res, Exception):
+                self._nuc_status.setText("Nucleus segmentation failed (see log).")
+                import traceback
+                traceback.print_exception(type(res), res, res.__traceback__)
+                self._log(f"ERROR during nucleus segmentation: {res}", color="red")
+                return
+            # `res` is the full-res probability map. Two-pass: threshold 0.5,
+            # then recover missed cells at a relaxed 0.3 within their footprint.
+            _prob = res
+            _labels = self._ensure_blank_labels()
+            _cells = self._state.get("mosaic_cells") or []
+            _cids = [int(c["id"]) for c in _cells if c.get("id") is not None]
+            if _labels is not None and _cids:
+                _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
+                                                       hi=0.5, lo=0.3)
+            else:
+                _mask = _prob >= 0.5
+                _cstat = {}
+            self._state["nucleus_mask"] = _mask
+            self._state["nucleus_cell_status"] = _cstat
+            self._state["acquired_points_disp"] = None   # relabel points vs new nuclei
+            self._show_nucleus_overlay(_mask)
+            self._apply_layer_display()
+            _n_auto = sum(1 for v in _cstat.values() if v == "auto")
+            _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
+            _n_none = sum(1 for v in _cstat.values() if v == "none")
+            _frac_nuc = 100.0 * float(_mask.sum()) / float(max(1, _mask.size))
+            if _cstat:
+                _n_have = _n_auto + _n_relax
+                self._nuc_status.setText(
+                    f"{_n_have} of {len(_cstat)} cells have a nucleus "
+                    f"({_n_relax} via relaxed retry); {_n_none} have none.")
+                self._log(f"✓ Nuclei: {_n_have}/{len(_cstat)} cells found "
+                     f"({_n_relax} relaxed, {_n_none} none). "
+                     f"{_frac_nuc:.1f}% of the BF is nuclear.")
+                self._btn_excl_nonuc.setEnabled(_n_none > 0)
+            else:
+                self._nuc_status.setText(
+                    f"Done — {_frac_nuc:.1f}% of the image is nuclear.")
+                self._log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
+                     f"Bright Field is nuclear.")
+
+        try:
+            sig.progress.connect(_on_prog, Qt.QueuedConnection)
+            sig.done.connect(_on_done, Qt.QueuedConnection)
+        except Exception:
+            sig.progress.connect(_on_prog)
+            sig.done.connect(_on_done)
+
+        def _work():
+            try:
+                if need_download:
+                    _nuc.download_checkpoint(ckpt)
+                prob = _nuc.segment_nuclei_prob(
+                    bf, ckpt,
+                    progress=lambda f: sig.progress.emit(float(f)))
+                r = prob
+            except Exception as e:
+                r = e
+            sig.done.emit(r)
+
+        dlg.show()
+        threading.Thread(target=_work, daemon=True,
+                         name="nucleus-seg").start()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4552,10 +4672,12 @@ class TargetingWindow:
             "point colored by region (magenta = nuclear, cyan = cytoplasm).")
         grp_nuc_layout.addWidget(chk_show_nuc_points)
         _nuc_status = QLabel("")
+        self._nuc_status = _nuc_status   # Phase-B: read by the _on_segment_nuclei method
         _nuc_status.setWordWrap(True)
         _nuc_status.setStyleSheet("color: gray;")
         grp_nuc_layout.addWidget(_nuc_status)
         _btn_excl_nonuc = QPushButton("Exclude cells with no nucleus")
+        self._btn_excl_nonuc = _btn_excl_nonuc   # Phase-B: read by the _on_segment_nuclei method
         _btn_excl_nonuc.setEnabled(False)
         _btn_excl_nonuc.setToolTip(
             "Mark every cell where no nucleus was found (even after the relaxed "
@@ -4603,125 +4725,9 @@ class TargetingWindow:
         class _NucSegSignals(_QObjectNuc):
             progress = _SignalNuc(float)     # 0..1 fraction
             done = _SignalNuc(object)        # bool mask ndarray, or Exception
+        self._NucSegSignals = _NucSegSignals   # Phase-B: the class object, created ONCE in open() (keeps the Qt import lazy); read by the _on_segment_nuclei method
 
-        def _on_segment_nuclei():
-            import threading
-            bf = _state.get("bf_img")
-            if bf is None:
-                self._log("Load a Bright Field image first.", color="orange")
-                return
-            if _state.get("_nuc_seg_running"):
-                self._log("Nucleus segmentation already running — please wait.",
-                     color="orange")
-                return
-            if not _nuc.aisegcell_available():
-                self._log("aiSEGcell is not installed. Run: pip install aisegcell",
-                     color="red")
-                return
-
-            ckpt = _nuc.default_checkpoint_path()
-            need_download = not ckpt.exists()
-            if need_download:
-                from qtpy.QtWidgets import QMessageBox as _QMB
-                ans = _QMB.question(
-                    central, "Download nucleus model?",
-                    "The aiSEGcell nucleus model (~158 MB) is not downloaded "
-                    "yet. Download it now? (one-time)")
-                if ans != _QMB.StandardButton.Yes:
-                    return
-                self._log("Downloading aiSEGcell nucleus model (~158 MB)…")
-
-            from qtpy.QtWidgets import QProgressDialog as _QPDnuc
-            _state["_nuc_seg_running"] = True
-            _nuc_status.setText("Segmenting nuclei…")
-            dlg = _QPDnuc("Segmenting nuclei…", None, 0, 100, central)
-            dlg.setWindowTitle("Nucleus segmentation")
-            dlg.setCancelButton(None)
-            dlg.setMinimumDuration(0)
-            dlg.setAutoClose(False)
-            dlg.setAutoReset(False)
-            dlg.setValue(0)
-            import napari_explorer as _ne_cap
-            _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
-
-            sig = _NucSegSignals()
-            _state["_nuc_seg_sig"] = sig     # keep a ref so it isn't GC'd
-
-            def _on_prog(frac):
-                dlg.setValue(max(0, min(100, int(frac * 100))))
-
-            def _on_done(res):
-                _state["_nuc_seg_running"] = False
-                try:
-                    dlg.reset(); dlg.close(); dlg.deleteLater()
-                except Exception:
-                    _logger.debug("nucleus segmentation progress dialog cleanup failed", exc_info=True)
-                if isinstance(res, Exception):
-                    _nuc_status.setText("Nucleus segmentation failed (see log).")
-                    import traceback
-                    traceback.print_exception(type(res), res, res.__traceback__)
-                    self._log(f"ERROR during nucleus segmentation: {res}", color="red")
-                    return
-                # `res` is the full-res probability map. Two-pass: threshold 0.5,
-                # then recover missed cells at a relaxed 0.3 within their footprint.
-                _prob = res
-                _labels = self._ensure_blank_labels()
-                _cells = _state.get("mosaic_cells") or []
-                _cids = [int(c["id"]) for c in _cells if c.get("id") is not None]
-                if _labels is not None and _cids:
-                    _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
-                                                           hi=0.5, lo=0.3)
-                else:
-                    _mask = _prob >= 0.5
-                    _cstat = {}
-                _state["nucleus_mask"] = _mask
-                _state["nucleus_cell_status"] = _cstat
-                _state["acquired_points_disp"] = None   # relabel points vs new nuclei
-                self._show_nucleus_overlay(_mask)
-                self._apply_layer_display()
-                _n_auto = sum(1 for v in _cstat.values() if v == "auto")
-                _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
-                _n_none = sum(1 for v in _cstat.values() if v == "none")
-                _frac_nuc = 100.0 * float(_mask.sum()) / float(max(1, _mask.size))
-                if _cstat:
-                    _n_have = _n_auto + _n_relax
-                    _nuc_status.setText(
-                        f"{_n_have} of {len(_cstat)} cells have a nucleus "
-                        f"({_n_relax} via relaxed retry); {_n_none} have none.")
-                    self._log(f"✓ Nuclei: {_n_have}/{len(_cstat)} cells found "
-                         f"({_n_relax} relaxed, {_n_none} none). "
-                         f"{_frac_nuc:.1f}% of the BF is nuclear.")
-                    _btn_excl_nonuc.setEnabled(_n_none > 0)
-                else:
-                    _nuc_status.setText(
-                        f"Done — {_frac_nuc:.1f}% of the image is nuclear.")
-                    self._log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
-                         f"Bright Field is nuclear.")
-
-            try:
-                sig.progress.connect(_on_prog, Qt.QueuedConnection)
-                sig.done.connect(_on_done, Qt.QueuedConnection)
-            except Exception:
-                sig.progress.connect(_on_prog)
-                sig.done.connect(_on_done)
-
-            def _work():
-                try:
-                    if need_download:
-                        _nuc.download_checkpoint(ckpt)
-                    prob = _nuc.segment_nuclei_prob(
-                        bf, ckpt,
-                        progress=lambda f: sig.progress.emit(float(f)))
-                    r = prob
-                except Exception as e:
-                    r = e
-                sig.done.emit(r)
-
-            dlg.show()
-            threading.Thread(target=_work, daemon=True,
-                             name="nucleus-seg").start()
-
-        btn_segment_nuclei.clicked.connect(_on_segment_nuclei)
+        btn_segment_nuclei.clicked.connect(self._on_segment_nuclei)
 
         chk_show_nuc_points.toggled.connect(lambda *_a: self._refresh_nucleus_points())
         _targeting_shared["show_nucleus_points"] = self._refresh_nucleus_points
