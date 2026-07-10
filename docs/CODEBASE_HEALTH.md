@@ -250,6 +250,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.20** (Phase B): converted `_on_compute_readouts` — the per-cell FL
+  intensity readouts the gate thresholds on, so they decide **which cells reach the WITec point list**.
+  Both widgets were already promoted; only an in-method `import fl_channels as _flc` was needed.
+  **PROVED byte-identical**: worktree at the pre-change commit vs the converted tree, real app offscreen,
+  real session, session readouts cleared first, real button clicked — **6,422 readouts, sha256 f3f26af7…**
+  on both sides. New permanent `compute_readouts` golden pins that same hash, plus a guard-the-guard test
+  (`n_readouts > 1000`) so a no-op click cannot pin an empty table. Mutation-proved: binding
+  `self._chk_flatfield` to another checkbox (silently skipping flat-field) leaves the dangling-globals and
+  `self._x` guards green and fails only this golden. `open()` 4842→4781; subscripts 437; suite 673 passed;
+  golden 21→23 passed.
+
 - 2026-07-10 — **Decomposition B2.19** (Phase B): converted `_update_sample_preview` (the per-cell
   sample-dot preview drawn on the Targeting Setup bright field); +1 promotion (`chk_preview_pts`),
   `pyqtgraph` imported in-method. AST-proved body-identical. Display only — it draws the dots the export

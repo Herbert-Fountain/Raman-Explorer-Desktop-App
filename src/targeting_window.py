@@ -2555,6 +2555,69 @@ class TargetingWindow:
         except Exception as _e:
             print(f"[preview] sample points failed: {_e}", flush=True)
 
+    def _on_compute_readouts(self):
+        import fl_channels as _flc
+        cells = self._state.get("mosaic_cells") or []
+        stack = self._state["fl"]["stack"]
+        if not cells:
+            self._log("Segment cells first.", color="red")
+            return
+        if stack is None:
+            self._log("Load an FL tiff first.", color="red")
+            return
+        if self._state.get("_readouts_running"):
+            return                                   # ignore re-entrant calls
+        chans = [(ch["index"],
+                  ch["name_w"].text().strip() or f"ch{ch['index']}")
+                 for ch in self._state["fl"]["channels"]
+                 if ch["mode_w"].currentText() == "intensity"]
+        if not chans:
+            self._log("No intensity channels configured.", color="red")
+            return
+        # Computed on the MAIN thread on purpose. A background-threaded version
+        # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
+        # worker thread isn't reliably safe and can segfault (no catchable
+        # error). The busy dialog is shown + painted first so there is still a
+        # visible indicator; the window may read "busy" during a long compute.
+        flatfield_on = self._chk_flatfield.isChecked()
+        method = self._ff_method_combo.currentData() or "local"
+        labels = self._state.get("labels")
+        cmask = (labels > 0) if labels is not None else None
+        self._state["_readouts_running"] = True
+        self._show_loading("Computing per-cell readouts …")
+        try:
+            for idx, name in chans:
+                img = stack[idx]
+                readouts = _flc.compute_cell_readouts(cells, img)
+                if flatfield_on:
+                    model = _flc.estimate_flatfield(
+                        img, cell_mask=cmask, method=method)
+                    if model.get("ok"):
+                        readouts = _flc.correct_readouts(
+                            readouts, cells, model, img.shape[:2])
+                        self._log(f"Channel '{name}': flat-field corrected "
+                             "(per image).", color="gray")
+                    else:
+                        self._log(f"Channel '{name}': flat-field skipped — too "
+                             "little background.", color="orange")
+                for c in cells:
+                    # Key per-cell readouts by the STABLE channel id (plane index), not the
+                    # mutable name, so a later rename never orphans them. `name` is kept for
+                    # the log lines / flat-field messages only.
+                    c.setdefault("fl", {})[_flc.cid(idx)] = readouts.get(c.get("id"))
+                vals = [v for v in readouts.values() if v == v]  # drop NaN
+                if vals:
+                    self._log(f"Channel '{name}': readout range "
+                         f"[{min(vals):.1f}, {max(vals):.1f}] over "
+                         f"{len(vals)} cells.")
+        except Exception as _exc:
+            self._log(f"ERROR computing readouts: {_exc}", color="red")
+        finally:
+            self._state["_readouts_running"] = False
+            self._hide_loading()
+        self._refresh_readouts_indicator()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4814,78 +4877,17 @@ class TargetingWindow:
             import qt_worker as _qw
             _state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
-        def _on_compute_readouts():
-            cells = _state.get("mosaic_cells") or []
-            stack = _state["fl"]["stack"]
-            if not cells:
-                self._log("Segment cells first.", color="red")
-                return
-            if stack is None:
-                self._log("Load an FL tiff first.", color="red")
-                return
-            if _state.get("_readouts_running"):
-                return                                   # ignore re-entrant calls
-            chans = [(ch["index"],
-                      ch["name_w"].text().strip() or f"ch{ch['index']}")
-                     for ch in _state["fl"]["channels"]
-                     if ch["mode_w"].currentText() == "intensity"]
-            if not chans:
-                self._log("No intensity channels configured.", color="red")
-                return
-            # Computed on the MAIN thread on purpose. A background-threaded version
-            # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
-            # worker thread isn't reliably safe and can segfault (no catchable
-            # error). The busy dialog is shown + painted first so there is still a
-            # visible indicator; the window may read "busy" during a long compute.
-            flatfield_on = chk_flatfield.isChecked()
-            method = ff_method_combo.currentData() or "local"
-            labels = _state.get("labels")
-            cmask = (labels > 0) if labels is not None else None
-            _state["_readouts_running"] = True
-            self._show_loading("Computing per-cell readouts …")
-            try:
-                for idx, name in chans:
-                    img = stack[idx]
-                    readouts = _flc.compute_cell_readouts(cells, img)
-                    if flatfield_on:
-                        model = _flc.estimate_flatfield(
-                            img, cell_mask=cmask, method=method)
-                        if model.get("ok"):
-                            readouts = _flc.correct_readouts(
-                                readouts, cells, model, img.shape[:2])
-                            self._log(f"Channel '{name}': flat-field corrected "
-                                 "(per image).", color="gray")
-                        else:
-                            self._log(f"Channel '{name}': flat-field skipped — too "
-                                 "little background.", color="orange")
-                    for c in cells:
-                        # Key per-cell readouts by the STABLE channel id (plane index), not the
-                        # mutable name, so a later rename never orphans them. `name` is kept for
-                        # the log lines / flat-field messages only.
-                        c.setdefault("fl", {})[_flc.cid(idx)] = readouts.get(c.get("id"))
-                    vals = [v for v in readouts.values() if v == v]  # drop NaN
-                    if vals:
-                        self._log(f"Channel '{name}': readout range "
-                             f"[{min(vals):.1f}, {max(vals):.1f}] over "
-                             f"{len(vals)} cells.")
-            except Exception as _exc:
-                self._log(f"ERROR computing readouts: {_exc}", color="red")
-            finally:
-                _state["_readouts_running"] = False
-                self._hide_loading()
-            self._refresh_readouts_indicator()
-
         btn_load_fl.clicked.connect(_on_load_fl)
         btn_rotate_fl.clicked.connect(_on_rotate_fl)
-        btn_compute_readouts.clicked.connect(_on_compute_readouts)
+        btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once
         # cells + an FL stack are actually loaded — otherwise it's a no-op.
         chk_flatfield.toggled.connect(
-            lambda _=None: _on_compute_readouts()
+            lambda _=None: self._on_compute_readouts()
             if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
             else None)
         ff_method_combo.currentIndexChanged.connect(
-            lambda _=None: _on_compute_readouts()
+            lambda _=None: self._on_compute_readouts()
             if (chk_flatfield.isChecked() and _state.get("mosaic_cells")
                 and _state["fl"].get("stack") is not None)
             else None)

@@ -514,3 +514,32 @@ golden 19→21 passed.
   notebook. Then `_toggle_cell_exclusion` (271 L — touches the exclusions audit trail, which IS data
   integrity: it needs a real before/after on the audit log), `_load_band_result`, `_rebuild_landmark_table`,
   and finally `_restore_display` (509 L / 20 closures).
+
+## 2026-07-10 — B2.20: `_on_compute_readouts` → method (science path, PROVED byte-identical)
+
+**Landed:** `_on_compute_readouts` converted; in-method `import fl_channels as _flc` (both widgets already
+promoted in B2.17). New `compute_readouts` golden scenario + `_readouts_fingerprint` helper.
+`open()` 4842→4781; subscripts 437; suite 673 passed / 10 skipped; golden 21→23 passed.
+
+**Struggles / surprises:**
+- depgraph called this "60 lines, 3 promotions" and it *looked* like a cheap one. It is not: it computes
+  the per-cell FL intensities the gate thresholds on, i.e. it decides **which cells get acquired**.
+  **Read what a target WRITES before deciding how much proof it needs** — the line count says nothing.
+- Deterministic (pure numpy/scipy, no RNG), so a genuine before/after was possible. Cleared
+  `c["fl"]` on every cell before clicking, so the proof pins what the CLICK computed rather than what the
+  session bundle restored — otherwise the fingerprint would have passed trivially without the code running.
+- The permanent golden's hash equals the worktree proof's hash (`f3f26af7…`). Worth doing deliberately: it
+  means the guard pins exactly the value the one-off proof established, instead of some later re-derivation.
+- Mutation (`self._chk_flatfield` → `self._chk_show_bands`, silently skipping flat-field) again leaves BOTH
+  structural guards green and fails only the science golden. That is now three separate demonstrations that
+  **`self._x` existence is not `self._x` correctness**; only a runtime fingerprint of the output catches it.
+
+**Risks / left open:**
+- Proof + golden cover the one FL channel this session carries (`Live&Dead`, plane 0), flat-field ON,
+  method `local`. The `global` flat-field method and the multi-channel case are covered by neither; the
+  underlying `fl_channels` math is untouched and separately unit-tested.
+- **NEXT INCREMENT:** depgraph top. `_on_segment_nuclei` (266 L) is Cellpose/aiSEGcell → NONDETERMINISTIC:
+  do NOT fake a before/after; rely on body-identity + the golden render + the dangling and `self._x`
+  guards, and say so in the notebook. `_toggle_cell_exclusion` (271 L) touches the exclusions audit trail —
+  that IS data integrity and needs a real before/after on the log. Then `_load_band_result`,
+  `_rebuild_landmark_table`, `_restore_display` (509 L / 20 closures).

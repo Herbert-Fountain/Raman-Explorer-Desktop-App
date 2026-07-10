@@ -466,6 +466,73 @@ def _scenario_save_session(objs, out_dir, settle_ms, cap):
     cap("targeting_save_session", "scenario", _do)
 
 
+def _readouts_fingerprint(cells):
+    """Deterministic summary of the per-cell fluorescence readouts written by `_on_compute_readouts`.
+
+    These are SCIENTIFIC output, not decoration: the FL intensity per cell is what the gate thresholds
+    on, so it decides which cells end up in the WITec point list. Keyed by the stable channel id
+    (plane index), never the mutable channel name. The full (cell_id, channel, value) table is hashed
+    rather than embedded so the golden stays small and scales with cell count; scalars and a 5-row
+    sample are kept so a drift diff is legible before you reach for the hash.
+    """
+    import hashlib
+    import json as _json
+    rows = []
+    for c in cells:
+        cid = c.get("id")
+        for k, v in sorted((c.get("fl") or {}).items()):
+            rows.append((int(cid), str(k), None if v != v else float(v)))   # v != v  ->  NaN
+    rows.sort()
+    blob = _json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    vals = [r[2] for r in rows if r[2] is not None]
+    return {
+        "n_cells": len(cells),
+        "n_readouts": len(rows),
+        "n_nan": sum(1 for r in rows if r[2] is None),
+        "channels": sorted({r[1] for r in rows}),
+        "readouts_sha256": hashlib.sha256(blob).hexdigest(),
+        "min": (round(min(vals), 9) if vals else None),
+        "max": (round(max(vals), 9) if vals else None),
+        "mean": (round(sum(vals) / len(vals), 9) if vals else None),
+        "sample": [list(r) for r in rows[:5]],
+    }
+
+
+def _scenario_compute_readouts(objs, out_dir, settle_ms, cap):
+    """Targeting Setup -> click 'Compute per-cell readouts' -> pin every per-cell FL intensity.
+
+    Guards `_on_compute_readouts` (converted to a method in B2.20) together with
+    `fl_channels.compute_cell_readouts` / `estimate_flatfield` / `correct_readouts`. These numbers feed
+    the FL gate, hence the acquisition point list — a silent change here changes which cells are measured.
+    The session's stored readouts are cleared first, so what is pinned is what THIS click computed, not
+    what the bundle happened to carry.
+    """
+    import json
+    import gui_probe as gp
+    from qtpy.QtWidgets import QPushButton
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    state = objs["targeting_shared"]["state"]
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        btn = gp.find(central, QPushButton, text="Compute per-cell readouts")
+        if btn is None:
+            raise RuntimeError("'Compute per-cell readouts' button not found on Targeting Setup")
+        cells = state.get("mosaic_cells") or []
+        for c in cells:
+            c.pop("fl", None)                    # pin the computation, not the restored values
+        gp.click(btn)
+        gp.settle(max(settle_ms, 6000))          # deliberately runs on the main thread; can be slow
+        with open(os.path.join(out_dir, "compute_readouts_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(_readouts_fingerprint(cells), f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_compute_readouts"), rec)
+
+    cap("targeting_compute_readouts", "scenario", _do)
+
+
 def _scenario_zoom_lod(objs, out_dir, settle_ms, cap):
     """Zoom the Targeting Setup bright-field view in far enough to trip the level-of-detail crop, and
     pin what lands on the canvas.
@@ -630,6 +697,7 @@ _SCENARIOS = {
     "export_bands": _scenario_export_bands,
     "save_session": _scenario_save_session,
     "zoom_lod": _scenario_zoom_lod,
+    "compute_readouts": _scenario_compute_readouts,
 }
 
 

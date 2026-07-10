@@ -108,6 +108,11 @@ def _rendered_zoom_lod(tmp_path_factory):
     return _capture(tmp_path_factory, "zoom_lod", ["targeting_zoom_lod"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_compute_readouts(tmp_path_factory):
+    return _capture(tmp_path_factory, "compute_readouts", ["targeting_compute_readouts"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -286,3 +291,22 @@ def test_zoom_lod_actually_composited_a_detail_crop(_rendered_zoom_lod):
         fp = json.load(f)
     assert fp["n_image_items"] >= 2, "expected at least the overview + detail ImageItems"
     assert fp["n_with_image"] >= 1, "no ImageItem carries pixels — the LOD crop never ran"
+
+
+# --- interaction golden: per-cell FL readouts (guards _on_compute_readouts, converted in B2.20, plus
+# fl_channels.compute_cell_readouts / estimate_flatfield / correct_readouts). These numbers are what the
+# FL gate thresholds on, so they decide which cells reach the WITec point list. The scenario clears the
+# session's restored readouts first, so the golden pins what the click COMPUTED. ---
+def test_scenario_compute_readouts_fingerprint(_rendered_compute_readouts):
+    _assert_json_golden(_rendered_compute_readouts, "compute_readouts_fingerprint")
+
+
+def test_compute_readouts_actually_produced_values(_rendered_compute_readouts):
+    """Guard the guard: if the click silently no-ops (no FL stack, no intensity channel), the
+    fingerprint above would pin an empty table and quietly stop testing anything."""
+    with open(os.path.join(_rendered_compute_readouts, "compute_readouts_fingerprint.json"),
+              encoding="utf-8") as f:
+        fp = json.load(f)
+    assert fp["n_readouts"] > 1000, f"only {fp['n_readouts']} readouts — the compute did not run"
+    assert fp["n_nan"] < fp["n_readouts"] // 10, "suspiciously many NaN readouts"
+    assert fp["channels"], "no FL channel produced a readout"

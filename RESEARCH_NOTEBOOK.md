@@ -13,6 +13,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Per-cell fluorescence readouts promoted to a method, proved byte-identical, and now permanently guarded
+
+**What.** Converted `_on_compute_readouts` — the handler behind *Compute per-cell readouts* — into a
+`TargetingWindow` method. It measures, for every segmented cell, the mean fluorescence intensity inside
+that cell's outline, optionally applies a per-image flat-field correction, and stores the result keyed by
+the stable channel id (the plane index) rather than the mutable channel name. `open()` 4,842 → 4,781.
+
+**Why this one needed a real proof.** These readouts are not decoration. The FL gate thresholds on them,
+and the gate decides which cells enter the WITec point list — so a silent change here changes *which cells
+get measured on the microscope*. Both widgets it reads (`chk_flatfield`, `ff_method_combo`) were already
+instance attributes from the save-session work, so the conversion needed only an in-method
+`import fl_channels as _flc`. But the risk is not in the code text; it is in whether `self._chk_flatfield`
+is genuinely the flat-field checkbox. An AST proof cannot see that.
+
+**Verification.** The computation is pure NumPy/SciPy (polygon means, a flat-field fit) with no RNG, so it
+is deterministically re-runnable and a genuine before/after proof was possible — unlike the segmentation
+paths, where I will not fake one. I checked out a `git worktree` at the pre-change commit, booted the real
+application offscreen against the real session on each tree, cleared the session's stored readouts so that
+what was measured was what the click *computed* rather than what the bundle carried, drove the actual
+button, and hashed the full `(cell_id, channel, value)` table.
+
+The result is byte-identical: **6,422 per-cell readouts** (7 NaN, range 7,563.87 – 66,565.79 intensity
+units), SHA-256 `f3f26af7…` before and after.
+
+That fingerprint is now a permanent `compute_readouts` golden scenario, and its committed hash is the same
+`f3f26af7…` the worktree comparison produced — so the guard pins exactly the value the proof established.
+Blessed, then re-run unblessed to confirm it guards. Mutation-tested by binding `self._chk_flatfield` to a
+different checkbox, which silently skips the flat-field correction: the dangling-globals guard and the
+`self._x` existence guard **both stay green** — the attribute exists, it is simply the wrong widget — and
+only the readouts golden fails. It also carries a guard-the-guard test asserting the click produced more
+than a thousand readouts, so a no-op (no FL stack, no intensity channel configured) cannot quietly pin an
+empty table.
+
+Full suite 673 passed / 10 skipped; golden 21 → 23 passed.
+
+*Verification calibration.* What is proved is that this refactor changed no readout value, on the real
+session, through the real button, for the one FL channel that session carries (`Live&Dead`, plane 0) with
+flat-field on and method `local`. The other flat-field method (`global`) and the multi-channel case are
+exercised by neither the proof nor the golden — the session has a single intensity channel. The underlying
+math in `fl_channels` was not touched and has its own unit tests.
+
+---
+
 ## 2026-07-10 — Zoom level-of-detail promoted to methods, and the crop it performs is now guarded (internal refactor; data unchanged)
 
 **What.** Converted the `_lod_update` cluster — `_lod_update_single` and `_lod_update` — into methods.
