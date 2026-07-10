@@ -283,6 +283,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.32** (Phase B): converted `_load_band_results`, the BULK WITec loader
+  (merge → activate via `_set_band_results` → persist `merged_per_cell_spectra.npz` → report). Zero
+  promotions. **`open()` 4027 → 3990 — below four thousand**, from 7,279 at the audit. Not blocked like its
+  per-band sibling: the existing `set_band_results` golden already DRIVES it, and that golden was **blessed
+  at `1b84065`, before this conversion existed** — so running it unblessed is a comparison against a
+  fingerprint committed earlier, i.e. a real before/after without a worktree. Passes unchanged (spectra
+  `6abb75ba…`, token `bandresults:live:1:2051`). Mutation-proved: replacing `self._set_band_results(res)`
+  with `pass` — a loader that merges, writes the npz, reports success, and silently never activates the
+  result — leaves both structural guards green and fails only the golden. Suite 690 passed; golden 27.
+
 - 2026-07-10 — **Dual-review fix: a pasted stage coordinate could silently lose its minus sign.** Persona A
   (senior dev) verified all 13 promotions, the 2-cycle break, import shadowing and the checker fix — no
   findings. Persona B (data scientist) asked what happens on a *paste*, and found `_lm_num`'s regex matches

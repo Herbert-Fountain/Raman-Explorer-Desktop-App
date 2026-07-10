@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 4027        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 3990        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -103,7 +103,10 @@ MAX_FN_LINES = 4027        # targeting_window.open() — the god-method being de
                            # targeting_setup tree golden, MUTATION-PROVED with a 5% RMS error);
                            # 4169→4027 (B2.31: CLOSED the landmark cluster — _update_corner_ui /
                            # _arm_landmark / _delete_landmark / _rebuild_landmark_table; a 2-CYCLE broken
-                           # by a forward self.-rewrite; +2 promotions). Net: 7279→4027.
+                           # by a forward self.-rewrite; +2 promotions); 4027→3990 (B2.32: converted
+                           # _load_band_results, the BULK WITec loader — zero promotions; the existing
+                           # `set_band_results` golden already DRIVES it, and was blessed before this
+                           # change, so it is a genuine before/after). Net: 7279→3990 (below 4,000).
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

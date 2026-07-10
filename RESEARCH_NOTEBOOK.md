@@ -13,6 +13,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The bulk band-result loader promoted to a method; a pre-blessed golden served as the before/after
+
+**What.** Converted `_load_band_results(paths)`, the bulk loader behind *"Load band results…"*: it merges a
+set of WITec band exports into one `MergedResult`, hands it to `_set_band_results` (which makes it the
+active Raman analysis source), and writes the merged per-cell spectra to `merged_per_cell_spectra.npz`
+beside the inputs. Zero promotions were needed. `open()` 4,027 → 3,990 lines — below four thousand, from
+7,279 at the audit.
+
+**A verification shortcut that is legitimate, and worth naming.** `_load_band_result` (the *per-band*
+loader) is still blocked: it parses a raw WITec export and this repository holds none. But the *bulk* loader
+is already driven end-to-end by the `set_band_results` golden scenario, which clicks the real button with
+the parser injected. That golden was **blessed at commit `1b84065`, before this conversion existed**. So
+running it unblessed against the converted code is not a re-derivation — it is a comparison against a
+fingerprint committed earlier, which is exactly what a before/after worktree run produces, without the
+worktree. It passes: spectra `6abb75ba…`, token `bandresults:live:1:2051`, generation 0 → 1, unchanged.
+
+**Verification.** Body-identity proved by the converter, which now performs that check inline. Then
+mutation-tested: replacing `self._set_band_results(res)` with `pass` — a loader that merges the files, writes
+the npz, reports success, and silently never activates the result, so the analysis keeps the *previous*
+spectra — leaves the dangling-globals and `self._x` guards **green** and fails only the golden. Full suite
+690 passed / 10 skipped; golden 27 passed.
+
+*Verification calibration.* What is exercised is the loader's orchestration: merge → activate → persist →
+report. What is **not** is the WITec *parsing* it wraps, because `pointlist_results.merge_band_results` is
+injected with the session's own real `MergedResult` (the repository has no raw export to feed it). That
+parser has 25 unit tests of its own. The npz that the loader writes beside its inputs is produced during the
+golden run but its contents are not fingerprinted — only the in-memory result that reaches the analysis is.
+
+---
+
 ## 2026-07-10 — A pasted stage coordinate could silently lose its minus sign
 
 **Motivation.** A dual review of the landmark cluster asked a question I had not: what happens when a stage

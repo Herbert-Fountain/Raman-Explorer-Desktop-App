@@ -1034,3 +1034,29 @@ that code.
   the data.
 - **NEXT INCREMENT:** back to depgraph — `_restore_gates_and_overlays` (183 L, 7 closures) and
   `_restore_display` (378 L, 16 closures) are the remaining big clusters.
+
+## 2026-07-10 — B2.32: `_load_band_results` (the bulk loader) — a pre-blessed golden as the before/after
+
+**Landed:** `_load_band_results` → method; zero promotions (`cfg` → `self._cfg` only).
+`open()` 4027→**3990** (below 4,000); subscripts 437; suite 690 passed / 10 skipped; golden 27 passed.
+
+**Struggles / surprises:**
+- **The blocker did not extend as far as I had assumed.** `_load_band_result` (per-band) is blocked on the
+  missing WITec fixture. `_load_band_results` (BULK) is not: the `set_band_results` golden already clicks its
+  button with the parser injected. **Re-check the blast radius of a logged blocker before letting it stop the
+  next item** — I nearly skipped a 37-line conversion that was fully drivable.
+- **A golden blessed at an earlier commit IS a before/after.** `set_band_results_fingerprint.json` was blessed
+  at `1b84065` (B2.26), before this conversion. Running it unblessed compares the converted code against a
+  fingerprint committed earlier — the same guarantee a `git worktree` run gives, at zero cost. Worth reaching
+  for whenever the target is already covered by a scenario blessed before the change.
+- Mutation chosen for consequence, not convenience: `self._set_band_results(res)` → `pass`. The loader still
+  merges the files, writes `merged_per_cell_spectra.npz`, and logs success — while the analysis silently keeps
+  the PREVIOUS session's spectra. Structural guards green; golden red.
+
+**Risks / left open:**
+- The WITec parsing branch is still injected away (`merge_band_results`), so it remains covered only by
+  `test_pointlist_results.py` (25 tests). The `merged_per_cell_spectra.npz` the loader writes is produced
+  during the golden run but its bytes are not fingerprinted — only the in-memory result reaching the analysis.
+- `_load_band_result` and `_apply_scan_from_path` stay blocked on `data/targeting/fixtures/`.
+- **NEXT INCREMENT:** depgraph top unblocked — `_apply_session` (914 L / 35 closures) is now the largest, and
+  `_restore_display` (262 L / 9 closures) sits inside it. Take `_restore_display`'s leaves first.

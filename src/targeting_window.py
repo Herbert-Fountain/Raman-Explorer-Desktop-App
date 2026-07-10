@@ -3487,6 +3487,44 @@ class TargetingWindow:
                 (lambda ii: (lambda: self._delete_landmark(ii)))(i))
 
 
+    def _load_band_results(self, paths):
+        """Merge the selected per-band WITec result files into ONE per-cell dataset
+        and make it the active Raman analysis, REPLACING whatever was loaded (also
+        saved as merged_per_cell_spectra.npz next to them). Because it replaces, the
+        bulk loader doubles as the reset/redo path after a wrong per-band add: just
+        re-pick the correct full set. (The per-band 'Load band result…' is the
+        additive one that accumulates as you collect.) Returns a summary; 'ERROR:
+        ...' on failure."""
+        if not paths:
+            return "ERROR: pick one or more band result files."
+        try:
+            import pointlist_results as _plr
+            _laser = 532.0
+            try:
+                _laser = float((self._cfg.get("maps") or [{}])[0].get(
+                    "laser_nm", 532))
+            except Exception:
+                _logger.debug("laser wavelength parse from config failed, using 532", exc_info=True)
+            res = _plr.merge_band_results(list(paths), laser_nm=_laser)
+        except Exception as exc:
+            return f"ERROR: merge failed — {exc}"
+        import os as _osld
+        self._set_band_results(res)
+        try:
+            _outdir = _osld.path.dirname(list(paths)[0]) or "."
+            _npz_path = _osld.path.join(_outdir, "merged_per_cell_spectra.npz")
+            _plr.write_merged_npz(res, _npz_path)   # per-cell + per-point + groups
+            self._state["band_results_npz"] = _npz_path  # session re-hydrates from this
+        except Exception as _e:
+            return (f"Loaded {res.spectra.shape[0]} cells but npz save "
+                    f"failed: {_e}")
+        return (f"Merged {len(paths)} band file(s) → {res.spectra.shape[0]} "
+                f"cells × {res.spectra.shape[1]} wn"
+                + (f"; {res.n_duplicates} dup pts" if res.n_duplicates else "")
+                + (f"; {res.n_blanks} blanks" if res.n_blanks else "")
+                + " → merged_per_cell_spectra.npz")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4685,43 +4723,6 @@ class TargetingWindow:
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
 
-        def _load_band_results(paths):
-            """Merge the selected per-band WITec result files into ONE per-cell dataset
-            and make it the active Raman analysis, REPLACING whatever was loaded (also
-            saved as merged_per_cell_spectra.npz next to them). Because it replaces, the
-            bulk loader doubles as the reset/redo path after a wrong per-band add: just
-            re-pick the correct full set. (The per-band 'Load band result…' is the
-            additive one that accumulates as you collect.) Returns a summary; 'ERROR:
-            ...' on failure."""
-            if not paths:
-                return "ERROR: pick one or more band result files."
-            try:
-                import pointlist_results as _plr
-                _laser = 532.0
-                try:
-                    _laser = float((cfg.get("maps") or [{}])[0].get(
-                        "laser_nm", 532))
-                except Exception:
-                    _logger.debug("laser wavelength parse from config failed, using 532", exc_info=True)
-                res = _plr.merge_band_results(list(paths), laser_nm=_laser)
-            except Exception as exc:
-                return f"ERROR: merge failed — {exc}"
-            import os as _osld
-            self._set_band_results(res)
-            try:
-                _outdir = _osld.path.dirname(list(paths)[0]) or "."
-                _npz_path = _osld.path.join(_outdir, "merged_per_cell_spectra.npz")
-                _plr.write_merged_npz(res, _npz_path)   # per-cell + per-point + groups
-                _state["band_results_npz"] = _npz_path  # session re-hydrates from this
-            except Exception as _e:
-                return (f"Loaded {res.spectra.shape[0]} cells but npz save "
-                        f"failed: {_e}")
-            return (f"Merged {len(paths)} band file(s) → {res.spectra.shape[0]} "
-                    f"cells × {res.spectra.shape[1]} wn"
-                    + (f"; {res.n_duplicates} dup pts" if res.n_duplicates else "")
-                    + (f"; {res.n_blanks} blanks" if res.n_blanks else "")
-                    + " → merged_per_cell_spectra.npz")
-
         btn_load_bands = QPushButton("Load band results…")
         btn_load_bands.setToolTip(
             "Pick the per-band WITec result files; merge them into one per-cell "
@@ -4733,7 +4734,7 @@ class TargetingWindow:
                 None, "Select band result files", "",
                 "WITec export (*.csv *.txt);;All files (*)")
             if files:
-                self._log(_load_band_results(files))
+                self._log(self._load_band_results(files))
         btn_load_bands.clicked.connect(_on_load_bands)
         grp4_layout.addRow("", btn_load_bands)
 
