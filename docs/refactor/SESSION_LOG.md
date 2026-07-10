@@ -1117,3 +1117,27 @@ golden 27 passed.
 - **NEXT INCREMENT:** depgraph → expect `_restore_gates_and_overlays` (183 L, 7 closures). It restores FL
   GATES, which decide which cells are acquired — treat as science: check whether the `save_session` /
   `compute_bands` goldens already pin the restored gate state before assuming the render covers it.
+
+## 2026-07-10 — B2.35: `_restore_cells`
+
+**Landed:** `_restore_cells` → method; zero promotions. `open()` 3727→3693; subscripts 437; suite 690 passed
+/ 10 skipped; golden 27 passed.
+
+**Struggles / surprises:**
+- Nothing hard, but the verification is worth recording. Before assuming "restore is just plumbing", I checked
+  what pins its output: the `save_session` golden hashes the bundled artifacts, and `compute_readouts` pins
+  6,422 per-cell FL readouts — both blessed before this change. **Two independent goldens, two different
+  code paths, both anchored on the same cell set.**
+- Mutation chosen for consequence: drop ONE cell from the restored list. That is a cell that silently never
+  gets acquired. Structural guards green; BOTH goldens red. A single-cell loss is caught.
+- Also checked (rather than assumed) that the `save_session` golden already pins the full restored **gate**
+  config — `artifacts.gates` carries every group's name/target/exclude/limit. So when
+  `_restore_gates_and_overlays` is converted, that golden is already its before/after.
+
+**Risks / left open:**
+- `_restore_cells` also migrates pre-Phase-2 name-keyed FL readouts to channel ids. That migration branch is
+  a no-op for this (already cid-keyed) session, so it is body-identical-proved but never executed under test.
+  A legacy session fixture would be needed to exercise it.
+- **NEXT INCREMENT:** `_restore_gates_and_overlays` (183 L, 7 closures). Its NEEDS list is large
+  (`_redraw_include_polys`, `_redraw_region_polys`, `_refresh_blank_overlay`, `_refresh_scale_bar`,
+  `_resync_layer_panel`, `_chk_scalebar`, `_sb_font`, `_sb_thick`, `_sb_um`) — convert those leaves first.

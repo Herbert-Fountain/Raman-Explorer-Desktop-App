@@ -3805,6 +3805,41 @@ class TargetingWindow:
         self._log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
 
 
+    def _restore_cells(self, bundle, manifest, names, path):
+        # 10. Segmentation cells
+        if bundle.get("cells") is not None:
+            self._state["mosaic_cells"] = bundle["cells"]
+            # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
+            # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
+            # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
+            # later recompute can't leave a stale name-keyed value that resolve_gates reads.
+            import fl_channels as _flc_mig
+            _fl_names_mig = bundle.get("fl_channel_names") or []
+            _all_fl_keys = set()
+            for _c in self._state["mosaic_cells"]:
+                if _c.get("fl"):
+                    _all_fl_keys |= set(_c["fl"].keys())
+            if _all_fl_keys:
+                _, _unmapped = _flc_mig.migrate_fl_identity(
+                    {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
+                if _unmapped:
+                    self._log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
+                         f"a channel id and were dropped: {_unmapped}", color="orange")
+                for _c in self._state["mosaic_cells"]:
+                    if _c.get("fl"):
+                        _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
+            # UNCONDITIONAL: clear the in-memory preview cache the instant the
+            # cell list is replaced, independent of whether a display manifest
+            # exists — otherwise a session with no "display" block would reuse
+            # the previous session's points against these (id-reused) cells.
+            self._invalidate_sample_pts_cache()
+            try:
+                self._show_mosaic_cells()
+            except Exception:
+                _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
+            self._log(f"  restored {len(bundle['cells'])} segmented cells")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6462,40 +6497,6 @@ class TargetingWindow:
                 self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
                      f"tiles) → full-detail zoom enabled")
 
-        def _restore_cells(bundle, manifest, names, path):
-            # 10. Segmentation cells
-            if bundle.get("cells") is not None:
-                _state["mosaic_cells"] = bundle["cells"]
-                # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
-                # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
-                # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
-                # later recompute can't leave a stale name-keyed value that resolve_gates reads.
-                import fl_channels as _flc_mig
-                _fl_names_mig = bundle.get("fl_channel_names") or []
-                _all_fl_keys = set()
-                for _c in _state["mosaic_cells"]:
-                    if _c.get("fl"):
-                        _all_fl_keys |= set(_c["fl"].keys())
-                if _all_fl_keys:
-                    _, _unmapped = _flc_mig.migrate_fl_identity(
-                        {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
-                    if _unmapped:
-                        self._log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
-                             f"a channel id and were dropped: {_unmapped}", color="orange")
-                    for _c in _state["mosaic_cells"]:
-                        if _c.get("fl"):
-                            _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
-                # UNCONDITIONAL: clear the in-memory preview cache the instant the
-                # cell list is replaced, independent of whether a display manifest
-                # exists — otherwise a session with no "display" block would reuse
-                # the previous session's points against these (id-reused) cells.
-                self._invalidate_sample_pts_cache()
-                try:
-                    self._show_mosaic_cells()
-                except Exception:
-                    _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
-                self._log(f"  restored {len(bundle['cells'])} segmented cells")
-
         def _restore_gates_and_overlays(bundle, manifest, names, path):
             # 11/12/13. Gates / region polys / blanks
             if bundle.get("gates") is not None:
@@ -6637,7 +6638,7 @@ class TargetingWindow:
             _restore_point_list(bundle, manifest, names, path)
             _restore_scan(bundle, manifest, names, path)
             _restore_stitch(bundle, manifest, names, path)
-            _restore_cells(bundle, manifest, names, path)
+            self._restore_cells(bundle, manifest, names, path)
             _restore_gates_and_overlays(bundle, manifest, names, path)
             _restore_fl(bundle, manifest, names, path)
             self._restore_display(bundle, manifest, names, path)

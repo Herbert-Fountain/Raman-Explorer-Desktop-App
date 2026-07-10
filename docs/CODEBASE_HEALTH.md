@@ -292,6 +292,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.35** (Phase B): converted `_restore_cells` — the session-restore step that
+  reinstates the segmented cell list and migrates any pre-Phase-2 name-keyed per-cell FL readouts to the
+  stable channel id. Zero promotions (pure `_state`). `[body-identity PROVED]`. Its output is the cell set
+  that gating and export operate on, and it is pinned by TWO goldens blessed before this change:
+  `save_session` (bundled artifacts) and `compute_readouts` (6,422 per-cell FL readouts). Mutation-proved:
+  silently dropping ONE restored cell (6422→6421) leaves both structural guards green and fails both goldens.
+  `open()` 3727→3693; subscripts 437; suite 690 passed; golden 27 passed.
+
 - 2026-07-10 — **Decomposition B2.34** (Phase B): converted `_restore_display` (204 L) — the session-restore
   step that pushes the stored display dict (B/C per layer, FL colour + opacity, view flip/rotate, layer
   visibility, band overlay, flat-field settings) back onto the widgets and plot items. +3 promotions
