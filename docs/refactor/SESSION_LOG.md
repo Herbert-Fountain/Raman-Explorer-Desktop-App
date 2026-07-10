@@ -2021,3 +2021,22 @@ open() further won't lower MAX_FN_LINES. Updated the ceiling comment to say so.
   _refresh_fl_status, _show_fl_image), then `_restore_fl`.
 - Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.
 - **DUAL REVIEW** due after the FL cluster (B2.43–46 + deletion + nits).
+
+## 2026-07-10 — B2.47: _rebuild_fl_rows → method (FL channel-rows UI)
+
+**Landed:** `TargetingWindow._rebuild_fl_rows` (was 29 L). Promoted `_fl_rows_layout`; 6 Qt classes →
+in-method import. `[body-identity PROVED]`; 1 call site rewired. open() 3,267→3,238; subscripts 422 (flat).
+Suite 793; golden 27.
+
+**Struggles / surprises:**
+- Textbook conversion: layout promoted, Qt widget classes injected as an in-method import (not promotions —
+  never hoist Qt, preserves lazy-import startup), `self._open_gate_dialog` already a method. body-identity
+  clean incl. the nested gate-button lambda.
+
+**Risks / left open:**
+- **`_apply_fl_loaded` is now convertible** — all its deps done (`_rebuild_fl_rows`, `_refresh_fl_status`,
+  `_show_fl_image`). Then `_restore_fl` (deps `_apply_fl_loaded` + `_refresh_fl_status`, both then done).
+  These two close the FL-restore chain.
+- open() 3,238, no longer the longest fn (main 3,292). Metrics ceiling tracks main now.
+- Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.
+- **DUAL REVIEW** due after the FL cluster completes (B2.43–47 + the pilot deletion + the 2 nits).

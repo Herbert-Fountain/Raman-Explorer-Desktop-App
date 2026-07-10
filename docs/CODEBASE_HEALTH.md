@@ -336,6 +336,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.47: `_rebuild_fl_rows` (FL channel-rows UI) → method.** FL-chain leaf. Promoted
+  `_fl_rows_layout` (kept local, 5 uses); the 6 Qt widget classes (`QWidget`/`QHBoxLayout`/`QLabel`/
+  `QComboBox`/`QPushButton`/`QLineEdit`) became an in-method import (never hoisted, preserves lazy startup);
+  `_state` seam. `[body-identity PROVED]`; 1 call site rewired. UI-only (rebuilds channel-name/mode/gate
+  rows), golden-covered. `open()` 3,267→3,238 (`main()` still longest at 3,292, ceiling holds 3,294);
+  subscripts 422 (flat). Suite 793; golden 27. `_apply_fl_loaded`'s deps are now all converted → it's next.
+
 - 2026-07-10 — **B2.46: `_show_fl_image` (FL overlay display) → method — and a MILESTONE: `open()` is no
   longer the longest function.** Rewrite-only (all 3 widgets `_fl_item`/`_fl_color_combo`/`_sld_fl_opacity`
   already promoted — a grep leading-underscore bug briefly hid that `_fl_item` was promoted; verified in

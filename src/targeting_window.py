@@ -4318,6 +4318,38 @@ class TargetingWindow:
         self._apply_levels("fl")
 
 
+    def _rebuild_fl_rows(self):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox, QPushButton, QLineEdit as _QLE
+        while self._fl_rows_layout.count():
+            _w = self._fl_rows_layout.takeAt(0).widget()
+            if _w is not None:
+                _w.setParent(None)
+        self._state["fl"]["channels"] = []
+        stack = self._state["fl"]["stack"]
+        if stack is None:
+            return
+        for _i in range(stack.shape[0]):
+            _row = QWidget()
+            _rl = QHBoxLayout(_row)
+            _rl.setContentsMargins(0, 0, 0, 0)
+            _rl.addWidget(QLabel(f"Ch {_i}:"))
+            _name = _QLE()
+            _name.setPlaceholderText(f"channel {_i} name")
+            _rl.addWidget(_name)
+            _mode = QComboBox()
+            _mode.addItems(["intensity", "object"])
+            _rl.addWidget(_mode)
+            _gate_btn = QPushButton("Gate…")
+            _gate_btn.setToolTip("Threshold this channel's per-cell readout "
+                                 "into two groups (compute readouts first).")
+            _rl.addWidget(_gate_btn)
+            self._fl_rows_layout.addWidget(_row)
+            _ch = {"index": _i, "name_w": _name, "mode_w": _mode}
+            self._state["fl"]["channels"].append(_ch)
+            _gate_btn.clicked.connect(
+                (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5935,6 +5967,7 @@ class TargetingWindow:
         # one row per channel: [name field] [mode combo]; rebuilt on load
         _fl_rows_holder = QWidget()
         _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
+        self._fl_rows_layout = _fl_rows_layout   # Phase-B: read by the _rebuild_fl_rows method
         _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
         grp_fl_layout.addWidget(_fl_rows_holder)
         btn_compute_readouts = QPushButton("Compute per-cell readouts")
@@ -5976,36 +6009,6 @@ class TargetingWindow:
         # Place the FL panel directly under the brightfield group (grp1), even
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
-
-        def _rebuild_fl_rows():
-            while _fl_rows_layout.count():
-                _w = _fl_rows_layout.takeAt(0).widget()
-                if _w is not None:
-                    _w.setParent(None)
-            _state["fl"]["channels"] = []
-            stack = _state["fl"]["stack"]
-            if stack is None:
-                return
-            for _i in range(stack.shape[0]):
-                _row = QWidget()
-                _rl = QHBoxLayout(_row)
-                _rl.setContentsMargins(0, 0, 0, 0)
-                _rl.addWidget(QLabel(f"Ch {_i}:"))
-                _name = _QLE()
-                _name.setPlaceholderText(f"channel {_i} name")
-                _rl.addWidget(_name)
-                _mode = QComboBox()
-                _mode.addItems(["intensity", "object"])
-                _rl.addWidget(_mode)
-                _gate_btn = QPushButton("Gate…")
-                _gate_btn.setToolTip("Threshold this channel's per-cell readout "
-                                     "into two groups (compute readouts first).")
-                _rl.addWidget(_gate_btn)
-                _fl_rows_layout.addWidget(_row)
-                _ch = {"index": _i, "name_w": _name, "mode_w": _mode}
-                _state["fl"]["channels"].append(_ch)
-                _gate_btn.clicked.connect(
-                    (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
 
         def _read_fl_arrays(path, bf_hw, rot):
             """Qt-free half of an FL load: read the tiff, collapse the single
@@ -6056,7 +6059,7 @@ class TargetingWindow:
             self._on_toggle_layers()
             btn_rotate_fl.setEnabled(True)
             btn_compute_readouts.setEnabled(True)
-            _rebuild_fl_rows()
+            self._rebuild_fl_rows()
             self._refresh_fl_status()
             self._refresh_readouts_indicator()
             if announce:
