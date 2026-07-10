@@ -638,6 +638,96 @@ def _scenario_exclude_cell(objs, out_dir, settle_ms, cap):
     cap("targeting_exclude_cell", "scenario", _do)
 
 
+def _merged_result_fingerprint(res):
+    """Content fingerprint of a `pointlist_results.MergedResult` — the acquired Raman.
+
+    Hashes the per-cell mean spectra, the wavenumber axis, the cell ids, the gate-group labels and the
+    per-point sub-spectra. Arrays are hashed rather than embedded so the golden stays small and scales
+    with cell count; a change to a single spectrum value changes the bytes, hence the hash.
+    """
+    import hashlib
+    import numpy as _np
+
+    def _h(b):
+        return hashlib.sha256(b).hexdigest()[:32]
+
+    def _arr(a):
+        a = _np.ascontiguousarray(a)
+        return {"dtype": str(a.dtype), "shape": list(a.shape), "sha256": _h(memoryview(a).cast("B"))}
+
+    if res is None:
+        return None
+    roll = hashlib.sha256()
+    ps = res.point_spectra or {}
+    for (kind, cid), subs in sorted(ps.items()):
+        for s in sorted(subs):
+            roll.update(f"{kind}:{cid}:{s}:".encode())
+            roll.update(_np.ascontiguousarray(subs[s]).tobytes())
+    return {"spectra": _arr(res.spectra), "wavenumbers": _arr(res.wavenumbers),
+            "cell_ids": _arr(res.cell_ids), "groups_n": len(res.groups or {}),
+            "groups_sha256": _h(repr(sorted((int(k), str(v))
+                                            for k, v in (res.groups or {}).items())).encode()),
+            "point_spectra_n": len(ps), "point_spectra_sha256": roll.hexdigest()[:32]}
+
+
+def _scenario_set_band_results(objs, out_dir, settle_ms, cap):
+    """Click the REAL "Load band results…" button and pin what becomes the ACTIVE merged Raman analysis
+    source (guards `_set_band_results`, converted in B2.26).
+
+    This repo carries no raw WITec export, so the loader's parser is given the session's OWN REAL
+    `MergedResult` — read from the session's own `band_results.npz` — at the
+    `pointlist_results.merge_band_results` boundary. Nothing is fabricated: the spectra are the real
+    acquired ones. What runs for real is the loader logic and `_set_band_results`, which stores the result,
+    bumps the monotonic generation counter and mints the token Explore keys its rebuild on. The WITec
+    PARSING branch is not exercised here — it has its own unit tests (`test_pointlist_results.py`).
+    """
+    import json
+    import gui_probe as gp
+    import pointlist_results as _plr
+    from qtpy.QtWidgets import QPushButton, QFileDialog
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    state = objs["targeting_shared"]["state"]
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        real = state.get("band_results")
+        if real is None:
+            raise RuntimeError("session carried no band_results — nothing real to re-ingest")
+        gen_before = int(state.get("band_results_gen", 0))
+
+        dummy = os.path.join(out_dir, "band_1.txt")
+        with open(dummy, "w", encoding="utf-8") as f:
+            f.write("placeholder; the parser is injected, this file is never read\n")
+
+        orig_merge, orig_dlg = _plr.merge_band_results, QFileDialog.getOpenFileNames
+        _plr.merge_band_results = lambda paths, laser_nm=532.0: real
+        QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([dummy], ""))
+        try:
+            btn = gp.find(central, QPushButton, text="Load band results…")
+            if btn is None:
+                raise RuntimeError("'Load band results…' button not found on Targeting Setup")
+            gp.click(btn)
+            gp.settle(max(settle_ms, 3000))
+        finally:
+            _plr.merge_band_results = orig_merge
+            QFileDialog.getOpenFileNames = orig_dlg
+
+        fp = {"gen_before": gen_before,
+              "gen_after": int(state.get("band_results_gen", 0)),
+              "token": state.get("band_results_token") or "",
+              "active_is_the_injected_result": state.get("band_results") is real,
+              "merged": _merged_result_fingerprint(state.get("band_results"))}
+        with open(os.path.join(out_dir, "set_band_results_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(fp, f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_set_band_results"), rec)
+
+    cap("targeting_set_band_results", "scenario", _do)
+
+
 def _scenario_zoom_lod(objs, out_dir, settle_ms, cap):
     """Zoom the Targeting Setup bright-field view in far enough to trip the level-of-detail crop, and
     pin what lands on the canvas.
@@ -804,6 +894,7 @@ _SCENARIOS = {
     "zoom_lod": _scenario_zoom_lod,
     "compute_readouts": _scenario_compute_readouts,
     "exclude_cell": _scenario_exclude_cell,
+    "set_band_results": _scenario_set_band_results,
 }
 
 

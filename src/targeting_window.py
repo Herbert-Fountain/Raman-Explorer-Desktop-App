@@ -3097,6 +3097,32 @@ class TargetingWindow:
              f"(purple; dropped from the point list and all analysis).")
 
 
+    def _set_band_results(self, res):
+        """Make `res` the ACTIVE merged Raman analysis source and refresh Explore.
+        Shared by the per-band loader and the bulk loader so ANY band-result load
+        feeds the analysis and auto-opens the spectral viewer (Explore's
+        _maybe_autobuild switches to Raman mode whenever band_results exists). A
+        monotonic generation counter makes the token change on every update so the
+        rebuild always fires, and stays collision-free across sessions."""
+        self._state["band_results"] = res
+        self._state["band_results_gen"] = int(self._state.get("band_results_gen", 0)) + 1
+        self._state["band_results_token"] = (
+            f"bandresults:live:{self._state['band_results_gen']}:"
+            f"{res.spectra.shape[0]}")
+        self._state["acquired_points_disp"] = None    # new points → recompute overlay
+        try:
+            self._refresh_nucleus_points()
+        except Exception:
+            _logger.debug("nucleus points overlay refresh skipped", exc_info=True)
+        try:                                  # refresh Explore if already built
+            self._explore_source.autobuild()
+        except Exception as _abe:
+            # This fires on every band load, so a silent failure would leave a
+            # stale/blank viewer with no clue — log it (never raises).
+            self._log(f"[bands] Explore refresh after loading Raman data failed: "
+                 f"{_abe}", color="orange")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4407,31 +4433,6 @@ class TargetingWindow:
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
 
-        def _set_band_results(res):
-            """Make `res` the ACTIVE merged Raman analysis source and refresh Explore.
-            Shared by the per-band loader and the bulk loader so ANY band-result load
-            feeds the analysis and auto-opens the spectral viewer (Explore's
-            _maybe_autobuild switches to Raman mode whenever band_results exists). A
-            monotonic generation counter makes the token change on every update so the
-            rebuild always fires, and stays collision-free across sessions."""
-            _state["band_results"] = res
-            _state["band_results_gen"] = int(_state.get("band_results_gen", 0)) + 1
-            _state["band_results_token"] = (
-                f"bandresults:live:{_state['band_results_gen']}:"
-                f"{res.spectra.shape[0]}")
-            _state["acquired_points_disp"] = None    # new points → recompute overlay
-            try:
-                self._refresh_nucleus_points()
-            except Exception:
-                _logger.debug("nucleus points overlay refresh skipped", exc_info=True)
-            try:                                  # refresh Explore if already built
-                _explore_source.autobuild()
-            except Exception as _abe:
-                # This fires on every band load, so a silent failure would leave a
-                # stale/blank viewer with no clue — log it (never raises).
-                self._log(f"[bands] Explore refresh after loading Raman data failed: "
-                     f"{_abe}", color="orange")
-
         def _load_band_results(paths):
             """Merge the selected per-band WITec result files into ONE per-cell dataset
             and make it the active Raman analysis, REPLACING whatever was loaded (also
@@ -4454,7 +4455,7 @@ class TargetingWindow:
             except Exception as exc:
                 return f"ERROR: merge failed — {exc}"
             import os as _osld
-            _set_band_results(res)
+            self._set_band_results(res)
             try:
                 _outdir = _osld.path.dirname(list(paths)[0]) or "."
                 _npz_path = _osld.path.join(_outdir, "merged_per_cell_spectra.npz")
@@ -5382,7 +5383,7 @@ class TargetingWindow:
                 _resm = _plr.merge_band_results(
                     [path], reader=lambda _p: (names_spec, _wn), laser_nm=_laser,
                     seed=_state.get("band_results"))
-                _set_band_results(_resm)
+                self._set_band_results(_resm)
             except Exception as _mbe:
                 self._log(f"[bands] band loaded, but adding it to the Raman analysis "
                      f"failed ({_mbe}); the spectral viewer is unchanged.",

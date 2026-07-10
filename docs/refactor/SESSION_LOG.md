@@ -810,3 +810,35 @@ it lands with an explicit, honest calibration.
 **Also flagged for Herb:** a `data/targeting/fixtures/` directory with one WITec band export + one scan CSV
 would close three separate verification gaps at once. That is the single highest-leverage thing that could
 be added to this repo's test data.
+
+## 2026-07-10 — B2.26: `_set_band_results` → method (ingest PROVED identical around the blocker)
+
+**Landed:** `_set_band_results` converted (`[body-identity PROVED]` by the self-verifying converter); new
+`set_band_results` golden + `_merged_result_fingerprint`. `open()` 4338→4313; subscripts 437; suite 683
+passed / 10 skipped; golden 25→27 passed.
+
+**Struggles / surprises:**
+- **Worked AROUND the blocker without faking the proof.** `_set_band_results` is unreachable except through
+  the two WITec loaders, and there is no WITec fixture. Rather than synthesize one (fabricated domain values
+  → a green proof that means nothing), the driver clicks the REAL "Load band results…" button and injects
+  the session's OWN REAL `MergedResult` at the `pointlist_results.merge_band_results` boundary. The spectra
+  are genuinely acquired; only the *parser* is bypassed, and the parser has 25 unit tests of its own.
+  **Inject at the boundary of the thing you cannot supply — never at the boundary of the thing under test.**
+- Session restore does NOT go through `_set_band_results`: it writes `_state["band_results"]` directly with a
+  `bandresults:bundle:…` token. So loading a session does not exercise the ingest at all. Checked, rather
+  than assumed — this is why the golden had to drive the button.
+- The spectra hash `6abb75ba…` produced here equals the one `save_session_fingerprint.json` already pins for
+  the same bundled npz, via a completely different helper. A free cross-check; worth noticing when two
+  independent fingerprints agree.
+- Mutation chosen to be the bug the code itself warns about: drop the `+1` from `band_results_gen`. The
+  docstring says a monotonic counter is what makes the token change "so the rebuild always fires"; without
+  it Explore's `_maybe_autobuild` shows the PREVIOUS session's spectra. Structural guards green, golden red.
+
+**Risks / left open:**
+- The WITec parsing branch is not exercised by the proof or the golden (injected away). `_load_band_result`
+  (the per-band wrapper) is still unconverted and still blocked on the same missing fixture.
+- **NEXT INCREMENT:** depgraph top. `_apply_scan_from_path` is blocked identically (no `scan.csv`) — expect
+  `_rebuild_landmark_table` (284 L, 13 closures) or `_restore_gates_and_overlays` (183 L, 7 closures) to be
+  the next unblocked cluster. `_restore_display` (509 L / 20 closures) remains the biggest.
+- Standing ask for Herb: `data/targeting/fixtures/` with one real WITec band export + one real `scan.csv`
+  closes three verification gaps (`_load_band_result`, `_apply_scan_from_path`, the coverage overlay golden).

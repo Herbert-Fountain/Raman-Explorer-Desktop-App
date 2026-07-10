@@ -13,6 +13,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The band-result ingest promoted to a method, and how it was proved without a WITec fixture
+
+**What.** Converted `_set_band_results(res)`, the point at which a merged band result becomes the **active
+Raman analysis source**: it stores the result, increments a monotonic generation counter, mints the token
+Explore keys its rebuild on, and refreshes the spectral viewer. Every band-result load — per-band or bulk —
+funnels through it, so it is the ingest that feeds the group statistics, the cell map, and the ML dataset.
+`open()` 4,338 → 4,313 lines.
+
+**The verification problem, and how it was solved honestly.** By the rule I have been applying — decide the
+proof by what a function *writes* — this needed a real before/after. But it cannot be reached without input:
+its only callers are the two WITec loaders, and **this repository contains no raw WITec export** (`data/`
+holds zero `.csv`/`.txt` files; the session bundles the already-merged `band_results.npz`, not the exports it
+was merged from). I logged that as a blocker rather than convert it quietly.
+
+Fabricating a WITec file would have produced a green proof over invented numbers, which is worth nothing.
+Instead the driver clicks the **real** *"Load band results…"* button with the file dialog answered
+non-interactively, and injects the session's **own real `MergedResult`** — read from its own
+`band_results.npz` by the real `read_merged_npz` — at the `pointlist_results.merge_band_results` boundary.
+No value is invented: the spectra are the genuinely acquired ones. What executes for real is the loader
+logic and `_set_band_results` itself.
+
+**Result.** Identical across a `git worktree` at the pre-change commit and the converted tree: the
+generation counter advances 0 → 1, the rebuild token is `bandresults:live:1:2051`, the injected result *is*
+the active analysis source, and the merged content hashes match — per-cell mean spectra (2,051 × 1,024)
+`6abb75ba…`, and 2,051 per-point sub-spectra entries `3a9c2040…`. That spectra hash is the same one the
+`save_session` golden independently pins for this session's bundled `band_results.npz`, which is a pleasing
+cross-check: two different code paths, two different fingerprint helpers, one number.
+
+The fingerprint is now a permanent `set_band_results` golden. Blessed, re-run unblessed to confirm it
+guards, and mutation-tested by removing the `+ 1` from the generation counter. That mutation is precisely
+the bug the function's own docstring warns about — a token that does not change means Explore's
+`_maybe_autobuild` skips the rebuild and **keeps displaying the previous session's spectra**. The
+dangling-globals and `self._x` guards stay green; only this golden fails.
+
+*Verification calibration.* What is proved is that the ingest — storing the result, advancing the
+generation, minting the token, making it active — is unchanged, on real acquired spectra, through the real
+button. What is **not** exercised is the WITec *parsing* branch (`read_pointlist_result` /
+`merge_band_results`), because it was deliberately replaced by the injection; that parser has its own 25
+unit tests in `test_pointlist_results.py`. `_load_band_result`, the per-band wrapper that calls the parser
+and then this method, remains unconverted and blocked on the same missing fixture. One real WITec band
+export placed in `data/targeting/fixtures/` would close that, and two other verification gaps with it.
+
+---
+
 ## 2026-07-10 — The manual cell-exclusion chain promoted to methods; the audit trail proved byte-identical
 
 **What.** Converted the three closures behind manual cell exclusion — `_ensure_exclusion_log` (creates the

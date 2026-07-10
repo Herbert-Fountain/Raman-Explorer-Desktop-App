@@ -275,6 +275,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.26** (Phase B): converted `_set_band_results` — the ingest that makes a
+  `MergedResult` the **ACTIVE Raman analysis source** (stores it, bumps the generation counter, mints
+  Explore's rebuild token). Blocked from a normal proof by the missing WITec fixture, so the driver clicks
+  the **real** "Load band results…" button and injects the session's **own real MergedResult** (read from its
+  own `band_results.npz`) at the `merge_band_results` parser boundary — nothing fabricated, the spectra are
+  the genuinely acquired ones. **Byte-identical** before/after: gen 0→1, token `bandresults:live:1:2051`,
+  spectra (2051×1024) `6abb75ba…`, 2,051 point-spectra `3a9c2040…`. That spectra hash independently matches
+  what the `save_session` golden pins for the same npz — two code paths, two fingerprint helpers, one number.
+  New permanent `set_band_results` golden; mutation-proved by dropping the `+1` from the generation counter,
+  which is exactly the stale-token bug the docstring warns about (Explore would keep showing the previous
+  session's spectra): structural guards stay green, only this golden fails. **Not exercised:** the WITec
+  parsing branch (injected away; `test_pointlist_results.py` covers it, 25 tests). `open()` 4338→4313;
+  subscripts 437; suite 683 passed; golden 25→27 passed.
+
 - 2026-07-10 — **Blocker logged (no code change): `_load_band_result` cannot get a real-data proof.** It is
   the top depgraph cluster and it IS science — its leaf `_set_band_results` makes a result the *active
   merged Raman analysis source*. But it parses a raw **WITec export**, and `data/` holds zero `.csv`/`.txt`

@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 4338        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 4313        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -86,7 +86,11 @@ MAX_FN_LINES = 4338        # targeting_window.open() — the god-method being de
                            # exclusion-toggle chain — _ensure_exclusion_log / _append_exclusion_log /
                            # _toggle_cell_exclusion; zero promotions, one in-method import; the AUDIT TRAIL
                            # proved byte-identical by firing a real sigMouseClicked before/after; new
-                           # `exclude_cell` golden). Net: 7279→4338.
+                           # `exclude_cell` golden); 4338→4313 (B2.26: converted _set_band_results — the
+                           # ingest that makes a MergedResult the ACTIVE Raman analysis source; proved
+                           # byte-identical by clicking the real loader with the session's OWN real
+                           # MergedResult injected at the parser boundary; new `set_band_results` golden).
+                           # Net: 7279→4313.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

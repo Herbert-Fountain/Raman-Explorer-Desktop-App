@@ -118,6 +118,11 @@ def _rendered_exclude_cell(tmp_path_factory):
     return _capture(tmp_path_factory, "exclude_cell", ["targeting_exclude_cell"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_set_band_results(tmp_path_factory):
+    return _capture(tmp_path_factory, "set_band_results", ["targeting_set_band_results"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -340,3 +345,25 @@ def test_exclude_cell_actually_excluded_and_logged(_rendered_exclude_cell):
     assert "was_measured" in log["header_kept"], "audit trail lost the was_measured column"
     assert log["last_row"][0] == str(fp["clicked_cell_id"])
     assert log["last_row"][4] == "excluded"
+
+
+# --- interaction golden: the band-result INGEST (guards _set_band_results, converted in B2.26). Clicks the
+# real "Load band results…" button; the parser is fed the session's OWN real MergedResult because this repo
+# carries no raw WITec export (see the blocker note). Pins the spectra/wavenumbers/cell-ids/point-spectra
+# hashes of what becomes the ACTIVE analysis source, plus the generation counter and Explore's rebuild
+# token. The WITec PARSING branch is not exercised — test_pointlist_results.py covers it. ---
+def test_scenario_set_band_results_fingerprint(_rendered_set_band_results):
+    _assert_json_golden(_rendered_set_band_results, "set_band_results_fingerprint")
+
+
+def test_set_band_results_actually_became_the_active_source(_rendered_set_band_results):
+    """Guard the guard: if the click no-ops, the fingerprint would pin the pre-existing state and quietly
+    stop testing the ingest."""
+    with open(os.path.join(_rendered_set_band_results, "set_band_results_fingerprint.json"),
+              encoding="utf-8") as f:
+        fp = json.load(f)
+    assert fp["active_is_the_injected_result"] is True, "the loaded result did not become active"
+    assert fp["gen_after"] == fp["gen_before"] + 1, "the generation counter did not advance"
+    assert fp["token"].startswith("bandresults:live:"), f"unexpected rebuild token {fp['token']!r}"
+    m = fp["merged"]
+    assert m["spectra"]["shape"][0] > 100 and m["point_spectra_n"] > 100, "suspiciously small result"
