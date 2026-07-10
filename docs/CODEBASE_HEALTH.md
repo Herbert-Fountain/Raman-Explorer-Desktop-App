@@ -250,6 +250,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.21** (Phase B): converted the three DISPLAY leaves of the
+  `_on_segment_nuclei` cluster — `_nucleus_cell_footprint`, `_refresh_nucleus_points`,
+  `_show_nucleus_overlay`; +4 plot-item promotions (the overlay image, the outline and manual-outline
+  paths, the centroid scatter). All three AST-proved body-identical. Split deliberately from
+  `_on_segment_nuclei` itself (116 L), which runs aiSEGcell and is **nondeterministic** — the leaves carry
+  no model inference, so they land cheaply and shrink the hard one. Promotions used AST `end_lineno` to
+  insert after multi-line constructor calls. `open()` 4781→4704; subscripts 437; suite 673 passed;
+  golden 23 passed (the static tour renders Targeting Setup with the session's nucleus mask, so the
+  overlay these draw is covered by the image + tree goldens).
+
 - 2026-07-10 — **Decomposition B2.20** (Phase B): converted `_on_compute_readouts` — the per-cell FL
   intensity readouts the gate thresholds on, so they decide **which cells reach the WITec point list**.
   Both widgets were already promoted; only an in-method `import fl_channels as _flc` was needed.

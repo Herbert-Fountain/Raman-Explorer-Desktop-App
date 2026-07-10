@@ -543,3 +543,31 @@ promoted in B2.17). New `compute_readouts` golden scenario + `_readouts_fingerpr
   guards, and say so in the notebook. `_toggle_cell_exclusion` (271 L) touches the exclusions audit trail —
   that IS data integrity and needs a real before/after on the log. Then `_load_band_result`,
   `_rebuild_landmark_table`, `_restore_display` (509 L / 20 closures).
+
+## 2026-07-10 — B2.21: the three display leaves of the `_on_segment_nuclei` cluster
+
+**Landed:** `_nucleus_cell_footprint`, `_refresh_nucleus_points`, `_show_nucleus_overlay` → methods;
++4 plot-item promotions. All AST body-identical. `open()` 4781→4704; subscripts 437; suite 673 passed /
+10 skipped; golden 23 passed.
+
+**Struggles / surprises:**
+- Deliberate split, same shape as B2.16→B2.17: `_on_segment_nuclei` (116 L) runs aiSEGcell inference and is
+  NONDETERMINISTIC, so it cannot get a before/after re-run proof. Its leaves carry no model inference at
+  all, so landing them first is cheap, fully verifiable, and shrinks the hard node from 266 L to 116 L.
+- **Promotion insert point matters.** `_nucleus_overlay_item` and `_nucleus_points_item` are multi-line
+  constructor calls; inserting `self._x = x` after the *first* line would land inside the call. Used
+  `ast.Assign.end_lineno` to insert after the statement. Worth reusing — earlier increments got away with
+  single-line creations.
+- These three only DRAW (overlay image, outlines, centroid scatter). The static-tour golden renders
+  Targeting Setup with the session's stored nucleus mask, so their output IS covered by the image + tree
+  goldens — no new scenario needed. Checked rather than assumed.
+
+**Risks / left open:**
+- `_nucleus_cell_footprint` is geometry used only by `_show_nucleus_overlay` (1 call site). If it ever
+  feeds `nucleus_cell_status` (which IS data), that path needs its own fingerprint.
+- **NEXT INCREMENT:** `_apply_layer_display` (72 L, deps `_refresh_nucleus_points` — now a method, so it is
+  unblocked), then `_on_segment_nuclei` itself (116 L): **do NOT fake a before/after** (aiSEGcell/torch);
+  rely on body-identity + the golden render of the loaded session + the dangling and `self._x` guards, and
+  say so explicitly in the notebook. Then `_toggle_cell_exclusion` (271 L — touches the exclusions audit
+  trail, which IS data integrity: needs a real before/after on the log), `_load_band_result`,
+  `_rebuild_landmark_table`, `_restore_display` (509 L / 20 closures).

@@ -2618,6 +2618,93 @@ class TargetingWindow:
         self._refresh_readouts_indicator()
 
 
+    def _nucleus_cell_footprint(self):
+        """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
+        if there are no cells. Used to hide auto-nuclei outside cell borders."""
+        import numpy as _np
+        labs = self._ensure_blank_labels()
+        if labs is None:
+            return None
+        try:
+            return _np.asarray(labs) > 0
+        except Exception:
+            return None
+
+
+    def _refresh_nucleus_points(self, disp=None):
+        """Draw the acquired Raman points on the BF. If the Ask 'Nuclear vs
+        cytoplasm' analysis has run, points are colored by region; otherwise the
+        acquired points are shown in the nuclear color (unlabeled). Colors, dot
+        size, and visibility come from the Display-layers (raman_points) settings;
+        coords are ÷overview_factor to match the sample-point preview / centroids."""
+        import pyqtgraph as _pg_setup
+        import layer_display as _lds
+        if disp is not None:
+            self._state["nucleus_point_disp"] = list(disp)
+        d = self._state.get("nucleus_point_disp")
+        if not d:                                  # no labels yet -> show acquired
+            d = self._acquired_points_disp()
+        d = d or []
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        rp = (self._state.get("layer_display") or _lds.default_settings())["raman_points"]
+        _bn = _pg_setup.mkBrush(*rp["color_nuclear"], 220)     # nuclear/unlabeled
+        _bc = _pg_setup.mkBrush(*rp["color_cytoplasm"], 220)   # cytoplasm
+        _xs, _ys, _brs = [], [], []
+        for _x, _y, _lab in d:
+            _xs.append(float(_x) / fac); _ys.append(float(_y) / fac)
+            _brs.append(_bc if _lab == "cytoplasm" else _bn)
+        self._nucleus_points_item.setData(_xs, _ys, brush=_brs,
+                                     size=int(rp["size"]))
+        self._nucleus_points_item.setVisible(bool(rp["visible"]) and bool(d))
+
+
+    def _show_nucleus_overlay(self, mask):
+        """Draw the in-cell nucleus regions as a single filled+outlined vector
+        path — fill and outline share the exact same full-res boundary, so they
+        always coincide at any zoom. Auto-nuclei that fall entirely outside any
+        cell border (aiSEGcell debris false-positives) are hidden; the raw mask
+        in _state['nucleus_mask'] is untouched (analysis only tests in-cell
+        points, so it is unaffected)."""
+        import numpy as _np
+        from qtpy.QtGui import QPainterPath as _QPP
+        _m = _np.asarray(mask, dtype=bool)
+        _foot = self._nucleus_cell_footprint()
+        if _foot is not None and _foot.shape == _m.shape:
+            _m = _m & _foot
+        self._state["nucleus_mask_disp"] = _m
+        _path = _QPP()
+        try:
+            from skimage import measure as _skm
+            for _c in _skm.find_contours(_m.astype(float), 0.5):
+                # _c is (row, col) = (y, x) in full-res pixel coords
+                _path.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                for _k in range(1, len(_c)):
+                    _path.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                _path.closeSubpath()
+        except Exception as _ce:
+            print(f"[nucleus] contour path skipped: {_ce}", flush=True)
+        self._nucleus_outline_item.setPath(_path)
+        self._nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
+        # Manual (hand-drawn) nuclei -> cyan outline on top of the magenta path.
+        _mm = self._state.get("nucleus_manual_mask")
+        _mpath = _QPP()
+        try:
+            if _mm is not None:
+                _mmb = _np.asarray(_mm, dtype=bool)
+                if _foot is not None and _foot.shape == _mmb.shape:
+                    _mmb = _mmb & _foot
+                if _mmb.any():
+                    from skimage import measure as _skm2
+                    for _c in _skm2.find_contours(_mmb.astype(float), 0.5):
+                        _mpath.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                        for _k in range(1, len(_c)):
+                            _mpath.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                        _mpath.closeSubpath()
+        except Exception as _mce:
+            print(f"[nucleus] manual contour skipped: {_mce}", flush=True)
+        self._nucleus_manual_item.setPath(_mpath)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2816,6 +2903,7 @@ class TargetingWindow:
         # on top of cell-status tints. Hidden until a mask is computed.
         _nucleus_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
                                                     autoDownsample=False)
+        self._nucleus_overlay_item = _nucleus_overlay_item   # Phase-B: read by the nucleus-overlay methods
         _nucleus_overlay_item.setZValue(6)
         _nucleus_overlay_item.setVisible(False)
         plot.addItem(_nucleus_overlay_item)
@@ -2824,12 +2912,14 @@ class TargetingWindow:
         # downsampled ImageItem fill). Pen/brush/opacity come from Display-layers.
         from qtpy.QtWidgets import QGraphicsPathItem as _QGPath
         _nucleus_outline_item = _QGPath()
+        self._nucleus_outline_item = _nucleus_outline_item   # Phase-B: read by the nucleus-overlay methods
         _nucleus_outline_item.setZValue(7)
         _nucleus_outline_item.setVisible(False)
         plot.addItem(_nucleus_outline_item)
         # Manual (hand-drawn) nuclei: a cyan outline drawn on top of the magenta
         # all-nuclei path so hand-edited nuclei read distinctly (provenance).
         _nucleus_manual_item = _QGPath()
+        self._nucleus_manual_item = _nucleus_manual_item   # Phase-B: read by the nucleus-overlay methods
         _nucleus_manual_item.setZValue(9)
         _nucleus_manual_item.setVisible(False)
         plot.addItem(_nucleus_manual_item)
@@ -2874,6 +2964,7 @@ class TargetingWindow:
         # "Nuclear vs cytoplasm" template runs; magenta = nuclear, cyan = cytoplasm.
         _nucleus_points_item = _pg_setup.ScatterPlotItem(
             pen=None, size=5, symbol='o', pxMode=True)
+        self._nucleus_points_item = _nucleus_points_item   # Phase-B: read by the nucleus-overlay methods
         _nucleus_points_item.setZValue(8)
         _nucleus_points_item.setVisible(False)
         plot.addItem(_nucleus_points_item)
@@ -3935,7 +4026,7 @@ class TargetingWindow:
                 f"{res.spectra.shape[0]}")
             _state["acquired_points_disp"] = None    # new points → recompute overlay
             try:
-                _refresh_nucleus_points()
+                self._refresh_nucleus_points()
             except Exception:
                 _logger.debug("nucleus points overlay refresh skipped", exc_info=True)
             try:                                  # refresh Explore if already built
@@ -4505,7 +4596,7 @@ class TargetingWindow:
                 _state["nucleus_mask"] = _mask
                 _state["nucleus_cell_status"] = _cstat
                 _state["acquired_points_disp"] = None   # relabel points vs new nuclei
-                _show_nucleus_overlay(_mask)
+                self._show_nucleus_overlay(_mask)
                 _apply_layer_display()
                 _n_auto = sum(1 for v in _cstat.values() if v == "auto")
                 _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
@@ -4551,33 +4642,8 @@ class TargetingWindow:
 
         btn_segment_nuclei.clicked.connect(_on_segment_nuclei)
 
-        def _refresh_nucleus_points(disp=None):
-            """Draw the acquired Raman points on the BF. If the Ask 'Nuclear vs
-            cytoplasm' analysis has run, points are colored by region; otherwise the
-            acquired points are shown in the nuclear color (unlabeled). Colors, dot
-            size, and visibility come from the Display-layers (raman_points) settings;
-            coords are ÷overview_factor to match the sample-point preview / centroids."""
-            import layer_display as _lds
-            if disp is not None:
-                _state["nucleus_point_disp"] = list(disp)
-            d = _state.get("nucleus_point_disp")
-            if not d:                                  # no labels yet -> show acquired
-                d = self._acquired_points_disp()
-            d = d or []
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            rp = (_state.get("layer_display") or _lds.default_settings())["raman_points"]
-            _bn = _pg_setup.mkBrush(*rp["color_nuclear"], 220)     # nuclear/unlabeled
-            _bc = _pg_setup.mkBrush(*rp["color_cytoplasm"], 220)   # cytoplasm
-            _xs, _ys, _brs = [], [], []
-            for _x, _y, _lab in d:
-                _xs.append(float(_x) / fac); _ys.append(float(_y) / fac)
-                _brs.append(_bc if _lab == "cytoplasm" else _bn)
-            _nucleus_points_item.setData(_xs, _ys, brush=_brs,
-                                         size=int(rp["size"]))
-            _nucleus_points_item.setVisible(bool(rp["visible"]) and bool(d))
-
-        chk_show_nuc_points.toggled.connect(lambda *_a: _refresh_nucleus_points())
-        _targeting_shared["show_nucleus_points"] = _refresh_nucleus_points
+        chk_show_nuc_points.toggled.connect(lambda *_a: self._refresh_nucleus_points())
+        _targeting_shared["show_nucleus_points"] = self._refresh_nucleus_points
 
         # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
         from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
@@ -5658,7 +5724,7 @@ class TargetingWindow:
             # shadows the filtered fallback and keeps the excluded cell's dots painted).
             _state["acquired_points_disp"] = None
             _state["nucleus_point_disp"] = None
-            _refresh_nucleus_points()                  # redraw dots (now filtered)
+            self._refresh_nucleus_points()                  # redraw dots (now filtered)
             _rerender_coverage()                       # rebuild status fills
             _refresh_cov_counts()                      # keep the tally consistent
             _apply_layer_display()                     # honor the Excluded-cells toggle
@@ -5889,7 +5955,7 @@ class TargetingWindow:
             if bundle.get("nucleus_mask") is not None:
                 _state["nucleus_mask"] = bundle["nucleus_mask"]
                 try:
-                    _show_nucleus_overlay(_state["nucleus_mask"])
+                    self._show_nucleus_overlay(_state["nucleus_mask"])
                     _apply_layer_display()
                 except Exception as _nre:
                     print(f"[session] nucleus overlay redraw skipped: {_nre}",
@@ -6129,7 +6195,7 @@ class TargetingWindow:
                 _state["band_results_token"] = _br_tok
                 _state["acquired_points_disp"] = None   # restored points → recompute
                 try:
-                    _refresh_nucleus_points()
+                    self._refresh_nucleus_points()
                 except Exception:
                     _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
             # Sample-point preview cache: repopulate ONLY if the persisted geometry
@@ -6543,62 +6609,6 @@ class TargetingWindow:
             lbl_cov_counts.setStyleSheet("color: black;")
             btn_export_remaining.setEnabled(n_remaining > 0)
 
-        def _nucleus_cell_footprint():
-            """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
-            if there are no cells. Used to hide auto-nuclei outside cell borders."""
-            labs = self._ensure_blank_labels()
-            if labs is None:
-                return None
-            try:
-                return _np.asarray(labs) > 0
-            except Exception:
-                return None
-
-        def _show_nucleus_overlay(mask):
-            """Draw the in-cell nucleus regions as a single filled+outlined vector
-            path — fill and outline share the exact same full-res boundary, so they
-            always coincide at any zoom. Auto-nuclei that fall entirely outside any
-            cell border (aiSEGcell debris false-positives) are hidden; the raw mask
-            in _state['nucleus_mask'] is untouched (analysis only tests in-cell
-            points, so it is unaffected)."""
-            from qtpy.QtGui import QPainterPath as _QPP
-            _m = _np.asarray(mask, dtype=bool)
-            _foot = _nucleus_cell_footprint()
-            if _foot is not None and _foot.shape == _m.shape:
-                _m = _m & _foot
-            _state["nucleus_mask_disp"] = _m
-            _path = _QPP()
-            try:
-                from skimage import measure as _skm
-                for _c in _skm.find_contours(_m.astype(float), 0.5):
-                    # _c is (row, col) = (y, x) in full-res pixel coords
-                    _path.moveTo(float(_c[0, 1]), float(_c[0, 0]))
-                    for _k in range(1, len(_c)):
-                        _path.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
-                    _path.closeSubpath()
-            except Exception as _ce:
-                print(f"[nucleus] contour path skipped: {_ce}", flush=True)
-            _nucleus_outline_item.setPath(_path)
-            _nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
-            # Manual (hand-drawn) nuclei -> cyan outline on top of the magenta path.
-            _mm = _state.get("nucleus_manual_mask")
-            _mpath = _QPP()
-            try:
-                if _mm is not None:
-                    _mmb = _np.asarray(_mm, dtype=bool)
-                    if _foot is not None and _foot.shape == _mmb.shape:
-                        _mmb = _mmb & _foot
-                    if _mmb.any():
-                        from skimage import measure as _skm2
-                        for _c in _skm2.find_contours(_mmb.astype(float), 0.5):
-                            _mpath.moveTo(float(_c[0, 1]), float(_c[0, 0]))
-                            for _k in range(1, len(_c)):
-                                _mpath.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
-                            _mpath.closeSubpath()
-            except Exception as _mce:
-                print(f"[nucleus] manual contour skipped: {_mce}", flush=True)
-            _nucleus_manual_item.setPath(_mpath)
-
         # ---- Display layers panel (Sub-project A) --------------------------------
         import layer_display as _lds
         _state.setdefault("layer_display", _lds.default_settings())
@@ -6675,7 +6685,7 @@ class TargetingWindow:
             _spen = _QPen_n(_QC_n(255, 255, 255))
             _spen.setWidthF(max(2.0, float(no["thickness"]) + 1.0)); _spen.setCosmetic(True)
             _nuc_sel_item.setPen(_spen)
-            _refresh_nucleus_points()   # colors/size/visibility from raman_points
+            self._refresh_nucleus_points()   # colors/size/visibility from raman_points
 
         def _resync_layer_panel():
             """Set every panel control from _state['layer_display'] (after a restore)."""
@@ -6947,7 +6957,7 @@ class TargetingWindow:
             points against the edited mask, and redraw the selection."""
             _state["acquired_points_disp"] = None
             if _state.get("nucleus_mask") is not None:
-                _show_nucleus_overlay(_state["nucleus_mask"])
+                self._show_nucleus_overlay(_state["nucleus_mask"])
             _apply_layer_display()      # also calls _refresh_nucleus_points()
             _draw_nuc_selection()
 
