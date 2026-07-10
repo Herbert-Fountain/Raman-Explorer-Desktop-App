@@ -305,3 +305,20 @@ to depgraph.
   modules the ticked "adopt app_logging" P0 item scoped, so that tick is accurate, but the item's claim that
   "every silent except: pass in the app path is now loud" is too strong. Follow-up, not silently fixed.
 - **NEXT INCREMENT:** back to Phase B — `python tools/refactor/depgraph.py` for the top yield/cost cluster.
+
+## 2026-07-10 — DECISION recorded: the AnnData session store is ZARR, not HDF5 (Herb)
+
+**Landed:** docs only. The P3 AnnData item no longer says "`.h5ad`/zarr" — the store is **zarr**.
+
+Herb's reasoning: zarr chunks historically meant a directory of many small files, a leaky abstraction for a
+"session file" (users don't want a folder pretending to be a document). Zarr **v3 sharding** packs chunks
+together and fixes most of that; a **zip store** gives a single file. In exchange you get what HDF5 is bad
+at: chunk-level **incremental writes** (autosave rewrites only what changed — decisive here, sessions are
+saved often), **crash resilience** (a bad chunk needn't kill the store), **safe concurrent writes from
+background workers** (this app decodes and fits off-thread), and no HDF5 deleted-space bloat.
+
+Ties directly to today's session audit: the zip's read-in-place impossibility is what forces
+extract-to-decode and read-back-to-re-embed, hence the `delete=False` extracts and the whole scratch-dir
+lifetime machinery. Chunk-level incremental writes would also subsume the hand-rolled copy-forward writer.
+
+Also written to durable memory (`project_session_format_zarr.md`) so the question is not re-opened.

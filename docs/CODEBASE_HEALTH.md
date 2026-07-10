@@ -149,18 +149,26 @@ significant wavenumbers with no error and no log.
 
 ### P2 — scaling foundation *(don't repeat the god-file)*
 
-- [ ] **Migrate the `RamanDataset` endpoint to `anndata.AnnData`; persist sessions as `.h5ad`/zarr
-  backed-mode.** *(XL · transformative)* `X`=preprocessed, `layers['raw']`, `var`=wavenumbers,
+- [ ] **Migrate the `RamanDataset` endpoint to `anndata.AnnData`; persist sessions as ZARR (decided —
+  not HDF5).** *(XL · transformative)* `X`=preprocessed, `layers['raw']`, `var`=wavenumbers,
   `obs`=ids/xs/ys/area/gate, `obsm['X_umap','X_pca']`, `uns`=provenance. Keep `from_art`/`as_art` as the
   adapter during migration. Then 10× cells is a backing-store swap, not a rewrite.
+  **Store choice settled (Herb, 2026-07-10): zarr.** Zarr chunks historically meant a directory of many
+  small files — a leaky abstraction for a "session file", since users don't want a folder pretending to be
+  a document. **Zarr v3 sharding** packs chunks together and fixes most of that; a **zip store** gives a
+  single file outright. In exchange you get what HDF5 is bad at: **chunk-level incremental writes** (an
+  autosave rewrites only what changed — decisive given how often sessions are saved), **crash resilience**
+  (a bad chunk needn't kill the store), **safe concurrent writes from background workers** (this app decodes
+  and fits on worker threads), and no HDF5-style deleted-space bloat. Do not re-open the `.h5ad` question.
   **This is also the real answer to the session-format question** (2026-07-10 audit): a zip cannot be read
   in place, so opening the 1.65 GB session means extracting ~1.6 GB to disk to decode, and saving means
   reading it all back to re-embed the original bytes. The scratch-directory machinery, the `delete=False`
   extracts and their lifetime rules, and the re-read-on-save coupling are ALL consequences of that one
   container choice. A chunked mmap-able store deletes the whole category: mmap the BF instead of extracting
-  it, open a session without decoding a 1.19 GB FL stack nobody looked at, real incremental writes. Preserve
-  what the current writer gets right — copy-forward by content hash, `STORED` for already-compressed
-  binaries, verified `.tmp` + atomic replace so a bad save cannot destroy the previous session.
+  it, open a session without decoding a 1.19 GB FL stack nobody looked at, real incremental writes (which
+  also subsume the hand-rolled copy-forward writer). Preserve what the current writer gets right —
+  copy-forward by content hash, `STORED` for already-compressed binaries, verified `.tmp` + atomic replace
+  so a bad save cannot destroy the previous session.
 - [ ] **Store per-point spectra as one contiguous `(P, n_wn)` float32 array + an int row→cell index
   (CSR-style), with a thin dict-view accessor for legacy call sites.** *(L · high)*
 - [ ] **Parallelize the per-row arPLS baseline/despike with joblib (already a dependency); vectorize the
