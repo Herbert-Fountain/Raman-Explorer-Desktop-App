@@ -336,6 +336,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Closed the last two dual-review hygiene nits (Herb-authorised).** (a) The three WITec-file
+  reads that used the platform-default encoding (`point_list_cell_ids`, `remaining_point_list_rows`,
+  `_apply_scan_from_path`'s header read) now pass `encoding="latin-1"`, matching the canonical
+  `read_pointlist_result` — so a stray non-ASCII byte can never raise a decode error mid-parse. Behaviour is
+  identical for today's ASCII files (fixture tests unchanged). (b) `.gitignore` now uses the nested
+  `data/* → !data/targeting/ → data/targeting/* → !data/targeting/fixtures/` pattern so new files under the
+  committed fixtures track automatically (a bare `!data/targeting/fixtures/` cannot re-include a path whose
+  parent `data/` is excluded — verified: probe files inside track, other `data/` stays ignored). Suite 793;
+  golden 27; open() 3,311 (flat); subscripts 422 (flat). **All dual-review findings from the acquisition
+  cluster are now resolved.**
+
 - 2026-07-10 — **DELETED the pilot area-scan Explore analysis (Herb-authorised).** `explore_window._parse_scan`
   + the `_build` scan branch (~100 L) + `pointlist_results.parse_area_scan` / `MultiPointScanError` (+ tests)
   removed. This was the ONLY single-spectrum-per-cell component — superseded by banded multi-point results,

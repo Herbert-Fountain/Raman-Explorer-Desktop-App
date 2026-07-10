@@ -166,7 +166,7 @@ def point_list_cell_ids(path) -> set:
     parser — so it too handles ``c{cid}_p{k}`` and legacy ``cell_{nnnn}`` names, skipping blanks."""
     import csv as _csv
     out = set()
-    with open(path) as f:
+    with open(path, encoding="latin-1") as f:      # match read_pointlist_result; any byte decodes
         for row in _csv.reader(f):
             if not row:
                 continue
@@ -192,7 +192,7 @@ def remaining_point_list_rows(path, measured_ids):
     """
     import csv as _csv
     measured = set(int(m) for m in (measured_ids or ()))
-    with open(path) as f:
+    with open(path, encoding="latin-1") as f:      # match read_pointlist_result; any byte decodes
         for row in _csv.reader(f):
             if not row:
                 continue

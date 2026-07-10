@@ -1927,3 +1927,27 @@ Zero dangling refs. Suite 796→793; golden 27; subscripts 437→422; open() 3,3
   tests only.
 - **NEXT:** resume open() decomposition (FL chain: `_fl_lut`, `_make_overview`, then `_apply_fl_loaded`/
   `_restore_fl`), or the two hygiene nits.
+
+## 2026-07-10 — Closed the two dual-review hygiene nits (encoding + gitignore)
+
+**Landed:** `encoding="latin-1"` on the 3 default-encoding WITec reads; `.gitignore` nested-negation so the
+fixtures track. Hygiene only; no science change. Suite 793; golden 27; open() 3,311 (flat); subscripts 422.
+
+**Struggles / surprises:**
+- **The obvious gitignore negation is silently broken.** `data/` + `!data/targeting/fixtures/` does NOT
+  re-include the fixtures — git can't re-include a path whose PARENT dir is excluded. Verified with a probe
+  file (still ignored). The working pattern un-ignores each level: `data/* → !data/targeting/ →
+  data/targeting/* → !data/targeting/fixtures/`. Re-verified: probe inside fixtures/ tracks; data/other.csv
+  and data/subdir/x.csv stay ignored. **Test a gitignore rule, don't assume it works.**
+- Encoding change is behaviour-identical for ASCII (all current WITec files); the fixture tests read the
+  fixture through the changed helpers and pass unchanged. Golden unaffected (the 3 reads aren't on the
+  session-load path).
+
+**Risks / left open:**
+- Acquisition cluster fully resolved (fixture + 3 parse fixes + pilot deletion + these 2 nits, all reviewed).
+- Coverage overlay + scan_path retained after the pilot deletion — flagged to Herb as a possible further
+  removal (awaiting his call).
+- Coverage-golden P3 item (drive scan-load with the fixture) still unbuilt; scan-coverage guarded by unit
+  tests only.
+- **NEXT:** resume open() decomposition — FL chain leaves `_fl_lut` (lift `_FL_COLORS` to module scope; `_np`
+  is an in-method import), `_make_overview`, then `_apply_fl_loaded`/`_restore_fl`.

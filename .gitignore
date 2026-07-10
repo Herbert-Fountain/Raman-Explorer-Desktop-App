@@ -7,7 +7,13 @@
 
 # --- Raw scientific data (large; back up separately) ---
 Single Cell Area Scan */
-data/
+# Ignore data/ CONTENTS, but re-include the small committed test fixtures (real WITec data,
+# downsampled) the suite needs. Git can't re-include a path whose parent dir is excluded, so each
+# level to the exception is un-ignored explicitly rather than using a bare `data/`.
+/data/*
+!/data/targeting/
+/data/targeting/*
+!/data/targeting/fixtures/
 reports/
 output/
 

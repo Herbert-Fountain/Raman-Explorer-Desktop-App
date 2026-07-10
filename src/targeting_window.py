@@ -7484,7 +7484,7 @@ class TargetingWindow:
             # regex — this app exports `c{id}_p{k}` names, so the old inline pattern
             # found zero cells on a real WITec scan and the coverage view silently failed.
             try:
-                with open(path) as f:
+                with open(path, encoding="latin-1") as f:   # match read_pointlist_result; any byte decodes
                     header = f.readline()
             except Exception as exc:
                 self._log(f"ERROR reading scan file: {exc}", color="red")
