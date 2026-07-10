@@ -2024,6 +2024,66 @@ class TargetingWindow:
             _acb()
 
 
+    def _sessions_dir(self):
+        """Dedicated folder where session bundles are saved / opened from.
+        Created on demand. Lives under the project's data/targeting tree."""
+        import os as _os
+        d = _os.path.join(str(self._root), "data", "targeting", "sessions")
+        _os.makedirs(d, exist_ok=True)
+        return d
+
+
+    def _write_session_zip(self, data):
+        """Thin delegator to session_io.write_session_zip (roadmap E6)."""
+        import session_io as _sio
+        return _sio.write_session_zip(data)
+
+    def _show_loading(self, msg):
+        """Show a small modal busy dialog so a long load reads as 'working',
+        not 'frozen'. Best-effort: if the dialog can't be created, the load
+        still proceeds (just without the indicator)."""
+        try:
+            # Both imports stay INSIDE the guard: `Qt` used to come from open()'s scope, and
+            # hoisting it above the try would let an import failure escape a function whose
+            # whole contract is that a missing indicator never blocks the load.
+            from qtpy.QtCore import Qt
+            from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
+            dlg = self._state.get("_load_dlg")
+            if dlg is None:
+                # Parent to the MAIN WINDOW, not this tab's `central`. The
+                # Targeting and Explore panels are swapped in/out of the main
+                # window's central area (_show_central_override →
+                # takeCentralWidget reparents the inactive one to None, i.e. a
+                # hidden top-level with stale geometry). Parenting the busy
+                # dialog to `central` made it appear in a different position
+                # when saving from Explore (Targeting central hidden/detached)
+                # vs from Targeting (central visible). The main window is
+                # always visible, so the dialog now centers identically
+                # regardless of which tab triggered the save/load.
+                try:
+                    _dlg_parent = self._viewer.window._qt_window
+                except Exception:
+                    _dlg_parent = self._central
+                dlg = QProgressDialog(msg, None, 0, 0, _dlg_parent)  # 0,0 = busy
+                dlg.setWindowTitle("Loading")
+                dlg.setCancelButton(None)
+                dlg.setMinimumDuration(0)
+                dlg.setAutoClose(False)
+                dlg.setAutoReset(False)
+                try:
+                    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+                except Exception:
+                    _logger.debug("progress dialog application-modality not set", exc_info=True)
+                import napari_explorer as _ne_cap
+                _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+                self._state["_load_dlg"] = dlg
+            dlg.setLabelText(msg)
+            dlg.show(); dlg.raise_()
+            _QApp.processEvents()        # paint it before the worker starts
+        except Exception as _e:
+            print(f"[loading] indicator skipped: {_e}", flush=True)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2635,7 +2695,7 @@ class TargetingWindow:
                                                           band_tol_spin.value())))
                     band_tol_spin.blockSignals(False)
                 return
-            _show_loading("Computing focal bands …")
+            self._show_loading("Computing focal bands …")
             try:
                 ok, note = self._compute_band_plan()
                 lbl_fb_status.setText(note if ok else ("⚠ " + note))
@@ -2651,7 +2711,7 @@ class TargetingWindow:
             if not chk_show_bands.isChecked():
                 self._refresh_band_overlay()      # just hides the item; cheap
                 return
-            _show_loading("Rendering focal bands …")   # rebuilds the grid
+            self._show_loading("Rendering focal bands …")   # rebuilds the grid
             try:
                 self._refresh_band_overlay()
             finally:
@@ -3463,7 +3523,7 @@ class TargetingWindow:
                     _sample_pts_item.setData([], [])
                     return
                 try:
-                    _show_loading(f"Placing {_n} points/cell over "
+                    self._show_loading(f"Placing {_n} points/cell over "
                                   f"{len(_cells)} cells…")
                 except Exception:
                     _logger.debug("sample-points loading indicator display skipped", exc_info=True)
@@ -4268,7 +4328,7 @@ class TargetingWindow:
             bf_hw = _state["bf_img"].shape[:2]
             rot = _state["fl"]["rot"]
             _state["_fl_loading"] = True
-            _show_loading(f"Loading {_os.path.basename(str(path))} …")
+            self._show_loading(f"Loading {_os.path.basename(str(path))} …")
             def _on_done(res):
                 _state["_fl_loading"] = False
                 self._hide_loading()
@@ -4307,7 +4367,7 @@ class TargetingWindow:
             # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
             # worker thread behind the busy dialog so the window stays responsive.
             _state["_fl_rotating"] = True
-            _show_loading("Rotating fluorescence 90° …")
+            self._show_loading("Rotating fluorescence 90° …")
             def _on_done(res):
                 _state["_fl_rotating"] = False
                 self._hide_loading()
@@ -4356,7 +4416,7 @@ class TargetingWindow:
             labels = _state.get("labels")
             cmask = (labels > 0) if labels is not None else None
             _state["_readouts_running"] = True
-            _show_loading("Computing per-cell readouts …")
+            self._show_loading("Computing per-cell readouts …")
             try:
                 for idx, name in chans:
                     img = stack[idx]
@@ -4737,47 +4797,6 @@ class TargetingWindow:
         _update_corner_ui()
 
         # ---- Loading indicator (busy dialog) --------------------------------
-        def _show_loading(msg):
-            """Show a small modal busy dialog so a long load reads as 'working',
-            not 'frozen'. Best-effort: if the dialog can't be created, the load
-            still proceeds (just without the indicator)."""
-            try:
-                from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
-                dlg = _state.get("_load_dlg")
-                if dlg is None:
-                    # Parent to the MAIN WINDOW, not this tab's `central`. The
-                    # Targeting and Explore panels are swapped in/out of the main
-                    # window's central area (_show_central_override →
-                    # takeCentralWidget reparents the inactive one to None, i.e. a
-                    # hidden top-level with stale geometry). Parenting the busy
-                    # dialog to `central` made it appear in a different position
-                    # when saving from Explore (Targeting central hidden/detached)
-                    # vs from Targeting (central visible). The main window is
-                    # always visible, so the dialog now centers identically
-                    # regardless of which tab triggered the save/load.
-                    try:
-                        _dlg_parent = viewer.window._qt_window
-                    except Exception:
-                        _dlg_parent = central
-                    dlg = QProgressDialog(msg, None, 0, 0, _dlg_parent)  # 0,0 = busy
-                    dlg.setWindowTitle("Loading")
-                    dlg.setCancelButton(None)
-                    dlg.setMinimumDuration(0)
-                    dlg.setAutoClose(False)
-                    dlg.setAutoReset(False)
-                    try:
-                        dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
-                    except Exception:
-                        _logger.debug("progress dialog application-modality not set", exc_info=True)
-                    import napari_explorer as _ne_cap
-                    _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
-                    _state["_load_dlg"] = dlg
-                dlg.setLabelText(msg)
-                dlg.show(); dlg.raise_()
-                _QApp.processEvents()        # paint it before the worker starts
-            except Exception as _e:
-                print(f"[loading] indicator skipped: {_e}", flush=True)
-
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
         def _read_bf_arrays(path):
             """Heavy, Qt-free half of a BF load: read the file, make a float32
@@ -4905,7 +4924,7 @@ class TargetingWindow:
                 return
             import os as _os, threading
             _state["_bf_loading"] = True
-            _show_loading(f"Loading {_os.path.basename(path)} …")
+            self._show_loading(f"Loading {_os.path.basename(path)} …")
             def _on_done(res):
                 _state["_bf_loading"] = False
                 self._hide_loading()
@@ -5484,19 +5503,8 @@ class TargetingWindow:
         # style (mirrors data/interim/<map_id>/), zipped for easy sharing.
         _SESSION_SCHEMA_VERSION = 3   # v3 adds the FL image + display settings
 
-        def _sessions_dir():
-            """Dedicated folder where session bundles are saved / opened from.
-            Created on demand. Lives under the project's data/targeting tree."""
-            import os as _os
-            d = _os.path.join(str(root), "data", "targeting", "sessions")
-            _os.makedirs(d, exist_ok=True)
-            return d
-
         import session_io as _sio
 
-        def _write_session_zip(data):
-            """Thin delegator to session_io.write_session_zip (roadmap E6)."""
-            return _sio.write_session_zip(data)
         def _save_session():
             import json as _json, os as _os, io as _io, datetime as _dt
 
@@ -5518,7 +5526,7 @@ class TargetingWindow:
             # suggested filename based on the BF image.
             _stem = _os.path.splitext(
                 _state.get("bf_orig_name") or _os.path.basename(bf_path))[0]
-            _default = _os.path.join(_sessions_dir(), f"{_stem or 'session'}.zip")
+            _default = _os.path.join(self._sessions_dir(), f"{_stem or 'session'}.zip")
             path, _ = QFileDialog.getSaveFileName(
                 central, "Save session", _default,
                 "Session bundle (*.zip)"
@@ -5758,7 +5766,7 @@ class TargetingWindow:
 
             # ---- Write the zip on a worker thread behind the busy dialog ------
             _state["_saving"] = True
-            _show_loading(f"Saving {_os.path.basename(path)} …")
+            self._show_loading(f"Saving {_os.path.basename(path)} …")
             def _on_done(res):
                 _state["_saving"] = False
                 self._hide_loading()
@@ -5770,7 +5778,7 @@ class TargetingWindow:
 
             import qt_worker as _qw
             _state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
-                lambda: _write_session_zip(data), _on_done, name="session-save")
+                lambda: self._write_session_zip(data), _on_done, name="session-save")
 
         def _read_session(path):
             """Thin delegator to session_io.read_session (roadmap E6)."""
@@ -6277,7 +6285,7 @@ class TargetingWindow:
             the busy dialog, then apply on the main thread when ready."""
             import os as _os, threading
             path, _ = QFileDialog.getOpenFileName(
-                central, "Open session", _sessions_dir(),
+                central, "Open session", self._sessions_dir(),
                 "Session bundle (*.zip);;All files (*)"
             )
             if not path:
@@ -6286,7 +6294,7 @@ class TargetingWindow:
                 self._log("A session is already loading — please wait.", color="orange")
                 return
             _state["_restoring"] = True
-            _show_loading(f"Opening {_os.path.basename(path)} …")
+            self._show_loading(f"Opening {_os.path.basename(path)} …")
             def _on_done(res):
                 _state["_restoring"] = False
                 self._hide_loading()
@@ -7312,7 +7320,7 @@ class TargetingWindow:
                 return
             import os as _os
             path, _ = QFileDialog.getOpenFileName(
-                central, "Load Raman scan file", _sessions_dir(),
+                central, "Load Raman scan file", self._sessions_dir(),
                 "Scan / spectra (*.csv *.txt);;All files (*)"
             )
             if path:
@@ -7327,7 +7335,7 @@ class TargetingWindow:
                 return
             path, _ = QFileDialog.getSaveFileName(
                 central, "Export remaining targets",
-                _os.path.join(_sessions_dir(), "remaining_point_list.csv"),
+                _os.path.join(self._sessions_dir(), "remaining_point_list.csv"),
                 "CSV files (*.csv)"
             )
             if not path:

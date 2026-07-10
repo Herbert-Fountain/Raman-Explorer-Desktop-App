@@ -234,6 +234,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.16** (Phase B): converted the three leaf closures of the `_save_session`
+  cluster — `_sessions_dir`, `_write_session_zip`, `_show_loading`. Every widget they read was already an
+  instance attribute, so this was a pure name-rewrite + two in-method imports. One substantive edit: moved
+  `from qtpy.QtCore import Qt` INSIDE `_show_loading`'s `try`, since the converter puts injected imports
+  after the docstring and an import failure must not escape a best-effort progress indicator. All three
+  **AST-proved body-identical** against the pre-conversion file (self._x mapped back to bare names, injected
+  imports dropped, `self` removed, `ast.dump` compared; only docstring reflow differed). The new `self._x`
+  guard got its first real exercise and passed. `open()` 5335→5283; subscripts 437 (unchanged); suite 673
+  passed; golden 16 passed. `_save_session` itself (274 L, 29 promotions, assembles the manifest) is next and
+  needs a before/after byte-identity proof of a written session zip.
+
 - 2026-07-10 — **P0 (partial): the embedding cache could serve a UMAP computed from DIFFERENT spectra.**
   `data_fingerprint` was `md5(shape + spec.tobytes()[:512])` — 128 float32 values, i.e. the leading
   wavenumbers of cell 0 and nothing else, **0.0015% of a real 33.8 MB session**. Any change confined to

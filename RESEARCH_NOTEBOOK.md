@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Targeting window: the three `_save_session` leaves promoted to methods (internal refactor; data unchanged)
+
+**What.** Continued the Phase-B decomposition of `TargetingWindow.open()` by converting the three leaf
+closures the session-save cluster depends on: `_sessions_dir` (the folder session bundles are written to and
+read from), `_write_session_zip` (a three-line delegator to `session_io.write_session_zip`), and
+`_show_loading` (the modal busy dialog shown while a long save/load runs on a worker thread). `open()`
+5,335 → 5,283 lines.
+
+**Why these three first.** `_save_session` itself is a 274-line closure over 29 locals and it assembles the
+session manifest — that is, scientific metadata. It therefore needs a genuine before/after byte-identity
+proof, which is expensive. Its three dependencies carry no scientific logic at all, so they can be landed
+cheaply and independently, shrinking the remaining conversion. `_show_loading` is shared with the *load*
+path too, and its counterpart `_hide_loading` was already a method — converting it restores the pair.
+
+**Methodological decision — nothing about the saved data changes.** No science logic moved. Every widget
+these closures read (`root`, `central`, `viewer`, `_state`) was **already** an instance attribute from
+earlier increments, so the conversion was a pure name rewrite plus two in-method imports. The one
+substantive edit was moving `from qtpy.QtCore import Qt` *inside* `_show_loading`'s `try` block: the
+converter places injected imports after the docstring, which would have let an import failure escape a
+function whose entire contract is that a missing progress indicator never blocks the load.
+
+**Verification.** All three were proved **body-identical at the AST level** against the pre-conversion file:
+each converted method was parsed, its `self._x` accesses mapped back to the original bare names, the injected
+imports removed, `self` dropped from the signature, and the resulting tree compared to the original closure's
+via `ast.dump`. The only residual differences were docstring continuation-line indentation, which necessarily
+changes when a closure at 8 spaces becomes a method at 4. Also: syntax parses; the dangling-globals guard is
+clean; the new `self._x` existence guard passes (its first real exercise — it confirms `self._root`,
+`self._central`, `self._viewer` all exist, which is exactly the class of mistake it was built to catch); grep
+proves zero bare call sites remain, the only surviving mentions of these names being inside comments. Full
+suite 673 passed / 10 skipped; golden 16 passed.
+
+*Verification calibration.* This increment does **not** carry a before/after byte-identity proof of a written
+session zip, and does not need one: the only converted function on the save path is `_write_session_zip`,
+whose entire body is `return _sio.write_session_zip(data)` — it contains no logic, and `session_io` was not
+touched. The real save logic (manifest assembly, artifact list, incremental writer) is untouched. The
+byte-identity proof belongs to the **next** increment, which converts `_save_session` itself; that one does
+assemble the manifest and will be proved against a session zip written before the change, comparing
+per-entry SHA-256 and the manifest with its `created` timestamp excluded.
+
+---
+
 ## 2026-07-10 — The embedding cache could serve a UMAP computed from different spectra (fixed)
 
 **Motivation.** Auditing whether a saved session is self-contained, I found that `read_session` writes the

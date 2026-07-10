@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 5335        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 5283        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -53,7 +53,11 @@ MAX_FN_LINES = 5335        # targeting_window.open() — the god-method being de
                            # 5 closures incl. a 3-CYCLE broken by a forward self.-rewrite; +4 widget
                            # promotions); 5330→5335 (+5: the session-scratch commit call + its note in
                            # _apply_session — a necessary leak bugfix, not regrowth; same class as the
-                           # +6 capture-offscreen guards above). Net: 7279→5335.
+                           # +6 capture-offscreen guards above); 5335→5283 (B2.16: converted the three
+                           # _save_session LEAVES — _sessions_dir / _write_session_zip / _show_loading;
+                           # all promotions already existed [self._root/_central/_viewer/_state], so this
+                           # was pure name-rewrite + in-method imports; AST-proved body-identical).
+                           # Net: 7279→5283.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

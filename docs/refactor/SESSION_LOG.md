@@ -322,3 +322,39 @@ extract-to-decode and read-back-to-re-embed, hence the `delete=False` extracts a
 lifetime machinery. Chunk-level incremental writes would also subsume the hand-rolled copy-forward writer.
 
 Also written to durable memory (`project_session_format_zarr.md`) so the question is not re-opened.
+
+## 2026-07-10 — B2.16: the three `_save_session` leaves → methods
+
+**Landed:** `_sessions_dir`, `_write_session_zip`, `_show_loading` converted. `open()` 5335→5283;
+subscripts 437 (unchanged); suite 673 passed / 10 skipped; golden 16 passed.
+
+**Struggles / surprises:**
+- **Every promotion already existed.** `symtable` said the free vars were `root`, `_sio`, `Qt`, `_state`,
+  `central`, `viewer` — and `self._root` / `self._central` / `self._viewer` / `self._state` were all already
+  attributes from earlier increments. So the whole cluster was a name rewrite + two in-method imports. Check
+  the existing `self._x` set BEFORE assuming a promotion is needed; depgraph's "29 promotions" counts
+  non-closure locals, not locals that still need promoting.
+- **The converter's import injection has a subtle failure mode.** It places injected imports after the
+  docstring, i.e. OUTSIDE any guard. `_show_loading` is documented "best-effort: if the dialog can't be
+  created, the load still proceeds", and its whole body sits in `try/except Exception`. Hoisting
+  `from qtpy.QtCore import Qt` above that try would let an ImportError escape and abort the load. Moved it
+  inside, next to the existing QtWidgets import. **Eyeball where injected imports land relative to guards.**
+- `_hide_loading` was already a method while `_show_loading` was still a closure — a pre-existing asymmetry,
+  now fixed. Worth scanning for more of these pairs.
+- Body-identity was proved by AST, not by eyeball: map `self._x` back to bare names, drop injected imports
+  and `self`, compare `ast.dump`. First diff run showed 2/3 "different" — purely docstring continuation-line
+  indentation, which MUST change when a closure at 8 spaces becomes a method at 4. Normalizing docstring
+  whitespace gave 3/3 identical. Keep this checker; it is cheap and far stronger than reading the dry-run.
+- The only surviving bare mentions of the three names are inside **comments** (lines 2683, 5760) — correct,
+  since the converter is tokenize-based and never touches comments or string literals.
+
+**Risks / left open:**
+- `_show_loading` still contains a bare `print(f"[loading] indicator skipped: ...")`. Body-identity was the
+  priority, so it was NOT changed here. Same family as the `embedding_cache` prints — the ticked
+  "adopt app_logging" P0 covered ~95 sites in four modules but its claim that *every* silent path is now
+  loud is too strong. Follow-up.
+- **NEXT INCREMENT — B2.17: `_save_session` itself** (274 L, top of depgraph). It assembles the session
+  manifest = scientific metadata, so STEP-3 requires a before/after byte-identity proof. Note the zip is NOT
+  byte-comparable directly (zipfile stores mtimes, and `manifest["created"]` is a timestamp): compare the
+  **set of entry names + per-entry SHA-256**, and the manifest JSON with `created` removed. Then add a
+  permanent `gui_capture.py` `save_session` scenario + golden fingerprint.
