@@ -3598,6 +3598,213 @@ class TargetingWindow:
             _logger.debug("applying view rotation failed", exc_info=True)
 
 
+    def _restore_display(self, bundle, manifest, names, path):
+        import numpy as _np
+        import os as _os
+        # 15. Display settings
+        _disp = manifest.get("display") or {}
+        # Rehydrate the banded analysis source from its merged npz (if it still
+        # exists on disk), so reopening a session restores the Raman analysis
+        # instead of silently falling back to the empty cell/FL dot plot. The
+        # actual art build happens on Explore entry (labels are restored by then).
+        _gsr = _disp.get("group_stats_result")
+        if _gsr:                              # restore the saved statistical result
+            self._state["group_stats_result"] = _gsr
+        _ar = _disp.get("ask_results")
+        if _ar:                               # restore saved Ask-tab Compare records
+            self._state["ask_results"] = list(_ar)
+        # Absence of band results must read as absence: clear any carryover from
+        # a previously-open session BEFORE rehydrating this one, so opening a
+        # session without Raman never leaves a prior session's spectra in _state.
+        self._state["band_results"] = None
+        self._state["band_results_npz"] = None
+        self._state["band_results_token"] = None
+        # Prefer the copy BUNDLED in the session zip (self-contained); fall back
+        # to the external npz path only for OLD sessions saved before bundling.
+        # The token must be SESSION-unique (like the live-load token, which uses
+        # paths+mtimes): a bare "restored:{n_cells}" token would collide across
+        # two sessions with the same cell count, so _maybe_autobuild would skip
+        # the Explore rebuild and show the previous session's stale spectra.
+        _res_r = None; _br_tok = None
+        _brb = bundle.get("band_results_npz_path")
+        if _brb and _os.path.exists(_brb):
+            try:
+                import pointlist_results as _plr_r
+                _res_r = _plr_r.read_merged_npz(_brb)
+                _eh = (manifest.get("entry_hashes") or {}).get(
+                    "band_results.npz", "")
+                _br_tok = (f"bandresults:bundle:{bundle.get('path')}:"
+                           f"{_eh}:{_res_r.spectra.shape[0]}")
+            except Exception as _bre:
+                print(f"[session] bundled band-results rehydrate skipped: "
+                      f"{_bre}", flush=True)
+        if _res_r is None:
+            _brn = _disp.get("band_results_npz")
+            if _brn and _os.path.exists(_brn):
+                try:
+                    import pointlist_results as _plr_r
+                    _res_r = _plr_r.read_merged_npz(_brn)
+                    self._state["band_results_npz"] = _brn
+                    try:
+                        _mt = _os.path.getmtime(_brn)
+                    except Exception:
+                        _mt = 0
+                    _br_tok = (f"bandresults:external:{_brn}:{_mt:.0f}:"
+                               f"{_res_r.spectra.shape[0]}")
+                except Exception as _bre:
+                    print(f"[session] external band-results rehydrate skipped: "
+                          f"{_bre}", flush=True)
+        if _res_r is not None:
+            self._state["band_results"] = _res_r
+            self._state["band_results_token"] = _br_tok
+            self._state["acquired_points_disp"] = None   # restored points → recompute
+            try:
+                self._refresh_nucleus_points()
+            except Exception:
+                _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
+        # Sample-point preview cache: repopulate ONLY if the persisted geometry
+        # still matches the loaded segmentation (deserialize guards by signature
+        # and returns {} on absence / mismatch / malformed data → lazy recompute,
+        # never wrong points). mosaic_cells was set + the cache cleared in step 10.
+        try:
+            import sample_pts_cache as _spc_r
+            self._state["sample_pts_cache"] = _spc_r.deserialize(
+                _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"))
+        except Exception as _spce:
+            print(f"[session] sample-pts cache restore skipped: {_spce}",
+                  flush=True)
+        if _disp:
+            try:
+                _bcv = _disp.get("bc") or {}
+                self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
+                self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
+                _cix = self._fl_color_combo.findText(_disp.get("fl_color", "blue"))
+                if _cix >= 0:
+                    self._fl_color_combo.setCurrentIndex(_cix)
+                self._sld_fl_opacity.setValue(int(_disp.get("fl_opacity", 70)))
+                self._tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
+                if self._tgl_fl.isEnabled():
+                    self._tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
+                # Flat-field setting — block signals so restoring it doesn't
+                # kick off a recompute (the readouts already came back from
+                # mosaic_cells.csv).
+                _ffi = self._ff_method_combo.findData(
+                    _disp.get("flatfield_method", "local"))
+                self._ff_method_combo.blockSignals(True)
+                if _ffi >= 0:
+                    self._ff_method_combo.setCurrentIndex(_ffi)
+                self._ff_method_combo.blockSignals(False)
+                self._chk_flatfield.blockSignals(True)
+                self._chk_flatfield.setChecked(bool(_disp.get("flatfield", False)))
+                self._chk_flatfield.blockSignals(False)
+                # View mirroring + bg-subtract (display-only) via typed DisplayState:
+                # one place for the view_rot % 360 + bool normalization.
+                import app_state as _app_state
+                _disp_state = _app_state.DisplayState.from_dict(_disp)
+                _fh = _disp_state.view_flip_h
+                _fv = _disp_state.view_flip_v
+                self._state["view_flip_h"] = _fh
+                self._state["view_flip_v"] = _fv
+                for _b, _v in ((self._btn_flip_h, _fh), (self._btn_flip_v, _fv)):
+                    _b.blockSignals(True); _b.setChecked(_v)
+                    _b.blockSignals(False)
+                self._apply_view_flip()
+                self._state["view_rot"] = _disp_state.view_rot
+                self._apply_view_rot()
+                # Background-subtraction toggle — restored into _state before the
+                # Explore autobuild, which applies it via the build signature.
+                self._state["subtract_background"] = _disp_state.subtract_background
+                self._on_bc_target_changed()
+                self._apply_bc()
+                self._on_toggle_layers()
+            except Exception as _de:
+                print(f"[session] display restore skipped: {_de}", flush=True)
+
+        # Focal Z-banding: bring the bands + overlay back automatically (no
+        # manual "Compute bands"). The plan holds a fitted surface that can't be
+        # serialised, but it is deterministic from the restored landmark Z +
+        # cells + tolerance, so we recompute it (fast) and restore the toggle.
+        try:
+            _tol = _disp.get("focal_band_tolerance_um")
+            if _tol is not None:
+                self._band_tol_spin.blockSignals(True)
+                self._band_tol_spin.setValue(float(_tol))
+                self._band_tol_spin.blockSignals(False)
+            # lifecycle + acquisition timeline. Set before the recompute below;
+            # that recompute's layout-change clear is disabled (sig=None) so it
+            # preserves exactly this restored state.
+            self._state["bands_exported"] = set(
+                int(i) for i in _disp.get("bands_exported", []))
+            self._state["bands_collected"] = set(
+                int(i) for i in _disp.get("bands_collected", []))
+            self._state["band_npts"] = {
+                int(k): int(v) for k, v in
+                (_disp.get("band_npts") or {}).items()}
+            self._state["band_timestamps"] = {
+                int(k): v for k, v in
+                (_disp.get("band_timestamps") or {}).items()}
+            # Audit trail of prior band-tracking resets (see save side).
+            self._state["band_audit"] = list(_disp.get("band_audit") or [])
+            _mids = set(int(i) for i in _disp.get("measured_ids", []))
+            if _mids:
+                self._state["measured_ids"] = (
+                    set(self._state.get("measured_ids") or set()) | _mids)
+            if _disp.get("focal_bands_computed"):
+                # None → the layout-change clear inside _compute_band_plan is
+                # skipped, so it can't wipe the lifecycle state restored above.
+                self._state["_band_plan_sig"] = None
+                _ok_b, _note_b = self._compute_band_plan()
+                self._lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
+            self._chk_show_bands.blockSignals(True)
+            self._chk_show_bands.setChecked(bool(_disp.get("show_bands")))
+            self._chk_show_bands.blockSignals(False)
+            self._refresh_band_list()
+            self._refresh_band_overlay()
+        except Exception as _fbe:
+            print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
+
+        # Re-render the GREEN coverage fill for measured cells. measured_ids is
+        # restored above, but the coverage overlay is only drawn live by
+        # _load_band_result / _apply_scan_from_path — neither runs on reopen — so
+        # without this the acquired (measured) cells come back NON-green even
+        # though the data (measured_ids + the bundled band_results) is fully
+        # intact. Mirrors the live coverage draw in _load_band_result.
+        try:
+            _labels_cov = self._state.get("labels")
+            _meas_cov = self._state.get("measured_ids") or set()
+            if _labels_cov is not None and _meas_cov:
+                _bp_cov = self._state.get("band_plan")
+                _present_cov = {int(v) for v in _np.unique(_labels_cov)
+                                if v != 0}
+                _target_cov = (set(int(k) for k in _bp_cov["cell_band"].keys())
+                               if _bp_cov else set())
+                self._show_coverage_image(_labels_cov, _meas_cov, _target_cov,
+                                     _present_cov)
+                self._apply_layer_display()   # show the vector fills per the toggle
+        except Exception as _cove:
+            print(f"[session] coverage redraw skipped: {_cove}", flush=True)
+
+        self._refresh_readouts_indicator()
+        try:
+            self._refresh_fit_accuracy()   # coords set via setText (no signal)
+        except Exception:
+            _logger.debug("refreshing registration fit-accuracy readout failed", exc_info=True)
+        # Refresh the Explore panel to the just-loaded session NOW (if it was
+        # already built — e.g. it's the active view, or was opened earlier this
+        # run). Otherwise a session loaded while sitting in Explore would show
+        # stale data until you left and came back, and the spectral viewer would
+        # not auto-open. autobuild only rebuilds when the token changed (cheap
+        # no-op otherwise); it's absent until Explore is first built, in which
+        # case entering Explore builds it fresh anyway.
+        try:
+            self._explore_source.autobuild()
+        except Exception as _abre:
+            print(f"[session] Explore refresh after load skipped: {_abre}",
+                  flush=True)
+        _res_note = " (incl. Results)" if "results.npz" in names else ""
+        self._log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4154,6 +4361,7 @@ class TargetingWindow:
         btn_compute_bands = QPushButton("Compute bands")
         grp_fb_l.addWidget(btn_compute_bands)
         lbl_fb_status = QLabel("Bands: click “Compute bands”.")
+        self._lbl_fb_status = lbl_fb_status   # Phase-B: read by the _restore_display method
         lbl_fb_status.setWordWrap(True)
         lbl_fb_status.setStyleSheet("font-size: 11px; color: #333;")
         grp_fb_l.addWidget(lbl_fb_status)
@@ -4356,10 +4564,12 @@ class TargetingWindow:
         # stage coordinates are unchanged. (The plot's baseline is invertY=True so
         # the image origin sits top-left; a vertical flip toggles that.)
         btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
+        self._btn_flip_h = btn_flip_h   # Phase-B: read by the _restore_display method
         btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
                               "objective. Display only — does not change recorded "
                               "coordinates.")
         btn_flip_v = QPushButton("⇅ Flip V"); btn_flip_v.setCheckable(True)
+        self._btn_flip_v = btn_flip_v   # Phase-B: read by the _restore_display method
         btn_flip_v.setToolTip("Flip the view top–bottom to match the Raman "
                               "objective. Display only — does not change recorded "
                               "coordinates.")
@@ -6399,211 +6609,6 @@ class TargetingWindow:
                 except Exception as _fe:
                     print(f"[session] FL image apply skipped: {_fe}", flush=True)
 
-        def _restore_display(bundle, manifest, names, path):
-            import os as _os
-            # 15. Display settings
-            _disp = manifest.get("display") or {}
-            # Rehydrate the banded analysis source from its merged npz (if it still
-            # exists on disk), so reopening a session restores the Raman analysis
-            # instead of silently falling back to the empty cell/FL dot plot. The
-            # actual art build happens on Explore entry (labels are restored by then).
-            _gsr = _disp.get("group_stats_result")
-            if _gsr:                              # restore the saved statistical result
-                _state["group_stats_result"] = _gsr
-            _ar = _disp.get("ask_results")
-            if _ar:                               # restore saved Ask-tab Compare records
-                _state["ask_results"] = list(_ar)
-            # Absence of band results must read as absence: clear any carryover from
-            # a previously-open session BEFORE rehydrating this one, so opening a
-            # session without Raman never leaves a prior session's spectra in _state.
-            _state["band_results"] = None
-            _state["band_results_npz"] = None
-            _state["band_results_token"] = None
-            # Prefer the copy BUNDLED in the session zip (self-contained); fall back
-            # to the external npz path only for OLD sessions saved before bundling.
-            # The token must be SESSION-unique (like the live-load token, which uses
-            # paths+mtimes): a bare "restored:{n_cells}" token would collide across
-            # two sessions with the same cell count, so _maybe_autobuild would skip
-            # the Explore rebuild and show the previous session's stale spectra.
-            _res_r = None; _br_tok = None
-            _brb = bundle.get("band_results_npz_path")
-            if _brb and _os.path.exists(_brb):
-                try:
-                    import pointlist_results as _plr_r
-                    _res_r = _plr_r.read_merged_npz(_brb)
-                    _eh = (manifest.get("entry_hashes") or {}).get(
-                        "band_results.npz", "")
-                    _br_tok = (f"bandresults:bundle:{bundle.get('path')}:"
-                               f"{_eh}:{_res_r.spectra.shape[0]}")
-                except Exception as _bre:
-                    print(f"[session] bundled band-results rehydrate skipped: "
-                          f"{_bre}", flush=True)
-            if _res_r is None:
-                _brn = _disp.get("band_results_npz")
-                if _brn and _os.path.exists(_brn):
-                    try:
-                        import pointlist_results as _plr_r
-                        _res_r = _plr_r.read_merged_npz(_brn)
-                        _state["band_results_npz"] = _brn
-                        try:
-                            _mt = _os.path.getmtime(_brn)
-                        except Exception:
-                            _mt = 0
-                        _br_tok = (f"bandresults:external:{_brn}:{_mt:.0f}:"
-                                   f"{_res_r.spectra.shape[0]}")
-                    except Exception as _bre:
-                        print(f"[session] external band-results rehydrate skipped: "
-                              f"{_bre}", flush=True)
-            if _res_r is not None:
-                _state["band_results"] = _res_r
-                _state["band_results_token"] = _br_tok
-                _state["acquired_points_disp"] = None   # restored points → recompute
-                try:
-                    self._refresh_nucleus_points()
-                except Exception:
-                    _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
-            # Sample-point preview cache: repopulate ONLY if the persisted geometry
-            # still matches the loaded segmentation (deserialize guards by signature
-            # and returns {} on absence / mismatch / malformed data → lazy recompute,
-            # never wrong points). mosaic_cells was set + the cache cleared in step 10.
-            try:
-                import sample_pts_cache as _spc_r
-                _state["sample_pts_cache"] = _spc_r.deserialize(
-                    _disp.get("sample_pts_cache"), _state.get("mosaic_cells"))
-            except Exception as _spce:
-                print(f"[session] sample-pts cache restore skipped: {_spce}",
-                      flush=True)
-            if _disp:
-                try:
-                    _bcv = _disp.get("bc") or {}
-                    _bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
-                    _bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
-                    _cix = fl_color_combo.findText(_disp.get("fl_color", "blue"))
-                    if _cix >= 0:
-                        fl_color_combo.setCurrentIndex(_cix)
-                    sld_fl_opacity.setValue(int(_disp.get("fl_opacity", 70)))
-                    tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
-                    if tgl_fl.isEnabled():
-                        tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
-                    # Flat-field setting — block signals so restoring it doesn't
-                    # kick off a recompute (the readouts already came back from
-                    # mosaic_cells.csv).
-                    _ffi = ff_method_combo.findData(
-                        _disp.get("flatfield_method", "local"))
-                    ff_method_combo.blockSignals(True)
-                    if _ffi >= 0:
-                        ff_method_combo.setCurrentIndex(_ffi)
-                    ff_method_combo.blockSignals(False)
-                    chk_flatfield.blockSignals(True)
-                    chk_flatfield.setChecked(bool(_disp.get("flatfield", False)))
-                    chk_flatfield.blockSignals(False)
-                    # View mirroring + bg-subtract (display-only) via typed DisplayState:
-                    # one place for the view_rot % 360 + bool normalization.
-                    import app_state as _app_state
-                    _disp_state = _app_state.DisplayState.from_dict(_disp)
-                    _fh = _disp_state.view_flip_h
-                    _fv = _disp_state.view_flip_v
-                    _state["view_flip_h"] = _fh
-                    _state["view_flip_v"] = _fv
-                    for _b, _v in ((btn_flip_h, _fh), (btn_flip_v, _fv)):
-                        _b.blockSignals(True); _b.setChecked(_v)
-                        _b.blockSignals(False)
-                    self._apply_view_flip()
-                    _state["view_rot"] = _disp_state.view_rot
-                    self._apply_view_rot()
-                    # Background-subtraction toggle — restored into _state before the
-                    # Explore autobuild, which applies it via the build signature.
-                    _state["subtract_background"] = _disp_state.subtract_background
-                    self._on_bc_target_changed()
-                    self._apply_bc()
-                    self._on_toggle_layers()
-                except Exception as _de:
-                    print(f"[session] display restore skipped: {_de}", flush=True)
-
-            # Focal Z-banding: bring the bands + overlay back automatically (no
-            # manual "Compute bands"). The plan holds a fitted surface that can't be
-            # serialised, but it is deterministic from the restored landmark Z +
-            # cells + tolerance, so we recompute it (fast) and restore the toggle.
-            try:
-                _tol = _disp.get("focal_band_tolerance_um")
-                if _tol is not None:
-                    band_tol_spin.blockSignals(True)
-                    band_tol_spin.setValue(float(_tol))
-                    band_tol_spin.blockSignals(False)
-                # lifecycle + acquisition timeline. Set before the recompute below;
-                # that recompute's layout-change clear is disabled (sig=None) so it
-                # preserves exactly this restored state.
-                _state["bands_exported"] = set(
-                    int(i) for i in _disp.get("bands_exported", []))
-                _state["bands_collected"] = set(
-                    int(i) for i in _disp.get("bands_collected", []))
-                _state["band_npts"] = {
-                    int(k): int(v) for k, v in
-                    (_disp.get("band_npts") or {}).items()}
-                _state["band_timestamps"] = {
-                    int(k): v for k, v in
-                    (_disp.get("band_timestamps") or {}).items()}
-                # Audit trail of prior band-tracking resets (see save side).
-                _state["band_audit"] = list(_disp.get("band_audit") or [])
-                _mids = set(int(i) for i in _disp.get("measured_ids", []))
-                if _mids:
-                    _state["measured_ids"] = (
-                        set(_state.get("measured_ids") or set()) | _mids)
-                if _disp.get("focal_bands_computed"):
-                    # None → the layout-change clear inside _compute_band_plan is
-                    # skipped, so it can't wipe the lifecycle state restored above.
-                    _state["_band_plan_sig"] = None
-                    _ok_b, _note_b = self._compute_band_plan()
-                    lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
-                chk_show_bands.blockSignals(True)
-                chk_show_bands.setChecked(bool(_disp.get("show_bands")))
-                chk_show_bands.blockSignals(False)
-                self._refresh_band_list()
-                self._refresh_band_overlay()
-            except Exception as _fbe:
-                print(f"[session] focal-band restore skipped: {_fbe}", flush=True)
-
-            # Re-render the GREEN coverage fill for measured cells. measured_ids is
-            # restored above, but the coverage overlay is only drawn live by
-            # _load_band_result / _apply_scan_from_path — neither runs on reopen — so
-            # without this the acquired (measured) cells come back NON-green even
-            # though the data (measured_ids + the bundled band_results) is fully
-            # intact. Mirrors the live coverage draw in _load_band_result.
-            try:
-                _labels_cov = _state.get("labels")
-                _meas_cov = _state.get("measured_ids") or set()
-                if _labels_cov is not None and _meas_cov:
-                    _bp_cov = _state.get("band_plan")
-                    _present_cov = {int(v) for v in _np.unique(_labels_cov)
-                                    if v != 0}
-                    _target_cov = (set(int(k) for k in _bp_cov["cell_band"].keys())
-                                   if _bp_cov else set())
-                    self._show_coverage_image(_labels_cov, _meas_cov, _target_cov,
-                                         _present_cov)
-                    self._apply_layer_display()   # show the vector fills per the toggle
-            except Exception as _cove:
-                print(f"[session] coverage redraw skipped: {_cove}", flush=True)
-
-            self._refresh_readouts_indicator()
-            try:
-                self._refresh_fit_accuracy()   # coords set via setText (no signal)
-            except Exception:
-                _logger.debug("refreshing registration fit-accuracy readout failed", exc_info=True)
-            # Refresh the Explore panel to the just-loaded session NOW (if it was
-            # already built — e.g. it's the active view, or was opened earlier this
-            # run). Otherwise a session loaded while sitting in Explore would show
-            # stale data until you left and came back, and the spectral viewer would
-            # not auto-open. autobuild only rebuilds when the token changed (cheap
-            # no-op otherwise); it's absent until Explore is first built, in which
-            # case entering Explore builds it fresh anyway.
-            try:
-                _explore_source.autobuild()
-            except Exception as _abre:
-                print(f"[session] Explore refresh after load skipped: {_abre}",
-                      flush=True)
-            _res_note = " (incl. Results)" if "results.npz" in names else ""
-            self._log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
-
         def _apply_session(bundle):
             """Main-thread half of a session open: push the decoded bundle into
             the viewer + widgets + state, mirroring the original restore order.
@@ -6635,7 +6640,7 @@ class TargetingWindow:
             _restore_cells(bundle, manifest, names, path)
             _restore_gates_and_overlays(bundle, manifest, names, path)
             _restore_fl(bundle, manifest, names, path)
-            _restore_display(bundle, manifest, names, path)
+            self._restore_display(bundle, manifest, names, path)
 
             # This bundle IS the open session now, so the previous one's extracted images are
             # unreachable and can go. Committing HERE, not at the end of the worker-thread read,

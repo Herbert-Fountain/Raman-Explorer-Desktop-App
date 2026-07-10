@@ -1092,3 +1092,28 @@ golden 27 passed.
 - **NEXT INCREMENT:** `_restore_display` itself (204 L) — the parent, now with all eight leaves converted.
   It reads the session's stored display dict, so a before/after via the pre-blessed static-tour goldens is
   the natural proof.
+
+## 2026-07-10 — B2.34: `_restore_display` — the biggest single drop (3929 → 3727)
+
+**Landed:** `_restore_display` → method; +3 promotions (`btn_flip_h`, `btn_flip_v`, `lbl_fb_status`);
+one in-method `import numpy as _np`. `open()` 3929→**3727**; subscripts 437; suite 690 passed / 10 skipped;
+golden 27 passed.
+
+**Struggles / surprises:**
+- Reused B2.32's technique: this method's ENTIRE observable output is the restored display, which the
+  static-tour image + tree goldens pin — and those were blessed long before this change. Running them
+  unblessed against the converted code is a genuine before/after, no worktree needed.
+- Reused B2.33's `ATTRS` map discipline: 10 of the 14 free vars were ALREADY instance attributes and still
+  had to be rewritten. Building the rewrite map from *free vars that are attributes*, not from *names needing
+  promotion*, is now the standard step. Zero guard failures.
+- Mutation: drop the restored `view_flip_h` (this session has the mirror ON). Structural guards green; the
+  **image** golden fails. The **tree** golden does NOT — it records a QPushButton's `text`, not its
+  `checked` state. Worth knowing: for toggle-state regressions the image golden is the only guard.
+
+**Risks / left open:**
+- `_restore_display` is one of `_apply_session`'s steps; `_apply_session` (now ~700 L) is the largest
+  remaining closure and is next by depgraph, but it is mostly a sequence of `_restore_*` calls, so its own
+  leaves (`_restore_gates_and_overlays`, `_restore_cells`, `_restore_fl`, …) are the real work.
+- **NEXT INCREMENT:** depgraph → expect `_restore_gates_and_overlays` (183 L, 7 closures). It restores FL
+  GATES, which decide which cells are acquired — treat as science: check whether the `save_session` /
+  `compute_bands` goldens already pin the restored gate state before assuming the render covers it.

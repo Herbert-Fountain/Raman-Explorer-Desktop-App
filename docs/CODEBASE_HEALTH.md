@@ -292,6 +292,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.34** (Phase B): converted `_restore_display` (204 L) — the session-restore
+  step that pushes the stored display dict (B/C per layer, FL colour + opacity, view flip/rotate, layer
+  visibility, band overlay, flat-field settings) back onto the widgets and plot items. +3 promotions
+  (`btn_flip_h`, `btn_flip_v`, `lbl_fb_status`). `[body-identity PROVED]`. **`open()` 3929 → 3727 — the
+  largest single drop of the whole decomposition** (7,279 → 3,727 since the audit). Proof: the static-tour
+  image + tree goldens are exactly this method's output and were blessed long before the change, so running
+  them unblessed is a genuine before/after. Mutation-proved: dropping the restored horizontal mirror
+  (`view_flip_h`, which this session has set) leaves both structural guards green and fails the image golden.
+  Noted: the tree golden records a button's TEXT, not its checked state, so it did not catch it — only the
+  image did. Subscripts 437; suite 690 passed; golden 27 passed.
+
 - 2026-07-10 — **Decomposition B2.33** (Phase B): converted the eight DISPLAY leaves of `_restore_display` —
   `_bc_target`, `_levels_for`, `_apply_levels`, `_apply_bc`, `_on_bc_target_changed`, `_on_toggle_layers`,
   `_apply_view_flip`, `_apply_view_rot`; +4 promotions. All `[body-identity PROVED]`. Applied the B2.31
