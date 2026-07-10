@@ -336,6 +336,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.45: `_make_overview` (display downsample) → method.** FL-chain leaf. Pure helper (strided
+  display-only downsample of a big mosaic; full-res array untouched, still drives analysis). Only free name
+  `_np` → in-method numpy import; no state/widgets. `[body-identity PROVED]`; 2 call sites rewired. `open()`
+  3,302→3,292; MAX_FN_LINES 3303→3294; subscripts 422 (flat). Suite 793; golden 27.
+
 - 2026-07-10 — **B2.44: `_fl_lut` (FL colour-LUT builder) → method; `_FL_COLORS` lifted to module scope.** FL
   chain leaf. Per STEP-2, `_FL_COLORS` (a pure name→RGB colour map, used at 2 sites) was LIFTED to module
   scope (beside `_EXCL_PURPLE`/`_REGION_GREY`), not promoted to self; `_np` became an in-method numpy import.

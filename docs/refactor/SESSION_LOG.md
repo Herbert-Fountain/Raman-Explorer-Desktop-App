@@ -1972,3 +1972,24 @@ PROVED]`; 3 call sites rewired. open() 3,311→3,302; MAX_FN_LINES 3312→3303; 
 - Coverage-overlay removal awaiting Herb's call; coverage-golden P3 item still unbuilt.
 - No dual review pending yet (B2.43/B2.44 are 2 clean body-identity leaves; review after a few more or at the
   cluster boundary).
+
+## 2026-07-10 — B2.45: _make_overview → method (display-only downsample)
+
+**Landed:** `TargetingWindow._make_overview` (was 9 L). `_np` in-method import; no rewrites. `[body-identity
+PROVED]`; 2 call sites rewired. open() 3,302→3,292; MAX_FN_LINES 3303→3294; subscripts 422 (flat). Suite 793;
+golden 27.
+
+**Struggles / surprises:**
+- MAX_FN_LINES off-by: my ast counted 3292, the metrics test counts 3294 (the +N offset varies 1–2, not
+  constant). Set the ceiling to the TEST's number, still a ratchet down. Reminder: ratchet to the guard's
+  own measurement, never a parallel count.
+- Trivial clean leaf (pure numpy downsample, no state/widgets). display-only per its docstring.
+
+**Risks / left open:**
+- **NEXT FL leaves:** `_apply_fl_loaded` (deps `_rebuild_fl_rows`, `_refresh_fl_status`[done], `_show_fl_image`)
+  and `_restore_fl` (deps `_apply_fl_loaded` + `_refresh_fl_status`[done]). `_show_fl_image` now has only
+  `_fl_lut`[done] + `_make_overview`[done] as deps → it's convertible next. Then `_rebuild_fl_rows`, then the
+  parents.
+- Coverage-overlay removal + coverage-golden still awaiting Herb / unbuilt.
+- **DUAL REVIEW:** B2.43/44/45 (FL-chain leaves) + the deletion + the 2 nits form a cluster; review due after
+  1-2 more FL conversions or now. Will run it at the FL-cluster boundary.

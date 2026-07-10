@@ -4279,6 +4279,18 @@ class TargetingWindow:
         return lut
 
 
+    def _make_overview(self, arr, max_side=5000):
+        """A strided, display-only downsample of a big mosaic so the viewer
+        blits a small fixed image instead of re-downsampling hundreds of Mpx
+        on every zoom/pan frame. Returns (overview, downsample_factor, H, W).
+        The full-resolution array is untouched and still drives analysis."""
+        import numpy as _np
+        H, W = int(arr.shape[0]), int(arr.shape[1])
+        ds = max(1, int(_np.ceil(max(H, W) / float(max_side))))
+        ov = _np.ascontiguousarray(arr[::ds, ::ds]) if ds > 1 else arr
+        return ov, ds, H, W
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5968,16 +5980,6 @@ class TargetingWindow:
                 _gate_btn.clicked.connect(
                     (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
 
-        def _make_overview(arr, max_side=5000):
-            """A strided, display-only downsample of a big mosaic so the viewer
-            blits a small fixed image instead of re-downsampling hundreds of Mpx
-            on every zoom/pan frame. Returns (overview, downsample_factor, H, W).
-            The full-resolution array is untouched and still drives analysis."""
-            H, W = int(arr.shape[0]), int(arr.shape[1])
-            ds = max(1, int(_np.ceil(max(H, W) / float(max_side))))
-            ov = _np.ascontiguousarray(arr[::ds, ::ds]) if ds > 1 else arr
-            return ov, ds, H, W
-
         def _show_fl_image():
             """(Re)display the current FL channel as the colorized overlay layer,
             recomputing its percentile base levels and re-applying its B/C."""
@@ -5986,7 +5988,7 @@ class TargetingWindow:
                 return
             img = _np.asarray(stack[0])
             from qtpy.QtCore import QRectF as _QRectF
-            ov, ds, H_full, W_full = _make_overview(img)
+            ov, ds, H_full, W_full = self._make_overview(img)
             lo = float(_np.percentile(ov, 2.0))
             hi = float(_np.percentile(ov, 98.0))
             if hi <= lo:
@@ -6290,7 +6292,7 @@ class TargetingWindow:
                 img = img.mean(axis=-1, dtype=_np.float32)
             else:
                 img = img.astype(_np.float32)
-            ov, ds, H_full, W_full = _make_overview(img)
+            ov, ds, H_full, W_full = self._make_overview(img)
             lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
             hi = float(_np.percentile(ov, 98.0))
             if hi <= lo:
