@@ -1776,6 +1776,102 @@ class TargetingWindow:
         _finish_ok(cells)
 
 
+    def _open_gate_dialog(self, ch_index):
+        """Histogram + one draggable threshold splitting a channel's per-cell
+        readouts into two named groups (e.g. negative/positive), each with
+        exclude/target. Writes _state['fl']['gates'][cid] where cid = the stable
+        channel id (plane index) — NOT the mutable name — so the gate survives a
+        rename. The channel name is used only for the dialog title / messages. The
+        continuous readout cell['fl'][cid] is never modified — gating derives labels."""
+        from qtpy.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget, QLineEdit as _QLE
+        import fl_channels as _flc
+        import numpy as _np
+        import pyqtgraph as _pg_setup
+        from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
+                                    QCheckBox as _QCB)
+        _cid = _flc.cid(ch_index)
+        ch_name = self._fl_name_for_index(ch_index)
+        cells = self._state.get("mosaic_cells") or []
+        vals = [c["fl"][_cid] for c in cells
+                if c.get("fl") and c["fl"].get(_cid) is not None
+                and c["fl"][_cid] == c["fl"][_cid]]   # drop NaN
+        if not vals:
+            self._log(f"Compute readouts for '{ch_name}' first.", color="red")
+            return
+        varr = _np.asarray(vals, dtype=float)
+        prev = (self._state["fl"].get("gates") or {}).get(_cid)
+        dlg = QDialog(self._central)
+        dlg.setWindowTitle(f"Gate channel: {ch_name}")
+        dlg.resize(540, 460)
+        lay = QVBoxLayout(dlg)
+        pw = _pg_setup.PlotWidget()
+        counts, edges = _np.histogram(varr, bins=50)
+        centers = (edges[:-1] + edges[1:]) / 2.0
+        width = float(edges[1] - edges[0]) if len(edges) > 1 else 1.0
+        pw.addItem(_pg_setup.BarGraphItem(x=centers, height=counts,
+                                          width=width, brush=(120, 120, 210)))
+        line = _pg_setup.InfiniteLine(pos=float(_np.median(varr)), angle=90,
+                                      movable=True,
+                                      pen=_pg_setup.mkPen('r', width=2))
+        pw.addItem(line)
+        pw.setLabel('bottom', f"{ch_name} mean intensity (continuous, retained)")
+        pw.setLabel('left', "cells")
+        lay.addWidget(pw)
+        count_lbl = QLabel()
+        lay.addWidget(count_lbl)
+
+        def _grp_row(default_name):
+            row = QWidget(); h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            nm = _QLE(); nm.setText(default_name)
+            h.addWidget(nm)
+            exc = _QCB("exclude"); tgt = _QCB("target")
+            h.addWidget(exc); h.addWidget(tgt)
+            lay.addWidget(row)
+            return {"name": nm, "exclude": exc, "target": tgt}
+
+        g0 = _grp_row("negative")
+        g1 = _grp_row("positive")
+
+        def _update_counts():
+            t = float(line.value())
+            lo = int((varr <= t).sum()); hi = int((varr > t).sum())
+            count_lbl.setText(f"threshold = {t:.1f}    "
+                              f"{g0['name'].text() or 'low'}: {lo}    "
+                              f"{g1['name'].text() or 'high'}: {hi}")
+        line.sigPositionChanged.connect(_update_counts)
+        for _w in (g0, g1):
+            _w["name"].textChanged.connect(lambda *_: _update_counts())
+        if prev:
+            _pths = sorted(float(t) for t in prev.get("thresholds", []))
+            if _pths:
+                line.setValue(_pths[0])
+            for _w, gg in zip((g0, g1), prev.get("groups", [])):
+                _w["name"].setText(gg.get("name", _w["name"].text()))
+                _w["exclude"].setChecked(bool(gg.get("exclude")))
+                _w["target"].setChecked(bool(gg.get("target")))
+        _update_counts()
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        lay.addWidget(bb)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        groups = [{"name": g0["name"].text().strip() or "negative",
+                   "exclude": g0["exclude"].isChecked(),
+                   "target": g0["target"].isChecked()},
+                  {"name": g1["name"].text().strip() or "positive",
+                   "exclude": g1["exclude"].isChecked(),
+                   "target": g1["target"].isChecked()}]
+        self._state["fl"].setdefault("gates", {})[_cid] = {
+            "thresholds": [float(line.value())], "groups": groups}
+        _excl = [g["name"] for g in groups if g["exclude"]]
+        _tgt = [g["name"] for g in groups if g["target"]]
+        self._log(f"Gate '{ch_name}': threshold {line.value():.1f}; "
+             f"exclude={_excl or 'none'}, target={_tgt or 'none'}.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3962,7 +4058,7 @@ class TargetingWindow:
                 _ch = {"index": _i, "name_w": _name, "mode_w": _mode}
                 _state["fl"]["channels"].append(_ch)
                 _gate_btn.clicked.connect(
-                    (lambda ch: lambda: _open_gate_dialog(ch["index"]))(_ch))
+                    (lambda ch: lambda: self._open_gate_dialog(ch["index"]))(_ch))
 
         def _refresh_fl_status():
             stack = _state["fl"]["stack"]
@@ -4227,97 +4323,6 @@ class TargetingWindow:
                 _state["_readouts_running"] = False
                 self._hide_loading()
             self._refresh_readouts_indicator()
-
-        def _open_gate_dialog(ch_index):
-            """Histogram + one draggable threshold splitting a channel's per-cell
-            readouts into two named groups (e.g. negative/positive), each with
-            exclude/target. Writes _state['fl']['gates'][cid] where cid = the stable
-            channel id (plane index) — NOT the mutable name — so the gate survives a
-            rename. The channel name is used only for the dialog title / messages. The
-            continuous readout cell['fl'][cid] is never modified — gating derives labels."""
-            from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
-                                        QCheckBox as _QCB)
-            _cid = _flc.cid(ch_index)
-            ch_name = self._fl_name_for_index(ch_index)
-            cells = _state.get("mosaic_cells") or []
-            vals = [c["fl"][_cid] for c in cells
-                    if c.get("fl") and c["fl"].get(_cid) is not None
-                    and c["fl"][_cid] == c["fl"][_cid]]   # drop NaN
-            if not vals:
-                self._log(f"Compute readouts for '{ch_name}' first.", color="red")
-                return
-            varr = _np.asarray(vals, dtype=float)
-            prev = (_state["fl"].get("gates") or {}).get(_cid)
-            dlg = QDialog(central)
-            dlg.setWindowTitle(f"Gate channel: {ch_name}")
-            dlg.resize(540, 460)
-            lay = QVBoxLayout(dlg)
-            pw = _pg_setup.PlotWidget()
-            counts, edges = _np.histogram(varr, bins=50)
-            centers = (edges[:-1] + edges[1:]) / 2.0
-            width = float(edges[1] - edges[0]) if len(edges) > 1 else 1.0
-            pw.addItem(_pg_setup.BarGraphItem(x=centers, height=counts,
-                                              width=width, brush=(120, 120, 210)))
-            line = _pg_setup.InfiniteLine(pos=float(_np.median(varr)), angle=90,
-                                          movable=True,
-                                          pen=_pg_setup.mkPen('r', width=2))
-            pw.addItem(line)
-            pw.setLabel('bottom', f"{ch_name} mean intensity (continuous, retained)")
-            pw.setLabel('left', "cells")
-            lay.addWidget(pw)
-            count_lbl = QLabel()
-            lay.addWidget(count_lbl)
-
-            def _grp_row(default_name):
-                row = QWidget(); h = QHBoxLayout(row)
-                h.setContentsMargins(0, 0, 0, 0)
-                nm = _QLE(); nm.setText(default_name)
-                h.addWidget(nm)
-                exc = _QCB("exclude"); tgt = _QCB("target")
-                h.addWidget(exc); h.addWidget(tgt)
-                lay.addWidget(row)
-                return {"name": nm, "exclude": exc, "target": tgt}
-
-            g0 = _grp_row("negative")
-            g1 = _grp_row("positive")
-
-            def _update_counts():
-                t = float(line.value())
-                lo = int((varr <= t).sum()); hi = int((varr > t).sum())
-                count_lbl.setText(f"threshold = {t:.1f}    "
-                                  f"{g0['name'].text() or 'low'}: {lo}    "
-                                  f"{g1['name'].text() or 'high'}: {hi}")
-            line.sigPositionChanged.connect(_update_counts)
-            for _w in (g0, g1):
-                _w["name"].textChanged.connect(lambda *_: _update_counts())
-            if prev:
-                _pths = sorted(float(t) for t in prev.get("thresholds", []))
-                if _pths:
-                    line.setValue(_pths[0])
-                for _w, gg in zip((g0, g1), prev.get("groups", [])):
-                    _w["name"].setText(gg.get("name", _w["name"].text()))
-                    _w["exclude"].setChecked(bool(gg.get("exclude")))
-                    _w["target"].setChecked(bool(gg.get("target")))
-            _update_counts()
-
-            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            bb.accepted.connect(dlg.accept)
-            bb.rejected.connect(dlg.reject)
-            lay.addWidget(bb)
-            if dlg.exec_() != QDialog.Accepted:
-                return
-            groups = [{"name": g0["name"].text().strip() or "negative",
-                       "exclude": g0["exclude"].isChecked(),
-                       "target": g0["target"].isChecked()},
-                      {"name": g1["name"].text().strip() or "positive",
-                       "exclude": g1["exclude"].isChecked(),
-                       "target": g1["target"].isChecked()}]
-            _state["fl"].setdefault("gates", {})[_cid] = {
-                "thresholds": [float(line.value())], "groups": groups}
-            _excl = [g["name"] for g in groups if g["exclude"]]
-            _tgt = [g["name"] for g in groups if g["target"]]
-            self._log(f"Gate '{ch_name}': threshold {line.value():.1f}; "
-                 f"exclude={_excl or 'none'}, target={_tgt or 'none'}.")
 
         btn_load_fl.clicked.connect(_on_load_fl)
         btn_rotate_fl.clicked.connect(_on_rotate_fl)

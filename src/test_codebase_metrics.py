@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 5563        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 5472        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -47,8 +47,9 @@ MAX_FN_LINES = 5563        # targeting_window.open() — the god-method being de
                            # + 12 widget/plot-item promotions); 5639→5566 (B2.12: converted
                            # _overlay_pointlist_from_path — found it's uncalled/dead [stale NOTE], flagged for
                            # a delete-or-restore decision); 5566→5563 (B2.13: investigated → DELETED it as
-                           # intentionally-dead per _restore_point_list's "no stale overlay" design).
-                           # Net: 7279→5563.
+                           # intentionally-dead per _restore_point_list's "no stale overlay" design);
+                           # 5563→5472 (B2.14: converted _open_gate_dialog — the FL gate-config dialog,
+                           # single closure). Net: 7279→5472.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

@@ -13,6 +13,25 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Targeting window: the FL gate-config dialog promoted to a method (internal refactor; data unchanged)
+
+**What.** Converted `_open_gate_dialog` (90 lines, single closure) — the modal dialog that shows a channel's
+per-cell readout histogram with a draggable threshold, splitting cells into two named groups (each
+exclude/target) and writing `_state['fl']['gates'][cid]` keyed by the stable channel id. Became a
+`TargetingWindow` method; Qt classes / `fl_channels` / `numpy` / `pyqtgraph` import in-method, `central` →
+`self._central` (already promoted in B2.11). `open()` 5,563 → 5,472.
+
+**Methodological decision — no data change.** Body-identical bar the mechanical `self.` rebinds. This dialog
+only *records* the user's gate choice (threshold + group names + exclude/target flags) into `fl.gates`; it
+computes no statistic and — as the docstring notes — never modifies the continuous readout `cell['fl'][cid]`
+(gating derives labels from it, keyed by the stable plane-index `cid` so a rename can't corrupt it). The
+downstream gated-cell selection and export (which consume `fl.gates`) are unchanged and already guarded
+(`export_gated`/`export_bands` goldens).
+
+**Verification.** `symtable` dangling-globals guard clean; CI ceiling ratcheted 5,563 → 5,472 (value AND
+comment — the B2.13 lesson), subscripts unchanged (437); full suite + GUI golden green. The dialog itself is
+modal, so no golden scenario drives it; correctness rests on the eyeballed body-identity + guards.
+
 ## 2026-07-10 — Hardened the acquisition-output fingerprints (dual-review findings #2 + #3)
 
 **What + why (verification methodology, no data change).** Two remaining dual-review findings about the

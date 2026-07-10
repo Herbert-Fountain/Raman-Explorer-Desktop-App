@@ -197,6 +197,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.14** (Phase B, `targeting_window.open()`): converted `_open_gate_dialog`
+  (90L, single closure) — the FL gate-config modal dialog (histogram + draggable threshold → `fl.gates`).
+  Qt/fl_channels/numpy/pyqtgraph import in-method; `central`→`self._central` (already promoted). `open()`
+  5563→5472; ceiling ratcheted (value+comment); subscripts 437. Body-identical; gate config only records
+  user choice (no science computed). Dangling guard clean; golden + suite green.
+
 - 2026-07-10 — **Dual-review follow-up: hardened the acquisition fingerprints (findings #2 + #3 → all 4
   resolved).** `_export_fingerprint` now emits BOTH a sorted-rows SHA and an order-sensitive SHA (a WITec
   list's row order = stage-visit sequence + blank interleave; previously a reorder was invisible).

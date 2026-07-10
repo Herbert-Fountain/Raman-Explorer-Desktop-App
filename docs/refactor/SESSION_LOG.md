@@ -92,3 +92,20 @@ Disagreements: none — the reviews are complementary (correctness vs guard-comp
   was ~600 KB/16k lines (all ~5k cell ids inlined) and won't scale to 52k–527k cells. Re-blessed the
   compute_bands / export_gated / run_pipeline goldens; the underlying app output is unchanged (format-only),
   equivalence already proven earlier. All 4 dual-review findings now resolved.
+
+## 2026-07-10 — Cluster-selection note: `_refresh_band_list` has a CYCLE (defer / special-case)
+`depgraph.py` top target `_refresh_band_list` (141L) is NOT a DAG: `_refresh_band_list_soon` →
+`_refresh_band_list` → `_export_band_from_button` → `_refresh_band_list_soon` form a cycle, so
+`convert_closure.py`'s leaf-first assumption fails (whichever you convert first, its body still calls a
+sibling that's a bare closure → the method can't see it). **Cycle-handling recipe (for a future iteration):**
+convert all cycle members in one batch, passing each sibling's name in `rewrites` (`{'_refresh_band_list':
+'self._refresh_band_list', ...}`) so intra-body sibling calls become `self.<sibling>`; then MANUALLY verify
+every `self._x` method exists after (the dangling guard can't — AttributeError ≠ NameError, per the
+senior-dev review). Also its `_export_band_from_button` calls `_export_one_band` (acquisition), already
+guarded by the `export_bands` golden. Took `_open_gate_dialog` (clean single closure) instead this iteration.
+
+## 2026-07-10 — B2.14: _open_gate_dialog → method
+Landed: open() 5563→5472 (91 lines); subscripts 437; single closure; FL gate-config dialog (writes
+fl.gates from user input, no science computed). Ceiling ratcheted VALUE+comment (5472). suite 638, golden 16.
+Struggle: none — clean single closure. Deps were Qt classes + modules (import in-method) + already-promoted
+`central`. Applied the B2.13 lesson: printed `ceiling` in the metrics check to confirm VALUE==actual.
