@@ -154,6 +154,73 @@ class TargetingWindow:
         self._results_embcache_path = results_embcache_path
         self._results_snapshot_csv = results_snapshot_csv
 
+    # ------------------------------------------------------------------ #
+    # Phase-B methods — converted from `_state`-only closures in open().  #
+    # symtable proved each reads only `_state` from open()'s scope, so    #
+    # they resolve self._state (the same AppState object) identically.    #
+    # ------------------------------------------------------------------ #
+    def _invalidate_sample_pts_cache(self):
+        """Drop all cached preview geometry. Call on any mosaic_cells swap
+        (re-segmentation or session load): cell ids are re-numbered from
+        scratch, so old cached points would be reused for new geometry."""
+        self._state["sample_pts_cache"] = {}
+
+    def _band_index_at_pixel(self, x_px, y_px):
+        """Band index at a BF pixel, or None if no plan / outside the hull."""
+        import numpy as _np_bc
+        import focal_bands as _fbx
+        from registration import apply_similarity as _apsim
+        bp = self._state.get("band_plan")
+        if bp is None:
+            return None
+        stg = _apsim(bp["transform"], _np_bc.array([[x_px, y_px]], dtype=float))
+        idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
+                                         bp["z0_um"], bp["n_raw_bins"])
+        if not bool(inh[0]):
+            return None
+        return int(idx[0])
+
+    def _acquired_points_disp(self):
+        """The Raman points actually acquired per cell, reconstructed from the
+        band results (cell outline + sub-point index -> full-res BF position),
+        as (x, y, None) with no nuclear/cytoplasm label yet. Cached in
+        _state['acquired_points_disp']; returns [] if no band results."""
+        cached = self._state.get("acquired_points_disp")
+        if cached is not None:
+            return cached
+        out = []
+        br = self._state.get("band_results")
+        cells = self._state.get("mosaic_cells") or []
+        psp = getattr(br, "point_spectra", None) or {}
+        if psp and cells:
+            by_cell = {}
+            for _k, _subs in psp.items():
+                _kind, _cid = (_k if isinstance(_k, tuple) else ("cell", _k))
+                if _kind == "cell":
+                    by_cell.setdefault(int(_cid), {}).update(_subs)
+            if by_cell:
+                try:
+                    import nucleus_points as _ncp
+                    # Excluded cells' acquired points are not shown (they are also
+                    # dropped from all analysis at the ingest choke-point).
+                    _cbi = {int(c["id"]): c for c in cells
+                            if c.get("id") is not None and not c.get("excluded")}
+                    pos = _ncp.reconstruct_point_positions(_cbi, by_cell)
+                    _mask = self._state.get("nucleus_mask")
+                    if _mask is not None:
+                        # Label each acquired point nuclear/cytoplasm against the
+                        # current nucleus mask, so points recolor as soon as nuclei
+                        # are segmented (no need to run the Ask analysis first).
+                        _labs = _ncp.label_points(pos, _mask)
+                        out = [(pos[k][0], pos[k][1], _labs.get(k)) for k in pos]
+                    else:
+                        out = [(pos[k][0], pos[k][1], None) for k in pos]
+                except Exception as _ape:
+                    print(f"[points] acquired-point reconstruct skipped: {_ape}",
+                          flush=True)
+        self._state["acquired_points_disp"] = out
+        return out
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -223,6 +290,12 @@ class TargetingWindow:
         # currently loaded BF / labels / scan. Identity matters: the AppState
         # instance itself is shared (never a snapshot).
         _targeting_shared["state"] = _state
+        # Phase-B decomposition seam: expose the SAME AppState object (by identity, not a
+        # copy) on the instance so closures being converted to TargetingWindow methods can
+        # read/write it via self._state and stay consistent with the remaining `_state`
+        # closures. Set once on the first open(); the singleton guard early-returns on later
+        # calls but this instance is reused, so self._state persists.
+        self._state = _state
         _CORNER_LABELS = _lmk.CORNER_LABELS   # legacy alias (a few log lines)
 
         # ---- Helper: run cellpose -------------------------------------------
@@ -1671,12 +1744,6 @@ class TargetingWindow:
             "included cell (cyan). Recomputes when you change Points/cell or bands. "
             "Off = hidden.")
 
-        def _invalidate_sample_pts_cache():
-            """Drop all cached preview geometry. Call on any mosaic_cells swap
-            (re-segmentation or session load): cell ids are re-numbered from
-            scratch, so old cached points would be reused for new geometry."""
-            _state["sample_pts_cache"] = {}
-
         def _cached_sample_points(cell, n):
             """Memoized _sample_points_for_cell (see sample_pts_cache.py): full-res
             points keyed by (N, cell_id). First preview at a given N pays the
@@ -2119,7 +2186,7 @@ class TargetingWindow:
                     _c["excl_reason"] = "no_nucleus"
                     _n += 1
             try:
-                _invalidate_sample_pts_cache()
+                self._invalidate_sample_pts_cache()
             except Exception:
                 _logger.warning("sample points cache not invalidated after excluding no-nucleus cells", exc_info=True)
             _show_mosaic_cells()
@@ -2268,47 +2335,6 @@ class TargetingWindow:
 
         btn_segment_nuclei.clicked.connect(_on_segment_nuclei)
 
-        def _acquired_points_disp():
-            """The Raman points actually acquired per cell, reconstructed from the
-            band results (cell outline + sub-point index -> full-res BF position),
-            as (x, y, None) with no nuclear/cytoplasm label yet. Cached in
-            _state['acquired_points_disp']; returns [] if no band results."""
-            cached = _state.get("acquired_points_disp")
-            if cached is not None:
-                return cached
-            out = []
-            br = _state.get("band_results")
-            cells = _state.get("mosaic_cells") or []
-            psp = getattr(br, "point_spectra", None) or {}
-            if psp and cells:
-                by_cell = {}
-                for _k, _subs in psp.items():
-                    _kind, _cid = (_k if isinstance(_k, tuple) else ("cell", _k))
-                    if _kind == "cell":
-                        by_cell.setdefault(int(_cid), {}).update(_subs)
-                if by_cell:
-                    try:
-                        import nucleus_points as _ncp
-                        # Excluded cells' acquired points are not shown (they are also
-                        # dropped from all analysis at the ingest choke-point).
-                        _cbi = {int(c["id"]): c for c in cells
-                                if c.get("id") is not None and not c.get("excluded")}
-                        pos = _ncp.reconstruct_point_positions(_cbi, by_cell)
-                        _mask = _state.get("nucleus_mask")
-                        if _mask is not None:
-                            # Label each acquired point nuclear/cytoplasm against the
-                            # current nucleus mask, so points recolor as soon as nuclei
-                            # are segmented (no need to run the Ask analysis first).
-                            _labs = _ncp.label_points(pos, _mask)
-                            out = [(pos[k][0], pos[k][1], _labs.get(k)) for k in pos]
-                        else:
-                            out = [(pos[k][0], pos[k][1], None) for k in pos]
-                    except Exception as _ape:
-                        print(f"[points] acquired-point reconstruct skipped: {_ape}",
-                              flush=True)
-            _state["acquired_points_disp"] = out
-            return out
-
         def _refresh_nucleus_points(disp=None):
             """Draw the acquired Raman points on the BF. If the Ask 'Nuclear vs
             cytoplasm' analysis has run, points are colored by region; otherwise the
@@ -2320,7 +2346,7 @@ class TargetingWindow:
                 _state["nucleus_point_disp"] = list(disp)
             d = _state.get("nucleus_point_disp")
             if not d:                                  # no labels yet -> show acquired
-                d = _acquired_points_disp()
+                d = self._acquired_points_disp()
             d = d or []
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             rp = (_state.get("layer_display") or _lds.default_settings())["raman_points"]
@@ -3285,21 +3311,6 @@ class TargetingWindow:
                     + (f" + {_nbk} blanks" if _nbk else "")
                     + f" → {_os_b.path.basename(path)}")
 
-        def _band_index_at_pixel(x_px, y_px):
-            """Band index at a BF pixel, or None if no plan / outside the hull."""
-            import numpy as _np_bc
-            import focal_bands as _fbx
-            from registration import apply_similarity as _apsim
-            bp = _state.get("band_plan")
-            if bp is None:
-                return None
-            stg = _apsim(bp["transform"], _np_bc.array([[x_px, y_px]], dtype=float))
-            idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
-                                             bp["z0_um"], bp["n_raw_bins"])
-            if not bool(inh[0]):
-                return None
-            return int(idx[0])
-
         def _apply_band_row_highlight():
             """Reflect selected_band in the row backgrounds — synchronous, touching
             only the existing row widgets (no list rebuild), so the highlight is
@@ -3341,7 +3352,7 @@ class TargetingWindow:
         def _handle_band_click(x_px, y_px):
             # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
             # row click); export is the list's per-row Export button.
-            bi = _band_index_at_pixel(x_px, y_px)
+            bi = self._band_index_at_pixel(x_px, y_px)
             if bi is None:
                 _log("[bands] no band here (compute bands; click inside the hull).")
                 return
@@ -4532,7 +4543,7 @@ class TargetingWindow:
 
             def _finish_ok(cells):
                 _state["mosaic_cells"] = cells
-                _invalidate_sample_pts_cache()   # ids re-numbered → old points stale
+                self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
                 # New cell IDs → manual excludes are gone, but the spatial gates
                 # (include/exclude polygons) still apply; re-derive them.
                 _recompute_spatial_gates()
@@ -5545,7 +5556,7 @@ class TargetingWindow:
                 # cell list is replaced, independent of whether a display manifest
                 # exists — otherwise a session with no "display" block would reuse
                 # the previous session's points against these (id-reused) cells.
-                _invalidate_sample_pts_cache()
+                self._invalidate_sample_pts_cache()
                 try:
                     _show_mosaic_cells()
                 except Exception:
@@ -6770,7 +6781,7 @@ class TargetingWindow:
             except Exception as _re:
                 print(f"[cell-edit] labels rebuild skipped: {_re}", flush=True)
             try:
-                _invalidate_sample_pts_cache()
+                self._invalidate_sample_pts_cache()
             except Exception:
                 _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
             _state["acquired_points_disp"] = None

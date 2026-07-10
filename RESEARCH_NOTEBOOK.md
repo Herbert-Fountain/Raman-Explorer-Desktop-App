@@ -13,6 +13,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: 3 more closures promoted to methods (internal refactor; data unchanged)
+
+**Motivation.** Continuing the Phase-B decomposition of `targeting_window.open()` — a ~7,200-line
+"god-method" holding ~230 nested closures that all share its one mutable scope. Any edit to that scope can
+silently affect the 200+ siblings, which makes the acquisition/targeting code untestable and unsafe to
+extend. The work shrinks `open()` by converting closures into thin `TargetingWindow` methods, cluster by
+cluster, behind the offscreen GUI regression harness.
+
+**What was implemented.** A one-line decomposition *seam* now exposes the runtime `AppState` on the
+controller instance (`self._state = _state`, published by identity right after the existing shared-state
+publish). Three closures whose only free variable — proven by a `symtable` analysis of `open()` — is
+`_state` were then lifted out of `open()` into real methods: `_invalidate_sample_pts_cache` (drops the
+sample-point preview cache on a cell-set swap), `_band_index_at_pixel` (maps a bright-field pixel to its
+focal-band index via the registration transform), and `_acquired_points_disp` (reconstructs the
+per-cell acquired Raman point positions from the band results, optionally labeled nuclear/cytoplasm). Each
+now reads `self._state` — the *same* `AppState` object the remaining closures read as `_state`, so the two
+styles stay perfectly consistent during the transition. `open()` fell from 7,197 to 7,140 lines.
+
+**Methodological decisions — no effect on the quantitative/scientific data.** This is a pure
+code-structure change: the three functions' bodies are unchanged except for the mechanical `_state` →
+`self._state` rebinding and the `def foo():` → `def foo(self):` signature. Nothing about how band indices,
+acquired-point positions, or the nuclear/cytoplasm labeling are computed is touched — the same inputs
+flow through the same registration/reconstruction math. In particular `_band_index_at_pixel` still applies
+the identical `apply_similarity` transform and `focal_bands.band_index_field` gate, and
+`_acquired_points_disp` still excludes excluded cells (consistent with the ingest choke-point that drops
+them from all analysis). The `symtable` free-variable proof is what makes this safe: a closure that reads
+only `_state` resolves an instance method's `self._state` identically, so behavior cannot change.
+
+**Verification.** The `symtable` dangling-globals guard stayed clean (no name became unresolvable); the
+CI structural-metrics guard confirmed `open()` shrank (ceiling ratcheted 7,197 → 7,140) with the
+`_state`/`art` string-subscript count unchanged (net-zero: each moved subscript kept its `_state[` form).
+The full headless suite stayed green (**638 passed, 10 skipped**), and — most importantly — the offscreen
+GUI golden harness, which boots the real app on a **real saved session** (`Save_Session_21`) and renders
+the Targeting / Explore / Results / Help modes, matched every image and widget-tree golden (10/10),
+confirming the acquisition UI renders and behaves identically through the new methods on real data.
+
 ## 2026-07-09 — Fixed a latent regression that broke multi-point acquisition export
 
 **Motivation.** While preparing the `targeting_window` decomposition (Phase B), a scope analysis

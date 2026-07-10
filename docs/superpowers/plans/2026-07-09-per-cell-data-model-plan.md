@@ -85,6 +85,14 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     (delegation, not relocation → zero call-site risk) and behaviour is identical. `open()` 7220→7191. CI
     ceiling ratcheted 7220→7191. *Method note: the `_state`-only tier splits ~pure-compute vs
     Qt-coupled-through-widgets-stored-in-`_state`; only the pure ones extract cleanly by delegation.*
+  - [x] **B2.2 · Add the `self._state` seam + convert the first 3 `_state`-only closures to methods**
+    *(2026-07-09)* — the seam (`self._state = _state`, same `AppState` by identity, set once after the
+    shared-state publish) lets closures become `TargetingWindow` methods that read `self._state`
+    consistently with the remaining `_state` closures. Converted `_invalidate_sample_pts_cache`,
+    `_band_index_at_pixel`, `_acquired_points_disp` (bodies unchanged bar the `_state`→`self._state` and
+    `def foo(self)` rebind); all call sites inside `open()` rewired to `self.…`. `open()` 7191→7140; CI
+    ceiling ratcheted; subscripts unchanged (441). Dangling guard clean, golden 10/10, suite 638. 12
+    `_state`-only closures remain (4 are already thin delegators — low value; do substantive ones next).
 - [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
   `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
   god-method can't silently regrow. Ratcheted DOWN with each B2 increment.

@@ -197,6 +197,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.2** (Phase B, `targeting_window.open()`): added the `self._state`
+  identity seam and converted 3 `symtable`-proven `_state`-only closures to `TargetingWindow` methods
+  (`_invalidate_sample_pts_cache`, `_band_index_at_pixel`, `_acquired_points_disp`). `open()` 7197→7140;
+  CI ceiling ratcheted to 7140; subscript count unchanged (441). Dangling-globals guard clean; golden
+  10/10; suite 638 passed. 12 `_state`-only closures remain.
 - 2026-07-09 — **P0-2 (loud failure): done.** Every silent `except: pass` in the app path is now loud
   (~97 sites across session_io / targeting_window / napari_explorer / explore_window), graded by a
   parallel classification pass into 8 `warning` (data/science) + the rest `debug` (cosmetic). Risk #2
