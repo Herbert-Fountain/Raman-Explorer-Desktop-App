@@ -2983,6 +2983,120 @@ class TargetingWindow:
             self._show_coverage_image(*_a)
 
 
+    def _ensure_exclusion_log(self, path):
+        """Make `path` exist with the current header. If it holds an older, narrower
+        header (a session saved before these columns existed), migrate it in place
+        (schema + migration live in exclusion_log.py) so the file never goes ragged."""
+        import exclusion_log as _elog
+        import os as _osx, csv as _csvx
+        if not _osx.path.exists(path):
+            with open(path, "w", newline="", encoding="utf-8") as _f:
+                _csvx.writer(_f).writerow(_elog.HEADER)
+            return
+        try:
+            with open(path, "r", newline="", encoding="utf-8") as _f:
+                rows = list(_csvx.reader(_f))
+            if not _elog.needs_migration(rows):
+                return                              # already current
+            with open(path, "w", newline="", encoding="utf-8") as _f:
+                _csvx.writer(_f).writerows(_elog.migrate_rows(rows))
+        except Exception as _e:
+            print(f"[exclusions] header migrate skipped: {_e}", flush=True)
+
+
+    def _append_exclusion_log(self, cell, action):
+        """Append one timestamped exclude/restore event to exclusions_log.csv.
+        Records was_measured (whether the cell had acquired Raman at removal time —
+        i.e. a POST-acquisition removal), the reason, and the OS user, so a later
+        scientist can audit who removed what and when. Append-only; auto-migrates
+        an older narrower log."""
+        import exclusion_log as _elog
+        import os as _osx, csv as _csvx
+        try:
+            path = _exclusions_log_path()
+            _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
+            self._ensure_exclusion_log(path)
+            _meas = bool(cell.get("id") in (self._state.get("measured_ids") or set()))
+            with open(path, "a", newline="", encoding="utf-8") as _f:
+                _csvx.writer(_f).writerow([
+                    _exclusion_log_now(), cell.get("id"),
+                    f"{cell['x']:.1f}", f"{cell['y']:.1f}",
+                    cell.get("area_px", ""), action,
+                    cell.get("excl_reason", "") or "",
+                    "true" if _meas else "false", _exclusion_log_user()])
+        except Exception as _e:
+            self._log(f"[exclusions] could not write log: {_e}", color="red")
+
+
+    def _toggle_cell_exclusion(self, x, y):
+        """Toggle the excluded flag of the cell at (x, y) in full-res px.
+        Prefers the cell whose outline polygon contains the click; falls back
+        to the nearest centroid within ~40 px."""
+        cells = self._state.get("mosaic_cells") or []
+        if not cells:
+            return
+        from matplotlib.path import Path as _MplPath
+        hit = None
+        nearest = None
+        nearest_d2 = None
+        for c in cells:
+            dx = c["x"] - x; dy = c["y"] - y
+            d2 = dx * dx + dy * dy
+            if nearest_d2 is None or d2 < nearest_d2:
+                nearest_d2 = d2; nearest = c
+            poly = c.get("outline")
+            if poly and len(poly) >= 3:
+                _xs = [p[0] for p in poly]; _ys = [p[1] for p in poly]
+                if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
+                        and _MplPath(poly).contains_point((x, y))):
+                    hit = c
+                    break
+        target = hit if hit is not None else (
+            nearest if (nearest_d2 is not None and nearest_d2 <= 40 * 40)
+            else None)
+        if target is None:
+            self._log("Exclude: no cell at that spot.")
+            return
+        if target.get("excl_reason") == "manual":
+            target["excluded"] = False
+            target.pop("excl_reason", None)
+            action = "restored"
+        else:
+            target["excluded"] = True
+            target["excl_reason"] = "manual"
+            action = "excluded"
+        # A restore may leave the cell still gated out by a region/include
+        # polygon — recompute so composition stays correct.
+        self._recompute_spatial_gates()
+        # Keep the audit trail truthful: if a "restore" left the cell still gated
+        # out (region/include polygon), don't claim it was fully restored.
+        if action == "restored" and target.get("excluded"):
+            action = "restored_but_gated"
+        self._append_exclusion_log(target, action)
+        self._show_mosaic_cells()
+        # Repaint the canvas so the exclusion is visible immediately: the status
+        # fill flips to purple (or the cell vanishes if the Excluded toggle is off)
+        # and the cell's acquired Raman dots disappear. Mirrors the cell-edit resync.
+        # Null BOTH point caches: acquired_points_disp (unlabeled) AND
+        # nucleus_point_disp (the Ask nuc-vs-cyt labeled overlay, which otherwise
+        # shadows the filtered fallback and keeps the excluded cell's dots painted).
+        self._state["acquired_points_disp"] = None
+        self._state["nucleus_point_disp"] = None
+        self._refresh_nucleus_points()                  # redraw dots (now filtered)
+        self._rerender_coverage()                       # rebuild status fills
+        self._refresh_cov_counts()                      # keep the tally consistent
+        self._apply_layer_display()                     # honor the Excluded-cells toggle
+        # The exclusion is recorded on the cell (mosaic_cells[*]['excluded']); the analysis
+        # dataset drops (or re-admits) its spectra when Explore/Results next rebuilds via the
+        # analysis_ingest excluded_ids choke-point. (A bare _build_from_band_results() call used
+        # to sit here, but that is an ExploreWindow closure and was an unresolved global in this
+        # module since the E13 extraction — it never ran. Removed: rebuilding while the user is in
+        # Targeting Setup, not viewing analysis, had no visible effect anyway.)
+        _n = sum(1 for c in cells if c.get("excluded"))
+        self._log(f"Cell {target.get('id')} {action} — {_n} excluded "
+             f"(purple; dropped from the point list and all analysis).")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5697,7 +5811,7 @@ class TargetingWindow:
             if event.double():
                 return
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            _toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
+            self._toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
 
         def _click_blank(event):
             if event.double():
@@ -5775,47 +5889,6 @@ class TargetingWindow:
 
         import exclusion_log as _elog
 
-        def _ensure_exclusion_log(path):
-            """Make `path` exist with the current header. If it holds an older, narrower
-            header (a session saved before these columns existed), migrate it in place
-            (schema + migration live in exclusion_log.py) so the file never goes ragged."""
-            import os as _osx, csv as _csvx
-            if not _osx.path.exists(path):
-                with open(path, "w", newline="", encoding="utf-8") as _f:
-                    _csvx.writer(_f).writerow(_elog.HEADER)
-                return
-            try:
-                with open(path, "r", newline="", encoding="utf-8") as _f:
-                    rows = list(_csvx.reader(_f))
-                if not _elog.needs_migration(rows):
-                    return                              # already current
-                with open(path, "w", newline="", encoding="utf-8") as _f:
-                    _csvx.writer(_f).writerows(_elog.migrate_rows(rows))
-            except Exception as _e:
-                print(f"[exclusions] header migrate skipped: {_e}", flush=True)
-
-        def _append_exclusion_log(cell, action):
-            """Append one timestamped exclude/restore event to exclusions_log.csv.
-            Records was_measured (whether the cell had acquired Raman at removal time —
-            i.e. a POST-acquisition removal), the reason, and the OS user, so a later
-            scientist can audit who removed what and when. Append-only; auto-migrates
-            an older narrower log."""
-            import os as _osx, csv as _csvx
-            try:
-                path = _exclusions_log_path()
-                _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
-                _ensure_exclusion_log(path)
-                _meas = bool(cell.get("id") in (_state.get("measured_ids") or set()))
-                with open(path, "a", newline="", encoding="utf-8") as _f:
-                    _csvx.writer(_f).writerow([
-                        _exclusion_log_now(), cell.get("id"),
-                        f"{cell['x']:.1f}", f"{cell['y']:.1f}",
-                        cell.get("area_px", ""), action,
-                        cell.get("excl_reason", "") or "",
-                        "true" if _meas else "false", _exclusion_log_user()])
-            except Exception as _e:
-                self._log(f"[exclusions] could not write log: {_e}", color="red")
-
         def _append_region_log(action, verts):
             """Append a timestamped gate-polygon event (include/exclude region added or
             cleared) to the same append-only exclusions_log.csv audit trail, so every
@@ -5824,7 +5897,7 @@ class TargetingWindow:
             try:
                 path = _exclusions_log_path()
                 _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
-                _ensure_exclusion_log(path)
+                self._ensure_exclusion_log(path)
                 note = action
                 if verts:
                     xs = [p[0] for p in verts]; ys = [p[1] for p in verts]
@@ -5836,74 +5909,6 @@ class TargetingWindow:
                         _exclusion_log_user()])
             except Exception as _e:
                 self._log(f"[audit] could not write region log: {_e}", color="red")
-
-        def _toggle_cell_exclusion(x, y):
-            """Toggle the excluded flag of the cell at (x, y) in full-res px.
-            Prefers the cell whose outline polygon contains the click; falls back
-            to the nearest centroid within ~40 px."""
-            cells = _state.get("mosaic_cells") or []
-            if not cells:
-                return
-            from matplotlib.path import Path as _MplPath
-            hit = None
-            nearest = None
-            nearest_d2 = None
-            for c in cells:
-                dx = c["x"] - x; dy = c["y"] - y
-                d2 = dx * dx + dy * dy
-                if nearest_d2 is None or d2 < nearest_d2:
-                    nearest_d2 = d2; nearest = c
-                poly = c.get("outline")
-                if poly and len(poly) >= 3:
-                    _xs = [p[0] for p in poly]; _ys = [p[1] for p in poly]
-                    if (min(_xs) <= x <= max(_xs) and min(_ys) <= y <= max(_ys)
-                            and _MplPath(poly).contains_point((x, y))):
-                        hit = c
-                        break
-            target = hit if hit is not None else (
-                nearest if (nearest_d2 is not None and nearest_d2 <= 40 * 40)
-                else None)
-            if target is None:
-                self._log("Exclude: no cell at that spot.")
-                return
-            if target.get("excl_reason") == "manual":
-                target["excluded"] = False
-                target.pop("excl_reason", None)
-                action = "restored"
-            else:
-                target["excluded"] = True
-                target["excl_reason"] = "manual"
-                action = "excluded"
-            # A restore may leave the cell still gated out by a region/include
-            # polygon — recompute so composition stays correct.
-            self._recompute_spatial_gates()
-            # Keep the audit trail truthful: if a "restore" left the cell still gated
-            # out (region/include polygon), don't claim it was fully restored.
-            if action == "restored" and target.get("excluded"):
-                action = "restored_but_gated"
-            _append_exclusion_log(target, action)
-            self._show_mosaic_cells()
-            # Repaint the canvas so the exclusion is visible immediately: the status
-            # fill flips to purple (or the cell vanishes if the Excluded toggle is off)
-            # and the cell's acquired Raman dots disappear. Mirrors the cell-edit resync.
-            # Null BOTH point caches: acquired_points_disp (unlabeled) AND
-            # nucleus_point_disp (the Ask nuc-vs-cyt labeled overlay, which otherwise
-            # shadows the filtered fallback and keeps the excluded cell's dots painted).
-            _state["acquired_points_disp"] = None
-            _state["nucleus_point_disp"] = None
-            self._refresh_nucleus_points()                  # redraw dots (now filtered)
-            self._rerender_coverage()                       # rebuild status fills
-            self._refresh_cov_counts()                      # keep the tally consistent
-            self._apply_layer_display()                     # honor the Excluded-cells toggle
-            # The exclusion is recorded on the cell (mosaic_cells[*]['excluded']); the analysis
-            # dataset drops (or re-admits) its spectra when Explore/Results next rebuilds via the
-            # analysis_ingest excluded_ids choke-point. (A bare _build_from_band_results() call used
-            # to sit here, but that is an ExploreWindow closure and was an unresolved global in this
-            # module since the E13 extraction — it never ran. Removed: rebuilding while the user is in
-            # Targeting Setup, not viewing analysis, had no visible effect anyway.)
-            _n = sum(1 for c in cells if c.get("excluded"))
-            self._log(f"Cell {target.get('id')} {action} — {_n} excluded "
-                 f"(purple; dropped from the point list and all analysis).")
 
         def _redraw_region_inprog():
             st = _state.get("stitch") or {}

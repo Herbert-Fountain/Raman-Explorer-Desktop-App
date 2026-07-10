@@ -113,6 +113,11 @@ def _rendered_compute_readouts(tmp_path_factory):
     return _capture(tmp_path_factory, "compute_readouts", ["targeting_compute_readouts"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_exclude_cell(tmp_path_factory):
+    return _capture(tmp_path_factory, "exclude_cell", ["targeting_exclude_cell"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -310,3 +315,28 @@ def test_compute_readouts_actually_produced_values(_rendered_compute_readouts):
     assert fp["n_readouts"] > 1000, f"only {fp['n_readouts']} readouts — the compute did not run"
     assert fp["n_nan"] < fp["n_readouts"] // 10, "suspiciously many NaN readouts"
     assert fp["channels"], "no FL channel produced a readout"
+
+
+# --- interaction golden: manual cell exclusion (guards _toggle_cell_exclusion + _append_exclusion_log +
+# _ensure_exclusion_log, converted in B2.25). Fires a REAL sigMouseClicked through the real
+# CanvasClickDispatcher, so the whole click->toggle->audit-row chain runs. The exclusions audit trail is
+# data integrity: an excluded cell must drop out of ALL analysis, and the log records whether it had
+# already been measured. `timestamp`/`user` are dropped (wall-clock + machine identity). ---
+def test_scenario_exclude_cell_fingerprint(_rendered_exclude_cell):
+    _assert_json_golden(_rendered_exclude_cell, "exclude_cell_fingerprint")
+
+
+def test_exclude_cell_actually_excluded_and_logged(_rendered_exclude_cell):
+    """Guard the guard: if the click missed every cell, the fingerprint would pin a no-op and quietly
+    stop testing the audit trail."""
+    with open(os.path.join(_rendered_exclude_cell, "exclude_cell_fingerprint.json"), encoding="utf-8") as f:
+        fp = json.load(f)
+    assert fp["clicked_excluded"] is True, "the click did not exclude the target cell"
+    assert fp["clicked_excl_reason"] == "manual"
+    assert fp["newly_excluded"] == [fp["clicked_cell_id"]]
+    assert fp["excluded_after"] == fp["excluded_before"] + 1
+    log = fp["audit_log"]
+    assert log["exists"] and log["n_rows"] >= 1, "no audit row was written"
+    assert "was_measured" in log["header_kept"], "audit trail lost the was_measured column"
+    assert log["last_row"][0] == str(fp["clicked_cell_id"])
+    assert log["last_row"][4] == "excluded"

@@ -13,6 +13,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The manual cell-exclusion chain promoted to methods; the audit trail proved byte-identical
+
+**What.** Converted the three closures behind manual cell exclusion — `_ensure_exclusion_log` (creates the
+audit CSV, migrating an older narrower header in place), `_append_exclusion_log` (writes one row per
+action), and `_toggle_cell_exclusion` (hit-tests a click against cell outlines, flips the cell's excluded
+flag, recomputes spatial gates, and appends the audit row). `open()` 4,447 → 4,338 lines. No widget
+promotions were needed at all: the three read only `_state`, each other, and one module.
+
+**Why this needed a real proof.** Excluding a cell is a scientific act. The cell drops out of *all*
+downstream analysis through the `analysis_ingest` choke-point, and the audit trail is what makes that
+defensible: each row records the cell id, its position and area, the action, the reason, **whether the cell
+had already been measured on the microscope**, and by whom and when. If a refactor silently changed which
+cell a click selects, or what the log records, the loss would be invisible and permanent.
+
+**Verification.** The exclusion path is deterministic, so it earned a genuine before/after. A driver boots
+the real application offscreen against the real session, turns on exclude mode, and fires a **real**
+`sigMouseClicked` at a deterministically chosen cell — the lowest id not already excluded — so that the
+actual `_on_plot_mouse_clicked` → `CanvasClickDispatcher` → `_click_exclude` → `_toggle_cell_exclusion` →
+`_append_exclusion_log` chain executes. It ran against a `git worktree` at the pre-change commit and then
+against the converted tree.
+
+The result is identical on both sides: cell **34** at (3415.8, 1160.9) px, area 5,831 px, excluded with
+reason `manual`, `was_measured=false`; the excluded set went 1,138 → 1,139; and the audit-log rows hash to
+`8898201b…` before and after. The two inherently volatile columns, `timestamp` and `user`, are excluded from
+the fingerprint — they are wall-clock and machine identity, not behaviour.
+
+That fingerprint is now a permanent `exclude_cell` golden scenario carrying the same `8898201b…` hash, so
+the guard pins exactly the value the proof established. It was blessed, re-run unblessed to confirm it
+guards, and mutation-tested: changing the recorded reason from `manual` to `auto` — an audit trail that lies
+about who excluded the cell — leaves the dangling-globals and `self._x` guards **green** and fails only this
+golden. A guard-the-guard test additionally asserts the click actually excluded a cell, that exactly one new
+cell was excluded, that a row was written, and that the `was_measured` column still exists.
+
+*A guard caught a real mistake mid-conversion.* On the first attempt I rewrote the module alias `_elog` to
+`self._elog` as though it were a widget. Nothing assigns `self._elog`, so every call would have raised
+`AttributeError` the moment a user excluded a cell. The dangling-globals guard passed — the name resolves —
+and only `test_self_attrs_exist` caught it, naming `targeting_window.py:2994 TargetingWindow.self._elog`.
+That test was written three days ago for exactly this failure mode. A module belongs in an in-method import,
+not an instance attribute.
+
+*Verification calibration.* What is proved is that one manual exclusion, on the real session, through the
+real click dispatcher, produces an identical audit row and identical excluded-cell set. The *restore* branch
+(clicking an already-excluded cell to un-exclude it, which also recomputes spatial gates and may find the
+cell still gated out by a polygon) is exercised by neither the proof nor the golden — the scenario performs
+one exclusion, not a round trip. The log-migration path in `_ensure_exclusion_log`, which rewrites an older
+narrower header, is covered by `exclusion_log.py`'s own unit tests rather than here.
+
+---
+
 ## 2026-07-10 — Nucleus segmentation promoted to a method; why this one gets no before/after proof
 
 **What.** Converted `_on_segment_nuclei`, the handler that runs aiSEGcell over the bright field to produce a

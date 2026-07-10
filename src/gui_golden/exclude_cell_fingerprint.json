@@ -1,0 +1,37 @@
+{
+  "audit_log": {
+    "exists": true,
+    "header_kept": [
+      "cell_id",
+      "x_px",
+      "y_px",
+      "area_px",
+      "action",
+      "excl_reason",
+      "was_measured"
+    ],
+    "last_row": [
+      "34",
+      "3415.8",
+      "1160.9",
+      "5831",
+      "excluded",
+      "manual",
+      "false"
+    ],
+    "n_rows": 2,
+    "rows_sha256": "8898201b651e22c0372151e89533e1ef27231ab6346988abffcb677b00b26959"
+  },
+  "clicked_at": [
+    3415.8,
+    1160.9
+  ],
+  "clicked_cell_id": 34,
+  "clicked_excl_reason": "manual",
+  "clicked_excluded": true,
+  "excluded_after": 1139,
+  "excluded_before": 1138,
+  "newly_excluded": [
+    34
+  ]
+}

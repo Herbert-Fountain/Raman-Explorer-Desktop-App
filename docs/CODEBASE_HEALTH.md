@@ -268,6 +268,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.25** (Phase B): converted the manual-exclusion chain —
+  `_ensure_exclusion_log`, `_append_exclusion_log`, `_toggle_cell_exclusion`. Zero widget promotions, one
+  in-method import. **The exclusions audit trail PROVED byte-identical**: a driver fires a real
+  `sigMouseClicked` through the real `CanvasClickDispatcher` at cell 34 on the real session, on a worktree
+  at the pre-change commit and on the converted tree — same excluded set (1138→1139), same audit row
+  (`34, 3415.8, 1160.9, 5831, excluded, manual, false`), same rows-hash `8898201b…` (timestamp/user dropped
+  as inherently volatile). New permanent `exclude_cell` golden pins that hash; blessed, re-run unblessed,
+  and mutation-proved (reason `manual`→`auto`, an audit trail that lies: structural guards stay green, only
+  this golden fails). **`test_self_attrs_exist` earned its keep**: my first attempt rewrote the module alias
+  `_elog` to `self._elog`, which nothing assigns — the dangling-globals guard passed and only the `self._x`
+  guard caught it, naming the exact line. `open()` 4447→4338; subscripts 437; suite 683 passed;
+  golden 23→25 passed.
+
 - 2026-07-10 — **Tooling: closure→method conversions now self-verify.** Every Phase-B increment claims "AST
   body-identical", and three times the CHECK was wrong while the code was right (omitted `_state`;
   un-promoted a sibling a previous increment had already `self.`-prefixed; docstring re-indentation). Root

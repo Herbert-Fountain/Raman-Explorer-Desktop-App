@@ -736,3 +736,38 @@ methods; +2 widget promotions (`lbl_cov_counts`, `btn_export_remaining`). All AS
   unusual, but it means `pytest src` — the gate everyone runs — guards the tool.
 - **NEXT INCREMENT:** `_ensure_exclusion_log` + `_append_exclusion_log` (the audit-trail writers). Data
   integrity, deterministic → real before/after on the log file. Then `_toggle_cell_exclusion` itself.
+
+## 2026-07-10 — B2.25: the manual-exclusion chain → methods (audit trail PROVED byte-identical)
+
+**Landed:** `_ensure_exclusion_log`, `_append_exclusion_log`, `_toggle_cell_exclusion` → methods; zero
+promotions; new `exclude_cell` golden + `_exclusion_fingerprint`. `open()` 4447→4338; subscripts 437;
+suite 683 passed / 10 skipped; golden 23→25 passed.
+
+**Struggles / surprises:**
+- **`test_self_attrs_exist` caught a real bug I introduced.** I passed `rewrites={"_elog": "self._elog"}`,
+  treating a MODULE alias as a widget. Nothing assigns `self._elog`, so the first user exclusion would have
+  raised AttributeError. The dangling-globals guard PASSED (the name resolves); only the `self._x` guard
+  fired, naming `targeting_window.py:2994 TargetingWindow.self._elog`. **A module goes in an in-method
+  import, never a promotion.** The guard was written for exactly this and paid for itself here.
+- The new self-verifying converter printed `[body-identity PROVED]` for all three, including on the retry.
+  No hand-built un-promote map, no phantom diffs. That machinery is now load-bearing.
+- **Driving a canvas click without a real mouse:** `plot.scene().sigMouseClicked.emit(fake)` where `fake`
+  implements only `button()` / `double()` / `scenePos()` / `accept()`. That runs the REAL
+  `_on_plot_mouse_clicked` → `CanvasClickDispatcher` → `_click_exclude` chain, so the proof covers the
+  dispatcher too, not just the handler. Reusable for the other click modes (blank, band, landmark, polygon).
+- Target cell chosen as "lowest id not already excluded" so the proof and the golden are stable across runs
+  and machines. Volatile columns (`timestamp`, `user`) dropped from the fingerprint; everything else hashed,
+  so a change to ANY historical row fails the golden.
+- The golden's audit hash `8898201b…` is the same hash the worktree proof produced — deliberate, so the
+  permanent guard pins the value the one-off proof established rather than a later re-derivation.
+- A `sed` mutation silently no-opped (indentation changed when the closure became a method). Caught by an
+  `assert OLD in s` before writing. **Assert the mutation applied**, or a vacuous test reports a false pass.
+
+**Risks / left open:**
+- The **restore** branch (clicking an already-excluded cell to un-exclude, which recomputes spatial gates and
+  may find the cell still gated out by a polygon) is exercised by neither the proof nor the golden — the
+  scenario does one exclusion, not a round trip. Cheap follow-up: click twice.
+- `_ensure_exclusion_log`'s header-migration path is covered by `exclusion_log.py`'s unit tests, not here.
+- **NEXT INCREMENT:** depgraph top — expect `_load_band_result` (136 L, 4 closures; loads banded Raman into
+  the analysis art → science, deterministic → real before/after), then `_rebuild_landmark_table`,
+  `_apply_scan_from_path`, and finally `_restore_display` (509 L / 20 closures).

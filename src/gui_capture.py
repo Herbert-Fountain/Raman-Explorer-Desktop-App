@@ -533,6 +533,111 @@ def _scenario_compute_readouts(objs, out_dir, settle_ms, cap):
     cap("targeting_compute_readouts", "scenario", _do)
 
 
+def _exclusion_fingerprint(state, log_path, target, before_ids):
+    """Deterministic summary of ONE manual cell exclusion: the audit-trail rows plus the resulting
+    excluded-cell set.
+
+    The exclusions audit trail is data integrity, not bookkeeping: an excluded cell must drop out of ALL
+    downstream analysis (`analysis_ingest` is the choke-point), and the log records which cell, where, how
+    big, by what action and reason, and crucially whether it had already been MEASURED on the microscope.
+
+    `timestamp` and `user` are dropped — they are wall-clock and machine identity, inherently per-run.
+    Everything else is pinned, including a hash over every row so a change to any historical entry fails.
+    """
+    import csv as _csv
+    import hashlib
+    import json as _json
+    VOLATILE = ("timestamp", "user")
+
+    log = {"exists": os.path.exists(log_path)}
+    if log["exists"]:
+        with open(log_path, newline="", encoding="utf-8") as f:
+            rows = list(_csv.reader(f))
+        if rows:
+            header = rows[0]
+            keep = [i for i, h in enumerate(header) if h not in VOLATILE]
+            stripped = [[r[i] if i < len(r) else "" for i in keep] for r in rows]
+            blob = _json.dumps(stripped, sort_keys=True, separators=(",", ":")).encode()
+            log.update(n_rows=len(rows) - 1,
+                       header_kept=[header[i] for i in keep],
+                       rows_sha256=hashlib.sha256(blob).hexdigest(),
+                       last_row=stripped[-1] if len(stripped) > 1 else None)
+        else:
+            log["n_rows"] = 0
+
+    cells = state.get("mosaic_cells") or []
+    after_ids = sorted(int(c["id"]) for c in cells if c.get("excluded"))
+    return {
+        "clicked_cell_id": int(target["id"]),
+        "clicked_at": [round(float(target["x"]), 3), round(float(target["y"]), 3)],
+        "clicked_excluded": bool(target.get("excluded")),
+        "clicked_excl_reason": target.get("excl_reason"),
+        "excluded_before": len(before_ids),
+        "excluded_after": len(after_ids),
+        "newly_excluded": sorted(set(after_ids) - set(before_ids)),
+        "audit_log": log,
+    }
+
+
+def _scenario_exclude_cell(objs, out_dir, settle_ms, cap):
+    """Turn on exclude mode and fire a REAL `sigMouseClicked` at a deterministically chosen cell's
+    centroid, so the actual `_on_plot_mouse_clicked` → `CanvasClickDispatcher` → `_click_exclude` →
+    `_toggle_cell_exclusion` → `_append_exclusion_log` chain runs.
+
+    Guards the exclusions audit trail (B2.25). The cell is chosen as the lowest id not already excluded,
+    so the target is stable across runs and machines.
+    """
+    import json
+    import gui_probe as gp
+    import pyqtgraph as _pg
+    import targeting_window as _tw
+    from qtpy.QtCore import Qt, QPointF
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    state = objs["targeting_shared"]["state"]
+
+    class _FakeClick:
+        """Just enough of pyqtgraph's MouseClickEvent for the real handlers."""
+        def __init__(self, scene_pos):
+            self._sp = scene_pos
+        def button(self):
+            return Qt.LeftButton
+        def double(self):
+            return False
+        def scenePos(self):
+            return self._sp
+        def accept(self):
+            pass
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        cells = state.get("mosaic_cells") or []
+        if not cells:
+            raise RuntimeError("session has no mosaic_cells — nothing to exclude")
+        target = sorted((c for c in cells if not c.get("excluded")), key=lambda c: int(c["id"]))[0]
+        before_ids = sorted(int(c["id"]) for c in cells if c.get("excluded"))
+
+        plots = central.findChildren(_pg.PlotWidget)
+        if not plots:
+            raise RuntimeError("no PlotWidget on Targeting Setup")
+        plot = plots[0]
+        vb = plot.getPlotItem().getViewBox()
+        state["exclude_mode"] = True
+        plot.scene().sigMouseClicked.emit(
+            _FakeClick(vb.mapViewToScene(QPointF(float(target["x"]), float(target["y"])))))
+        gp.settle(max(settle_ms, 2000))
+
+        fp = _exclusion_fingerprint(state, _tw._exclusions_log_path(), target, before_ids)
+        with open(os.path.join(out_dir, "exclude_cell_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(fp, f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_exclude_cell"), rec)
+
+    cap("targeting_exclude_cell", "scenario", _do)
+
+
 def _scenario_zoom_lod(objs, out_dir, settle_ms, cap):
     """Zoom the Targeting Setup bright-field view in far enough to trip the level-of-detail crop, and
     pin what lands on the canvas.
@@ -698,6 +803,7 @@ _SCENARIOS = {
     "save_session": _scenario_save_session,
     "zoom_lod": _scenario_zoom_lod,
     "compute_readouts": _scenario_compute_readouts,
+    "exclude_cell": _scenario_exclude_cell,
 }
 
 
