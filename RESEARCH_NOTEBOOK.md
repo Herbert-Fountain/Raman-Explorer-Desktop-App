@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the status-line writer `_log` promoted to a method (internal refactor; data unchanged)
+
+**Motivation.** After the `_state`-only closures were all converted (entries below), the next tier of
+`targeting_window.open()` closures could not move because they read `open()` locals beyond `_state`. A
+`symtable` frequency scan of the 197 remaining closures showed the single most-shared local is the GUI
+status-line writer **`_log`** (read by 63 closures, called 188 times) — the critical blocker. It is *not*
+a Python logger (that is the module-level `_logger`, `raman.targeting`); it is the closure that appends
+messages to the Targeting Setup "Status / log" box.
+
+**What was implemented.** `_log` was promoted to a real `TargetingWindow` method, with its one captured
+widget promoted alongside it: the status box is now published as `self._status_box` at creation time (before
+any deferred handler can fire), and `_log(msg, color=)` became `self._log(msg, color=)` reading
+`self._status_box`. All **188 call sites** were rewired from `_log(...)` to `self._log(...)`. Because the
+literal substring `_log(` also occurs inside unrelated names (`_ensure_exclusion_log(`,
+`_append_region_log(`) and in prose comments, a blind text replace would have corrupted them — so the
+rewrite was driven by Python's `tokenize`, editing only the exact `NAME` tokens equal to `_log` used in
+call position (never an attribute access, never the `def`, never a comment/string). `open()` fell 6,946 →
+6,940 lines; the change's real value is removing `_log` from ~63 closures' free-variable sets (it becomes a
+`self` reference), which is a prerequisite for converting those closures next.
+
+**Methodological decisions — no effect on the quantitative/scientific data.** `_log` only writes UI status
+text; it computes nothing. `self._status_box` is bound to the *same* `QPlainTextEdit` object the closure
+captured, and the method body is byte-identical except `status_box` → `self._status_box`, so every status
+message is written exactly as before. No acquisition, gating, band, or FL value is touched. **Honest scope
+note:** promoting `_log` immediately unblocked only 2 further closures (`_live_band_blanks`,
+`_ensure_band_fill`), not 63 — the rest are entangled with additional locals too. The tier is genuinely
+coupled; it needs several shared locals promoted before a wave of closures becomes convertible. `_log` is
+the largest single one.
+
+**Verification.** Python `tokenize` census confirmed 188/188 call sites rewired, the method is the sole
+`_log` definition, and zero bare `_log(` call tokens remain. The `symtable` dangling-globals guard stayed
+clean — critically, a *missed* call site would have become an unresolved global and failed this guard, so
+completeness is machine-checked. Full headless suite green (**638 passed, 10 skipped**); CI ceiling
+ratcheted 6,946 → 6,940 with the `_state`/`art` subscript count unchanged (441). The offscreen GUI golden
+matched all 10 goldens — and this is a *behavioral* check here, not just a static render: the golden loads
+the real `Save_Session_21`, whose restore path (`_restore_scan`) calls `self._log` about ten times ("restored
+N cells / gates / blanks"), so a pass exercises `self._log`/`self._status_box` on real data. The one thing
+the golden does not pin is the exact status *text* (it captures the widget tree, not the log box contents,
+which carry non-deterministic paths/counts) — but the write path is body-identical and provably reaches the
+same widget object.
+
 ## 2026-07-09 — Targeting window: 8 more closures promoted to methods (internal refactor; data unchanged)
 
 **Motivation.** Continuing the same Phase-B decomposition described in the entry just below (converting

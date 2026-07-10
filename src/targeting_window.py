@@ -415,6 +415,18 @@ class TargetingWindow:
     def _pick_cell(self, x, y):
         return _tgeo.pick_cell(self._state.get("mosaic_cells") or [], x, y)
 
+    def _log(self, msg, color=None):
+        """Append a message to the Targeting Setup status box (optionally in color
+        via HTML). The GUI *status-line* writer — distinct from the module `_logger`
+        (raman.targeting), which is the Qt-free developer-diagnostics sink."""
+        if color:
+            self._status_box.appendHtml(f'<span style="color:{color};">{msg}</span>')
+        else:
+            self._status_box.appendPlainText(msg)
+        # Scroll to bottom
+        sb = self._status_box.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -1140,18 +1152,18 @@ class TargetingWindow:
         def _on_export_remaining():
             bp = _state.get("band_plan")
             if bp is None:
-                _log("[bands] compute bands first.")
+                self._log("[bands] compute bands first.")
                 return
             done = _state.get("bands_collected") or set()
             exp = _state.get("bands_exported") or set()
             todo = [b.index for b in bp["plan"].bands
                     if b.index not in done and b.index not in exp]
             for _bi in todo:
-                _log("[bands] " + _export_one_band(_bi))
+                self._log("[bands] " + _export_one_band(_bi))
             _state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
             _refresh_band_list()
             _refresh_band_overlay()
-            _log(f"[bands] exported {len(todo)} remaining band(s).")
+            self._log(f"[bands] exported {len(todo)} remaining band(s).")
             _reveal_folder(_state.get("point_list_path"))
         btn_export_remaining_bands.clicked.connect(_on_export_remaining)
 
@@ -1167,7 +1179,7 @@ class TargetingWindow:
                 None, "Load a band result file", "",
                 "WITec export (*.csv *.txt);;All files (*)")
             if _f:
-                _log("[bands] " + _load_band_result(_f))
+                self._log("[bands] " + _load_band_result(_f))
         btn_load_band_result.clicked.connect(_on_load_band_result)
         cov_layout.addStretch(1)
 
@@ -1639,7 +1651,7 @@ class TargetingWindow:
         def _toggle_err_circle(on):
             r = _state.get("_fit_worst_px")
             if on and (not r or r <= 0):
-                _log("Pick the 4 corners + stage coords first (no fit yet).",
+                self._log("Pick the 4 corners + stage coords first (no fit yet).",
                      color="orange")
                 btn_err_circle.blockSignals(True)
                 btn_err_circle.setChecked(False)
@@ -1700,7 +1712,7 @@ class TargetingWindow:
         def _toggle_laser_circle(on):
             r = _laser_spot_radius_px()
             if on and (not r or r <= 0):
-                _log("Pick 4 corners + stage coords first (need µm/px to size "
+                self._log("Pick 4 corners + stage coords first (need µm/px to size "
                      "the laser spot).", color="orange")
                 btn_laser_spot.blockSignals(True)
                 btn_laser_spot.setChecked(False)
@@ -1817,7 +1829,7 @@ class TargetingWindow:
             except Exception as _abe:
                 # This fires on every band load, so a silent failure would leave a
                 # stale/blank viewer with no clue — log it (never raises).
-                _log(f"[bands] Explore refresh after loading Raman data failed: "
+                self._log(f"[bands] Explore refresh after loading Raman data failed: "
                      f"{_abe}", color="orange")
 
         def _load_band_results(paths):
@@ -1868,7 +1880,7 @@ class TargetingWindow:
                 None, "Select band result files", "",
                 "WITec export (*.csv *.txt);;All files (*)")
             if files:
-                _log(_load_band_results(files))
+                self._log(_load_band_results(files))
         btn_load_bands.clicked.connect(_on_load_bands)
         grp4_layout.addRow("", btn_load_bands)
 
@@ -2187,7 +2199,7 @@ class TargetingWindow:
                 chk_region_mode.setChecked(False)   # the click modes conflict
                 chk_blank_mode.setChecked(False)
                 chk_include_mode.setChecked(False)
-                _log("Exclude mode ON — click cells to remove artifacts "
+                self._log("Exclude mode ON — click cells to remove artifacts "
                      "(purple = excluded, left out of the point list). Turn it "
                      "off to place grid corners.")
         chk_exclude_mode.toggled.connect(_toggle_exclude_mode)
@@ -2205,7 +2217,7 @@ class TargetingWindow:
                 chk_exclude_mode.setChecked(False)   # the click modes conflict
                 chk_blank_mode.setChecked(False)
                 chk_include_mode.setChecked(False)
-                _log("Region-exclude ON — click to add polygon points, double-"
+                self._log("Region-exclude ON — click to add polygon points, double-"
                      "click to close. Cells inside/touching turn grey (excluded).")
             else:
                 _region_inprog["verts"] = []
@@ -2232,7 +2244,7 @@ class TargetingWindow:
                 chk_exclude_mode.setChecked(False)
                 chk_region_mode.setChecked(False)
                 chk_blank_mode.setChecked(False)
-                _log("Include-region ON — draw polygon(s) around GOOD areas, "
+                self._log("Include-region ON — draw polygon(s) around GOOD areas, "
                      "double-click to close. Only cells inside are kept (green); "
                      "the rest go grey.")
             else:
@@ -2257,7 +2269,7 @@ class TargetingWindow:
                 chk_exclude_mode.setChecked(False)
                 chk_region_mode.setChecked(False)
                 chk_include_mode.setChecked(False)
-                _log("Place-blank ON — click empty spots to drop background "
+                self._log("Place-blank ON — click empty spots to drop background "
                      "points (orange squares); click a square to remove it.")
         chk_blank_mode.toggled.connect(_toggle_blank_mode)
         grp_seg_layout.addWidget(chk_blank_mode)
@@ -2339,7 +2351,7 @@ class TargetingWindow:
             except Exception:
                 _logger.debug("coverage re-render after no-nucleus exclusion skipped", exc_info=True)
             _nuc_status.setText(f"Excluded {_n} cell(s) with no nucleus.")
-            _log(f"Excluded {_n} cell(s) with no detectable nucleus "
+            self._log(f"Excluded {_n} cell(s) with no detectable nucleus "
                  f"(reason=no_nucleus).")
         _btn_excl_nonuc.clicked.connect(_on_exclude_no_nucleus)
         grp_nuc_layout.addWidget(_btn_excl_nonuc)
@@ -2363,14 +2375,14 @@ class TargetingWindow:
             import threading
             bf = _state.get("bf_img")
             if bf is None:
-                _log("Load a Bright Field image first.", color="orange")
+                self._log("Load a Bright Field image first.", color="orange")
                 return
             if _state.get("_nuc_seg_running"):
-                _log("Nucleus segmentation already running — please wait.",
+                self._log("Nucleus segmentation already running — please wait.",
                      color="orange")
                 return
             if not _nuc.aisegcell_available():
-                _log("aiSEGcell is not installed. Run: pip install aisegcell",
+                self._log("aiSEGcell is not installed. Run: pip install aisegcell",
                      color="red")
                 return
 
@@ -2384,7 +2396,7 @@ class TargetingWindow:
                     "yet. Download it now? (one-time)")
                 if ans != _QMB.StandardButton.Yes:
                     return
-                _log("Downloading aiSEGcell nucleus model (~158 MB)…")
+                self._log("Downloading aiSEGcell nucleus model (~158 MB)…")
 
             from qtpy.QtWidgets import QProgressDialog as _QPDnuc
             _state["_nuc_seg_running"] = True
@@ -2415,7 +2427,7 @@ class TargetingWindow:
                     _nuc_status.setText("Nucleus segmentation failed (see log).")
                     import traceback
                     traceback.print_exception(type(res), res, res.__traceback__)
-                    _log(f"ERROR during nucleus segmentation: {res}", color="red")
+                    self._log(f"ERROR during nucleus segmentation: {res}", color="red")
                     return
                 # `res` is the full-res probability map. Two-pass: threshold 0.5,
                 # then recover missed cells at a relaxed 0.3 within their footprint.
@@ -2443,14 +2455,14 @@ class TargetingWindow:
                     _nuc_status.setText(
                         f"{_n_have} of {len(_cstat)} cells have a nucleus "
                         f"({_n_relax} via relaxed retry); {_n_none} have none.")
-                    _log(f"✓ Nuclei: {_n_have}/{len(_cstat)} cells found "
+                    self._log(f"✓ Nuclei: {_n_have}/{len(_cstat)} cells found "
                          f"({_n_relax} relaxed, {_n_none} none). "
                          f"{_frac_nuc:.1f}% of the BF is nuclear.")
                     _btn_excl_nonuc.setEnabled(_n_none > 0)
                 else:
                     _nuc_status.setText(
                         f"Done — {_frac_nuc:.1f}% of the image is nuclear.")
-                    _log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
+                    self._log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
                          f"Bright Field is nuclear.")
 
             try:
@@ -2702,12 +2714,12 @@ class TargetingWindow:
             _refresh_readouts_indicator()
             if announce:
                 if plane_peaks is not None:
-                    _log(f"FL tiff had {n_in} color planes (peak per plane: "
+                    self._log(f"FL tiff had {n_in} color planes (peak per plane: "
                          f"{plane_peaks}); collapsed to 1 channel by max "
                          f"projection. If more than one peak is high this image "
                          f"may be multi-stain - tell me and I'll keep the "
                          f"channels separate.", color="gray")
-                _log(f"Loaded FL: {stack.shape[0]} channel(s) at "
+                self._log(f"Loaded FL: {stack.shape[0]} channel(s) at "
                      f"{stack.shape[1]}×{stack.shape[2]}.")
             return True
 
@@ -2715,13 +2727,13 @@ class TargetingWindow:
             """Synchronous FL load — used by session restore. Returns True on
             success. (Interactive loads use _load_fl_async.)"""
             if _state.get("bf_img") is None:
-                _log("Load a brightfield image first.", color="red")
+                self._log("Load a brightfield image first.", color="red")
                 return False
             bf_hw = _state["bf_img"].shape[:2]
             try:
                 res = _read_fl_arrays(path, bf_hw, _state["fl"]["rot"])
             except Exception as exc:
-                _log(f"FL rejected: {exc}", color="red")
+                self._log(f"FL rejected: {exc}", color="red")
                 return False
             return _apply_fl_loaded(res, announce=announce,
                                     clear_readouts=clear_readouts)
@@ -2731,10 +2743,10 @@ class TargetingWindow:
             thread behind the busy dialog so the window stays responsive, then
             apply it on the main thread when ready."""
             if _state.get("bf_img") is None:
-                _log("Load a brightfield image first.", color="red")
+                self._log("Load a brightfield image first.", color="red")
                 return
             if _state.get("_fl_loading"):
-                _log("Still loading the previous image — please wait.",
+                self._log("Still loading the previous image — please wait.",
                      color="orange")
                 return
             import os as _os, threading
@@ -2746,12 +2758,12 @@ class TargetingWindow:
                 _state["_fl_loading"] = False
                 self._hide_loading()
                 if isinstance(res, Exception):
-                    _log(f"FL rejected: {res}", color="red")
+                    self._log(f"FL rejected: {res}", color="red")
                     return
                 try:
                     _apply_fl_loaded(res)
                 except Exception as exc:
-                    _log(f"ERROR displaying FL: {exc}", color="red")
+                    self._log(f"ERROR displaying FL: {exc}", color="red")
 
             import qt_worker as _qw
             _state["_fl_load_sig"] = _qw.run_in_thread(     # off-thread decode, applied on the main thread
@@ -2760,7 +2772,7 @@ class TargetingWindow:
         def _on_load_fl():
             from qtpy.QtWidgets import QFileDialog
             if _state.get("bf_img") is None:
-                _log("Load a brightfield image first.", color="red")
+                self._log("Load a brightfield image first.", color="red")
                 return
             path, _ = QFileDialog.getOpenFileName(
                 central, "Select multichannel FL tiff", "",
@@ -2774,7 +2786,7 @@ class TargetingWindow:
             if stack is None:
                 return
             if _state.get("_fl_rotating"):
-                _log("Still rotating — please wait.", color="orange")
+                self._log("Still rotating — please wait.", color="orange")
                 return
             bf_hw = _state["bf_img"].shape[:2]
             # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
@@ -2785,13 +2797,13 @@ class TargetingWindow:
                 _state["_fl_rotating"] = False
                 self._hide_loading()
                 if isinstance(res, Exception):
-                    _log(f"Rotate rejected: {res}", color="red")
+                    self._log(f"Rotate rejected: {res}", color="red")
                     return
                 _state["fl"]["stack"] = res
                 _state["fl"]["rot"] = (_state["fl"]["rot"] + 1) % 4
                 _show_fl_image()
                 _refresh_fl_status()
-                _log("Rotated FL 90°.")
+                self._log("Rotated FL 90°.")
 
             def _rotate_fl():
                 rotated = _flc.rotate_stack(stack, 1)
@@ -2836,10 +2848,10 @@ class TargetingWindow:
             cells = _state.get("mosaic_cells") or []
             stack = _state["fl"]["stack"]
             if not cells:
-                _log("Segment cells first.", color="red")
+                self._log("Segment cells first.", color="red")
                 return
             if stack is None:
-                _log("Load an FL tiff first.", color="red")
+                self._log("Load an FL tiff first.", color="red")
                 return
             if _state.get("_readouts_running"):
                 return                                   # ignore re-entrant calls
@@ -2848,7 +2860,7 @@ class TargetingWindow:
                      for ch in _state["fl"]["channels"]
                      if ch["mode_w"].currentText() == "intensity"]
             if not chans:
-                _log("No intensity channels configured.", color="red")
+                self._log("No intensity channels configured.", color="red")
                 return
             # Computed on the MAIN thread on purpose. A background-threaded version
             # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
@@ -2871,10 +2883,10 @@ class TargetingWindow:
                         if model.get("ok"):
                             readouts = _flc.correct_readouts(
                                 readouts, cells, model, img.shape[:2])
-                            _log(f"Channel '{name}': flat-field corrected "
+                            self._log(f"Channel '{name}': flat-field corrected "
                                  "(per image).", color="gray")
                         else:
-                            _log(f"Channel '{name}': flat-field skipped — too "
+                            self._log(f"Channel '{name}': flat-field skipped — too "
                                  "little background.", color="orange")
                     for c in cells:
                         # Key per-cell readouts by the STABLE channel id (plane index), not the
@@ -2883,11 +2895,11 @@ class TargetingWindow:
                         c.setdefault("fl", {})[_flc.cid(idx)] = readouts.get(c.get("id"))
                     vals = [v for v in readouts.values() if v == v]  # drop NaN
                     if vals:
-                        _log(f"Channel '{name}': readout range "
+                        self._log(f"Channel '{name}': readout range "
                              f"[{min(vals):.1f}, {max(vals):.1f}] over "
                              f"{len(vals)} cells.")
             except Exception as _exc:
-                _log(f"ERROR computing readouts: {_exc}", color="red")
+                self._log(f"ERROR computing readouts: {_exc}", color="red")
             finally:
                 _state["_readouts_running"] = False
                 self._hide_loading()
@@ -2909,7 +2921,7 @@ class TargetingWindow:
                     if c.get("fl") and c["fl"].get(_cid) is not None
                     and c["fl"][_cid] == c["fl"][_cid]]   # drop NaN
             if not vals:
-                _log(f"Compute readouts for '{ch_name}' first.", color="red")
+                self._log(f"Compute readouts for '{ch_name}' first.", color="red")
                 return
             varr = _np.asarray(vals, dtype=float)
             prev = (_state["fl"].get("gates") or {}).get(_cid)
@@ -2981,7 +2993,7 @@ class TargetingWindow:
                 "thresholds": [float(line.value())], "groups": groups}
             _excl = [g["name"] for g in groups if g["exclude"]]
             _tgt = [g["name"] for g in groups if g["target"]]
-            _log(f"Gate '{ch_name}': threshold {line.value():.1f}; "
+            self._log(f"Gate '{ch_name}': threshold {line.value():.1f}; "
                  f"exclude={_excl or 'none'}, target={_tgt or 'none'}.")
 
         btn_load_fl.clicked.connect(_on_load_fl)
@@ -3012,6 +3024,10 @@ class TargetingWindow:
         status_box.setMinimumHeight(150)
         status_box.setMaximumHeight(250)
         left_layout.addWidget(status_box)
+        # Phase-B seam: expose the status box on the instance so the promoted
+        # _log() method (converted from a closure) can write to it. Set here,
+        # before any deferred handler that calls self._log() can fire.
+        self._status_box = status_box
 
         left_layout.addStretch(1)
 
@@ -3053,16 +3069,6 @@ class TargetingWindow:
         # _corners_item — no separate napari "Points layer" needed.)
 
         # ---- Helper functions -----------------------------------------------
-        def _log(msg, color=None):
-            """Append a message to the status box (optionally in color via HTML)."""
-            if color:
-                status_box.appendHtml(f'<span style="color:{color};">{msg}</span>')
-            else:
-                status_box.appendPlainText(msg)
-            # Scroll to bottom
-            sb = status_box.verticalScrollBar()
-            sb.setValue(sb.maximum())
-
         # ---- Landmark helpers -----------------------------------------------
         # _state["landmarks"] is a list of {label, pixel|None, stage|None}; a
         # landmark is "complete" once both are filled. These helpers give the
@@ -3226,11 +3232,11 @@ class TargetingWindow:
                     band_blanks, _n_extrap = _fbx.bin_blanks_to_bands(
                         _bb_idx, _bb_inh, band_cells)
                     if _n_extrap:
-                        _log(f"[bands] {_n_extrap} blank(s) outside the focus-surface "
+                        self._log(f"[bands] {_n_extrap} blank(s) outside the focus-surface "
                              "hull — binned by extrapolated Z (add landmarks near them "
                              "for a measured Z).", color="orange")
                 except Exception as _bke:
-                    _log(f"[bands] blank band-assignment skipped: {_bke}",
+                    self._log(f"[bands] blank band-assignment skipped: {_bke}",
                          color="orange")
             # Band indices are NOT stable across recomputes: index i is the fixed-Z
             # slice [z0 + i·width, …] with z0 = min predicted-Z of the gated set, so a
@@ -3271,7 +3277,7 @@ class TargetingWindow:
                 _state["bands_collected"] = set()
                 _state["band_npts"] = {}
                 _state["band_timestamps"] = {}
-                _log(f"[bands] band layout changed — CLEARED tracking for {_n_exp} "
+                self._log(f"[bands] band layout changed — CLEARED tracking for {_n_exp} "
                      f"exported / {_n_col} collected band(s); recorded to the band "
                      "audit trail (saved with the session).", color="orange")
             _state["_band_plan_sig"] = _new_sig
@@ -3354,7 +3360,7 @@ class TargetingWindow:
                         for _p in _poss]
                 return out
             except Exception as _lbe:
-                _log(f"[bands] live blank re-bin failed ({_lbe}); using the "
+                self._log(f"[bands] live blank re-bin failed ({_lbe}); using the "
                      "compute-time blank snapshot instead.", color="orange")
                 return _from_snapshot()
 
@@ -3417,7 +3423,7 @@ class TargetingWindow:
             # extrapolated (out-of-hull) Z, so an operator placing blanks after Compute
             # Bands still sees it (compute-time blanks already got this notice).
             if _n_out:
-                _log(f"[bands] band {band_idx}: {_n_out} blank(s) outside the "
+                self._log(f"[bands] band {band_idx}: {_n_out} blank(s) outside the "
                      "focus-surface hull — binned by extrapolated Z (add landmarks near "
                      "them for a measured Z).", color="orange")
             _setz = {b.index: b.set_z_um
@@ -3468,7 +3474,7 @@ class TargetingWindow:
             _msg = _export_one_band(band_idx)
             _state.analysis.invalidate(fill_only=True)   # re-tint (exported status changed)
             _refresh_band_overlay()
-            _log("[bands] " + _msg)
+            self._log("[bands] " + _msg)
             _reveal_folder(_state.get("point_list_path"))
             _refresh_band_list_soon()
 
@@ -3477,11 +3483,11 @@ class TargetingWindow:
             # row click); export is the list's per-row Export button.
             bi = self._band_index_at_pixel(x_px, y_px)
             if bi is None:
-                _log("[bands] no band here (compute bands; click inside the hull).")
+                self._log("[bands] no band here (compute bands; click inside the hull).")
                 return
             _select_band(bi)
             _has_cells = bi in (_state.get("band_plan") or {}).get("band_cells", {})
-            _log(f"[bands] highlighted band {bi}"
+            self._log(f"[bands] highlighted band {bi}"
                  + ("" if _has_cells else " (no cells here)") + ".")
 
         def _load_band_result(path):
@@ -3544,7 +3550,7 @@ class TargetingWindow:
                     seed=_state.get("band_results"))
                 _set_band_results(_resm)
             except Exception as _mbe:
-                _log(f"[bands] band loaded, but adding it to the Raman analysis "
+                self._log(f"[bands] band loaded, but adding it to the Raman analysis "
                      f"failed ({_mbe}); the spectral viewer is unchanged.",
                      color="orange")
             _refresh_band_list()
@@ -3556,7 +3562,7 @@ class TargetingWindow:
                     from datetime import datetime as _dt2
                     _span = (_dt2.fromisoformat(_vals[-1])
                              - _dt2.fromisoformat(_vals[0]))
-                    _log(f"[bands] composite assembly: {len(_ts)} bands over "
+                    self._log(f"[bands] composite assembly: {len(_ts)} bands over "
                          f"{_span} ({_vals[0]} → {_vals[-1]})")
                 except Exception:
                     _logger.debug("composite assembly time-span logging skipped", exc_info=True)
@@ -3672,7 +3678,7 @@ class TargetingWindow:
             _state["active_landmark"] = i
             _update_corner_ui()
             lm = _state["landmarks"][i] if 0 <= i < len(_state["landmarks"]) else {}
-            _log(f"Click the image to "
+            self._log(f"Click the image to "
                  f"{'re-place' if lm.get('pixel') else 'place'} "
                  f"'{lm.get('label', '')}'.", color="#aa4400")
 
@@ -3822,7 +3828,7 @@ class TargetingWindow:
             # Fit the whole BF into the view so it fills the panel (aspect-locked).
             _h, _w = int(img.shape[0]), int(img.shape[1])
             plot.getViewBox().setRange(xRange=(0, _w), yRange=(0, _h), padding=0.02)
-            _log(f"  BF shape: {img.shape}")
+            self._log(f"  BF shape: {img.shape}")
 
             # New BF → any prior coverage overlay is stale; restore the plain dots.
             _coverage_item.clear()
@@ -3874,7 +3880,7 @@ class TargetingWindow:
             _update_corner_ui()
             lbl_next_corner.setText(f"Next: {_CORNER_LABELS[0]}")
             lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
-            _log(f"Loaded BF: {short}")
+            self._log(f"Loaded BF: {short}")
 
         def _load_bf(path):
             """Synchronous BF load — used by session restore / programmatic
@@ -3882,7 +3888,7 @@ class TargetingWindow:
             try:
                 res = _read_bf_arrays(path)
             except Exception as exc:
-                _log(f"ERROR loading BF: {exc}", color="red")
+                self._log(f"ERROR loading BF: {exc}", color="red")
                 return
             _apply_bf_loaded(res)
 
@@ -3895,7 +3901,7 @@ class TargetingWindow:
             it on the main thread when ready."""
             path = str(path)
             if _state.get("_bf_loading"):
-                _log("Still loading the previous image — please wait.",
+                self._log("Still loading the previous image — please wait.",
                      color="orange")
                 return
             import os as _os, threading
@@ -3905,12 +3911,12 @@ class TargetingWindow:
                 _state["_bf_loading"] = False
                 self._hide_loading()
                 if isinstance(res, Exception):
-                    _log(f"ERROR loading BF: {res}", color="red")
+                    self._log(f"ERROR loading BF: {res}", color="red")
                     return
                 try:
                     _apply_bf_loaded(res)
                 except Exception as exc:
-                    _log(f"ERROR displaying BF: {exc}", color="red")
+                    self._log(f"ERROR displaying BF: {exc}", color="red")
 
             # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
             # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
@@ -4152,7 +4158,7 @@ class TargetingWindow:
                 return
             slot = self._next_landmark_to_place()
             if slot is None:
-                _log("All landmark pixels placed — 'Add landmark' to add "
+                self._log("All landmark pixels placed — 'Add landmark' to add "
                      "more, or a row's pixel button to re-place one.")
                 return
             view_pos = plot.plotItem.vb.mapSceneToView(event.scenePos())
@@ -4160,7 +4166,7 @@ class TargetingWindow:
             y_pix = float(view_pos.y())
             H, W = _state["bf_img"].shape
             if not (0 <= x_pix < W and 0 <= y_pix < H):
-                _log("Click outside image bounds; ignored.")
+                self._log("Click outside image bounds; ignored.")
                 return
             _state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
             _state["active_landmark"] = None
@@ -4171,7 +4177,7 @@ class TargetingWindow:
                                f"click to re-place")
             _redraw_corners()
             _update_corner_ui()
-            _log(f"'{_state['landmarks'][slot]['label']}': pixel "
+            self._log(f"'{_state['landmarks'][slot]['label']}': pixel "
                  f"({x_pix:.1f}, {y_pix:.1f})")
 
         _click_dispatcher = (_cc.CanvasClickDispatcher()
@@ -4191,11 +4197,11 @@ class TargetingWindow:
                 if event.button() != Qt.LeftButton:
                     return
                 if _state["bf_img"] is None:
-                    _log("Load a BF image first.")
+                    self._log("Load a BF image first.")
                     return
                 _click_dispatcher.dispatch(event)
             except Exception as _exc:
-                _log(f"ERROR in click handler: {_exc}", color="red")
+                self._log(f"ERROR in click handler: {_exc}", color="red")
         plot.scene().sigMouseClicked.connect(_on_plot_mouse_clicked)
 
         # ---- Button wiring --------------------------------------------------
@@ -4317,7 +4323,7 @@ class TargetingWindow:
                         cell.get("excl_reason", "") or "",
                         "true" if _meas else "false", _exclusion_log_user()])
             except Exception as _e:
-                _log(f"[exclusions] could not write log: {_e}", color="red")
+                self._log(f"[exclusions] could not write log: {_e}", color="red")
 
         def _append_region_log(action, verts):
             """Append a timestamped gate-polygon event (include/exclude region added or
@@ -4338,7 +4344,7 @@ class TargetingWindow:
                         _exclusion_log_now(), "", "", "", "", note, "", "",
                         _exclusion_log_user()])
             except Exception as _e:
-                _log(f"[audit] could not write region log: {_e}", color="red")
+                self._log(f"[audit] could not write region log: {_e}", color="red")
 
         def _toggle_cell_exclusion(x, y):
             """Toggle the excluded flag of the cell at (x, y) in full-res px.
@@ -4367,7 +4373,7 @@ class TargetingWindow:
                 nearest if (nearest_d2 is not None and nearest_d2 <= 40 * 40)
                 else None)
             if target is None:
-                _log("Exclude: no cell at that spot.")
+                self._log("Exclude: no cell at that spot.")
                 return
             if target.get("excl_reason") == "manual":
                 target["excluded"] = False
@@ -4405,7 +4411,7 @@ class TargetingWindow:
             # module since the E13 extraction — it never ran. Removed: rebuilding while the user is in
             # Targeting Setup, not viewing analysis, had no visible effect anyway.)
             _n = sum(1 for c in cells if c.get("excluded"))
-            _log(f"Cell {target.get('id')} {action} — {_n} excluded "
+            self._log(f"Cell {target.get('id')} {action} — {_n} excluded "
                  f"(purple; dropped from the point list and all analysis).")
 
         def _redraw_region_inprog():
@@ -4443,7 +4449,7 @@ class TargetingWindow:
             _region_inprog["verts"] = []
             _redraw_region_inprog()
             if len(verts) < 3:
-                _log("Region polygon needs at least 3 points "
+                self._log("Region polygon needs at least 3 points "
                      "(then double-click to close).")
                 return
             _state.setdefault("region_polys", []).append(verts)
@@ -4453,7 +4459,7 @@ class TargetingWindow:
             _append_region_log("exclude_region_added", verts)
             _n = sum(1 for c in (_state.get("mosaic_cells") or [])
                      if c.get("excluded"))
-            _log(f"Exclude region added ({len(verts)} pts). "
+            self._log(f"Exclude region added ({len(verts)} pts). "
                  f"{len(_state['region_polys'])} exclude polygon(s); "
                  f"{_n} cell(s) excluded total.")
 
@@ -4465,7 +4471,7 @@ class TargetingWindow:
             _redraw_region_polys()
             _show_mosaic_cells()
             _append_region_log("exclude_region_cleared", None)
-            _log("Cleared exclude-region polygons (manual + include gates kept).")
+            self._log("Cleared exclude-region polygons (manual + include gates kept).")
 
         btn_clear_regions.clicked.connect(_clear_region_polys)
 
@@ -4493,7 +4499,7 @@ class TargetingWindow:
             _region_inprog["verts"] = []
             _redraw_region_inprog()
             if len(verts) < 3:
-                _log("Include polygon needs at least 3 points "
+                self._log("Include polygon needs at least 3 points "
                      "(then double-click to close).")
                 return
             _state.setdefault("include_polys", []).append(verts)
@@ -4503,7 +4509,7 @@ class TargetingWindow:
             _append_region_log("include_region_added", verts)
             _n_in = sum(1 for c in (_state.get("mosaic_cells") or [])
                         if not c.get("excluded"))
-            _log(f"Include region added ({len(verts)} pts). "
+            self._log(f"Include region added ({len(verts)} pts). "
                  f"{len(_state['include_polys'])} include polygon(s); "
                  f"only {_n_in} in-scope cell(s) will be targeted.")
 
@@ -4515,7 +4521,7 @@ class TargetingWindow:
             _redraw_include_polys()
             _show_mosaic_cells()
             _append_region_log("include_region_cleared", None)
-            _log("Cleared include-region polygons; all cells back in scope "
+            self._log("Cleared include-region polygons; all cells back in scope "
                  "(minus exclusions).")
 
         btn_clear_includes.clicked.connect(_clear_include_polys)
@@ -4542,12 +4548,12 @@ class TargetingWindow:
                     _QMB.StandardButton.Yes | _QMB.StandardButton.No,
                     _QMB.StandardButton.No)
                 if _resp != _QMB.StandardButton.Yes:
-                    _log("Re-segmentation cancelled — acquired Raman data preserved.")
+                    self._log("Re-segmentation cancelled — acquired Raman data preserved.")
                     return
             _prev_exc = sum(1 for c in (_state.get("mosaic_cells") or [])
                             if c.get("excluded"))
             if _prev_exc:
-                _log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
+                self._log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
                      f"cells are renumbered. (The exclusions_log.csv history is "
                      f"preserved.)", color="red")
             from qtpy.QtWidgets import (QProgressDialog as _QPD2,
@@ -4561,12 +4567,12 @@ class TargetingWindow:
             st = _state.get("stitch")
             _bf = _state.get("bf_img")
             if (not st or not st.get("plan")) and _bf is None:
-                _log("Segment: load a Bright Field image first.", color="red")
+                self._log("Segment: load a Bright Field image first.", color="red")
                 return
             try:
                 import segment_mosaic as _seg
             except Exception as exc:
-                _log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
+                self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
                      f"{exc}", color="red")
                 return
             if st and st.get("plan"):
@@ -4587,7 +4593,7 @@ class TargetingWindow:
             # sentinel yield. Block size is chosen dynamically and verified by a
             # measured probe that backs off on GPU out-of-memory.
             margin = max(128, int(round(diam))) if diam else 128
-            _log("Segmenting cells — loading Cellpose model…")
+            self._log("Segmenting cells — loading Cellpose model…")
             dlg = _QPD2("Loading Cellpose model…",
                         "Cancel", 0, 0, central)
             dlg.setMinimumDuration(0); dlg.setValue(0)
@@ -4622,7 +4628,7 @@ class TargetingWindow:
                 self._recompute_spatial_gates()
                 _show_mosaic_cells()
                 _refresh_readouts_indicator()   # new cells → readouts now stale
-                _log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
+                self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                      f" Now pick the 4 corners + enter stage coords, then Run "
                      f"pipeline to export targets.")
 
@@ -4664,12 +4670,12 @@ class TargetingWindow:
                 def _on_error(exc):
                     _segstate["done"] = True
                     import traceback; traceback.print_exc()
-                    _log(f"ERROR during segmentation: {exc}", color="red")
+                    self._log(f"ERROR during segmentation: {exc}", color="red")
 
                 def _on_finished():
                     dlg.close()
                     if _segstate["cancelled"] and not _segstate["done"]:
-                        _log("Segmentation cancelled.", color="red")
+                        self._log("Segmentation cancelled.", color="red")
 
                 def _on_cancel():
                     _segstate["cancelled"] = True
@@ -4681,7 +4687,7 @@ class TargetingWindow:
                         _gpu = bool(dt[2]) if len(dt) > 2 else False
                         _vr = float(dt[3]) if len(dt) > 3 else 0.0
                         vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
-                        _log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
+                        self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
                         dlg.setLabelText(f"Segmenting cells (block {_blk}px)…")
                         return
                     _upd(int(dt[0]), int(dt[1]))
@@ -4702,13 +4708,13 @@ class TargetingWindow:
                 run_seg, gpu = _seg.make_cellpose_runner(diam)
             except Exception as exc:
                 dlg.close(); import traceback; traceback.print_exc()
-                _log(f"ERROR loading Cellpose: {exc}", color="red")
+                self._log(f"ERROR loading Cellpose: {exc}", color="red")
                 return
             _free_vram = _seg.gpu_free_bytes()
             _blk = _seg.autotune_block(
                 read_block, run_seg, W, H, gpu,
                 _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
-            _log(f"  auto block size = {_blk}px (GPU={gpu})")
+            self._log(f"  auto block size = {_blk}px (GPU={gpu})")
 
             class _Cancel(Exception):
                 pass
@@ -4724,11 +4730,11 @@ class TargetingWindow:
                                             block=_blk, margin=margin, progress=_p,
                                             outlines=True)
             except _Cancel:
-                dlg.close(); _log("Segmentation cancelled.", color="red")
+                dlg.close(); self._log("Segmentation cancelled.", color="red")
                 return
             except Exception as exc:
                 dlg.close(); import traceback; traceback.print_exc()
-                _log(f"ERROR during segmentation: {exc}", color="red")
+                self._log(f"ERROR during segmentation: {exc}", color="red")
                 return
             dlg.close()
             _finish_ok(cells)
@@ -4776,13 +4782,13 @@ class TargetingWindow:
             if not out_path:
                 out_path = out_csv_edit.placeholderText().strip()
                 if out_path:
-                    _log(f"Using default output path: {out_path}", color="gray")
+                    self._log(f"Using default output path: {out_path}", color="gray")
             if not out_path:
                 errors.append("Output CSV path is empty.")
 
             if errors:
                 for e in errors:
-                    _log(f"ERROR: {e}", color="red")
+                    self._log(f"ERROR: {e}", color="red")
                 return
 
             bf = _state["bf_img"]
@@ -4792,12 +4798,12 @@ class TargetingWindow:
             n_blanks = blank_spin.value()
             tcfg = cfg.get("targeting", {})
 
-            _log("--- Starting pipeline ---")
+            self._log("--- Starting pipeline ---")
 
             # 1. Landmark fit (auto-tries Y-flip / X-flip to handle the common
             # case of camera-Y-down vs stage-Y-up axis convention mismatch)
             try:
-                _log(f"[landmark_fit] fitting with {len(pixel_pts)} landmarks...")
+                self._log(f"[landmark_fit] fitting with {len(pixel_pts)} landmarks...")
                 cal = fit_pixel_to_stage(
                     pixel_pts, stage_pts,
                     min_landmarks=int(tcfg.get("landmark_min_count", 3)),
@@ -4813,24 +4819,24 @@ class TargetingWindow:
                 # using the fit's scale keeps everything self-consistent and
                 # removes the stale hand-entered value as a source of error.
                 pixel_size_um = abs(cal.transform.a)
-                _log(f"  calibrated pixel size = {pixel_size_um:.4f} µm/px "
+                self._log(f"  calibrated pixel size = {pixel_size_um:.4f} µm/px "
                      f"(from landmark fit) — used for cell-area filtering")
                 if cal.flip_axis is not None:
-                    _log(
+                    self._log(
                         f"  axis flip chosen: '{cal.flip_axis}' — pixel-{cal.flip_axis.upper()} "
                         f"and stage-{cal.flip_axis.upper()} point in opposite directions",
                         color="gray",
                     )
-                _log(f"  RMS residual = {cal.rms_residual_um:.3f} µm")
+                self._log(f"  RMS residual = {cal.rms_residual_um:.3f} µm")
                 # Per-landmark residuals — helps identify WHICH landmark has a
                 # typo when the fit is bad.
                 _comp_lms = _lmk.complete_landmarks(_state["landmarks"])
                 for lm, r in zip(_comp_lms, cal.residuals_um):
-                    _log(f"  {lm.get('label')} residual: {r:.2f} µm")
+                    self._log(f"  {lm.get('label')} residual: {r:.2f} µm")
                 # Edge-width sanity only makes sense for the 4 rectangular grid
                 # corners; skip it for a general landmark set.
                 if [lm.get("label") for lm in _comp_lms] == _lmk.CORNER_LABELS:
-                    _log(
+                    self._log(
                         f"  edge widths (µm): "
                         f"top={stage_pts[1,0]-stage_pts[0,0]:.1f}, "
                         f"bottom={stage_pts[3,0]-stage_pts[2,0]:.1f}; "
@@ -4838,11 +4844,11 @@ class TargetingWindow:
                         f"right={stage_pts[3,1]-stage_pts[1,1]:.1f}",
                         color="gray",
                     )
-                    _log("  (top vs bottom should be ~equal; left vs right too)",
+                    self._log("  (top vs bottom should be ~equal; left vs right too)",
                          color="gray")
                 max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
                 if cal.rms_residual_um > max_rms:
-                    _log(
+                    self._log(
                         f"ABORT: RMS {cal.rms_residual_um:.3f} µm exceeds threshold "
                         f"{max_rms} µm — recheck the corner with the largest "
                         f"per-corner residual above. Common cause: typo in stage "
@@ -4851,7 +4857,7 @@ class TargetingWindow:
                     )
                     return
             except Exception as exc:
-                _log(f"ERROR in landmark_fit: {exc}", color="red")
+                self._log(f"ERROR in landmark_fit: {exc}", color="red")
                 return
 
             # ---- Full-mosaic path: if a full-mosaic segmentation already exists,
@@ -4880,7 +4886,7 @@ class TargetingWindow:
                     if _g_excl:
                         _cells = [c for c in _cells if c.get("id") not in _g_excl]
                     if not _cells:
-                        _log("All cells excluded — no targets to export.",
+                        self._log("All cells excluded — no targets to export.",
                              color="red")
                         return
                     _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
@@ -4915,20 +4921,20 @@ class TargetingWindow:
                             _gpath = f"{_base}_{_safe}{_ext}"
                             _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
                             _total += _n
-                            _log(f"[pointlist_export] {_disp}: {_n} cells → {_gpath}")
+                            self._log(f"[pointlist_export] {_disp}: {_n} cells → {_gpath}")
                         _state["point_list_path"] = out_path
-                        _log(f"[pointlist_export] wrote {_total} targeted cell(s) "
+                        self._log(f"[pointlist_export] wrote {_total} targeted cell(s) "
                              f"across {len(_g_targets)} group(s); dropped "
                              f"{_n_manual} manual + {len(_g_excl)} gate-excluded.")
                     else:
                         _n = _export_group(_cells, out_path, prefix="")
                         _state["point_list_path"] = out_path
-                        _log(f"[pointlist_export] wrote {_n} cell targets "
+                        self._log(f"[pointlist_export] wrote {_n} cell targets "
                              f"(dropped {_n_manual} manual + {len(_g_excl)} "
                              f"gate-excluded) → {out_path}")
                 except Exception as exc:
                     import traceback; traceback.print_exc()
-                    _log(f"ERROR exporting mosaic targets: {exc}", color="red")
+                    self._log(f"ERROR exporting mosaic targets: {exc}", color="red")
                 return
 
             # 2. ROI selection
@@ -4943,7 +4949,7 @@ class TargetingWindow:
             roi_source = str(tcfg.get("roi_source", "polygon")).lower()
             try:
                 if roi_source == "auto_cutout":
-                    _log("[ROI] auto-detecting cut-out window (low-variance region)...")
+                    self._log("[ROI] auto-detecting cut-out window (low-variance region)...")
                     roi = detect_cut_out_roi(
                         bf,
                         pixel_size_um=pixel_size_um,
@@ -4961,34 +4967,34 @@ class TargetingWindow:
                     from skimage.draw import polygon as _skimage_polygon
                     hull = _lmk.convex_hull_polygon(pixel_pts)
                     if hull is None:
-                        _log("ERROR: landmarks are collinear/degenerate — can't "
+                        self._log("ERROR: landmarks are collinear/degenerate — can't "
                              "form a ROI hull. Add a spread-out landmark.",
                              color="red")
                         return
-                    _log(f"[ROI] convex hull of {len(pixel_pts)} landmarks "
+                    self._log(f"[ROI] convex hull of {len(pixel_pts)} landmarks "
                          f"({len(hull)} hull vertices).")
                     ys = [float(v[1]) for v in hull]
                     xs = [float(v[0]) for v in hull]
                     roi = _np.zeros(bf.shape, dtype=bool)
                     rr, cc = _skimage_polygon(ys, xs, shape=bf.shape)
                     roi[rr, cc] = True
-                _log(f"  ROI covers {roi.mean()*100:.1f}% of image")
+                self._log(f"  ROI covers {roi.mean()*100:.1f}% of image")
                 if roi.mean() < 0.01:
-                    _log(
+                    self._log(
                         "WARNING: ROI is very small (< 1% of image). "
                         "Cells outside ROI will be discarded.",
                         color="orange",
                     )
             except Exception as exc:
-                _log(f"ERROR computing ROI: {exc}", color="red")
+                self._log(f"ERROR computing ROI: {exc}", color="red")
                 return
 
             # 3. Cellpose segmentation
             try:
-                _log("[cellpose] running segmentation (this may take a minute)...")
+                self._log("[cellpose] running segmentation (this may take a minute)...")
                 labels = _run_cellpose_setup(bf)
                 _state["labels"] = labels   # kept for session save + future QC
-                _log(f"  found {labels.max()} candidate cells (pre-ROI-filter)")
+                self._log(f"  found {labels.max()} candidate cells (pre-ROI-filter)")
                 # Measure average cell diameter (px) → drives the dynamic
                 # dot-size cap so dots never exceed a fraction of a real cell.
                 _counts = _np.bincount(labels.ravel())
@@ -4999,12 +5005,12 @@ class TargetingWindow:
                     _state["avg_cell_diam_px"] = 2.0 * (_avg_area / _np.pi) ** 0.5
                     _update_dot_sizes()
             except Exception as exc:
-                _log(f"ERROR in cellpose: {exc}", color="red")
+                self._log(f"ERROR in cellpose: {exc}", color="red")
                 return
 
             # 4. Build target list
             try:
-                _log("[targeting] building target list...")
+                self._log("[targeting] building target list...")
                 targets = build_target_list(
                     labels, cal.transform, roi,
                     blank_count=n_blanks,
@@ -5016,18 +5022,18 @@ class TargetingWindow:
                 )
                 n_cells_out = sum(1 for t in targets if t.kind == "cell")
                 n_blanks_out = sum(1 for t in targets if t.kind == "blank")
-                _log(f"  {n_cells_out} cell targets + {n_blanks_out} blanks (after ROI filter)")
+                self._log(f"  {n_cells_out} cell targets + {n_blanks_out} blanks (after ROI filter)")
             except Exception as exc:
-                _log(f"ERROR in targeting: {exc}", color="red")
+                self._log(f"ERROR in targeting: {exc}", color="red")
                 return
 
             # 5. Write CSV
             try:
                 write_point_list_csv(targets, out_path)
                 _state["point_list_path"] = out_path   # for session save
-                _log(f"[pointlist_export] wrote {len(targets)} points to {out_path}")
+                self._log(f"[pointlist_export] wrote {len(targets)} points to {out_path}")
             except Exception as exc:
-                _log(f"ERROR writing CSV: {exc}", color="red")
+                self._log(f"ERROR writing CSV: {exc}", color="red")
                 return
 
             # 6. Overlay results on the plot
@@ -5069,12 +5075,12 @@ class TargetingWindow:
                     poly_y_max = max(p[1] for p in _cp)
                     cells_x_min, cells_x_max = min(cell_xs), max(cell_xs)
                     cells_y_min, cells_y_max = min(cell_ys), max(cell_ys)
-                    _log(
+                    self._log(
                         f"  polygon AABB (px): x {poly_x_min:.1f}..{poly_x_max:.1f}, "
                         f"y {poly_y_min:.1f}..{poly_y_max:.1f}",
                         color="gray",
                     )
-                    _log(
+                    self._log(
                         f"  cell-dots AABB (px): x {cells_x_min:.1f}..{cells_x_max:.1f}, "
                         f"y {cells_y_min:.1f}..{cells_y_max:.1f}",
                         color="gray",
@@ -5090,7 +5096,7 @@ class TargetingWindow:
                     n_in = int(inside.sum())
                     n_out = int((~inside).sum())
                     if n_out > 0:
-                        _log(
+                        self._log(
                             f"  ⚠ {n_out} of {n_in + n_out} cell-dots are OUTSIDE the "
                             f"polygon (geometric bug — should be 0 per ROI filter).",
                             color="red",
@@ -5098,19 +5104,19 @@ class TargetingWindow:
                         # Log a sample
                         out_idx = _np.where(~inside)[0][:3]
                         for i in out_idx:
-                            _log(
+                            self._log(
                                 f"    sample outside: pixel ({cell_xs[i]:.1f}, {cell_ys[i]:.1f})",
                                 color="red",
                             )
                     else:
-                        _log(
+                        self._log(
                             f"  ✓ all {n_in} cell-dots inside polygon (per matplotlib.Path).",
                             color="gray",
                         )
             except Exception as exc:
-                _log(f"WARNING: could not overlay result points: {exc}", color="orange")
+                self._log(f"WARNING: could not overlay result points: {exc}", color="orange")
 
-            _log(
+            self._log(
                 f"✓ Wrote {n_cells_out} cells + {n_blanks_out} blanks to {out_path}",
                 color="green",
             )
@@ -5128,15 +5134,15 @@ class TargetingWindow:
             import os as _os
 
             if _state["bf_img"] is None:
-                _log("ERROR: load a Bright Field image first.", color="red")
+                self._log("ERROR: load a Bright Field image first.", color="red")
                 return False
             if _corner_count() < 3:
-                _log(f"ERROR: need ≥3 complete landmarks first (have "
+                self._log(f"ERROR: need ≥3 complete landmarks first (have "
                      f"{_corner_count()}).", color="red")
                 return False
             stage_pairs = _read_stage_pairs()
             if stage_pairs is None:
-                _log("ERROR: fill in the stage coordinates for every placed "
+                self._log("ERROR: fill in the stage coordinates for every placed "
                      "landmark first (or tick 'Fill test defaults').",
                      color="red")
                 return False
@@ -5152,7 +5158,7 @@ class TargetingWindow:
                     source_size=bf.shape, auto_flip=True,
                 )
             except Exception as exc:
-                _log(f"ERROR fitting calibration: {exc}", color="red")
+                self._log(f"ERROR fitting calibration: {exc}", color="red")
                 return False
             _state["um_per_px"] = abs(cal.transform.a)   # for Explore Cell Area
 
@@ -5181,14 +5187,14 @@ class TargetingWindow:
                         else:
                             cell_xs.append(xp); cell_ys.append(yp)
             except Exception as exc:
-                _log(f"ERROR reading CSV: {exc}", color="red")
+                self._log(f"ERROR reading CSV: {exc}", color="red")
                 return False
 
             _cells_item.setData(cell_xs, cell_ys)
             _blanks_item.setData(blank_xs, blank_ys)
             _update_dot_sizes()
             _state["point_list_path"] = path
-            _log(f"Loaded point list: {_os.path.basename(path)} "
+            self._log(f"Loaded point list: {_os.path.basename(path)} "
                  f"({len(cell_xs)} cells, {len(blank_xs)} blanks) — overlaid "
                  f"via current calibration.")
             return True
@@ -5221,16 +5227,16 @@ class TargetingWindow:
             import json as _json, os as _os, io as _io, datetime as _dt
 
             if _state["bf_img"] is None or not _state.get("bf_path"):
-                _log("ERROR: load a Bright Field image before saving a session.",
+                self._log("ERROR: load a Bright Field image before saving a session.",
                      color="red")
                 return
             bf_path = _state["bf_path"]
             if not _os.path.exists(bf_path):
-                _log(f"ERROR: BF source file no longer exists: {bf_path}",
+                self._log(f"ERROR: BF source file no longer exists: {bf_path}",
                      color="red")
                 return
             if _state.get("_saving"):
-                _log("A session save is already in progress — please wait.",
+                self._log("A session save is already in progress — please wait.",
                      color="orange")
                 return
 
@@ -5483,10 +5489,10 @@ class TargetingWindow:
                 _state["_saving"] = False
                 self._hide_loading()
                 if isinstance(res, Exception):
-                    _log(f"ERROR saving session: {res}", color="red")
+                    self._log(f"ERROR saving session: {res}", color="red")
                     return
                 _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
-                _log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
+                self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
 
             import qt_worker as _qw
             _state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
@@ -5599,7 +5605,7 @@ class TargetingWindow:
                     _lod_update()
                 except Exception:
                     _logger.debug("level-of-detail zoom refresh for restored stitched mosaic failed", exc_info=True)
-                _log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
+                self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
                      f"tiles) → full-detail zoom enabled")
 
         def _restore_cells(bundle, manifest, names, path):
@@ -5620,7 +5626,7 @@ class TargetingWindow:
                     _, _unmapped = _flc_mig.migrate_fl_identity(
                         {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
                     if _unmapped:
-                        _log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
+                        self._log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
                              f"a channel id and were dropped: {_unmapped}", color="orange")
                     for _c in _state["mosaic_cells"]:
                         if _c.get("fl"):
@@ -5634,7 +5640,7 @@ class TargetingWindow:
                     _show_mosaic_cells()
                 except Exception:
                     _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
-                _log(f"  restored {len(bundle['cells'])} segmented cells")
+                self._log(f"  restored {len(bundle['cells'])} segmented cells")
 
         def _restore_gates_and_overlays(bundle, manifest, names, path):
             # 11/12/13. Gates / region polys / blanks
@@ -5647,16 +5653,16 @@ class TargetingWindow:
                 _gm = _app_state.sanitize_gates(bundle["gates"])
                 _state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
                     _gm, bundle.get("fl_channel_names") or [])
-                _log(f"  restored {len(bundle['gates'])} FL gate(s)")
+                self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
             if bundle.get("region_polys") is not None:
                 _state["region_polys"] = bundle["region_polys"]
                 _redraw_region_polys()
-                _log(f"  restored {len(bundle['region_polys'])} "
+                self._log(f"  restored {len(bundle['region_polys'])} "
                      f"exclude polygon(s)")
             if bundle.get("include_polys") is not None:
                 _state["include_polys"] = bundle["include_polys"]
                 _redraw_include_polys()
-                _log(f"  restored {len(bundle['include_polys'])} "
+                self._log(f"  restored {len(bundle['include_polys'])} "
                      f"include polygon(s)")
             # Re-derive exclusions from the restored polygons (manual excludes come
             # back via the per-cell excl_reason in mosaic_cells.csv and are kept).
@@ -5687,7 +5693,7 @@ class TargetingWindow:
                     _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
                     _state["blank_ids"] = _ids0; _state["blank_seq"] = _seq0
                 _refresh_blank_overlay()
-                _log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
+                self._log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
 
             if bundle.get("layer_display") is not None:
                 import layer_display as _lds_a
@@ -5745,7 +5751,7 @@ class TargetingWindow:
                             _ch["name_w"].setText(_nm)
                         _state["fl"]["orig_name"] = _fl_r.orig_name
                         _refresh_fl_status()
-                        _log("  restored fluorescence image")
+                        self._log("  restored fluorescence image")
                 except Exception as _fe:
                     print(f"[session] FL image apply skipped: {_fe}", flush=True)
 
@@ -5952,7 +5958,7 @@ class TargetingWindow:
                 print(f"[session] Explore refresh after load skipped: {_abre}",
                       flush=True)
             _res_note = " (incl. Results)" if "results.npz" in names else ""
-            _log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
+            self._log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
 
         def _apply_session(bundle):
             """Main-thread half of a session open: push the decoded bundle into
@@ -5966,10 +5972,10 @@ class TargetingWindow:
             # schema version, or an optional dataset that failed to decode) rather than failing silently,
             # so the user knows the session loaded but something may be incomplete.
             for _w in bundle.get("warnings", []):
-                _log(_w, color="orange")
+                self._log(_w, color="orange")
             _skipped = bundle.get("skipped", [])
             if _skipped:
-                _log("Session loaded, but these could not be restored: "
+                self._log("Session loaded, but these could not be restored: "
                      + ", ".join(_skipped), color="orange")
 
 
@@ -5998,7 +6004,7 @@ class TargetingWindow:
             if not path:
                 return
             if _state.get("_restoring"):
-                _log("A session is already loading — please wait.", color="orange")
+                self._log("A session is already loading — please wait.", color="orange")
                 return
             _state["_restoring"] = True
             _show_loading(f"Opening {_os.path.basename(path)} …")
@@ -6006,14 +6012,14 @@ class TargetingWindow:
                 _state["_restoring"] = False
                 self._hide_loading()
                 if isinstance(res, Exception):
-                    _log(f"ERROR loading session: {res}", color="red")
+                    self._log(f"ERROR loading session: {res}", color="red")
                     return
                 try:
                     _apply_session(res)
                 except Exception as exc:
                     import traceback
                     traceback.print_exc()
-                    _log(f"ERROR applying session: {exc}", color="red")
+                    self._log(f"ERROR applying session: {exc}", color="red")
 
             import qt_worker as _qw
             _state["_restore_sig"] = _qw.run_in_thread(
@@ -6081,10 +6087,10 @@ class TargetingWindow:
                     _state["blank_ids"] = _bid.remove_at(
                         _state.get("blank_ids") or [], i)   # survivors keep their id
                     _refresh_blank_overlay(); _update_blank_count_label()
-                    _log(f"Blank removed ({len(bpx)} left).")
+                    self._log(f"Blank removed ({len(bpx)} left).")
                     return
             if self._point_on_cell(x, y):
-                _log("That spot is on a cell — pick an empty background area.",
+                self._log("That spot is on a cell — pick an empty background area.",
                      color="orange")
                 return
             try:
@@ -6092,7 +6098,7 @@ class TargetingWindow:
             except Exception:
                 n_target = 0
             if n_target and len(bpx) >= n_target:
-                _log(f"Already placed {n_target} blanks (the Blanks count). "
+                self._log(f"Already placed {n_target} blanks (the Blanks count). "
                      f"Remove one or raise Blanks to place more.", color="orange")
                 return
             bpx.append((float(x), float(y)))
@@ -6101,19 +6107,19 @@ class TargetingWindow:
                                         int(_state.get("blank_seq", 0)))
             _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
             _refresh_blank_overlay(); _update_blank_count_label()
-            _log(f"Blank {len(bpx)}/{n_target} placed.")
+            self._log(f"Blank {len(bpx)}/{n_target} placed.")
 
         def _auto_pick_blanks():
             labels = self._ensure_blank_labels()
             if labels is None:
-                _log("Segment cells first, then auto-pick blanks.", color="red")
+                self._log("Segment cells first, then auto-pick blanks.", color="red")
                 return
             try:
                 n = int(blank_spin.value())
             except Exception:
                 n = 0
             if n <= 0:
-                _log("Set the Blanks count (> 0) first.", color="orange")
+                self._log("Set the Blanks count (> 0) first.", color="orange")
                 return
             from targeting import pick_blank_pixels as _pbp
             bpx = _pbp(labels, _blank_roi(labels.shape), n)
@@ -6123,13 +6129,13 @@ class TargetingWindow:
                                              int(_state.get("blank_seq", 0)))
             _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
             _refresh_blank_overlay(); _update_blank_count_label()
-            _log(f"Auto-picked {len(bpx)} blank spot(s).")
+            self._log(f"Auto-picked {len(bpx)} blank spot(s).")
 
         def _clear_blanks():
             _state["blank_px"] = []
             _state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
             _refresh_blank_overlay(); _update_blank_count_label()
-            _log("Cleared blank spots.")
+            self._log("Cleared blank spots.")
 
         btn_auto_blanks.clicked.connect(_auto_pick_blanks)
         btn_clear_blanks.clicked.connect(_clear_blanks)
@@ -6799,10 +6805,10 @@ class TargetingWindow:
             _state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
             _draw_cell_selection()
             if _c:
-                _log(f"Selected cell {_c['id']} "
+                self._log(f"Selected cell {_c['id']} "
                      f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
             else:
-                _log("No cell there — click inside a cell to select it.")
+                self._log("No cell there — click inside a cell to select it.")
 
         def _commit_cell_draw(dx=None, dy=None):
             _verts = list(_region_inprog["verts"])
@@ -6814,7 +6820,7 @@ class TargetingWindow:
             _redraw_region_inprog()
             _state["cell_draw_active"] = False
             if len(_verts) < 3:
-                _log("A cell outline needs at least 3 points "
+                self._log("A cell outline needs at least 3 points "
                      "(double-click to close).")
                 return
             _cells = _state.setdefault("mosaic_cells", [])
@@ -6822,42 +6828,42 @@ class TargetingWindow:
                 _sel = _state.get("cell_edit_selected")
                 _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
                 if _tgt is None:
-                    _log("No selected cell to redraw."); return
+                    self._log("No selected cell to redraw."); return
                 _tgt["outline"] = [[float(x), float(y)] for x, y in _verts]
                 _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
                 _tgt["area_px"] = _ce.polygon_area(_verts)
                 _tgt["provenance"] = "manual"
-                _log(f"Redrew cell {_sel} (now manual).")
+                self._log(f"Redrew cell {_sel} (now manual).")
             else:
                 _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
                 _cells.append(_nc)
                 _state["cell_edit_selected"] = _nc["id"]
-                _log(f"Added manual cell {_nc['id']} "
+                self._log(f"Added manual cell {_nc['id']} "
                      f"({len(_cells)} cells total).")
             _resync_after_cell_edit()
 
         def _start_cell_draw(purpose):
             if purpose == "redraw" and _state.get("cell_edit_selected") is None:
-                _log("Select a cell first, then Redraw."); return
+                self._log("Select a cell first, then Redraw."); return
             _state["cell_edit_mode"] = True
             chk_cell_edit.setChecked(True)
             _state["cell_draw_active"] = True
             _state["cell_draw_purpose"] = purpose
             _region_inprog["verts"] = []
             _redraw_region_inprog()
-            _log("Click to add outline points; double-click to close.")
+            self._log("Click to add outline points; double-click to close.")
 
         def _on_delete_cell():
             _sel = _state.get("cell_edit_selected")
             _cells = _state.get("mosaic_cells") or []
             _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
             if _tgt is None:
-                _log("Select a cell first (click it in edit mode), then Delete.")
+                self._log("Select a cell first (click it in edit mode), then Delete.")
                 return
             _cells.remove(_tgt)
             _state["cell_edit_selected"] = None
             _resync_after_cell_edit()
-            _log(f"Deleted cell {_sel}.")
+            self._log(f"Deleted cell {_sel}.")
 
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
@@ -6918,18 +6924,18 @@ class TargetingWindow:
             if _nm is None:
                 _state["nucleus_sel_mask"] = None
                 _draw_nuc_selection()
-                _log("No nuclei yet — segment or Draw new first.")
+                self._log("No nuclei yet — segment or Draw new first.")
                 return
             _comp = _nue.component_at(_nm, x, y)
             if _comp.any():
                 _state["nucleus_sel_mask"] = _comp
                 _draw_nuc_selection()
-                _log("Selected a nucleus. Redraw or Delete it "
+                self._log("Selected a nucleus. Redraw or Delete it "
                      "(a single click never deletes).")
             else:
                 _state["nucleus_sel_mask"] = None
                 _draw_nuc_selection()
-                _log("No nucleus there — click on a nucleus to select it.")
+                self._log("No nucleus there — click on a nucleus to select it.")
 
         def _commit_nuc_draw(dx=None, dy=None):
             _verts = list(_region_inprog["verts"])
@@ -6941,15 +6947,15 @@ class TargetingWindow:
             _redraw_region_inprog()
             _state["nuc_draw_active"] = False
             if len(_verts) < 3:
-                _log("A nucleus outline needs at least 3 points "
+                self._log("A nucleus outline needs at least 3 points "
                      "(double-click to close).")
                 return
             _shp = _nuc_mask_shape()
             if _shp is None:
-                _log("Load a BF image first."); return
+                self._log("Load a BF image first."); return
             _poly = _nue.rasterize_polygon(_verts, _shp)
             if not _poly.any():
-                _log("Drawn nucleus was empty (outside image?)."); return
+                self._log("Drawn nucleus was empty (outside image?)."); return
             _redraw = _state.get("nuc_draw_purpose") == "redraw"
             if _redraw:      # remove the selected component first
                 _sel = _state.get("nucleus_sel_mask")
@@ -6971,27 +6977,27 @@ class TargetingWindow:
             _state["nucleus_mask"] = _nm
             _mm = _nuc_manual_store()
             _mm[_poly] = True
-            _log("Redrew the selected nucleus (now manual)." if _redraw
+            self._log("Redrew the selected nucleus (now manual)." if _redraw
                  else "Added a manual nucleus.")
             _resync_after_nuc_edit()
 
         def _start_nuc_draw(purpose):
             if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:
-                _log("Select a nucleus first, then Redraw."); return
+                self._log("Select a nucleus first, then Redraw."); return
             if _nuc_mask_shape() is None:
-                _log("Load a BF image first."); return
+                self._log("Load a BF image first."); return
             _state["nucleus_edit_mode"] = True
             chk_nuc_edit.setChecked(True)
             _state["nuc_draw_active"] = True
             _state["nuc_draw_purpose"] = purpose
             _region_inprog["verts"] = []
             _redraw_region_inprog()
-            _log("Click to add nucleus outline points; double-click to close.")
+            self._log("Click to add nucleus outline points; double-click to close.")
 
         def _on_delete_nucleus():
             _sel = _state.get("nucleus_sel_mask")
             if _sel is None or not _np.asarray(_sel, dtype=bool).any():
-                _log("Select a nucleus first (click it in edit mode), then Delete.")
+                self._log("Select a nucleus first (click it in edit mode), then Delete.")
                 return
             _selb = _np.asarray(_sel, dtype=bool)
             _nm = _state.get("nucleus_mask")
@@ -7004,7 +7010,7 @@ class TargetingWindow:
                 _mm[_selb] = False
             _state["nucleus_sel_mask"] = None
             _resync_after_nuc_edit()
-            _log("Deleted the selected nucleus.")
+            self._log("Deleted the selected nucleus.")
 
         chk_cell_edit = QCheckBox("Edit cells (click to select)")
         chk_cell_edit.setToolTip(
@@ -7247,7 +7253,7 @@ class TargetingWindow:
             labels = _state.get("labels")
             plp = _state.get("point_list_path")
             if labels is None or not plp or not _os.path.exists(plp):
-                _log("ERROR: load a session (or run the pipeline) first — the "
+                self._log("ERROR: load a session (or run the pipeline) first — the "
                      "coverage view needs the cell outlines + point list to "
                      "compare against.", color="red")
                 return False
@@ -7259,7 +7265,7 @@ class TargetingWindow:
                 with open(path) as f:
                     header = f.readline()
             except Exception as exc:
-                _log(f"ERROR reading scan file: {exc}", color="red")
+                self._log(f"ERROR reading scan file: {exc}", color="red")
                 return False
             measured = set()
             for tok in header.split(","):
@@ -7267,7 +7273,7 @@ class TargetingWindow:
                 if m:
                     measured.add(int(m.group(1)))
             if not measured:
-                _log("ERROR: no 'cell_<id>' columns found — is this a WITec "
+                self._log("ERROR: no 'cell_<id>' columns found — is this a WITec "
                      "spectra export?", color="red")
                 return False
 
@@ -7284,7 +7290,7 @@ class TargetingWindow:
             # Mismatch guard: measured IDs should mostly exist in this session.
             hit = len(measured & present)
             if hit / max(len(measured), 1) < 0.2:
-                _log(f"WARNING: only {hit}/{len(measured)} of the scan's cell "
+                self._log(f"WARNING: only {hit}/{len(measured)} of the scan's cell "
                      "IDs match this session — wrong scan file, or a different "
                      "segmentation run? Showing what matched.", color="orange")
 
@@ -7300,7 +7306,7 @@ class TargetingWindow:
             _refresh_cov_counts()   # tally from _cov_args, minus excluded cells
             _n_target = len(target); _n_done = len(measured & target)
             _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
-            _log(f"Loaded scan: {_os.path.basename(path)} — "
+            self._log(f"Loaded scan: {_os.path.basename(path)} — "
                  f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
             return True
 
@@ -7308,7 +7314,7 @@ class TargetingWindow:
             labels = _state.get("labels")
             plp = _state.get("point_list_path")
             if labels is None or not plp:
-                _log("ERROR: load a session (or run the pipeline) first — the "
+                self._log("ERROR: load a session (or run the pipeline) first — the "
                      "coverage view needs the cell outlines + point list.",
                      color="red")
                 return
@@ -7325,7 +7331,7 @@ class TargetingWindow:
             measured = _state.get("measured_ids")
             plp = _state.get("point_list_path")
             if not measured or not plp or not _os.path.exists(plp):
-                _log("ERROR: load a scan file first.", color="red")
+                self._log("ERROR: load a scan file first.", color="red")
                 return
             path, _ = QFileDialog.getSaveFileName(
                 central, "Export remaining targets",
@@ -7348,9 +7354,9 @@ class TargetingWindow:
                         fout.write(",".join(row) + "\n")
                         kept += 1
             except Exception as exc:
-                _log(f"ERROR exporting remaining: {exc}", color="red")
+                self._log(f"ERROR exporting remaining: {exc}", color="red")
                 return
-            _log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
+            self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
 
         btn_load_scan.clicked.connect(_load_scan_file)
         btn_export_remaining.clicked.connect(_export_remaining)

@@ -20,8 +20,10 @@ MAX_FN_LINES = 6946        # targeting_window.open() — the god-method being de
                            # regrowth); 7197→7140 (B2.2: converted 3 `_state`-only closures via the
                            # self._state seam); 7140→6968 (B2.3: converted 8 more `_state`-only closures);
                            # 6968→6946 (B2.4: converted the last 4 thin `_state`-only delegators —
-                           # _cached_sample_points / _next_landmark_to_place / _point_on_cell / _pick_cell).
-                           # The entire `_state`-only closure tier is now methods. Net: 7279→6946.
+                           # _cached_sample_points / _next_landmark_to_place / _point_on_cell / _pick_cell);
+                           # 6946→6940 (B2.5: promoted the GUI status-writer `_log` closure to a method +
+                           # `status_box`→self._status_box, rewiring 188 call sites via a tokenize-safe pass).
+                           # The entire `_state`-only closure tier is now methods. Net: 7279→6940.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

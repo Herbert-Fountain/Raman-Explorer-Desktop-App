@@ -197,6 +197,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.5** (Phase B, `targeting_window.open()`): promoted the GUI status-line
+  writer `_log` (the most-shared local — read by 63 closures, 188 calls) to a `TargetingWindow` method +
+  `status_box`→`self._status_box`. The 188 call sites were rewired via a `tokenize`-driven pass (only exact
+  `_log` NAME tokens in call position — safe against `_ensure_exclusion_log(`/comments a blind replace
+  would corrupt). `open()` 6946→6940; ceiling ratcheted; subscripts 441. Dangling guard clean (would fail
+  on any missed call site → completeness machine-checked); golden 10/10 (load's `_restore_scan` calls
+  `self._log` ~10× → behaviorally exercised on the real session); suite 638. **Honest payoff:** unblocked
+  only 2 further closures immediately (`_live_band_blanks`, `_ensure_band_fill`) — the tier is genuinely
+  entangled; several more shared locals (`_np`, `plot`, `_show_loading`, …) must be promoted before a wave
+  converts. `_log` is the largest single one.
 - 2026-07-09 — **Decomposition B2.4** (Phase B, `targeting_window.open()`): converted the last 4 thin
   1-line `_state`-only delegators (`_cached_sample_points`, `_next_landmark_to_place`, `_point_on_cell`,
   `_pick_cell`; each forwards to a module-global pure helper) to methods. **The entire `_state`-only
