@@ -3146,6 +3146,45 @@ class TargetingWindow:
         return (d / 2.0) / umpp
 
 
+    def _lm_stage_from_fields(self, x_w, y_w):
+        xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
+        if xv is None or yv is None:
+            return None
+        return [xv, yv]
+
+
+    def _update_err_circle(self):
+        r = self._state.get("_fit_worst_px")
+        if not self._err_circle.isVisible() or not r or r <= 0:
+            return
+        p = self._err_circle.pos(); s = self._err_circle.size()
+        cx = p.x() + s.x() / 2.0; cy = p.y() + s.y() / 2.0
+        self._err_circle.setSize([2 * r, 2 * r], update=False)
+        self._err_circle.setPos([cx - r, cy - r])
+
+
+    def _update_laser_circle(self):
+        r = self._laser_spot_radius_px()
+        if not self._laser_circle.isVisible() or not r or r <= 0:
+            return
+        p = self._laser_circle.pos(); s = self._laser_circle.size()
+        cx = p.x() + s.x() / 2.0; cy = p.y() + s.y() / 2.0
+        self._laser_circle.setSize([2 * r, 2 * r], update=False)
+        self._laser_circle.setPos([cx - r, cy - r])
+
+
+    def _refresh_laser_label(self):
+        d = self._laser_spot_diam_um()
+        if not d:
+            self._lbl_laser_spot.setText("Spot: enter NA")
+            self._lbl_laser_spot.setStyleSheet("color: gray;")
+            return
+        r = self._laser_spot_radius_px()
+        px = f"  ({2 * r:.1f} px)" if r else "  (run fit for px)"
+        self._lbl_laser_spot.setText(f"{self._laser_nm:.0f} nm spot Ø {d:.2f} µm{px}")
+        self._lbl_laser_spot.setStyleSheet("color: #0a6a0a;")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3539,6 +3578,7 @@ class TargetingWindow:
         _err_circle = _pg_setup.CircleROI(
             [0, 0], [10, 10], movable=True,
             pen=_pg_setup.mkPen((255, 70, 70), width=2))
+        self._err_circle = _err_circle   # Phase-B: read by the landmark/laser-circle methods
         try:
             while _err_circle.handles:           # make it move-only (no resize)
                 _err_circle.removeHandle(0)
@@ -3616,6 +3656,7 @@ class TargetingWindow:
         _laser_circle = _pg_setup.CircleROI(
             [0, 0], [10, 10], movable=True,
             pen=_pg_setup.mkPen((30, 200, 30), width=2))
+        self._laser_circle = _laser_circle   # Phase-B: read by the landmark/laser-circle methods
         try:
             while _laser_circle.handles:         # make it move-only (no resize)
                 _laser_circle.removeHandle(0)
@@ -4200,6 +4241,7 @@ class TargetingWindow:
         _laser_row_l.addStretch(1)                   # slack collects right of NA
         grp3_layout.addRow(_laser_row)
         lbl_laser_spot = QLabel("Spot: enter NA")
+        self._lbl_laser_spot = lbl_laser_spot   # Phase-B: read by the landmark/laser-circle methods
         lbl_laser_spot.setWordWrap(True)
         lbl_laser_spot.setStyleSheet("color: gray;")
         grp3_layout.addRow(lbl_laser_spot)
@@ -4279,20 +4321,11 @@ class TargetingWindow:
                     f"Per-landmark residual —\n{_pc}\nscale: {umpp:.4f} µm/px")
             except Exception:
                 _logger.debug("fit-accuracy per-landmark tooltip update skipped", exc_info=True)
-            _update_err_circle()
+            self._update_err_circle()
             try:                                  # laser spot shares the µm/px
-                _refresh_laser_label(); _update_laser_circle()
+                self._refresh_laser_label(); self._update_laser_circle()
             except Exception:
                 _logger.debug("laser spot label and circle refresh skipped", exc_info=True)
-
-        def _update_err_circle():
-            r = _state.get("_fit_worst_px")
-            if not _err_circle.isVisible() or not r or r <= 0:
-                return
-            p = _err_circle.pos(); s = _err_circle.size()
-            cx = p.x() + s.x() / 2.0; cy = p.y() + s.y() / 2.0
-            _err_circle.setSize([2 * r, 2 * r], update=False)
-            _err_circle.setPos([cx - r, cy - r])
 
         def _toggle_err_circle(on):
             r = _state.get("_fit_worst_px")
@@ -4315,26 +4348,6 @@ class TargetingWindow:
         btn_err_circle.toggled.connect(_toggle_err_circle)
 
         # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
-        def _refresh_laser_label():
-            d = self._laser_spot_diam_um()
-            if not d:
-                lbl_laser_spot.setText("Spot: enter NA")
-                lbl_laser_spot.setStyleSheet("color: gray;")
-                return
-            r = self._laser_spot_radius_px()
-            px = f"  ({2 * r:.1f} px)" if r else "  (run fit for px)"
-            lbl_laser_spot.setText(f"{_laser_nm:.0f} nm spot Ø {d:.2f} µm{px}")
-            lbl_laser_spot.setStyleSheet("color: #0a6a0a;")
-
-        def _update_laser_circle():
-            r = self._laser_spot_radius_px()
-            if not _laser_circle.isVisible() or not r or r <= 0:
-                return
-            p = _laser_circle.pos(); s = _laser_circle.size()
-            cx = p.x() + s.x() / 2.0; cy = p.y() + s.y() / 2.0
-            _laser_circle.setSize([2 * r, 2 * r], update=False)
-            _laser_circle.setPos([cx - r, cy - r])
-
         def _toggle_laser_circle(on):
             r = self._laser_spot_radius_px()
             if on and (not r or r <= 0):
@@ -4359,14 +4372,14 @@ class TargetingWindow:
                 na_edit.blockSignals(True)
                 na_edit.setText(f"{float(na):.2f}")
                 na_edit.blockSignals(False)
-            _refresh_laser_label(); _update_laser_circle()
+            self._refresh_laser_label(); self._update_laser_circle()
 
         laser_obj_combo.currentIndexChanged.connect(
             lambda *_: _on_laser_obj_changed())
         na_edit.editingFinished.connect(
-            lambda: (_refresh_laser_label(), _update_laser_circle()))
+            lambda: (self._refresh_laser_label(), self._update_laser_circle()))
         btn_laser_spot.toggled.connect(_toggle_laser_circle)
-        _refresh_laser_label()
+        self._refresh_laser_label()
 
         cov_layout.insertWidget(1, grp3)
 
@@ -5285,12 +5298,6 @@ class TargetingWindow:
         # landmark is "complete" once both are filled. These helpers give the
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
-        def _lm_stage_from_fields(x_w, y_w):
-            xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
-            if xv is None or yv is None:
-                return None
-            return [xv, yv]
-
         # ---- Focal Z-banding: shared plan + per-band export -----------------
         def _apply_band_row_highlight():
             """Reflect selected_band in the row backgrounds — synchronous, touching
@@ -5478,7 +5485,7 @@ class TargetingWindow:
                 def _mk_stage_upd(ii, xw, yw):
                     def _u():
                         if 0 <= ii < len(_state["landmarks"]):
-                            _stg = _lm_stage_from_fields(xw, yw)
+                            _stg = self._lm_stage_from_fields(xw, yw)
                             _state["landmarks"][ii]["stage"] = _stg
                             if _stg is not None:      # tidy messy pasted text
                                 for _w2, _v2 in ((xw, _stg[0]), (yw, _stg[1])):

@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 4295        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 4263        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -93,7 +93,9 @@ MAX_FN_LINES = 4295        # targeting_window.open() — the god-method being de
                            # 4313→4295 (B2.27: converted the pure laser-spot physics leaves —
                            # _laser_na / _laser_spot_diam_um / _laser_spot_radius_px; +2 promotions
                            # [na_edit, _laser_nm]; the computed value IS pinned by the targeting_setup
-                           # tree golden, mutation-proved). Net: 7279→4295.
+                           # tree golden, mutation-proved); 4295→4263 (B2.28: four more landmark leaves —
+                           # _lm_stage_from_fields / _update_err_circle / _update_laser_circle /
+                           # _refresh_laser_label; +3 plot-item/label promotions). Net: 7279→4263.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

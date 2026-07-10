@@ -275,6 +275,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Decomposition B2.28** (Phase B): four more leaves of the `_rebuild_landmark_table` cluster —
+  `_lm_stage_from_fields` (parses a landmark's stage coords from its two text fields),
+  `_update_err_circle` / `_update_laser_circle` (draw the fit-error and laser-spot circles), and
+  `_refresh_laser_label` (writes the `532 nm spot Ø …` string the tree golden pins). +3 promotions
+  (`_err_circle`, `_laser_circle`, `lbl_laser_spot`); `_update_laser_circle` was unblocked by B2.27. All four
+  `[body-identity PROVED]` by the self-verifying converter. `open()` 4295→4263; subscripts 437; suite 683
+  passed; golden 27 passed.
+
 - 2026-07-10 — **Decomposition B2.27** (Phase B): converted the pure laser-spot physics leaves of the
   `_rebuild_landmark_table` cluster — `_laser_na`, `_laser_spot_diam_um` (1.22·λ/NA), `_laser_spot_radius_px`;
   +2 promotions (`na_edit`, `_laser_nm`). Taken because the two higher-ranked clusters (`_load_band_result`,

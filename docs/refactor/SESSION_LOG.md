@@ -871,3 +871,32 @@ passed / 10 skipped; golden 25→27 passed.
   `_rebuild_landmark_table` (105 L). Landmarks drive the pixel↔stage transform, so `_refresh_fit_accuracy`
   (which reports fit RMS) and anything touching `_lmk.sanitize_landmarks` deserve a real look before
   conversion — the fit RMS string IS in the tree golden (`Fit RMS: 2.21 µm (2.9 px) over 40 landmarks`).
+
+## 2026-07-10 — B2.28: four more `_rebuild_landmark_table` leaves
+
+**Landed:** `_lm_stage_from_fields`, `_update_err_circle`, `_update_laser_circle`, `_refresh_laser_label`
+→ methods; +3 promotions (`_err_circle`, `_laser_circle`, `lbl_laser_spot`). All `[body-identity PROVED]`.
+`open()` 4295→4263; subscripts 437; suite 683 passed / 10 skipped; golden 27 passed.
+
+**Struggles / surprises:**
+- `_update_laser_circle` became a leaf only because B2.27 converted `_laser_spot_radius_px`. The dependency
+  graph re-shapes as you go; re-running `depgraph.py <name>` each iteration is not optional.
+- **Deliberately did NOT take `_redraw_corners`** even though depgraph offers it: its `_polygon_item` is
+  bound *inside a nested block* (`targeting_window.py:3497`, 12-space indent), not at `open()`'s top level.
+  Promoting a conditionally-bound local needs a look at whether the binding always executes; an unbound
+  `self._polygon_item` would be an AttributeError the `self._x` guard cannot see (it checks for a static
+  assignment, which exists). Left for the next increment with that question written down.
+- `_refresh_laser_label`'s output IS pinned by `targeting_setup.tree.txt` (`532 nm spot Ø 1.30 µm  (1.7 px)`)
+  and that guard was mutation-proved last increment, so no new scenario was needed. Checked, not assumed.
+- `_lm_stage_from_fields` parses a landmark's stage coordinates from two QLineEdits. Those coordinates feed
+  `_lmk.sanitize_landmarks` → the pixel↔stage similarity transform → every acquisition coordinate. It is a
+  pure two-float parse and body-identity covers it, but the *cluster* it belongs to is the most
+  science-adjacent remaining work in this file. The fit RMS string (`Fit RMS: 2.21 µm (2.9 px) over 40
+  landmarks`) is in the tree golden, which is a real guard on `_refresh_fit_accuracy`'s output.
+
+**Risks / left open:**
+- `_redraw_corners` — check whether `_polygon_item`'s conditional binding always runs before promoting.
+- `_refresh_fit_accuracy` (73 L) computes and reports the landmark fit RMS. Before converting it, confirm the
+  tree golden's `Fit RMS:` line really is its output (grep the format string), and mutation-test that guard —
+  a wrong transform would silently move every acquisition target.
+- **NEXT INCREMENT:** `_redraw_corners` (after the `_polygon_item` question), then `_refresh_fit_accuracy`.
