@@ -986,3 +986,51 @@ across B2.27–B2.31.
 - **NEXT after the review:** `_restore_gates_and_overlays` (183 L, 7 closures) and `_restore_display`
   (378 L, 16 closures) are the remaining big ones; `_load_band_result` / `_apply_scan_from_path` stay
   blocked on the missing WITec / scan fixtures.
+
+## 2026-07-10 — STEP-6 DUAL REVIEW of the landmark cluster (B2.27–B2.31), and its fix
+
+**(A) Senior developer.** Read the landed code rather than the commit messages. Verified all 13 promotions
+land after the full statement and bind the right object (including `_polygon_item` after the whole
+`try/except`, and `_lm_table_l` after the whole compound line); `_lm_row_widgets` and the four plot items
+are single-bound and mutated in place; the `_delete_landmark ⇄ _rebuild_landmark_table` cycle resolves
+correctly at call time with zero leftover bare references; the in-method qtpy imports shadow nothing and no
+module-level qtpy import was added; and `_normalize_docstrings` collapses whitespace only on docstring
+constants, so a real wording change is still rejected. **No findings.**
+
+**(B) Data scientist. ONE REAL, HIGH-CONSEQUENCE FINDING — pre-existing, not a refactor regression.**
+`_lm_num` (`targeting_window.py:70`) matches only an ASCII hyphen-minus and an ASCII decimal point, then
+falls through to "first integer run". Reproduced every case first-hand before acting:
+`−636.1` (U+2212) → **`636.1`, sign dropped**; `8280,9` → `8280.0`; `1,234.5` → `234.5`; `8,280` → `8.0`;
+`3.2e3` → `3.2`; `1.2.3` → `1.2`.
+
+**Why it is dangerous, and why the existing safety nets miss it:** these are µm stage coordinates feeding
+the pixel↔stage similarity fit. A *large* error trips the fit RMS and the >5 µm pre-run abort. A **small**
+one (a lost 0.9 µm from a decimal comma) does not: it is absorbed into the least-squares fit and biases every
+exported WITec target by a plausible amount, while the reported RMS still looks healthy. That is exactly the
+failure mode this whole verification effort exists to prevent, and it was in the input path all along.
+
+**Fixed as its own increment: refuse, do not guess.** Ambiguous text → `None`, which
+`_lm_stage_from_fields` already maps to "drop this landmark" (visible in the table). Unicode minus/en dash/
+em dash/hyphen normalised so a negative keeps its sign. Deliberately did NOT interpret `8280,9` as `8280.9`:
+that needs the operator's locale, and guessing wrong writes a silent error. Six tests, one per hazard, each
+naming the wrong value it used to return; the old `assert _lm_num("1,234") == 1.0` — self-described as
+"documents (not endorses)" — is inverted. Mutation-proved (drop the dash translation → only the
+unicode-minus test fails).
+
+**B's second finding, logged not fixed:** every transform/acquisition guard (the `Fit RMS` and `532 nm`
+golden strings, `transform_sig`'s 4-fixed-point application of the real transform, the hashed WITec export
+coordinates) lives in `test_gui_golden.py`, which **skips unless `RAMAN_GUI_GOLDEN=1`**. The fast suite each
+commit cites does not run them. Real safety net, but opt-in. New P3 item.
+
+**Reconciliation.** A reviewed the change and found it clean; B reviewed the *domain* the change lives in and
+found a live defect the change did not introduce. Third time this session the two lenses have not been
+redundant. **A refactor review that only asks "did this diff break anything?" will never find the bug that
+was already there** — and the person best placed to find it is the one who just spent five commits reading
+that code.
+
+**Risks / left open:**
+- **Existing sessions:** landmarks already stored in a bundle were parsed under the old rules. If any were
+  pasted with a Unicode minus, the stored value is wrong. Recorded in the notebook; cannot be detected from
+  the data.
+- **NEXT INCREMENT:** back to depgraph — `_restore_gates_and_overlays` (183 L, 7 closures) and
+  `_restore_display` (378 L, 16 closures) are the remaining big clusters.

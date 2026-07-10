@@ -235,6 +235,14 @@ significant wavenumbers with no error and no log.
   coverage / cell-fill / exclusion-overlay path is exercised by no golden because the fixture session has
   no scan (`manifest["scan"]` is null). Two small real files would unblock all three. **Do not synthesize
   them** — fabricated domain values would manufacture a green proof that means nothing.
+- [ ] **The transform / acquisition guards are opt-in, not continuous.** *(S · medium)* Raised by dual
+  review 2026-07-10. Every guard that would catch a science-affecting mis-binding — the `Fit RMS` and
+  `532 nm spot` tree-golden strings, `transform_sig` (the session transform applied to 4 fixed points), and
+  the hashed WITec point-list coordinates in `export_gated`/`run_pipeline`/`export_bands` — lives in
+  `test_gui_golden.py`, which **skips unless `RAMAN_GUI_GOLDEN=1`** (`test_gui_golden.py:41-45`). The fast
+  `pytest src` suite that every commit cites does not exercise them. A future contributor running only the
+  fast suite would not see a transform regression. Fix: a tiny synthetic-session fixture so a subset of the
+  golden can run headless in CI (this is the same fixture the P1 item below asks for).
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -274,6 +282,22 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Dual-review fix: a pasted stage coordinate could silently lose its minus sign.** Persona A
+  (senior dev) verified all 13 promotions, the 2-cycle break, import shadowing and the checker fix — no
+  findings. Persona B (data scientist) asked what happens on a *paste*, and found `_lm_num`'s regex matches
+  only ASCII `-` and `.`: **`−636.1` (U+2212, what every UI/PDF/spreadsheet emits) parsed as `+636.1`** —
+  a 1,272 µm landmark error; `8280,9` → `8280.0`; `1,234.5` → `234.5`; `3.2e3` → `3.2`. Reproduced every
+  case first-hand. These are the input to the pixel↔stage fit behind every acquisition target, and a
+  *small* error (0.9 µm) sits below every threshold, is absorbed by least-squares, and biases every exported
+  target while the reported RMS looks healthy. **Fixed by refusing, not guessing:** ambiguous text now
+  returns `None`, which `_lm_stage_from_fields` already maps to "drop this landmark" — visible in the table.
+  Unicode minus / en dash / em dash / hyphen normalised so a negative keeps its sign. Six new tests, one per
+  hazard; the old `assert _lm_num("1,234") == 1.0` (self-described as "documents (not endorses)") is now
+  inverted. Mutation-proved. Pre-existing bug, not a refactor regression. Suite 685→690; golden 27; `open()`
+  untouched. **Notebook records that existing sessions with pasted negative coordinates should be
+  re-checked.** Also logged B's second finding as a new P3 item: the transform guards are opt-in
+  (`RAMAN_GUI_GOLDEN=1`), not continuous CI.
 
 - 2026-07-10 — **Decomposition B2.31** (Phase B): **CLOSED the landmark cluster** — `_update_corner_ui`,
   `_arm_landmark`, `_delete_landmark`, `_rebuild_landmark_table` (105 L). Contains a 2-CYCLE

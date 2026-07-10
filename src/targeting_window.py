@@ -67,18 +67,65 @@ def _acq_fit_table(t):
                      + _rows * _rh + 2 * t.frameWidth() + 2)
 
 
+# Dashes that a copy-paste can substitute for an ASCII hyphen-minus. U+2212 MINUS SIGN is what most
+# UIs, PDFs and spreadsheets emit for a negative number, and the old regex simply did not match it —
+# so a pasted stage coordinate of −636.1 µm silently parsed as +636.1 and moved that landmark by
+# 1,272 µm. Normalized before any matching.
+_LM_DASHES = str.maketrans({"−": "-", "–": "-", "—": "-", "‐": "-", "‑": "-"})
+
+
 def _lm_num(text):
-    """Extract a numeric value from possibly-messy field/clipboard text
-    (stray space/comma/newline, or a label like 'P6 13.78'). Prefers a
-    decimal token, else an integer; None if there is no number. Shared by
-    the stage X/Y and focus Z fields so a paste with stray characters
-    still parses (a QDoubleValidator would reject the whole paste)."""
+    """Extract a numeric value from possibly-messy field/clipboard text (stray space/newline, or a
+    label like ``'P6 13.78'``). Prefers a decimal token, else an integer. Returns None if there is no
+    number **or if the text is ambiguous**. Shared by the stage X/Y and focus Z fields so a paste with
+    stray characters still parses (a QDoubleValidator would reject the whole paste).
+
+    These are STAGE COORDINATES in micrometres: they are fed to the pixel↔stage similarity fit, and
+    every acquisition target this app writes is a bright-field pixel pushed through that transform. A
+    mis-parse here does not look like corruption — it moves measured spots by a plausible amount. So
+    this function refuses to guess. Where the old implementation silently returned the first integer
+    run, it now returns None, and the caller (`_lm_stage_from_fields`) drops the landmark rather than
+    fitting a wrong one. A missing landmark is visible; a wrong one is not.
+
+    Refused as ambiguous (all of these previously returned a silently wrong number):
+
+    ==============  =========  ==========================================================
+    input           was        now
+    ==============  =========  ==========================================================
+    ``'8280,9'``    8280.0     None — decimal comma; 0.9 µm lost
+    ``'1,234.5'``   234.5      None — digit-grouping comma; off by 1000 µm
+    ``'8,280'``     8.0        None — grouping comma
+    ``'3.2e3'``     3.2        None — scientific notation; off by 1000×
+    ``'1.2.3'``     1.2        None — not a single number
+    ``'−636.1'``    636.1      **-636.1** — U+2212 minus is now honoured, not dropped
+    ==============  =========  ==========================================================
+
+    Still parsed, unchanged: ``'13.78'``, ``'  13.78  '``, ``'P6 13.78'``, ``'x -3.5 y'``, ``'42'``,
+    ``'-5'``, ``'+7'``, ``'5 then 3.14'`` (a decimal anywhere beats an earlier bare integer).
+    """
     import re as _re_n
-    t = (text or "").strip()
+    t = (text or "").strip().translate(_LM_DASHES)
     if not t:
         return None
-    m = _re_n.search(r"[-+]?\d+\.\d+", t) or _re_n.search(r"[-+]?\d+", t)
-    return float(m.group(0)) if m else None
+    for _pat in (r"[-+]?\d+\.\d+", r"[-+]?\d+"):
+        m = _re_n.search(_pat, t)
+        if m is None:
+            continue
+        s, e = m.span()
+        after = t[e:e + 1]
+        before = t[s - 1:s] if s else ""
+        # A separator sitting between digits means the token we matched is only PART of the number:
+        # "8280,9", "1,234.5", "1.2.3". Guessing which half is meant would move a landmark.
+        if after in (",", ".") and t[e + 1:e + 2].isdigit():
+            return None
+        if before in (",", ".") and s >= 2 and t[s - 2:s - 1].isdigit():
+            return None
+        # Scientific notation: stage coordinates never use it, and truncating "3.2e3" to 3.2 is a
+        # 1000x error. Refuse rather than interpret.
+        if after in ("e", "E") and _re_n.match(r"[-+]?\d", t[e + 1:e + 3]):
+            return None
+        return float(m.group(0))
+    return None
 
 
 def _band_of_index(plan, i):

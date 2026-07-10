@@ -62,16 +62,59 @@ class TestLmNum:
         assert tw._lm_num("5 then 3.14") == 3.14
         assert tw._lm_num("100 200.5") == 200.5
 
-    def test_first_token_only_no_thousands_grouping(self):
-        # A comma is treated as a delimiter, not a thousands separator: the first token wins.
-        # This documents (not endorses) existing behaviour; µm stage coords never use grouping.
-        assert tw._lm_num("1,234") == 1.0
-
     def test_empty_and_nonnumeric_and_none(self):
         assert tw._lm_num("") is None
         assert tw._lm_num("   ") is None
         assert tw._lm_num("abc") is None
         assert tw._lm_num(None) is None
+
+    # --- ambiguity is REFUSED, not guessed (2026-07-10, dual-review finding) --------------------
+    #
+    # These are stage coordinates in µm, fed to the pixel↔stage similarity fit; every acquisition
+    # target is a bright-field pixel pushed through that transform. A mis-parse does not look like
+    # corruption — it moves measured spots by a plausible amount. Each input below previously
+    # returned a silently wrong number. `_lm_stage_from_fields` maps None -> drop this landmark,
+    # which is VISIBLE in the table.
+    #
+    # (The old suite asserted `_lm_num("1,234") == 1.0`, calling it documenting-not-endorsing. It is
+    # now refused.)
+
+    def test_decimal_comma_is_refused_not_truncated(self):
+        assert tw._lm_num("8280,9") is None        # was 8280.0 — 0.9 µm silently lost
+        assert tw._lm_num("12,5") is None
+
+    def test_digit_grouping_comma_is_refused(self):
+        assert tw._lm_num("1,234") is None         # was 1.0
+        assert tw._lm_num("8,280") is None         # was 8.0
+        assert tw._lm_num("1,234.5") is None       # was 234.5 — off by 1000 µm
+        assert tw._lm_num("1,000,000") is None     # was 1.0
+
+    def test_scientific_notation_is_refused(self):
+        # Stage coords never use it, and truncating "3.2e3" to 3.2 is a 1000x error.
+        assert tw._lm_num("3.2e3") is None
+        assert tw._lm_num("1E5") is None
+        assert tw._lm_num("2.5e-3") is None
+        assert tw._lm_num("3.14e") == 3.14         # a trailing 'e' with no digits is not an exponent
+
+    def test_two_dots_is_not_a_number(self):
+        assert tw._lm_num("1.2.3") is None         # was 1.2
+
+    def test_unicode_minus_is_honoured_not_dropped(self):
+        # THE dangerous one: U+2212 MINUS SIGN is what most UIs, PDFs and spreadsheets emit for a
+        # negative number. The old regex did not match it, so -636.1 µm parsed as +636.1 — a 1,272 µm
+        # error in one landmark, well inside the fit's tolerance and invisible in the reported RMS.
+        assert tw._lm_num("−636.1") == -636.1      # U+2212 minus sign
+        assert tw._lm_num("–636.1") == -636.1      # en dash
+        assert tw._lm_num("—636.1") == -636.1      # em dash
+        assert tw._lm_num("‐636.1") == -636.1      # U+2010 hyphen
+        assert tw._lm_num("-636.1") == -636.1      # ASCII, unchanged
+
+    def test_refusal_reaches_the_caller_as_a_dropped_landmark(self):
+        """`_lm_stage_from_fields` turns an unparseable field into None -> the landmark is not fitted.
+        A missing landmark is visible in the table; a wrong one is not."""
+        import inspect
+        src = inspect.getsource(tw.TargetingWindow._lm_stage_from_fields)
+        assert "if xv is None or yv is None:" in src and "return None" in src
 
 
 class TestBandOfIndex:

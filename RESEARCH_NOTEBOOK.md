@@ -13,6 +13,68 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — A pasted stage coordinate could silently lose its minus sign
+
+**Motivation.** A dual review of the landmark cluster asked a question I had not: what happens when a stage
+coordinate is *pasted* rather than typed? The landmark stage fields accept messy text on purpose — a paste
+like `P6 13.78` should work, where a strict validator would reject the whole thing — and the tolerant parser
+`_lm_num` extracts the first number it finds. I tested it against realistic pastes rather than assuming.
+
+**What was wrong.** The parser was `re.search(r"[-+]?\d+\.\d+", t) or re.search(r"[-+]?\d+", t)`. It matches
+only an **ASCII** hyphen-minus and an **ASCII** decimal point, and falls through to "first integer run".
+Every one of these was reproduced directly:
+
+| pasted text | parsed as | consequence |
+|---|---|---|
+| `−636.1` (U+2212 minus) | **`636.1`** | **sign dropped — the landmark moves 1,272 µm** |
+| `8280,9` (decimal comma) | `8280.0` | 0.9 µm silently lost |
+| `1,234.5` (digit grouping) | `234.5` | off by 1,000 µm |
+| `8,280` | `8.0` | catastrophic |
+| `3.2e3` | `3.2` | off by 1,000× |
+| `1.2.3` | `1.2` | not a number at all |
+
+U+2212 MINUS SIGN is what most user interfaces, PDFs and spreadsheets emit for a negative number. It is not
+an exotic input; it is the *ordinary* result of copying a negative coordinate from almost anywhere.
+
+**Why this is a scientific defect and not a UI annoyance.** These are stage coordinates in micrometres, and
+they are the input to the pixel↔stage similarity fit. Every acquisition target this application writes is a
+bright-field pixel pushed through that transform. A landmark that is wrong by 1,272 µm would be caught (the
+fit RMS explodes, and there is a >5 µm abort before a run). **But a landmark wrong by 0.9 µm would not.** It
+sits below every threshold, is absorbed into the least-squares fit, and biases every exported target by a
+small, plausible amount. The reported RMS still looks healthy. This is precisely the failure mode this
+refactor's verification work has been built to prevent, and it was sitting in the input path the whole time.
+
+**Methodological decision — refuse, do not guess.** Where the text is ambiguous, `_lm_num` now returns
+`None` rather than picking an interpretation. `_lm_stage_from_fields` already maps `None` to "this landmark
+has no stage coordinates", so the landmark is simply not fitted, and the empty row is visible in the
+landmark table. **A missing landmark is visible; a wrong one is not.** Concretely: decimal commas, digit
+grouping, scientific notation and multi-dot text are all refused; and the Unicode minus, en dash, em dash and
+Unicode hyphen are normalised to ASCII `-` before matching, so a negative coordinate keeps its sign. Every
+legitimate paste still parses unchanged — `13.78`, `P6 13.78`, `x -3.5 y`, `42`, `-5`, `+7`, and a decimal
+anywhere still beats an earlier bare integer.
+
+I did *not* try to interpret `8280,9` as 8280.9. Deciding whether a comma is a decimal separator or digit
+grouping requires knowing the operator's locale, and guessing wrong writes a wrong coordinate silently. The
+whole point is to stop guessing.
+
+**Verification.** `src/test_targeting_window_helpers.py` gains six tests, one per hazard, each asserting the
+refusal *and* naming the wrong value it used to return. The old suite contained
+`assert _lm_num("1,234") == 1.0`, described in its own comment as "documents (not endorses) existing
+behaviour" — that assertion is now inverted, which is the honest record of a behaviour change. The
+sign-normalisation guard was mutation-tested by removing the dash translation: only
+`test_unicode_minus_is_honoured_not_dropped` fails. Full suite 685 → 690 passed / 10 skipped; golden 27
+passed; `open()` untouched at 4,027 lines.
+
+*Verification calibration.* This fixes the parser. It does not add a guard on the *fit* itself — that is
+already pinned numerically by `test_landmark_fit.py`, `test_registration.py`, and the `transform_sig` field
+of `band_compute_fingerprint.json`, which applies the session's actual transform to four fixed points. Nor
+does it change any existing session: landmarks already stored in a bundle were parsed under the old rules,
+and if any were pasted with a Unicode minus their stored value is wrong. **Sessions whose landmark stage
+coordinates were entered by pasting a negative number should have those values re-checked against the
+microscope.** I cannot tell from the data which, if any, were.
+
+---
+
 ## 2026-07-10 — The landmark fit-accuracy readout promoted to a method, and its guard finally tested
 
 **What.** Converted `_refresh_fit_accuracy`, which recomputes the pixel↔stage similarity fit from the placed
