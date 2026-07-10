@@ -1173,3 +1173,34 @@ golden 27 passed.
 - Then `_restore_gates_and_overlays` itself (88 L). It restores the FL GATES; the `save_session` golden
   already pins `artifacts.gates` (every group's name/target/exclude/limit) and was blessed before, so it is
   the before/after. Verified in B2.35.
+
+## 2026-07-10 — TOOLING: `promote.py` — the promotion inserter, correct by construction
+
+**Landed:** `tools/refactor/promote.py` + `src/test_promote.py` (14 tests). Suite 690→704 passed; golden 27.
+No production code changed (`targeting_window.py` byte-identical).
+
+**Struggles / surprises:**
+- **Four hand-rolled failures was the evidence.** Each promotion trap cost a debugging detour and two cost a
+  revert: multi-line ctor (B2.21), conditional try/except (B2.29), compound line / `col_offset` (B2.31),
+  end-line indent (B2.36). The single correct rule: **indent from the statement's FIRST line, insert after
+  its LAST**, treating the enclosing `Try` as the statement when the binding is conditional. Same pattern as
+  `body_identity.py`: fix at the cause once the third repeat appears.
+- The tool **refuses** rather than guesses, and both refusals matter:
+  * one-branch `try/except` binding → `self._x` undefined on the other path. `test_self_attrs_exist`
+    structurally cannot catch that (it looks for a static assignment, and one exists). This is that guard's
+    blind spot, now enforced upstream.
+  * a rebound name → the identity seam silently detaches `self._x` from the local.
+- **A phantom refusal, found by replaying the real file.** Without scoping, `_assign_nodes` searched the whole
+  module, so a name bound once in `open()` but reused as an unrelated local elsewhere looked "rebound".
+  Added `scope="open"`. **Replaying history against a new tool is the cheapest way to find its bugs** — and it
+  found one immediately.
+- **Validation = replay.** `promote.plan(src, name, scope="open")` independently reproduces **all 23**
+  hand-written promotions in the real file, line for line, including every trap shape; and refuses `_row` /
+  `done`, which really are rebound. That is a stronger check than any fixture I would have invented.
+
+**Risks / left open:**
+- `promote.py` is not yet wired into `convert_closure.py`; it is a separate step called before conversion.
+  Fine for now — promotion and conversion are distinct decisions.
+- **NEXT INCREMENT:** `_restore_gates_and_overlays` itself (88 L). It restores the FL GATES; the
+  `save_session` golden already pins `artifacts.gates` (every group's name/target/exclude/limit) and was
+  blessed before, so it is the before/after. Use `promote.apply_many(..., scope="open")` for its promotions.

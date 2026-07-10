@@ -302,6 +302,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Tooling: `tools/refactor/promote.py` — the `self._x = x` inserter, correct by
+  construction.** Four hand-rolled attempts each broke on a different shape: multi-line constructor (B2.21),
+  conditional `try/except` binding (B2.29), compound line / `col_offset` (B2.31), end-line indent (B2.36).
+  One rule covers all four — **indent from the statement's FIRST line, insert after its LAST**, where "the
+  statement" is the enclosing `Try` when the binding is conditional. It also **refuses** what it cannot prove
+  safe: a name bound on only ONE branch of a `try/except` (which would give `self._x` undefined on the other
+  path — an AttributeError `test_self_attrs_exist` structurally cannot catch), and a name REBOUND more than
+  once (the identity seam only holds for a single binding mutated in place). A `scope="open"` parameter keeps
+  the rebind check from tripping on an unrelated local of the same name in another method — a phantom refusal
+  found by replaying the real file. **Validated by replaying history: it independently reproduces all 23
+  hand-written promotions, exactly, line for line**, and refuses the genuinely rebound locals (`_row`,
+  `done`). New `src/test_promote.py` (14 tests) pins every trap and both refusals. Suite 690→704 passed;
+  golden 27; no production code changed.
+
 - 2026-07-10 — **Decomposition B2.36** (Phase B): converted the six OVERLAY leaves of
   `_restore_gates_and_overlays` — `_resync_layer_panel`, `_refresh_blank_overlay`, `_redraw_include_polys`,
   `_redraw_region_polys`, `_place_scalebar_text`, `_refresh_scale_bar`; +6 promotions. All
