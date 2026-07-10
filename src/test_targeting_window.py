@@ -88,3 +88,63 @@ def test_open_builds_panel_offscreen(_app):
     assert "state" in shared                        # published the live AppState by identity
     again = tw.open()
     assert again is central                          # singleton reuse (guard hit)
+
+
+# --- _apply_fl_loaded: the gate-drop on genuinely-new FL (dual-review finding #3, 2026-07-10) --------
+#
+# `_apply_fl_loaded(clear_readouts=True)` runs when the user loads a NEW fluorescence image. A new FL may
+# map plane indices to different stains, so it MUST drop (a) the per-cell FL readouts and (b) the id-keyed
+# FL gates carried over from the previous image — otherwise an old gate would be silently re-applied to a
+# different stain, and the FL gate decides which cells get acquired. Session RESTORE calls the same method
+# with clear_readouts=False and must KEEP its just-restored gates/readouts. Both paths were previously
+# unguarded by any test (the golden only drives restore, i.e. clear_readouts=False).
+#
+# The gate-drop block runs before any widget is touched, so we drive the real method with a MagicMock as
+# `self` — real dicts for the two mutated containers (`_state`, `_bc_vals`) so the mutations are
+# observable, everything downstream auto-stubbed (robust: a new downstream call can't break the test).
+# Distinct sentinel values (not the post-clear defaults) so we're pinning bindings, not coincidences.
+
+def _fl_apply_self(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    ns._bc_vals = {}
+    ns._bc_target = MagicMock(return_value="bf")   # not "fl" → skip the slider-reset branch
+    return ns
+
+
+def _seeded_state():
+    return {
+        "mosaic_cells": [
+            {"id": 1, "fl": {"mean": 111.0}},       # distinct per-cell readouts (must be dropped on new FL)
+            {"id": 2, "fl": {"mean": 222.0}},
+        ],
+        "fl": {"gates": {"stainA": {"threshold": 0.5}}},   # a carried-over gate (must be dropped on new FL)
+    }
+
+
+def _fl_res():
+    import numpy as np
+    return {"path": "new.tif", "stack": np.zeros((1, 2, 2), dtype=float),
+            "n_in": 1, "plane_peaks": None}
+
+
+def test_apply_fl_loaded_new_image_drops_stale_readouts_and_gates(_app):
+    st = _seeded_state()
+    targeting_window.TargetingWindow._apply_fl_loaded(
+        _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=True)
+    assert all("fl" not in c for c in st["mosaic_cells"]), (
+        "new FL must drop every cell's stale readout (clear_readouts=True)")
+    assert st["fl"]["gates"] == {}, (
+        "new FL must drop id-keyed gates from the previous image — else an old gate is silently re-applied "
+        "to a different stain and the wrong cells get acquired")
+
+
+def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
+    st = _seeded_state()
+    targeting_window.TargetingWindow._apply_fl_loaded(
+        _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=False)
+    assert [c.get("fl") for c in st["mosaic_cells"]] == [{"mean": 111.0}, {"mean": 222.0}], (
+        "session restore (clear_readouts=False) must preserve restored per-cell readouts")
+    assert st["fl"]["gates"] == {"stainA": {"threshold": 0.5}}, (
+        "session restore must preserve its just-restored gates")

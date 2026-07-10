@@ -2111,3 +2111,19 @@ branch is untested.** On genuinely-new FL it drops stale readouts + id-keyed gat
 but no headless test seeds `_state["mosaic_cells"][i]["fl"]` + `_state["fl"]["gates"]`, calls
 `_apply_fl_loaded(res, clear_readouts=True)`, and asserts both cleared while `clear_readouts=False` preserves
 them. Next increment: add + mutation-prove that behavioral test.
+
+## 2026-07-10 — Dual-review finding #3 CLOSED: `_apply_fl_loaded` gate-drop now tested
+
+Added two headless behavioral tests to `test_targeting_window.py` driving the real
+`TargetingWindow._apply_fl_loaded` with a MagicMock as `self` (real `_state`/`_bc_vals` dicts so mutations
+are observable; downstream widget calls auto-stubbed → robust against future call additions). The gate-drop
+block runs before any widget touch, so it executes for real:
+- `clear_readouts=True` (genuinely-new FL) → asserts every cell's stale `"fl"` readout is dropped AND the
+  carried-over `_state["fl"]["gates"]` is reset to `{}` (the plane-index→stain guard: an old gate silently
+  re-applied to a different stain would acquire the wrong cells).
+- `clear_readouts=False` (session restore) → asserts both readouts and gates are PRESERVED.
+Distinct sentinel values (111/222; `{"stainA": …}`), not the post-clear defaults, so the tests pin bindings
+not coincidences. **Two-sided mutation proof:** `if clear_readouts` → `if False` reddens only the "drops"
+test; → `if True` reddens only the "keeps" test; restored → both green. Full suite 797; golden unaffected
+(zero app-source change — app is byte-identical to `ebb42ea`, already 27-green this session). **All three
+dual-review findings from the FL-restore cluster are now resolved.**

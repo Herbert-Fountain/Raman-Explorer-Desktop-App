@@ -346,8 +346,9 @@ new edits.
   fall through to the idempotent cells-token guard, so unchanged-cells re-entry is a no-op and gating
   survives. Two AST guards in `test_explore_window.py` (no `scan_path` in the method; build guarded on
   `cells_content_token`), mutation-proven RED→GREEN. Suite 795; golden 27. Notebook entry.
-  **Deferred (finding #3, own increment):** `_apply_fl_loaded`'s `clear_readouts=True` gate-drop branch has
-  no behavioral test — add + mutation-prove next. See `docs/refactor/SESSION_LOG.md`.
+  **Finding #3 (CLOSED, next commit):** added two headless behavioral tests for `_apply_fl_loaded`'s
+  gate-drop (new FL drops readouts + id-keyed gates; restore preserves both), two-sided mutation-proven.
+  All three review findings from the FL-restore cluster resolved. See `docs/refactor/SESSION_LOG.md`.
 
 - 2026-07-10 — **B2.49: `_restore_fl` (session FL-image restorer) → method — FL-restore CHAIN COMPLETE.**
   Zero promotions (only `_state` seam; `app_state` in-method). `[body-identity PROVED]`; 1 call site rewired.
