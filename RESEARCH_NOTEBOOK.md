@@ -13,6 +13,35 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The session label/nucleus-mask restorer became a method (B2.40), golden-proven
+
+**Motivation.** Continuing the `open()` decomposition on golden-covered targets. `_restore_labels` is a
+15-line leaf of the session-load path: it restores the segmentation label mask (`_state["labels"]`, which
+defines which cells exist and therefore underpins every per-cell readout) and the nucleus masks (the
+Cellpose/aiSEGcell-derived `nucleus_mask` and the hand-drawn `nucleus_manual_mask`), redrawing the nucleus
+overlay.
+
+**What was implemented.** A mechanical closure→method conversion — the cleanest kind, with **zero widget
+promotions**: the body only touches `_state` (via the `self._state` seam), two existing methods
+(`_show_nucleus_overlay`, `_apply_layer_display`) and the module logger. No logic changed;
+`[body-identity PROVED]`.
+
+**Verification.** Golden-covered and proven, not merely rendered: the `save_session` scenario loads the real
+`Save_Session_21`, which carries `labels`, `nucleus_mask`, `nucleus_manual_mask` and `nucleus_cell_status`
+(all confirmed present in the golden fingerprint), so this restorer runs during the golden and the restored
+segmentation comes out identical after the refactor. Body-identity + the golden + the dangling/self-attrs
+guards.
+
+*Verification calibration.* The strong case again: body-identity plus a committed golden exercising the real
+saved segmentation, reporting an unchanged fingerprint. No nondeterminism. `open()` 3,400 → 3,384 lines.
+
+*(Also this iteration: `_export_remaining` — the "Export remaining targets" acquisition-CSV writer — was
+NOT converted. It writes WITec acquisition targets and is deterministic, so it needs the strict before/after
+proof, but it can only run with scan-derived `measured_ids`, which the real session does not carry
+(`manifest["scan"]` is null). Logged as blocked on the same missing fixture as `_apply_scan_from_path`.)*
+
+---
+
 ## 2026-07-10 — The session gate/overlay restorer became a method (B2.39), golden-proven
 
 **Motivation.** Continuing the `targeting_window.open()` decomposition. `_restore_gates_and_overlays` was

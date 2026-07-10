@@ -1665,3 +1665,28 @@ as the actionable fix. Suite 772→777; production byte-identical (golden unaffe
   guarded instead of body-identity-only.
 - **NEXT:** resume decomposition — next unblocked depgraph targets `_export_remaining` (31 L),
   `_place_or_remove_blank` (44 L), `_commit_cell_draw` (72 L).
+
+## 2026-07-10 — B2.40: _restore_labels closure → method (golden-covered leaf of _apply_session)
+
+**Landed:** `TargetingWindow._restore_labels` (was 15 L). ZERO promotions. `[body-identity PROVED]`.
+open() 3,400→3,384; MAX_FN_LINES 3401→3385; subscripts 437 (flat). Suite 777; golden 27. Notebook entry
+(labels = segmentation, science-relevant).
+
+**Struggles / surprises:**
+- **Two top depgraph targets skipped as blocked, verified not assumed.** `_apply_scan_from_path` (67 L) and
+  `_export_remaining` (31 L) both need scan-derived state absent from the golden session (`manifest["scan"]`,
+  `["point_list"]`, `["measured_ids"]` all null — checked the fingerprint). `_export_remaining` WRITES WITec
+  acquisition targets and is DETERMINISTIC, so — unlike the timestamp-nondeterministic `_load_band_result` —
+  it does not qualify for the body-identity-only pass; the mission wants a real before/after, which needs
+  `measured_ids`. Both logged blocked on the standing `data/targeting/fixtures/` ask.
+- **Pivot paid off:** the `_apply_session` cluster (435 L, 18 closures) is the biggest GOLDEN-COVERED
+  decomposition opportunity — its `_restore_*` leaves run during the save_session golden's load. `_restore_labels`
+  is the cleanest (15 L, 0 promotions) and restores real segmentation present in the session.
+- Confirmed labels/nucleus_mask/nucleus_manual_mask/nucleus_cell_status all PRESENT in the golden fingerprint
+  before claiming coverage.
+
+**Risks / left open:**
+- `_apply_scan_from_path`, `_export_remaining`, `_load_band_result` runtime — all fixture-blocked. Standing ask.
+- **NEXT unblocked (golden-covered `_apply_session` leaves):** `_restore_params` (27 L, acq params —
+  strongly golden-pinned), `_restore_landmarks` (23 L, pixel→stage — acquisition-critical), `_restore_stitch`
+  (10 L), `_restore_fl` (23 L, FL image). Prefer these — they decompose the 435 L cluster AND are golden-proven.

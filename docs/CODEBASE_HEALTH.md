@@ -332,6 +332,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.40: `_restore_labels` (session segmentation/nucleus-mask restorer) → method.** Pivoted
+  from the top depgraph targets (`_apply_scan_from_path` and `_export_remaining` are BOTH blocked — both
+  need scan-derived state the golden session lacks; `_export_remaining` writes acquisition targets and is
+  deterministic so it needs the strict proof, logged as blocked). Took a clean golden-covered leaf of the
+  `_apply_session` cluster instead. `_restore_labels` restores the segmentation `labels` + `nucleus_mask` +
+  `nucleus_manual_mask` on session load. **Zero promotions** (only `_state` seam + existing methods).
+  `[body-identity PROVED]`. Golden-covered: the save_session golden loads the real session which carries all
+  those masks (confirmed present in the fingerprint), so the restorer runs and the fingerprint is unchanged.
+  `open()` 3,400→3,384; MAX_FN_LINES 3401→3385; subscripts 437 (flat). Suite 777; golden 27. Notebook entry.
+
 - 2026-07-10 — **STEP-6 dual review of the B2.37–B2.39 decomposition cluster + its one actionable fix.**
   Two personas (dev + data-scientist), adversarial verification. **2 findings, both CONFIRMED, 0 refuted, 0
   defects in the converted code:** (1) `_restore_gates_and_overlays`'s unused `manifest/names/path` params

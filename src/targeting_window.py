@@ -4178,6 +4178,23 @@ class TargetingWindow:
                 _logger.debug(f"[session] scale_bar apply skipped: {_sbre}")
 
 
+    def _restore_labels(self, bundle, manifest, names, path):
+        # 5. Labels
+        if bundle.get("labels") is not None:
+            self._state["labels"] = bundle["labels"]
+
+        # 5b. Nucleus mask (optional) — restore + redraw overlay. Restore the
+        # hand-drawn (manual) mask first so the cyan overlay rebuilds with it.
+        self._state["nucleus_manual_mask"] = bundle.get("nucleus_manual_mask")
+        if bundle.get("nucleus_mask") is not None:
+            self._state["nucleus_mask"] = bundle["nucleus_mask"]
+            try:
+                self._show_nucleus_overlay(self._state["nucleus_mask"])
+                self._apply_layer_display()
+            except Exception as _nre:
+                _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6690,22 +6707,6 @@ class TargetingWindow:
             if manifest.get("avg_cell_diam_px"):
                 _state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
 
-        def _restore_labels(bundle, manifest, names, path):
-            # 5. Labels
-            if bundle.get("labels") is not None:
-                _state["labels"] = bundle["labels"]
-
-            # 5b. Nucleus mask (optional) — restore + redraw overlay. Restore the
-            # hand-drawn (manual) mask first so the cyan overlay rebuilds with it.
-            _state["nucleus_manual_mask"] = bundle.get("nucleus_manual_mask")
-            if bundle.get("nucleus_mask") is not None:
-                _state["nucleus_mask"] = bundle["nucleus_mask"]
-                try:
-                    self._show_nucleus_overlay(_state["nucleus_mask"])
-                    self._apply_layer_display()
-                except Exception as _nre:
-                    _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
-
         def _restore_point_list(bundle, manifest, names, path):
             # 6. Point list (path only; no stale overlay — gate workflow draws its own)
             if bundle.get("point_list_path"):
@@ -6781,7 +6782,7 @@ class TargetingWindow:
             _restore_bf(bundle, manifest, names, path)
             _restore_landmarks(bundle, manifest, names, path)
             _restore_params(bundle, manifest, names, path)
-            _restore_labels(bundle, manifest, names, path)
+            self._restore_labels(bundle, manifest, names, path)
             _restore_point_list(bundle, manifest, names, path)
             _restore_scan(bundle, manifest, names, path)
             _restore_stitch(bundle, manifest, names, path)
