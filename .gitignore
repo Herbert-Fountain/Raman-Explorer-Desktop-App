@@ -46,3 +46,7 @@ build/
 dist/
 *.egg-info/
 *.spec
+
+# Ralph loop transient state (per-machine; the hook no-ops without it)
+.claude/ralph-loop.local.md
+.claude/faketranscript.jsonl

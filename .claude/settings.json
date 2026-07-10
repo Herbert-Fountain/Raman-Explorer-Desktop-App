@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python .claude/hooks/ralph_stop_hook.py"
+          }
+        ]
+      }
+    ]
+  }
+}
