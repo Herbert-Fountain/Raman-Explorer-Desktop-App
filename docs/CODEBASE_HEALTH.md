@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.52: `_apply_scan_from_path` (Raman coverage classifier) → method.** The depgraph-top
+  target, unblocked by the coverage golden. `_state` seam + the already-promoted `_cells_item`/`_blanks_item`
+  as rewrites; `_np` → in-method import. `[body-identity PROVED]`; 2 call sites rewired. **Real before/after:**
+  the `coverage` golden was blessed one commit earlier on the pre-change code, so re-running it unblessed
+  (it re-derives `measured_ids` via the real button) and matching IS the byte-identical diff — the committed
+  golden is the durable "before". open() 3,090→3,028; subscripts 422 (flat). Suite 797; golden 29.
+
 - 2026-07-10 — **Coverage GUI-golden built (P3 line ~254, now `[~]`) — unblocks the top decomposition
   cluster.** New `coverage` scenario in `gui_capture.py`: loads Save_Session_21, points `point_list_path` at
   the band-09 fixture, patches the file dialog to the band-09 spectra export, clicks the real "Load Raman

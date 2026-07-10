@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The Raman-coverage classifier became a method (B2.52), with a real before/after proof
+
+**Motivation / what.** `_apply_scan_from_path` — the function that reads a WITec spectra export, works out
+which targeted cells now have a Raman spectrum (measured / remaining / not-targeted), and drives the coverage
+fills and tally — was the top of the decomposition ranking but had been deferred because it derives
+acquisition data and so needs a real output-identity proof, which was impossible until the coverage path had
+a golden. With that golden in place (previous entry), it was lifted out of `open()` into a `TargetingWindow`
+method.
+
+**Methodological note (this is acquisition-affecting code).** The measured-cell set this function computes is
+what the "Export remaining targets" button later turns into the next acquisition point list — a silent change
+here would change which cells get collected. The conversion is a pure relocation: the header parse
+(`scan_measured_cell_ids`), the point-list read, the `np.unique(labels)` present-set, the 20%-overlap
+mismatch guard, and the measured/target/coverage arithmetic are byte-for-byte unchanged. The only edits are
+mechanical: `_state` → `self._state`; the two already-promoted plot items `_cells_item`/`_blanks_item` (the
+scatter overlays hidden while the fills show) rewritten to their `self.` attributes; and `numpy` moved from a
+captured name to an in-method import (its `os`/`pointlist_results` imports were already in-body).
+
+**Verification — genuine before/after, not just body-identity.** The conversion tool emitted
+`[body-identity PROVED]` (AST-identical modulo the documented rewrites). Independently, the `coverage`
+GUI-golden — whose fingerprint was blessed one commit earlier on the *pre-change* code — was re-run
+unblessed against the converted method: it drives the real "Load Raman scan file…" button with the band-09
+fixture and re-derives the classification, and it still matches (`Measured: 10 / 10`,
+`Segmented, not targeted: 5267`). Because that golden pins the pre-change output, its passing after the change
+*is* the byte-identical before/after diff — the committed golden is the durable "before" state, which is
+stronger than a throwaway worktree comparison. `open()` dropped 3,090 → 3,028 lines; `_state[`/`art[`
+subscripts held at 422; dangling-globals clean; both call sites (session restore + the button) now
+`self.`-prefixed. Full non-golden suite 797 passed; full GUI golden 29 passed.
+
+---
+
 ## 2026-07-10 — A regression golden now guards the Raman coverage / cell-fill path
 
 **Motivation.** The "coverage" view is how the operator sees which targeted cells already have a Raman

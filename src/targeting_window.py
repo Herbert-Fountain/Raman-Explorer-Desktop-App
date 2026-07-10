@@ -4508,6 +4508,70 @@ class TargetingWindow:
             lambda: self._read_fl_arrays(str(path), bf_hw, rot), _on_done, name="fl-load")
 
 
+    def _apply_scan_from_path(self, path):
+        """Classify + render coverage for the scan file at `path`. Shared by
+        the 'Load Raman scan file' button and session-load. Returns True on
+        success. The file is the full WITec spectra export (all per-cell
+        Raman data); we read only its header here to learn which cells were
+        measured, but the whole file is what gets saved into a session."""
+        import numpy as _np
+        import os as _os
+        import pointlist_results as _plr
+
+        labels = self._state.get("labels")
+        plp = self._state.get("point_list_path")
+        if labels is None or not plp or not _os.path.exists(plp):
+            self._log("ERROR: load a session (or run the pipeline) first — the "
+                 "coverage view needs the cell outlines + point list to "
+                 "compare against.", color="red")
+            return False
+
+        # Measured cell IDs come from the spectra file's HEADER row only
+        # (columns like 'c2671_p0--Spectrum--…'); the spectra themselves are not
+        # loaded, so even a huge file is read instantly. Parse with the canonical
+        # `parse_point_name` (via scan_measured_cell_ids), NOT a `cell_{id}`-only
+        # regex — this app exports `c{id}_p{k}` names, so the old inline pattern
+        # found zero cells on a real WITec scan and the coverage view silently failed.
+        try:
+            with open(path, encoding="latin-1") as f:   # match read_pointlist_result; any byte decodes
+                header = f.readline()
+        except Exception as exc:
+            self._log(f"ERROR reading scan file: {exc}", color="red")
+            return False
+        measured = _plr.scan_measured_cell_ids(header)
+        if not measured:
+            self._log("ERROR: no cell columns found — is this a WITec "
+                 "spectra export?", color="red")
+            return False
+
+        target = _plr.point_list_cell_ids(plp)
+
+        present = {int(v) for v in _np.unique(labels) if v != 0}
+
+        # Mismatch guard: measured IDs should mostly exist in this session.
+        hit = len(measured & present)
+        if hit / max(len(measured), 1) < 0.2:
+            self._log(f"WARNING: only {hit}/{len(measured)} of the scan's cell "
+                 "IDs match this session — wrong scan file, or a different "
+                 "segmentation run? Showing what matched.", color="orange")
+
+        self._state["measured_ids"] = measured
+        self._state["scan_path"] = path
+
+        self._show_coverage_image(labels, measured, target, present)
+        self._apply_layer_display()   # show the vector status fills per the toggle
+        # The colored fills replace the plain target dots while reviewing.
+        self._cells_item.setVisible(False)
+        self._blanks_item.setVisible(False)
+
+        self._refresh_cov_counts()   # tally from _cov_args, minus excluded cells
+        _n_target = len(target); _n_done = len(measured & target)
+        _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
+        self._log(f"Loaded scan: {_os.path.basename(path)} — "
+             f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
+        return True
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6769,7 +6833,7 @@ class TargetingWindow:
             # 7. Raman scan (re-applies the coverage overlay).
             if bundle.get("scan_path"):
                 try:
-                    _apply_scan_from_path(bundle["scan_path"])
+                    self._apply_scan_from_path(bundle["scan_path"])
                 except Exception as _sce:
                     _logger.warning(f"[session] scan apply skipped: {_sce}")
 
@@ -7481,68 +7545,6 @@ class TargetingWindow:
             left_layout.addWidget(grp_ld)
         self._apply_layer_display()
 
-        def _apply_scan_from_path(path):
-            """Classify + render coverage for the scan file at `path`. Shared by
-            the 'Load Raman scan file' button and session-load. Returns True on
-            success. The file is the full WITec spectra export (all per-cell
-            Raman data); we read only its header here to learn which cells were
-            measured, but the whole file is what gets saved into a session."""
-            import os as _os
-            import pointlist_results as _plr
-
-            labels = _state.get("labels")
-            plp = _state.get("point_list_path")
-            if labels is None or not plp or not _os.path.exists(plp):
-                self._log("ERROR: load a session (or run the pipeline) first — the "
-                     "coverage view needs the cell outlines + point list to "
-                     "compare against.", color="red")
-                return False
-
-            # Measured cell IDs come from the spectra file's HEADER row only
-            # (columns like 'c2671_p0--Spectrum--…'); the spectra themselves are not
-            # loaded, so even a huge file is read instantly. Parse with the canonical
-            # `parse_point_name` (via scan_measured_cell_ids), NOT a `cell_{id}`-only
-            # regex — this app exports `c{id}_p{k}` names, so the old inline pattern
-            # found zero cells on a real WITec scan and the coverage view silently failed.
-            try:
-                with open(path, encoding="latin-1") as f:   # match read_pointlist_result; any byte decodes
-                    header = f.readline()
-            except Exception as exc:
-                self._log(f"ERROR reading scan file: {exc}", color="red")
-                return False
-            measured = _plr.scan_measured_cell_ids(header)
-            if not measured:
-                self._log("ERROR: no cell columns found — is this a WITec "
-                     "spectra export?", color="red")
-                return False
-
-            target = _plr.point_list_cell_ids(plp)
-
-            present = {int(v) for v in _np.unique(labels) if v != 0}
-
-            # Mismatch guard: measured IDs should mostly exist in this session.
-            hit = len(measured & present)
-            if hit / max(len(measured), 1) < 0.2:
-                self._log(f"WARNING: only {hit}/{len(measured)} of the scan's cell "
-                     "IDs match this session — wrong scan file, or a different "
-                     "segmentation run? Showing what matched.", color="orange")
-
-            _state["measured_ids"] = measured
-            _state["scan_path"] = path
-
-            self._show_coverage_image(labels, measured, target, present)
-            self._apply_layer_display()   # show the vector status fills per the toggle
-            # The colored fills replace the plain target dots while reviewing.
-            _cells_item.setVisible(False)
-            _blanks_item.setVisible(False)
-
-            self._refresh_cov_counts()   # tally from _cov_args, minus excluded cells
-            _n_target = len(target); _n_done = len(measured & target)
-            _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
-            self._log(f"Loaded scan: {_os.path.basename(path)} — "
-                 f"{_n_done}/{_n_target} targets measured ({_pct:.0f}%).")
-            return True
-
         def _load_scan_file():
             labels = _state.get("labels")
             plp = _state.get("point_list_path")
@@ -7557,7 +7559,7 @@ class TargetingWindow:
                 "Scan / spectra (*.csv *.txt);;All files (*)"
             )
             if path:
-                _apply_scan_from_path(path)
+                self._apply_scan_from_path(path)
 
         def _export_remaining():
             import os as _os

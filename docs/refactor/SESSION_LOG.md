@@ -2213,3 +2213,32 @@ the blessed label → fingerprint test fails vs the freshly-rendered real output
   on both, diff). Then `_export_remaining` (also writes acquisition targets) similarly.
 - Cell-fill PIXELS are produced but not pixel-compared (cross-machine flakiness) — the numeric tally is the
   durable guard; the frame png only proves it rendered without crashing.
+
+## 2026-07-10 — B2.52: `_apply_scan_from_path` (Raman coverage classifier) → method
+
+**Landed:** the depgraph-top target (yield/cost 15.2), unblocked last increment by the `coverage` golden.
+Rewrites: `_state` seam + the two ALREADY-PROMOTED plot items `_cells_item`/`_blanks_item` (pass as rewrites,
+not re-promote — they're `self._cells_item`/`self._blanks_item` from open() creation sites 4886/4894); `_np`
+→ in-method numpy import (os/pointlist_results already in-body). `[body-identity PROVED]`; 2 call sites rewired
+(session restore 6836 + the button 7562). open() 3,090→3,028; subscripts 422 (flat); MAX_FN_LINES 3294 (main
+still longest). Suite 797; golden 29.
+
+**Verification — the real before/after, done right:** this derives `measured_ids` (→ `_export_remaining` →
+acquisition point list), so it needs output-identity. The `coverage` golden's fingerprint was blessed one
+commit earlier (`37a08f7`) on the PRE-change code; re-running it unblessed after this conversion re-derives
+the classification via the real button and still matches — so the committed golden IS the "before" and its
+passing is the byte-identical diff. Cleaner than a throwaway worktree (which would recompute the exact
+fingerprint already committed). Body-identity + the pinned golden together.
+
+**Struggles / surprises:**
+- Clean once unblocked. Confirmed `_cells_item`/`_blanks_item` were already instance attrs (grep) BEFORE
+  converting → rewrite not re-promote (the recurring trap). Other closures (6382/6764 etc.) still use the
+  bare open()-locals, untouched — correct, the local still exists for them.
+
+**Risks / left open:**
+- open() 3,028, still not the longest (main 3,292). `_export_remaining` (depgraph 10.0) is the natural next
+  acquisition-writer — it WRITES a point_list.csv (not just derives), so it needs the worktree before/after
+  on the WRITTEN FILE (SHA-256), and its own gui_capture scenario+golden (the `coverage` one only covers the
+  read/classify side). Then `_place_or_remove_blank` (8.8), `_click_landmark` (8.7).
+- FL-interaction mini-cluster (B2.50–B2.51) + this coverage work: a dual review is due at the next natural
+  cluster boundary.
