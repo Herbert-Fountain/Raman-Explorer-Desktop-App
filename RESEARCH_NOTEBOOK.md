@@ -13,6 +13,54 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the focal-band-planning closure cluster promoted to methods (internal refactor; data unchanged)
+
+**Motivation.** With the trivial closure tiers cleared, the remaining `open()` bulk sits in a few large,
+entangled closures. A dependency-graph analysis (each closure can become a method only once every closure
+it *calls* is a method and every non-closure local it reads is an instance attribute) showed the focal-band
+planner `_compute_band_plan` (122 lines) sits atop a small, self-contained cluster of 8 closures — the
+highest line-yield target reachable without disturbing the rest of the file.
+
+**What was implemented.** All 8 closures in that cluster became `TargetingWindow` methods, converted
+leaf-first: the landmark-geometry helpers `_corner_pts` / `_corner_count` / `_read_stage_pairs`, the
+focus-surface fitter `_focus_surface_or_none`, the FL-name helpers `_fl_cid_to_name` / `_fl_label_to_name`,
+the gated-cell selector `_gated_cells_for_banding` (61 lines), and `_compute_band_plan` itself. One widget
+was promoted to an instance attribute (`band_tol_spin` → `self._band_tol_spin`, the focus-tolerance
+spinner). Module dependencies (`landmarks`, `fl_channels`, `numpy`) are imported *inside* each method rather
+than hoisted to module scope — this preserves the app's lazy-import startup behavior and matches the
+existing method pattern. `open()` fell 6,827 → 6,584 lines (−243), the largest single-step reduction so far.
+
+To do this safely at scale, the conversions were driven by a small **tokenize/ast-based converter** (not
+hand-editing): it dedents a closure to a top-level function, inserts `self`, rewrites only the exact
+`_state`/widget *name tokens* (so comments and string literals — e.g. a docstring that mentions
+`_corner_pts()` — are never corrupted, which a blind text-replace would do), injects the needed imports
+after the docstring, and rewires call sites token-by-token. Leaf-first ordering means each dependency was
+already a method by the time its callers were converted, so the call rewiring cascaded automatically.
+
+**Methodological decisions — acquisition-affecting code preserved verbatim.** Two of these methods drive
+acquisition, so this matters: `_gated_cells_for_banding` selects *which cells become acquisition targets*
+(excluded cells dropped, FL target-gates applied and capped, clipped to the landmark hull, mapped to stage
+µm), and `_compute_band_plan` assigns those cells (and the placed blank spots) to focal-Z bands and writes
+the band plan the WITec export consumes. Both bodies are unchanged except the mechanical `_state` →
+`self._state`, `cfg` → `self._cfg`, and `band_tol_spin` → `self._band_tol_spin` rebinds — all pointing at
+the identical objects. Every scientific step still calls the same already-unit-tested pure functions
+(`landmark_fit.fit_pixel_to_stage`, `registration.apply_similarity`, `fl_channels.resolve_gates` /
+`cap_gate_targets`, `landmarks.cells_inside_hull`, `focal_bands.assign_bands` / `band_index_field` /
+`bin_blanks_to_bands`) with identical inputs. The band-renumber audit trail (which records to the session
+when a tolerance/gate/exclusion change clears per-band export tracking) is preserved exactly. No target
+cell, band assignment, blank position, or exported coordinate changed.
+
+**Verification.** Each generated method was eyeballed against its original (confirming body-identity) before
+being applied; the converter asserts every token position it edits. The `symtable` dangling-globals guard
+stayed clean — so every dependency provably resolves and no call site was missed (a miss becomes an
+unresolved global and fails the guard). CI ceiling ratcheted 6,827 → 6,584, subscript count unchanged
+(441). Full suite green (**638 passed, 10 skipped**); the offscreen GUI golden matched all 10 on the real
+`Save_Session_21`. **Honest boundary:** the golden confirms the app builds and loads the real session
+(load restores a stored band plan; it does not *recompute* it), but it does not drive the "Compute Bands"
+or gated-export interactions that execute these two methods end-to-end — so their correctness rests on the
+verified body-identity plus the fact that the actual computation lives in the separately-tested pure
+modules, not on a behavioral golden of those clicks.
+
 ## 2026-07-09 — Targeting window: the 2 closures unblocked by the `_log` promotion (internal refactor; data unchanged)
 
 **Motivation.** The previous entry promoted the `_log` status-writer to a method, which removed `_log`

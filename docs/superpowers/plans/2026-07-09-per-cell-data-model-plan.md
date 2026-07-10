@@ -113,11 +113,16 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     items) promoted to instance attributes before they can move. Rank them with the same `symtable`
     free-var analysis (fewest extra free vars first).
   - [~] **B2.5+ · The next tier — evidence (symtable scan, 2026-07-09, HEAD `08eea88`).**
-    **Status: B2.5 (promote `_log`) + B2.6 (convert the 2 closures it unblocked) DONE** — see the recommended
-    order below; item 1 (`_log`) is landed (188 call sites, tokenize-safe), and the 2 closures it made
-    `{_state,self}`-reducible (`_live_band_blanks`, `_ensure_band_fill`) are now methods. `open()` 6946→6828.
-    Items 2–4 (closure-chains, selective import strategy, mutable-local audit) remain. After B2.4,
-    **197 closures remain** in `open()`. Ranked by *extra* free vars (beyond `_state`): the histogram is
+    **Status: B2.5 (`_log`) + B2.6 (its 2 unblocked closures) + B2.7 (the `_compute_band_plan` cluster, 8
+    closures) DONE.** `open()` 6946→6584. **Method that worked well (reuse it):** a dependency-graph analysis
+    (`depgraph`) picks the highest line-yield closure whose transitive closure-deps are small, then a
+    tokenize/ast **converter** (`convert_closure.py`) does each conversion leaf-first — dedent→add self→
+    rewrite `_state`/widget name-tokens (comment/string-safe)→inject module imports→rewire call sites; leaf-
+    first makes the call rewiring cascade. Widgets that a converted method reads get promoted to instance
+    attributes (`self._X = X` at creation, local kept for remaining closures); module deps import in-method
+    (no hoist → preserves lazy-import startup). Items 2–4 below (closure-chains, mutable-local audit) still
+    apply to the remaining clusters. After B2.4, **197 closures remained**; the `_on_segment_mosaic` cluster
+    (3 closures + 12 plot-item promotions) is the next high-yield target. Ranked by *extra* free vars (beyond `_state`): the histogram is
     `{0:1, 1:45, 2:38, 3:26, 4:21, 5:19, 6:13, 7:10, 8:7, …}` — a long tail; the most-entangled read 24/28/30
     locals (`_run_cellpose_setup`, `_save_session`, `_on_run` — as B2 predicted, the *largest* closures are
     the *most* coupled, so leave them for last). The frequency of each shared free var across all remaining

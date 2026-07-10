@@ -539,6 +539,258 @@ class TargetingWindow:
         self._state["band_fill_rgba"] = cached
         return cached
 
+    def _corner_count(self):
+        """How many landmarks are complete (both pixel + stage)."""
+        import landmarks as _lmk
+        return _lmk.n_complete(self._state["landmarks"])
+
+    def _corner_pts(self):
+        """Pixel coords [[x, y], ...] of the COMPLETE landmarks, in order —
+        the fit / draw / ROI sites consume this (name kept for those
+        callers). Aligned with _read_stage_pairs()."""
+        import landmarks as _lmk
+        return [[float(lm["pixel"][0]), float(lm["pixel"][1])]
+                for lm in _lmk.complete_landmarks(self._state["landmarks"])]
+
+    def _read_stage_pairs(self):
+        """[[x, y], …] stage µm for the COMPLETE landmarks (both pixel +
+        stage), in the same order as _corner_pts(); None if fewer than 3."""
+        import landmarks as _lmk
+        comp = _lmk.complete_landmarks(self._state["landmarks"])
+        if len(comp) < 3:
+            return None
+        return [[float(lm["stage"][0]), float(lm["stage"][1])] for lm in comp]
+
+    def _focus_surface_or_none(self):
+        """Fit a focus height map from the Z-complete landmarks (stage µm, z),
+        in the SAME stage frame the export uses. Returns (surface, note) on
+        success or (None, reason). Requires >=6 focus-Z landmarks."""
+        import landmarks as _lmk
+        import numpy as _np_fs
+        from focus_surface import fit_focus_surface as _ffs
+        xy, z = _lmk.landmark_xyz_arrays(self._state["landmarks"])
+        if xy.shape[0] < 6:
+            return None, f"need >=6 focus-Z landmarks, have {xy.shape[0]}"
+        try:
+            # Hand-typed landmark Z are DELIBERATE measurements — use all of
+            # them (outlier_k huge = no autofocus-style rejection, which would
+            # otherwise drop good points and shrink the trustworthy hull). A
+            # genuinely bad value shows up as a high RMS the user can see + fix.
+            surf = _ffs(_np_fs.column_stack([xy, z]), outlier_k=1e9)
+        except Exception as _e:
+            return None, f"surface fit failed: {_e}"
+        return surf, (f"surface: {surf.n_used}/{xy.shape[0]} landmarks used, "
+                      f"RMS {surf.rms_residual_um:.2f} µm")
+
+    def _fl_cid_to_name(self):
+        """``{cid: current display name}`` for every FL channel plane. The id->name map that
+        keeps art['fl'], Explore axis labels and export target names name-based on top of
+        id-keyed storage. Falls back to the persisted channel_names when no widgets exist yet."""
+        import fl_channels as _flc
+        out = {}
+        _chs = (self._state.get("fl") or {}).get("channels", [])
+        if _chs:
+            for _ch in _chs:
+                out[_flc.cid(_ch["index"])] = self._fl_name_for_index(_ch["index"])
+        else:
+            for _i, _nm in enumerate((self._state.get("fl") or {}).get("channel_names") or []):
+                out[_flc.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+        return out
+
+    def _fl_label_to_name(self, label):
+        """Translate a resolve_gates ``'{cid}:{group}'`` label to ``'{name}:{group}'`` for the
+        human-facing export tag / filename. Call ONLY after cap_gate_targets/gate_rank_direction
+        (which re-parse the cid out of the label) — never before, or their id lookups break."""
+        _c, _sep, _grp = str(label).partition(":")
+        return f"{self._fl_cid_to_name().get(_c, _c)}{_sep}{_grp}"
+
+    def _gated_cells_for_banding(self):
+        """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
+        CURRENT gated selection — the SAME cells the gated export would produce:
+        excluded cells dropped, FL target-gates applied (capped), clipped to the
+        landmark hull, mapped to stage µm. `cell_group` maps cell_id -> sanitized
+        gate label (present only for target-gate cells) so the export bakes the
+        gate into each point name and the collected Raman keeps that label. None
+        on any precondition failure."""
+        import landmarks as _lmk
+        import numpy as _np_gc, re as _re_gc
+        cells_all = self._state.get("mosaic_cells") or []
+        if not cells_all or self._corner_count() < 3:
+            return None
+        stage_pairs = self._read_stage_pairs()
+        if stage_pairs is None:
+            return None
+        try:
+            from landmark_fit import fit_pixel_to_stage as _fps
+            from registration import apply_similarity as _apsim
+            import fl_channels as _flcx
+            tcfg = self._cfg.get("targeting", {})
+            cal = _fps(_np_gc.array(self._corner_pts(), dtype=float),
+                       _np_gc.array(stage_pairs, dtype=float),
+                       min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                       source_size=self._state["bf_img"].shape, auto_flip=True)
+        except Exception:
+            return None
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        cells = [c for c in cells_all if not c.get("excluded")]
+        _hull = _lmk.convex_hull_polygon(self._corner_pts())
+        if _hull is not None and cells:
+            cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
+        gates = (self._state.get("fl") or {}).get("gates") or {}
+        g_excl, g_targets = _flcx.resolve_gates(cells, gates)
+        cells = [c for c in cells if c.get("id") not in g_excl]
+        cell_group = {}
+        if g_targets:
+            # Match the gated export: keep only the (capped) target-gate cells,
+            # each tagged with its gate group so the collected Raman spectra stay
+            # attached to that gate.
+            try:
+                g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
+            except Exception:
+                g_capped = g_targets
+            _keep = set()
+            for _label, _ids in g_capped.items():
+                # Translate the '{cid}:{group}' label back to the channel NAME for the
+                # exported group tag (after capping, which needs the cid label).
+                _safe = _re_gc.sub(r"[^A-Za-z0-9]+", "_",
+                                   self._fl_label_to_name(_label)).strip("_")
+                for _cid in _ids:
+                    cell_group[int(_cid)] = _safe
+                    _keep.add(int(_cid))
+            cells = [c for c in cells if int(c.get("id", -1)) in _keep]
+        if not cells:
+            return None
+        pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
+                           dtype=float)
+        stg = _apsim(cal.transform, pix)
+        ids = _np_gc.array([int(c.get("id", i + 1))
+                            for i, c in enumerate(cells)], dtype=int)
+        return cells, stg, ids, cal.transform, cell_group
+
+    def _compute_band_plan(self):
+        """Fit the surface + assign bands for the gated cells; store in
+        _state['band_plan']. Returns (True, note) or (False, reason)."""
+        import numpy as _np
+        import focal_bands as _fbx
+        surf, note = self._focus_surface_or_none()
+        if surf is None:
+            self._state["band_plan"] = None
+            return False, note
+        sel = self._gated_cells_for_banding()
+        if sel is None:
+            self._state["band_plan"] = None
+            return False, "no gated cells / calibration not ready"
+        cells, stg, ids, transform, cell_group = sel
+        tol = float(self._band_tol_spin.value())
+        plan = _fbx.assign_bands(stg, surf, tol)
+        cell_band = {}
+        band_cells = {}
+        for i, cid in enumerate(ids.tolist()):
+            bidx = _band_of_index(plan, i)
+            if bidx is None:
+                continue
+            cell_band[int(cid)] = int(bidx)
+            band_cells.setdefault(int(bidx), []).append(int(cid))
+        # Distribute the PLACED blanks across the SAME bands by predicted Z, using
+        # the cell plan's z0 + raw bins (via band_index_field, NOT a fresh
+        # assign_bands) so blank band indices match the cells'. This is what makes
+        # blanks appear in per-band acquisition → the collected results contain
+        # blank spectra and background subtraction becomes available.
+        band_blanks = {}
+        _blank_stg = []
+        _blank_ids_snap = []
+        _bpx = self._state.get("blank_px") or []
+        if _bpx:
+            try:
+                import blank_ids as _bid_c
+                from registration import apply_similarity as _apsim_bk
+                _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+                _bpix = _np.array([[bx / _fac, by / _fac] for bx, by in _bpx],
+                                  dtype=float)
+                _bstg = _apsim_bk(transform, _bpix)
+                _blank_stg = _bstg.tolist()
+                # Stable id per blank, snapshotted alongside blank_stg so the export
+                # fallback path can still name blanks by id (parallel to _blank_stg).
+                _bids_c, _bseq_c = _bid_c.synced(
+                    self._state.get("blank_ids") or [], len(_bpx),
+                    int(self._state.get("blank_seq", 0)))
+                self._state["blank_ids"] = _bids_c; self._state["blank_seq"] = _bseq_c
+                _blank_ids_snap = list(_bids_c)
+                _bb_idx, _bb_inh = _fbx.band_index_field(
+                    _bstg, surf, tol, float(plan.z_min_um), int(plan.n_raw_bins))
+                # Bin every blank by its Z into the cell-bearing bands, INCLUDING
+                # out-of-hull blanks (extrapolated Z) — see bin_blanks_to_bands. This
+                # is only the compute-time snapshot for the log; export re-bins the
+                # LIVE blank set (_live_band_blanks) so blanks placed AFTER compute
+                # are still exported.
+                band_blanks, _n_extrap = _fbx.bin_blanks_to_bands(
+                    _bb_idx, _bb_inh, band_cells)
+                if _n_extrap:
+                    self._log(f"[bands] {_n_extrap} blank(s) outside the focus-surface "
+                         "hull — binned by extrapolated Z (add landmarks near them "
+                         "for a measured Z).", color="orange")
+            except Exception as _bke:
+                self._log(f"[bands] blank band-assignment skipped: {_bke}",
+                     color="orange")
+        # Band indices are NOT stable across recomputes: index i is the fixed-Z
+        # slice [z0 + i·width, …] with z0 = min predicted-Z of the gated set, so a
+        # gate / exclusion / landmark-Z / tolerance change that shifts z0 (or the
+        # width / bin count) renumbers the bands. When that layout changes, any
+        # per-band export / collection / points-per-cell / timestamp state now
+        # refers to a DIFFERENT physical band — drop it so nothing stale survives
+        # (and the time estimate can't be silently wrong). An identical recompute
+        # keeps it. Restore sets _band_plan_sig=None so it can re-apply saved state.
+        import math as _math_bp
+        _z0 = float(plan.z_min_um)
+        _new_sig = (round(_z0, 4) if _math_bp.isfinite(_z0) else "empty",
+                    round(float(plan.band_width_um), 4), int(plan.n_raw_bins))
+        if (self._state.get("_band_plan_sig") is not None
+                and self._state["_band_plan_sig"] != _new_sig
+                and (self._state.get("bands_exported") or self._state.get("bands_collected")
+                     or self._state.get("band_npts"))):
+            # TRACE what is being cleared into an audit trail (persisted in the
+            # session) so a mid-run reset of the export/collection tracking is
+            # never silently lost — a scientist can reconstruct what happened.
+            import datetime as _dt_ba
+            _rec = {
+                "when": _dt_ba.datetime.now().isoformat(timespec="seconds"),
+                "reason": "band layout changed (bands renumbered by a "
+                          "tolerance / gate / exclusion change)",
+                "exported": sorted(int(i)
+                                   for i in (self._state.get("bands_exported") or set())),
+                "collected": sorted(int(i)
+                                    for i in (self._state.get("bands_collected") or set())),
+                "npts": {str(k): int(v)
+                         for k, v in (self._state.get("band_npts") or {}).items()},
+                "timestamps": {str(k): v for k, v
+                               in (self._state.get("band_timestamps") or {}).items()},
+            }
+            self._state.setdefault("band_audit", []).append(_rec)
+            _n_exp = len(_rec["exported"]); _n_col = len(_rec["collected"])
+            self._state["bands_exported"] = set()
+            self._state["bands_collected"] = set()
+            self._state["band_npts"] = {}
+            self._state["band_timestamps"] = {}
+            self._log(f"[bands] band layout changed — CLEARED tracking for {_n_exp} "
+                 f"exported / {_n_col} collected band(s); recorded to the band "
+                 "audit trail (saved with the session).", color="orange")
+        self._state["_band_plan_sig"] = _new_sig
+        self._state["band_plan"] = {
+            "plan": plan, "surface": surf, "transform": transform,
+            "tolerance_um": tol, "z0_um": float(plan.z_min_um),
+            "n_bands": int(plan.n_bands), "n_raw_bins": int(plan.n_raw_bins),
+            "cell_ids": ids.tolist(), "cell_band": cell_band,
+            "band_cells": band_cells, "cells": cells,
+            "cell_group": cell_group,               # cell_id -> gate label
+            "band_blanks": band_blanks,             # band_idx -> [blank idx]
+            "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
+            "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
+        }
+        self._state.analysis.invalidate()     # plan/transform changed → drop field + fill cache
+        self._state["selected_band"] = None
+        return True, (f"{plan.n_bands} bands · {note} · "
+                      f"{len(plan.extrapolated_indices)} cells outside hull")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -1069,6 +1321,7 @@ class TargetingWindow:
                                  "band centre. Changing this recomputes bands and "
                                  "CLEARS collection state.")
         _fb_tol_h.addWidget(band_tol_spin)
+        self._band_tol_spin = band_tol_spin   # Phase-B: read by the _compute_band_plan method
         grp_fb_l.addWidget(_fb_tol_row)
         btn_compute_bands = QPushButton("Compute bands")
         grp_fb_l.addWidget(btn_compute_bands)
@@ -1234,7 +1487,7 @@ class TargetingWindow:
                 return
             _show_loading("Computing focal bands …")
             try:
-                ok, note = _compute_band_plan()
+                ok, note = self._compute_band_plan()
                 lbl_fb_status.setText(note if ok else ("⚠ " + note))
                 _refresh_band_list()
                 _refresh_band_overlay()  # defined later; resolved at call time
@@ -1668,14 +1921,6 @@ class TargetingWindow:
             "laser spot (1.22·λ/NA). Drag it over a cell to compare the Raman "
             "footprint to the cell.")
         grp3_layout.addRow(btn_laser_spot)
-
-        def _read_stage_pairs():
-            """[[x, y], …] stage µm for the COMPLETE landmarks (both pixel +
-            stage), in the same order as _corner_pts(); None if fewer than 3."""
-            comp = _lmk.complete_landmarks(_state["landmarks"])
-            if len(comp) < 3:
-                return None
-            return [[float(lm["stage"][0]), float(lm["stage"][1])] for lm in comp]
 
         def _refresh_fit_accuracy():
             """Fit over the complete landmarks and report RMS + per-landmark
@@ -2935,27 +3180,6 @@ class TargetingWindow:
                 lbl_readouts.setText("readouts not computed yet")
                 lbl_readouts.setStyleSheet("color: gray;")
 
-        def _fl_cid_to_name():
-            """``{cid: current display name}`` for every FL channel plane. The id->name map that
-            keeps art['fl'], Explore axis labels and export target names name-based on top of
-            id-keyed storage. Falls back to the persisted channel_names when no widgets exist yet."""
-            out = {}
-            _chs = (_state.get("fl") or {}).get("channels", [])
-            if _chs:
-                for _ch in _chs:
-                    out[_flc.cid(_ch["index"])] = self._fl_name_for_index(_ch["index"])
-            else:
-                for _i, _nm in enumerate((_state.get("fl") or {}).get("channel_names") or []):
-                    out[_flc.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
-            return out
-
-        def _fl_label_to_name(label):
-            """Translate a resolve_gates ``'{cid}:{group}'`` label to ``'{name}:{group}'`` for the
-            human-facing export tag / filename. Call ONLY after cap_gate_targets/gate_rank_direction
-            (which re-parse the cid out of the label) — never before, or their id lookups break."""
-            _c, _sep, _grp = str(label).partition(":")
-            return f"{_fl_cid_to_name().get(_c, _c)}{_sep}{_grp}"
-
         def _on_compute_readouts():
             cells = _state.get("mosaic_cells") or []
             stack = _state["fl"]["stack"]
@@ -3186,229 +3410,13 @@ class TargetingWindow:
         # landmark is "complete" once both are filled. These helpers give the
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
-        def _corner_pts():
-            """Pixel coords [[x, y], ...] of the COMPLETE landmarks, in order —
-            the fit / draw / ROI sites consume this (name kept for those
-            callers). Aligned with _read_stage_pairs()."""
-            return [[float(lm["pixel"][0]), float(lm["pixel"][1])]
-                    for lm in _lmk.complete_landmarks(_state["landmarks"])]
-
-        def _corner_count():
-            """How many landmarks are complete (both pixel + stage)."""
-            return _lmk.n_complete(_state["landmarks"])
-
         def _lm_stage_from_fields(x_w, y_w):
             xv, yv = _lm_num(x_w.text()), _lm_num(y_w.text())
             if xv is None or yv is None:
                 return None
             return [xv, yv]
 
-        def _focus_surface_or_none():
-            """Fit a focus height map from the Z-complete landmarks (stage µm, z),
-            in the SAME stage frame the export uses. Returns (surface, note) on
-            success or (None, reason). Requires >=6 focus-Z landmarks."""
-            import numpy as _np_fs
-            from focus_surface import fit_focus_surface as _ffs
-            xy, z = _lmk.landmark_xyz_arrays(_state["landmarks"])
-            if xy.shape[0] < 6:
-                return None, f"need >=6 focus-Z landmarks, have {xy.shape[0]}"
-            try:
-                # Hand-typed landmark Z are DELIBERATE measurements — use all of
-                # them (outlier_k huge = no autofocus-style rejection, which would
-                # otherwise drop good points and shrink the trustworthy hull). A
-                # genuinely bad value shows up as a high RMS the user can see + fix.
-                surf = _ffs(_np_fs.column_stack([xy, z]), outlier_k=1e9)
-            except Exception as _e:
-                return None, f"surface fit failed: {_e}"
-            return surf, (f"surface: {surf.n_used}/{xy.shape[0]} landmarks used, "
-                          f"RMS {surf.rms_residual_um:.2f} µm")
-
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _gated_cells_for_banding():
-            """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
-            CURRENT gated selection — the SAME cells the gated export would produce:
-            excluded cells dropped, FL target-gates applied (capped), clipped to the
-            landmark hull, mapped to stage µm. `cell_group` maps cell_id -> sanitized
-            gate label (present only for target-gate cells) so the export bakes the
-            gate into each point name and the collected Raman keeps that label. None
-            on any precondition failure."""
-            import numpy as _np_gc, re as _re_gc
-            cells_all = _state.get("mosaic_cells") or []
-            if not cells_all or _corner_count() < 3:
-                return None
-            stage_pairs = _read_stage_pairs()
-            if stage_pairs is None:
-                return None
-            try:
-                from landmark_fit import fit_pixel_to_stage as _fps
-                from registration import apply_similarity as _apsim
-                import fl_channels as _flcx
-                tcfg = cfg.get("targeting", {})
-                cal = _fps(_np_gc.array(_corner_pts(), dtype=float),
-                           _np_gc.array(stage_pairs, dtype=float),
-                           min_landmarks=int(tcfg.get("landmark_min_count", 3)),
-                           source_size=_state["bf_img"].shape, auto_flip=True)
-            except Exception:
-                return None
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            cells = [c for c in cells_all if not c.get("excluded")]
-            _hull = _lmk.convex_hull_polygon(_corner_pts())
-            if _hull is not None and cells:
-                cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
-            gates = (_state.get("fl") or {}).get("gates") or {}
-            g_excl, g_targets = _flcx.resolve_gates(cells, gates)
-            cells = [c for c in cells if c.get("id") not in g_excl]
-            cell_group = {}
-            if g_targets:
-                # Match the gated export: keep only the (capped) target-gate cells,
-                # each tagged with its gate group so the collected Raman spectra stay
-                # attached to that gate.
-                try:
-                    g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
-                except Exception:
-                    g_capped = g_targets
-                _keep = set()
-                for _label, _ids in g_capped.items():
-                    # Translate the '{cid}:{group}' label back to the channel NAME for the
-                    # exported group tag (after capping, which needs the cid label).
-                    _safe = _re_gc.sub(r"[^A-Za-z0-9]+", "_",
-                                       _fl_label_to_name(_label)).strip("_")
-                    for _cid in _ids:
-                        cell_group[int(_cid)] = _safe
-                        _keep.add(int(_cid))
-                cells = [c for c in cells if int(c.get("id", -1)) in _keep]
-            if not cells:
-                return None
-            pix = _np_gc.array([[c["x"] / fac, c["y"] / fac] for c in cells],
-                               dtype=float)
-            stg = _apsim(cal.transform, pix)
-            ids = _np_gc.array([int(c.get("id", i + 1))
-                                for i, c in enumerate(cells)], dtype=int)
-            return cells, stg, ids, cal.transform, cell_group
-
-        def _compute_band_plan():
-            """Fit the surface + assign bands for the gated cells; store in
-            _state['band_plan']. Returns (True, note) or (False, reason)."""
-            import focal_bands as _fbx
-            surf, note = _focus_surface_or_none()
-            if surf is None:
-                _state["band_plan"] = None
-                return False, note
-            sel = _gated_cells_for_banding()
-            if sel is None:
-                _state["band_plan"] = None
-                return False, "no gated cells / calibration not ready"
-            cells, stg, ids, transform, cell_group = sel
-            tol = float(band_tol_spin.value())
-            plan = _fbx.assign_bands(stg, surf, tol)
-            cell_band = {}
-            band_cells = {}
-            for i, cid in enumerate(ids.tolist()):
-                bidx = _band_of_index(plan, i)
-                if bidx is None:
-                    continue
-                cell_band[int(cid)] = int(bidx)
-                band_cells.setdefault(int(bidx), []).append(int(cid))
-            # Distribute the PLACED blanks across the SAME bands by predicted Z, using
-            # the cell plan's z0 + raw bins (via band_index_field, NOT a fresh
-            # assign_bands) so blank band indices match the cells'. This is what makes
-            # blanks appear in per-band acquisition → the collected results contain
-            # blank spectra and background subtraction becomes available.
-            band_blanks = {}
-            _blank_stg = []
-            _blank_ids_snap = []
-            _bpx = _state.get("blank_px") or []
-            if _bpx:
-                try:
-                    import blank_ids as _bid_c
-                    from registration import apply_similarity as _apsim_bk
-                    _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-                    _bpix = _np.array([[bx / _fac, by / _fac] for bx, by in _bpx],
-                                      dtype=float)
-                    _bstg = _apsim_bk(transform, _bpix)
-                    _blank_stg = _bstg.tolist()
-                    # Stable id per blank, snapshotted alongside blank_stg so the export
-                    # fallback path can still name blanks by id (parallel to _blank_stg).
-                    _bids_c, _bseq_c = _bid_c.synced(
-                        _state.get("blank_ids") or [], len(_bpx),
-                        int(_state.get("blank_seq", 0)))
-                    _state["blank_ids"] = _bids_c; _state["blank_seq"] = _bseq_c
-                    _blank_ids_snap = list(_bids_c)
-                    _bb_idx, _bb_inh = _fbx.band_index_field(
-                        _bstg, surf, tol, float(plan.z_min_um), int(plan.n_raw_bins))
-                    # Bin every blank by its Z into the cell-bearing bands, INCLUDING
-                    # out-of-hull blanks (extrapolated Z) — see bin_blanks_to_bands. This
-                    # is only the compute-time snapshot for the log; export re-bins the
-                    # LIVE blank set (_live_band_blanks) so blanks placed AFTER compute
-                    # are still exported.
-                    band_blanks, _n_extrap = _fbx.bin_blanks_to_bands(
-                        _bb_idx, _bb_inh, band_cells)
-                    if _n_extrap:
-                        self._log(f"[bands] {_n_extrap} blank(s) outside the focus-surface "
-                             "hull — binned by extrapolated Z (add landmarks near them "
-                             "for a measured Z).", color="orange")
-                except Exception as _bke:
-                    self._log(f"[bands] blank band-assignment skipped: {_bke}",
-                         color="orange")
-            # Band indices are NOT stable across recomputes: index i is the fixed-Z
-            # slice [z0 + i·width, …] with z0 = min predicted-Z of the gated set, so a
-            # gate / exclusion / landmark-Z / tolerance change that shifts z0 (or the
-            # width / bin count) renumbers the bands. When that layout changes, any
-            # per-band export / collection / points-per-cell / timestamp state now
-            # refers to a DIFFERENT physical band — drop it so nothing stale survives
-            # (and the time estimate can't be silently wrong). An identical recompute
-            # keeps it. Restore sets _band_plan_sig=None so it can re-apply saved state.
-            import math as _math_bp
-            _z0 = float(plan.z_min_um)
-            _new_sig = (round(_z0, 4) if _math_bp.isfinite(_z0) else "empty",
-                        round(float(plan.band_width_um), 4), int(plan.n_raw_bins))
-            if (_state.get("_band_plan_sig") is not None
-                    and _state["_band_plan_sig"] != _new_sig
-                    and (_state.get("bands_exported") or _state.get("bands_collected")
-                         or _state.get("band_npts"))):
-                # TRACE what is being cleared into an audit trail (persisted in the
-                # session) so a mid-run reset of the export/collection tracking is
-                # never silently lost — a scientist can reconstruct what happened.
-                import datetime as _dt_ba
-                _rec = {
-                    "when": _dt_ba.datetime.now().isoformat(timespec="seconds"),
-                    "reason": "band layout changed (bands renumbered by a "
-                              "tolerance / gate / exclusion change)",
-                    "exported": sorted(int(i)
-                                       for i in (_state.get("bands_exported") or set())),
-                    "collected": sorted(int(i)
-                                        for i in (_state.get("bands_collected") or set())),
-                    "npts": {str(k): int(v)
-                             for k, v in (_state.get("band_npts") or {}).items()},
-                    "timestamps": {str(k): v for k, v
-                                   in (_state.get("band_timestamps") or {}).items()},
-                }
-                _state.setdefault("band_audit", []).append(_rec)
-                _n_exp = len(_rec["exported"]); _n_col = len(_rec["collected"])
-                _state["bands_exported"] = set()
-                _state["bands_collected"] = set()
-                _state["band_npts"] = {}
-                _state["band_timestamps"] = {}
-                self._log(f"[bands] band layout changed — CLEARED tracking for {_n_exp} "
-                     f"exported / {_n_col} collected band(s); recorded to the band "
-                     "audit trail (saved with the session).", color="orange")
-            _state["_band_plan_sig"] = _new_sig
-            _state["band_plan"] = {
-                "plan": plan, "surface": surf, "transform": transform,
-                "tolerance_um": tol, "z0_um": float(plan.z_min_um),
-                "n_bands": int(plan.n_bands), "n_raw_bins": int(plan.n_raw_bins),
-                "cell_ids": ids.tolist(), "cell_band": cell_band,
-                "band_cells": band_cells, "cells": cells,
-                "cell_group": cell_group,               # cell_id -> gate label
-                "band_blanks": band_blanks,             # band_idx -> [blank idx]
-                "blank_stg": _blank_stg,                # [[x_um, y_um], …] by blank idx
-                "blank_ids_snap": _blank_ids_snap,      # stable id by blank idx (fallback)
-            }
-            _state.analysis.invalidate()     # plan/transform changed → drop field + fill cache
-            _state["selected_band"] = None
-            return True, (f"{plan.n_bands} bands · {note} · "
-                          f"{len(plan.extrapolated_indices)} cells outside hull")
-
         def _export_one_band(band_idx):
             """Write band `band_idx`'s cells as a WITec point-list CSV next to the
             Output CSV. Each cell expands to its sample points named
@@ -4115,7 +4123,7 @@ class TargetingWindow:
             # outer fiducials).
             if _polygon_item is not None:
                 try:
-                    hull = _lmk.convex_hull_polygon(_corner_pts())
+                    hull = _lmk.convex_hull_polygon(self._corner_pts())
                     if hull is not None and len(hull) >= 3:
                         hx = _np.array([v[0] for v in hull] + [hull[0][0]], float)
                         hy = _np.array([v[1] for v in hull] + [hull[0][1]], float)
@@ -4808,13 +4816,13 @@ class TargetingWindow:
             errors = []
             if _state["bf_img"] is None:
                 errors.append("No BF image loaded.")
-            if _corner_count() < 3:
+            if self._corner_count() < 3:
                 errors.append(f"Need ≥3 complete landmarks (pixel + stage); "
-                              f"have {_corner_count()}.")
+                              f"have {self._corner_count()}.")
             pxsz_spin.interpretText()
             blank_spin.interpretText()
             # None when fewer than 3 landmarks have both a pixel and stage coord.
-            stage_pairs = _read_stage_pairs()
+            stage_pairs = self._read_stage_pairs()
             if stage_pairs is None:
                 errors.append("Each targeted landmark needs both a placed pixel "
                               "and a stage X/Y (≥3 total).")
@@ -4837,7 +4845,7 @@ class TargetingWindow:
                 return
 
             bf = _state["bf_img"]
-            pixel_pts = _np.array(_corner_pts(), dtype=float)  # (4, 2) (x, y)
+            pixel_pts = _np.array(self._corner_pts(), dtype=float)  # (4, 2) (x, y)
             stage_pts = _np.array(stage_pairs, dtype=float)                  # (4, 2) (x, y)
             pixel_size_um = pxsz_spin.value()
             n_blanks = blank_spin.value()
@@ -4961,7 +4969,7 @@ class TargetingWindow:
                         for _label, _ids in _g_targets.items():
                             _subset = [_by_id[i] for i in _ids if i in _by_id]
                             # '{cid}:{group}' -> '{name}:{group}' for the on-disk filename/label.
-                            _disp = _fl_label_to_name(_label)
+                            _disp = self._fl_label_to_name(_label)
                             _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _disp).strip("_")
                             _gpath = f"{_base}_{_safe}{_ext}"
                             _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
@@ -5113,7 +5121,7 @@ class TargetingWindow:
                 # per-dot inside/outside count vs the actual polygon (not just
                 # bounding box — uses matplotlib Path).
                 if cell_xs:
-                    _cp = _corner_pts()
+                    _cp = self._corner_pts()
                     poly_x_min = min(p[0] for p in _cp)
                     poly_x_max = max(p[0] for p in _cp)
                     poly_y_min = min(p[1] for p in _cp)
@@ -5181,11 +5189,11 @@ class TargetingWindow:
             if _state["bf_img"] is None:
                 self._log("ERROR: load a Bright Field image first.", color="red")
                 return False
-            if _corner_count() < 3:
+            if self._corner_count() < 3:
                 self._log(f"ERROR: need ≥3 complete landmarks first (have "
-                     f"{_corner_count()}).", color="red")
+                     f"{self._corner_count()}).", color="red")
                 return False
-            stage_pairs = _read_stage_pairs()
+            stage_pairs = self._read_stage_pairs()
             if stage_pairs is None:
                 self._log("ERROR: fill in the stage coordinates for every placed "
                      "landmark first (or tick 'Fill test defaults').",
@@ -5193,7 +5201,7 @@ class TargetingWindow:
                 return False
 
             bf = _state["bf_img"]
-            pixel_pts = _np.array(_corner_pts(), dtype=float)
+            pixel_pts = _np.array(self._corner_pts(), dtype=float)
             stage_pts = _np.array(stage_pairs, dtype=float)
             tcfg = cfg.get("targeting", {})
             try:
@@ -5954,7 +5962,7 @@ class TargetingWindow:
                     # None → the layout-change clear inside _compute_band_plan is
                     # skipped, so it can't wipe the lifecycle state restored above.
                     _state["_band_plan_sig"] = None
-                    _ok_b, _note_b = _compute_band_plan()
+                    _ok_b, _note_b = self._compute_band_plan()
                     lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
                 chk_show_bands.blockSignals(True)
                 chk_show_bands.setChecked(bool(_disp.get("show_bands")))
@@ -6094,7 +6102,7 @@ class TargetingWindow:
 
         def _blank_roi(shape):
             """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
-            pp = _corner_pts()
+            pp = self._corner_pts()
             if len(pp) >= 4:
                 try:
                     from skimage.draw import polygon as _skpoly
@@ -6197,10 +6205,10 @@ class TargetingWindow:
             cells_all = _state.get("mosaic_cells") or []
             if not cells_all:
                 return "ERROR: segment cells in Targeting Setup first."
-            if _corner_count() < 3:
+            if self._corner_count() < 3:
                 return ("ERROR: place ≥3 complete landmarks (pixel + stage) in "
                         "Targeting Setup, then export.")
-            stage_pairs = _read_stage_pairs()
+            stage_pairs = self._read_stage_pairs()
             if stage_pairs is None:
                 return ("ERROR: fill in the stage coordinates for every placed "
                         "landmark in Targeting Setup, then export.")
@@ -6217,7 +6225,7 @@ class TargetingWindow:
                 import os as _osx2, re as _rex2
                 tcfg = cfg.get("targeting", {})
                 cal2 = _fps(
-                    _np.array(_corner_pts(), dtype=float),
+                    _np.array(self._corner_pts(), dtype=float),
                     _np.array(stage_pairs, dtype=float),
                     min_landmarks=int(tcfg.get("landmark_min_count", 3)),
                     source_size=_state["bf_img"].shape, auto_flip=True)
@@ -6235,7 +6243,7 @@ class TargetingWindow:
             # (divide by `fac` to match _corner_pts()). Concave good-tissue
             # filtering stays with the FL gates below.
             _n_out_hull = 0
-            _hull = _lmk.convex_hull_polygon(_corner_pts())
+            _hull = _lmk.convex_hull_polygon(self._corner_pts())
             if _hull is not None and cells:
                 cells, _n_out_hull = _lmk.cells_inside_hull(cells, _hull, fac)
                 if not cells:
@@ -6349,7 +6357,7 @@ class TargetingWindow:
                     for label, ids in g_capped.items():
                         # '{cid}:{group}' -> '{name}:{group}' for the labeled point prefix.
                         safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
-                                         _fl_label_to_name(label)).strip("_")
+                                         self._fl_label_to_name(label)).strip("_")
                         subset = [by_id[i] for i in ids if i in by_id]
                         items.extend((f"{safe}_", c) for c in subset)
                         parts.append(f"{len(subset)} {label.split(':')[-1]}")
@@ -6367,7 +6375,7 @@ class TargetingWindow:
                 for label, ids in g_capped.items():
                     subset = [by_id[i] for i in ids if i in by_id]
                     safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
-                                     _fl_label_to_name(label)).strip("_")
+                                     self._fl_label_to_name(label)).strip("_")
                     gpath = f"{base}_{safe}{ext}"
                     n = _exp(subset, gpath, prefix=f"{safe}_")
                     parts.append(f"{n} pts → {_osx2.path.basename(gpath)}")

@@ -197,6 +197,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.7** (Phase B, `targeting_window.open()`): converted the `_compute_band_plan`
+  cluster — **8 closures** (`_corner_pts`/`_corner_count`/`_read_stage_pairs`/`_focus_surface_or_none`/
+  `_fl_cid_to_name`/`_fl_label_to_name`/`_gated_cells_for_banding`/`_compute_band_plan`) — leaf-first, plus
+  1 widget promotion (`band_tol_spin`→`self._band_tol_spin`). Modules imported in-method (no hoist → keeps
+  lazy-import startup). **`open()` 6827→6584 (−243, the largest single step).** Driven by a tokenize/ast
+  converter (comment/string-safe rewrites; leaf-first cascades the call rewiring). Dangling guard clean;
+  golden 10/10; suite 638; subscripts 441. *Boundary: golden confirms build+load, not the Compute-Bands/
+  export clicks — correctness rests on verified body-identity + the tested pure science modules.* Method:
+  dependency-graph analysis picks the highest-yield reachable cluster (see the B2.5+ plan note).
 - 2026-07-09 — **Decomposition B2.6** (Phase B, `targeting_window.open()`): converted the 2 closures the
   `_log` promotion unblocked — `_live_band_blanks` (re-bins placed blanks into the band plan for export)
   and `_ensure_band_fill` (band-fill overlay cache) — now that their free vars are ⊆ `{_state, self}`.
