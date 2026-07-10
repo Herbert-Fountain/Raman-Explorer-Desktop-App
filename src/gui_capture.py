@@ -211,10 +211,53 @@ def _scenario_export_gated(objs, out_dir, settle_ms, cap):
     cap("targeting_export_gated", "scenario", _do)
 
 
+def _scenario_run_pipeline(objs, out_dir, settle_ms, cap):
+    """Targeting Setup -> point the Output CSV at a temp file -> click 'Run pipeline' (`_on_run`) ->
+    pin the written whole-population point list. Guards the `_on_run` acquisition export path (its
+    full-mosaic branch, taken because the session already has a segmentation)."""
+    import json
+    import gui_probe as gp
+    from qtpy.QtWidgets import QLineEdit, QPushButton
+    router = objs["mode_router"]
+    shared = objs["targeting_shared"]
+    qtw = objs["viewer"].window._qt_window
+    out_csv = os.path.join(out_dir, "run_pipeline_point_list.csv")
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        edit = None
+        for w in central.findChildren(QLineEdit):
+            try:
+                if w.placeholderText().strip() == "output/point_list.csv":
+                    edit = w
+                    break
+            except Exception:
+                pass
+        if edit is None:
+            raise RuntimeError("Output CSV line-edit not found on Targeting Setup")
+        edit.setText(out_csv)
+        gp.settle(200)
+        btn = gp.find(central, QPushButton, text="Run pipeline")
+        if btn is None:
+            raise RuntimeError("'Run pipeline' button not found on Targeting Setup")
+        gp.click(btn)
+        gp.settle(settle_ms)
+        with open(os.path.join(out_dir, "run_pipeline_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(_export_fingerprint(None, out_csv,
+                                          (shared.get("state") or {}).get("point_list_path")),
+                      f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_run_pipeline"), rec)
+
+    cap("targeting_run_pipeline", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "compute_bands": _scenario_compute_bands,
     "export_gated": _scenario_export_gated,
+    "run_pipeline": _scenario_run_pipeline,
 }
 
 

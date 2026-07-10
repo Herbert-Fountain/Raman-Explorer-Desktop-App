@@ -30,7 +30,11 @@ MAX_FN_LINES = 6946        # targeting_window.open() — the god-method being de
                            # _fl_cid_to_name/_fl_label_to_name/_gated_cells_for_banding/_compute_band_plan;
                            # +1 widget promotion band_tol_spin→self._band_tol_spin); 6584→6388 (B2.8:
                            # converted _export_gated_targets — the WITec point-list export path — standalone,
-                           # +3 widget promotions pts_per_cell_spin/focal_tile_spin/out_csv_edit). Net: 7279→6388.
+                           # +3 widget promotions pts_per_cell_spin/focal_tile_spin/out_csv_edit); 6388→5991
+                           # (B2.9: converted the _on_run "Run pipeline" cluster — 4 closures leaf-first
+                           # [_default_cell_diam_px/_run_cellpose_setup/_update_dot_sizes/_on_run] + 5 widget
+                           # promotions [plot/_cells_item/_blanks_item/pxsz_spin/blank_spin] + lifted 2 dot
+                           # constants to module scope). Net: 7279→5991.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

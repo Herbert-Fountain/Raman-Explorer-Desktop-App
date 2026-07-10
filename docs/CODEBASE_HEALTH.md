@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.9** (Phase B, `targeting_window.open()`): converted the `_on_run` "Run
+  pipeline" cluster — 4 closures leaf-first (`_default_cell_diam_px`/`_run_cellpose_setup`/
+  `_update_dot_sizes`/`_on_run` 368L) + 5 widget promotions (`plot`/`_cells_item`/`_blanks_item`/
+  `pxsz_spin`/`blank_spin`) + 2 dot-constants lifted to module scope. **`open()` 6388→5991 — first time
+  under 6,000** (1,288 / 17.7% below the 7,279 audit baseline). Acquisition-critical (whole-population WITec
+  export): **proved output-identical** (pre-B2.9 worktree vs HEAD — same 5,324-point list, same SHA-256) +
+  added a permanent `run_pipeline` golden. Dangling guard clean; ceiling ratcheted; subscripts 441; golden +
+  suite green.
 - 2026-07-09 — **Decomposition B2.8** (Phase B, `targeting_window.open()`): converted `_export_gated_targets`
   — the WITec point-list **export** path — to a method (standalone: its deps were converted in B2.7),
   + 3 widget promotions (`pts_per_cell_spin`/`focal_tile_spin`/`out_csv_edit`). Picked by the now-robust

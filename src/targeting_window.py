@@ -35,6 +35,11 @@ from app_logging import get_logger as _get_logger
 # (raman.targeting) - the Qt-free app-logging sink, safe from any closure or worker thread.
 _logger = _get_logger("targeting")
 
+# Target-dot on-screen sizing (read by _update_dot_sizes): the preferred screen diameter, and a cap
+# at a fraction of the average cell so dots never balloon into blobs covering multiple cells.
+_DOT_TARGET_SCREEN_PX = 9.0
+_DOT_CELL_FRACTION_CAP = 0.5
+
 
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
 # These seven were proven self-contained by ``symtable`` (zero free variables — they read
@@ -993,6 +998,412 @@ class TargetingWindow:
                 + _hull_note + _pc_note + _tnote()
                 + f" → {_osx2.path.basename(out_path)}.")
 
+    def _default_cell_diam_px(self):
+        # Fallback until cellpose has measured real cells (e.g. Load-CSV
+        # path before any Run): assume a ~15 µm cell.
+        px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
+        return 15.0 / px
+
+
+    def _run_cellpose_setup(self, bf):
+        import numpy as _np
+        from cellpose import models as cellpose_models
+        if hasattr(cellpose_models, "CellposeModel"):
+            model = cellpose_models.CellposeModel(gpu=False)
+            masks, *_ = model.eval(bf, diameter=None)
+        else:
+            model = cellpose_models.Cellpose(model_type="cyto3", gpu=False)
+            masks, *_ = model.eval(bf, channels=[0, 0], diameter=None)
+        return masks.astype(_np.int32)
+
+
+    def _update_dot_sizes(self, *_args):
+        vb = self._plot.getViewBox()
+        try:
+            px_per_screen = float(vb.viewPixelSize()[0])  # data units / screen px
+        except Exception:
+            return
+        if px_per_screen <= 0:
+            return
+        avg_diam = self._state.get("avg_cell_diam_px") or self._default_cell_diam_px()
+        cap_data = _DOT_CELL_FRACTION_CAP * avg_diam
+        size_data = min(cap_data, _DOT_TARGET_SCREEN_PX * px_per_screen)
+        self._cells_item.setSize(size_data)
+        self._blanks_item.setSize(size_data)
+
+
+    def _on_run(self):
+        import landmarks as _lmk
+        import numpy as _np
+        from landmark_fit import fit_pixel_to_stage
+        from cut_out_roi import detect_cut_out_roi
+        from targeting import build_target_list
+        from pointlist_export import write_point_list_csv
+        from registration import fit_similarity as _fit_sim, apply_similarity as _apply_sim
+
+        # Validation
+        errors = []
+        if self._state["bf_img"] is None:
+            errors.append("No BF image loaded.")
+        if self._corner_count() < 3:
+            errors.append(f"Need ≥3 complete landmarks (pixel + stage); "
+                          f"have {self._corner_count()}.")
+        self._pxsz_spin.interpretText()
+        self._blank_spin.interpretText()
+        # None when fewer than 3 landmarks have both a pixel and stage coord.
+        stage_pairs = self._read_stage_pairs()
+        if stage_pairs is None:
+            errors.append("Each targeted landmark needs both a placed pixel "
+                          "and a stage X/Y (≥3 total).")
+        if self._pxsz_spin.value() <= 0:
+            errors.append("Pixel size must be > 0.")
+        # If the user didn't type a CSV path, use the placeholder text as
+        # the default. The placeholder is a relative path (output/point_list.csv);
+        # writing to that path makes it land relative to cwd.
+        out_path = self._out_csv_edit.text().strip()
+        if not out_path:
+            out_path = self._out_csv_edit.placeholderText().strip()
+            if out_path:
+                self._log(f"Using default output path: {out_path}", color="gray")
+        if not out_path:
+            errors.append("Output CSV path is empty.")
+
+        if errors:
+            for e in errors:
+                self._log(f"ERROR: {e}", color="red")
+            return
+
+        bf = self._state["bf_img"]
+        pixel_pts = _np.array(self._corner_pts(), dtype=float)  # (4, 2) (x, y)
+        stage_pts = _np.array(stage_pairs, dtype=float)                  # (4, 2) (x, y)
+        pixel_size_um = self._pxsz_spin.value()
+        n_blanks = self._blank_spin.value()
+        tcfg = self._cfg.get("targeting", {})
+
+        self._log("--- Starting pipeline ---")
+
+        # 1. Landmark fit (auto-tries Y-flip / X-flip to handle the common
+        # case of camera-Y-down vs stage-Y-up axis convention mismatch)
+        try:
+            self._log(f"[landmark_fit] fitting with {len(pixel_pts)} landmarks...")
+            cal = fit_pixel_to_stage(
+                pixel_pts, stage_pts,
+                min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                source_size=bf.shape,
+                auto_flip=True,
+            )
+            # Calibrated µm per pixel (|scale| of the similarity fit) —
+            # published for Explore's Cell Area (µm²) axis.
+            self._state["um_per_px"] = abs(cal.transform.a)
+            # The landmark fit IS the spatial calibration, so derive the
+            # pixel size from it rather than the manual field. This is what
+            # sizes the cell-area debris cutoff (and the cut-out ROI buffer);
+            # using the fit's scale keeps everything self-consistent and
+            # removes the stale hand-entered value as a source of error.
+            pixel_size_um = abs(cal.transform.a)
+            self._log(f"  calibrated pixel size = {pixel_size_um:.4f} µm/px "
+                 f"(from landmark fit) — used for cell-area filtering")
+            if cal.flip_axis is not None:
+                self._log(
+                    f"  axis flip chosen: '{cal.flip_axis}' — pixel-{cal.flip_axis.upper()} "
+                    f"and stage-{cal.flip_axis.upper()} point in opposite directions",
+                    color="gray",
+                )
+            self._log(f"  RMS residual = {cal.rms_residual_um:.3f} µm")
+            # Per-landmark residuals — helps identify WHICH landmark has a
+            # typo when the fit is bad.
+            _comp_lms = _lmk.complete_landmarks(self._state["landmarks"])
+            for lm, r in zip(_comp_lms, cal.residuals_um):
+                self._log(f"  {lm.get('label')} residual: {r:.2f} µm")
+            # Edge-width sanity only makes sense for the 4 rectangular grid
+            # corners; skip it for a general landmark set.
+            if [lm.get("label") for lm in _comp_lms] == _lmk.CORNER_LABELS:
+                self._log(
+                    f"  edge widths (µm): "
+                    f"top={stage_pts[1,0]-stage_pts[0,0]:.1f}, "
+                    f"bottom={stage_pts[3,0]-stage_pts[2,0]:.1f}; "
+                    f"left={stage_pts[2,1]-stage_pts[0,1]:.1f}, "
+                    f"right={stage_pts[3,1]-stage_pts[1,1]:.1f}",
+                    color="gray",
+                )
+                self._log("  (top vs bottom should be ~equal; left vs right too)",
+                     color="gray")
+            max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
+            if cal.rms_residual_um > max_rms:
+                self._log(
+                    f"ABORT: RMS {cal.rms_residual_um:.3f} µm exceeds threshold "
+                    f"{max_rms} µm — recheck the corner with the largest "
+                    f"per-corner residual above. Common cause: typo in stage "
+                    f"X or Y (e.g., misread a digit on the WITec display).",
+                    color="red",
+                )
+                return
+        except Exception as exc:
+            self._log(f"ERROR in landmark_fit: {exc}", color="red")
+            return
+
+        # ---- Full-mosaic path: if a full-mosaic segmentation already exists,
+        # build targets directly from those cell centroids using the
+        # calibration just computed, and skip the single-image ROI/Cellpose
+        # path. (Centroids are full-res px → overview px ÷ factor → stage µm.)
+        if self._state.get("mosaic_cells"):
+            try:
+                from targeting import TargetPoint as _TP
+                from registration import apply_similarity as _apsim
+                import fl_channels as _flc
+                import os as _osg, re as _reg
+                _all_cells = self._state["mosaic_cells"]
+                # Manual artifact exclusions never become targets.
+                _cells = [c for c in _all_cells if not c.get("excluded")]
+                _n_manual = len(_all_cells) - len(_cells)
+                # Intensity gates: drop gate-excluded cells; collect per-target-
+                # group cell-id lists (only if some group is marked 'target').
+                _gates = (self._state.get("fl") or {}).get("gates") or {}
+                _g_excl, _g_targets = _flc.resolve_gates(_cells, _gates)
+                # Honor each group's per-group top-N 'limit' cap, consistent with
+                # _export_gated_targets — both export paths now emit the SAME capped cell set
+                # for the same gate (labels stay cid-prefixed here; translated to the channel
+                # name only in the export loop below, after the cap's internal cid re-parse).
+                _g_targets = _flc.cap_gate_targets(_cells, _gates, _g_targets)
+                if _g_excl:
+                    _cells = [c for c in _cells if c.get("id") not in _g_excl]
+                if not _cells:
+                    self._log("All cells excluded — no targets to export.",
+                         color="red")
+                    return
+                _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+
+                from targeting import _interleave_cells_and_blanks as _intl_r
+                _blanks_run = self._build_blank_targets(cal.transform)
+
+                def _export_group(cells_subset, path, prefix):
+                    if not cells_subset:
+                        return 0
+                    pix = _np.array([[c["x"] / _fac, c["y"] / _fac]
+                                     for c in cells_subset], dtype=float)
+                    stg = _apsim(cal.transform, pix)
+                    tgts = [
+                        _TP(name=f"{prefix}cell{int(c.get('id', i + 1))}",
+                            x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
+                            kind="cell", source_label=int(c.get("id", i + 1)))
+                        for i, c in enumerate(cells_subset)]
+                    write_point_list_csv(_intl_r(tgts, _blanks_run), path)
+                    return len(tgts)
+
+                if _g_targets:
+                    # one WITec point list per target group (separate files).
+                    _base, _ext = _osg.path.splitext(out_path)
+                    _by_id = {c.get("id"): c for c in _cells}
+                    _total = 0
+                    for _label, _ids in _g_targets.items():
+                        _subset = [_by_id[i] for i in _ids if i in _by_id]
+                        # '{cid}:{group}' -> '{name}:{group}' for the on-disk filename/label.
+                        _disp = self._fl_label_to_name(_label)
+                        _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _disp).strip("_")
+                        _gpath = f"{_base}_{_safe}{_ext}"
+                        _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
+                        _total += _n
+                        self._log(f"[pointlist_export] {_disp}: {_n} cells → {_gpath}")
+                    self._state["point_list_path"] = out_path
+                    self._log(f"[pointlist_export] wrote {_total} targeted cell(s) "
+                         f"across {len(_g_targets)} group(s); dropped "
+                         f"{_n_manual} manual + {len(_g_excl)} gate-excluded.")
+                else:
+                    _n = _export_group(_cells, out_path, prefix="")
+                    self._state["point_list_path"] = out_path
+                    self._log(f"[pointlist_export] wrote {_n} cell targets "
+                         f"(dropped {_n_manual} manual + {len(_g_excl)} "
+                         f"gate-excluded) → {out_path}")
+            except Exception as exc:
+                import traceback; traceback.print_exc()
+                self._log(f"ERROR exporting mosaic targets: {exc}", color="red")
+            return
+
+        # 2. ROI selection
+        # Two ROI sources are supported:
+        #   * polygon (default): the quadrilateral defined by the 4 clicked
+        #     corners — appropriate when cells live INSIDE the grid (intact
+        #     sticker, drop-deposited cells)
+        #   * cut_out_roi: auto-detect a clean-glass window — appropriate
+        #     for the scalpel-cut-window slide prep where cells live in a
+        #     small cleared region of the sticker
+        # Selected via config: targeting.roi_source = "polygon" | "auto_cutout"
+        roi_source = str(tcfg.get("roi_source", "polygon")).lower()
+        try:
+            if roi_source == "auto_cutout":
+                self._log("[ROI] auto-detecting cut-out window (low-variance region)...")
+                roi = detect_cut_out_roi(
+                    bf,
+                    pixel_size_um=pixel_size_um,
+                    downsample_factor=int(tcfg.get("roi_downsample_factor", 8)),
+                    window_size_px=int(tcfg.get("roi_window_size_px", 32)),
+                    buffer_um=float(tcfg.get("roi_buffer_um", 100.0)),
+                    min_component_frac=float(tcfg.get("roi_min_component_frac", 0.05)),
+                )
+            else:
+                # Default: the CONVEX HULL of the landmark pixels. This is
+                # the calibration trust region — targets outside it would need
+                # the fit extrapolated past the outer fiducials, so they are
+                # dropped. (Concave good-tissue filtering is handled separately
+                # by the include/exclude-region gates.)
+                from skimage.draw import polygon as _skimage_polygon
+                hull = _lmk.convex_hull_polygon(pixel_pts)
+                if hull is None:
+                    self._log("ERROR: landmarks are collinear/degenerate — can't "
+                         "form a ROI hull. Add a spread-out landmark.",
+                         color="red")
+                    return
+                self._log(f"[ROI] convex hull of {len(pixel_pts)} landmarks "
+                     f"({len(hull)} hull vertices).")
+                ys = [float(v[1]) for v in hull]
+                xs = [float(v[0]) for v in hull]
+                roi = _np.zeros(bf.shape, dtype=bool)
+                rr, cc = _skimage_polygon(ys, xs, shape=bf.shape)
+                roi[rr, cc] = True
+            self._log(f"  ROI covers {roi.mean()*100:.1f}% of image")
+            if roi.mean() < 0.01:
+                self._log(
+                    "WARNING: ROI is very small (< 1% of image). "
+                    "Cells outside ROI will be discarded.",
+                    color="orange",
+                )
+        except Exception as exc:
+            self._log(f"ERROR computing ROI: {exc}", color="red")
+            return
+
+        # 3. Cellpose segmentation
+        try:
+            self._log("[cellpose] running segmentation (this may take a minute)...")
+            labels = self._run_cellpose_setup(bf)
+            self._state["labels"] = labels   # kept for session save + future QC
+            self._log(f"  found {labels.max()} candidate cells (pre-ROI-filter)")
+            # Measure average cell diameter (px) → drives the dynamic
+            # dot-size cap so dots never exceed a fraction of a real cell.
+            _counts = _np.bincount(labels.ravel())
+            _counts = _counts[1:]              # drop background (label 0)
+            _counts = _counts[_counts > 0]
+            if _counts.size:
+                _avg_area = float(_counts.mean())
+                self._state["avg_cell_diam_px"] = 2.0 * (_avg_area / _np.pi) ** 0.5
+                self._update_dot_sizes()
+        except Exception as exc:
+            self._log(f"ERROR in cellpose: {exc}", color="red")
+            return
+
+        # 4. Build target list
+        try:
+            self._log("[targeting] building target list...")
+            targets = build_target_list(
+                labels, cal.transform, roi,
+                blank_count=n_blanks,
+                blank_min_distance_um=float(tcfg.get("blank_min_distance_um", 30.0)),
+                min_cell_area_um2=float(tcfg.get("min_cell_area_um2", 40.0)),
+                pixel_size_um=pixel_size_um,
+                rng_seed=int(tcfg.get("rng_seed", 42)),
+                centroid_erosion_px=int(tcfg.get("centroid_erosion_px", 2)),
+            )
+            n_cells_out = sum(1 for t in targets if t.kind == "cell")
+            n_blanks_out = sum(1 for t in targets if t.kind == "blank")
+            self._log(f"  {n_cells_out} cell targets + {n_blanks_out} blanks (after ROI filter)")
+        except Exception as exc:
+            self._log(f"ERROR in targeting: {exc}", color="red")
+            return
+
+        # 5. Write CSV
+        try:
+            write_point_list_csv(targets, out_path)
+            self._state["point_list_path"] = out_path   # for session save
+            self._log(f"[pointlist_export] wrote {len(targets)} points to {out_path}")
+        except Exception as exc:
+            self._log(f"ERROR writing CSV: {exc}", color="red")
+            return
+
+        # 6. Overlay results on the plot
+        # Build inverse mapping: stage µm → BF pixel (x, y).
+        # We compute this algebraically from the forward Similarity rather
+        # than refitting — the refit would face the same axis-flip issue
+        # the forward fit handled, but in the opposite direction.
+        try:
+            _fwd = cal.transform  # pixel → stage µm
+
+            from registration import apply_inverse_similarity as _apinv
+
+            def _um_to_xy(x_um, y_um):
+                # Inverse of apply_similarity (stage µm → BF pixel), computed
+                # algebraically from the forward Similarity (mirror included).
+                px = _apinv(_fwd, [[x_um, y_um]])[0]
+                return (float(px[0]), float(px[1]))  # (x, y) for pyqtgraph
+
+            cell_xs, cell_ys = [], []
+            blank_xs, blank_ys = [], []
+            for t in targets:
+                xp, yp = _um_to_xy(t.x_um, t.y_um)
+                if t.kind == "cell":
+                    cell_xs.append(xp); cell_ys.append(yp)
+                else:
+                    blank_xs.append(xp); blank_ys.append(yp)
+
+            self._cells_item.setData(cell_xs, cell_ys)
+            self._blanks_item.setData(blank_xs, blank_ys)
+            self._update_dot_sizes()
+            # Diagnostic: dump pixel ranges of dots vs polygon AABB, plus
+            # per-dot inside/outside count vs the actual polygon (not just
+            # bounding box — uses matplotlib Path).
+            if cell_xs:
+                _cp = self._corner_pts()
+                poly_x_min = min(p[0] for p in _cp)
+                poly_x_max = max(p[0] for p in _cp)
+                poly_y_min = min(p[1] for p in _cp)
+                poly_y_max = max(p[1] for p in _cp)
+                cells_x_min, cells_x_max = min(cell_xs), max(cell_xs)
+                cells_y_min, cells_y_max = min(cell_ys), max(cell_ys)
+                self._log(
+                    f"  polygon AABB (px): x {poly_x_min:.1f}..{poly_x_max:.1f}, "
+                    f"y {poly_y_min:.1f}..{poly_y_max:.1f}",
+                    color="gray",
+                )
+                self._log(
+                    f"  cell-dots AABB (px): x {cells_x_min:.1f}..{cells_x_max:.1f}, "
+                    f"y {cells_y_min:.1f}..{cells_y_max:.1f}",
+                    color="gray",
+                )
+                # Per-dot inside-polygon count (uses the real quad, not AABB)
+                from matplotlib.path import Path as _MplPath
+                poly_perim_xy = _np.array([
+                    _cp[0], _cp[1], _cp[2], _cp[3],
+                ], dtype=float)
+                _path = _MplPath(poly_perim_xy)
+                cell_pts_xy = _np.column_stack([cell_xs, cell_ys])
+                inside = _path.contains_points(cell_pts_xy)
+                n_in = int(inside.sum())
+                n_out = int((~inside).sum())
+                if n_out > 0:
+                    self._log(
+                        f"  ⚠ {n_out} of {n_in + n_out} cell-dots are OUTSIDE the "
+                        f"polygon (geometric bug — should be 0 per ROI filter).",
+                        color="red",
+                    )
+                    # Log a sample
+                    out_idx = _np.where(~inside)[0][:3]
+                    for i in out_idx:
+                        self._log(
+                            f"    sample outside: pixel ({cell_xs[i]:.1f}, {cell_ys[i]:.1f})",
+                            color="red",
+                        )
+                else:
+                    self._log(
+                        f"  ✓ all {n_in} cell-dots inside polygon (per matplotlib.Path).",
+                        color="gray",
+                    )
+        except Exception as exc:
+            self._log(f"WARNING: could not overlay result points: {exc}", color="orange")
+
+        self._log(
+            f"✓ Wrote {n_cells_out} cells + {n_blanks_out} blanks to {out_path}",
+            color="green",
+        )
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -1071,16 +1482,6 @@ class TargetingWindow:
         _CORNER_LABELS = _lmk.CORNER_LABELS   # legacy alias (a few log lines)
 
         # ---- Helper: run cellpose -------------------------------------------
-        def _run_cellpose_setup(bf):
-            from cellpose import models as cellpose_models
-            if hasattr(cellpose_models, "CellposeModel"):
-                model = cellpose_models.CellposeModel(gpu=False)
-                masks, *_ = model.eval(bf, diameter=None)
-            else:
-                model = cellpose_models.Cellpose(model_type="cyto3", gpu=False)
-                masks, *_ = model.eval(bf, channels=[0, 0], diameter=None)
-            return masks.astype(_np.int32)
-
         # ---- Panel skeleton -------------------------------------------------
         # `central` is the docked content. It accepts BF image drops directly
         # (drop handler patched below once _load_bf is defined).
@@ -1117,6 +1518,7 @@ class TargetingWindow:
         # overlay scatters are all we need.
         import pyqtgraph as _pg_setup
         plot = _pg_setup.PlotWidget()
+        self._plot = plot   # Phase-B: read by _update_dot_sizes / _on_run methods
         plot.setBackground('w')
         plot.setAspectLocked(True)
         plot.invertY(True)            # image origin at top-left (standard)
@@ -1351,6 +1753,7 @@ class TargetingWindow:
         )
         plot.addItem(_cells_item)
         _cells_item.setZValue(6)     # above _bf_detail (z=1) when zoomed in
+        self._cells_item = _cells_item   # Phase-B: read by _update_dot_sizes / _on_run methods
         _blanks_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('black', width=1),
             brush=_pg_setup.mkBrush(255, 140, 0),  # orange
@@ -1358,6 +1761,7 @@ class TargetingWindow:
         )
         plot.addItem(_blanks_item)
         _blanks_item.setZValue(6)    # above _bf_detail (z=1) when zoomed in
+        self._blanks_item = _blanks_item   # Phase-B: read by _update_dot_sizes / _on_run methods
         # Blank/background spots from the mosaic export — orange squares in SCREEN
         # pixels (pxMode) so they are always visible (unlike _blanks_item, whose
         # size scales with zoom). Mirrors the Explore _ex_blanks item.
@@ -2320,8 +2724,10 @@ class TargetingWindow:
         pxsz_spin.setValue(0.363)
         pxsz_spin.setParent(grp4)
         pxsz_spin.setVisible(False)
+        self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px / _on_run methods
 
         blank_spin = QSpinBox()
+        self._blank_spin = blank_spin   # Phase-B: read by _on_run method
         blank_spin.setRange(0, 100)
         try:
             blank_spin.setValue(int(cfg["targeting"]["blank_count"]))
@@ -3580,31 +3986,8 @@ class TargetingWindow:
         #     each point sits inside the membrane;
         #   * zoomed out → capped at a fraction of the AVERAGE cell diameter, so
         #     dots can never balloon into blobs covering multiple cells.
-        _DOT_TARGET_SCREEN_PX = 9.0      # preferred on-screen diameter
-        _DOT_CELL_FRACTION_CAP = 0.5     # max dot = half an average cell
-
-        def _default_cell_diam_px():
-            # Fallback until cellpose has measured real cells (e.g. Load-CSV
-            # path before any Run): assume a ~15 µm cell.
-            px = pxsz_spin.value() if pxsz_spin.value() > 0 else 0.5
-            return 15.0 / px
-
-        def _update_dot_sizes(*_args):
-            vb = plot.getViewBox()
-            try:
-                px_per_screen = float(vb.viewPixelSize()[0])  # data units / screen px
-            except Exception:
-                return
-            if px_per_screen <= 0:
-                return
-            avg_diam = _state.get("avg_cell_diam_px") or _default_cell_diam_px()
-            cap_data = _DOT_CELL_FRACTION_CAP * avg_diam
-            size_data = min(cap_data, _DOT_TARGET_SCREEN_PX * px_per_screen)
-            _cells_item.setSize(size_data)
-            _blanks_item.setSize(size_data)
-
-        plot.getViewBox().sigRangeChanged.connect(_update_dot_sizes)
-        plot.getViewBox().sigResized.connect(_update_dot_sizes)
+        plot.getViewBox().sigRangeChanged.connect(self._update_dot_sizes)
+        plot.getViewBox().sigResized.connect(self._update_dot_sizes)
 
         # (Corners scatter was created inline with the plot above as
         # _corners_item — no separate napari "Points layer" needed.)
@@ -5010,376 +5393,7 @@ class TargetingWindow:
         browse_btn.clicked.connect(_on_browse_csv)
 
         # ---- Run pipeline ---------------------------------------------------
-        def _on_run():
-            from landmark_fit import fit_pixel_to_stage
-            from cut_out_roi import detect_cut_out_roi
-            from targeting import build_target_list
-            from pointlist_export import write_point_list_csv
-            from registration import fit_similarity as _fit_sim, apply_similarity as _apply_sim
-
-            # Validation
-            errors = []
-            if _state["bf_img"] is None:
-                errors.append("No BF image loaded.")
-            if self._corner_count() < 3:
-                errors.append(f"Need ≥3 complete landmarks (pixel + stage); "
-                              f"have {self._corner_count()}.")
-            pxsz_spin.interpretText()
-            blank_spin.interpretText()
-            # None when fewer than 3 landmarks have both a pixel and stage coord.
-            stage_pairs = self._read_stage_pairs()
-            if stage_pairs is None:
-                errors.append("Each targeted landmark needs both a placed pixel "
-                              "and a stage X/Y (≥3 total).")
-            if pxsz_spin.value() <= 0:
-                errors.append("Pixel size must be > 0.")
-            # If the user didn't type a CSV path, use the placeholder text as
-            # the default. The placeholder is a relative path (output/point_list.csv);
-            # writing to that path makes it land relative to cwd.
-            out_path = out_csv_edit.text().strip()
-            if not out_path:
-                out_path = out_csv_edit.placeholderText().strip()
-                if out_path:
-                    self._log(f"Using default output path: {out_path}", color="gray")
-            if not out_path:
-                errors.append("Output CSV path is empty.")
-
-            if errors:
-                for e in errors:
-                    self._log(f"ERROR: {e}", color="red")
-                return
-
-            bf = _state["bf_img"]
-            pixel_pts = _np.array(self._corner_pts(), dtype=float)  # (4, 2) (x, y)
-            stage_pts = _np.array(stage_pairs, dtype=float)                  # (4, 2) (x, y)
-            pixel_size_um = pxsz_spin.value()
-            n_blanks = blank_spin.value()
-            tcfg = cfg.get("targeting", {})
-
-            self._log("--- Starting pipeline ---")
-
-            # 1. Landmark fit (auto-tries Y-flip / X-flip to handle the common
-            # case of camera-Y-down vs stage-Y-up axis convention mismatch)
-            try:
-                self._log(f"[landmark_fit] fitting with {len(pixel_pts)} landmarks...")
-                cal = fit_pixel_to_stage(
-                    pixel_pts, stage_pts,
-                    min_landmarks=int(tcfg.get("landmark_min_count", 3)),
-                    source_size=bf.shape,
-                    auto_flip=True,
-                )
-                # Calibrated µm per pixel (|scale| of the similarity fit) —
-                # published for Explore's Cell Area (µm²) axis.
-                _state["um_per_px"] = abs(cal.transform.a)
-                # The landmark fit IS the spatial calibration, so derive the
-                # pixel size from it rather than the manual field. This is what
-                # sizes the cell-area debris cutoff (and the cut-out ROI buffer);
-                # using the fit's scale keeps everything self-consistent and
-                # removes the stale hand-entered value as a source of error.
-                pixel_size_um = abs(cal.transform.a)
-                self._log(f"  calibrated pixel size = {pixel_size_um:.4f} µm/px "
-                     f"(from landmark fit) — used for cell-area filtering")
-                if cal.flip_axis is not None:
-                    self._log(
-                        f"  axis flip chosen: '{cal.flip_axis}' — pixel-{cal.flip_axis.upper()} "
-                        f"and stage-{cal.flip_axis.upper()} point in opposite directions",
-                        color="gray",
-                    )
-                self._log(f"  RMS residual = {cal.rms_residual_um:.3f} µm")
-                # Per-landmark residuals — helps identify WHICH landmark has a
-                # typo when the fit is bad.
-                _comp_lms = _lmk.complete_landmarks(_state["landmarks"])
-                for lm, r in zip(_comp_lms, cal.residuals_um):
-                    self._log(f"  {lm.get('label')} residual: {r:.2f} µm")
-                # Edge-width sanity only makes sense for the 4 rectangular grid
-                # corners; skip it for a general landmark set.
-                if [lm.get("label") for lm in _comp_lms] == _lmk.CORNER_LABELS:
-                    self._log(
-                        f"  edge widths (µm): "
-                        f"top={stage_pts[1,0]-stage_pts[0,0]:.1f}, "
-                        f"bottom={stage_pts[3,0]-stage_pts[2,0]:.1f}; "
-                        f"left={stage_pts[2,1]-stage_pts[0,1]:.1f}, "
-                        f"right={stage_pts[3,1]-stage_pts[1,1]:.1f}",
-                        color="gray",
-                    )
-                    self._log("  (top vs bottom should be ~equal; left vs right too)",
-                         color="gray")
-                max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
-                if cal.rms_residual_um > max_rms:
-                    self._log(
-                        f"ABORT: RMS {cal.rms_residual_um:.3f} µm exceeds threshold "
-                        f"{max_rms} µm — recheck the corner with the largest "
-                        f"per-corner residual above. Common cause: typo in stage "
-                        f"X or Y (e.g., misread a digit on the WITec display).",
-                        color="red",
-                    )
-                    return
-            except Exception as exc:
-                self._log(f"ERROR in landmark_fit: {exc}", color="red")
-                return
-
-            # ---- Full-mosaic path: if a full-mosaic segmentation already exists,
-            # build targets directly from those cell centroids using the
-            # calibration just computed, and skip the single-image ROI/Cellpose
-            # path. (Centroids are full-res px → overview px ÷ factor → stage µm.)
-            if _state.get("mosaic_cells"):
-                try:
-                    from targeting import TargetPoint as _TP
-                    from registration import apply_similarity as _apsim
-                    import fl_channels as _flc
-                    import os as _osg, re as _reg
-                    _all_cells = _state["mosaic_cells"]
-                    # Manual artifact exclusions never become targets.
-                    _cells = [c for c in _all_cells if not c.get("excluded")]
-                    _n_manual = len(_all_cells) - len(_cells)
-                    # Intensity gates: drop gate-excluded cells; collect per-target-
-                    # group cell-id lists (only if some group is marked 'target').
-                    _gates = (_state.get("fl") or {}).get("gates") or {}
-                    _g_excl, _g_targets = _flc.resolve_gates(_cells, _gates)
-                    # Honor each group's per-group top-N 'limit' cap, consistent with
-                    # _export_gated_targets — both export paths now emit the SAME capped cell set
-                    # for the same gate (labels stay cid-prefixed here; translated to the channel
-                    # name only in the export loop below, after the cap's internal cid re-parse).
-                    _g_targets = _flc.cap_gate_targets(_cells, _gates, _g_targets)
-                    if _g_excl:
-                        _cells = [c for c in _cells if c.get("id") not in _g_excl]
-                    if not _cells:
-                        self._log("All cells excluded — no targets to export.",
-                             color="red")
-                        return
-                    _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-
-                    from targeting import _interleave_cells_and_blanks as _intl_r
-                    _blanks_run = self._build_blank_targets(cal.transform)
-
-                    def _export_group(cells_subset, path, prefix):
-                        if not cells_subset:
-                            return 0
-                        pix = _np.array([[c["x"] / _fac, c["y"] / _fac]
-                                         for c in cells_subset], dtype=float)
-                        stg = _apsim(cal.transform, pix)
-                        tgts = [
-                            _TP(name=f"{prefix}cell{int(c.get('id', i + 1))}",
-                                x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
-                                kind="cell", source_label=int(c.get("id", i + 1)))
-                            for i, c in enumerate(cells_subset)]
-                        write_point_list_csv(_intl_r(tgts, _blanks_run), path)
-                        return len(tgts)
-
-                    if _g_targets:
-                        # one WITec point list per target group (separate files).
-                        _base, _ext = _osg.path.splitext(out_path)
-                        _by_id = {c.get("id"): c for c in _cells}
-                        _total = 0
-                        for _label, _ids in _g_targets.items():
-                            _subset = [_by_id[i] for i in _ids if i in _by_id]
-                            # '{cid}:{group}' -> '{name}:{group}' for the on-disk filename/label.
-                            _disp = self._fl_label_to_name(_label)
-                            _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _disp).strip("_")
-                            _gpath = f"{_base}_{_safe}{_ext}"
-                            _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
-                            _total += _n
-                            self._log(f"[pointlist_export] {_disp}: {_n} cells → {_gpath}")
-                        _state["point_list_path"] = out_path
-                        self._log(f"[pointlist_export] wrote {_total} targeted cell(s) "
-                             f"across {len(_g_targets)} group(s); dropped "
-                             f"{_n_manual} manual + {len(_g_excl)} gate-excluded.")
-                    else:
-                        _n = _export_group(_cells, out_path, prefix="")
-                        _state["point_list_path"] = out_path
-                        self._log(f"[pointlist_export] wrote {_n} cell targets "
-                             f"(dropped {_n_manual} manual + {len(_g_excl)} "
-                             f"gate-excluded) → {out_path}")
-                except Exception as exc:
-                    import traceback; traceback.print_exc()
-                    self._log(f"ERROR exporting mosaic targets: {exc}", color="red")
-                return
-
-            # 2. ROI selection
-            # Two ROI sources are supported:
-            #   * polygon (default): the quadrilateral defined by the 4 clicked
-            #     corners — appropriate when cells live INSIDE the grid (intact
-            #     sticker, drop-deposited cells)
-            #   * cut_out_roi: auto-detect a clean-glass window — appropriate
-            #     for the scalpel-cut-window slide prep where cells live in a
-            #     small cleared region of the sticker
-            # Selected via config: targeting.roi_source = "polygon" | "auto_cutout"
-            roi_source = str(tcfg.get("roi_source", "polygon")).lower()
-            try:
-                if roi_source == "auto_cutout":
-                    self._log("[ROI] auto-detecting cut-out window (low-variance region)...")
-                    roi = detect_cut_out_roi(
-                        bf,
-                        pixel_size_um=pixel_size_um,
-                        downsample_factor=int(tcfg.get("roi_downsample_factor", 8)),
-                        window_size_px=int(tcfg.get("roi_window_size_px", 32)),
-                        buffer_um=float(tcfg.get("roi_buffer_um", 100.0)),
-                        min_component_frac=float(tcfg.get("roi_min_component_frac", 0.05)),
-                    )
-                else:
-                    # Default: the CONVEX HULL of the landmark pixels. This is
-                    # the calibration trust region — targets outside it would need
-                    # the fit extrapolated past the outer fiducials, so they are
-                    # dropped. (Concave good-tissue filtering is handled separately
-                    # by the include/exclude-region gates.)
-                    from skimage.draw import polygon as _skimage_polygon
-                    hull = _lmk.convex_hull_polygon(pixel_pts)
-                    if hull is None:
-                        self._log("ERROR: landmarks are collinear/degenerate — can't "
-                             "form a ROI hull. Add a spread-out landmark.",
-                             color="red")
-                        return
-                    self._log(f"[ROI] convex hull of {len(pixel_pts)} landmarks "
-                         f"({len(hull)} hull vertices).")
-                    ys = [float(v[1]) for v in hull]
-                    xs = [float(v[0]) for v in hull]
-                    roi = _np.zeros(bf.shape, dtype=bool)
-                    rr, cc = _skimage_polygon(ys, xs, shape=bf.shape)
-                    roi[rr, cc] = True
-                self._log(f"  ROI covers {roi.mean()*100:.1f}% of image")
-                if roi.mean() < 0.01:
-                    self._log(
-                        "WARNING: ROI is very small (< 1% of image). "
-                        "Cells outside ROI will be discarded.",
-                        color="orange",
-                    )
-            except Exception as exc:
-                self._log(f"ERROR computing ROI: {exc}", color="red")
-                return
-
-            # 3. Cellpose segmentation
-            try:
-                self._log("[cellpose] running segmentation (this may take a minute)...")
-                labels = _run_cellpose_setup(bf)
-                _state["labels"] = labels   # kept for session save + future QC
-                self._log(f"  found {labels.max()} candidate cells (pre-ROI-filter)")
-                # Measure average cell diameter (px) → drives the dynamic
-                # dot-size cap so dots never exceed a fraction of a real cell.
-                _counts = _np.bincount(labels.ravel())
-                _counts = _counts[1:]              # drop background (label 0)
-                _counts = _counts[_counts > 0]
-                if _counts.size:
-                    _avg_area = float(_counts.mean())
-                    _state["avg_cell_diam_px"] = 2.0 * (_avg_area / _np.pi) ** 0.5
-                    _update_dot_sizes()
-            except Exception as exc:
-                self._log(f"ERROR in cellpose: {exc}", color="red")
-                return
-
-            # 4. Build target list
-            try:
-                self._log("[targeting] building target list...")
-                targets = build_target_list(
-                    labels, cal.transform, roi,
-                    blank_count=n_blanks,
-                    blank_min_distance_um=float(tcfg.get("blank_min_distance_um", 30.0)),
-                    min_cell_area_um2=float(tcfg.get("min_cell_area_um2", 40.0)),
-                    pixel_size_um=pixel_size_um,
-                    rng_seed=int(tcfg.get("rng_seed", 42)),
-                    centroid_erosion_px=int(tcfg.get("centroid_erosion_px", 2)),
-                )
-                n_cells_out = sum(1 for t in targets if t.kind == "cell")
-                n_blanks_out = sum(1 for t in targets if t.kind == "blank")
-                self._log(f"  {n_cells_out} cell targets + {n_blanks_out} blanks (after ROI filter)")
-            except Exception as exc:
-                self._log(f"ERROR in targeting: {exc}", color="red")
-                return
-
-            # 5. Write CSV
-            try:
-                write_point_list_csv(targets, out_path)
-                _state["point_list_path"] = out_path   # for session save
-                self._log(f"[pointlist_export] wrote {len(targets)} points to {out_path}")
-            except Exception as exc:
-                self._log(f"ERROR writing CSV: {exc}", color="red")
-                return
-
-            # 6. Overlay results on the plot
-            # Build inverse mapping: stage µm → BF pixel (x, y).
-            # We compute this algebraically from the forward Similarity rather
-            # than refitting — the refit would face the same axis-flip issue
-            # the forward fit handled, but in the opposite direction.
-            try:
-                _fwd = cal.transform  # pixel → stage µm
-
-                from registration import apply_inverse_similarity as _apinv
-
-                def _um_to_xy(x_um, y_um):
-                    # Inverse of apply_similarity (stage µm → BF pixel), computed
-                    # algebraically from the forward Similarity (mirror included).
-                    px = _apinv(_fwd, [[x_um, y_um]])[0]
-                    return (float(px[0]), float(px[1]))  # (x, y) for pyqtgraph
-
-                cell_xs, cell_ys = [], []
-                blank_xs, blank_ys = [], []
-                for t in targets:
-                    xp, yp = _um_to_xy(t.x_um, t.y_um)
-                    if t.kind == "cell":
-                        cell_xs.append(xp); cell_ys.append(yp)
-                    else:
-                        blank_xs.append(xp); blank_ys.append(yp)
-
-                _cells_item.setData(cell_xs, cell_ys)
-                _blanks_item.setData(blank_xs, blank_ys)
-                _update_dot_sizes()
-                # Diagnostic: dump pixel ranges of dots vs polygon AABB, plus
-                # per-dot inside/outside count vs the actual polygon (not just
-                # bounding box — uses matplotlib Path).
-                if cell_xs:
-                    _cp = self._corner_pts()
-                    poly_x_min = min(p[0] for p in _cp)
-                    poly_x_max = max(p[0] for p in _cp)
-                    poly_y_min = min(p[1] for p in _cp)
-                    poly_y_max = max(p[1] for p in _cp)
-                    cells_x_min, cells_x_max = min(cell_xs), max(cell_xs)
-                    cells_y_min, cells_y_max = min(cell_ys), max(cell_ys)
-                    self._log(
-                        f"  polygon AABB (px): x {poly_x_min:.1f}..{poly_x_max:.1f}, "
-                        f"y {poly_y_min:.1f}..{poly_y_max:.1f}",
-                        color="gray",
-                    )
-                    self._log(
-                        f"  cell-dots AABB (px): x {cells_x_min:.1f}..{cells_x_max:.1f}, "
-                        f"y {cells_y_min:.1f}..{cells_y_max:.1f}",
-                        color="gray",
-                    )
-                    # Per-dot inside-polygon count (uses the real quad, not AABB)
-                    from matplotlib.path import Path as _MplPath
-                    poly_perim_xy = _np.array([
-                        _cp[0], _cp[1], _cp[2], _cp[3],
-                    ], dtype=float)
-                    _path = _MplPath(poly_perim_xy)
-                    cell_pts_xy = _np.column_stack([cell_xs, cell_ys])
-                    inside = _path.contains_points(cell_pts_xy)
-                    n_in = int(inside.sum())
-                    n_out = int((~inside).sum())
-                    if n_out > 0:
-                        self._log(
-                            f"  ⚠ {n_out} of {n_in + n_out} cell-dots are OUTSIDE the "
-                            f"polygon (geometric bug — should be 0 per ROI filter).",
-                            color="red",
-                        )
-                        # Log a sample
-                        out_idx = _np.where(~inside)[0][:3]
-                        for i in out_idx:
-                            self._log(
-                                f"    sample outside: pixel ({cell_xs[i]:.1f}, {cell_ys[i]:.1f})",
-                                color="red",
-                            )
-                    else:
-                        self._log(
-                            f"  ✓ all {n_in} cell-dots inside polygon (per matplotlib.Path).",
-                            color="gray",
-                        )
-            except Exception as exc:
-                self._log(f"WARNING: could not overlay result points: {exc}", color="orange")
-
-            self._log(
-                f"✓ Wrote {n_cells_out} cells + {n_blanks_out} blanks to {out_path}",
-                color="green",
-            )
-
-        btn_run.clicked.connect(_on_run)
+        btn_run.clicked.connect(self._on_run)
 
         def _overlay_pointlist_from_path(path):
             """Project a saved point_list.csv (stage µm) onto the BF using the
@@ -5450,7 +5464,7 @@ class TargetingWindow:
 
             _cells_item.setData(cell_xs, cell_ys)
             _blanks_item.setData(blank_xs, blank_ys)
-            _update_dot_sizes()
+            self._update_dot_sizes()
             _state["point_list_path"] = path
             self._log(f"Loaded point list: {_os.path.basename(path)} "
                  f"({len(cell_xs)} cells, {len(blank_xs)} blanks) — overlaid "
@@ -5845,7 +5859,7 @@ class TargetingWindow:
                 _state["point_list_path"] = bundle["point_list_path"]
             _cells_item.setData([], [])
             _blanks_item.setData([], [])
-            _update_dot_sizes()
+            self._update_dot_sizes()
 
         def _restore_scan(bundle, manifest, names, path):
             # 7. Raman scan (re-applies the coverage overlay).

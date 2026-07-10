@@ -13,6 +13,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the "Run pipeline" whole-population export promoted to methods + proven output-identical
+
+**Motivation.** Continuing the high-yield decomposition. `depgraph.py` ranked the `_on_run` cluster (the
+"Run pipeline" button handler and its 3 helpers, 395 lines) as the next best target. `_on_run` is the
+whole-population acquisition path — landmark fit → build a WITec target list from every segmented cell →
+write the point-list CSV the microscope acquires — so it got the same before/after proof + permanent guard
+as the gated export.
+
+**What was implemented.** Four closures became `TargetingWindow` methods, converted leaf-first:
+`_default_cell_diam_px` (default cell diameter from the pixel-size field), `_run_cellpose_setup` (the
+segmentation entry point, called only when no segmentation exists), `_update_dot_sizes` (rescales the target
+dots on zoom), and `_on_run` itself (368 lines). Five widgets/plot-items it reads were promoted to instance
+attributes (`plot`, `_cells_item`, `_blanks_item`, `pxsz_spin`, `blank_spin`); two pure numeric
+dot-sizing constants (`_DOT_TARGET_SCREEN_PX`, `_DOT_CELL_FRACTION_CAP`, used only by `_update_dot_sizes`)
+were lifted to module scope; `landmarks`/`numpy` import in-method; `cfg` → `self._cfg`. `open()` fell 6,388
+→ **5,991** lines — the first time it is under 6,000, and 1,288 lines (17.7%) below the audit baseline.
+
+**Methodological decisions — the exported acquisition coordinates are unchanged.** As with the gated
+export, `_on_run` writes the physical point list the instrument drives to, so byte-preservation matters.
+On a session that already has a segmentation (the common case), `_on_run` takes its "full-mosaic" branch:
+it drops manual + FL-gate-excluded cells, applies the same per-gate `cap_gate_targets` cap as
+`_export_gated_targets` (the two paths deliberately emit the same capped set), maps each cell centroid
+through the landmark-fit calibration (`landmark_fit.fit_pixel_to_stage` → `registration.apply_similarity`),
+and writes via `pointlist_export.write_point_list_csv`. Every one of those is an unchanged call to a tested
+pure function; the conversion only rebinds `self._state` / `self._cfg` / `self._<widget>` to the identical
+objects.
+
+**Verification — proved output-identical, then guarded.** A headless driver pointed the Output CSV at a
+temp file and clicked the real "Run pipeline" button; the written point list was fingerprinted (SHA-256 over
+all rows). Run on a **pre-B2.9 worktree** (closures) vs current `HEAD` (methods), the results are
+**byte-identical**: same 5,324-point list (cell centroids + blanks), **same SHA-256**. That proves the
+refactor changed nothing the instrument would acquire from the whole-population path. Made permanent as a
+`run_pipeline` GUI scenario + `run_pipeline_fingerprint.json` golden (JSON-only, as it uses a per-run temp
+path). Dangling guard clean; CI ceiling ratcheted 6,388 → 5,991, subscripts unchanged (441); full suite +
+GUI golden green; the worktree was removed after the comparison.
+
 ## 2026-07-09 — Targeting window: the WITec point-list export promoted to a method + proven output-identical
 
 **Motivation.** Continuing the high-yield decomposition of `targeting_window.open()`. A cost-ranked
