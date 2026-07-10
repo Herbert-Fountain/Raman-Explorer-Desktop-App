@@ -243,6 +243,15 @@ significant wavenumbers with no error and no log.
   `pytest src` suite that every commit cites does not exercise them. A future contributor running only the
   fast suite would not see a transform regression. Fix: a tiny synthetic-session fixture so a subset of the
   golden can run headless in CI (this is the same fixture the P1 item below asks for).
+- [ ] **The image golden cannot see an FL-only display-level error.** *(S · low — display only)* Measured
+  2026-07-10 (B2.33) rather than assumed: injecting a 10% error into `_levels_for`'s return **for the FL
+  layer only** leaves BOTH the image and tree goldens green. The FL layer renders at 38% opacity, so the
+  difference stays under `TOL_MEAN = 1.0` (mean abs pixel diff). BF levels ARE guarded — the same error on
+  the BF path fails the image golden. **No scientific consequence:** FL readouts are computed by
+  `_on_compute_readouts` from the raw plane (`stack[idx]`), never from display levels. Fix if desired by
+  pinning `_levels_for("bf")` / `_levels_for("fl")` directly, or by capturing the FL layer at full opacity.
+  Also note the fixture session has `bc = {'bf': [0,0], 'fl': [-30,73]}`, so the brightness/contrast response
+  curve is exercised for FL only.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -282,6 +291,17 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Decomposition B2.33** (Phase B): converted the eight DISPLAY leaves of `_restore_display` —
+  `_bc_target`, `_levels_for`, `_apply_levels`, `_apply_bc`, `_on_bc_target_changed`, `_on_toggle_layers`,
+  `_apply_view_flip`, `_apply_view_rot`; +4 promotions. All `[body-identity PROVED]`. Applied the B2.31
+  lesson up front: one shared `ATTRS` rewrite map covering every free var that is already an attribute
+  (`_bc_vals`, `_bf_item`, `_bf_detail`, `plot`, `tgl_bf`, `tgl_fl`), not just the ones needing promotion —
+  no repeat of the bare-name bug. `_apply_view_flip` only calls `vb.invertX/invertY`, so click→data mapping
+  is untouched. **Mutation-testing measured a real coverage boundary** (see the new P3 item): a 10% level
+  error on the BF path fails the image golden; the same error confined to the FL layer passes both goldens,
+  because FL renders at 38% opacity and stays under `TOL_MEAN`. Display-only — FL readouts come from the raw
+  plane. `open()` 3990→3929; subscripts 437; suite 690 passed; golden 27 passed.
 
 - 2026-07-10 — **Decomposition B2.32** (Phase B): converted `_load_band_results`, the BULK WITec loader
   (merge → activate via `_set_band_results` → persist `merged_per_cell_spectra.npz` → report). Zero

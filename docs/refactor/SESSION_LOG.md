@@ -1060,3 +1060,35 @@ that code.
 - `_load_band_result` and `_apply_scan_from_path` stay blocked on `data/targeting/fixtures/`.
 - **NEXT INCREMENT:** depgraph top unblocked — `_apply_session` (914 L / 35 closures) is now the largest, and
   `_restore_display` (262 L / 9 closures) sits inside it. Take `_restore_display`'s leaves first.
+
+## 2026-07-10 — B2.33: the eight display leaves of `_restore_display`
+
+**Landed:** `_bc_target`, `_levels_for`, `_apply_levels`, `_apply_bc`, `_on_bc_target_changed`,
+`_on_toggle_layers`, `_apply_view_flip`, `_apply_view_rot` → methods; +4 promotions (`bc_target_combo`,
+`sld_bright`, `sld_contrast`, `_fl_item`). `open()` 3990→3929; subscripts 437; suite 690 passed / 10 skipped;
+golden 27 passed.
+
+**Struggles / surprises:**
+- Applied B2.31's lesson BEFORE it could bite: built one shared `ATTRS` rewrite map from *all* free vars that
+  are already instance attributes (`_bc_vals`, `_bf_item`, `_bf_detail`, `plot`, `tgl_bf`, `tgl_fl`), not just
+  the four needing promotion. Zero dangling-globals failures across eight conversions.
+- Checked, not assumed, that `_apply_view_flip` is display-only: it calls `vb.invertX/invertY`, and
+  pyqtgraph's `mapSceneToView` handles inversion, so click→data coordinates (and hence acquisition targets)
+  are unaffected.
+- **The first mutation PASSED, and that was the interesting result.** Perturbing `m = mid - b*0.5*width` to
+  `0.45*width` left the image golden green. Reason: the fixture session has `bc = {'bf': [0,0], ...}`, so
+  `b == 0` for BF and the term vanishes. Perturbing `hi` instead (survives `b=c=0`) fails the golden. Then a
+  third, isolating mutation: a 10% error applied to the **FL layer only** passes BOTH goldens — FL renders at
+  38% opacity and the difference stays under `TOL_MEAN = 1.0`.
+- So the measured boundary is: **BF display levels are guarded; FL display levels are not.** Confirmed there
+  is no scientific consequence — `_on_compute_readouts` reads the raw plane `stack[idx]`, never display
+  levels. Logged as a P3 item rather than left as a comfortable assumption. **A mutation that passes is data,
+  not a relief: find out WHY before moving on.**
+- The ratchet is now computed from `actual` in the same script that writes it, so a stale-guess ceiling
+  cannot recur (it bit twice: B2.23, B2.30).
+
+**Risks / left open:**
+- FL-only display-level regressions are invisible to the golden (display only). P3 item added.
+- **NEXT INCREMENT:** `_restore_display` itself (204 L) — the parent, now with all eight leaves converted.
+  It reads the session's stored display dict, so a before/after via the pre-blessed static-tour goldens is
+  the natural proof.

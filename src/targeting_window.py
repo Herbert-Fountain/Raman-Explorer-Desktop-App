@@ -3525,6 +3525,79 @@ class TargetingWindow:
                 + " → merged_per_cell_spectra.npz")
 
 
+    def _bc_target(self):
+        return self._bc_target_combo.currentData() or "bf"
+
+
+    def _levels_for(self, which):
+        base = self._state.get("bf_base_levels" if which == "bf"
+                          else "fl_base_levels")
+        if not base:
+            return None
+        lo0, hi0 = base
+        mid = 0.5 * (lo0 + hi0); width = max(1e-6, hi0 - lo0)
+        b = self._bc_vals[which][0] / 100.0
+        c = self._bc_vals[which][1] / 100.0
+        w = width * (1.0 - 0.85 * c) if c >= 0 else width * (1.0 - 2.0 * c)
+        m = mid - b * 0.5 * width          # +brightness lifts the window
+        lo = m - 0.5 * w; hi = m + 0.5 * w
+        if hi <= lo:
+            hi = lo + 1.0
+        return (lo, hi)
+
+
+    def _apply_levels(self, which):
+        lv = self._levels_for(which)
+        if lv is None:
+            return
+        try:
+            if which == "bf":
+                self._bf_item.setLevels(lv)
+                if getattr(self._bf_detail, "image", None) is not None:
+                    self._bf_detail.setLevels(lv)
+            elif getattr(self._fl_item, "image", None) is not None:
+                self._fl_item.setLevels(lv)
+        except Exception:
+            _logger.debug("brightness/contrast display level update skipped", exc_info=True)
+
+
+    def _apply_bc(self):
+        """Re-apply both images' stored B/C (after a load / session restore)."""
+        self._apply_levels("bf"); self._apply_levels("fl")
+
+
+    def _on_bc_target_changed(self, _=None):
+        which = self._bc_target()
+        for _s, _v in ((self._sld_bright, self._bc_vals[which][0]),
+                       (self._sld_contrast, self._bc_vals[which][1])):
+            _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+
+
+    def _on_toggle_layers(self, _=None):
+        self._bf_item.setVisible(self._tgl_bf.isChecked())
+        self._bf_detail.setVisible(self._tgl_bf.isChecked())
+        self._fl_item.setVisible(self._tgl_fl.isChecked()
+                            and getattr(self._fl_item, "image", None) is not None)
+
+
+    def _apply_view_flip(self):
+        try:
+            vb = self._plot.getViewBox()
+            vb.invertX(bool(self._state.get("view_flip_h")))
+            vb.invertY(not bool(self._state.get("view_flip_v")))
+        except Exception:
+            _logger.debug("applying view flip to viewbox failed", exc_info=True)
+
+    def _apply_view_rot(self):
+        try:
+            self._plot.resetTransform()
+            _r = int(self._state.get("view_rot", 0)) % 360
+            if _r:
+                self._plot.rotate(_r)
+        except Exception:
+            _logger.debug("applying view rotation failed", exc_info=True)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3676,6 +3749,7 @@ class TargetingWindow:
         # the chosen colour) at an adjustable opacity. Sits above the BF, below
         # the coverage / cell-marker overlays.
         _fl_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
+        self._fl_item = _fl_item   # Phase-B: read by the display-restore methods
         _fl_item.setZValue(2)
         _fl_item.setVisible(False)
         plot.addItem(_fl_item)
@@ -4281,13 +4355,6 @@ class TargetingWindow:
         # still map to the true image pixel, so recorded landmarks and exported
         # stage coordinates are unchanged. (The plot's baseline is invertY=True so
         # the image origin sits top-left; a vertical flip toggles that.)
-        def _apply_view_flip():
-            try:
-                vb = plot.getViewBox()
-                vb.invertX(bool(_state.get("view_flip_h")))
-                vb.invertY(not bool(_state.get("view_flip_v")))
-            except Exception:
-                _logger.debug("applying view flip to viewbox failed", exc_info=True)
         btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
         btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
                               "objective. Display only — does not change recorded "
@@ -4298,10 +4365,10 @@ class TargetingWindow:
                               "coordinates.")
 
         def _on_flip_h(on):
-            _state["view_flip_h"] = bool(on); _apply_view_flip()
+            _state["view_flip_h"] = bool(on); self._apply_view_flip()
 
         def _on_flip_v(on):
-            _state["view_flip_v"] = bool(on); _apply_view_flip()
+            _state["view_flip_v"] = bool(on); self._apply_view_flip()
         btn_flip_h.toggled.connect(_on_flip_h)
         btn_flip_v.toggled.connect(_on_flip_v)
         grp_bc_layout.addWidget(_hrow(btn_flip_h, btn_flip_v))
@@ -4317,18 +4384,9 @@ class TargetingWindow:
         except Exception:
             _logger.debug("setting viewport rotation anchor failed", exc_info=True)
 
-        def _apply_view_rot():
-            try:
-                plot.resetTransform()
-                _r = int(_state.get("view_rot", 0)) % 360
-                if _r:
-                    plot.rotate(_r)
-            except Exception:
-                _logger.debug("applying view rotation failed", exc_info=True)
-
         def _on_rotate():
             _state["view_rot"] = (int(_state.get("view_rot", 0)) + 90) % 360
-            _apply_view_rot()
+            self._apply_view_rot()
         btn_rotate = QPushButton("⟳ Rotate 90°")
         btn_rotate.setToolTip("Rotate the view 90° to match the Raman camera. "
                               "Display only — does not change recorded coordinates.")
@@ -4336,14 +4394,14 @@ class TargetingWindow:
         grp_bc_layout.addWidget(btn_rotate)
         # pyqtgraph resets the viewport transform on resize → re-apply after.
         plot.getViewBox().sigResized.connect(
-            lambda *a: QTimer.singleShot(0, _apply_view_rot))
+            lambda *a: QTimer.singleShot(0, self._apply_view_rot))
         # Re-apply the WHOLE view orientation (flips + rotation) when the Targeting
         # Setup panel is re-shown (e.g. returning from Explore). The central-widget
         # swap resets the viewport rotation and sigResized doesn't reliably re-fire,
         # so the BF would otherwise come back mis-rotated. The switch handler calls
         # this (deferred) after re-adding the panel.
-        _targeting_shared["reapply_orient"] = lambda: (_apply_view_flip(),
-                                                       _apply_view_rot())
+        _targeting_shared["reapply_orient"] = lambda: (self._apply_view_flip(),
+                                                       self._apply_view_rot())
 
         # FL colour + overlay opacity (meaningful once an FL image is loaded).
         fl_color_combo = _QCombo()
@@ -4360,12 +4418,15 @@ class TargetingWindow:
         # Brightness / contrast, applied to whichever image is selected here. Each
         # image keeps its own values (stored in _bc_vals, persisted per session).
         bc_target_combo = _QCombo()
+        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
         bc_target_combo.addItem("Bright Field", "bf")
         bc_target_combo.addItem("Fluorescence", "fl")
         grp_bc_layout.addWidget(_hrow(QLabel("Adjusting"), bc_target_combo))
         sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
         sld_bright.setRange(-100, 100); sld_bright.setValue(0)
         sld_contrast = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_contrast = sld_contrast   # Phase-B: read by the display-restore methods
         sld_contrast.setRange(-100, 100); sld_contrast.setValue(0)
         grp_bc_layout.addWidget(QLabel("Brightness"))
         grp_bc_layout.addWidget(sld_bright)
@@ -4379,66 +4440,17 @@ class TargetingWindow:
         _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
         self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
 
-        def _bc_target():
-            return bc_target_combo.currentData() or "bf"
-
-        def _levels_for(which):
-            base = _state.get("bf_base_levels" if which == "bf"
-                              else "fl_base_levels")
-            if not base:
-                return None
-            lo0, hi0 = base
-            mid = 0.5 * (lo0 + hi0); width = max(1e-6, hi0 - lo0)
-            b = _bc_vals[which][0] / 100.0
-            c = _bc_vals[which][1] / 100.0
-            w = width * (1.0 - 0.85 * c) if c >= 0 else width * (1.0 - 2.0 * c)
-            m = mid - b * 0.5 * width          # +brightness lifts the window
-            lo = m - 0.5 * w; hi = m + 0.5 * w
-            if hi <= lo:
-                hi = lo + 1.0
-            return (lo, hi)
-
-        def _apply_levels(which):
-            lv = _levels_for(which)
-            if lv is None:
-                return
-            try:
-                if which == "bf":
-                    _bf_item.setLevels(lv)
-                    if getattr(_bf_detail, "image", None) is not None:
-                        _bf_detail.setLevels(lv)
-                elif getattr(_fl_item, "image", None) is not None:
-                    _fl_item.setLevels(lv)
-            except Exception:
-                _logger.debug("brightness/contrast display level update skipped", exc_info=True)
-
         def _on_bc_slider(_=None):
-            which = _bc_target()
+            which = self._bc_target()
             _bc_vals[which] = [sld_bright.value(), sld_contrast.value()]
-            _apply_levels(which)
-
-        def _on_bc_target_changed(_=None):
-            which = _bc_target()
-            for _s, _v in ((sld_bright, _bc_vals[which][0]),
-                           (sld_contrast, _bc_vals[which][1])):
-                _s.blockSignals(True); _s.setValue(int(_v)); _s.blockSignals(False)
+            self._apply_levels(which)
 
         def _reset_bc():
-            which = _bc_target()
+            which = self._bc_target()
             _bc_vals[which] = [0, 0]
             for _s in (sld_bright, sld_contrast):
                 _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            _apply_levels(which)
-
-        def _apply_bc():
-            """Re-apply both images' stored B/C (after a load / session restore)."""
-            _apply_levels("bf"); _apply_levels("fl")
-
-        def _on_toggle_layers(_=None):
-            _bf_item.setVisible(tgl_bf.isChecked())
-            _bf_detail.setVisible(tgl_bf.isChecked())
-            _fl_item.setVisible(tgl_fl.isChecked()
-                                and getattr(_fl_item, "image", None) is not None)
+            self._apply_levels(which)
 
         def _on_fl_color(_=None):
             _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
@@ -4448,10 +4460,10 @@ class TargetingWindow:
 
         sld_bright.valueChanged.connect(_on_bc_slider)
         sld_contrast.valueChanged.connect(_on_bc_slider)
-        bc_target_combo.currentIndexChanged.connect(_on_bc_target_changed)
+        bc_target_combo.currentIndexChanged.connect(self._on_bc_target_changed)
         _btn_bc_reset.clicked.connect(_reset_bc)
-        tgl_bf.toggled.connect(_on_toggle_layers)
-        tgl_fl.toggled.connect(_on_toggle_layers)
+        tgl_bf.toggled.connect(self._on_toggle_layers)
+        tgl_fl.toggled.connect(self._on_toggle_layers)
         fl_color_combo.currentTextChanged.connect(_on_fl_color)
         sld_fl_opacity.valueChanged.connect(_on_fl_opacity)
         _fl_item.setLookupTable(_fl_lut("blue"))
@@ -5323,7 +5335,7 @@ class TargetingWindow:
                 _fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
             _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
             _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
-            _apply_levels("fl")
+            self._apply_levels("fl")
 
         def _read_fl_arrays(path, bf_hw, rot):
             """Qt-free half of an FL load: read the tiff, collapse the single
@@ -5364,14 +5376,14 @@ class TargetingWindow:
             _state["fl"]["path"] = path
             _state["fl"]["orig_name"] = None   # restore overrides with the real name
             _bc_vals["fl"] = [0, 0]
-            if _bc_target() == "fl":
+            if self._bc_target() == "fl":
                 for _s in (sld_bright, sld_contrast):
                     _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
             _show_fl_image()
             tgl_fl.setEnabled(True)
             tgl_fl.blockSignals(True); tgl_fl.setChecked(True)
             tgl_fl.blockSignals(False)
-            _on_toggle_layers()
+            self._on_toggle_layers()
             btn_rotate_fl.setEnabled(True)
             btn_compute_readouts.setEnabled(True)
             _rebuild_fl_rows()
@@ -5719,7 +5731,7 @@ class TargetingWindow:
             # Remember the percentile base levels + reset B/C sliders to neutral.
             _state["bf_base_levels"] = (lo, hi)
             _bc_vals["bf"] = [0, 0]
-            if _bc_target() == "bf":
+            if self._bc_target() == "bf":
                 for _s in (sld_bright, sld_contrast):
                     _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
             # Fit the whole BF into the view so it fills the panel (aspect-locked).
@@ -6496,15 +6508,15 @@ class TargetingWindow:
                     for _b, _v in ((btn_flip_h, _fh), (btn_flip_v, _fv)):
                         _b.blockSignals(True); _b.setChecked(_v)
                         _b.blockSignals(False)
-                    _apply_view_flip()
+                    self._apply_view_flip()
                     _state["view_rot"] = _disp_state.view_rot
-                    _apply_view_rot()
+                    self._apply_view_rot()
                     # Background-subtraction toggle — restored into _state before the
                     # Explore autobuild, which applies it via the build signature.
                     _state["subtract_background"] = _disp_state.subtract_background
-                    _on_bc_target_changed()
-                    _apply_bc()
-                    _on_toggle_layers()
+                    self._on_bc_target_changed()
+                    self._apply_bc()
+                    self._on_toggle_layers()
                 except Exception as _de:
                     print(f"[session] display restore skipped: {_de}", flush=True)
 
