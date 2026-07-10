@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.11** (Phase B, `targeting_window.open()`): converted the
+  `_on_segment_mosaic` "Segment cells" cluster — 3 closures (`_refresh_readouts_indicator`/
+  `_show_mosaic_cells`/`_on_segment_mosaic` 212L) + 12 widget/plot-item promotions (the 7 `_mosaic_*_item`
+  overlay layers + `_sample_pts_item`/`central`/`seg_mosaic_diam`/`lbl_seg_count`/`lbl_readouts`). `open()`
+  5915→5639; ceiling ratcheted; subscripts 441. Segmentation-producing path: verified by body-identity +
+  dangling guard + golden (renders the loaded mosaic via `_show_mosaic_cells`) + suite. *No before/after
+  here on purpose — re-running Cellpose isn't bit-deterministic, so a fresh-segmentation diff is
+  meaningless; the refactor doesn't touch the Cellpose call, and the overlay render is golden-pinned.*
 - 2026-07-09 — **Decomposition B2.10** (Phase B, `targeting_window.open()`): converted `_export_one_band`
   (75L, the per-band WITec export helper) — standalone, no new promotions (both widgets already promoted in
   B2.8). `open()` 5991→5915; ceiling ratcheted; subscripts 441. Body-identical rebind over already-guarded

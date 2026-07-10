@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the "Segment cells" mosaic cluster promoted to methods (internal refactor; data unchanged)
+
+**Motivation + what.** Continuing the decomposition; `depgraph.py`'s top target was the `_on_segment_mosaic`
+cluster (the "Segment cells" button handler + its 2 display helpers, 287 lines). Converted leaf-first to
+`TargetingWindow` methods: `_refresh_readouts_indicator` (9 L), `_show_mosaic_cells` (66 L, draws the cell
+outlines / exclusion dots / region polygons overlay), and `_on_segment_mosaic` (212 L, runs Cellpose on the
+mosaic and rebuilds the cell list + overlay). Twelve widgets/plot-items they read were promoted to instance
+attributes (the 7 `_mosaic_*_item` overlay layers, `_sample_pts_item`, `central`, `seg_mosaic_diam`,
+`lbl_seg_count`, `lbl_readouts`); `numpy` imports in-method. `open()` 5,915 → 5,639.
+
+**Methodological decisions — segmentation unchanged.** `_on_segment_mosaic` is where the cell set is
+produced (Cellpose → mask → per-cell records), which drives everything downstream, so body-preservation
+matters. The conversion is body-identical except the mechanical `self._state` / `self._<widget>` rebinds to
+the identical objects; the actual segmentation is an unchanged call into the Cellpose model + the same pure
+mask→cells conversion, and the overlay drawing calls the same pyqtgraph items (now reached via `self.`).
+
+**Verification — and an honest note on why NO before/after here.** Unlike the export paths (B2.8–B2.10),
+this cluster is verified by body-identity + the `symtable` dangling-globals guard + the GUI golden (which
+loads the real session and **renders its already-segmented mosaic** through `_show_mosaic_cells`, so the
+overlay-drawing path IS exercised on real data) + the full suite — but **not** a before/after re-run of
+`_on_segment_mosaic` itself. That is deliberate: re-running Cellpose is slow and not bit-deterministic
+(GPU/threading), so a before/after fingerprint of a fresh segmentation would compare two noisy samples and
+tell us nothing about the refactor. The refactor does not touch the segmentation computation (same Cellpose
+call), only where the surrounding widgets live, and the overlay render is golden-pinned. CI ceiling
+ratcheted 5,915 → 5,639, subscripts unchanged (441); full suite + GUI golden green.
+
 ## 2026-07-09 — Targeting window: the per-band export helper promoted to a method (internal refactor; data unchanged)
 
 **Motivation + what.** Continuing the decomposition; `depgraph.py`'s top target was `_export_one_band`

@@ -1481,6 +1481,301 @@ class TargetingWindow:
                 + f" → {_os_b.path.basename(path)}")
 
 
+    def _refresh_readouts_indicator(self):
+        cells = self._state.get("mosaic_cells") or []
+        n = sum(1 for c in cells if c.get("fl"))
+        if n:
+            self._lbl_readouts.setText(f"✓ readouts computed ({n} cells)")
+            self._lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
+        else:
+            self._lbl_readouts.setText("readouts not computed yet")
+            self._lbl_readouts.setStyleSheet("color: gray;")
+
+
+    def _show_mosaic_cells(self):
+        """Overlay segmented cells on the BF in overview coords: included =
+        green dots + yellow outlines; excluded (artifacts the user clicked) =
+        purple dots + purple outlines. Subsamples if there are very many
+        cells, to keep the view snappy."""
+        import numpy as _np
+        cells = self._state.get("mosaic_cells") or []
+        st = self._state.get("stitch") or {}
+        fac = st.get("overview_factor", 1) or 1
+        if not cells:
+            self._mosaic_cells_item.setData([], [])
+            self._mosaic_outlines_item.setData([], [])
+            self._mosaic_excl_dots_item.setData([], [])
+            self._mosaic_excl_outlines_item.setData([], [])
+            self._mosaic_region_dots_item.setData([], [])
+            self._mosaic_region_outlines_item.setData([], [])
+            self._sample_pts_item.setData([], [])   # clear any stale point preview
+            self._lbl_seg_count.setText("(not segmented yet)")
+            self._lbl_seg_count.setStyleSheet("color: gray;")
+            _acb = self._state.get("_update_acq_estimate")
+            if _acb:
+                _acb()
+            return
+        step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
+        shown = cells[::step]
+        inc = [c for c in shown if not c.get("excluded")]
+        exc = [c for c in shown if c.get("excluded")           # purple = manual
+               and c.get("excl_reason") == "manual"]
+        exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
+               and c.get("excl_reason") in ("region", "outside_include")]
+
+        def _outline_xy(subset):
+            # Concatenate each cell polygon (closed) with a NaN break between
+            # cells so they render as separate loops in one curve.
+            ox, oy = [], []
+            for c in subset:
+                poly = c.get("outline")
+                if not poly:
+                    continue
+                for px, py in poly:
+                    ox.append(px / fac); oy.append(py / fac)
+                ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
+                ox.append(float("nan")); oy.append(float("nan"))          # break
+            return _np.array(ox, dtype=float), _np.array(oy, dtype=float)
+
+        self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                   [c["y"] / fac for c in inc])
+        self._mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
+                                       [c["y"] / fac for c in exc])
+        self._mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
+                                         [c["y"] / fac for c in exr])
+        _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
+        _inc_man = [c for c in inc if c.get("provenance") == "manual"]
+        self._mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
+        self._mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
+        self._mosaic_excl_outlines_item.setData(*_outline_xy(exc))
+        self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
+        _n_exc = sum(1 for c in cells if c.get("excluded"))
+        self._lbl_seg_count.setText(
+            f"{len(cells)} cells segmented"
+            + (f" ({_n_exc} excluded)" if _n_exc else ""))
+        self._lbl_seg_count.setStyleSheet("color: black;")
+        # Live cell-count changed (exclude / restore / region / include) →
+        # refresh the acquisition time estimate's no-bands fallback count.
+        _acb = self._state.get("_update_acq_estimate")
+        if _acb:
+            _acb()
+
+
+    def _on_segment_mosaic(self):
+        # Guard: re-segmenting renumbers every cell, so it BREAKS the link between
+        # already-acquired Raman and cells (spectra are keyed to this run's label
+        # ids). If Raman has been collected, require an explicit confirmation —
+        # this is not a recoverable operation for the measured data.
+        import numpy as _np
+        _has_raman = (self._state.get("band_results") is not None
+                      or bool(self._state.get("measured_ids")))
+        if _has_raman:
+            from qtpy.QtWidgets import QMessageBox as _QMB
+            _n_meas = len(self._state.get("measured_ids") or ())
+            _resp = _QMB.warning(
+                self._central, "Re-segment after Raman was collected?",
+                "Raman data has already been collected for the current "
+                "segmentation"
+                + (f" ({_n_meas} measured cell(s))" if _n_meas else "")
+                + ".\n\nRe-segmenting renumbers every cell, which BREAKS the link "
+                "between the acquired spectra and the cells: the measured Raman can "
+                "no longer be matched to the new cells, and all manual exclusions "
+                "are discarded. This cannot be undone.\n\nRe-segment anyway?",
+                _QMB.StandardButton.Yes | _QMB.StandardButton.No,
+                _QMB.StandardButton.No)
+            if _resp != _QMB.StandardButton.Yes:
+                self._log("Re-segmentation cancelled — acquired Raman data preserved.")
+                return
+        _prev_exc = sum(1 for c in (self._state.get("mosaic_cells") or [])
+                        if c.get("excluded"))
+        if _prev_exc:
+            self._log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
+                 f"cells are renumbered. (The exclusions_log.csv history is "
+                 f"preserved.)", color="red")
+        from qtpy.QtWidgets import (QProgressDialog as _QPD2,
+                                    QApplication as _QApp3)
+        from qtpy.QtCore import Qt as _Qt3
+        import time as _t
+        # Source of the image to segment: either a restored stitched mosaic
+        # (composite blocks from its tiles via the plan) or — the normal case
+        # now — a single loaded Bright Field image (read blocks straight from
+        # the in-memory array). The block engine below is identical either way.
+        st = self._state.get("stitch")
+        _bf = self._state.get("bf_img")
+        if (not st or not st.get("plan")) and _bf is None:
+            self._log("Segment: load a Bright Field image first.", color="red")
+            return
+        try:
+            import segment_mosaic as _seg
+        except Exception as exc:
+            self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
+                 f"{exc}", color="red")
+            return
+        if st and st.get("plan"):
+            # Restored stitched-mosaic session: composite blocks from tiles.
+            plan = st["plan"]
+            bfk = st.get("bf_channel") or plan["ref"]
+            W, H = plan["W"], plan["H"]
+            read_block = _seg.make_tile_reader(plan, bfk)
+        else:
+            # Single pre-stitched BF image: read blocks from the loaded array.
+            H, W = int(_bf.shape[0]), int(_bf.shape[1])
+            read_block = _seg.make_array_reader(_bf)
+        diam = float(self._seg_mosaic_diam.value())
+        # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
+        # segmentation ALL run inside the worker below, so the UI never
+        # blocks — even the model load (a few seconds) is off the GUI thread.
+        # gpu / free-VRAM aren't known until the worker reports them via the
+        # sentinel yield. Block size is chosen dynamically and verified by a
+        # measured probe that backs off on GPU out-of-memory.
+        margin = max(128, int(round(diam))) if diam else 128
+        self._log("Segmenting cells — loading Cellpose model…")
+        dlg = _QPD2("Loading Cellpose model…",
+                    "Cancel", 0, 0, self._central)
+        dlg.setMinimumDuration(0); dlg.setValue(0)
+        import napari_explorer as _ne_cap
+        _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+        t0 = _t.time()
+
+        def _fmt_dur(s):
+            """Human-readable duration: s -> '45s' / '3m 05s' / '2h 11m'."""
+            s = max(0, int(round(s)))
+            if s < 90:
+                return f"{s}s"
+            m, sec = divmod(s, 60)
+            if m < 90:
+                return f"{m}m {sec:02d}s"
+            h, m = divmod(m, 60)
+            return f"{h}h {m:02d}m"
+
+        def _upd(done, total):
+            el = _t.time() - t0
+            eta = (el / done * (total - done)) if done else 0.0
+            dlg.setMaximum(total)
+            dlg.setLabelText(f"Block {done}/{total}   elapsed {_fmt_dur(el)}"
+                             f"   eta {_fmt_dur(eta)}")
+            dlg.setValue(done)
+
+        def _finish_ok(cells):
+            self._state["mosaic_cells"] = cells
+            self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
+            # New cell IDs → manual excludes are gone, but the spatial gates
+            # (include/exclude polygons) still apply; re-derive them.
+            self._recompute_spatial_gates()
+            self._show_mosaic_cells()
+            self._refresh_readouts_indicator()   # new cells → readouts now stale
+            self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
+                 f" Now pick the 4 corners + enter stage coords, then Run "
+                 f"pipeline to export targets.")
+
+        # Run on a background thread (napari thread_worker) so the window
+        # stays responsive and can be brought to the front while a long
+        # segmentation runs. Progress/result are delivered to the main
+        # thread via Qt signals. Falls back to a synchronous run if
+        # thread_worker is unavailable.
+        try:
+            from napari.qt.threading import thread_worker as _tw
+        except Exception:
+            _tw = None
+
+        if _tw is not None:
+            dlg.setWindowModality(_Qt3.WindowModality.NonModal)
+            _segstate = {"cancelled": False, "done": False}
+
+            @_tw
+            def _job():
+                run_seg, gpu = _seg.make_cellpose_runner(diam)   # off-thread
+                free_vram = _seg.gpu_free_bytes()
+                start = _seg.choose_block_size(W, H, gpu, free_vram)
+                block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
+                                            start, margin=margin)
+                # sentinel: chosen block size + gpu flag + free VRAM
+                yield (-1, block, int(bool(gpu)), float(free_vram or 0))
+                gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
+                                               block=block, margin=margin,
+                                               outlines=True)
+                cells = yield from gen
+                return cells
+
+            worker = _job()
+
+            def _on_return(cells):
+                _segstate["done"] = True
+                _finish_ok(cells)
+
+            def _on_error(exc):
+                _segstate["done"] = True
+                import traceback; traceback.print_exc()
+                self._log(f"ERROR during segmentation: {exc}", color="red")
+
+            def _on_finished():
+                dlg.close()
+                if _segstate["cancelled"] and not _segstate["done"]:
+                    self._log("Segmentation cancelled.", color="red")
+
+            def _on_cancel():
+                _segstate["cancelled"] = True
+                worker.quit()
+
+            def _on_yield(dt):
+                if int(dt[0]) < 0:            # sentinel: block, gpu, vram
+                    _blk = int(dt[1])
+                    _gpu = bool(dt[2]) if len(dt) > 2 else False
+                    _vr = float(dt[3]) if len(dt) > 3 else 0.0
+                    vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
+                    self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
+                    dlg.setLabelText(f"Segmenting cells (block {_blk}px)…")
+                    return
+                _upd(int(dt[0]), int(dt[1]))
+
+            worker.yielded.connect(_on_yield)
+            worker.returned.connect(_on_return)
+            worker.errored.connect(_on_error)
+            worker.finished.connect(_on_finished)
+            dlg.canceled.connect(_on_cancel)
+            dlg.show()
+            worker.start()
+            return
+
+        # ---- synchronous fallback (no thread_worker available) ----
+        dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
+        _QApp3.processEvents()
+        try:
+            run_seg, gpu = _seg.make_cellpose_runner(diam)
+        except Exception as exc:
+            dlg.close(); import traceback; traceback.print_exc()
+            self._log(f"ERROR loading Cellpose: {exc}", color="red")
+            return
+        _free_vram = _seg.gpu_free_bytes()
+        _blk = _seg.autotune_block(
+            read_block, run_seg, W, H, gpu,
+            _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
+        self._log(f"  auto block size = {_blk}px (GPU={gpu})")
+
+        class _Cancel(Exception):
+            pass
+
+        def _p(done, total):
+            _upd(done, total)
+            _QApp3.processEvents()
+            if dlg.wasCanceled():
+                raise _Cancel()
+
+        try:
+            cells = _seg.segment_mosaic(read_block, W, H, run_seg,
+                                        block=_blk, margin=margin, progress=_p,
+                                        outlines=True)
+        except _Cancel:
+            dlg.close(); self._log("Segmentation cancelled.", color="red")
+            return
+        except Exception as exc:
+            dlg.close(); import traceback; traceback.print_exc()
+            self._log(f"ERROR during segmentation: {exc}", color="red")
+            return
+        dlg.close()
+        _finish_ok(cells)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -1563,6 +1858,7 @@ class TargetingWindow:
         # `central` is the docked content. It accepts BF image drops directly
         # (drop handler patched below once _load_bf is defined).
         central = _DropWidget(on_drop=None)
+        self._central = central   # Phase-B: read by _on_segment_mosaic method
         central.setMinimumWidth(900)
         outer_layout = QHBoxLayout(central)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -1780,6 +2076,16 @@ class TargetingWindow:
             pen=_pg_setup.mkPen(_REGION_GREY, width=1), connect='finite')
         _mosaic_region_outlines_item.setZValue(5)
         plot.addItem(_mosaic_region_outlines_item)
+        # Phase-B: expose the mosaic overlay items so the _show_mosaic_cells / _on_segment_mosaic
+        # methods can reach them (locals kept for the many closures still using them).
+        self._mosaic_cells_item = _mosaic_cells_item
+        self._sample_pts_item = _sample_pts_item
+        self._mosaic_outlines_item = _mosaic_outlines_item
+        self._mosaic_manual_outlines_item = _mosaic_manual_outlines_item
+        self._mosaic_excl_dots_item = _mosaic_excl_dots_item
+        self._mosaic_excl_outlines_item = _mosaic_excl_outlines_item
+        self._mosaic_region_dots_item = _mosaic_region_dots_item
+        self._mosaic_region_outlines_item = _mosaic_region_outlines_item
         # FL-debris exclusion polygons: committed ones stay visible (red); the
         # in-progress one being drawn (orange) with its vertex dots.
         _region_polys_item = _pg_setup.PlotCurveItem(
@@ -2940,6 +3246,7 @@ class TargetingWindow:
         _seg_diam_h.setContentsMargins(0, 0, 0, 0)
         _seg_diam_h.addWidget(QLabel("Cell diameter (px, 0=auto):"))
         seg_mosaic_diam = QSpinBox()
+        self._seg_mosaic_diam = seg_mosaic_diam   # Phase-B: read by _on_segment_mosaic method
         seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(0)  # 0 = auto
         seg_mosaic_diam.setKeyboardTracking(False)
         _seg_diam_h.addWidget(seg_mosaic_diam)
@@ -3333,6 +3640,7 @@ class TargetingWindow:
         lbl_blank_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_blank_count)
         lbl_seg_count = QLabel("(not segmented yet)")
+        self._lbl_seg_count = lbl_seg_count   # Phase-B: read by _show_mosaic_cells method
         lbl_seg_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
@@ -3389,7 +3697,7 @@ class TargetingWindow:
                 self._invalidate_sample_pts_cache()
             except Exception:
                 _logger.warning("sample points cache not invalidated after excluding no-nucleus cells", exc_info=True)
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             _apply_layer_display()
             try:
                 _rerender_coverage()
@@ -3619,6 +3927,7 @@ class TargetingWindow:
         _ffm_l.addStretch(1)
         grp_fl_layout.addWidget(_ffm_row)
         lbl_readouts = QLabel("readouts not computed yet")
+        self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
         lbl_readouts.setStyleSheet("color: gray;")
         grp_fl_layout.addWidget(lbl_readouts)
         # Place the FL panel directly under the brightfield group (grp1), even
@@ -3756,7 +4065,7 @@ class TargetingWindow:
             btn_compute_readouts.setEnabled(True)
             _rebuild_fl_rows()
             _refresh_fl_status()
-            _refresh_readouts_indicator()
+            self._refresh_readouts_indicator()
             if announce:
                 if plane_peaks is not None:
                     self._log(f"FL tiff had {n_in} color planes (peak per plane: "
@@ -3858,16 +4167,6 @@ class TargetingWindow:
             import qt_worker as _qw
             _state["_fl_rot_sig"] = _qw.run_in_thread(_rotate_fl, _on_done, name="fl-rotate")
 
-        def _refresh_readouts_indicator():
-            cells = _state.get("mosaic_cells") or []
-            n = sum(1 for c in cells if c.get("fl"))
-            if n:
-                lbl_readouts.setText(f"✓ readouts computed ({n} cells)")
-                lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
-            else:
-                lbl_readouts.setText("readouts not computed yet")
-                lbl_readouts.setStyleSheet("color: gray;")
-
         def _on_compute_readouts():
             cells = _state.get("mosaic_cells") or []
             stack = _state["fl"]["stack"]
@@ -3927,7 +4226,7 @@ class TargetingWindow:
             finally:
                 _state["_readouts_running"] = False
                 self._hide_loading()
-            _refresh_readouts_indicator()
+            self._refresh_readouts_indicator()
 
         def _open_gate_dialog(ch_index):
             """Histogram + one draggable threshold splitting a channel's per-cell
@@ -4509,7 +4808,7 @@ class TargetingWindow:
             for _c in (_state.get("mosaic_cells") or []):
                 _c.pop("fl", None)
             _refresh_fl_status()
-            _refresh_readouts_indicator()
+            self._refresh_readouts_indicator()
 
             # Clear corners
             _do_reset_corners()
@@ -4857,73 +5156,6 @@ class TargetingWindow:
 
         btn_open_bf.clicked.connect(_on_open_bf)
 
-        def _show_mosaic_cells():
-            """Overlay segmented cells on the BF in overview coords: included =
-            green dots + yellow outlines; excluded (artifacts the user clicked) =
-            purple dots + purple outlines. Subsamples if there are very many
-            cells, to keep the view snappy."""
-            cells = _state.get("mosaic_cells") or []
-            st = _state.get("stitch") or {}
-            fac = st.get("overview_factor", 1) or 1
-            if not cells:
-                _mosaic_cells_item.setData([], [])
-                _mosaic_outlines_item.setData([], [])
-                _mosaic_excl_dots_item.setData([], [])
-                _mosaic_excl_outlines_item.setData([], [])
-                _mosaic_region_dots_item.setData([], [])
-                _mosaic_region_outlines_item.setData([], [])
-                _sample_pts_item.setData([], [])   # clear any stale point preview
-                lbl_seg_count.setText("(not segmented yet)")
-                lbl_seg_count.setStyleSheet("color: gray;")
-                _acb = _state.get("_update_acq_estimate")
-                if _acb:
-                    _acb()
-                return
-            step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
-            shown = cells[::step]
-            inc = [c for c in shown if not c.get("excluded")]
-            exc = [c for c in shown if c.get("excluded")           # purple = manual
-                   and c.get("excl_reason") == "manual"]
-            exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
-                   and c.get("excl_reason") in ("region", "outside_include")]
-
-            def _outline_xy(subset):
-                # Concatenate each cell polygon (closed) with a NaN break between
-                # cells so they render as separate loops in one curve.
-                ox, oy = [], []
-                for c in subset:
-                    poly = c.get("outline")
-                    if not poly:
-                        continue
-                    for px, py in poly:
-                        ox.append(px / fac); oy.append(py / fac)
-                    ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
-                    ox.append(float("nan")); oy.append(float("nan"))          # break
-                return _np.array(ox, dtype=float), _np.array(oy, dtype=float)
-
-            _mosaic_cells_item.setData([c["x"] / fac for c in inc],
-                                       [c["y"] / fac for c in inc])
-            _mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
-                                           [c["y"] / fac for c in exc])
-            _mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
-                                             [c["y"] / fac for c in exr])
-            _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
-            _inc_man = [c for c in inc if c.get("provenance") == "manual"]
-            _mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
-            _mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
-            _mosaic_excl_outlines_item.setData(*_outline_xy(exc))
-            _mosaic_region_outlines_item.setData(*_outline_xy(exr))
-            _n_exc = sum(1 for c in cells if c.get("excluded"))
-            lbl_seg_count.setText(
-                f"{len(cells)} cells segmented"
-                + (f" ({_n_exc} excluded)" if _n_exc else ""))
-            lbl_seg_count.setStyleSheet("color: black;")
-            # Live cell-count changed (exclude / restore / region / include) →
-            # refresh the acquisition time estimate's no-bands fallback count.
-            _acb = _state.get("_update_acq_estimate")
-            if _acb:
-                _acb()
-
         import exclusion_log as _elog
 
         def _ensure_exclusion_log(path):
@@ -5033,7 +5265,7 @@ class TargetingWindow:
             if action == "restored" and target.get("excluded"):
                 action = "restored_but_gated"
             _append_exclusion_log(target, action)
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             # Repaint the canvas so the exclusion is visible immediately: the status
             # fill flips to purple (or the cell vanishes if the Excluded toggle is off)
             # and the cell's acquired Raman dots disappear. Mirrors the cell-edit resync.
@@ -5097,7 +5329,7 @@ class TargetingWindow:
             _state.setdefault("region_polys", []).append(verts)
             self._recompute_spatial_gates()
             _redraw_region_polys()
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             _append_region_log("exclude_region_added", verts)
             _n = sum(1 for c in (_state.get("mosaic_cells") or [])
                      if c.get("excluded"))
@@ -5111,7 +5343,7 @@ class TargetingWindow:
             _region_inprog["verts"] = []
             _redraw_region_inprog()
             _redraw_region_polys()
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             _append_region_log("exclude_region_cleared", None)
             self._log("Cleared exclude-region polygons (manual + include gates kept).")
 
@@ -5147,7 +5379,7 @@ class TargetingWindow:
             _state.setdefault("include_polys", []).append(verts)
             self._recompute_spatial_gates()
             _redraw_include_polys()
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             _append_region_log("include_region_added", verts)
             _n_in = sum(1 for c in (_state.get("mosaic_cells") or [])
                         if not c.get("excluded"))
@@ -5161,227 +5393,14 @@ class TargetingWindow:
             _region_inprog["verts"] = []
             _redraw_region_inprog()
             _redraw_include_polys()
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             _append_region_log("include_region_cleared", None)
             self._log("Cleared include-region polygons; all cells back in scope "
                  "(minus exclusions).")
 
         btn_clear_includes.clicked.connect(_clear_include_polys)
 
-        def _on_segment_mosaic():
-            # Guard: re-segmenting renumbers every cell, so it BREAKS the link between
-            # already-acquired Raman and cells (spectra are keyed to this run's label
-            # ids). If Raman has been collected, require an explicit confirmation —
-            # this is not a recoverable operation for the measured data.
-            _has_raman = (_state.get("band_results") is not None
-                          or bool(_state.get("measured_ids")))
-            if _has_raman:
-                from qtpy.QtWidgets import QMessageBox as _QMB
-                _n_meas = len(_state.get("measured_ids") or ())
-                _resp = _QMB.warning(
-                    central, "Re-segment after Raman was collected?",
-                    "Raman data has already been collected for the current "
-                    "segmentation"
-                    + (f" ({_n_meas} measured cell(s))" if _n_meas else "")
-                    + ".\n\nRe-segmenting renumbers every cell, which BREAKS the link "
-                    "between the acquired spectra and the cells: the measured Raman can "
-                    "no longer be matched to the new cells, and all manual exclusions "
-                    "are discarded. This cannot be undone.\n\nRe-segment anyway?",
-                    _QMB.StandardButton.Yes | _QMB.StandardButton.No,
-                    _QMB.StandardButton.No)
-                if _resp != _QMB.StandardButton.Yes:
-                    self._log("Re-segmentation cancelled — acquired Raman data preserved.")
-                    return
-            _prev_exc = sum(1 for c in (_state.get("mosaic_cells") or [])
-                            if c.get("excluded"))
-            if _prev_exc:
-                self._log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
-                     f"cells are renumbered. (The exclusions_log.csv history is "
-                     f"preserved.)", color="red")
-            from qtpy.QtWidgets import (QProgressDialog as _QPD2,
-                                        QApplication as _QApp3)
-            from qtpy.QtCore import Qt as _Qt3
-            import time as _t
-            # Source of the image to segment: either a restored stitched mosaic
-            # (composite blocks from its tiles via the plan) or — the normal case
-            # now — a single loaded Bright Field image (read blocks straight from
-            # the in-memory array). The block engine below is identical either way.
-            st = _state.get("stitch")
-            _bf = _state.get("bf_img")
-            if (not st or not st.get("plan")) and _bf is None:
-                self._log("Segment: load a Bright Field image first.", color="red")
-                return
-            try:
-                import segment_mosaic as _seg
-            except Exception as exc:
-                self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
-                     f"{exc}", color="red")
-                return
-            if st and st.get("plan"):
-                # Restored stitched-mosaic session: composite blocks from tiles.
-                plan = st["plan"]
-                bfk = st.get("bf_channel") or plan["ref"]
-                W, H = plan["W"], plan["H"]
-                read_block = _seg.make_tile_reader(plan, bfk)
-            else:
-                # Single pre-stitched BF image: read blocks from the loaded array.
-                H, W = int(_bf.shape[0]), int(_bf.shape[1])
-                read_block = _seg.make_array_reader(_bf)
-            diam = float(seg_mosaic_diam.value())
-            # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
-            # segmentation ALL run inside the worker below, so the UI never
-            # blocks — even the model load (a few seconds) is off the GUI thread.
-            # gpu / free-VRAM aren't known until the worker reports them via the
-            # sentinel yield. Block size is chosen dynamically and verified by a
-            # measured probe that backs off on GPU out-of-memory.
-            margin = max(128, int(round(diam))) if diam else 128
-            self._log("Segmenting cells — loading Cellpose model…")
-            dlg = _QPD2("Loading Cellpose model…",
-                        "Cancel", 0, 0, central)
-            dlg.setMinimumDuration(0); dlg.setValue(0)
-            import napari_explorer as _ne_cap
-            _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
-            t0 = _t.time()
-
-            def _fmt_dur(s):
-                """Human-readable duration: s -> '45s' / '3m 05s' / '2h 11m'."""
-                s = max(0, int(round(s)))
-                if s < 90:
-                    return f"{s}s"
-                m, sec = divmod(s, 60)
-                if m < 90:
-                    return f"{m}m {sec:02d}s"
-                h, m = divmod(m, 60)
-                return f"{h}h {m:02d}m"
-
-            def _upd(done, total):
-                el = _t.time() - t0
-                eta = (el / done * (total - done)) if done else 0.0
-                dlg.setMaximum(total)
-                dlg.setLabelText(f"Block {done}/{total}   elapsed {_fmt_dur(el)}"
-                                 f"   eta {_fmt_dur(eta)}")
-                dlg.setValue(done)
-
-            def _finish_ok(cells):
-                _state["mosaic_cells"] = cells
-                self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
-                # New cell IDs → manual excludes are gone, but the spatial gates
-                # (include/exclude polygons) still apply; re-derive them.
-                self._recompute_spatial_gates()
-                _show_mosaic_cells()
-                _refresh_readouts_indicator()   # new cells → readouts now stale
-                self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
-                     f" Now pick the 4 corners + enter stage coords, then Run "
-                     f"pipeline to export targets.")
-
-            # Run on a background thread (napari thread_worker) so the window
-            # stays responsive and can be brought to the front while a long
-            # segmentation runs. Progress/result are delivered to the main
-            # thread via Qt signals. Falls back to a synchronous run if
-            # thread_worker is unavailable.
-            try:
-                from napari.qt.threading import thread_worker as _tw
-            except Exception:
-                _tw = None
-
-            if _tw is not None:
-                dlg.setWindowModality(_Qt3.WindowModality.NonModal)
-                _segstate = {"cancelled": False, "done": False}
-
-                @_tw
-                def _job():
-                    run_seg, gpu = _seg.make_cellpose_runner(diam)   # off-thread
-                    free_vram = _seg.gpu_free_bytes()
-                    start = _seg.choose_block_size(W, H, gpu, free_vram)
-                    block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
-                                                start, margin=margin)
-                    # sentinel: chosen block size + gpu flag + free VRAM
-                    yield (-1, block, int(bool(gpu)), float(free_vram or 0))
-                    gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
-                                                   block=block, margin=margin,
-                                                   outlines=True)
-                    cells = yield from gen
-                    return cells
-
-                worker = _job()
-
-                def _on_return(cells):
-                    _segstate["done"] = True
-                    _finish_ok(cells)
-
-                def _on_error(exc):
-                    _segstate["done"] = True
-                    import traceback; traceback.print_exc()
-                    self._log(f"ERROR during segmentation: {exc}", color="red")
-
-                def _on_finished():
-                    dlg.close()
-                    if _segstate["cancelled"] and not _segstate["done"]:
-                        self._log("Segmentation cancelled.", color="red")
-
-                def _on_cancel():
-                    _segstate["cancelled"] = True
-                    worker.quit()
-
-                def _on_yield(dt):
-                    if int(dt[0]) < 0:            # sentinel: block, gpu, vram
-                        _blk = int(dt[1])
-                        _gpu = bool(dt[2]) if len(dt) > 2 else False
-                        _vr = float(dt[3]) if len(dt) > 3 else 0.0
-                        vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
-                        self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
-                        dlg.setLabelText(f"Segmenting cells (block {_blk}px)…")
-                        return
-                    _upd(int(dt[0]), int(dt[1]))
-
-                worker.yielded.connect(_on_yield)
-                worker.returned.connect(_on_return)
-                worker.errored.connect(_on_error)
-                worker.finished.connect(_on_finished)
-                dlg.canceled.connect(_on_cancel)
-                dlg.show()
-                worker.start()
-                return
-
-            # ---- synchronous fallback (no thread_worker available) ----
-            dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
-            _QApp3.processEvents()
-            try:
-                run_seg, gpu = _seg.make_cellpose_runner(diam)
-            except Exception as exc:
-                dlg.close(); import traceback; traceback.print_exc()
-                self._log(f"ERROR loading Cellpose: {exc}", color="red")
-                return
-            _free_vram = _seg.gpu_free_bytes()
-            _blk = _seg.autotune_block(
-                read_block, run_seg, W, H, gpu,
-                _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
-            self._log(f"  auto block size = {_blk}px (GPU={gpu})")
-
-            class _Cancel(Exception):
-                pass
-
-            def _p(done, total):
-                _upd(done, total)
-                _QApp3.processEvents()
-                if dlg.wasCanceled():
-                    raise _Cancel()
-
-            try:
-                cells = _seg.segment_mosaic(read_block, W, H, run_seg,
-                                            block=_blk, margin=margin, progress=_p,
-                                            outlines=True)
-            except _Cancel:
-                dlg.close(); self._log("Segmentation cancelled.", color="red")
-                return
-            except Exception as exc:
-                dlg.close(); import traceback; traceback.print_exc()
-                self._log(f"ERROR during segmentation: {exc}", color="red")
-                return
-            dlg.close()
-            _finish_ok(cells)
-
-        btn_segment_mosaic.clicked.connect(_on_segment_mosaic)
+        btn_segment_mosaic.clicked.connect(self._on_segment_mosaic)
 
         def _on_browse_csv():
             path, _ = QFileDialog.getSaveFileName(
@@ -5910,7 +5929,7 @@ class TargetingWindow:
                 # the previous session's points against these (id-reused) cells.
                 self._invalidate_sample_pts_cache()
                 try:
-                    _show_mosaic_cells()
+                    self._show_mosaic_cells()
                 except Exception:
                     _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
                 self._log(f"  restored {len(bundle['cells'])} segmented cells")
@@ -5941,7 +5960,7 @@ class TargetingWindow:
             # back via the per-cell excl_reason in mosaic_cells.csv and are kept).
             try:
                 self._recompute_spatial_gates()
-                _show_mosaic_cells()
+                self._show_mosaic_cells()
             except Exception as _rge:
                 print(f"[session] gate recompute skipped: {_rge}", flush=True)
             # Restore the monotonic blank-id counter INDEPENDENTLY of blank_px (kept
@@ -6213,7 +6232,7 @@ class TargetingWindow:
             except Exception as _cove:
                 print(f"[session] coverage redraw skipped: {_cove}", flush=True)
 
-            _refresh_readouts_indicator()
+            self._refresh_readouts_indicator()
             try:
                 _refresh_fit_accuracy()   # coords set via setText (no signal)
             except Exception:
@@ -6821,7 +6840,7 @@ class TargetingWindow:
                 _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
             _state["acquired_points_disp"] = None
             self._recompute_spatial_gates()
-            _show_mosaic_cells()
+            self._show_mosaic_cells()
             _draw_cell_selection()
             _apply_layer_display()
             try:

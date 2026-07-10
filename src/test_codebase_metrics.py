@@ -35,8 +35,10 @@ MAX_FN_LINES = 6946        # targeting_window.open() — the god-method being de
                            # [_default_cell_diam_px/_run_cellpose_setup/_update_dot_sizes/_on_run] + 5 widget
                            # promotions [plot/_cells_item/_blanks_item/pxsz_spin/blank_spin] + lifted 2 dot
                            # constants to module scope); 5991→5915 (B2.10: converted _export_one_band — the
-                           # per-band WITec export helper, standalone, both widgets already promoted in B2.8).
-                           # Net: 7279→5915.
+                           # per-band WITec export helper, standalone, both widgets already promoted in B2.8);
+                           # 5915→5639 (B2.11: converted the _on_segment_mosaic "Segment cells" cluster —
+                           # 3 closures [_refresh_readouts_indicator/_show_mosaic_cells/_on_segment_mosaic]
+                           # + 12 widget/plot-item promotions). Net: 7279→5639.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 
