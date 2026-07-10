@@ -13,6 +13,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The Results embedding cache is now per session (closing the loop on the stale-UMAP bug)
+
+**Motivation.** Earlier today I found that the cached UMAP/t-SNE coordinates could be served for the wrong
+spectra, because the cache key hashed only 512 bytes of the matrix. That was the dangerous half and it was
+fixed the same day. It left a second, quieter problem: **every session wrote its cached coordinates into one
+project-wide file**, `processed_dir/results_embeddings_cache.npz`. `read_session` overwrote it on load, and
+a session that carried no cache simply left the previous session's file in place. The function that returned
+that path had a docstring reading "Session-scoped cache…" — it was not.
+
+**What was implemented.** The cache file is now named for the session that owns it:
+`results_embeddings_cache_<session_key>.npz`, where `session_io.current_session_key()` is a short, stable
+hash of the session's absolute path. `read_session` records which session is opening *before* anything asks
+for a per-session path, so the restored cache lands under the right key rather than the previous session's.
+
+**A deliberate departure from the plan.** The roadmap suggested putting the cache in the session *scratch
+directory*, which is deleted at process exit. That would have been wrong: this cache exists precisely so a
+5–30 second embedding fit is not repeated the next time the same dataset is opened, and the scratch
+directory would throw it away every time the application closed. Keying the *filename* by session keeps the
+"don't recompute" property intact while making cross-session reuse impossible.
+
+**Methodological note.** With the full-array fingerprint already in place, sharing a file was no longer a
+*correctness* hazard — a foreign entry can never match a different spectra matrix, so it would simply miss
+and recompute. This change is therefore about hygiene and about the code meaning what it says. The two
+together close the item: an embedding shown in the Results tab is now, provably, an embedding of the spectra
+currently loaded.
+
+**Verification.** Six new tests in `src/test_session_scratch.py` pin the key's stability across runs (it
+hashes the path, not a counter), its distinctness between sessions, its normalisation of path spelling, that
+`read_session` sets the session *before* placing the cache, and — the defect itself — that a session with no
+cache cannot inherit the previous session's file. Mutation-proved: collapsing the key to a constant makes the
+"session B inherits A's coordinates" test fail. Independently, the `save_session` golden still pins
+`results_emb_path: <present>`, which is a real end-to-end check that the load → scoped-path → save
+round-trip still finds and re-bundles the cache in the running application. Full suite 704 → 710 passed;
+golden 27 passed.
+
+*Verification calibration.* What is proved is the naming, the ordering inside `read_session`, and the
+round-trip through the real app. The cache's *contents* are not re-verified here; the fingerprint change made
+earlier today is what guarantees a hit is genuine. Orphaned copies of the old shared
+`results_embeddings_cache.npz` are left on disk — they can never be read again, and deleting files this app
+did not conclusively create is not something I will do silently.
+
+---
+
 ## 2026-07-10 — The bulk band-result loader promoted to a method; a pre-blessed golden served as the before/after
 
 **What.** Converted `_load_band_results(paths)`, the bulk loader behind *"Load band results…"*: it merges a

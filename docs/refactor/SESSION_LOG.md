@@ -1204,3 +1204,37 @@ No production code changed (`targeting_window.py` byte-identical).
 - **NEXT INCREMENT:** `_restore_gates_and_overlays` itself (88 L). It restores the FL GATES; the
   `save_session` golden already pins `artifacts.gates` (every group's name/target/exclude/limit) and was
   blessed before, so it is the before/after. Use `promote.apply_many(..., scope="open")` for its promotions.
+
+## 2026-07-10 — PIVOT + P0 DONE: per-session embedding cache
+
+**Landed:** `session_io.current_session_key()` + `read_session` records the opening session before any
+per-session path is requested; `_results_embcache_path()` names the file by that key. Six tests. **First
+substantive checklist tick (2→3).** Suite 704→710 passed; golden 27 passed. No `open()` change.
+
+**Why the pivot.** Herb asked whether we were making major progress or grinding on unimportant things. The
+honest answer: the last ~8 increments were display plumbing — body-identity-proved, guarded, near-zero risk.
+The three real bugs found this session (337 GB leak, stale-UMAP cache key, the Unicode-minus stage
+coordinate) were all discovered *off* the plan, and the P0 list had gone untouched. So: P0s first.
+
+**Struggles / surprises:**
+- **The roadmap's own suggestion was wrong, and saying so is part of the work.** It proposed moving the cache
+  into the session scratch dir. That dir is deleted at process exit, and this cache exists precisely so a
+  5–30 s UMAP fit survives until the same session is reopened. Keying the FILENAME preserves that and still
+  makes cross-session reuse impossible. Recorded the reasoning in the code and the notebook.
+- **Ordering is the whole bug.** `read_session` must record the opening session BEFORE it calls the injected
+  `results_embcache_path()`, or the restored cache lands under the PREVIOUS session's key — which is exactly
+  the defect being fixed, reintroduced one line later. Pinned by
+  `test_read_session_records_the_session_before_placing_the_cache`.
+- A test of mine failed and the code was right: session B never calls the path callable (its zip has no
+  cache), so `paths["b"]` was never set. The assertion had to be on the file B *would* resolve to. **When a
+  new test fails, ask which of the two is wrong.**
+- The `save_session` golden already pinned `results_emb_path: <present>`, so it doubled as a free end-to-end
+  guard that the scoped path is still found on save. Checked before writing the change, not after.
+
+**Risks / left open:**
+- Orphaned copies of the old shared `results_embeddings_cache.npz` remain on disk. Unreadable now; not
+  deleted, because silently removing files this app cannot prove it created is the mistake the scratch-dir
+  sweep was carefully designed to avoid.
+- **NEXT INCREMENT:** the remaining P0 — a tiny synthetic session fixture, which unblocks running the
+  transform/acquisition goldens in CI (today they only run with `RAMAN_GUI_GOLDEN=1`, the dual-review
+  finding). Then P3 `PCA(random_state=…)`, a one-line fix feeding an exported cell label.

@@ -64,6 +64,26 @@ _scratch_dir = None          # this process's CURRENT session scratch (its paths
 _stale_scratch = []          # dirs of superseded loads; dead once the next load is applied
 _atexit_registered = False
 
+# Which session is open. Set by `read_session`; read by `current_session_key()` so per-session on-disk
+# artifacts (notably the Results embedding cache) can be named for the session that owns them instead of
+# sharing one project-wide file. Bare module state on purpose: exactly one session is open at a time, and
+# the alternative — threading the path through four injected callables — buys nothing.
+_current_session_path = None
+
+
+def current_session_key():
+    """A short, stable key for the session now loaded, or ``"nosession"`` before any load.
+
+    Stable across runs (it hashes the absolute path, not a counter), so a cache named with it is still
+    found when the same session is reopened in a new process — which is the whole point of caching a
+    5–30 s UMAP fit. Distinct per session, so one session's cached coordinates can never be handed to
+    another's.
+    """
+    if not _current_session_path:
+        return "nosession"
+    import hashlib as _hashlib
+    return _hashlib.sha256(_os.path.abspath(_current_session_path).encode("utf-8")).hexdigest()[:16]
+
 
 def _scratch_root():
     return _os.path.join(_tempfile.gettempdir(), _SCRATCH_ROOT_NAME)
@@ -386,6 +406,12 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
     safe on a worker thread (no Qt, no _state mutation)."""
     import json as _json, os as _os, io as _io
     import zipfile as _zip, tempfile as _tf
+    # Record which session is opening BEFORE anything asks for a per-session path. The injected
+    # `results_embcache_path()` is called further down to place the restored embedding cache, and it
+    # names that file with `current_session_key()`.
+    global _current_session_path
+    _current_session_path = path
+
     bundle = {"path": path, "warnings": [], "skipped": []}
     with _zip.ZipFile(path, "r") as z:
         names = set(z.namelist())

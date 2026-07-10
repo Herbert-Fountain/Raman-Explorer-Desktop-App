@@ -3054,10 +3054,23 @@ def main():
     _results_state = {"holder": None, "ctx": None, "built": False, "token": None}
 
     def _results_embcache_path():
-        """Session-scoped cache for Results' UMAP/t-SNE coordinates. Bundled
-        into the session zip on save and restored on load so the (slow)
-        embeddings are not recomputed every time the dataset is reopened."""
-        return root / cfg["paths"]["processed_dir"] / "results_embeddings_cache.npz"
+        """Per-session cache for Results' UMAP/t-SNE coordinates. Bundled into the session zip on save and
+        restored on load, so a 5-30 s embedding fit is not repeated every time a dataset is reopened.
+
+        The filename carries ``session_io.current_session_key()``. Until 2026-07-10 every session shared
+        ONE file (``results_embeddings_cache.npz``) which ``read_session`` overwrote on load, and a session
+        carrying no cache left the previous session's file sitting there. This docstring already claimed
+        "session-scoped"; the path did not. It is scoped now.
+
+        Named by session rather than placed in the session SCRATCH dir (which the roadmap suggested): the
+        scratch dir is deleted at process exit, and this cache exists precisely so the fit survives until
+        the same session is next opened. Keying the filename keeps that property while making cross-session
+        reuse impossible. Before any session is loaded the key is ``"nosession"``; with the full-array
+        fingerprint landed earlier, sharing that bucket is harmless — a foreign entry can never match.
+        """
+        import session_io as _sio_cache
+        return (root / cfg["paths"]["processed_dir"]
+                / f"results_embeddings_cache_{_sio_cache.current_session_key()}.npz")
 
     import results_snapshot as _rs
 

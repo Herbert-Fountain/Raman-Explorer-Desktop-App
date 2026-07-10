@@ -246,3 +246,96 @@ def test_a_second_load_reclaims_the_first_loads_extracts_on_commit(scratch, tmp_
 def test_commit_session_scratch_is_public():
     """The apply half in targeting_window imports this by name; keep it exported."""
     assert callable(session_io.commit_session_scratch)
+
+
+# --- per-session embedding-cache key (P0 hygiene half, 2026-07-10) ----------------------------------
+#
+# The correctness half landed earlier: `embedding_cache.data_fingerprint` hashes the full spectra array,
+# so a foreign entry can never be served. What remained was that every session wrote its restored
+# `results_embeddings.npz` into ONE project-wide file, and a session with no cache left the previous
+# session's file in place. The filename is now keyed by the session.
+
+def test_current_session_key_is_nosession_before_any_load(monkeypatch):
+    monkeypatch.setattr(session_io, "_current_session_path", None)
+    assert session_io.current_session_key() == "nosession"
+
+
+def test_current_session_key_is_stable_for_the_same_session(monkeypatch):
+    monkeypatch.setattr(session_io, "_current_session_path", r"C:\data\Save_Session_21.zip")
+    first = session_io.current_session_key()
+    monkeypatch.setattr(session_io, "_current_session_path", r"C:\data\Save_Session_21.zip")
+    assert session_io.current_session_key() == first          # stable across runs, not a counter
+    assert len(first) == 16 and first != "nosession"
+
+
+def test_current_session_key_differs_between_sessions(monkeypatch):
+    monkeypatch.setattr(session_io, "_current_session_path", "/data/a.zip")
+    a = session_io.current_session_key()
+    monkeypatch.setattr(session_io, "_current_session_path", "/data/b.zip")
+    assert session_io.current_session_key() != a
+
+
+def test_current_session_key_ignores_path_spelling(monkeypatch):
+    """abspath-normalised, so `./a.zip` and `a.zip` are one session, not two."""
+    import os
+    monkeypatch.setattr(session_io, "_current_session_path", "a.zip")
+    one = session_io.current_session_key()
+    monkeypatch.setattr(session_io, "_current_session_path", os.path.join(".", "a.zip"))
+    assert session_io.current_session_key() == one
+
+
+def test_read_session_records_the_session_before_placing_the_cache(scratch, tmp_path, monkeypatch):
+    """`read_session` must set the current session BEFORE it calls the injected `results_embcache_path`,
+    or the restored cache lands under the *previous* session's key — the very bug being fixed."""
+    monkeypatch.setattr(session_io, "_current_session_path", str(tmp_path / "OLD.zip"))
+    seen_keys = []
+
+    zp = tmp_path / "NEW.zip"
+    _session_zip(zp)
+    import io as _io, zipfile as _zf
+    with _zf.ZipFile(zp, "a") as z:                       # give it an embedding cache to restore
+        z.writestr("results_embeddings.npz", b"FAKE-NPZ")
+
+    def _embcache_path():
+        seen_keys.append(session_io.current_session_key())
+        return tmp_path / f"cache_{session_io.current_session_key()}.npz"
+
+    helpers = _helpers(tmp_path, [])
+    helpers["results_embcache_path"] = _embcache_path
+    session_io.read_session(str(zp), **helpers)
+
+    assert seen_keys, "read_session never asked for the embedding-cache path"
+    monkeypatch.setattr(session_io, "_current_session_path", str(zp))
+    assert seen_keys[0] == session_io.current_session_key(), \
+        "the cache was placed under the PREVIOUS session's key"
+    assert (tmp_path / f"cache_{seen_keys[0]}.npz").read_bytes() == b"FAKE-NPZ"
+
+
+def test_a_session_without_a_cache_cannot_inherit_the_previous_ones(scratch, tmp_path):
+    """THE defect. Session A writes its embedding cache; session B has none. Under the old shared
+    filename B would read A's file. Now each session's cache is named for it, so B's simply is not there.
+
+    (`read_session` only asks for the cache path when the zip HAS a cache, so B never calls the callable
+    at all — the assertion is on the file B *would* resolve to.)"""
+    import zipfile as _zf
+    a_zip, b_zip = tmp_path / "A.zip", tmp_path / "B.zip"
+    _session_zip(a_zip)
+    _session_zip(b_zip)
+    with _zf.ZipFile(a_zip, "a") as z:
+        z.writestr("results_embeddings.npz", b"A-EMBEDDINGS")
+
+    def _cache_path():
+        return tmp_path / f"cache_{session_io.current_session_key()}.npz"
+
+    ha = _helpers(tmp_path, []); ha["results_embcache_path"] = _cache_path
+    session_io.read_session(str(a_zip), **ha)
+    a_cache = _cache_path()                      # resolved while A is the current session
+    assert a_cache.exists() and a_cache.read_bytes() == b"A-EMBEDDINGS"
+
+    hb = _helpers(tmp_path, []); hb["results_embcache_path"] = _cache_path
+    session_io.read_session(str(b_zip), **hb)
+    b_cache = _cache_path()                      # resolved while B is the current session
+
+    assert b_cache != a_cache, "both sessions resolved to the SAME cache file"
+    assert not b_cache.exists(), "session B inherited session A's cached coordinates"
+    assert a_cache.exists(), "session A's cache was clobbered by loading B"

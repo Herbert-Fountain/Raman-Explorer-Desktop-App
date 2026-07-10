@@ -91,19 +91,22 @@ significant wavenumbers with no error and no log.
 - [ ] **Enforce `RamanDataset.validate()` at the `analysis_ingest` choke-point and on session load; land the
   deferred FL re-keying by cell id.** *(M · transformative)* Raise/log-loud when X-rows ≠ n_obs ≠ len(FL);
   make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
-- [ ] **Session-scope the Results embedding cache file.** *(S · medium)* ⚠ The **correctness** half of this
-  landed 2026-07-10 and is verified: `embedding_cache.data_fingerprint` now hashes the FULL spectra array
-  (dtype + shape + every byte, 7.7 ms on a 33.8 MB session) behind a `v2-` scheme tag, so an entry can no
-  longer be served for spectra it was not computed from, and legacy entries are evicted on save. *(v1 hashed
-  `md5(shape + spec.tobytes()[:512])` = the first 128 wavenumbers of cell 0 — 0.0015% of a real session —
-  so re-merging a banded acquisition with band 1 unchanged produced an identical key and the Results tab
-  served a UMAP built from different spectra. The same value is the precompute's staleness token, so a new
-  dataset could also be mistaken for the in-flight one.)*
-  **What REMAINS (hygiene, no longer correctness):** `read_session` still writes the bundled
-  `results_embeddings.npz` into ONE project-wide file (`processed_dir/results_embeddings_cache.npz`,
-  `session_io.py:503`), and a session with no cache leaves the previous session's file in place. Scope it to
-  the session (e.g. into the session scratch dir) so entries die with the session that owns them. With a
-  full-array fingerprint the sharing is now benign — a foreign entry simply never matches.
+- [x] **Session-scope the Results embedding cache file.** *(S · medium)* **DONE 2026-07-10, both halves.**
+  *Correctness:* `embedding_cache.data_fingerprint` now hashes the FULL spectra array (dtype + shape + every
+  byte, 7.7 ms on a 33.8 MB session) behind a `v2-` scheme tag, so an entry can never be served for spectra
+  it was not computed from, and legacy entries are evicted on save. *(v1 hashed
+  `md5(shape + spec.tobytes()[:512])` = the first 128 wavenumbers of cell 0 — 0.0015% of a real session — so
+  re-merging a banded acquisition with band 1 unchanged produced an identical key and the Results tab served
+  a UMAP built from different spectra.)*
+  *Hygiene:* the cache file is now named for the session that owns it —
+  `results_embeddings_cache_<session_key>.npz`, where `session_io.current_session_key()` is a stable hash of
+  the session's absolute path, set by `read_session` before the path is first requested. Previously every
+  session overwrote ONE project-wide file, and a session carrying no cache inherited the previous one's.
+  Deliberately keyed the FILENAME rather than moving it into the session scratch dir (this item's original
+  suggestion): the scratch dir is deleted at process exit, and the cache exists precisely so a 5–30 s fit
+  survives until the same session is reopened. Six tests in `test_session_scratch.py`; mutation-proved
+  (collapse the key to a constant → the "session B inherits A's coordinates" test fails). The `save_session`
+  golden independently proves the load→save round-trip still finds the cache (`results_emb_path: <present>`).
 - [x] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
   *(2026-07-09)* **The silent-failure risk (#2) is closed: every silent `except: pass` in the app path is
   now loud.** ~97 sites converted across all four modules — `session_io` (3 swallows + ~24 save/load
@@ -301,6 +304,19 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **P0 COMPLETE (first substantive tick): the Results embedding cache is now per session.**
+  Pivoted off display-closure conversion — the last several increments carried near-zero risk — onto the P0
+  list. The correctness half (full-array fingerprint) landed this morning; the hygiene half lands now: the
+  cache file is named `results_embeddings_cache_<session_key>.npz`, keyed by a stable hash of the session's
+  absolute path, set by `read_session` **before** the path is first requested. Previously every session
+  overwrote ONE project-wide file and a session with no cache inherited the previous one's. **Deliberately
+  keyed the FILENAME rather than moving it to the session scratch dir** (this item's own suggestion): the
+  scratch dir dies at process exit, and the cache exists so a 5–30 s fit survives to the next open of the
+  same session. Six tests; mutation-proved (collapse the key → the "B inherits A" test fails); the
+  `save_session` golden independently proves the load→save round-trip still finds it
+  (`results_emb_path: <present>`). Also fixed a docstring that claimed "session-scoped" while the path was
+  global. Suite 704→710; golden 27. Checklist: 2→3 ticked.
 
 - 2026-07-10 — **Tooling: `tools/refactor/promote.py` — the `self._x = x` inserter, correct by
   construction.** Four hand-rolled attempts each broke on a different shape: multi-line constructor (B2.21),
