@@ -91,20 +91,21 @@ significant wavenumbers with no error and no log.
 - [ ] **Enforce `RamanDataset.validate()` at the `analysis_ingest` choke-point and on session load; land the
   deferred FL re-keying by cell id.** *(M · transformative)* Raise/log-loud when X-rows ≠ n_obs ≠ len(FL);
   make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
-- [ ] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
-  `log.warning(..., exc_info=True)`; prioritize data-load, segmentation, and session-restore paths.
-  *In progress (2026-07-09):* **`session_io` is the first adopter** — all ~24 session save/load `print`
-  diagnostics now route through `raman.session` (`_log.warning`), the one genuinely-silent load swallow
-  (exclusions-log restore) is now loud, and the two optional per-field parses log at `debug`. Pattern
-  established (module-level logger via `get_logger("<area>")`; drop the `[area]` prefix; keep `bundle[
-  "skipped"]` tracking). **`targeting_window` is the second adopter** — all **43** genuinely-silent
-  `except: pass` sites are now loud: a parallel classification pass graded each by consequence, so 4
-  data/session/science swallows log at `warning` (sample-points cache not invalidated after exclude/edit;
-  restored segmentation failed to draw on load; blank-ROI rasterization fell back to whole image) and the
-  39 cosmetic ones (repaints, pen styling, dialog teardown, checkbox syncing) log at `debug` — every
-  swallow discoverable, none silent, zero added noise at the default INFO level. (`_logger`, not `_log`:
-  the builder's GUI `_log(msg, color=)` closure would shadow it.) **Remaining:** `napari_explorer` (52)
-  + `explore_window` (19) swallows; `segment_mosaic`'s prints are CLI/self-test, not the app path.
+- [x] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
+  *(2026-07-09)* **The silent-failure risk (#2) is closed: every silent `except: pass` in the app path is
+  now loud.** ~97 sites converted across all four modules — `session_io` (3 swallows + ~24 save/load
+  `print`s → `raman.session`), `targeting_window` (43 → `raman.targeting`), `napari_explorer` (40 →
+  `raman.app`), `explore_window` (11 → `raman.explore`). Each site was graded by a parallel classification
+  pass: **8 data/session/science swallows** log at `warning` (e.g. sample-points cache not invalidated
+  after exclude/edit; restored segmentation failed to draw on load; blank-ROI fell back to whole image;
+  preprocessing sensitivity-variant dropped; autobuild-before-results-snapshot), the rest (cosmetic
+  repaints / styling / dialog teardown / startup) log at `debug` — discoverable when debugging, zero noise
+  at the default INFO level. Pattern: module-level `_logger = get_logger("<area>")` (NOT `_log` — the
+  builders' GUI `_log(msg, color=)` closures would shadow it); `pass` → `_logger.<level>("...",
+  exc_info=True)`, control flow unchanged. *One documented exception:* `napari_explorer:78`
+  (`_force_utf8_stdio`) stays `pass` — it runs at import before `sys.path`/`app_logging` exist.
+  **Residual:** the remaining ~150 `print()`s are informational/CLI/progress (not error swallows) —
+  lower value; convert opportunistically as regions are touched. The #2 risk itself is closed.
 - [x] **Extract inline science out of the UI closures into pure, Qt-free functions + unit-test them.**
   *(L · high)* *(2026-07-09)* The P0-3 **risk** — cell-selection science untested inside Qt closures — is
   closed: the polygon lasso + FL-threshold split now live in a pure, tested `gating.py`
@@ -196,6 +197,10 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **P0-2 (loud failure): done.** Every silent `except: pass` in the app path is now loud
+  (~97 sites across session_io / targeting_window / napari_explorer / explore_window), graded by a
+  parallel classification pass into 8 `warning` (data/science) + the rest `debug` (cosmetic). Risk #2
+  closed. Residual: informational `print()`s (low value). `app_logging` went 1→4 adopters.
 - 2026-07-09 — **P0-3 (extract inline science): done.** Cell-selection science (polygon lasso +
   FL-threshold) extracted to a pure, tested `gating.py`; the other targets were already pure
   (clustering/PCA builders; `analysis_ingest` exclusion). Residual band-export selection tracked under B1.

@@ -22,6 +22,10 @@ the SAME dict backing ``main()``'s ``ExploreDataSource`` bridge, so that wiring 
 """
 from __future__ import annotations
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("explore")
+
 
 class ExploreWindow:
     """Builds the Explore-mode central widget. Singleton per instance: the first ``open()`` builds and
@@ -128,13 +132,13 @@ class ExploreWindow:
                 if _s[2]:
                     bf_plot.rotate(_s[2])
             except Exception:
-                pass
+                _logger.debug("applying brightfield view orientation failed", exc_info=True)
         try:
             from qtpy.QtWidgets import QGraphicsView as _QGV_ex
             bf_plot.setTransformationAnchor(
                 _QGV_ex.ViewportAnchor.AnchorViewCenter)
         except Exception:
-            pass
+            _logger.debug("setting brightfield view transformation anchor failed", exc_info=True)
         # Debounce: re-apply the orientation ONCE ~30 ms after the last resize event,
         # so a settle burst coalesces into a single apply (no shake) while a real
         # resize (heatmap colorbar toggled on/off, window resize) still re-anchors the
@@ -573,7 +577,7 @@ class ExploreWindow:
                 try:
                     laser = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
                 except Exception:
-                    pass
+                    _logger.debug("parsing laser wavelength from config; kept 532 nm default", exc_info=True)
                 wn = 1e7 * (1.0 / laser - 1.0 / x)
             else:
                 wn = x
@@ -661,7 +665,7 @@ class ExploreWindow:
                 try:
                     _cbar.setCmap(cm)        # older pyqtgraph
                 except Exception:
-                    pass
+                    _logger.debug("colorbar colormap update failed on older pyqtgraph fallback", exc_info=True)
             try:
                 _cbar.setLevels((float(_heat["vmin"]), float(_heat["vmax"])))
             except Exception as _exc:
@@ -813,7 +817,7 @@ class ExploreWindow:
                 try:
                     scat_plot.getViewBox().autoRange()
                 except Exception:
-                    pass
+                    _logger.debug("auto-ranging the scatter view in log-fl mode failed", exc_info=True)
                 return
             try:
                 ca = _hist_fit.get("count_axis")
@@ -826,7 +830,7 @@ class ExploreWindow:
                 else:
                     scat_plot.getViewBox().autoRange()
             except Exception:
-                pass
+                _logger.debug("fitting scatter/histogram axis ranges failed", exc_info=True)
 
         def _set_axis(which, key):
             _axis_state[which] = key
@@ -1785,14 +1789,14 @@ class ExploreWindow:
                     try:
                         dlg.setWindowModality(_QtEx.WindowModality.ApplicationModal)
                     except Exception:
-                        pass
+                        _logger.debug("setting the busy progress dialog modality", exc_info=True)
                     import napari_explorer as _ne_cap
                     _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
                     _build_busy["dlg"] = dlg
                 dlg.setLabelText(msg); dlg.show(); dlg.raise_()
                 _QApp.processEvents()         # paint it before the worker starts
             except Exception:
-                pass
+                _logger.debug("showing the busy/working progress dialog", exc_info=True)
 
         def _ex_hide_busy():
             try:
@@ -1801,7 +1805,7 @@ class ExploreWindow:
                     _build_busy["dlg"] = None
                     dlg.reset(); dlg.close(); dlg.deleteLater()
             except Exception:
-                pass
+                _logger.debug("hiding/closing the busy progress dialog", exc_info=True)
 
         def _build_from_band_results(sync=False):
             """Build `art` from the loaded banded multi-point results — the ACTIVE
@@ -1926,7 +1930,7 @@ class ExploreWindow:
                 try:
                     _precompute_embeddings(art.get("spectra"), art.get("ids"))
                 except Exception:
-                    pass
+                    _logger.debug("background precompute of umap/t-sne embeddings", exc_info=True)
                 # If more band data arrived mid-build, rebuild once more now.
                 if _build_busy.get("pending"):
                     _build_busy["pending"] = False
@@ -2017,7 +2021,7 @@ class ExploreWindow:
                     chk_subtract_bg.setChecked(_want_bg)
                     chk_subtract_bg.blockSignals(False)
             except Exception:
-                pass
+                _logger.debug("syncing the background-subtraction checkbox to loaded state", exc_info=True)
             if st.get("band_results") is not None:     # active source; wins over scan
                 # Composite signature includes the background-subtraction flag so a
                 # toggle (which changes the spectra, not the token) triggers a rebuild.

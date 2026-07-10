@@ -76,7 +76,7 @@ def _force_utf8_stdio():
         try:
             _stream.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError, OSError):
-            pass
+            pass  # pre-logging: _force_utf8_stdio runs before sys.path/app_logging are set up
 
 
 _force_utf8_stdio()
@@ -118,6 +118,10 @@ from crash_logging import (install_crash_logging as _install_crash_logging,
                            wrap_excepthook as _wrap_excepthook,
                            write_session_end as _write_session_end)
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("app")
+
 # Headless GUI-capture seam (test-support, see gui_capture.py). Normally None. A capture tool sets this
 # to a callable BEFORE calling main(); when set, main() builds the entire app as usual but, instead of
 # showing the window + entering napari.run(), hands the live objects to the callback and returns. Lets
@@ -140,7 +144,7 @@ def hide_in_capture(widget):
         from qtpy.QtCore import Qt as _Qt_hc
         widget.setAttribute(_Qt_hc.WA_DontShowOnScreen, True)
     except Exception:
-        pass
+        _logger.debug("flagging capture widget wa_dontshowonscreen", exc_info=True)
 
 
 def main():
@@ -149,7 +153,7 @@ def main():
     try:
         _install_crash_logging()
     except Exception:
-        pass
+        _logger.debug("installing crash logging", exc_info=True)
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/config.yaml")
     args = ap.parse_args()
@@ -174,7 +178,7 @@ def main():
             _ct_aid.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
                 "Cornell.RamanCellExplorer")
     except Exception:
-        pass
+        _logger.debug("setting windows app user model id for taskbar icon", exc_info=True)
 
     # ---- Early loading splash ------------------------------------------------
     # Show a "Loading…" window the INSTANT the app starts — before the heavy
@@ -196,7 +200,7 @@ def main():
             _SQApp.setAttribute(
                 _SQt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
         except Exception:
-            pass
+            _logger.debug("setting aa_shareopenglcontexts application attribute", exc_info=True)
         _sapp = _SQApp.instance() or _SQApp([])
         # Set the app-wide window icon NOW (before any window is shown) so the
         # splash and every later window — including napari's — inherit the custom
@@ -207,7 +211,7 @@ def main():
                 from qtpy.QtGui import QIcon as _QIcon0
                 _sapp.setWindowIcon(_QIcon0(_icon_path))
         except Exception:
-            pass
+            _logger.debug("setting app-wide splash window icon", exc_info=True)
         # Skip the VISIBLE splash under the headless GUI-capture harness (gui_capture sets
         # _CAPTURE_READY before main()). The main window is flagged WA_DontShowOnScreen, but this
         # splash is a separate top-level window that would otherwise flash on the real screen during
@@ -228,7 +232,7 @@ def main():
                 _scr = _SQApp.primaryScreen().availableGeometry()
                 _splash.move(_scr.center().x() - 280, _scr.center().y() - 120)
             except Exception:
-                pass
+                _logger.debug("centering splash on primary screen", exc_info=True)
             _splash.show()
             _sapp.processEvents()
             _t_mark("early loading splash shown")
@@ -260,7 +264,7 @@ def main():
         try:
             viewer.window._qt_window.resize(1800, 1050)
         except Exception:
-            pass
+            _logger.debug("resizing napari viewer window via fallback qt path", exc_info=True)
 
     # App identity / icon — make the taskbar + title-bar icon match the desktop
     # shortcut (raman_icon.ico) instead of the generic Python icon. On Windows
@@ -277,7 +281,7 @@ def main():
                 _ct.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
                     "Cornell.RamanCellExplorer")
             except Exception:
-                pass
+                _logger.debug("setting windows taskbar app user model id failed", exc_info=True)
         if _os_ic.path.exists(_icon_path):
             from qtpy.QtGui import QIcon as _QIcon
             from qtpy.QtWidgets import QApplication as _QApp_ic
@@ -288,7 +292,7 @@ def main():
             try:
                 viewer.window._qt_window.setWindowIcon(_ic)
             except Exception:
-                pass
+                _logger.debug("setting napari window icon failed", exc_info=True)
     except Exception as _ic_e:
         print(f"[napari_explorer] app icon not set: {_ic_e}")
 
@@ -301,7 +305,7 @@ def main():
             _splash.raise_()
             _SQApp.processEvents()
         except Exception:
-            pass
+            _logger.debug("raising/refreshing the splash screen failed", exc_info=True)
 
     _t_mark("icon + splash refreshed")
     # Force a full repaint whenever the window is re-activated or its state
@@ -347,13 +351,13 @@ def main():
                     try:
                         _sa.viewport().repaint()
                     except Exception:
-                        pass
+                        _logger.debug("repainting a scroll-area viewport failed", exc_info=True)
                 try:
                     viewer.window.qt_viewer.canvas.native.update()
                 except Exception:
-                    pass
+                    _logger.debug("updating the vispy canvas failed", exc_info=True)
             except Exception:
-                pass
+                _logger.debug("full window repaint pass failed", exc_info=True)
         _repaint_timer.timeout.connect(_full_repaint)
         _repaint_timer2.timeout.connect(_full_repaint)
 
@@ -361,7 +365,7 @@ def main():
             try:
                 _repaint_timer.start(); _repaint_timer2.start()
             except Exception:
-                pass
+                _logger.debug("starting the repaint timers failed", exc_info=True)
 
         # Window-level triggers: minimize→restore, alt-tab activate, show, AND geometry
         # changes (resize / move — the case where a monitor wake resizes/moves the window
@@ -375,7 +379,7 @@ def main():
                                      _REvent.Type.Move):
                         _kick_repaint()
                 except Exception:
-                    pass
+                    _logger.debug("repaint-on-wake event filter failed", exc_info=True)
                 return False
 
         _repaint_on_wake = _RepaintOnWake()
@@ -397,7 +401,7 @@ def main():
                         if _wh is not None and obj is _wh:
                             _kick_repaint()
                 except Exception:
-                    pass
+                    _logger.debug("repaint kick on expose/app-state-change skipped", exc_info=True)
                 return False
 
         _repaint_on_expose = _RepaintOnExpose()
@@ -416,7 +420,7 @@ def main():
                                           viewer.window._qt_window)
             _refresh_shortcut.activated.connect(_full_repaint)
         except Exception:
-            pass
+            _logger.debug("f5 full-repaint shortcut not installed", exc_info=True)
     except Exception as _exc:
         print(f"[repaint] wake filter install failed: {_exc}", flush=True)
 
@@ -649,7 +653,7 @@ def main():
                     lft.pos().y() + (vb_rect.center().y() - l_rect.center().y()),
                 )
             except Exception:
-                pass
+                _logger.debug("axis label recentering skipped", exc_info=True)
         QTimer.singleShot(0, _recenter)
 
     def _make_scree_widget(var_pct):
@@ -769,7 +773,7 @@ def main():
             try:
                 cb(_method)
             except Exception:
-                pass
+                _logger.debug("embedding overlay refresh dispatch to clustering widget skipped", exc_info=True)
     _embed_signals.done.connect(_embed_dispatch)
 
     def _precompute_embeddings(spec, ids=None):
@@ -825,7 +829,7 @@ def main():
                 try:
                     _embed_signals.done.emit(m)
                 except Exception:
-                    pass
+                    _logger.debug("embedding-done signal emit skipped", exc_info=True)
             if _embed_precompute.get("token") == my_token:
                 _embed_precompute["in_flight"] = False
 
@@ -1289,7 +1293,7 @@ def main():
             try:
                 heat_img.setColorMap(pg.colormap.get("magma"))
             except Exception:
-                pass
+                _logger.debug("heatmap fallback magma colormap not applied", exc_info=True)
             heat_img.setLevels((_hlo, _hhi))
         try:
             strip_cbar = pg.ColorBarItem(colorMap=pg.colormap.get("viridis"),
@@ -1547,7 +1551,7 @@ def main():
                     f()
                     ok.append((nm, f))
                 except Exception:
-                    pass
+                    _logger.warning("preprocessing sensitivity-analysis variant silently dropped", exc_info=True)
             return ok
 
         def _run(*_a):
@@ -1737,7 +1741,7 @@ def main():
                     cwd=_os_gs.path.dirname(_os_gs.path.abspath(__file__)),
                     stderr=_sp.DEVNULL).decode().strip() or "unknown"
             except Exception:
-                pass
+                _logger.debug("git commit provenance stamp left as unknown", exc_info=True)
             payload = {
                 "wavenumbers": np.asarray(pay["wn"]).tolist(),
                 "delta": np.asarray(res.delta).tolist(),
@@ -1941,7 +1945,7 @@ def main():
         try:
             lay.setSpacing(6)              # a little breathing room between rows/plots
         except Exception:
-            pass
+            _logger.debug("ask-tab layout spacing tweak", exc_info=True)
 
         _last = {"payload": None}
 
@@ -2405,7 +2409,7 @@ def main():
                     cwd=_os_ask.path.dirname(_os_ask.path.abspath(__file__)),
                     stderr=_sp.DEVNULL).decode().strip() or "unknown"
             except Exception:
-                pass
+                _logger.debug("git commit hash lookup for provenance record", exc_info=True)
             if pay.get("template") == "correlate":
                 payload = {
                     "template": "correlate",
@@ -2896,7 +2900,7 @@ def main():
             import sklearn.cluster        # noqa: F401
             import sklearn.metrics        # noqa: F401
         except Exception:
-            pass
+            _logger.debug("sklearn analysis import pre-warm", exc_info=True)
     try:
         _threading.Thread(target=_prewarm_analysis_imports, daemon=True).start()
     except Exception as _exc:
@@ -2970,7 +2974,7 @@ def main():
                     ctypes.byref(_val), ctypes.sizeof(_val),
                 )
             except Exception:
-                pass
+                _logger.debug("file menu square-corner styling", exc_info=True)
 
         def _prune_file_menu():
             for _act in _file_menu.actions():
@@ -2981,7 +2985,7 @@ def main():
         try:
             _file_menu.aboutToShow.connect(_prune_file_menu)
         except Exception:
-            pass
+            _logger.debug("file menu prune-on-show signal connect", exc_info=True)
     else:
         _menubar.addAction("Save Session", _menu_save_session)
         _menubar.addAction("Open Session", _menu_load_session)
@@ -3084,7 +3088,7 @@ def main():
         try:
             _explore_source.autobuild(sync=True)   # need `art` populated
         except Exception:
-            pass
+            _logger.warning("explore autobuild to populate art before results snapshot", exc_info=True)
         art = _explore_source.get_art()
         band_ab = None
         try:
@@ -3159,7 +3163,7 @@ def main():
                 _errlbl.setStyleSheet("color:#b00; padding:16px; font-size:11px;")
                 holder.layout().addWidget(_errlbl)
             except Exception:
-                pass
+                _logger.debug("results panel build-failure error label display", exc_info=True)
 
     def _results_token():
         """Signature of everything the Results view is built from — the loaded art
@@ -3209,7 +3213,7 @@ def main():
                     try:
                         holder.setUpdatesEnabled(False)
                     except Exception:
-                        pass
+                        _logger.debug("holder repaint suppression during results build", exc_info=True)
                 try:
                     _populate_results_panel()
                 finally:
@@ -3217,7 +3221,7 @@ def main():
                         try:
                             holder.setUpdatesEnabled(True)
                         except Exception:
-                            pass
+                            _logger.debug("re-enabling results holder repaint after populating panel", exc_info=True)
                     if _ro_rs:
                         _ro_rs()          # reveal the BF now the panel is ready
             QTimer.singleShot(0, _populate_then_reveal)
@@ -3302,7 +3306,7 @@ def main():
             if "layer list" in _title or "layer controls" in _title:
                 _dw.setVisible(False)
     except Exception:
-        pass
+        _logger.debug("hiding napari built-in layer list/controls docks", exc_info=True)
 
     # ========================================================================
     # LEGACY MENU CLEANUP — hide the napari built-in menus we don't use
@@ -3340,7 +3344,7 @@ def main():
             _session_acts.add(_unhide_sep)
             _session_acts.add(_unhide_act)
         except Exception:
-            pass
+            _logger.debug("registering show-hidden-menus action for session cleanup", exc_info=True)
 
     # Land on Targeting Setup at startup (instead of the default Setup view).
     try:
@@ -3357,7 +3361,7 @@ def main():
             from qtpy.QtCore import Qt as _Qt_cap
             viewer.window._qt_window.setAttribute(_Qt_cap.WA_DontShowOnScreen, True)
         except Exception:
-            pass
+            _logger.debug("setting offscreen-render attribute for headless capture", exc_info=True)
         _CAPTURE_READY({
             "viewer": viewer,
             "mode_router": _mode_router,
@@ -3386,7 +3390,7 @@ def main():
         try:
             viewer.show()
         except Exception:
-            pass
+            _logger.debug("fallback viewer show after showMaximized already failed", exc_info=True)
     # Re-assert the custom window icon AFTER the window is shown — napari can set
     # its own icon on show, which would otherwise win over the earlier assignment.
     try:
@@ -3395,12 +3399,12 @@ def main():
             from qtpy.QtGui import QIcon as _QIcon2
             viewer.window._qt_window.setWindowIcon(_QIcon2(_icon_path))
     except Exception:
-        pass
+        _logger.debug("re-asserting custom window icon after show", exc_info=True)
     if _splash is not None:
         try:
             _splash.close()
         except Exception:
-            pass
+            _logger.debug("closing startup splash screen", exc_info=True)
 
     _t_mark("window shown; entering napari event loop (STARTUP DONE)")
     # napari swapped sys.excepthook for its GUI notifier while building the
@@ -3408,7 +3412,7 @@ def main():
     try:
         _wrap_excepthook()
     except Exception:
-        pass
+        _logger.debug("re-chaining crash-log excepthook wrapper", exc_info=True)
     napari.run()
     # Clean exit: napari.run() returned normally (the user closed the window). Mark
     # it so a real crash — a "session start" with no matching "session end" — is
@@ -3416,7 +3420,7 @@ def main():
     try:
         _write_session_end()
     except Exception:
-        pass
+        _logger.debug("writing session-end marker to log", exc_info=True)
 
 
 if __name__ == "__main__":
