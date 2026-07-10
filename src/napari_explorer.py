@@ -907,7 +907,8 @@ def main():
                     sil_label.setText("scikit-learn not installed")
                     return
                 K = k_spin.value()
-                km = KMeans(n_clusters=K, random_state=42, n_init=10)
+                from analysis_seed import ANALYSIS_SEED as _seed
+                km = KMeans(n_clusters=K, random_state=_seed, n_init=10)
                 labels = km.fit_predict(coords)
                 try:
                     sil = silhouette_score(coords, labels)
@@ -1017,7 +1018,8 @@ def main():
         # Seeded for the same reason as `results_snapshot`: at these shapes sklearn's
         # `svd_solver='auto'` selects the randomized solver, which draws from the global RNG unless
         # given a `random_state`. The cluster overlay below feeds on `coords_all`.
-        pca = PCA(n_components=n_comp, random_state=42)
+        from analysis_seed import ANALYSIS_SEED as _seed
+        pca = PCA(n_components=n_comp, random_state=_seed)
         coords_all = pca.fit_transform(spec)
         var = pca.explained_variance_ratio_ * 100
         scatter = _embedding_widget(

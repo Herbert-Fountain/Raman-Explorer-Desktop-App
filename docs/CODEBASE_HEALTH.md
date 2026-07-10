@@ -332,6 +332,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Dual-review follow-up (2 of 3): the analysis seed is now one shared fact.** Every
+  stochastic estimator on the analysis path — PCA + KMeans in `results_snapshot`, UMAP + t-SNE in
+  `embedding_cache`, the live PCA + cluster-overlay KMeans in `napari_explorer` — carried its own literal
+  `random_state=42`, coordinated only by coincidence. Since `cluster_kmeans3` (exported to results.csv) is
+  KMeans on PCA coords, a future change to one literal would silently desync the exported label from the
+  on-screen clustering. New `analysis_seed.ANALYSIS_SEED` is the single source of truth; all six call sites
+  import it. Guard `test_analysis_seed.py`: AST-asserts no estimator is seeded with a bare literal, that
+  every seeding module imports the shared symbol, and that the value is 42; mutation-proved (bare literal →
+  red; value change → red). Value unchanged (42 everywhere), so the golden's `cluster_kmeans3` sha is
+  identical — output-preserving by construction. Suite 762→770; golden 27. One review finding remains (the
+  Raman+FL DataModelError-UX routing).
+
 - 2026-07-10 — **Dual-review follow-up (1 of 3): a failed session load no longer steals the live session's
   key.** `read_session` advanced `_current_session_path` to the opening session at its very top (needed so
   the injected `results_embcache_path()` names the restored cache correctly) but never rolled it back — a

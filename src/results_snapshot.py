@@ -22,11 +22,9 @@ import numpy as np
 
 from app_logging import get_logger as _get_logger
 
-_logger = _get_logger("results")
+from analysis_seed import ANALYSIS_SEED as _SEED   # shared single source of truth (see analysis_seed.py)
 
-# One seed for every stochastic estimator in the Results snapshot. KMeans already used 42; PCA's
-# randomized SVD now uses the same, so recomputing a saved session reproduces the same snapshot.
-_SEED = 42
+_logger = _get_logger("results")
 
 
 def compute_snapshot(art, band_ab=None, groups=None):

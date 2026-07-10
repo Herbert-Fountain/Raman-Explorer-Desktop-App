@@ -1501,3 +1501,30 @@ key). None is a live miscompute. Fact #3 (runtime raise unpinned) tracked.
      bare 42. Hoist one shared constant + assert-equal test.
 - The broader "read_session succeeds but the APPLY half later fails" case still advances the key (apply is
   in targeting_window, out of read_session's scope). Not in this finding; noted.
+
+## 2026-07-10 — REVIEW-FIX 2/3: one shared analysis seed (analysis_seed.ANALYSIS_SEED)
+
+**Landed:** new `src/analysis_seed.py` (`ANALYSIS_SEED = 42`); results_snapshot/embedding_cache/napari
+now import it (6 call sites). `src/test_analysis_seed.py` (8 tests). Suite 762→770; golden 27 (cluster_kmeans3
+sha unchanged). `open()` untouched.
+
+**Struggles / surprises:**
+- **Where to put the constant.** Neither pure module (results_snapshot, embedding_cache) imports the other,
+  and coupling one to the other for a seed would be arbitrary. A dedicated one-constant module is the honest
+  single-source-of-truth and avoids a cycle. Not over-engineering — the constant is load-bearing for
+  reproducibility across three modules.
+- **In-method import in napari_explorer**, matching its existing lazy-import discipline (embedding_cache and
+  results_snapshot are also imported in-method there), so startup cost is unchanged.
+- **The "no bare literal" guard is a legitimate string/AST-absence test**, not the weak presence test I
+  criticised in the FL choke-point fix: here the DEFECT is the literal's presence, so asserting its absence
+  (+ that the shared symbol is imported) directly pins the fix. Mutation-proved both directions.
+- The value-pin (`== 42`) doubles as a tripwire: changing the seed is a notebook-worthy re-labelling of every
+  cluster, not a silent tweak, so the test forces that decision to be deliberate.
+
+**Risks / left open:**
+- One dual-review finding remains: **Raman+FL DataModelError UX** — the join's validate raises on the main
+  thread after `_ex_hide_busy()` and after the `payload is Exception` red-status branch, so it escapes the
+  QueuedConnection slot (async) / logs generically (sync) instead of the clean red-status "refuse + explain".
+  Aligned-by-construction so it can't fire on real data; next increment.
+- After that finding: resume decomposition (`explore_window.open()` 2,051 L via the retargeted toolchain, or
+  `napari_explorer._build_ask_widget` 816 L).

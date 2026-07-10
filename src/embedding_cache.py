@@ -23,6 +23,8 @@ import numpy as np
 
 from app_logging import get_logger as _get_logger
 
+from analysis_seed import ANALYSIS_SEED as _SEED   # shared single source of truth (see analysis_seed.py)
+
 _logger = _get_logger("cache")
 
 
@@ -85,14 +87,15 @@ def embedding_params_str(method, n) -> str:
 def embedding_fit(method, spec):
     """Compute 2-D coords for ``method`` on ``spec``. Raises ImportError if the backing library is
     missing (caller decides how to surface it) and ValueError for an unknown method. Pure numpy
-    in/out — safe to call on a worker thread. ``random_state=42`` for reproducibility."""
+    in/out — safe to call on a worker thread. Seeded with the shared ``ANALYSIS_SEED`` for
+    reproducibility."""
     if method == "umap":
         import umap
-        return umap.UMAP(n_components=2, random_state=42).fit_transform(spec)
+        return umap.UMAP(n_components=2, random_state=_SEED).fit_transform(spec)
     if method == "tsne":
         from sklearn.manifold import TSNE
         perp = int(min(30, max(2, len(spec) - 1)))
-        return TSNE(n_components=2, random_state=42, perplexity=perp).fit_transform(spec)
+        return TSNE(n_components=2, random_state=_SEED, perplexity=perp).fit_transform(spec)
     raise ValueError(f"unknown embedding method: {method}")
 
 
