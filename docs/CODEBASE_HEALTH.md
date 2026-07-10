@@ -228,6 +228,13 @@ significant wavenumbers with no error and no log.
   `gui_golden/targeting_setup.tree.txt` is the QLabel's *constructor default*, not evidence the code ran.
   The pure fill maths has unit tests (`test_cell_fill.py`); the GUI wiring has none. Cheapest real guard: a
   small synthetic scan fixture + a `coverage` scenario, or drive `_apply_scan_from_path` on a fixture CSV.
+- [ ] **Add `data/targeting/fixtures/`: one real WITec band-result export + one real `scan.csv`.**
+  *(S · high leverage)* Blocker found 2026-07-10. `data/` contains **zero** `.csv`/`.txt` files, so three
+  verification gaps all trace to the same missing input: `_load_band_result` (parses a WITec export) and
+  `_apply_scan_from_path` (parses a scan CSV) cannot get a real-data before/after proof, and the
+  coverage / cell-fill / exclusion-overlay path is exercised by no golden because the fixture session has
+  no scan (`manifest["scan"]` is null). Two small real files would unblock all three. **Do not synthesize
+  them** — fabricated domain values would manufacture a green proof that means nothing.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -267,6 +274,17 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Blocker logged (no code change): `_load_band_result` cannot get a real-data proof.** It is
+  the top depgraph cluster and it IS science — its leaf `_set_band_results` makes a result the *active
+  merged Raman analysis source*. But it parses a raw **WITec export**, and `data/` holds zero `.csv`/`.txt`
+  files; the session bundles the already-merged npz, not the exports it came from. Driving the real button
+  on real data is therefore impossible, and synthesizing a WITec file would fabricate domain values to
+  manufacture a green proof. `_apply_scan_from_path` is blocked identically (no `scan.csv`). Recorded in
+  `docs/refactor/SESSION_LOG.md` with a resolution path; a new checklist item asks for
+  `data/targeting/fixtures/` (one WITec export + one scan CSV), which would close **three** verification
+  gaps at once. Next iteration takes the unblocked half: convert `_set_band_results` alone and prove it by
+  re-ingesting the session's own real `MergedResult`.
 
 - 2026-07-10 — **Decomposition B2.25** (Phase B): converted the manual-exclusion chain —
   `_ensure_exclusion_log`, `_append_exclusion_log`, `_toggle_cell_exclusion`. Zero widget promotions, one

@@ -771,3 +771,42 @@ suite 683 passed / 10 skipped; golden 23→25 passed.
 - **NEXT INCREMENT:** depgraph top — expect `_load_band_result` (136 L, 4 closures; loads banded Raman into
   the analysis art → science, deterministic → real before/after), then `_rebuild_landmark_table`,
   `_apply_scan_from_path`, and finally `_restore_display` (509 L / 20 closures).
+
+## 2026-07-10 — BLOCKER logged: `_load_band_result` cannot get a real-data before/after (no WITec fixture)
+
+**Not landed. Blocker recorded so the next iteration does not re-derive it.**
+
+depgraph now ranks `_load_band_result` top (25.2 yield/cost; 2 closures, 101 L). It is science: its leaf
+`_set_band_results(res)` makes `res` the **ACTIVE merged Raman analysis source** and bumps the
+`band_results_token` generation so Explore rebuilds. So by the rule "decide the proof by what the target
+WRITES", it needs a real before/after.
+
+**The blocker:** `_load_band_result(path)` parses a raw **WITec export** (`*.csv` / `*.txt`, via
+`pointlist_results.read_pointlist_result`), and **`data/` contains zero `.csv`/`.txt` files** — the session
+bundle carries the already-merged `band_results.npz`, not the raw exports it was merged from. So the real
+button cannot be driven on real data, and fabricating a WITec file would mean inventing domain values,
+which is exactly what Herb's working style forbids.
+
+`_apply_scan_from_path` (next by rank, 16.8) is blocked the same way: the fixture session has no
+`scan.csv` (`manifest["scan"]` is null) — the same reason its coverage overlay is unguarded (see the P3
+item added in B2.24).
+
+**Resolution path, in preference order:**
+1. **Ask Herb for one real WITec band-result export** (a single band's `.txt` is enough) and one `scan.csv`,
+   to live under `data/targeting/fixtures/`. Both are small, and they would unblock a real proof for
+   `_load_band_result`, `_apply_scan_from_path`, AND the coverage/cell-fill golden gap.
+2. **Split the cluster and prove the half that can be proved.** `_set_band_results` (24 L, a leaf, zero
+   promotions) can be driven with the session's OWN real `MergedResult` already in `_state["band_results"]`:
+   re-ingest it before/after and fingerprint the resulting analysis art + token. That covers the ingest into
+   analysis with real data. `_load_band_result` — the parser wrapper around it — would then land with
+   body-identity + the parser's own 25 unit tests (`test_pointlist_results.py`), and the notebook must say
+   that its WITec-parsing branch was never executed in the proof.
+3. Do NOT synthesize a WITec export to manufacture a green proof.
+
+**Chosen for the next iteration:** option 2 — convert `_set_band_results` alone as a leaf increment with a
+real before/after on the analysis ingest, and hold `_load_band_result` until either the fixture arrives or
+it lands with an explicit, honest calibration.
+
+**Also flagged for Herb:** a `data/targeting/fixtures/` directory with one WITec band export + one scan CSV
+would close three separate verification gaps at once. That is the single highest-leverage thing that could
+be added to this repo's test data.
