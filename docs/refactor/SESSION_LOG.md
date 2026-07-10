@@ -225,3 +225,35 @@ changed — `src/targeting_window.py` is byte-identical to the previous commit.
   remaining big ones: `_restore_display` (650L/25 closures), `_load_band_result` (373L), `_save_session`
   (324L/29 promotions — should delegate to `session_io`), `_toggle_cell_exclusion` (271L),
   `_on_segment_nuclei` (266L).
+
+## 2026-07-10 — AUDIT (no code): is a saved session self-contained? (Herb's question)
+
+**Landed:** roadmap items only — three findings recorded in `docs/CODEBASE_HEALTH.md`, one promoted to P0.
+No production code touched.
+
+**Findings, from the REAL `Save_Session_21_Date_7_7_26.zip` (1.65 GB), not from memory:**
+- **The data IS self-contained.** `bright_field.tif` (395 MB), `fluorescence.tif` (1.19 GB),
+  `band_results.npz` (60 MB — the acquired Raman: per-cell means AND per-point sub-spectra), labels, both
+  nucleus masks, point list, scan, FL gates, polygons, blanks, exclusions log. Every artifact SHA-256'd in
+  the manifest. Scanned every manifest string for machine-specific paths: **none** (`output_csv` is
+  repo-relative). Sessions are portable.
+- **P0 — the embedding cache is shared across sessions and weakly keyed.** `read_session` writes the bundled
+  `results_embeddings.npz` to ONE project-wide file (`processed_dir/results_embeddings_cache.npz`,
+  `session_io.py:503`); a session with no cache leaves the PREVIOUS session's file in place. The key uses
+  `data_fingerprint = md5(shape + spec.tobytes()[:512])` = the first 128 wavenumbers of cell 0. Re-merge a
+  banded acquisition with band 1 unchanged → same shape, same leading bytes, same key → Results serves a
+  UMAP built from different spectra. **This is the only finding that can put wrong numbers on a figure.**
+- The exclusions audit log lives at `%TEMP%/raman_explorer_exclusions_log_<pid>.csv`, outside the session,
+  never deleted — same family as the extract leak fixed today.
+- Provenance gap: manifest has `app`/`created`/`schema_version` but no app version, git commit, or the
+  preprocessing params behind the bundled `band_results.npz`. Matters for the methods section.
+
+**The architectural conclusion:** BF/FL are `STORED` (uncompressed) inside a zip, and a zip cannot be read
+in place. So opening a session extracts ~1.6 GB to decode, and saving reads it back to re-embed. The scratch
+dir, the `delete=False` extracts, their lifetime rules, and the re-read-on-save coupling are all downstream
+of that container choice — the P3 AnnData/zarr migration would delete the entire category. Noted on that
+item. What the current writer gets RIGHT and must be preserved: copy-forward by content hash, `STORED` for
+already-compressed binaries, verified `.tmp` + atomic replace.
+
+**Risks / left open:** all four items are recorded, none implemented — out of scope for this loop
+(refactor + guard + review, no features). The P0 cache bug should be taken before any new Results work.

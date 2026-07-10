@@ -91,6 +91,16 @@ significant wavenumbers with no error and no log.
 - [ ] **Enforce `RamanDataset.validate()` at the `analysis_ingest` choke-point and on session load; land the
   deferred FL re-keying by cell id.** *(M · transformative)* Raise/log-loud when X-rows ≠ n_obs ≠ len(FL);
   make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
+- [ ] **Session-scope the Results embedding cache, and fingerprint the full spectra array.** *(S · high)*
+  **A cross-session staleness bug that can put wrong numbers on a figure.** `read_session` writes the
+  bundled `results_embeddings.npz` into ONE project-wide file (`processed_dir/results_embeddings_cache.npz`,
+  `session_io.py:503`); if the session being opened has no cache, the *previous* session's file simply stays
+  there. Whether that bites is decided by `embedding_cache.data_fingerprint`, which is
+  `md5(shape + spec.tobytes()[:512])` — the first 128 wavenumbers of the first cell. Re-merge a banded
+  acquisition where band 1 is unchanged and later bands are not: same shape, same leading bytes, same key →
+  the Results tab serves a UMAP computed from **different spectra**. Fix: key the cache by session (or store
+  it in the session scratch dir) *and* hash the whole array. Supersedes the P3 fingerprint item below for the
+  correctness half. *(Found 2026-07-10 auditing session self-containment.)*
 - [x] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
   *(2026-07-09)* **The silent-failure risk (#2) is closed: every silent `except: pass` in the app path is
   now loud.** ~97 sites converted across all four modules — `session_io` (3 swallows + ~24 save/load
@@ -140,6 +150,14 @@ significant wavenumbers with no error and no log.
   backed-mode.** *(XL · transformative)* `X`=preprocessed, `layers['raw']`, `var`=wavenumbers,
   `obs`=ids/xs/ys/area/gate, `obsm['X_umap','X_pca']`, `uns`=provenance. Keep `from_art`/`as_art` as the
   adapter during migration. Then 10× cells is a backing-store swap, not a rewrite.
+  **This is also the real answer to the session-format question** (2026-07-10 audit): a zip cannot be read
+  in place, so opening the 1.65 GB session means extracting ~1.6 GB to disk to decode, and saving means
+  reading it all back to re-embed the original bytes. The scratch-directory machinery, the `delete=False`
+  extracts and their lifetime rules, and the re-read-on-save coupling are ALL consequences of that one
+  container choice. A chunked mmap-able store deletes the whole category: mmap the BF instead of extracting
+  it, open a session without decoding a 1.19 GB FL stack nobody looked at, real incremental writes. Preserve
+  what the current writer gets right — copy-forward by content hash, `STORED` for already-compressed
+  binaries, verified `.tmp` + atomic replace so a bad save cannot destroy the previous session.
 - [ ] **Store per-point spectra as one contiguous `(P, n_wn)` float32 array + an int row→cell index
   (CSR-style), with a thin dict-view accessor for legacy call sites.** *(L · high)*
 - [ ] **Parallelize the per-row arPLS baseline/despike with joblib (already a dependency); vectorize the
@@ -156,7 +174,16 @@ significant wavenumbers with no error and no log.
   objects per capability; make absent producers raise/log instead of silently no-op.** *(L · medium)*
 - [ ] **Fingerprint the full spectra array (not shape + first 512 bytes) in `embedding_cache`; evict stale
   fingerprints; add a landmark/subsample path for UMAP/t-SNE + scatter decimation above ~50k points.**
-  *(M · medium)*
+  *(M · medium)* — the *correctness* half of this is promoted to P0 (the cache is shared across sessions,
+  so a weak fingerprint is a stale-figure bug, not just an imprecision). What remains here is the
+  perf/scale half: eviction + landmark subsampling + scatter decimation.
+- [ ] **Move the exclusions audit log into the session scratch dir.** *(S · low)* It currently lives at
+  `%TEMP%/raman_explorer_exclusions_log_<pid>.csv` — outside the session, per-process, never deleted (the
+  same family as the 337 GB extract leak fixed 2026-07-10). It should die with the session that owns it.
+- [ ] **Record provenance in the session manifest: app version / git commit, and the preprocessing params
+  that produced the bundled `band_results.npz`.** *(S · high for the paper)* The manifest today has `app`,
+  `created`, `schema_version` — nothing that says *which build* and *which preprocessing* produced the
+  spectra in the bundle. This is the gap that matters when writing the methods section.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
