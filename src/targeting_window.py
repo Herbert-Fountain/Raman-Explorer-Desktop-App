@@ -221,6 +221,178 @@ class TargetingWindow:
         self._state["acquired_points_disp"] = out
         return out
 
+    def _confirm_band_recompute(self):
+        """If mid-run export/collection tracking exists, WARN before a recompute
+        that could renumber the bands and clear it. Returns True to proceed. No
+        prompt on a first/fresh compute (nothing to lose)."""
+        _exp = self._state.get("bands_exported") or set()
+        _col = self._state.get("bands_collected") or set()
+        if not (_exp or _col or (self._state.get("band_npts") or {})):
+            return True
+        from qtpy.QtWidgets import QMessageBox as _QMB
+        _r = _QMB.question(
+            None, "Recompute focal bands?",
+            f"You have {len(_exp)} exported and {len(_col)} collected band(s) "
+            "tracked for this acquisition.\n\nRecomputing the bands (which a "
+            "tolerance / gate / exclusion change triggers) can RENUMBER them and "
+            "clear that per-band export / collection / points-per-cell tracking. "
+            "What is cleared is recorded to the band audit trail (saved with the "
+            "session) either way.\n\nContinue and recompute?",
+            _QMB.StandardButton.Yes | _QMB.StandardButton.Cancel,
+            _QMB.StandardButton.Cancel)
+        return _r == _QMB.StandardButton.Yes
+
+    def _acq_cells_and_bands(self):
+        """(total_cells, bands) where bands = [(index, set_z_um, n_cells)] from
+        the current band plan; or (n_included_cells, None) if no plan yet."""
+        bp = self._state.get("band_plan")
+        if bp is not None:
+            band_cells = bp.get("band_cells") or {}
+            zmap = {}
+            try:
+                zmap = {int(_b.index): float(_b.set_z_um)
+                        for _b in bp["plan"].bands}
+            except Exception:
+                _logger.debug("band set-z map parse for acquisition estimate skipped", exc_info=True)
+            bands = [(int(_bi), zmap.get(int(_bi), float("nan")), len(_cids))
+                     for _bi, _cids in band_cells.items()]
+            total = sum(len(_cids) for _cids in band_cells.values())
+            return total, bands
+        inc = [c for c in (self._state.get("mosaic_cells") or [])
+               if not c.get("excluded")]
+        return len(inc), None
+
+    def _fl_name_for_index(self, idx):
+        """Current display NAME for FL channel plane ``idx`` — widget text, else the persisted
+        channel_names map, else the ``ch{idx}`` fallback. The stable KEY is ``_flc.cid(idx)``;
+        the name is display-only (axis labels, dialog titles, export target names)."""
+        for _ch in (self._state.get("fl") or {}).get("channels", []):
+            if _ch.get("index") == idx:
+                _nm = _ch["name_w"].text().strip()
+                if _nm:
+                    return _nm
+                break
+        _names = (self._state.get("fl") or {}).get("channel_names") or []
+        if 0 <= idx < len(_names) and str(_names[idx]).strip():
+            return str(_names[idx]).strip()
+        return f"ch{idx}"
+
+    def _ensure_band_field(self):
+        """Evaluate the coarse band-index field ONCE per plan and cache it in
+        _state['band_field']. The surface eval is the only expensive part;
+        recolouring on click/collect reuses this cache so it stays snappy."""
+        fld = self._state.get("band_field")
+        if fld is not None:
+            return fld
+        import numpy as _np_bo
+        import focal_bands as _fbx
+        from registration import apply_similarity as _apsim
+        bp = self._state.get("band_plan")
+        bf = self._state.get("bf_img")
+        if bp is None or bf is None:
+            return None
+        H, W = int(bf.shape[0]), int(bf.shape[1])
+        G = 400
+        mx, my = _np_bo.meshgrid(_np_bo.linspace(0, W - 1, G),
+                                 _np_bo.linspace(0, H - 1, G))
+        # image (col=x, row=y) -> stage via the same calibration the export uses
+        stg = _apsim(bp["transform"],
+                     _np_bo.column_stack([mx.ravel(), my.ravel()]))
+        idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
+                                         bp["z0_um"], bp["n_raw_bins"])
+        fld = {"idx": idx, "inh": inh, "G": int(G), "W": W, "H": H}
+        self._state["band_field"] = fld
+        return fld
+
+    def _hide_loading(self):
+        # Fully DISMISS and DESTROY the dialog rather than just hide()-ing it.
+        # A reused QProgressDialog that is only hidden keeps its internal
+        # force-show timer/state alive and can briefly re-appear when the
+        # window is re-activated (e.g. after the monitor sleeps or you switch
+        # back to the app) — the _RepaintOnWake filter's activate/show repaint
+        # is enough to make a stale hidden dialog flash. reset() is its proper
+        # dismissal; deleteLater() ensures no lingering hidden modal window.
+        try:
+            dlg = self._state.get("_load_dlg")
+            if dlg is not None:
+                self._state["_load_dlg"] = None
+                dlg.reset()
+                dlg.close()
+                dlg.deleteLater()
+        except Exception:
+            _logger.debug("load dialog dismissal and destruction failed", exc_info=True)
+
+    def _recompute_spatial_gates(self):
+        """Re-derive each cell's exclusion from the saved gate sources so they
+        COMPOSE correctly and are auditable. Precedence: a manual click-exclude
+        is preserved; otherwise a cell is excluded if it is inside any EXCLUDE
+        polygon, or (when any INCLUDE polygon exists) it is outside all of them.
+        Idempotent — clearing one gate never wrongly re-includes a cell that is
+        still gated out by another. Called after every gate change / re-segment."""
+        cells = self._state.get("mosaic_cells") or []
+        if not cells:
+            return
+        import fl_channels as _flcg
+        region_polys = self._state.get("region_polys") or []
+        include_polys = self._state.get("include_polys") or []
+        region_ids = set()
+        for p in region_polys:
+            region_ids |= _flcg.cells_in_polygon(cells, p)
+        include_ids = None
+        if include_polys:
+            include_ids = set()
+            for p in include_polys:
+                include_ids |= _flcg.cells_in_polygon(cells, p)
+        for c in cells:
+            if c.get("excl_reason") in ("manual", "no_nucleus"):
+                continue          # manual + no-nucleus excludes win + persist
+            cid = c.get("id")
+            if cid in region_ids:
+                c["excluded"] = True; c["excl_reason"] = "region"
+            elif include_ids is not None and cid not in include_ids:
+                c["excluded"] = True; c["excl_reason"] = "outside_include"
+            else:
+                c["excluded"] = False; c.pop("excl_reason", None)
+
+    def _ensure_blank_labels(self):
+        """Return the label mask, reconstructing it from the cell outlines (and
+        caching it) when the single-tiff segmentation left _state['labels']
+        unset. Used by auto-pick + the place-blank cell-safety check."""
+        labels = self._state.get("labels")
+        if (labels is None and self._state.get("mosaic_cells")
+                and self._state.get("bf_img") is not None):
+            try:
+                from fl_channels import outlines_to_labels as _o2l
+                labels = _o2l(self._state["mosaic_cells"],
+                              self._state["bf_img"].shape[:2])
+                self._state["labels"] = labels
+            except Exception as _le:
+                print(f"[blanks] mask reconstruction failed: {_le}", flush=True)
+                labels = None
+        return labels
+
+    def _build_blank_targets(self, cal_transform):
+        """Convert the PLACED blank pixel positions (_state['blank_px'], hand-
+        picked or auto-picked in Targeting Setup) to stage-coordinate
+        TargetPoints for the export — no recompute. Sets _state['_blank_diag']."""
+        bpx = self._state.get("blank_px") or []
+        if not bpx:
+            self._state["_blank_diag"] = "no blanks placed"
+            return []
+        try:
+            import targeting as _tg
+            fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+            targets, _ids_t, _seq_t = _tg.build_blank_targets(
+                bpx, cal_transform, fac,
+                self._state.get("blank_ids") or [], int(self._state.get("blank_seq", 0)))
+            self._state["blank_ids"] = _ids_t; self._state["blank_seq"] = _seq_t
+            self._state["_blank_diag"] = f"{len(bpx)} blanks"
+            return targets
+        except Exception as _be:
+            import traceback as _tb; _tb.print_exc()
+            self._state["_blank_diag"] = f"blank error: {_be}"
+            return []
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -898,34 +1070,13 @@ class TargetingWindow:
             from qtpy.QtCore import QTimer as _QTz
             _QTz.singleShot(0, _refresh_band_list)
 
-        def _confirm_band_recompute():
-            """If mid-run export/collection tracking exists, WARN before a recompute
-            that could renumber the bands and clear it. Returns True to proceed. No
-            prompt on a first/fresh compute (nothing to lose)."""
-            _exp = _state.get("bands_exported") or set()
-            _col = _state.get("bands_collected") or set()
-            if not (_exp or _col or (_state.get("band_npts") or {})):
-                return True
-            from qtpy.QtWidgets import QMessageBox as _QMB
-            _r = _QMB.question(
-                None, "Recompute focal bands?",
-                f"You have {len(_exp)} exported and {len(_col)} collected band(s) "
-                "tracked for this acquisition.\n\nRecomputing the bands (which a "
-                "tolerance / gate / exclusion change triggers) can RENUMBER them and "
-                "clear that per-band export / collection / points-per-cell tracking. "
-                "What is cleared is recorded to the band audit trail (saved with the "
-                "session) either way.\n\nContinue and recompute?",
-                _QMB.StandardButton.Yes | _QMB.StandardButton.Cancel,
-                _QMB.StandardButton.Cancel)
-            return _r == _QMB.StandardButton.Yes
-
         def _on_compute_bands():
             # Synchronous busy indicator (same _show_loading/_hide_loading pattern
             # the sample-points preview uses): fitting the surface + evaluating it
             # on the overlay grid takes a beat, and the follow-up touches Qt widgets
             # (overlay setImage, band list), so we keep it on the main thread with
             # the modal dialog rather than a worker thread.
-            if not _confirm_band_recompute():
+            if not self._confirm_band_recompute():
                 # Cancelled → revert the tolerance spinner to the active plan's value
                 # so the spinner and the (unchanged) plan stay consistent.
                 _bp0 = _state.get("band_plan")
@@ -944,7 +1095,7 @@ class TargetingWindow:
                 if chk_preview_pts.isChecked():   # re-scope preview to new bands
                     _update_sample_preview()
             finally:
-                _hide_loading()
+                self._hide_loading()
         btn_compute_bands.clicked.connect(_on_compute_bands)
 
         def _on_show_bands_toggled(*_a):
@@ -955,7 +1106,7 @@ class TargetingWindow:
             try:
                 _refresh_band_overlay()
             finally:
-                _hide_loading()
+                self._hide_loading()
         chk_show_bands.toggled.connect(_on_show_bands_toggled)
 
         def _on_tol_changed(*_a):
@@ -1809,7 +1960,7 @@ class TargetingWindow:
                     _sample_pts_item.setData(_xs, _ys, brush=_brs)
                 finally:
                     try:
-                        _hide_loading()
+                        self._hide_loading()
                     except Exception:
                         _logger.debug("loading indicator hide skipped", exc_info=True)
             except Exception as _e:
@@ -1933,33 +2084,13 @@ class TargetingWindow:
         lbl_acq_note.setStyleSheet("color: gray; font-size: 11px;")
         grp_acq_l.addWidget(lbl_acq_note)
 
-        def _acq_cells_and_bands():
-            """(total_cells, bands) where bands = [(index, set_z_um, n_cells)] from
-            the current band plan; or (n_included_cells, None) if no plan yet."""
-            bp = _state.get("band_plan")
-            if bp is not None:
-                band_cells = bp.get("band_cells") or {}
-                zmap = {}
-                try:
-                    zmap = {int(_b.index): float(_b.set_z_um)
-                            for _b in bp["plan"].bands}
-                except Exception:
-                    _logger.debug("band set-z map parse for acquisition estimate skipped", exc_info=True)
-                bands = [(int(_bi), zmap.get(int(_bi), float("nan")), len(_cids))
-                         for _bi, _cids in band_cells.items()]
-                total = sum(len(_cids) for _cids in band_cells.values())
-                return total, bands
-            inc = [c for c in (_state.get("mosaic_cells") or [])
-                   if not c.get("excluded")]
-            return len(inc), None
-
         def _update_acq_estimate(*_a):
             try:
                 import acquisition_time as _at
                 integ = float(integration_spin.value())
                 accum = int(accum_spin.value())
                 ppc = int(pts_per_cell_spin.value())
-                total_cells, bands = _acq_cells_and_bands()
+                total_cells, bands = self._acq_cells_and_bands()
                 tbl_acq_bands.setRowCount(0)
                 tbl_acq_sens.setRowCount(0)
                 if integ <= 0:
@@ -2277,7 +2408,7 @@ class TargetingWindow:
                 # `res` is the full-res probability map. Two-pass: threshold 0.5,
                 # then recover missed cells at a relaxed 0.3 within their footprint.
                 _prob = res
-                _labels = _ensure_blank_labels()
+                _labels = self._ensure_blank_labels()
                 _cells = _state.get("mosaic_cells") or []
                 _cids = [int(c["id"]) for c in _cells if c.get("id") is not None]
                 if _labels is not None and _cids:
@@ -2601,7 +2732,7 @@ class TargetingWindow:
             _show_loading(f"Loading {_os.path.basename(str(path))} …")
             def _on_done(res):
                 _state["_fl_loading"] = False
-                _hide_loading()
+                self._hide_loading()
                 if isinstance(res, Exception):
                     _log(f"FL rejected: {res}", color="red")
                     return
@@ -2640,7 +2771,7 @@ class TargetingWindow:
             _show_loading("Rotating fluorescence 90° …")
             def _on_done(res):
                 _state["_fl_rotating"] = False
-                _hide_loading()
+                self._hide_loading()
                 if isinstance(res, Exception):
                     _log(f"Rotate rejected: {res}", color="red")
                     return
@@ -2668,21 +2799,6 @@ class TargetingWindow:
                 lbl_readouts.setText("readouts not computed yet")
                 lbl_readouts.setStyleSheet("color: gray;")
 
-        def _fl_name_for_index(idx):
-            """Current display NAME for FL channel plane ``idx`` — widget text, else the persisted
-            channel_names map, else the ``ch{idx}`` fallback. The stable KEY is ``_flc.cid(idx)``;
-            the name is display-only (axis labels, dialog titles, export target names)."""
-            for _ch in (_state.get("fl") or {}).get("channels", []):
-                if _ch.get("index") == idx:
-                    _nm = _ch["name_w"].text().strip()
-                    if _nm:
-                        return _nm
-                    break
-            _names = (_state.get("fl") or {}).get("channel_names") or []
-            if 0 <= idx < len(_names) and str(_names[idx]).strip():
-                return str(_names[idx]).strip()
-            return f"ch{idx}"
-
         def _fl_cid_to_name():
             """``{cid: current display name}`` for every FL channel plane. The id->name map that
             keeps art['fl'], Explore axis labels and export target names name-based on top of
@@ -2691,7 +2807,7 @@ class TargetingWindow:
             _chs = (_state.get("fl") or {}).get("channels", [])
             if _chs:
                 for _ch in _chs:
-                    out[_flc.cid(_ch["index"])] = _fl_name_for_index(_ch["index"])
+                    out[_flc.cid(_ch["index"])] = self._fl_name_for_index(_ch["index"])
             else:
                 for _i, _nm in enumerate((_state.get("fl") or {}).get("channel_names") or []):
                     out[_flc.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
@@ -2762,7 +2878,7 @@ class TargetingWindow:
                 _log(f"ERROR computing readouts: {_exc}", color="red")
             finally:
                 _state["_readouts_running"] = False
-                _hide_loading()
+                self._hide_loading()
             _refresh_readouts_indicator()
 
         def _open_gate_dialog(ch_index):
@@ -2775,7 +2891,7 @@ class TargetingWindow:
             from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
                                         QCheckBox as _QCB)
             _cid = _flc.cid(ch_index)
-            ch_name = _fl_name_for_index(ch_index)
+            ch_name = self._fl_name_for_index(ch_index)
             cells = _state.get("mosaic_cells") or []
             vals = [c["fl"][_cid] for c in cells
                     if c.get("fl") and c["fl"].get(_cid) is not None
@@ -3650,24 +3766,6 @@ class TargetingWindow:
             except Exception as _e:
                 print(f"[loading] indicator skipped: {_e}", flush=True)
 
-        def _hide_loading():
-            # Fully DISMISS and DESTROY the dialog rather than just hide()-ing it.
-            # A reused QProgressDialog that is only hidden keeps its internal
-            # force-show timer/state alive and can briefly re-appear when the
-            # window is re-activated (e.g. after the monitor sleeps or you switch
-            # back to the app) — the _RepaintOnWake filter's activate/show repaint
-            # is enough to make a stale hidden dialog flash. reset() is its proper
-            # dismissal; deleteLater() ensures no lingering hidden modal window.
-            try:
-                dlg = _state.get("_load_dlg")
-                if dlg is not None:
-                    _state["_load_dlg"] = None
-                    dlg.reset()
-                    dlg.close()
-                    dlg.deleteLater()
-            except Exception:
-                _logger.debug("load dialog dismissal and destruction failed", exc_info=True)
-
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
         def _read_bf_arrays(path):
             """Heavy, Qt-free half of a BF load: read the file, make a float32
@@ -3798,7 +3896,7 @@ class TargetingWindow:
             _show_loading(f"Loading {_os.path.basename(path)} …")
             def _on_done(res):
                 _state["_bf_loading"] = False
-                _hide_loading()
+                self._hide_loading()
                 if isinstance(res, Exception):
                     _log(f"ERROR loading BF: {res}", color="red")
                     return
@@ -4235,38 +4333,6 @@ class TargetingWindow:
             except Exception as _e:
                 _log(f"[audit] could not write region log: {_e}", color="red")
 
-        def _recompute_spatial_gates():
-            """Re-derive each cell's exclusion from the saved gate sources so they
-            COMPOSE correctly and are auditable. Precedence: a manual click-exclude
-            is preserved; otherwise a cell is excluded if it is inside any EXCLUDE
-            polygon, or (when any INCLUDE polygon exists) it is outside all of them.
-            Idempotent — clearing one gate never wrongly re-includes a cell that is
-            still gated out by another. Called after every gate change / re-segment."""
-            cells = _state.get("mosaic_cells") or []
-            if not cells:
-                return
-            import fl_channels as _flcg
-            region_polys = _state.get("region_polys") or []
-            include_polys = _state.get("include_polys") or []
-            region_ids = set()
-            for p in region_polys:
-                region_ids |= _flcg.cells_in_polygon(cells, p)
-            include_ids = None
-            if include_polys:
-                include_ids = set()
-                for p in include_polys:
-                    include_ids |= _flcg.cells_in_polygon(cells, p)
-            for c in cells:
-                if c.get("excl_reason") in ("manual", "no_nucleus"):
-                    continue          # manual + no-nucleus excludes win + persist
-                cid = c.get("id")
-                if cid in region_ids:
-                    c["excluded"] = True; c["excl_reason"] = "region"
-                elif include_ids is not None and cid not in include_ids:
-                    c["excluded"] = True; c["excl_reason"] = "outside_include"
-                else:
-                    c["excluded"] = False; c.pop("excl_reason", None)
-
         def _toggle_cell_exclusion(x, y):
             """Toggle the excluded flag of the cell at (x, y) in full-res px.
             Prefers the cell whose outline polygon contains the click; falls back
@@ -4306,7 +4372,7 @@ class TargetingWindow:
                 action = "excluded"
             # A restore may leave the cell still gated out by a region/include
             # polygon — recompute so composition stays correct.
-            _recompute_spatial_gates()
+            self._recompute_spatial_gates()
             # Keep the audit trail truthful: if a "restore" left the cell still gated
             # out (region/include polygon), don't claim it was fully restored.
             if action == "restored" and target.get("excluded"):
@@ -4374,7 +4440,7 @@ class TargetingWindow:
                      "(then double-click to close).")
                 return
             _state.setdefault("region_polys", []).append(verts)
-            _recompute_spatial_gates()
+            self._recompute_spatial_gates()
             _redraw_region_polys()
             _show_mosaic_cells()
             _append_region_log("exclude_region_added", verts)
@@ -4386,7 +4452,7 @@ class TargetingWindow:
 
         def _clear_region_polys():
             _state["region_polys"] = []
-            _recompute_spatial_gates()
+            self._recompute_spatial_gates()
             _region_inprog["verts"] = []
             _redraw_region_inprog()
             _redraw_region_polys()
@@ -4424,7 +4490,7 @@ class TargetingWindow:
                      "(then double-click to close).")
                 return
             _state.setdefault("include_polys", []).append(verts)
-            _recompute_spatial_gates()
+            self._recompute_spatial_gates()
             _redraw_include_polys()
             _show_mosaic_cells()
             _append_region_log("include_region_added", verts)
@@ -4436,7 +4502,7 @@ class TargetingWindow:
 
         def _clear_include_polys():
             _state["include_polys"] = []
-            _recompute_spatial_gates()
+            self._recompute_spatial_gates()
             _region_inprog["verts"] = []
             _redraw_region_inprog()
             _redraw_include_polys()
@@ -4546,7 +4612,7 @@ class TargetingWindow:
                 self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
                 # New cell IDs → manual excludes are gone, but the spatial gates
                 # (include/exclude polygons) still apply; re-derive them.
-                _recompute_spatial_gates()
+                self._recompute_spatial_gates()
                 _show_mosaic_cells()
                 _refresh_readouts_indicator()   # new cells → readouts now stale
                 _log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
@@ -4813,7 +4879,7 @@ class TargetingWindow:
                     _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
 
                     from targeting import _interleave_cells_and_blanks as _intl_r
-                    _blanks_run = _build_blank_targets(cal.transform)
+                    _blanks_run = self._build_blank_targets(cal.transform)
 
                     def _export_group(cells_subset, path, prefix):
                         if not cells_subset:
@@ -5408,7 +5474,7 @@ class TargetingWindow:
             _show_loading(f"Saving {_os.path.basename(path)} …")
             def _on_done(res):
                 _state["_saving"] = False
-                _hide_loading()
+                self._hide_loading()
                 if isinstance(res, Exception):
                     _log(f"ERROR saving session: {res}", color="red")
                     return
@@ -5588,7 +5654,7 @@ class TargetingWindow:
             # Re-derive exclusions from the restored polygons (manual excludes come
             # back via the per-cell excl_reason in mosaic_cells.csv and are kept).
             try:
-                _recompute_spatial_gates()
+                self._recompute_spatial_gates()
                 _show_mosaic_cells()
             except Exception as _rge:
                 print(f"[session] gate recompute skipped: {_rge}", flush=True)
@@ -5931,7 +5997,7 @@ class TargetingWindow:
             _show_loading(f"Opening {_os.path.basename(path)} …")
             def _on_done(res):
                 _state["_restoring"] = False
-                _hide_loading()
+                self._hide_loading()
                 if isinstance(res, Exception):
                     _log(f"ERROR loading session: {res}", color="red")
                     return
@@ -5967,23 +6033,6 @@ class TargetingWindow:
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             _ts_blanks.setData([x / fac for x, y in bpx],
                                [y / fac for x, y in bpx])
-
-        def _ensure_blank_labels():
-            """Return the label mask, reconstructing it from the cell outlines (and
-            caching it) when the single-tiff segmentation left _state['labels']
-            unset. Used by auto-pick + the place-blank cell-safety check."""
-            labels = _state.get("labels")
-            if (labels is None and _state.get("mosaic_cells")
-                    and _state.get("bf_img") is not None):
-                try:
-                    from fl_channels import outlines_to_labels as _o2l
-                    labels = _o2l(_state["mosaic_cells"],
-                                  _state["bf_img"].shape[:2])
-                    _state["labels"] = labels
-                except Exception as _le:
-                    print(f"[blanks] mask reconstruction failed: {_le}", flush=True)
-                    labels = None
-            return labels
 
         def _blank_roi(shape):
             """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
@@ -6052,7 +6101,7 @@ class TargetingWindow:
             _log(f"Blank {len(bpx)}/{n_target} placed.")
 
         def _auto_pick_blanks():
-            labels = _ensure_blank_labels()
+            labels = self._ensure_blank_labels()
             if labels is None:
                 _log("Segment cells first, then auto-pick blanks.", color="red")
                 return
@@ -6083,28 +6132,6 @@ class TargetingWindow:
         btn_clear_blanks.clicked.connect(_clear_blanks)
         blank_spin.valueChanged.connect(lambda _=None: _update_blank_count_label())
         _update_blank_count_label()
-
-        def _build_blank_targets(cal_transform):
-            """Convert the PLACED blank pixel positions (_state['blank_px'], hand-
-            picked or auto-picked in Targeting Setup) to stage-coordinate
-            TargetPoints for the export — no recompute. Sets _state['_blank_diag']."""
-            bpx = _state.get("blank_px") or []
-            if not bpx:
-                _state["_blank_diag"] = "no blanks placed"
-                return []
-            try:
-                import targeting as _tg
-                fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-                targets, _ids_t, _seq_t = _tg.build_blank_targets(
-                    bpx, cal_transform, fac,
-                    _state.get("blank_ids") or [], int(_state.get("blank_seq", 0)))
-                _state["blank_ids"] = _ids_t; _state["blank_seq"] = _seq_t
-                _state["_blank_diag"] = f"{len(bpx)} blanks"
-                return targets
-            except Exception as _be:
-                import traceback as _tb; _tb.print_exc()
-                _state["_blank_diag"] = f"blank error: {_be}"
-                return []
 
         def _export_gated_targets():
             """Calibrate (corners + stage coords) and export the gated cells to
@@ -6168,7 +6195,7 @@ class TargetingWindow:
             if not cells:
                 return "ERROR: all cells are excluded — nothing to export."
             from targeting import _interleave_cells_and_blanks as _interleave
-            _blanks = _build_blank_targets(cal2.transform)
+            _blanks = self._build_blank_targets(cal2.transform)
 
             # Sample points per cell (default 1 = the classic centroid-only export;
             # >1 places deliberate points inside each cell for spatial/gradient
@@ -6314,33 +6341,6 @@ class TargetingWindow:
             [200, 180, 0], [120, 120, 120],
         ], dtype=_np.uint8)
 
-        def _ensure_band_field():
-            """Evaluate the coarse band-index field ONCE per plan and cache it in
-            _state['band_field']. The surface eval is the only expensive part;
-            recolouring on click/collect reuses this cache so it stays snappy."""
-            fld = _state.get("band_field")
-            if fld is not None:
-                return fld
-            import numpy as _np_bo
-            import focal_bands as _fbx
-            from registration import apply_similarity as _apsim
-            bp = _state.get("band_plan")
-            bf = _state.get("bf_img")
-            if bp is None or bf is None:
-                return None
-            H, W = int(bf.shape[0]), int(bf.shape[1])
-            G = 400
-            mx, my = _np_bo.meshgrid(_np_bo.linspace(0, W - 1, G),
-                                     _np_bo.linspace(0, H - 1, G))
-            # image (col=x, row=y) -> stage via the same calibration the export uses
-            stg = _apsim(bp["transform"],
-                         _np_bo.column_stack([mx.ravel(), my.ravel()]))
-            idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
-                                             bp["z0_um"], bp["n_raw_bins"])
-            fld = {"idx": idx, "inh": inh, "G": int(G), "W": W, "H": H}
-            _state["band_field"] = fld
-            return fld
-
         def _ensure_band_fill():
             """Build + cache the smoothed two-blue band FILL (dark = even band,
             light = odd; collected bands greyed). This does the expensive bilinear
@@ -6351,7 +6351,7 @@ class TargetingWindow:
                 return cached
             import numpy as _np_bo
             from scipy.ndimage import zoom as _zoom
-            fld = _ensure_band_field()
+            fld = self._ensure_band_field()
             bp = _state.get("band_plan")
             if fld is None or bp is None:
                 return None
@@ -6505,7 +6505,7 @@ class TargetingWindow:
         def _nucleus_cell_footprint():
             """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
             if there are no cells. Used to hide auto-nuclei outside cell borders."""
-            labs = _ensure_blank_labels()
+            labs = self._ensure_blank_labels()
             if labs is None:
                 return None
             try:
@@ -6785,7 +6785,7 @@ class TargetingWindow:
             except Exception:
                 _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
             _state["acquired_points_disp"] = None
-            _recompute_spatial_gates()
+            self._recompute_spatial_gates()
             _show_mosaic_cells()
             _draw_cell_selection()
             _apply_layer_display()

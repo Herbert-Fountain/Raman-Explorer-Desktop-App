@@ -197,6 +197,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.3** (Phase B, `targeting_window.open()`): converted the 8 remaining
+  *substantive* `_state`-only closures to `TargetingWindow` methods (`_confirm_band_recompute`,
+  `_acq_cells_and_bands`, `_fl_name_for_index`, `_ensure_band_field`, `_hide_loading`,
+  `_recompute_spatial_gates`, `_ensure_blank_labels`, `_build_blank_targets`), rewiring all call sites
+  (incl. `_hide_loading`×9, `_recompute_spatial_gates`×8) to `self.…`. `open()` 7140→6968; CI ceiling
+  ratcheted to 6968; subscripts unchanged (441). Dangling guard clean; golden 10/10; suite 638 passed.
+  Only the 4 thin 1-line delegators (`_cached_sample_points`, `_next_landmark_to_place`, `_point_on_cell`,
+  `_pick_cell`) remain in the `_state`-only tier — low value, deferred.
 - 2026-07-09 — **Decomposition B2.2** (Phase B, `targeting_window.open()`): added the `self._state`
   identity seam and converted 3 `symtable`-proven `_state`-only closures to `TargetingWindow` methods
   (`_invalidate_sample_pts_cache`, `_band_index_at_pixel`, `_acquired_points_disp`). `open()` 7197→7140;

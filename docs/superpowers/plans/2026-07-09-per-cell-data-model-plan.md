@@ -93,6 +93,16 @@ leaves first (cheap, zero-risk), then do the harder scope→`self` surgery on th
     `def foo(self)` rebind); all call sites inside `open()` rewired to `self.…`. `open()` 7191→7140; CI
     ceiling ratcheted; subscripts unchanged (441). Dangling guard clean, golden 10/10, suite 638. 12
     `_state`-only closures remain (4 are already thin delegators — low value; do substantive ones next).
+  - [x] **B2.3 · Convert the 8 remaining substantive `_state`-only closures to methods** *(2026-07-09)* —
+    `_confirm_band_recompute`, `_acq_cells_and_bands`, `_fl_name_for_index`, `_ensure_band_field`,
+    `_hide_loading`, `_recompute_spatial_gates`, `_ensure_blank_labels`, `_build_blank_targets`. Same
+    mechanical recipe (body unchanged bar `_state`→`self._state`); all call sites rewired to `self.…`
+    (the two high-fan-in ones via delete-def-then-replace-all so the bare-call substring was unambiguous).
+    `open()` 7191→6968 across B2.2+B2.3; CI ceiling ratcheted; subscripts unchanged (441). Dangling guard
+    clean, golden 10/10, suite 638. **Remaining `_state`-only tier = only the 4 thin 1-line delegators**
+    (`_cached_sample_points`, `_next_landmark_to_place`, `_point_on_cell`, `_pick_cell`) — low value.
+    Next: the higher-free-var-count clusters (closures reading a handful of `open()` locals), which need
+    those shared locals promoted to instance attributes first.
 - [ ] **B3 · CI guard metrics:** *(done 2026-07-09 · `test_codebase_metrics.py`)* a test that fails if the
   `art[`/`_state[` subscript count or the longest-function length in `src/` *rises* — the guardrail so the
   god-method can't silently regrow. Ratcheted DOWN with each B2 increment.

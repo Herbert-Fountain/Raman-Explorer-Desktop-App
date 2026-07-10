@@ -13,13 +13,15 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 7140        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 6968        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # 7279→7220 (B2.0: lifted 7 leaf helpers); 7220→7191 (B2.1: delegated the
                            # pure click→cell/landmark geometry to targeting_geometry.py); 7191→7197
                            # (+6: capture-offscreen guards at 3 dialog sites — a necessary bugfix, not
-                           # regrowth); 7197→7140 (B2.2: converted 3 `_state`-only closures —
-                           # _invalidate_sample_pts_cache / _band_index_at_pixel / _acquired_points_disp
-                           # — to TargetingWindow methods via the self._state seam). Net: 7279→7140.
+                           # regrowth); 7197→7140 (B2.2: converted 3 `_state`-only closures via the
+                           # self._state seam); 7140→6968 (B2.3: converted 8 more `_state`-only closures
+                           # — _confirm_band_recompute / _acq_cells_and_bands / _fl_name_for_index /
+                           # _ensure_band_field / _hide_loading / _recompute_spatial_gates /
+                           # _ensure_blank_labels / _build_blank_targets). Net: 7279→6968.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

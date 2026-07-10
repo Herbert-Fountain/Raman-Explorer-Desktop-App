@@ -13,6 +13,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: 8 more closures promoted to methods (internal refactor; data unchanged)
+
+**Motivation.** Continuing the same Phase-B decomposition described in the entry just below (converting
+`targeting_window.open()`'s nested closures into `TargetingWindow` methods so the acquisition/targeting
+code becomes testable and safe to extend). This increment (B2.3) handles the remaining *substantive*
+closures whose only free variable is `_state`.
+
+**What was implemented.** Eight more `_state`-only closures — proven by the same `symtable`
+free-variable analysis — were lifted out of `open()` into methods, all via the `self._state` identity
+seam: `_confirm_band_recompute` (the "recompute will renumber your bands" warning dialog),
+`_acq_cells_and_bands` (the per-band cell tally driving the acquisition-time estimate),
+`_fl_name_for_index` (the display name for a fluorescence channel plane), `_ensure_band_field` (caches the
+coarse band-index field so band re-colouring stays interactive), `_hide_loading` (dismisses/destroys the
+progress dialog), `_recompute_spatial_gates` (re-derives each cell's exclusion from the saved
+include/exclude gate polygons), `_ensure_blank_labels` (reconstructs the label mask from cell outlines for
+the blank-placement safety check), and `_build_blank_targets` (converts placed blank pixels to
+stage-coordinate export targets). Every call site inside `open()` — including the higher-fan-in ones
+(`_hide_loading` × 9, `_recompute_spatial_gates` × 8) — was rewired to `self.…`. `open()` fell from 7,140
+to 6,968 lines (7,197 → 6,968 across both increments today).
+
+**Methodological decisions — no effect on the quantitative/scientific data.** As with B2.2, this is a pure
+code-structure change: each body is unchanged except the mechanical `_state` → `self._state` rebind and
+the added `self` parameter. The two functions that touch calibrated science —
+`_recompute_spatial_gates` (which decides, and therefore which cells' Raman ultimately reaches the
+analysis) and `_build_blank_targets` (which places the WITec export targets) — still call the identical
+pure helpers (`fl_channels.cells_in_polygon`, `targeting.build_blank_targets`) with identical inputs, and
+the exclusion-precedence rule (manual / no-nucleus excludes win and persist over gate-derived ones) is
+preserved verbatim. `_recompute_spatial_gates` remains idempotent. No gate math, band-index math,
+blank-target coordinate, or FL name changed.
+
+**Verification.** `symtable` dangling-globals guard clean; the CI structural-metrics guard confirmed
+`open()` shrank (ceiling ratcheted 7,140 → 6,968) with the `_state`/`art` subscript count unchanged
+(441, net-zero — each moved subscript kept its `_state[` form). Full headless suite green (**638 passed,
+10 skipped**); the offscreen GUI golden harness re-rendered the real `Save_Session_21` across all four
+modes and matched every image + widget-tree golden (10/10), confirming the acquisition UI — including the
+band overlay, the blank-placement path, and the progress-dialog lifecycle — behaves identically through
+the new methods on real data.
+
 ## 2026-07-09 — Targeting window: 3 more closures promoted to methods (internal refactor; data unchanged)
 
 **Motivation.** Continuing the Phase-B decomposition of `targeting_window.open()` — a ~7,200-line
