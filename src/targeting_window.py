@@ -3597,6 +3597,76 @@ class TargetingWindow:
             _logger.debug("applying view rotation failed", exc_info=True)
 
 
+    def _restore_display_settings(self, disp):
+        """Re-apply a session's saved display settings — and, first and separately, the one saved value
+        in that block which is not a display setting at all.
+
+        `subtract_background` decides whether the mean blank spectrum is subtracted from EVERY cell's
+        Raman spectrum. `explore_window` folds it into the analysis build signature, and the Explore
+        autobuild runs shortly after this method returns. It used to be assigned in the middle of the
+        `try` below, beneath roughly thirty-five widget calls that can raise — a bad combo index, an
+        out-of-range slider value, a toggle on a not-yet-enabled layer. Any one of them threw, the
+        handler logged "display restore skipped", and the session then rebuilt its analysis with the
+        WRONG preprocessing. A cosmetic failure silently changed a scientific result.
+
+        So the flag is restored before the `try` is entered, and nothing that can fail runs above it.
+        The GUI golden could never have caught this: it pins `subtract_background: false`, which is
+        also the default, so a skipped restore looks identical to a successful one.
+
+        If the saved display block is corrupt enough that it cannot even be parsed, the flag is left
+        exactly as it was and the failure is logged loudly, rather than being quietly defaulted.
+        """
+        import app_state as _app_state
+        _disp_state = None
+        try:
+            _disp_state = _app_state.DisplayState.from_dict(disp)
+        except Exception as _dse:
+            _logger.warning(
+                f"[session] display block unparseable; subtract_background NOT restored and the "
+                f"analysis may use the wrong background-subtraction state: {_dse}")
+        if _disp_state is not None:
+            self._state["subtract_background"] = _disp_state.subtract_background
+
+        try:
+            _bcv = disp.get("bc") or {}
+            self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
+            self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
+            _cix = self._fl_color_combo.findText(disp.get("fl_color", "blue"))
+            if _cix >= 0:
+                self._fl_color_combo.setCurrentIndex(_cix)
+            self._sld_fl_opacity.setValue(int(disp.get("fl_opacity", 70)))
+            self._tgl_bf.setChecked(bool(disp.get("bf_visible", True)))
+            if self._tgl_fl.isEnabled():
+                self._tgl_fl.setChecked(bool(disp.get("fl_visible", True)))
+            # Flat-field setting — block signals so restoring it doesn't
+            # kick off a recompute (the readouts already came back from
+            # mosaic_cells.csv).
+            _ffi = self._ff_method_combo.findData(
+                disp.get("flatfield_method", "local"))
+            self._ff_method_combo.blockSignals(True)
+            if _ffi >= 0:
+                self._ff_method_combo.setCurrentIndex(_ffi)
+            self._ff_method_combo.blockSignals(False)
+            self._chk_flatfield.blockSignals(True)
+            self._chk_flatfield.setChecked(bool(disp.get("flatfield", False)))
+            self._chk_flatfield.blockSignals(False)
+            # View mirroring — genuinely display-only: both end at `vb.invertX` / a canvas rotation.
+            _fh = _disp_state.view_flip_h
+            _fv = _disp_state.view_flip_v
+            self._state["view_flip_h"] = _fh
+            self._state["view_flip_v"] = _fv
+            for _b, _v in ((self._btn_flip_h, _fh), (self._btn_flip_v, _fv)):
+                _b.blockSignals(True); _b.setChecked(_v)
+                _b.blockSignals(False)
+            self._apply_view_flip()
+            self._state["view_rot"] = _disp_state.view_rot
+            self._apply_view_rot()
+            self._on_bc_target_changed()
+            self._apply_bc()
+            self._on_toggle_layers()
+        except Exception as _de:
+            _logger.warning(f"[session] display restore skipped: {_de}")
+
     def _restore_display(self, bundle, manifest, names, path):
         import numpy as _np
         import os as _os
@@ -3672,51 +3742,7 @@ class TargetingWindow:
         except Exception as _spce:
             _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
         if _disp:
-            try:
-                _bcv = _disp.get("bc") or {}
-                self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
-                self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
-                _cix = self._fl_color_combo.findText(_disp.get("fl_color", "blue"))
-                if _cix >= 0:
-                    self._fl_color_combo.setCurrentIndex(_cix)
-                self._sld_fl_opacity.setValue(int(_disp.get("fl_opacity", 70)))
-                self._tgl_bf.setChecked(bool(_disp.get("bf_visible", True)))
-                if self._tgl_fl.isEnabled():
-                    self._tgl_fl.setChecked(bool(_disp.get("fl_visible", True)))
-                # Flat-field setting — block signals so restoring it doesn't
-                # kick off a recompute (the readouts already came back from
-                # mosaic_cells.csv).
-                _ffi = self._ff_method_combo.findData(
-                    _disp.get("flatfield_method", "local"))
-                self._ff_method_combo.blockSignals(True)
-                if _ffi >= 0:
-                    self._ff_method_combo.setCurrentIndex(_ffi)
-                self._ff_method_combo.blockSignals(False)
-                self._chk_flatfield.blockSignals(True)
-                self._chk_flatfield.setChecked(bool(_disp.get("flatfield", False)))
-                self._chk_flatfield.blockSignals(False)
-                # View mirroring + bg-subtract (display-only) via typed DisplayState:
-                # one place for the view_rot % 360 + bool normalization.
-                import app_state as _app_state
-                _disp_state = _app_state.DisplayState.from_dict(_disp)
-                _fh = _disp_state.view_flip_h
-                _fv = _disp_state.view_flip_v
-                self._state["view_flip_h"] = _fh
-                self._state["view_flip_v"] = _fv
-                for _b, _v in ((self._btn_flip_h, _fh), (self._btn_flip_v, _fv)):
-                    _b.blockSignals(True); _b.setChecked(_v)
-                    _b.blockSignals(False)
-                self._apply_view_flip()
-                self._state["view_rot"] = _disp_state.view_rot
-                self._apply_view_rot()
-                # Background-subtraction toggle — restored into _state before the
-                # Explore autobuild, which applies it via the build signature.
-                self._state["subtract_background"] = _disp_state.subtract_background
-                self._on_bc_target_changed()
-                self._apply_bc()
-                self._on_toggle_layers()
-            except Exception as _de:
-                _logger.warning(f"[session] display restore skipped: {_de}")
+            self._restore_display_settings(_disp)
 
         # Focal Z-banding: bring the bands + overlay back automatically (no
         # manual "Compute bands"). The plan holds a fitted surface that can't be

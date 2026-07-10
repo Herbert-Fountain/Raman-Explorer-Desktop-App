@@ -328,6 +328,22 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Fixed the real bug the log-grading review uncovered: a cosmetic failure could silently
+  change the background subtraction of every spectrum.** `subtract_background` — the flag deciding whether
+  the mean blank spectrum is subtracted from every cell's Raman spectrum, folded into the Explore analysis
+  build signature — was assigned in ONE place, at the bottom of the display-restore `try`, beneath ~35
+  widget calls that can raise. Any of them throwing skipped it; the handler logged what read as a cosmetic
+  hiccup; the session rebuilt its analysis with the wrong preprocessing. **Root cause was a lying name:** the
+  flag lives in `DisplayState`, whose docstring read "Display-only state: never touches the data or the
+  coordinate math." Extracted `TargetingWindow._restore_display_settings` (`_restore_display` 203→159 L); the
+  flag is now restored BEFORE the `try`, and an unparseable block leaves it alone and says so rather than
+  silently defaulting. Corrected the `DisplayState` docstring. **Proved the GUI golden is blind to this:** it
+  pins `subtract_background: false`, which is the default, so with the bug reintroduced the full
+  `save_session` golden still passed while 3 of 4 new tests went red. New `src/test_display_restore.py` uses
+  a value distinct from the default, forces the widget failure on the real method, asserts the control (the
+  display try really did fail), and structurally pins the assignment outside the guarded region. Suite
+  737→753; golden 27.
+
 - 2026-07-10 — **Found and corrected a FALSE TICK, then did the work.** `[x] Adopt app_logging … convert the
   182 print()s` was ticked while **128 library-path prints remained**; `app_logging`'s own docstring says it
   never mass-rewrote them. The checklist is this loop's ground truth, so a lying box outranks a code lift.

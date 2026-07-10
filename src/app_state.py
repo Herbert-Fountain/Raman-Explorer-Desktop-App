@@ -17,14 +17,26 @@ import scale_bar as _sb
 
 @dataclass
 class DisplayState:
-    """Display-only state: never touches the data or the coordinate math. Backed by the existing
-    layer_display / scale_bar validated models for the two nested dicts."""
+    """The session's "display" block. Backed by the existing layer_display / scale_bar validated
+    models for the two nested dicts.
+
+    Named for the block it serialises, NOT for what every field does. The docstring used to read
+    "Display-only state: never touches the data or the coordinate math", and that is false:
+    `subtract_background` decides whether the mean blank spectrum is subtracted from every cell's
+    Raman spectrum, and `explore_window` folds it into the analysis build signature. Everything else
+    here really is cosmetic — the flips and the rotation end at `vb.invertX` and a canvas rotation.
+
+    The distinction is not academic. Because the flag lived in a struct labelled display-only, its
+    restore was placed inside the display-restore `try`, below thirty-five widget calls that can
+    raise, and a cosmetic failure would silently rebuild the analysis with the wrong preprocessing.
+    See `TargetingWindow._restore_display_settings`, which now restores it first and separately.
+    """
     layer_display: dict = field(default_factory=_ld.default_settings)
     scale_bar: dict = field(default_factory=_sb.default_settings)
     view_flip_h: bool = False
     view_flip_v: bool = False
     view_rot: int = 0
-    subtract_background: bool = False
+    subtract_background: bool = False      # NOT display-only — see the class docstring
 
     def to_dict(self) -> dict:
         return {

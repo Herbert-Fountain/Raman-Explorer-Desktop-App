@@ -1349,3 +1349,40 @@ any code change — the loop plans against it.** Rewrote the item to state exact
   1, targeting_window 1, napari_explorer 1). Not audited this increment.
 - The 37 `debug` gradings are argued, not proved. A message mis-graded cosmetic is invisible to any test.
   The 11 whose loss would hurt are pinned by name.
+
+
+## 2026-07-10 — REVIEW-FINDING FIX: subtract_background hoisted out of the display try
+
+**Landed:** `TargetingWindow._restore_display_settings` extracted (`_restore_display` 203→159 L);
+`subtract_background` restored before the display `try`; `DisplayState` docstring corrected;
+`src/test_display_restore.py` (4 tests). Suite 737→753 passed; golden 27 passed. `open()` = 3,596 (untouched).
+
+**Struggles / surprises:**
+- **The golden is BLIND to this bug, and I proved it rather than assuming.** It pins
+  `subtract_background: false`, which is also the dataclass default, so a restore that never runs is
+  fingerprint-identical to one that succeeds. With the bug reintroduced: `save_session` golden PASSED, three
+  of four new tests failed. This is [[feedback_guards_check_bindings_not_values]] again — **a golden that
+  pins a value equal to the default proves nothing about the code that sets it.**
+- **The root cause was a docstring.** `DisplayState` said "Display-only state: never touches the data or the
+  coordinate math" while carrying a preprocessing flag. That sentence is almost certainly why someone put the
+  restore inside the display `try`. Fixed the docstring and annotated the field. **A wrong comment is a
+  latent bug with a delay fuse.**
+- **`caplog` cannot see this app's logs.** `app_logging` sets `propagate = False` on the `raman` logger, so
+  records never reach the root logger pytest listens on — the warnings printed visibly to stdout while
+  `caplog.records` stayed empty. Wrote a fixture attaching a handler to the real logger. Worth knowing for
+  every future logging test.
+- Testing the real method needed no Qt: `object.__new__(TargetingWindow)` with only `_state` and `_bc_vals`
+  set means `self._fl_color_combo` raises AttributeError partway through — which IS the failure being
+  guarded. The control assertion (`view_flip_h` absent) proves the try actually blew up.
+- Decided NOT to silently default the flag when the display block is unparseable: that is the same defect
+  wearing a different hat. It is left as-is and logged with its consequence named.
+
+**Risks / left open:**
+- **No audit of the other session sub-blocks** for analysis-affecting values hiding under display-ish names.
+  `DisplayState` was found only because its docstring pointed at it. Worth a sweep: gates, layer_display,
+  scale_bar, focal_bands.
+- This bug was never observed in a real session (it needs a widget call to raise during load), so no recorded
+  result is known to be affected. Recorded in the notebook.
+- **NEXT:** either that sweep, or resume decomposition — `explore_window.open()` (2,047 L) via the retargeted
+  toolchain. Its top-ranked leaf `_parse_scan` is LIVE (called at 1704, gated on `st["scan_path"]`), not
+  dead: deleting it is a session-format decision for Herb, not mine.

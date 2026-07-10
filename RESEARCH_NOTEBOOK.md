@@ -13,6 +13,59 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — A cosmetic failure could silently change the background subtraction of every spectrum
+
+**Motivation.** While grading log levels yesterday, an adversarial reviewer flagged a handler labelled
+`[session] display restore skipped` as being graded too quietly. Reading the code confirmed something worse
+than a mis-graded log line. The `try` block that handler guards restores brightness, contrast, fluorescence
+colour, opacity, layer visibility, flat-field method, mirroring and rotation — and, buried at its end,
+`subtract_background`.
+
+**Why that is not a display setting.** `subtract_background` decides whether the mean blank spectrum is
+subtracted from **every cell's Raman spectrum**. `explore_window` folds it into the analysis build
+signature, and the Explore autobuild runs moments after this restore. It was assigned in exactly one place
+in the whole application, and roughly thirty-five widget calls that can raise sat above it inside the same
+`try`: a combo index that does not resolve, a slider value out of range, a toggle on a layer that is not yet
+enabled. Any one of them throwing meant the assignment never happened. The handler logged a line that read
+like a cosmetic hiccup, the flag silently kept its default, and the session then rebuilt its analysis with
+the **wrong preprocessing**. No error, no warning that meant anything, and a scientific result that differs
+from the one the session was saved with.
+
+**The reason it survived.** The struct carrying the flag is called `DisplayState`, and its docstring read
+*"Display-only state: never touches the data or the coordinate math."* That sentence was false, and it is
+almost certainly why the restore was put inside the display `try` in the first place. A name and a docstring
+told everyone the field was cosmetic. Both are now corrected, and the field carries an inline warning.
+
+**What was implemented.** The display block was extracted into `TargetingWindow._restore_display_settings`.
+The flag is parsed and restored **first, before the `try` is entered**, so nothing that can fail runs above
+it. Everything genuinely cosmetic stays inside the guarded block, unchanged. If the saved display block is
+so corrupt it cannot be parsed at all, the flag is **left exactly as it was** and the failure is logged
+loudly, naming the consequence — rather than being quietly replaced by a default, which is the original
+defect wearing a different hat. Verified that the remaining fields really are cosmetic: the flips and the
+rotation terminate at `vb.invertX` and a canvas rotation, and touch no coordinate that reaches the
+microscope.
+
+**Verification, and an uncomfortable finding about our own golden.** The GUI golden **cannot** catch this
+bug, and I proved that rather than assuming it. The golden pins `subtract_background: false` — which is also
+the dataclass default — so a restore that never happens produces a fingerprint identical to one that
+succeeds. With the bug deliberately reintroduced, the full `save_session` golden still passed. Three of the
+four new tests in `src/test_display_restore.py` went red. Those tests use a value **distinct** from the
+default and force the widget failure by constructing the window without its widgets, so the real method
+takes the real exception path. One of them asserts the control — that the display restore genuinely did blow
+up partway — so the test cannot pass for the trivial reason that nothing failed. A fourth, structural test
+asserts the assignment is not lexically inside that `try`, so the bug cannot be reintroduced by a future
+edit. Full suite 737 → 753 passed; golden 27 passed. `_restore_display` shrank from 203 to 159 lines.
+
+*Verification calibration.* What is proved: the flag survives a mid-block widget failure, in both directions
+(a saved `true` is restored over a stale `false` and vice versa); a corrupt block does not overwrite it; and
+the assignment sits outside the guarded region. What is **not** proved: that no other analysis-affecting
+value hides inside a block named for display. `DisplayState` was the one that had a false docstring pointing
+at it; the same audit has not been done for the other session sub-blocks. Also worth stating: this bug was
+never observed in a real session — it requires a widget call to raise during load — so no previously
+recorded result is known to be affected. What changed is that it can no longer happen silently.
+
+---
+
 ## 2026-07-10 — The app's diagnostics became graded logs; what appears in `app_log.txt` has changed
 
 **Motivation.** The project checklist recorded that the application's `print()` diagnostics had been
