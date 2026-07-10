@@ -4393,6 +4393,31 @@ class TargetingWindow:
         return True
 
 
+    def _restore_fl(self, bundle, manifest, names, path):
+        # 14. FL image (after cells so restored readouts survive).
+        if bundle.get("fl") is not None:
+            try:
+                import app_state as _app_state
+                _fl_r = _app_state.FLState.from_dict({
+                    "rot": bundle.get("fl_rot", 0),
+                    "channel_names": bundle.get("fl_channel_names") or [],
+                    "orig_name": bundle.get("fl_orig_name"),
+                })
+                self._state.setdefault("fl", _app_state.FLState.new_state_dict())
+                self._state["fl"]["rot"] = _fl_r.rot
+                if self._apply_fl_loaded(bundle["fl"], announce=False,
+                                    clear_readouts=False):
+                    for _ch, _nm in zip(
+                            self._state["fl"].get("channels", []),
+                            _fl_r.channel_names):
+                        _ch["name_w"].setText(_nm)
+                    self._state["fl"]["orig_name"] = _fl_r.orig_name
+                    self._refresh_fl_status()
+                    self._log("  restored fluorescence image")
+            except Exception as _fe:
+                _logger.warning(f"[session] FL image apply skipped: {_fe}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6753,30 +6778,6 @@ class TargetingWindow:
                 self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
                      f"tiles) → full-detail zoom enabled")
 
-        def _restore_fl(bundle, manifest, names, path):
-            # 14. FL image (after cells so restored readouts survive).
-            if bundle.get("fl") is not None:
-                try:
-                    import app_state as _app_state
-                    _fl_r = _app_state.FLState.from_dict({
-                        "rot": bundle.get("fl_rot", 0),
-                        "channel_names": bundle.get("fl_channel_names") or [],
-                        "orig_name": bundle.get("fl_orig_name"),
-                    })
-                    _state.setdefault("fl", _app_state.FLState.new_state_dict())
-                    _state["fl"]["rot"] = _fl_r.rot
-                    if self._apply_fl_loaded(bundle["fl"], announce=False,
-                                        clear_readouts=False):
-                        for _ch, _nm in zip(
-                                _state["fl"].get("channels", []),
-                                _fl_r.channel_names):
-                            _ch["name_w"].setText(_nm)
-                        _state["fl"]["orig_name"] = _fl_r.orig_name
-                        self._refresh_fl_status()
-                        self._log("  restored fluorescence image")
-                except Exception as _fe:
-                    _logger.warning(f"[session] FL image apply skipped: {_fe}")
-
         def _apply_session(bundle):
             """Main-thread half of a session open: push the decoded bundle into
             the viewer + widgets + state, mirroring the original restore order.
@@ -6807,7 +6808,7 @@ class TargetingWindow:
             _restore_stitch(bundle, manifest, names, path)
             self._restore_cells(bundle, manifest, names, path)
             self._restore_gates_and_overlays(bundle, manifest, names, path)
-            _restore_fl(bundle, manifest, names, path)
+            self._restore_fl(bundle, manifest, names, path)
             self._restore_display(bundle, manifest, names, path)
 
             # This bundle IS the open session now, so the previous one's extracted images are

@@ -336,6 +336,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.49: `_restore_fl` (session FL-image restorer) → method — FL-restore CHAIN COMPLETE.**
+  Zero promotions (only `_state` seam; `app_state` in-method). `[body-identity PROVED]`; 1 call site rewired.
+  Restores FLState (rot/channel-names/orig-name) + re-applies the stack via
+  `_apply_fl_loaded(clear_readouts=False)` so restored gates survive (byte-identical). Golden-covered.
+  `open()` 3,198→3,174 (main 3,292 longest, ceiling 3,294); subscripts 422 (flat). Suite 793; golden 27.
+  Notebook entry. **FL sub-cluster done: B2.43 `_refresh_fl_status`, B2.44 `_fl_lut`, B2.45 `_make_overview`,
+  B2.46 `_show_fl_image`, B2.47 `_rebuild_fl_rows`, B2.48 `_apply_fl_loaded`, B2.49 `_restore_fl`. DUAL REVIEW
+  DUE next.**
+
 - 2026-07-10 — **B2.48: `_apply_fl_loaded` (main-thread FL loader) → method.** FL-chain parent (all deps now
   done). Carries FL-gate-integrity logic (drops stale readouts + id-keyed gates on a genuinely-new FL, since
   plane indices may map to different stains; session restore keeps its gates via `clear_readouts=False`) —

@@ -2059,3 +2059,23 @@ Suite 793; golden 27.
 - open() 3,198, still not the longest (main 3,292).
 - **DUAL REVIEW** due right after `_restore_fl` — the FL cluster (B2.43–48) + the pilot deletion + the 2 nits.
 - Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.
+
+## 2026-07-10 — B2.49: _restore_fl → method — FL-restore chain COMPLETE
+
+**Landed:** `TargetingWindow._restore_fl` (was 23 L). Zero promotions. `[body-identity PROVED]`; 1 call site
+rewired. open() 3,198→3,174; subscripts 422 (flat). Suite 793; golden 27. Notebook entry.
+
+**FL-restore sub-cluster COMPLETE (B2.43–B2.49):** _refresh_fl_status, _fl_lut, _make_overview,
+_show_fl_image, _rebuild_fl_rows, _apply_fl_loaded, _restore_fl — all closures → methods. open() 3,332→3,174
+across the cluster.
+
+**Struggles / surprises:**
+- Trivial clean leaf (zero promotions; app_state import already in-method). Restores gates via
+  clear_readouts=False so the plane-vs-stain guard doesn't fire on restore — byte-identical, golden-covered.
+
+**Risks / left open:**
+- **DUAL REVIEW DUE NEXT ITERATION** — the FL-restore cluster (B2.43–49) + the pilot-scan deletion + the 2
+  hygiene nits form a completed cluster. Run the two-persona review before more decomposition.
+- After review: next depgraph targets on open() (still 3,174, not the longest — main 3,292). Or pivot toward
+  napari_explorer.main() (now the biggest god-method) via the retargeted toolchain.
+- Coverage-overlay removal + coverage-golden still pending Herb / unbuilt.

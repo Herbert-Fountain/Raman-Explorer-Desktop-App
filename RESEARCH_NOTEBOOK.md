@@ -13,6 +13,25 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The session FL-image restorer became a method (B2.49), completing the FL-restore chain
+
+**Motivation / what.** `_restore_fl` — the session-load step that brings the fluorescence image back — was
+converted from a closure to a `TargetingWindow` method. On load it reconstructs the `FLState` (rotation,
+per-channel names, original filename) from the bundle, re-applies the FL stack via
+`_apply_fl_loaded(..., clear_readouts=False)` so the restored per-cell readouts and gates survive, writes the
+saved channel names back into their fields, and refreshes the status. This closes the FL-restore
+sub-cluster: `_refresh_fl_status`, `_fl_lut`, `_make_overview`, `_show_fl_image`, `_rebuild_fl_rows`,
+`_apply_fl_loaded` and now `_restore_fl` are all methods (B2.43–B2.49).
+
+**Verification calibration.** Pure closure→method relocation — `[body-identity PROVED]`, zero widget
+promotions (only the `_state` seam; the `app_state` import stays in-method). The FL/channel-name/rotation
+restore is byte-for-byte unchanged, and because it passes `clear_readouts=False` it preserves the restored
+gates exactly (the plane-index-vs-stain guard in `_apply_fl_loaded` does not fire on restore). Golden-covered
+and proven: the `Save_Session_21` fixture carries fluorescence, so this restorer runs during the golden's
+session load and the fingerprint is unchanged. No numeric output changes. `open()` 3,198 → 3,174.
+
+---
+
 ## 2026-07-10 — The main-thread FL loader became a method (B2.48), gate-integrity logic preserved
 
 **Motivation / what.** Continuing the FL-restore chain, `_apply_fl_loaded` — the GUI-thread half of loading a
