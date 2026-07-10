@@ -332,6 +332,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.42: `_restore_params` (acquisition-parameter restorer) → method.** Golden-covered leaf of
+  `_apply_session`. Restores the WITec acquisition settings (laser power, integration, accumulations,
+  points-per-cell, pixel size, objective, focal tile, output CSV) into their widgets. All 9 widgets were
+  ALREADY promoted (save-session work) → rewrite-only, no new promotions (promote-list ≠ rewrite-list).
+  `[body-identity PROVED]`. **Round-trip golden proof:** save_session loads (runs _restore_params) then saves,
+  and the fingerprint pins all 6 acq params — unchanged after refactor. `open()` 3,360→3,332; MAX_FN_LINES
+  3361→3333; subscripts 437 (flat). Suite 777; golden 27. Notebook entry.
+
 - 2026-07-10 — **B2.41: `_restore_landmarks` (pixel↔stage registration restorer) → method.** Golden-covered
   leaf of `_apply_session`. Acquisition-critical: landmarks map cell pixels → WITec stage coordinates. The one
   free name `_lmk` is the `landmarks` MODULE → handled as an in-method import, NOT a self-attr (a module never

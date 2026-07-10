@@ -4221,6 +4221,35 @@ class TargetingWindow:
             _logger.warning(f"[session] landmark restore skipped: {_lme}")
 
 
+    def _restore_params(self, bundle, manifest, names, path):
+        # 4. Params
+        if manifest.get("pixel_size_um") is not None:
+            self._pxsz_spin.setValue(float(manifest["pixel_size_um"]))
+        if manifest.get("blanks") is not None:
+            self._blank_spin.setValue(int(manifest["blanks"]))
+        if manifest.get("points_per_cell") is not None:
+            self._pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
+        # Acquisition provenance + time-estimate inputs (setters' valueChanged
+        # refresh the estimate; the objective combo does not, so refresh once).
+        if manifest.get("laser_power_mw") is not None:
+            self._laser_power_spin.setValue(float(manifest["laser_power_mw"]))
+        if manifest.get("acq_objective"):
+            self._acq_obj_combo.setCurrentText(str(manifest["acq_objective"]))
+        if manifest.get("acq_integration_s") is not None:
+            self._integration_spin.setValue(float(manifest["acq_integration_s"]))
+        if manifest.get("acq_accumulations") is not None:
+            self._accum_spin.setValue(int(manifest["acq_accumulations"]))
+        _acb = self._state.get("_update_acq_estimate")
+        if _acb:
+            _acb()
+        if manifest.get("focal_tile_um") is not None:
+            self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
+        if manifest.get("output_csv"):
+            self._out_csv_edit.setText(manifest["output_csv"])
+        if manifest.get("avg_cell_diam_px"):
+            self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6681,34 +6710,6 @@ class TargetingWindow:
             lbl_bf_filename.setText(_orig)
             lbl_bf_filename.setStyleSheet("color: black;")
 
-        def _restore_params(bundle, manifest, names, path):
-            # 4. Params
-            if manifest.get("pixel_size_um") is not None:
-                pxsz_spin.setValue(float(manifest["pixel_size_um"]))
-            if manifest.get("blanks") is not None:
-                blank_spin.setValue(int(manifest["blanks"]))
-            if manifest.get("points_per_cell") is not None:
-                pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
-            # Acquisition provenance + time-estimate inputs (setters' valueChanged
-            # refresh the estimate; the objective combo does not, so refresh once).
-            if manifest.get("laser_power_mw") is not None:
-                laser_power_spin.setValue(float(manifest["laser_power_mw"]))
-            if manifest.get("acq_objective"):
-                acq_obj_combo.setCurrentText(str(manifest["acq_objective"]))
-            if manifest.get("acq_integration_s") is not None:
-                integration_spin.setValue(float(manifest["acq_integration_s"]))
-            if manifest.get("acq_accumulations") is not None:
-                accum_spin.setValue(int(manifest["acq_accumulations"]))
-            _acb = _state.get("_update_acq_estimate")
-            if _acb:
-                _acb()
-            if manifest.get("focal_tile_um") is not None:
-                focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
-            if manifest.get("output_csv"):
-                out_csv_edit.setText(manifest["output_csv"])
-            if manifest.get("avg_cell_diam_px"):
-                _state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
-
         def _restore_point_list(bundle, manifest, names, path):
             # 6. Point list (path only; no stale overlay — gate workflow draws its own)
             if bundle.get("point_list_path"):
@@ -6783,7 +6784,7 @@ class TargetingWindow:
             # defined just above). Each is guarded; a bad one never aborts the rest.
             _restore_bf(bundle, manifest, names, path)
             self._restore_landmarks(bundle, manifest, names, path)
-            _restore_params(bundle, manifest, names, path)
+            self._restore_params(bundle, manifest, names, path)
             self._restore_labels(bundle, manifest, names, path)
             _restore_point_list(bundle, manifest, names, path)
             _restore_scan(bundle, manifest, names, path)

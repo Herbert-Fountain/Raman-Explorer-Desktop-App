@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The acquisition-parameter restorer became a method (B2.42), golden-proven
+
+**Motivation.** Continuing the `open()` decomposition on golden-covered `_apply_session` leaves.
+`_restore_params` restores the **WITec acquisition settings** saved in a session's manifest into their
+widgets: pixel size, blank count, points-per-cell, laser power (mW), objective, integration time (s),
+accumulations, focal-tile size, output-CSV path, and average cell diameter. Laser power, integration time
+and accumulations directly determine how the microscope acquires each spectrum, so a wrong restore would
+change the acquisition.
+
+**What was implemented.** A mechanical closure→method conversion. All nine widgets it writes
+(`_pxsz_spin`, `_blank_spin`, `_pts_per_cell_spin`, `_laser_power_spin`, `_acq_obj_combo`,
+`_integration_spin`, `_accum_spin`, `_focal_tile_spin`, `_out_csv_edit`) were **already** promoted to
+instance attributes by the earlier save-session work, so this was a rewrite-only conversion — the
+promote-list-vs-rewrite-list distinction again: depgraph flags them as "promote", but the correct action is
+to pass them as rewrites, not to re-promote. The `_state` seam covers the remaining accesses (including the
+`_update_acq_estimate` refresh callback read from state). No logic changed; `[body-identity PROVED]`.
+
+**Verification.** Golden-covered and proven, and this is the round-trip case: the `save_session` golden loads
+the real `Save_Session_21` (which runs `_restore_params`, pushing the saved settings into the spins) and then
+saves, re-reading those spins into the fingerprint — and the fingerprint pins `acq_accumulations`,
+`points_per_cell`, `laser_power_mw`, `acq_integration_s`, `pixel_size_um` and `acq_objective` (all confirmed
+present). An unchanged fingerprint after the refactor is therefore a genuine before/after on the acquisition
+parameters. Body-identity + the golden + the dangling/self-attrs guards.
+
+*Verification calibration.* Strong case. One honest caveat carried forward from an earlier dual review: the
+golden pins the acquisition parameter *values*, and in the real session some of them coincide, so the
+save-session **binding** probe (distinct values per widget) is what guards against a widget-swap; this
+conversion did not touch those bindings, only relocated the restore code, and body-identity proves that.
+`open()` 3,360 → 3,332 lines.
+
+---
+
 ## 2026-07-10 — The pixel↔stage landmark restorer became a method (B2.41), golden-proven
 
 **Motivation.** Continuing the `open()` decomposition on golden-covered `_apply_session` leaves.

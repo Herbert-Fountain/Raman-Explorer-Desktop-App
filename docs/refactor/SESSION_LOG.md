@@ -1713,3 +1713,27 @@ subscripts 437 (flat). Suite 777; golden 27. Notebook entry (pixel↔stage = acq
   their parents.
 - **DUAL REVIEW:** B2.40/B2.41 (+ future restore leaves) form a "session-restore leaf" cluster; review after
   a few more.
+
+## 2026-07-10 — B2.42: _restore_params closure → method (acq params, round-trip golden)
+
+**Landed:** `TargetingWindow._restore_params` (was 27 L). 9 acq widgets ALREADY promoted → rewrite-only.
+`[body-identity PROVED]`. open() 3,360→3,332; MAX_FN_LINES 3361→3333; subscripts 437 (flat). Suite 777;
+golden 27. Notebook entry (acq params = acquisition-critical).
+
+**Struggles / surprises:**
+- **All 9 widgets already instance attributes** (self._accum_spin etc., from the save-session increment), so
+  depgraph's "promote-to-attr" list was really a REWRITE list. Passed all 9 as rewrites; no new promotions.
+  Fourth time the promote≠rewrite distinction mattered ([[project_phase_b_progress]]).
+- **Round-trip golden is the strongest before/after available without the fixture:** save_session LOADS
+  (running _restore_params to push saved params into the spins) then SAVES (reading them back), and the
+  fingerprint pins all 6 acq params. Unchanged fingerprint = restore proven output-identical.
+- Carried forward the honest caveat: the golden pins param VALUES; the distinct-value binding probe (added
+  in the save-session dual review) is what guards widget-swaps. This conversion didn't touch bindings.
+
+**Risks / left open:**
+- Fixture-blocked trio unchanged.
+- **NEXT golden-covered leaves:** `_restore_stitch` (10 L — check if the single-TIFF session even has a
+  stitch plan; may early-return, weak coverage but body-identity still holds), `_restore_fl` (23 L, deps
+  `_apply_fl_loaded`+`_refresh_fl_status` FIRST), `_restore_bf` (dep `_apply_bf_loaded`). Then the dep leaves
+  `_apply_fl_loaded`, `_apply_bf_loaded`, `_refresh_fl_status`, `_fl_lut`, `_make_overview`, `_show_fl_image`.
+- **DUAL REVIEW:** B2.40/B2.41/B2.42 (the session-restore-leaf cluster) — review due after 1-2 more.
