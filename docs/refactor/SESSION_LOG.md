@@ -257,3 +257,51 @@ already-compressed binaries, verified `.tmp` + atomic replace.
 
 **Risks / left open:** all four items are recorded, none implemented — out of scope for this loop
 (refactor + guard + review, no features). The P0 cache bug should be taken before any new Results work.
+
+## 2026-07-10 — P0 BUGFIX: the embedding cache could serve a UMAP of DIFFERENT spectra
+
+**Landed:** `embedding_cache.data_fingerprint` now hashes the full spectra array (dtype + shape + every
+byte) behind a `v2-` scheme tag; `save_embedding` evicts superseded-scheme entries. 7 new tests.
+Suite 666→673 passed / 10 skipped; golden 16 passed. `open()` 5335, subscripts 437 (both untouched).
+
+**Deviation from STEP-1 ordering, deliberate:** the mission says take the top depgraph cluster while
+`open()` is large. I took this instead. Herb's question about session self-containment surfaced a P0 that
+can put wrong numbers on a published figure, the checklist's own P0 rule is "before any new work on
+spectra/gating/ingest", and I had full context on it in-hand. A stale figure outranks `open()` sitting at
+5335 for one more iteration. It is a bugfix, not a feature, so it stays in scope. Next iteration returns
+to depgraph.
+
+**Struggles / surprises:**
+- **The existing test looked like it already guarded this, and could not have.**
+  `test_data_fingerprint_is_stable_and_sensitive` asserted golden md5s on a 3×4 float64 array = **96 bytes**,
+  entirely inside the 512-byte window the fingerprint hashed. It appeared sensitive only because the window
+  happened to cover the whole fixture. **A fixture smaller than the code's blind spot cannot detect it.**
+  Check the fixture's SIZE against the mechanism under test, not just its values.
+- **The docstring's two justifications were both false.** "Hashing the whole matrix is slow" → measured
+  **7.7 ms** for SHA-256 over 33.8 MB, versus the 5–30 s UMAP fit the cache exists to skip. "MUST stay
+  stable — existing on-disk caches are keyed by it" → stability was simply the wrong invariant; the one
+  that matters is *different spectra ⇒ different keys*. A confidently-worded comment is not evidence.
+- **One weak hash, two symptoms.** The same value is the background precompute's staleness token
+  (`napari_explorer.py:772`), so besides serving a stale cached embedding, a genuinely new dataset could be
+  mistaken for the run already in flight and skip recomputation. Found by grepping every consumer of the
+  fingerprint before changing its format — worth doing, since `token` is compared only for equality and so
+  the format change was safe there.
+- Deliberately breaking a documented "MUST stay stable" contract was the right call and needed saying out
+  loud in the code: cached coordinates are recomputable, silently wrong ones are not detectable. The scheme
+  tag makes the break structural rather than a silent collision.
+- Mutation test kept the scheme tag and restored only the v1 hashing body, so exactly the hashing weakness
+  was under test. Result: 1 red (the regression guard), 13 green. A guard that isolates the defect, not one
+  that merely notices change.
+
+**Risks / left open:**
+- The fix is verified at the `embedding_cache` API and at its one fingerprint consumer. **No golden renders
+  the Results/Clustering tab**, so the end-to-end GUI path is not asserted. A `gui_capture` scenario that
+  opens Results → Clustering would close this; logged, not done.
+- First session opened after this change recomputes UMAP/t-SNE once (5–30 s). Expected and correct.
+- **Methodological:** any UMAP/t-SNE figure already exported from a re-merged session may have been drawn
+  from other spectra. Recorded in RESEARCH_NOTEBOOK with a recommendation to regenerate. Statistics, gating
+  and WITec exports never consulted this cache and are unaffected.
+- `embedding_cache` still has two silent `except Exception: pass` and a bare `print()` — outside the four
+  modules the ticked "adopt app_logging" P0 item scoped, so that tick is accurate, but the item's claim that
+  "every silent except: pass in the app path is now loud" is too strong. Follow-up, not silently fixed.
+- **NEXT INCREMENT:** back to Phase B — `python tools/refactor/depgraph.py` for the top yield/cost cluster.

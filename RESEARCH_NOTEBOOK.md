@@ -13,6 +13,73 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The embedding cache could serve a UMAP computed from different spectra (fixed)
+
+**Motivation.** Auditing whether a saved session is self-contained, I found that `read_session` writes the
+session's bundled `results_embeddings.npz` into a single **project-wide** file,
+`processed_dir/results_embeddings_cache.npz` — not a per-session one. Open a session that carries no cache
+and the *previous* session's file simply stays there. Whether that matters is decided entirely by the cache
+key, so I read it. It was not sound.
+
+**The defect.** A cached embedding was keyed by `f"{method}__{params}__{data_fingerprint(spec)}"`, and
+`data_fingerprint` was `md5(shape + spec.tobytes()[:512])`. Five hundred and twelve bytes of a float32
+matrix is **128 values — the leading wavenumbers of the first cell, and nothing else.** On a real session
+(5,277 cells × 1,600 wavenumbers, 33.8 MB) the fingerprint inspected 0.0015% of the data. Any change
+confined to cells after the first therefore left the shape *and* the leading bytes identical, so the key
+matched and the Results tab returned the **stored coordinates of a different spectra matrix**. I confirmed
+this rather than inferring it: two matrices differing in every cell but the first produce byte-identical
+keys (`umap__n_neighbors=15_min_dist=0.1__2f7711d9ab1554e6`).
+
+This is not a contrived input. Re-merging a banded acquisition in which band 1 was unchanged and later
+bands were re-acquired produces exactly that pattern — same cell count, same first cell, different spectra.
+And because the cache file is shared across sessions rather than scoped to one, the stale hit could cross
+from one session into another. The same fingerprint doubles as the background precompute's staleness token
+(`napari_explorer.py:772`), so a genuinely new dataset could also be mistaken for the run already in
+flight, suppressing the recompute. One weak hash, two ways to display coordinates that do not belong to
+the spectra on screen.
+
+The old fingerprint's docstring said hashing the whole matrix was too slow and that it "MUST stay stable —
+existing on-disk caches are keyed by it." Both halves of that reasoning were wrong. Stability is the wrong
+invariant to protect: what must hold is that *different spectra produce different keys*. And the cost is
+not real — I measured SHA-256 over the full 33.8 MB matrix at **7.7 ms**, against the 5–30 s UMAP fit the
+cache exists to avoid.
+
+**What was implemented.** `data_fingerprint` now hashes the full array — dtype (so float32 and float64 do
+not collide), shape, and every byte, via a zero-copy `memoryview`. It carries a scheme tag (`v2-…`) so keys
+written under the old definition are structurally unmatchable rather than silently colliding, and
+`save_embedding` evicts them on the next write. **Existing on-disk caches are invalidated by design.** The
+practical consequence for the first session opened after this change is one recomputation of UMAP/t-SNE,
+which is the correct trade: cached coordinates are recomputable, silently wrong ones are not detectable.
+
+**Methodological consequence — worth stating plainly.** Any UMAP or t-SNE figure produced from a session
+that was re-merged (or opened after a different session) *could* have displayed coordinates computed from
+other spectra. The cluster structure would look plausible, because it *is* a real embedding — of the wrong
+matrix. Nothing about the underlying spectra, gating, statistics or exports was ever affected; the fault
+was confined to the cached 2-D coordinates shown in the Results/Clustering tab. **Any UMAP/t-SNE figure
+already exported from this app should be regenerated once, now that the cache invalidates correctly.** The
+permutation tests, per-wavenumber statistics and WITec exports never consulted this cache and are unchanged.
+
+**Verification.** `src/test_embedding_cache.py` gains a regression guard,
+`test_fingerprint_sees_a_change_beyond_the_first_512_bytes`, which constructs the exact collision above and
+asserts the keys now differ. I mutation-tested it: restoring the v1 hashing body (keeping the scheme tag,
+so only the hashing weakness is under test) turns that one test red and leaves the other 13 green — the
+guard isolates the defect rather than merely detecting change. Also pinned: dtype sensitivity, shape
+sensitivity under identical bytes, contiguity invariance (a non-contiguous view must key as its own copy),
+the scheme tag, that a legacy v1 entry can never be served, and that saving evicts legacy entries while
+preserving other methods' current ones. Full suite 666 → 673 passed / 10 skipped; golden 16 passed.
+
+*Verification calibration.* The old fixtures could not have caught this: the test asserting the fingerprint
+was "stable and sensitive" used a 3×4 array of 96 bytes, which sits entirely inside the 512-byte window, so
+it looked sensitive only because the window happened to cover the whole array. The new fixtures are
+realistically shaped for that reason. What is proven is the key-level property (different spectra ⇒
+different keys) at the `embedding_cache` API. What is *not* directly asserted is the end-to-end GUI path —
+no golden scenario renders the Results/Clustering tab, so the fix is verified at the unit boundary plus the
+one caller (`napari_explorer.py:772`) that consumes the fingerprint only for equality. Session-scoping the
+cache file remains open and is now a P0 item in `docs/CODEBASE_HEALTH.md`; with a full-array fingerprint
+the sharing is no longer a *correctness* problem, only a hygiene one.
+
+---
+
 ## 2026-07-10 — Session loads leaked 337 GB of temp images; the extracts now have a managed lifetime
 
 **Motivation.** A routine test run died with `OSError: [Errno 28] No space left on device`. The system

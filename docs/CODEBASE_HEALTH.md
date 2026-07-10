@@ -91,16 +91,19 @@ significant wavenumbers with no error and no log.
 - [ ] **Enforce `RamanDataset.validate()` at the `analysis_ingest` choke-point and on session load; land the
   deferred FL re-keying by cell id.** *(M · transformative)* Raise/log-loud when X-rows ≠ n_obs ≠ len(FL);
   make FL align to obs order by construction. Closes the highest-consequence silent-correctness path.
-- [ ] **Session-scope the Results embedding cache, and fingerprint the full spectra array.** *(S · high)*
-  **A cross-session staleness bug that can put wrong numbers on a figure.** `read_session` writes the
-  bundled `results_embeddings.npz` into ONE project-wide file (`processed_dir/results_embeddings_cache.npz`,
-  `session_io.py:503`); if the session being opened has no cache, the *previous* session's file simply stays
-  there. Whether that bites is decided by `embedding_cache.data_fingerprint`, which is
-  `md5(shape + spec.tobytes()[:512])` — the first 128 wavenumbers of the first cell. Re-merge a banded
-  acquisition where band 1 is unchanged and later bands are not: same shape, same leading bytes, same key →
-  the Results tab serves a UMAP computed from **different spectra**. Fix: key the cache by session (or store
-  it in the session scratch dir) *and* hash the whole array. Supersedes the P3 fingerprint item below for the
-  correctness half. *(Found 2026-07-10 auditing session self-containment.)*
+- [ ] **Session-scope the Results embedding cache file.** *(S · medium)* ⚠ The **correctness** half of this
+  landed 2026-07-10 and is verified: `embedding_cache.data_fingerprint` now hashes the FULL spectra array
+  (dtype + shape + every byte, 7.7 ms on a 33.8 MB session) behind a `v2-` scheme tag, so an entry can no
+  longer be served for spectra it was not computed from, and legacy entries are evicted on save. *(v1 hashed
+  `md5(shape + spec.tobytes()[:512])` = the first 128 wavenumbers of cell 0 — 0.0015% of a real session —
+  so re-merging a banded acquisition with band 1 unchanged produced an identical key and the Results tab
+  served a UMAP built from different spectra. The same value is the precompute's staleness token, so a new
+  dataset could also be mistaken for the in-flight one.)*
+  **What REMAINS (hygiene, no longer correctness):** `read_session` still writes the bundled
+  `results_embeddings.npz` into ONE project-wide file (`processed_dir/results_embeddings_cache.npz`,
+  `session_io.py:503`), and a session with no cache leaves the previous session's file in place. Scope it to
+  the session (e.g. into the session scratch dir) so entries die with the session that owns them. With a
+  full-array fingerprint the sharing is now benign — a foreign entry simply never matches.
 - [x] **Adopt `app_logging` at the ~95 `except: pass` sites; convert the 182 `print()`s.** *(M · high)*
   *(2026-07-09)* **The silent-failure risk (#2) is closed: every silent `except: pass` in the app path is
   now loud.** ~97 sites converted across all four modules — `session_io` (3 swallows + ~24 save/load
@@ -172,11 +175,10 @@ significant wavenumbers with no error and no log.
   display scalars into typed sub-objects; convert their call sites off string keys.
 - [ ] **Replace the ops-dict registries (8–12 by-reference injected mutables) with small typed protocol
   objects per capability; make absent producers raise/log instead of silently no-op.** *(L · medium)*
-- [ ] **Fingerprint the full spectra array (not shape + first 512 bytes) in `embedding_cache`; evict stale
-  fingerprints; add a landmark/subsample path for UMAP/t-SNE + scatter decimation above ~50k points.**
-  *(M · medium)* — the *correctness* half of this is promoted to P0 (the cache is shared across sessions,
-  so a weak fingerprint is a stale-figure bug, not just an imprecision). What remains here is the
-  perf/scale half: eviction + landmark subsampling + scatter decimation.
+- [ ] **Add a landmark/subsample path for UMAP/t-SNE + scatter decimation above ~50k points.** *(M · medium)*
+  *(Was: "fingerprint the full spectra array; evict stale fingerprints" — both of those landed 2026-07-10,
+  see the P0 item above; the fingerprint turned out to be a stale-figure bug, not an imprecision. The
+  perf/scale half below is untouched, so this box stays open.)*
 - [ ] **Move the exclusions audit log into the session scratch dir.** *(S · low)* It currently lives at
   `%TEMP%/raman_explorer_exclusions_log_<pid>.csv` — outside the session, per-process, never deleted (the
   same family as the 337 GB extract leak fixed 2026-07-10). It should die with the session that owns it.
@@ -223,6 +225,22 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **P0 (partial): the embedding cache could serve a UMAP computed from DIFFERENT spectra.**
+  `data_fingerprint` was `md5(shape + spec.tobytes()[:512])` — 128 float32 values, i.e. the leading
+  wavenumbers of cell 0 and nothing else, **0.0015% of a real 33.8 MB session**. Any change confined to
+  later cells (re-merging a banded acquisition with band 1 unchanged) left shape and leading bytes
+  identical → same key → the Results tab returned another matrix's coordinates. The shared project-wide
+  cache file let that cross sessions; the same value is the precompute's staleness token, so a new dataset
+  could also be mistaken for the in-flight one. **Demonstrated, not inferred:** two matrices differing in
+  every cell but the first produced byte-identical keys. Fixed: full-array SHA-256 (dtype + shape + every
+  byte, zero-copy `memoryview`) behind a `v2-` scheme tag; superseded entries are unmatchable and evicted
+  on save. The "hashing the whole matrix is slow" premise was false — **measured 7.7 ms** on 33.8 MB vs the
+  5–30 s UMAP fit the cache avoids. Existing on-disk caches invalidate by design (one recompute; wrong
+  coordinates are not detectable, cached ones are recomputable). Mutation-tested: restoring the v1 hashing
+  body reddens exactly the one regression test and leaves the other 13 green. The old fixture (3×4 = 96 B)
+  sat entirely inside the 512-byte window and could never have caught this. Suite 666→673 passed; golden
+  16 passed. **Residual (hygiene, not correctness):** the cache file is still project-wide — see the P0 item.
 
 - 2026-07-10 — **Guard: `src/test_self_attrs_exist.py` (dual-review follow-up, closes the last B2 hole).**
   A closure→method conversion has two halves; the symtable dangling-globals guard only covers one. Miss a
