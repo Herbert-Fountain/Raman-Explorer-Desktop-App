@@ -1,0 +1,33 @@
+{
+  "cov_args_present": true,
+  "coverage_label": "Measured: 10 / 10 targets (100%)\nRemaining: 0\nSegmented, not targeted: 5267",
+  "measured_ids": [
+    739,
+    740,
+    746,
+    760,
+    763,
+    780,
+    783,
+    785,
+    787,
+    798
+  ],
+  "n_measured": 10,
+  "n_measured_in_target": 10,
+  "n_target": 10,
+  "scan_file": "band_09_result.csv",
+  "scan_path_basename": "band_09_result.csv",
+  "target_ids": [
+    739,
+    740,
+    746,
+    760,
+    763,
+    780,
+    783,
+    785,
+    787,
+    798
+  ]
+}

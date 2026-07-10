@@ -251,13 +251,18 @@ significant wavenumbers with no error and no log.
   `cuda if available else cpu` — on CPU the eval-mode forward is already bit-deterministic, so a
   reproducible re-run is achievable by forcing the device; adding the flags would make it so on GPU too,
   and would let this path get the same before/after proof the save and readouts paths have.
-- [ ] **The coverage / cell-fill / exclusion-overlay path is exercised by no golden.** *(S · low)* Found
+- [~] **The coverage / cell-fill / exclusion-overlay path is exercised by no golden.** *(S · low)* Found
   2026-07-10 while converting its leaves (B2.24). The real session bundle carries **no `scan.csv`**
   (`manifest["scan"]` is null), so `_refresh_cov_counts`, `_render_cell_fills`, `_show_coverage_image` and
   `_rerender_coverage` never run under the golden — the `(no scan loaded)` text in
   `gui_golden/targeting_setup.tree.txt` is the QLabel's *constructor default*, not evidence the code ran.
-  The pure fill maths has unit tests (`test_cell_fill.py`); the GUI wiring has none. Cheapest real guard: a
-  small synthetic scan fixture + a `coverage` scenario, or drive `_apply_scan_from_path` on a fixture CSV.
+  The pure fill maths has unit tests (`test_cell_fill.py`); the GUI wiring has none.
+  **PARTIALLY DONE 2026-07-10 — the `coverage` GUI-golden scenario now drives the real "Load Raman scan
+  file…" button with the band-09 fixture, so `_apply_scan_from_path` → `_show_coverage_image` /
+  `_render_cell_fills` / `_refresh_cov_counts` run for real and the tally is pinned (blessed:
+  `Measured: 10/10 (100%)`, `Segmented, not targeted: 5267`); mutation-proven the golden guards the value.**
+  Left `[~]`: `_rerender_coverage` (the "Excluded cells" toggle rebuild of the fills) is still not exercised
+  — extend the scenario to toggle that checkbox after the scan load to close it fully.
 - [x] **Add `data/targeting/fixtures/`: one real WITec band-result export + one real `scan.csv`.**
   *(S · high leverage)* **DONE 2026-07-10 — Herb provided the real band-09 export + point list from
   Save_Session_21.** Committed (force-added past the `data/` gitignore) a faithful 10-cell SUBSET —
@@ -335,6 +340,19 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Coverage GUI-golden built (P3 line ~254, now `[~]`) — unblocks the top decomposition
+  cluster.** New `coverage` scenario in `gui_capture.py`: loads Save_Session_21, points `point_list_path` at
+  the band-09 fixture, patches the file dialog to the band-09 spectra export, clicks the real "Load Raman
+  scan file…" button → the genuine `_apply_scan_from_path` → `_show_coverage_image`/`_render_cell_fills`/
+  `_refresh_cov_counts` chain runs (previously exercised by NO golden — the label was only ever its
+  `(no scan loaded)` default). Pins the measured/target ids + the coverage tally
+  (`Measured: 10/10 (100%)`, `Segmented, not targeted: 5267`) — all real Save_Session_21 data, nothing
+  synthesized. Blessed, re-ran unblessed to confirm it guards, **and mutation-proved** (corrupting the
+  blessed tally fails the compare against the freshly-rendered real output). Guard-the-guard test asserts the
+  classify actually ran. Full suite 797; full golden now 29 (was 27). This is the precondition for
+  converting `_apply_scan_from_path` (depgraph top) with a real before/after — that conversion is the next
+  increment. Left `[~]`: `_rerender_coverage` (excluded-cells toggle) still uncovered.
 
 - 2026-07-10 — **B2.51: `_load_fl_async` + `_read_fl_arrays` (interactive FL loader) → methods.** 2-closure
   cluster converted leaf-first; `_flc`/`_np` → in-method imports; both `[body-identity PROVED]`. The Qt-free

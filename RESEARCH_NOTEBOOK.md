@@ -13,6 +13,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — A regression golden now guards the Raman coverage / cell-fill path
+
+**Motivation.** The "coverage" view is how the operator sees which targeted cells already have a Raman
+spectrum and which still need collecting: after acquisition you load the WITec spectra export, and the app
+classifies every segmented cell as measured / remaining / not-targeted and paints the cell fills, then the
+"Export remaining targets" button writes a point list of only the not-yet-measured cells. This whole path
+(`_apply_scan_from_path` → `_show_coverage_image` / `_render_cell_fills` / `_refresh_cov_counts`) was run by
+**no automated test**: the archived session bundle carries no scan file, so under the GUI golden the
+"Measured …" label only ever showed its constructor default `(no scan loaded)`, and a silent break in the
+classification would not have been caught. It is also the precondition for safely refactoring
+`_apply_scan_from_path` (the top of the decomposition ranking), which is why I built the guard first.
+
+**What was implemented.** A new `coverage` scenario in the headless GUI-capture harness. It loads the real
+`Save_Session_21` bundle (as every golden scenario does), points the session's `point_list_path` at the
+committed band-09 fixture point list, patches the file dialog to return the band-09 spectra export, and
+clicks the real "Load Raman scan file…" button — so the genuine button → `_load_scan_file` →
+`_apply_scan_from_path` chain runs. It then pins a fingerprint: the measured cell ids parsed from the export
+header, the target ids from the point list, and the exact text the coverage label reports.
+
+**Methodological decision — nothing is synthesized.** Both fixture files are real WITec output from the
+acquisition that produced this very session (band 09, focal offset z+38.5 µm), a faithful 10-cell subset with
+every value unchanged. The measured-cell classification is therefore computed from real instrument output
+against the session's own segmentation labels. The blessed result is
+`Measured: 10 / 10 targets (100%)`, `Remaining: 0`, `Segmented, not targeted: 5267` — i.e. all ten fixture
+cells are found in both the scan and the point list, and the session's other 5267 segmented cells are
+correctly reported as not-targeted. These counts are deterministic across runs (same bundle, same fixture).
+
+**Verification.** Blessed the golden (`RAMAN_GUI_BLESS=1`), then re-ran without blessing — both the fingerprint
+comparison and a "guard-the-guard" test (which asserts the classification actually ran: ≥1 measured id,
+`_cov_args` cached, the label left its default) pass. Then mutation-tested the golden itself: corrupting the
+blessed label to a wrong tally makes `test_scenario_coverage_fingerprint` fail against the freshly rendered
+real output, proving the golden guards the value rather than sitting inert. **Calibration:** this guards the
+coverage *classification and tally*; the cell-fill *pixels* are produced (`_render_cell_fills` runs and the
+frame is captured) but not pixel-compared, to avoid cross-machine rendering flakiness — the numeric
+fingerprint is the durable guarantee.
+
+---
+
 ## 2026-07-10 — The asynchronous fluorescence loader became two methods (B2.51)
 
 **Motivation / what.** Continuing the `open()` decomposition, the interactive fluorescence-load path was

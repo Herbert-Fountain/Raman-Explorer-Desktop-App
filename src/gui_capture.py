@@ -884,6 +884,77 @@ def _scenario_export_bands(objs, out_dir, settle_ms, cap):
     cap("targeting_export_bands", "scenario", _do)
 
 
+def _scenario_coverage(objs, out_dir, settle_ms, cap):
+    """Drive the REAL "Load Raman scan file…" button with the committed band-09 WITec fixture and pin the
+    resulting coverage tally.
+
+    Guards the coverage/cell-fill path — `_apply_scan_from_path` → `_show_coverage_image` /
+    `_render_cell_fills` / `_refresh_cov_counts` — which NO other golden exercises: the session bundle
+    carries no scan (`manifest["scan"]` is null), so the "Measured …" QLabel was only ever its constructor
+    default `(no scan loaded)` and this whole chain never ran under the golden (CODEBASE_HEALTH P3).
+
+    Nothing is fabricated: the fixture is real Save_Session_21 data (band 09, `data/targeting/fixtures/`).
+    The session's `point_list_path` is pointed at the fixture point list, and QFileDialog is patched to
+    return the fixture spectra export, so the real button → `_load_scan_file` → `_apply_scan_from_path`
+    chain runs. The measured-cell ids come from parsing the export header; the tally on the label is what
+    `_refresh_cov_counts` computed against the session's own segmentation labels.
+    """
+    import json
+    import gui_probe as gp
+    import pointlist_results as _plr
+    from qtpy.QtWidgets import QPushButton, QFileDialog, QLabel
+
+    _repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _fix = os.path.join(_repo, "data", "targeting", "fixtures")
+    scan_path = os.path.join(_fix, "band_09_result.csv")
+    plist_path = os.path.join(_fix, "point_list_band_09.csv")
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    state = objs["targeting_shared"]["state"]
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        if state.get("labels") is None:
+            raise RuntimeError("session carried no segmentation labels — coverage needs the cell outlines")
+        if not (os.path.exists(scan_path) and os.path.exists(plist_path)):
+            raise RuntimeError(f"coverage fixtures missing under {_fix}")
+        state["point_list_path"] = plist_path      # pair the real fixture point list with the session
+
+        orig_dlg = QFileDialog.getOpenFileName
+        QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (scan_path, ""))
+        try:
+            btn = gp.find(central, QPushButton, text="Load Raman scan file")
+            if btn is None:
+                raise RuntimeError("'Load Raman scan file…' button not found on Targeting Setup")
+            gp.click(btn)
+            gp.settle(max(settle_ms, 2000))         # _apply_scan_from_path is synchronous
+        finally:
+            QFileDialog.getOpenFileName = orig_dlg
+
+        measured = sorted(int(v) for v in (state.get("measured_ids") or []))
+        target = sorted(int(v) for v in _plr.point_list_cell_ids(plist_path))
+        lbl = gp.find(central, QLabel, text="Measured:")
+        fp = {
+            "scan_file": os.path.basename(scan_path),
+            "scan_path_basename": os.path.basename(str(state.get("scan_path") or "")),
+            "measured_ids": measured,
+            "n_measured": len(measured),
+            "target_ids": target,
+            "n_target": len(target),
+            "n_measured_in_target": len(set(measured) & set(target)),
+            "cov_args_present": state.get("_cov_args") is not None,
+            "coverage_label": (lbl.text() if lbl is not None else None),
+        }
+        with open(os.path.join(out_dir, "coverage_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(fp, f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_coverage"), rec)
+
+    cap("targeting_coverage", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "compute_bands": _scenario_compute_bands,
@@ -895,6 +966,7 @@ _SCENARIOS = {
     "compute_readouts": _scenario_compute_readouts,
     "exclude_cell": _scenario_exclude_cell,
     "set_band_results": _scenario_set_band_results,
+    "coverage": _scenario_coverage,
 }
 
 

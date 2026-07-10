@@ -123,6 +123,11 @@ def _rendered_set_band_results(tmp_path_factory):
     return _capture(tmp_path_factory, "set_band_results", ["targeting_set_band_results"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_coverage(tmp_path_factory):
+    return _capture(tmp_path_factory, "coverage", ["targeting_coverage"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -367,3 +372,25 @@ def test_set_band_results_actually_became_the_active_source(_rendered_set_band_r
     assert fp["token"].startswith("bandresults:live:"), f"unexpected rebuild token {fp['token']!r}"
     m = fp["merged"]
     assert m["spectra"]["shape"][0] > 100 and m["point_spectra_n"] > 100, "suspiciously small result"
+
+
+# --- interaction golden: the coverage / cell-fill path (guards _apply_scan_from_path → _show_coverage_image
+# / _render_cell_fills / _refresh_cov_counts). No other golden touches it: the session bundle carries no
+# scan, so the "Measured …" QLabel was only ever its constructor default `(no scan loaded)` and this whole
+# chain never ran (CODEBASE_HEALTH P3). The scenario drives the real "Load Raman scan file…" button with the
+# committed band-09 WITec fixture and pins the measured-cell ids + the tally the label reports. ---
+def test_scenario_coverage_fingerprint(_rendered_coverage):
+    _assert_json_golden(_rendered_coverage, "coverage_fingerprint")
+
+
+def test_coverage_actually_ran_the_scan_classification(_rendered_coverage):
+    """Guard the guard: if the button early-returned (no point list / dialog cancelled) the fingerprint
+    would pin an empty tally and quietly stop testing the coverage path. Assert the scan was really
+    classified and the label left its `(no scan loaded)` default."""
+    with open(os.path.join(_rendered_coverage, "coverage_fingerprint.json"), encoding="utf-8") as f:
+        fp = json.load(f)
+    assert fp["n_measured"] >= 1, "no measured cell ids parsed from the scan header — the classify no-oped"
+    assert fp["cov_args_present"] is True, "_show_coverage_image never cached its args — the fill never ran"
+    assert fp["n_measured_in_target"] >= 1, "no measured cell overlaps the target list — wrong fixture pairing"
+    assert fp["coverage_label"] and fp["coverage_label"].startswith("Measured:"), (
+        f"coverage label was not refreshed (still {fp['coverage_label']!r}) — _refresh_cov_counts did not run")

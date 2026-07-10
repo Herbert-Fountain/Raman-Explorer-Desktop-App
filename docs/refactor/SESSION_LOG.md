@@ -2184,3 +2184,32 @@ Meanwhile the clean unblocked FL/display leaves (`_load_fl_async` done here; `_p
 - open() 3,090, still not the longest (main 3,292). New FL-interaction mini-cluster now spans B2.50–B2.51;
   a dual review is due once it reaches a natural cluster boundary (a couple more increments) or before any
   completion claim.
+
+## 2026-07-10 — Coverage GUI-golden built (unblocks `_apply_scan_from_path`; P3 line ~254 → `[~]`)
+
+**Landed:** a `coverage` scenario in `gui_capture.py` + `test_scenario_coverage_fingerprint` +
+`test_coverage_actually_ran_the_scan_classification` (guard-the-guard). Drives the REAL "Load Raman scan
+file…" button with the committed band-09 fixture (point list set on the session, QFileDialog patched to the
+spectra export), so `_apply_scan_from_path` → `_show_coverage_image`/`_render_cell_fills`/`_refresh_cov_counts`
+run for real — previously exercised by no golden (session has no scan → label stuck at `(no scan loaded)`).
+Blessed `src/gui_golden/coverage_fingerprint.json`; re-ran unblessed → guards; **mutation-proved** (corrupt
+the blessed label → fingerprint test fails vs the freshly-rendered real output). Full suite 797; full golden
+27→29. No production change (pure test/golden addition); open() unchanged 3,090; subscripts 422.
+
+**Struggles / surprises:**
+- The golden suite is DOUBLE-gated: `RAMAN_GUI_GOLDEN=1` (else the whole module skips) AND `RAMAN_GUI_BLESS=1`
+  to (re)generate. First bless attempt with only BLESS ran in 0.03s and wrote nothing — need BOTH env vars.
+- `GOLDEN_DIR` is `src/gui_golden/`, not repo-root `gui_golden/`. The blessed json is untracked → `git
+  checkout --` can't restore it after a mutation test; re-bless (~30s subprocess) to restore.
+- `state["point_list_path"] = plist` reaches the live closure: `targeting_shared["state"]` IS the `_state`
+  the closure reads, and AppState supports `__setitem__` (the closure itself writes `_state["measured_ids"]`).
+- Determinism confirmed real, not luck: `Segmented, not targeted: 5267` = the session's 5277 cells − 10
+  targeted, computed against the real labels; stable across runs (fixed bundle + fixed fixture).
+
+**Risks / left open:**
+- `_rerender_coverage` (excluded-cells toggle) still uncovered → item kept `[~]`, not `[x]`.
+- **NEXT INCREMENT:** now that the coverage path is golden-guarded, convert `_apply_scan_from_path` (depgraph
+  top, 15.2) with the real before/after fingerprint (worktree at pre-change commit, run the coverage scenario
+  on both, diff). Then `_export_remaining` (also writes acquisition targets) similarly.
+- Cell-fill PIXELS are produced but not pixel-compared (cross-machine flakiness) — the numeric tally is the
+  durable guard; the frame png only proves it rendered without crashing.
