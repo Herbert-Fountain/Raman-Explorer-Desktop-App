@@ -1820,3 +1820,32 @@ golden 27. RESEARCH_NOTEBOOK entry (writes acquisition targets).
   are the unblocked follow-ups.
 - **DUAL REVIEW due:** the fixture commit + the two parse fixes form an "acquisition-correctness" cluster —
   review after the _parse_scan decision.
+
+## 2026-07-10 — STEP 6: dual review of acquisition cluster; fixed the vacuous mean test
+
+**Landed:** fixed the vacuous `test_each_cell_mean_equals_the_mean_of_its_points` + added 2 gate-prefix
+helper tests. Test-only. Suite 791→793; golden unaffected (no production change). open() 3,325 (flat).
+
+**Review findings (7 confirmed, 0 refuted):**
+- **MAJOR [FIXED] vacuous mean test** — `read_pointlist_result` returns a DICT {name: spectrum}; the test
+  iterated it expecting tuples → `spec` always None → `by_cell` empty → `assert_allclose` never ran. The one
+  real-data check of "per-cell = mean of sub-points" verified nothing. Fixed with `.items()` + count guards;
+  mutation-proved (mean→sum → red). **My own test, the exact [[feedback_check_the_artifact_you_cite]]
+  hazard.** Lesson: assert the loop populated something before the real assertion, or it can skip silently.
+- **MINOR [FIXED] gate-prefix helper coverage** — no helper-level test drove `{group}c{id}_p{k}`
+  (FL-gated exports). Behaviour was already correct (verified independently: live_c739_p0 → 739, blanks not
+  dropped by kind-namespacing); added 2 tests to lock it.
+- **MAJOR [DEFERRED] `explore_window._parse_scan:568`** — the THIRD copy of the stale `cell[_]?0*` regex,
+  live-reachable (scan_path set → _build scan branch when band_results is None). Fails VISIBLY (empty Raman
+  view / "0 measured cells"), NOT silent corruption — id+spectrum appended together so no mis-binding. Both
+  personas: don't leave as-is. **NEXT INCREMENT:** fix via parse_point_name (3-line swap, mirrors the
+  scan-coverage fix), OR delete the pilot branch per its REMOVE-LATER note (needs Herb's call on whether any
+  pilot session carries scan_path without band_results). Fix is cheaper/lower-risk → lean fix.
+- **NIT [DEFERRED] encoding** — `read_pointlist_result` uses latin-1; the new helpers + _apply_scan_from_path
+  header read use default (cp1252 on Windows). ASCII headers today so low risk; align on latin-1.
+- **NIT/PARTIAL [DEFERRED] fixture gitignore** — `data/` is gitignored with no `!data/targeting/fixtures/`
+  negation; the 3 files are tracked (force-added) but future edits/additions under data/ won't auto-track.
+  Add a negation rule for robustness.
+
+**Risks / left open:** three deferred findings above, each a small next increment. `_parse_scan` is the only
+one touching production behaviour; the other two are hygiene.

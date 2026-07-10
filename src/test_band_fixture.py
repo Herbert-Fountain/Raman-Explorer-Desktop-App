@@ -59,26 +59,36 @@ def test_merge_groups_points_into_the_real_cells():
 
 
 def test_each_cell_mean_equals_the_mean_of_its_points():
-    """The per-cell spectrum is the mean over that cell's sub-points — verify on real data for one cell."""
+    """The per-cell spectrum is the mean over that cell's sub-points — verified on real data.
+
+    `read_pointlist_result` returns a DICT ``{point_name: spectrum}``, so it is iterated with
+    ``.items()``. (An earlier version iterated the dict directly, getting name STRINGS, so the grouping
+    stayed empty and the assertion below never ran — a vacuous green test, caught in dual review. The
+    ``len(by_cell)`` / ``>= 2 sub-points`` asserts exist so it can never silently skip again.)
+    """
+    import re
     names_spec, wn = plr.read_pointlist_result(_BAND, laser_nm=532.0)
     merged = plr.merge_band_results([_BAND], laser_nm=532.0)
 
-    # names_spec entries carry the point name + spectrum; group by cell id.
-    import re
     by_cell = {}
-    for entry in names_spec:
-        name = entry[0] if isinstance(entry, (tuple, list)) else entry
-        spec = entry[1] if isinstance(entry, (tuple, list)) and len(entry) > 1 else None
+    for name, spec in names_spec.items():
         m = re.match(r"c(\d+)_p\d+", str(name))
-        if m and spec is not None:
+        if m:
             by_cell.setdefault(int(m.group(1)), []).append(np.asarray(spec, float))
 
+    assert len(by_cell) == 10, (
+        f"expected the 10 fixture cells grouped from the points, got {len(by_cell)} — otherwise this "
+        f"test would silently skip its assertion (the bug that made it vacuous)."
+    )
     cid = 739
-    if cid in by_cell and len(by_cell[cid]):
-        expected = np.mean(np.vstack(by_cell[cid]), axis=0)
-        row = list(int(c) for c in merged.cell_ids).index(cid)
-        np.testing.assert_allclose(merged.spectra[row], expected, rtol=1e-6, atol=1e-6,
-                                   err_msg="per-cell mean does not match the mean of its sub-points")
+    assert cid in by_cell and len(by_cell[cid]) >= 2, (
+        f"cell {cid} must have multiple sub-points for the mean to be a real check; got "
+        f"{len(by_cell.get(cid, []))}"
+    )
+    expected = np.mean(np.vstack(by_cell[cid]), axis=0)
+    row = list(int(c) for c in merged.cell_ids).index(cid)
+    np.testing.assert_allclose(merged.spectra[row], expected, rtol=1e-6, atol=1e-6,
+                               err_msg="per-cell mean does not match the mean of its sub-points")
 
 
 def test_seed_accumulation_is_first_wins_on_real_data():
@@ -188,3 +198,28 @@ def test_the_old_export_filter_would_have_dropped_nothing():
                 kept_despite_measured += 1
     total = sum(1 for _ in open(_POINTS, encoding="utf-8") if _.strip())
     assert kept_despite_measured == total, "control failed: old filter should have kept everything"
+
+
+# --- gated exports carry a {group}c{id}_p{k} prefix — pin the helpers at that level (dual review) -----
+# The fixture is non-gated, but a gated acquisition is exactly when coverage / export-remaining run on
+# group-prefixed names. parse_point_name is unit-tested with prefixes; this locks the helper level too.
+
+def test_scan_header_handles_gate_group_prefixed_names():
+    header = ("X-Axis,live_c739_p0--Spectrum--1--Spec.Data 1,"
+              "Low_FL_gate_c740_p2--Spectrum--2--Spec.Data 1,"
+              "blank_003--Spectrum--3--Spec.Data 1")
+    # both gated cells found; the blank is not a cell.
+    assert plr.scan_measured_cell_ids(header) == {739, 740}
+
+
+def test_remaining_filter_handles_gate_group_prefixed_names(tmp_path):
+    pl = tmp_path / "gated_points.csv"
+    pl.write_text("live_c739_p0,1.0,2.0\n"
+                  "Low_FL_gate_c740_p2,3.0,4.0\n"
+                  "blank_003,5.0,6.0\n", encoding="utf-8")
+    remaining = list(plr.remaining_point_list_rows(str(pl), {739}))
+    kept_names = [r[0] for r in remaining]
+    assert "live_c739_p0" not in kept_names, "the measured gated cell was not dropped"
+    assert "Low_FL_gate_c740_p2" in kept_names, "an unmeasured gated cell was wrongly dropped"
+    assert "blank_003" in kept_names, "a blank (not a cell) was wrongly dropped"
+    assert plr.point_list_cell_ids(str(pl)) == {739, 740}

@@ -336,6 +336,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **STEP-6 dual review of the acquisition-correctness cluster + fix of its worst finding.** Two
+  personas, adversarial verification. **7 findings, all CONFIRMED, 0 refuted.** Fixed the MAJOR this
+  increment: `test_each_cell_mean_equals_the_mean_of_its_points` was **VACUOUS** — `read_pointlist_result`
+  returns a dict, the test iterated it as tuples, so `by_cell` stayed empty and the `assert_allclose` never
+  ran (the "green certifies nothing" hazard, in my own test). Fixed (`.items()`, `len(by_cell)==10` +
+  `>=2 sub-points` guards so it can't silently skip), **mutation-proved** it now catches a mean→sum
+  regression. Also added 2 gate-prefix helper tests (`{group}c{id}_p{k}` — behaviour was already correct,
+  now locked). Test-only; suite 791→793; golden unaffected. **Deferred as their own increments (logged):**
+  (major) `explore_window._parse_scan` still has the stale regex — live-reachable, fails visibly (empty
+  view, not silent-corruption); fix with parse_point_name or delete the pilot branch; (nit) WITec reads mix
+  default vs latin-1 encoding; (nit) `data/` gitignore has no `!fixtures` negation so the tracked fixture is
+  fragile to future edits.
+
 - 2026-07-10 — **BUG FIX (sibling of the scan-coverage fix): "Export remaining targets" re-exported
   already-measured cells.** `_export_remaining` filtered the point list with the same stale
   `\s*cell[_]?0*(\d+)` regex that matches only legacy `cell_{id}` — so on the app's actual `c{id}_p{k}`
