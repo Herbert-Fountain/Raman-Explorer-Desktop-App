@@ -93,9 +93,22 @@ def test_open_builds_shell_and_reuses_singleton(_app):
 # highest-consequence silent-correctness path in the audit.
 #
 # `analysis_ingest` already validates the art it builds. explore_window builds art at TWO more sites —
-# the BF+FL cell build and the Raman+FL join — and validated neither. These tests pin the enforcement
-# so it cannot be quietly removed; the GUI golden proves it actually runs (a session load builds art,
-# and a mis-sized FL array makes the load fail loudly instead of scattering wrong points).
+# the BF+FL cell build and the Raman+FL join — and validated neither. These tests pin the enforcement.
+#
+# What actually guards the science is a chain of THREE facts, and each needs its own check:
+#   1. `RamanDataset.validate()` raises on a truncated / extra / mis-keyed FL column. Pinned by the
+#      unit tests below (`test_validate_catches_a_truncated_fl_channel`, etc.).
+#   2. explore_window CALLS `validate_or_raise` at each build site — and calls it AFTER the FL columns
+#      are populated, not before. A call moved above the population would validate empty art and
+#      silently protect nothing. Pinned structurally by `test_*_validates_AFTER_populating_fl`, which
+#      walks the AST rather than grepping for a string. (A plain `"literal" in source` check pins
+#      presence but not placement, and would pass that regression — an earlier version of these tests
+#      did exactly that.)
+#   3. A misaligned FL genuinely reaches the guard at runtime. This is NOT pinned by a committed test:
+#      the GUI golden drives these sites with the session's real, ALIGNED data, so it proves the call
+#      runs but never exercises the raise. (An earlier manual mutation — dropping one FL row — was
+#      confirmed to make the load fail loudly, but that was a one-off, not a regression test.) Closing
+#      this cleanly needs the FL-marry step extracted to a testable helper; tracked in SESSION_LOG.
 
 def _explore_source():
     import inspect
@@ -103,16 +116,46 @@ def _explore_source():
     return inspect.getsource(explore_window)
 
 
-def test_bf_fl_cell_build_validates_the_art_it_produced():
+def _fl_population_and_validate_lines(method_name, label):
+    """Within `method_name`, return (sorted art["fl"][...] population linenos, the validate_or_raise lineno)."""
+    import ast
     src = _explore_source()
-    assert 'art.validate_or_raise("explore_window: BF+FL cell build")' in src, \
-        "the BF+FL build must validate before anything reads art['fl']"
+    tree = ast.parse(src)
+    fn = next((n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == method_name), None)
+    assert fn is not None, f"{method_name}() not found in explore_window"
+
+    def _is_fl_population(target):
+        # art["fl"][key] = ...  ->  Subscript(value=Subscript(value=Name('art'), slice='fl'))
+        return (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Subscript)
+                and isinstance(target.value.value, ast.Name) and target.value.value.id == "art"
+                and isinstance(target.value.slice, ast.Constant) and target.value.slice.value == "fl")
+
+    pops = sorted(a.lineno for a in ast.walk(fn) if isinstance(a, ast.Assign)
+                  for t in a.targets if _is_fl_population(t))
+    calls = [c.lineno for c in ast.walk(fn)
+             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+             and c.func.attr == "validate_or_raise" and c.args
+             and isinstance(c.args[0], ast.Constant) and c.args[0].value == label]
+    assert len(calls) == 1, f"{method_name}: expected one validate_or_raise({label!r}), got {len(calls)}"
+    return pops, calls[0]
 
 
-def test_raman_fl_join_validates_the_art_it_produced():
-    src = _explore_source()
-    assert 'art.validate_or_raise("explore_window: Raman + FL join")' in src, \
-        "the Raman+FL join is where a spectrum and an FL value are married; it must validate"
+def test_bf_fl_cell_build_validates_AFTER_populating_fl():
+    pops, validate_ln = _fl_population_and_validate_lines("_build_cells", "explore_window: BF+FL cell build")
+    assert pops, "no art['fl'] population found — the test's own anchor moved"
+    assert max(pops) < validate_ln, (
+        "validate_or_raise runs BEFORE art['fl'] is populated: it would validate empty art and protect "
+        "nothing. The guard must come after the FL columns are built."
+    )
+
+
+def test_raman_fl_join_validates_AFTER_populating_fl():
+    pops, validate_ln = _fl_population_and_validate_lines("_apply", "explore_window: Raman + FL join")
+    assert pops, "no art['fl'] population found — the test's own anchor moved"
+    assert max(pops) < validate_ln, (
+        "validate_or_raise runs BEFORE the Raman+FL join populates art['fl']: it would protect nothing"
+    )
 
 
 def test_validate_catches_a_truncated_fl_channel():

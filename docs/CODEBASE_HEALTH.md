@@ -332,6 +332,21 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **STEP-6 dual review of the 6-commit correctness cluster; fixed its most serious finding.**
+  Two independent personas (senior dev + data scientist) reviewed the cluster (cache-scoping → PCA seed);
+  every finding was adversarially verified against source before action. **6 findings: 5 CONFIRMED (1 major,
+  2 minor, 2 nit), 1 correctly REFUTED** (a `_state`-mutation docstring claim, refuted on this codebase's
+  `_state` convention). Fixed the MAJOR this increment: the two P0 integrity-choke-point tests only
+  string-grepped `validate_or_raise`'s PRESENCE (`inspect.getsource`), not its PLACEMENT — a regression
+  moving the call above the `art["fl"]` population would validate empty art and pass every test — and the
+  header comment falsely claimed the GUI golden proves the loud-failure behaviour (no committed golden
+  injects a mis-sized FL; my earlier one-off mutation did, but that is not a regression test). Replaced both
+  with AST **placement guards** (validate must come after the FL population); mutation-proved (move the call
+  up → red, where the old grep stayed green). Corrected that comment and the two choke-point comments that
+  overclaimed "reorders" (finding #3; validate checks length+keys, not order). Suite 759; golden 27.
+  Remaining confirmed findings logged as their own increments (SESSION_LOG): a minor DataModelError-UX gap
+  at the Raman+FL join, a `_SEED`-not-shared nit, and a session_io stale-key-on-failed-load nit.
+
 - 2026-07-10 — **P3 DONE: the Results PCA is bit-reproducible; three silent science failures made loud.**
   Swept for the failure shape behind yesterday's `subtract_background` bug (analysis value treated as
   cosmetic) and found its cousin: `results_snapshot.compute_snapshot` built `PCA` with NO `random_state`

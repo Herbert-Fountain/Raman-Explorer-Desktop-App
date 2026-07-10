@@ -1486,10 +1486,13 @@ class ExploreWindow:
             art["point_spectra"] = None; art["gate_group"] = None   # no per-point here
             # INTEGRITY CHOKE-POINT (roadmap P0). The ids and every FL column above are built by
             # iterating the SAME `cells` list, so row i describes the same cell in both — by
-            # construction. Assert it anyway: an edit that reorders or filters one and not the other
-            # would attach fluorescence readouts to the wrong cells, and the FL gate thresholds on
-            # exactly those readouts. Nothing downstream would notice; a scatter of mismatched values
-            # still looks like a scatter. Raising is the point — loud failure, not silent wrongness.
+            # construction. `validate_or_raise` enforces what it CAN cheaply enforce: that every FL
+            # column has one value per cell (length == n_obs) and that fl / fl_cid share a key set. It
+            # does NOT detect a same-length REORDERING of a column — that has the right length and keys
+            # (see test_validate_does_NOT_catch_a_reordered_fl_channel); catching it would need
+            # id-keyed FL storage, i.e. the AnnData/obs migration. So this raises on a truncated,
+            # extra, or mis-keyed FL column — an edit that filters one list and not the other — not on
+            # a permutation, which cannot arise while both are built from one `cells` list.
             art.validate_or_raise("explore_window: BF+FL cell build")
             _sync_fl_combo(list(art["fl"].keys()))
             _axis_state["x"] = "cell_area"
@@ -1917,7 +1920,9 @@ class ExploreWindow:
                 # INTEGRITY CHOKE-POINT (roadmap P0). The worker joined FL onto the Raman cells BY CELL
                 # ID, in the same id order as the spectra rows. This is the one place a Raman row and an
                 # FL value are married, and everything downstream — the FL gate, the group statistics,
-                # the exported point list — trusts that marriage. Check it.
+                # the exported point list — trusts that marriage. `validate_or_raise` catches a
+                # truncated, extra, or mis-keyed FL column (length / key-set mismatch), NOT a same-length
+                # reordering (which needs id-keyed storage; see test_validate_does_NOT_catch_a_reordered_fl_channel).
                 art.validate_or_raise("explore_window: Raman + FL join")
                 _sync_fl_combo(list(art["fl"].keys()))
                 _sel["cid"] = None

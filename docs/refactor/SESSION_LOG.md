@@ -1424,3 +1424,53 @@ unticked P3, so: one coherent increment.
   targeting `_redraw_corners` 1). Triaged this pass: all cosmetic or torch/CUDA-optional. Not converted.
 - **NEXT:** resume decomposition. `explore_window.open()` = 2,047 L via the retargeted toolchain; leaf
   `_parse_scan` is LIVE, so convert (don't delete). Or `napari_explorer._build_ask_widget` (816 L).
+
+## 2026-07-10 — STEP 6: dual review of the correctness cluster (cache-scope … PCA seed)
+
+**Landed:** two-persona review (dev + data-scientist) with adversarial per-finding verification, run as a
+workflow. 6 findings, 5 CONFIRMED / 1 REFUTED. Fixed the MAJOR: replaced the two string-grep choke-point
+tests with AST placement guards + corrected 3 overclaiming comments in explore_window. Suite 759; golden 27.
+`open()` untouched.
+
+**Findings (verified against source):**
+- **MAJOR [FIXED] test_explore_window** — the two choke-point tests asserted only that
+  `validate_or_raise("...")` STRING is present (`inspect.getsource`), not that it runs after the `art["fl"]`
+  population. A regression moving the call above the population validates empty art and passes. The header
+  comment also claimed the golden proves loud-failure on a mis-sized FL — it does not (golden data is
+  aligned; my earlier drop-one-FL-row mutation was a one-off, not committed). Fix: AST placement guards
+  (`test_*_validates_AFTER_populating_fl`), mutation-proved (move call up → red; old grep stayed green);
+  comment corrected. **Recurring sin: [[feedback_check_the_artifact_you_cite]] — I cited a golden proof that
+  no committed test performs.**
+- **MINOR [FIXED-as-comment] explore_window choke-point comments** — claimed the guard catches "reorders".
+  It does not: `validate()` checks length + key-set, not order (pinned by
+  `test_validate_does_NOT_catch_a_reordered_fl_channel`). Comments corrected to say exactly what raises.
+- **MINOR [LOGGED] explore_window Raman+FL join UX** — a DataModelError raised at line ~1924 runs on the
+  main thread AFTER `_ex_hide_busy()` and after the `payload is Exception` red-status branch, so it escapes
+  the QueuedConnection slot (async) or is logged generically (sync), NOT surfaced as the "refuse + explain"
+  red status the DataModelError docstring promises. Aligned-by-construction so it can't fire on real data;
+  divergent handling is a design gap. **NEXT-INCREMENT candidate:** route it through the same red-status
+  path as the worker-side validate.
+- **NIT [LOGGED] _SEED not shared** — `results_snapshot._SEED = 42`, but `napari_explorer` (910, 1020) and
+  `embedding_cache` (91, 95) hardcode bare `42`, coordinated only by a comment. All 42 today. **NEXT:**
+  hoist one shared constant + a test asserting the seeds match.
+- **NIT [LOGGED] session_io stale key on failed load** — `_current_session_path = path` is set
+  unconditionally at the TOP of `read_session`, before the zip opens. A corrupt-zip/missing-manifest
+  failure leaves the key pointing at the FAILED session while the prior one is still live; a later
+  embedding-cache read/write then uses the wrong key. Correctness preserved by the in-file fingerprint (a
+  mismatched entry can't be served) → only wasted recompute + a wrong-named file. **I independently spotted
+  this before the review; the DS persona found it too.** **NEXT:** move the assignment after the manifest
+  parses (the injected cache-path callable isn't used until ~line 532), or restore-on-failure.
+- **REFUTED session_io docstring** — "no _state mutation" is still true: `_state` is this codebase's
+  specific app-state object, which read_session never touches; `_current_session_path` is a different global
+  documented where it is defined. Correct refutation.
+
+**Struggles / surprises:**
+- **`git checkout -- explore_window.py` to revert a mutation also wiped my two comment fixes** in the same
+  file. Caught it (grep for the new comment returned 0), re-applied. Lesson: don't `git checkout` a whole
+  file mid-increment when it holds un-committed work beyond the mutation; revert the mutation surgically.
+- The placement guard is honest about fact #3 (a real misaligned FL reaching the guard at runtime is still
+  unpinned by a committed test) rather than papering over it. Closing it needs the FL-marry step extracted
+  from the nested closure to a module-level helper — a small refactor, logged.
+
+**Risks / left open:** three confirmed findings above deferred to their own increments (UX, _SEED, stale
+key). None is a live miscompute. Fact #3 (runtime raise unpinned) tracked.
