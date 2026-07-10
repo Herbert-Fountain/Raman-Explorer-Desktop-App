@@ -1951,3 +1951,24 @@ fixtures track. Hygiene only; no science change. Suite 793; golden 27; open() 3,
   tests only.
 - **NEXT:** resume open() decomposition — FL chain leaves `_fl_lut` (lift `_FL_COLORS` to module scope; `_np`
   is an in-method import), `_make_overview`, then `_apply_fl_loaded`/`_restore_fl`.
+
+## 2026-07-10 — B2.44: _fl_lut → method + _FL_COLORS lifted to module scope
+
+**Landed:** `TargetingWindow._fl_lut` (was 6 L); `_FL_COLORS` lifted to module scope. `[body-identity
+PROVED]`; 3 call sites rewired. open() 3,311→3,302; MAX_FN_LINES 3312→3303; subscripts 422 (flat). Suite
+793; golden 27.
+
+**Struggles / surprises:**
+- **A "promotion" that was really a LIFT.** depgraph flagged `_FL_COLORS` + `_np` as promote-to-attr. But
+  `_FL_COLORS` is a PURE constant (colour map) → lift to module scope (STEP-2), not self.-promote; `_np` is
+  a module → in-method import. Neither is a widget promotion. Removed the open-local `_FL_COLORS` so both
+  users (the method + the FL-combo loop) resolve to the one module constant.
+- Clean golden-covered leaf; FL is present in the session so the LUT is applied on render.
+
+**Risks / left open:**
+- **NEXT FL leaves:** `_make_overview` (9 L), then `_apply_fl_loaded` (deps `_rebuild_fl_rows`,
+  `_refresh_fl_status`[done], `_show_fl_image`) and `_restore_fl` (deps `_apply_fl_loaded` +
+  `_refresh_fl_status`[done]). Convert deps before parents.
+- Coverage-overlay removal awaiting Herb's call; coverage-golden P3 item still unbuilt.
+- No dual review pending yet (B2.43/B2.44 are 2 clean body-identity leaves; review after a few more or at the
+  cluster boundary).

@@ -43,6 +43,10 @@ _DOT_CELL_FRACTION_CAP = 0.5
 # Overlay colours shared by the layer-display + exclusion overlays (Phase-B constant lift out of open()).
 _EXCL_PURPLE = (170, 40, 220)     # user-excluded cells
 _REGION_GREY = (150, 150, 150)    # region-of-interest outlines
+# FL overlay colour map (name -> RGB); the LUT ramps alpha with intensity. Pure constant.
+_FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
+              "magenta": (230, 0, 230), "cyan": (0, 210, 210),
+              "red": (255, 40, 40), "gray": (235, 235, 235)}
 
 # Schema version STAMPED into every session we write (v3 adds the FL image + display settings).
 # Its reader-side counterpart is ``session_io._KNOWN_SCHEMA_VERSION``, which flags a session written
@@ -4266,6 +4270,15 @@ class TargetingWindow:
         self._lbl_fl_status.setStyleSheet("color: black;")
 
 
+    def _fl_lut(self, color_name):
+        import numpy as _np
+        r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
+        lut = _np.zeros((256, 4), dtype=_np.ubyte)
+        lut[:, 0] = r; lut[:, 1] = g; lut[:, 2] = b
+        lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
+        return lut
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4998,16 +5011,7 @@ class TargetingWindow:
 
         # Colorized fluorescence LUTs: dark → transparent (BF shows through),
         # bright → the chosen colour. Default blue (Hoechst is usually blue).
-        _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
-                      "magenta": (230, 0, 230), "cyan": (0, 210, 210),
-                      "red": (255, 40, 40), "gray": (235, 235, 235)}
-
-        def _fl_lut(color_name):
-            r, g, b = _FL_COLORS.get(color_name, _FL_COLORS["blue"])
-            lut = _np.zeros((256, 4), dtype=_np.ubyte)
-            lut[:, 0] = r; lut[:, 1] = g; lut[:, 2] = b
-            lut[:, 3] = _np.arange(256, dtype=_np.ubyte)   # alpha ∝ intensity
-            return lut
+        # (_FL_COLORS lifted to module scope — a pure constant.)
 
         grp_bc = QGroupBox("Display")
         grp_bc_layout = QVBoxLayout(grp_bc)
@@ -5129,7 +5133,7 @@ class TargetingWindow:
             self._apply_levels(which)
 
         def _on_fl_color(_=None):
-            _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
+            _fl_item.setLookupTable(self._fl_lut(fl_color_combo.currentText()))
 
         def _on_fl_opacity(_=None):
             _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
@@ -5142,7 +5146,7 @@ class TargetingWindow:
         tgl_fl.toggled.connect(self._on_toggle_layers)
         fl_color_combo.currentTextChanged.connect(_on_fl_color)
         sld_fl_opacity.valueChanged.connect(_on_fl_opacity)
-        _fl_item.setLookupTable(_fl_lut("blue"))
+        _fl_item.setLookupTable(self._fl_lut("blue"))
         _fl_item.setOpacity(0.70)
 
         # ---- Section 2: Calibration landmarks ------------------------------
@@ -5995,7 +5999,7 @@ class TargetingWindow:
             _fl_item.setImage(ov, autoLevels=False)
             if ds > 1:
                 _fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
-            _fl_item.setLookupTable(_fl_lut(fl_color_combo.currentText()))
+            _fl_item.setLookupTable(self._fl_lut(fl_color_combo.currentText()))
             _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
             self._apply_levels("fl")
 

@@ -336,6 +336,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.44: `_fl_lut` (FL colour-LUT builder) → method; `_FL_COLORS` lifted to module scope.** FL
+  chain leaf. Per STEP-2, `_FL_COLORS` (a pure name→RGB colour map, used at 2 sites) was LIFTED to module
+  scope (beside `_EXCL_PURPLE`/`_REGION_GREY`), not promoted to self; `_np` became an in-method numpy import.
+  `[body-identity PROVED]`; 3 call sites rewired. Golden-covered (FL present → the LUT is applied on the FL
+  render). Display-only, no science. `open()` 3,311→3,302; MAX_FN_LINES 3312→3303; subscripts 422 (flat).
+  Suite 793; golden 27.
+
 - 2026-07-10 — **Closed the last two dual-review hygiene nits (Herb-authorised).** (a) The three WITec-file
   reads that used the platform-default encoding (`point_list_cell_ids`, `remaining_point_list_rows`,
   `_apply_scan_from_path`'s header read) now pass `encoding="latin-1"`, matching the canonical
