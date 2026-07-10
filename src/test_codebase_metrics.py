@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 3333        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 3327        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard

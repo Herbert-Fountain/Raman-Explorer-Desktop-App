@@ -105,3 +105,47 @@ def test_point_list_matches_the_band_cells():
             if m:
                 pl_cells.add(int(m.group(1)))
     assert pl_cells == _KEPT_CELLS, "point list cells do not match the band export cells"
+
+
+# --- the scan/coverage parsers must handle the CURRENT export naming (bug found 2026-07-10) ----------
+#
+# _apply_scan_from_path and _export_remaining inlined a `cell[_]?0*(\d+)` regex that matches ONLY the
+# legacy `cell_{id}` name. The app actually exports `c{id}_p{k}` (targeting_window ~966/989/1496) and
+# WITec returns the same, so a REAL scan (this fixture) yielded ZERO measured cells and coverage
+# silently failed. `scan_measured_cell_ids` / `point_list_cell_ids` use the canonical parse_point_name.
+
+def test_scan_header_parse_finds_the_real_cells():
+    header = open(_BAND, encoding="utf-8").readline()
+    measured = plr.scan_measured_cell_ids(header)
+    assert measured == _KEPT_CELLS, (
+        f"the real WITec scan header parsed to {sorted(measured)}; expected the 10 fixture cells. "
+        f"The old inline `cell_` regex returned an EMPTY set on this exact header."
+    )
+
+
+def test_point_list_parse_finds_the_real_cells():
+    assert plr.point_list_cell_ids(_POINTS) == _KEPT_CELLS
+
+
+def test_the_old_inline_regex_would_have_returned_nothing():
+    """Pin the bug this fixes: the legacy pattern finds none of the real c{id}_p{k} columns."""
+    import re
+    header = open(_BAND, encoding="utf-8").readline()
+    old = set()
+    for tok in header.split(","):
+        m = re.search(r"cell[_]?0*(\d+)", tok)
+        if m:
+            old.add(int(m.group(1)))
+    assert old == set(), "control failed: the old regex was expected to find nothing on real data"
+
+
+def test_legacy_cell_underscore_names_still_parse():
+    """Regression: sessions/exports using the legacy cell_{id} form must keep working."""
+    legacy_header = "X-Axis,cell_739--Spectrum--1--Spec.Data 1,cell_0740--Spectrum--2--Spec.Data 1"
+    assert plr.scan_measured_cell_ids(legacy_header) == {739, 740}
+
+
+def test_blanks_and_axis_columns_are_skipped():
+    header = "X-Axis,c739_p0--Spectrum--1--Spec.Data 1,blank_003--Spectrum--2--Spec.Data 1"
+    # blank is not a "cell"; X-Axis is unparseable → only the cell remains.
+    assert plr.scan_measured_cell_ids(header) == {739}

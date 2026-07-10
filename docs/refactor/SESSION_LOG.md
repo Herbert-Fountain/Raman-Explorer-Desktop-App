@@ -1767,3 +1767,30 @@ golden 27. Notebook entry (acq params = acquisition-critical).
   (3) the coverage-overlay golden (load a session WITH this scan → coverage path runs). Each its own increment.
 - Fixture cells (739…798) are real segmentation ids from Save_Session_21, so they should match the session's
   labels for the coverage/merge drives — verify when wiring those scenarios.
+
+## 2026-07-10 — BUG FIX: scan-coverage couldn't read real WITec scans (stale cell_ regex)
+
+**Landed:** `pointlist_results.scan_measured_cell_ids` + `point_list_cell_ids` (canonical parse_point_name);
+`_apply_scan_from_path` rewired to use them. 6 real-fixture tests. open() 3,332→3,326; MAX_FN_LINES
+3333→3327; subscripts 437 (flat). Suite 783→788; golden 27. RESEARCH_NOTEBOOK entry (acquisition-critical).
+
+**Struggles / surprises:**
+- **The real fixture immediately exposed a live bug.** `_apply_scan_from_path`'s inline `cell[_]?0*(\d+)`
+  regex matches ONLY legacy `cell_{id}`; the app exports `c{id}_p{k}` and WITec returns it, so a REAL scan
+  → 0 measured cells → coverage view aborts. It survived because the golden session has no scan (the exact
+  gap the fixture was meant to close). This is why real fixtures matter: a synthetic `cell_739` file would
+  have "passed" and hidden the bug forever.
+- **The canonical parser already existed** (`parse_point_name`, used by the band loader) — the scan path
+  just wasn't using it. Extracted two thin pure helpers so the parse is tested and shared.
+- Deliberate BEHAVIOR CHANGE (not body-identity): output goes nothing→correct for c-format, unchanged for
+  legacy. Proved by unit tests + a control (old regex returns empty on the real header) + legacy regression.
+  Not golden-covered (no scan in the golden) → the unit tests ARE the guard.
+
+**Risks / left open:**
+- **`_export_remaining` has the IDENTICAL stale regex** (`re.match(r"\s*cell[_]?0*(\d+)", row[0])`) — it
+  would never drop a measured cell from a `c{id}_p{k}` point list, so "export remaining" would export ALL
+  points. Same fix (`point_list_cell_ids` / per-row parse_point_name). **NEXT INCREMENT.**
+- The `_apply_scan_from_path` → method conversion + a coverage golden (drive the scan-load with the fixture)
+  are now both unblocked; sequence after the `_export_remaining` fix.
+- **DUAL REVIEW:** this fix + the fixture commit form an "acquisition-correctness" mini-cluster; review after
+  the `_export_remaining` fix.

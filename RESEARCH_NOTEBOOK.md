@@ -13,6 +13,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The scan-coverage view could not read a real WITec scan (fixed)
+
+**Motivation.** With Herb's real band-09 export now in the test corpus, I drove the scan-coverage path with
+it and found it broken. `TargetingWindow._apply_scan_from_path` — the "Load Raman scan file" handler that
+tallies which targeted cells were measured — parsed the scan's column headers with an inline regex
+`cell[_]?0*(\d+)` that matches **only** the legacy `cell_{id}` naming. But this application *exports* its
+point names as `c{id}_p{k}` (e.g. `c739_p0`; see `targeting_window` lines 966/989/1496) and WITec returns
+the same, so on a real scan the regex found **zero** measured cells and the handler aborted with
+"no 'cell_<id>' columns found — is this a WITec spectra export?" — on a file that *is* a WITec spectra
+export. The coverage view was effectively dead for the current acquisition format; it only ever worked for
+legacy sessions. The same stale pattern parses the point list, so the target set was empty too.
+
+**What was implemented.** Two pure functions in `pointlist_results.py` — `scan_measured_cell_ids(header)`
+and `point_list_cell_ids(path)` — that use the canonical `parse_point_name` (the inverse of the export
+naming, already used by the band loader), so they recognise `c{id}_p{k}`, gate-prefixed
+`{group}c{id}_p{k}`, and legacy `cell_{nnnn}` alike, skipping blanks and the `X-Axis` column.
+`_apply_scan_from_path` now calls them instead of the inline regex.
+
+**Methodological note — this deliberately CHANGES output, and that is the point.** For a real
+`c{id}_p{k}` scan the coverage tally goes from "nothing measured / error" to the correct measured-vs-target
+counts. For legacy `cell_{id}` files the result is unchanged (`parse_point_name` handles them via its
+simple-cell branch). No spectra or coordinates are touched — only *which cell ids* the header/point-list are
+read to contain.
+
+**Verification.** Six tests in `test_band_fixture.py` on the real fixture: the scan header and the point
+list each parse to exactly the ten real cells; a **control** test confirms the OLD inline regex returns an
+empty set on that same real header (so the bug is real, not imagined); a regression test confirms legacy
+`cell_739` headers still parse; and blanks / `X-Axis` are skipped. Full suite 783 → 788; golden 27
+(unchanged — the golden session carries no scan, so it never exercised this path, which is exactly why the
+bug survived until a real scan was available).
+
+*Verification calibration.* The fix is proved by unit tests on real WITec data plus a legacy-format
+regression, not by a golden — no committed golden drives `_apply_scan_from_path` yet (the fixture now makes
+that scenario possible; it is the next increment). The identical stale regex in `_export_remaining` (which
+filters the point list by measured cells) is **not** fixed here and is logged as the next increment — it
+would currently never drop a measured cell from a `c{id}_p{k}` point list.
+
+---
+
 ## 2026-07-10 — A real WITec band export entered the test corpus (verification, not new science)
 
 **Motivation.** Several verification claims about the acquisition path (the per-band spectra loader

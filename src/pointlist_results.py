@@ -136,6 +136,49 @@ def _point_name_from_label(label: str) -> str:
     return _SPEC_SUFFIX_RE.sub("", str(label)).strip()
 
 
+def scan_measured_cell_ids(header_line: str) -> set:
+    """The cell ids measured in a WITec spectra-export HEADER line.
+
+    The header is the comma-separated first row of a spectra export: an ``X-Axis`` column plus one
+    column per acquired point, labelled ``{name}--Spectrum--NNN--Spec.Data 1``. This strips that suffix
+    and runs the canonical :func:`parse_point_name`, so it recognises the CURRENT export naming
+    ``c{cid}_p{k}`` (and gate-prefixed ``{group}c{cid}_p{k}``) as well as the legacy ``cell_{nnnn}``
+    form; blanks and unparseable columns (``X-Axis``) are skipped. Only the header is consumed, so it is
+    instant even on a multi-MB export.
+
+    This exists because the coverage/scan path used to inline a ``cell[_]?0*(\\d+)`` regex that matched
+    ONLY the legacy ``cell_{id}`` form — so a real WITec scan whose columns are ``c739_p0--Spectrum--…``
+    (what this app actually exports) yielded zero measured cells and the coverage view silently failed.
+    """
+    out = set()
+    for label in str(header_line).split(","):
+        try:
+            p = parse_point_name(_point_name_from_label(label))
+        except ValueError:
+            continue
+        if p.kind == "cell":
+            out.add(int(p.cell_id))
+    return out
+
+
+def point_list_cell_ids(path) -> set:
+    """The target cell ids in a WITec point-list CSV (``{name},x,y`` per row), via the same canonical
+    parser — so it too handles ``c{cid}_p{k}`` and legacy ``cell_{nnnn}`` names, skipping blanks."""
+    import csv as _csv
+    out = set()
+    with open(path) as f:
+        for row in _csv.reader(f):
+            if not row:
+                continue
+            try:
+                p = parse_point_name(row[0])
+            except ValueError:
+                continue
+            if p.kind == "cell":
+                out.add(int(p.cell_id))
+    return out
+
+
 def witec_nm_to_shift(axis_nm, laser_nm: float = 532.0):
     """Convert a wavelength axis (nm) to Raman shift (rel. 1/cm)."""
     axis_nm = np.asarray(axis_nm, dtype=float)

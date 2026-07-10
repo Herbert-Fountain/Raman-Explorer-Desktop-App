@@ -7464,7 +7464,8 @@ class TargetingWindow:
             success. The file is the full WITec spectra export (all per-cell
             Raman data); we read only its header here to learn which cells were
             measured, but the whole file is what gets saved into a session."""
-            import csv as _csv, os as _os, re as _re
+            import os as _os
+            import pointlist_results as _plr
 
             labels = _state.get("labels")
             plp = _state.get("point_list_path")
@@ -7475,31 +7476,24 @@ class TargetingWindow:
                 return False
 
             # Measured cell IDs come from the spectra file's HEADER row only
-            # (columns like 'cell_2671--Spectrum--…'); the spectra themselves
-            # are not loaded, so even a huge file is read instantly.
+            # (columns like 'c2671_p0--Spectrum--…'); the spectra themselves are not
+            # loaded, so even a huge file is read instantly. Parse with the canonical
+            # `parse_point_name` (via scan_measured_cell_ids), NOT a `cell_{id}`-only
+            # regex — this app exports `c{id}_p{k}` names, so the old inline pattern
+            # found zero cells on a real WITec scan and the coverage view silently failed.
             try:
                 with open(path) as f:
                     header = f.readline()
             except Exception as exc:
                 self._log(f"ERROR reading scan file: {exc}", color="red")
                 return False
-            measured = set()
-            for tok in header.split(","):
-                m = _re.search(r"cell[_]?0*(\d+)", tok)
-                if m:
-                    measured.add(int(m.group(1)))
+            measured = _plr.scan_measured_cell_ids(header)
             if not measured:
-                self._log("ERROR: no 'cell_<id>' columns found — is this a WITec "
+                self._log("ERROR: no cell columns found — is this a WITec "
                      "spectra export?", color="red")
                 return False
 
-            target = set()
-            with open(plp) as f:
-                for row in _csv.reader(f):
-                    if row:
-                        m = _re.match(r"\s*cell[_]?0*(\d+)", row[0])
-                        if m:
-                            target.add(int(m.group(1)))
+            target = _plr.point_list_cell_ids(plp)
 
             present = {int(v) for v in _np.unique(labels) if v != 0}
 

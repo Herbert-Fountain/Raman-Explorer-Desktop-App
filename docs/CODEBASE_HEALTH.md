@@ -336,6 +336,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **BUG FIX (found via the new real fixture): the scan-coverage view could not read a real
+  WITec scan.** `_apply_scan_from_path` parsed scan headers + the point list with an inline
+  `cell[_]?0*(\d+)` regex matching ONLY legacy `cell_{id}` names — but this app exports `c{id}_p{k}`
+  (targeting_window 966/989/1496) and WITec returns the same, so a real scan found ZERO measured cells and
+  the coverage view aborted with "no cell columns found." Dead for the current format; only legacy sessions
+  worked. Fixed with canonical `parse_point_name`-based helpers `scan_measured_cell_ids` /
+  `point_list_cell_ids` in `pointlist_results.py`; `_apply_scan_from_path` now calls them. 6 tests on the
+  REAL fixture (header+point-list → the 10 real cells; a CONTROL proving the old regex returned empty;
+  legacy `cell_739` regression; blanks/X-Axis skipped). Behavior deliberately changes (nothing→correct
+  counts for c-format; unchanged for legacy). `open()` 3,332→3,326; MAX_FN_LINES 3333→3327; subscripts 437.
+  Suite 783→788; golden 27. **`_export_remaining` has the identical stale regex → next increment.**
+  RESEARCH_NOTEBOOK entry.
+
 - 2026-07-10 — **P0/P3 UNBLOCKED: Herb provided the real WITec fixture; committed + proven.** The standing
   blocker on `data/targeting/fixtures/` is cleared. Downsampled the real band-09 export (18 MB → 663 KB,
   10 real cells, all 1024 wavenumbers, values unchanged — a faithful subset, NOT synthetic) + the matching
