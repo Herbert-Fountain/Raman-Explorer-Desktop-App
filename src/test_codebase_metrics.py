@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 4518        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 4447        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -79,7 +79,10 @@ MAX_FN_LINES = 4518        # targeting_window.open() — the god-method being de
                            # _on_segment_nuclei — the aiSEGcell nucleus segmentation handler; +3 promotions
                            # incl. the nested _NucSegSignals CLASS object [keeps the Qt import lazy];
                            # NONDETERMINISTIC model inference, so no before/after re-run — body-identity +
-                           # golden render + guards, stated in the notebook). Net: 7279→4518.
+                           # golden render + guards, stated in the notebook); 4518→4447 (B2.24: converted
+                           # the four DISPLAY leaves of the _toggle_cell_exclusion cluster —
+                           # _render_cell_fills / _refresh_cov_counts / _show_coverage_image /
+                           # _rerender_coverage; +2 widget promotions). Net: 7279→4447.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

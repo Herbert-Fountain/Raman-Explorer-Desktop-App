@@ -2905,6 +2905,84 @@ class TargetingWindow:
                          name="nucleus-seg").start()
 
 
+    def _render_cell_fills(self, measured, target, present):
+        """Fill each cell's stored outline polygon by coverage status, as one
+        vector QGraphicsPathItem per status colour. Crisp at any zoom (hugs the
+        outline exactly), unlike the legacy strided-down RGBA overlay. Manual-
+        excluded (purple, status 4) is always built; its visibility follows the
+        'Excluded cells' toggle in _apply_layer_display."""
+        import cell_fill as _cfill
+        from qtpy.QtGui import QPainterPath as _QPP_cf, QPolygonF as _QPoly_cf
+        from qtpy.QtCore import QPointF as _QPt_cf
+        _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        _ms = set(int(v) for v in (measured or ()))
+        _tg = set(int(v) for v in (target or ()))
+        _pr = set(int(v) for v in (present or ()))
+        _paths = {_s: _QPP_cf() for _s in _cfill.STATUS_COLORS}
+        for _c in (self._state.get("mosaic_cells") or []):
+            _poly = _c.get("outline")
+            if not _poly or len(_poly) < 3:
+                continue
+            _s = _cfill.cell_status(int(_c.get("id", 0)),
+                                    bool(_c.get("excluded")),
+                                    _c.get("excl_reason"), _ms, _tg, _pr)
+            if _s == 0:
+                continue
+            _qp = _QPoly_cf([_QPt_cf(float(x) / _fac, float(y) / _fac)
+                             for x, y in _poly])
+            _paths[_s].addPolygon(_qp)   # addPolygon auto-closes for the fill
+        for _s, _it in self._cell_fill_items.items():
+            _it.setPath(_paths[_s])
+
+
+    def _refresh_cov_counts(self):
+        """Recompute the section-5 'Measured / Remaining / …' tally from the cached
+        coverage args, subtracting currently-excluded cells so the numbers stay
+        consistent with the (filtered) analysis after a post-acquisition exclusion.
+        No-op until a scan/coverage has populated _cov_args."""
+        _a = self._state.get("_cov_args")
+        if not _a:
+            return
+        _labels, _measured, _target, _present = _a
+        _excl = {int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
+                 if c.get("excluded") and c.get("id") is not None}
+        measured = set(int(v) for v in _measured) - _excl
+        target = set(int(v) for v in _target) - _excl
+        present = set(int(v) for v in _present) - _excl
+        n_target = len(target)
+        n_done = len(measured & target)
+        n_remaining = n_target - n_done
+        n_not_targeted = len(present - target)
+        n_extra = len(measured - target)
+        pct = (100.0 * n_done / n_target) if n_target else 0.0
+        _msg = (f"Measured: {n_done} / {n_target} targets ({pct:.0f}%)\n"
+                f"Remaining: {n_remaining}\n"
+                f"Segmented, not targeted: {n_not_targeted}")
+        if n_extra:
+            _msg += f"\n(+{n_extra} measured not in target list)"
+        self._lbl_cov_counts.setText(_msg)
+        self._lbl_cov_counts.setStyleSheet("color: black;")
+        self._btn_export_remaining.setEnabled(n_remaining > 0)
+
+
+    def _show_coverage_image(self, labels, measured, target, present):
+        """Render the section-5 coverage status fills. Cached args let the
+        'Excluded cells' toggle rebuild without recomputing the id sets. Kept the
+        name + (labels, measured, target, present) signature so every call site is
+        unchanged; `labels` is retained only for the cached-arg contract."""
+        self._state["_cov_args"] = (labels, measured, target, present)
+        self._render_cell_fills(measured, target, present)
+        self._coverage_item.setVisible(False)   # legacy raster overlay stays hidden
+
+
+    def _rerender_coverage(self):
+        """Rebuild the coverage fills from the last args — used when the
+        'Excluded cells' toggle changes which excluded cells are filled."""
+        _a = self._state.get("_cov_args")
+        if _a:
+            self._show_coverage_image(*_a)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -3420,11 +3498,13 @@ class TargetingWindow:
         grp_cov_layout.addWidget(lbl_cov_legend)
 
         lbl_cov_counts = QLabel("(no scan loaded)")
+        self._lbl_cov_counts = lbl_cov_counts   # Phase-B: read by the _refresh_cov_counts method
         lbl_cov_counts.setWordWrap(True)
         lbl_cov_counts.setStyleSheet("color: gray;")
         grp_cov_layout.addWidget(lbl_cov_counts)
 
         btn_export_remaining = QPushButton("Export remaining targets…")
+        self._btn_export_remaining = btn_export_remaining   # Phase-B: read by the _refresh_cov_counts method
         btn_export_remaining.setToolTip(
             "Write a new point_list.csv containing only the targeted cells that "
             "do NOT yet have a spectrum, so you can resume collection."
@@ -4702,7 +4782,7 @@ class TargetingWindow:
             self._show_mosaic_cells()
             self._apply_layer_display()
             try:
-                _rerender_coverage()
+                self._rerender_coverage()
             except Exception:
                 _logger.debug("coverage re-render after no-nucleus exclusion skipped", exc_info=True)
             _nuc_status.setText(f"Excluded {_n} cell(s) with no nucleus.")
@@ -5174,7 +5254,7 @@ class TargetingWindow:
                     _present = {int(v) for v in _np_lb.unique(_labels) if v != 0}
                     _target = set(int(k) for k in bp["cell_band"].keys())
                     _measured = _state.get("measured_ids") or set()
-                    _show_coverage_image(_labels, _measured, _target, _present)
+                    self._show_coverage_image(_labels, _measured, _target, _present)
                     self._apply_layer_display()   # show the vector fills per the toggle
             except Exception:
                 _logger.debug("section-5 coverage image refresh after band load skipped", exc_info=True)
@@ -5812,8 +5892,8 @@ class TargetingWindow:
             _state["acquired_points_disp"] = None
             _state["nucleus_point_disp"] = None
             self._refresh_nucleus_points()                  # redraw dots (now filtered)
-            _rerender_coverage()                       # rebuild status fills
-            _refresh_cov_counts()                      # keep the tally consistent
+            self._rerender_coverage()                       # rebuild status fills
+            self._refresh_cov_counts()                      # keep the tally consistent
             self._apply_layer_display()                     # honor the Excluded-cells toggle
             # The exclusion is recorded on the cell (mosaic_cells[*]['excluded']); the analysis
             # dataset drops (or re-admits) its spectra when Explore/Results next rebuilds via the
@@ -6401,7 +6481,7 @@ class TargetingWindow:
                                     if v != 0}
                     _target_cov = (set(int(k) for k in _bp_cov["cell_band"].keys())
                                    if _bp_cov else set())
-                    _show_coverage_image(_labels_cov, _meas_cov, _target_cov,
+                    self._show_coverage_image(_labels_cov, _meas_cov, _target_cov,
                                          _present_cov)
                     self._apply_layer_display()   # show the vector fills per the toggle
             except Exception as _cove:
@@ -6623,79 +6703,6 @@ class TargetingWindow:
             [200, 180, 0], [120, 120, 120],
         ], dtype=_np.uint8)
 
-        def _render_cell_fills(measured, target, present):
-            """Fill each cell's stored outline polygon by coverage status, as one
-            vector QGraphicsPathItem per status colour. Crisp at any zoom (hugs the
-            outline exactly), unlike the legacy strided-down RGBA overlay. Manual-
-            excluded (purple, status 4) is always built; its visibility follows the
-            'Excluded cells' toggle in _apply_layer_display."""
-            from qtpy.QtGui import QPainterPath as _QPP_cf, QPolygonF as _QPoly_cf
-            from qtpy.QtCore import QPointF as _QPt_cf
-            _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            _ms = set(int(v) for v in (measured or ()))
-            _tg = set(int(v) for v in (target or ()))
-            _pr = set(int(v) for v in (present or ()))
-            _paths = {_s: _QPP_cf() for _s in _cfill.STATUS_COLORS}
-            for _c in (_state.get("mosaic_cells") or []):
-                _poly = _c.get("outline")
-                if not _poly or len(_poly) < 3:
-                    continue
-                _s = _cfill.cell_status(int(_c.get("id", 0)),
-                                        bool(_c.get("excluded")),
-                                        _c.get("excl_reason"), _ms, _tg, _pr)
-                if _s == 0:
-                    continue
-                _qp = _QPoly_cf([_QPt_cf(float(x) / _fac, float(y) / _fac)
-                                 for x, y in _poly])
-                _paths[_s].addPolygon(_qp)   # addPolygon auto-closes for the fill
-            for _s, _it in _cell_fill_items.items():
-                _it.setPath(_paths[_s])
-
-        def _show_coverage_image(labels, measured, target, present):
-            """Render the section-5 coverage status fills. Cached args let the
-            'Excluded cells' toggle rebuild without recomputing the id sets. Kept the
-            name + (labels, measured, target, present) signature so every call site is
-            unchanged; `labels` is retained only for the cached-arg contract."""
-            _state["_cov_args"] = (labels, measured, target, present)
-            _render_cell_fills(measured, target, present)
-            _coverage_item.setVisible(False)   # legacy raster overlay stays hidden
-
-        def _rerender_coverage():
-            """Rebuild the coverage fills from the last args — used when the
-            'Excluded cells' toggle changes which excluded cells are filled."""
-            _a = _state.get("_cov_args")
-            if _a:
-                _show_coverage_image(*_a)
-
-        def _refresh_cov_counts():
-            """Recompute the section-5 'Measured / Remaining / …' tally from the cached
-            coverage args, subtracting currently-excluded cells so the numbers stay
-            consistent with the (filtered) analysis after a post-acquisition exclusion.
-            No-op until a scan/coverage has populated _cov_args."""
-            _a = _state.get("_cov_args")
-            if not _a:
-                return
-            _labels, _measured, _target, _present = _a
-            _excl = {int(c["id"]) for c in (_state.get("mosaic_cells") or [])
-                     if c.get("excluded") and c.get("id") is not None}
-            measured = set(int(v) for v in _measured) - _excl
-            target = set(int(v) for v in _target) - _excl
-            present = set(int(v) for v in _present) - _excl
-            n_target = len(target)
-            n_done = len(measured & target)
-            n_remaining = n_target - n_done
-            n_not_targeted = len(present - target)
-            n_extra = len(measured - target)
-            pct = (100.0 * n_done / n_target) if n_target else 0.0
-            _msg = (f"Measured: {n_done} / {n_target} targets ({pct:.0f}%)\n"
-                    f"Remaining: {n_remaining}\n"
-                    f"Segmented, not targeted: {n_not_targeted}")
-            if n_extra:
-                _msg += f"\n(+{n_extra} measured not in target list)"
-            lbl_cov_counts.setText(_msg)
-            lbl_cov_counts.setStyleSheet("color: black;")
-            btn_export_remaining.setEnabled(n_remaining > 0)
-
         # ---- Display layers panel (Sub-project A) --------------------------------
         import layer_display as _lds
         _state.setdefault("layer_display", _lds.default_settings())
@@ -6852,7 +6859,7 @@ class TargetingWindow:
             _draw_cell_selection()
             self._apply_layer_display()
             try:
-                _rerender_coverage()
+                self._rerender_coverage()
             except Exception:
                 _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
 
@@ -7353,13 +7360,13 @@ class TargetingWindow:
             _state["measured_ids"] = measured
             _state["scan_path"] = path
 
-            _show_coverage_image(labels, measured, target, present)
+            self._show_coverage_image(labels, measured, target, present)
             self._apply_layer_display()   # show the vector status fills per the toggle
             # The colored fills replace the plain target dots while reviewing.
             _cells_item.setVisible(False)
             _blanks_item.setVisible(False)
 
-            _refresh_cov_counts()   # tally from _cov_args, minus excluded cells
+            self._refresh_cov_counts()   # tally from _cov_args, minus excluded cells
             _n_target = len(target); _n_done = len(measured & target)
             _pct = (100.0 * _n_done / _n_target) if _n_target else 0.0
             self._log(f"Loaded scan: {_os.path.basename(path)} — "

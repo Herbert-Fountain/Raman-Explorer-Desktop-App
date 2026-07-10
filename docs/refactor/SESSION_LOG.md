@@ -680,3 +680,29 @@ a P3 roadmap item.
 - **NEXT INCREMENT:** `_toggle_cell_exclusion` (247 L, 8 closures). Writes the exclusions audit trail =
   data integrity. Deterministic → it DOES get a real before/after: drive the toggle on the real session in a
   pre-change worktree, diff the audit-log rows + the resulting excluded-cell set.
+
+## 2026-07-10 — B2.24: the four display leaves of the `_toggle_cell_exclusion` cluster
+
+**Landed:** `_render_cell_fills`, `_refresh_cov_counts`, `_show_coverage_image`, `_rerender_coverage` →
+methods; +2 widget promotions (`lbl_cov_counts`, `btn_export_remaining`). All AST body-identical.
+`open()` 4518→4447; subscripts 437; suite 673 passed / 10 skipped; golden 23 passed.
+
+**Struggles / surprises:**
+- **Applied the new lesson immediately and it paid.** Before writing "the golden covers these", I grepped
+  `gui_golden/targeting_setup.tree.txt`: it does show `(no scan loaded)` and `Export remaining targets…`.
+  But `(no scan loaded)` is `lbl_cov_counts`'s CONSTRUCTOR text, and the real session has **no `scan.csv`**
+  (`manifest["scan"]` is null) — so these four never execute under the golden. A tree golden showing a
+  widget's default value is not evidence the code that would change it ran. Logged as a P3 gap instead of
+  claimed as coverage.
+- The body-identity checker reported all four False on the first pass. Again the checker, not the code: I
+  omitted `_state` from the un-promote map, and `_cell_fill_items` / `_coverage_item` were still bare
+  *inside these closures* even though B2.22 had rewritten them elsewhere. **The un-promote map must list
+  every name THIS increment rewrote in THESE bodies — not the names promoted globally.** Third time this
+  exact mistake; the checker needs the converter's own rewrite dict passed to it.
+
+**Risks / left open:**
+- New P3 item: the coverage / cell-fill / exclusion-overlay path is exercised by no golden (no scan in the
+  fixture session). Pure fill maths has `test_cell_fill.py`; the GUI wiring has nothing.
+- **NEXT INCREMENT:** `_ensure_exclusion_log` + `_append_exclusion_log` (the audit-trail writers, 39 L
+  combined). These ARE data integrity and deterministic → real before/after on the log file, then
+  `_toggle_cell_exclusion` itself (67 L).

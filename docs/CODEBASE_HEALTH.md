@@ -221,6 +221,13 @@ significant wavenumbers with no error and no log.
   `cuda if available else cpu` — on CPU the eval-mode forward is already bit-deterministic, so a
   reproducible re-run is achievable by forcing the device; adding the flags would make it so on GPU too,
   and would let this path get the same before/after proof the save and readouts paths have.
+- [ ] **The coverage / cell-fill / exclusion-overlay path is exercised by no golden.** *(S · low)* Found
+  2026-07-10 while converting its leaves (B2.24). The real session bundle carries **no `scan.csv`**
+  (`manifest["scan"]` is null), so `_refresh_cov_counts`, `_render_cell_fills`, `_show_coverage_image` and
+  `_rerender_coverage` never run under the golden — the `(no scan loaded)` text in
+  `gui_golden/targeting_setup.tree.txt` is the QLabel's *constructor default*, not evidence the code ran.
+  The pure fill maths has unit tests (`test_cell_fill.py`); the GUI wiring has none. Cheapest real guard: a
+  small synthetic scan fixture + a `coverage` scenario, or drive `_apply_scan_from_path` on a fixture CSV.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -260,6 +267,16 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Decomposition B2.24** (Phase B): converted the four DISPLAY leaves of the
+  `_toggle_cell_exclusion` cluster — `_render_cell_fills`, `_refresh_cov_counts`, `_show_coverage_image`,
+  `_rerender_coverage`; +2 widget promotions. All AST-proved body-identical. Split leaf-first because the
+  cluster's parent writes the **exclusions audit trail** (data integrity), which needs a real before/after;
+  shrinking it first de-risks that step. **Coverage checked, not assumed:** the real session carries no
+  `scan.csv`, so none of these four actually run under the golden — the `(no scan loaded)` label in the tree
+  golden is the constructor default. Guarded here only by body-identity + the dangling-globals and `self._x`
+  guards; logged as a new P3 item rather than claimed as covered. `open()` 4518→4447; subscripts 437;
+  suite 673 passed; golden 23 passed.
 
 - 2026-07-10 — **Dual-review follow-up (nuclei cluster): two false claims in the record, corrected.**
   Persona A (senior dev) independently re-verified every promotion, the `_NucSegSignals` class-object
