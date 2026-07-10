@@ -13,7 +13,14 @@ import ast
 import symtable
 import sys
 
+# Default target; override with `--file=src/explore_window.py`. The three god-methods share one shape:
+# a class whose builder nests closures at 8 spaces, so the same ranking works on all of them.
 SRC = "src/targeting_window.py"
+
+
+def _builder_name():
+    """The god-method to analyse. `open` for the two window classes, `main` for napari_explorer."""
+    return "main" if SRC.endswith("napari_explorer.py") else "open"
 
 
 def _build():
@@ -27,12 +34,17 @@ def _build():
             r = find(c, n)
             if r:
                 return r
-    cls = find(top, "TargetingWindow")
-    ofn = next(c for c in cls.get_children() if c.get_name() == "open")
+    builder = _builder_name()
+    # Find the builder wherever it lives — a method on the window class, or a module-level `main`.
+    # Hardcoding "TargetingWindow" is what kept this tool pinned to one of the three god-methods.
+    ofn = find(top, builder)
+    if ofn is None:
+        raise SystemExit(f"{SRC}: no function named {builder!r}")
     child = {c.get_name(): c for c in ofn.get_children()
              if c.get_type() == "function" and c.get_name() != "lambda"}
     t = ast.parse(src)
-    openfn = next(n for n in ast.walk(t) if isinstance(n, ast.FunctionDef) and n.name == "open")
+    openfn = next(n for n in ast.walk(t)
+                  if isinstance(n, ast.FunctionDef) and n.name == builder)
     sizes = {n.name: n.end_lineno - n.lineno + 1 for n in openfn.body if isinstance(n, ast.FunctionDef)}
     return child, sizes
 
@@ -87,9 +99,16 @@ def detail(child, sizes, target):
 
 
 if __name__ == "__main__":
+    # Parse `--file=` BEFORE _build(), which reads SRC. Setting it afterwards would silently analyse the
+    # default module while printing results as if they were the requested one. (Same ordering trap as
+    # `read_session` recording the session before asking for a per-session path.)
+    _files = [a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--file=")]
+    if _files:
+        SRC = _files[0]
     child, sizes = _build()
-    if len(sys.argv) > 1:
-        for tg in sys.argv[1:]:
+    _targets = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if _targets:
+        for tg in _targets:
             detail(child, sizes, tg)
     else:
         rank(child, sizes)

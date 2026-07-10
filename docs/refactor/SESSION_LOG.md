@@ -1270,3 +1270,38 @@ passed; golden 27 passed. Subscripts 437 (unchanged). `open()` untouched. **Box 
 - **NEXT INCREMENT (bigger ticket, per Herb):** the remaining P0 — a tiny synthetic session fixture so the
   transform/acquisition goldens run in CI (today they need `RAMAN_GUI_GOLDEN=1` + a private bundle). That
   single fixture also unblocks the coverage-overlay golden and the `_apply_scan_from_path` proof.
+
+## 2026-07-10 — TOOLING: retarget the toolchain at all three god-methods
+
+**Landed:** `depgraph.py --file=…`, `convert_closure.convert(..., path=…, anchor=…)`, builder-name
+detection (`main` for napari_explorer). `src/test_convert_closure.py` (6 tests). Suite 715→721 passed;
+golden 27 passed. No production code changed.
+
+**Why this, and not the last P0.** The remaining P0 asks for a *committed synthetic session fixture*. That
+collides with two standing constraints: Herb's "do NOT build a synthetic test session; use the real
+Save_Session_21", and the repo's own "backs up source code only — raw data and generated outputs are not
+tracked". Rather than quietly break either, took the other big-ticket item: **audit risk #1 is that THREE
+god-methods exist and only one has been touched.** The toolchain — depgraph, convert_closure, promote,
+body_identity — was pinned to `targeting_window` by two constants and a hardcoded class name.
+
+**Struggles / surprises:**
+- **An ordering bug in my own patch, of exactly the kind I fixed this morning.** `_build()` read `SRC` before
+  `--file=` was parsed, so the flag would have analysed the DEFAULT module while printing results as though
+  they were the requested one — silently wrong, never crashing. Same shape as `read_session` needing to
+  record the session before anything asks for a per-session path. Fixed and commented as such.
+- **A heredoc `str.replace` silently no-opped** (escaping of `"\n"` through bash + Python). Two of five edits
+  didn't apply and the file still hardcoded the anchor. Caught only because I re-read the file afterwards.
+  **`assert OLD in s` before every scripted replace** — the fourth time that habit has paid this session.
+- The generalization is genuinely small: `explore_window.ExploreWindow.open` has the identical shape
+  (class → `open()` at 4 spaces → closures at 8). `napari_explorer.main` is module-level, so `_build` now
+  finds the builder by name anywhere rather than under a hardcoded class.
+- **Regression-proved the default:** `depgraph.py` with no args prints the identical targeting_window ranking.
+  Retargeting a tool is exactly where you silently break the old path.
+
+**Risks / left open:**
+- `promote.py` already takes `scope=`; it reads source text passed in, so it needs no retargeting.
+- **NEXT INCREMENT:** `explore_window._parse_scan` is top-ranked (13.3) but carries a `REMOVE-LATER(2026-07-05)`
+  marker saying the pilot area-scan pipeline was superseded by banded results, and listing exactly what to
+  delete. Per the mission's dead-code rule: **verify it is truly unreferenced, then DELETE it as the
+  increment** — do not convert dead code into a clean method. If it is still live, convert it.
+- After that, `napari_explorer._build_ask_widget` (816 L, yield/cost 81.6) is the single largest prize.

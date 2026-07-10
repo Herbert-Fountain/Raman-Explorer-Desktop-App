@@ -318,6 +318,22 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Tooling: the refactor toolchain now targets all THREE god-methods, not one.** Audit risk #1
+  names `targeting_window.open()` (halved: 7,279→3,598), `explore_window.open()` (2,036 L / 70 closures) and
+  `napari_explorer.main()` (3,276 L / 46 closures) — and the tooling was pinned to the first by a module
+  constant (`SRC`, `PATH`) and a hardcoded class name (`"TargetingWindow"`). `depgraph.py --file=…` and
+  `convert_closure.convert(..., path=…)` now retarget; the builder anchor is asserted so pointing at a module
+  without one fails loudly instead of inserting a method somewhere arbitrary; `napari_explorer` uses `main`
+  as its builder. **Default behaviour is unchanged** (regression-checked: the targeting_window ranking is
+  identical). Six tests pin the retargeting, including that a corrupted conversion on a retargeted file is
+  still aborted by the body-identity check. **Found an ordering bug in my own change** — `_build()` read
+  `SRC` before `--file=` was parsed, so the flag would have silently analysed the default module while
+  printing results as the requested one (the same trap as `read_session` recording the session before asking
+  for a per-session path). Dry-run proved on a real `explore_window` closure. Suite 715→721; golden 27; no
+  production code changed. **First look at the new targets:** `napari_explorer._build_ask_widget` is 816
+  lines / 3 closures (yield-cost 81.6); `explore_window._parse_scan` is top-ranked but carries a
+  `REMOVE-LATER` marker — investigate for deletion, do not convert.
+
 - 2026-07-10 — **P0: integrity now ENFORCED where a Raman row meets a fluorescence value.** Herb asked for
   bigger-ticket work, so: the audit's "highest-consequence silent-correctness path". `validate_or_raise` was
   called in exactly ONE place (`analysis_ingest`), but `art` is built at **two more sites** — both in
