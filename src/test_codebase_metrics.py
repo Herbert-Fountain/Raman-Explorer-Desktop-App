@@ -34,7 +34,9 @@ MAX_FN_LINES = 6946        # targeting_window.open() — the god-method being de
                            # (B2.9: converted the _on_run "Run pipeline" cluster — 4 closures leaf-first
                            # [_default_cell_diam_px/_run_cellpose_setup/_update_dot_sizes/_on_run] + 5 widget
                            # promotions [plot/_cells_item/_blanks_item/pxsz_spin/blank_spin] + lifted 2 dot
-                           # constants to module scope). Net: 7279→5991.
+                           # constants to module scope); 5991→5915 (B2.10: converted _export_one_band — the
+                           # per-band WITec export helper, standalone, both widgets already promoted in B2.8).
+                           # Net: 7279→5915.
 MAX_SUBSCRIPTS = 441       # `_state[` / `art[` across src non-test modules
 
 

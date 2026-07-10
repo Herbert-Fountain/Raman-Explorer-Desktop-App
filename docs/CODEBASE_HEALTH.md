@@ -197,6 +197,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-09 — **Decomposition B2.10** (Phase B, `targeting_window.open()`): converted `_export_one_band`
+  (75L, the per-band WITec export helper) — standalone, no new promotions (both widgets already promoted in
+  B2.8). `open()` 5991→5915; ceiling ratcheted; subscripts 441. Body-identical rebind over already-guarded
+  export machinery (write_point_list_csv / apply_similarity / _sample_points_for_cell / _live_band_blanks),
+  so verified by dangling guard + golden + suite (no separate before/after — proportionate for a small
+  mechanical helper sharing the B2.8/B2.9-proven paths). Dangling guard clean; golden + suite green.
 - 2026-07-09 — **Decomposition B2.9** (Phase B, `targeting_window.open()`): converted the `_on_run` "Run
   pipeline" cluster — 4 closures leaf-first (`_default_cell_diam_px`/`_run_cellpose_setup`/
   `_update_dot_sizes`/`_on_run` 368L) + 5 widget promotions (`plot`/`_cells_item`/`_blanks_item`/

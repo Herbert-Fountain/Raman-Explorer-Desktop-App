@@ -1404,6 +1404,83 @@ class TargetingWindow:
         )
 
 
+    def _export_one_band(self, band_idx):
+        """Write band `band_idx`'s cells as a WITec point-list CSV next to the
+        Output CSV. Each cell expands to its sample points named
+        `{gate}_c{id}_p{k}` (gate prefix only where a target gate applies), so
+        the collected Raman keeps the gate label. Marks the band exported.
+        Returns a summary string; the file path lands in _state['point_list_path']."""
+        import os as _os_b, numpy as _np_b
+        from registration import apply_similarity as _apsim
+        from pointlist_export import write_point_list_csv as _wplc
+        from targeting import TargetPoint as _TP
+        bp = self._state.get("band_plan")
+        if bp is None:
+            return "ERROR: compute bands first."
+        cids = bp["band_cells"].get(int(band_idx), [])
+        if not cids:
+            return f"band {band_idx}: no cells."
+        by_id = {int(c.get("id")): c for c in bp["cells"]}
+        cell_group = bp.get("cell_group") or {}
+        # LIVE points/cell (not the compute-time snapshot) so the operator can
+        # vary it band-to-band; record what THIS band was exported at so it is
+        # tracked, persisted, and shown in the band list + time estimate. Cell
+        # membership is Z-based and npts-independent, and each cell lives in one
+        # band, so per-band point counts never conflict.
+        npts = int(self._pts_per_cell_spin.value())
+        self._state.setdefault("band_npts", {})[int(band_idx)] = npts
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        rows = []      # (name, x_px, y_px, source_label)
+        for cid in cids:
+            c = by_id.get(cid)
+            if c is None:
+                continue
+            grp = cell_group.get(cid)
+            prefix = (grp + "_") if grp else ""
+            for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
+                rows.append((f"{prefix}c{cid}_p{_k}", _px, _py, cid))
+        if not rows:
+            return f"band {band_idx}: no cells."
+        pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
+        stg = _apsim(bp["transform"], pix)
+        tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
+                    y_um=float(stg[j, 1]), kind="cell", source_label=rows[j][3])
+                for j in range(len(rows))]
+        # Append this band's blanks so per-band acquisition collects background
+        # points → enables background subtraction. Re-binned LIVE from the current
+        # placed blanks (_live_band_blanks), NOT bp's compute-time snapshot, so
+        # blanks added AFTER Compute Bands are included in the export.
+        _band_blanks = self._live_band_blanks(bp).get(int(band_idx), [])
+        _nbk = 0; _n_out = 0
+        for (_bid_, _bx, _by, _inh) in _band_blanks:
+            tgts.append(_TP(name=f"blank_{int(_bid_):03d}",
+                            x_um=float(_bx), y_um=float(_by),
+                            kind="blank", source_label=0))
+            _nbk += 1
+            if not _inh:
+                _n_out += 1
+        # Same visibility as band-compute: warn when a blank landed here by
+        # extrapolated (out-of-hull) Z, so an operator placing blanks after Compute
+        # Bands still sees it (compute-time blanks already got this notice).
+        if _n_out:
+            self._log(f"[bands] band {band_idx}: {_n_out} blank(s) outside the "
+                 "focus-surface hull — binned by extrapolated Z (add landmarks near "
+                 "them for a measured Z).", color="orange")
+        _setz = {b.index: b.set_z_um
+                 for b in bp["plan"].bands}.get(int(band_idx), 0.0)
+        out = (self._out_csv_edit.text().strip()
+               or self._out_csv_edit.placeholderText().strip())
+        base, ext = _os_b.path.splitext(out)
+        path = f"{base}_band_{int(band_idx):02d}_z{_setz:+.1f}{ext or '.csv'}"
+        _wplc(tgts, path)
+        self._state["point_list_path"] = path
+        self._state.setdefault("bands_exported", set()).add(int(band_idx))
+        return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
+                f"pts / {len(cids)} cells"
+                + (f" + {_nbk} blanks" if _nbk else "")
+                + f" → {_os_b.path.basename(path)}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -2130,7 +2207,7 @@ class TargetingWindow:
             todo = [b.index for b in bp["plan"].bands
                     if b.index not in done and b.index not in exp]
             for _bi in todo:
-                self._log("[bands] " + _export_one_band(_bi))
+                self._log("[bands] " + self._export_one_band(_bi))
             _state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
             _refresh_band_list()
             _refresh_band_overlay()
@@ -4005,82 +4082,6 @@ class TargetingWindow:
             return [xv, yv]
 
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _export_one_band(band_idx):
-            """Write band `band_idx`'s cells as a WITec point-list CSV next to the
-            Output CSV. Each cell expands to its sample points named
-            `{gate}_c{id}_p{k}` (gate prefix only where a target gate applies), so
-            the collected Raman keeps the gate label. Marks the band exported.
-            Returns a summary string; the file path lands in _state['point_list_path']."""
-            import os as _os_b, numpy as _np_b
-            from registration import apply_similarity as _apsim
-            from pointlist_export import write_point_list_csv as _wplc
-            from targeting import TargetPoint as _TP
-            bp = _state.get("band_plan")
-            if bp is None:
-                return "ERROR: compute bands first."
-            cids = bp["band_cells"].get(int(band_idx), [])
-            if not cids:
-                return f"band {band_idx}: no cells."
-            by_id = {int(c.get("id")): c for c in bp["cells"]}
-            cell_group = bp.get("cell_group") or {}
-            # LIVE points/cell (not the compute-time snapshot) so the operator can
-            # vary it band-to-band; record what THIS band was exported at so it is
-            # tracked, persisted, and shown in the band list + time estimate. Cell
-            # membership is Z-based and npts-independent, and each cell lives in one
-            # band, so per-band point counts never conflict.
-            npts = int(pts_per_cell_spin.value())
-            _state.setdefault("band_npts", {})[int(band_idx)] = npts
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            rows = []      # (name, x_px, y_px, source_label)
-            for cid in cids:
-                c = by_id.get(cid)
-                if c is None:
-                    continue
-                grp = cell_group.get(cid)
-                prefix = (grp + "_") if grp else ""
-                for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
-                    rows.append((f"{prefix}c{cid}_p{_k}", _px, _py, cid))
-            if not rows:
-                return f"band {band_idx}: no cells."
-            pix = _np_b.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
-            stg = _apsim(bp["transform"], pix)
-            tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
-                        y_um=float(stg[j, 1]), kind="cell", source_label=rows[j][3])
-                    for j in range(len(rows))]
-            # Append this band's blanks so per-band acquisition collects background
-            # points → enables background subtraction. Re-binned LIVE from the current
-            # placed blanks (_live_band_blanks), NOT bp's compute-time snapshot, so
-            # blanks added AFTER Compute Bands are included in the export.
-            _band_blanks = self._live_band_blanks(bp).get(int(band_idx), [])
-            _nbk = 0; _n_out = 0
-            for (_bid_, _bx, _by, _inh) in _band_blanks:
-                tgts.append(_TP(name=f"blank_{int(_bid_):03d}",
-                                x_um=float(_bx), y_um=float(_by),
-                                kind="blank", source_label=0))
-                _nbk += 1
-                if not _inh:
-                    _n_out += 1
-            # Same visibility as band-compute: warn when a blank landed here by
-            # extrapolated (out-of-hull) Z, so an operator placing blanks after Compute
-            # Bands still sees it (compute-time blanks already got this notice).
-            if _n_out:
-                self._log(f"[bands] band {band_idx}: {_n_out} blank(s) outside the "
-                     "focus-surface hull — binned by extrapolated Z (add landmarks near "
-                     "them for a measured Z).", color="orange")
-            _setz = {b.index: b.set_z_um
-                     for b in bp["plan"].bands}.get(int(band_idx), 0.0)
-            out = (out_csv_edit.text().strip()
-                   or out_csv_edit.placeholderText().strip())
-            base, ext = _os_b.path.splitext(out)
-            path = f"{base}_band_{int(band_idx):02d}_z{_setz:+.1f}{ext or '.csv'}"
-            _wplc(tgts, path)
-            _state["point_list_path"] = path
-            _state.setdefault("bands_exported", set()).add(int(band_idx))
-            return (f"band {band_idx} (set-Z {_setz:+.1f} µm): wrote {len(tgts)} "
-                    f"pts / {len(cids)} cells"
-                    + (f" + {_nbk} blanks" if _nbk else "")
-                    + f" → {_os_b.path.basename(path)}")
-
         def _apply_band_row_highlight():
             """Reflect selected_band in the row backgrounds — synchronous, touching
             only the existing row widgets (no list rebuild), so the highlight is
@@ -4112,7 +4113,7 @@ class TargetingWindow:
             folder. The list rebuild is DEFERRED so the clicked button isn't
             destroyed mid-click."""
             _state["selected_band"] = int(band_idx)
-            _msg = _export_one_band(band_idx)
+            _msg = self._export_one_band(band_idx)
             _state.analysis.invalidate(fill_only=True)   # re-tint (exported status changed)
             _refresh_band_overlay()
             self._log("[bands] " + _msg)

@@ -13,6 +13,30 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-09 — Targeting window: the per-band export helper promoted to a method (internal refactor; data unchanged)
+
+**Motivation + what.** Continuing the decomposition; `depgraph.py`'s top target was `_export_one_band`
+(75 lines, standalone). It writes ONE focal band's cells (+ that band's blanks) to a WITec point-list CSV,
+named `<out>_band_NN_z±d.csv`, and marks the band exported. It became a `TargetingWindow` method with no
+new promotions needed — both widgets it reads (`out_csv_edit`, `pts_per_cell_spin`) were already promoted in
+B2.8. `open()` 5,991 → 5,915.
+
+**Methodological decisions — output unchanged.** Body-identical except the mechanical `self._state` /
+`self._out_csv_edit` / `self._pts_per_cell_spin` rebinds (same objects) and `self._live_band_blanks(bp)` /
+`self._log(...)` (already-converted methods). Every scientific step is an unchanged call to the same tested
+pure functions the other export paths use — `_sample_points_for_cell` for point placement,
+`registration.apply_similarity` for the pixel→stage map, `pointlist_export.write_point_list_csv` for the
+file — and the live-blank re-binning + band-exported bookkeeping are preserved verbatim.
+
+**Verification.** `symtable` dangling-globals guard clean; CI ceiling ratcheted 5,991 → 5,915, subscripts
+unchanged (441); full suite + GUI golden green. **Verification calibration (honest):** unlike the
+whole-population and gated exports (B2.8/B2.9), this small helper did not get its own before/after driver —
+its two widgets are the same ones already proven-promoted in B2.8, and its output machinery
+(`write_point_list_csv` / `apply_similarity` / `_sample_points_for_cell` / `_live_band_blanks`) is the same,
+separately-verified code the guarded export paths exercise. The conversion is a body-identical rebind over
+that already-covered machinery, so the guards above are proportionate; a dedicated per-band-export driver is
+noted as available (compute bands → click a band's Export) if this helper is later changed non-mechanically.
+
 ## 2026-07-09 — Targeting window: the "Run pipeline" whole-population export promoted to methods + proven output-identical
 
 **Motivation.** Continuing the high-yield decomposition. `depgraph.py` ranked the `_on_run` cluster (the
