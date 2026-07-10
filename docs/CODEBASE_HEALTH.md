@@ -332,6 +332,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.39: `_restore_gates_and_overlays` (session gate/overlay restorer) → method.** Top
+  unblocked depgraph target (88 L, `_apply_scan_from_path` still blocked). Restores saved FL gates
+  (sanitize + name→cid migrate), region/include polygons, blanks + monotonic id counter, layer-display,
+  scale bar, nucleus status. Promoted 4 scale-bar widgets at their creation sites (`_chk_scalebar`, `_sb_um`,
+  `_sb_thick`, `_sb_font`; `_btn_excl_nonuc` already promoted), then converted with all 5 + the `_state` seam.
+  `[body-identity PROVED]`. **Science-adjacent (gates/exclusions) and GENUINELY golden-covered:** the
+  save_session golden loads the real session, which carries gates/polys/blanks/scale_bar/nucleus_status
+  (all confirmed present in the fingerprint), so every branch runs and the unchanged `artifacts.gates`
+  fingerprint is the before/after proof. `open()` 3,485→3,400; MAX_FN_LINES 3486→3401; subscripts 437 (flat).
+  Suite 772; golden 27. RESEARCH_NOTEBOOK entry added.
+
 - 2026-07-10 — **B2.38: `_mk_row` (display-layer row builder) → method.** Skipped the top depgraph target
   `_apply_scan_from_path` (67 L, 16.8) — confirmed blocked the same way as `_load_band_result` (the golden
   session has no scan, `manifest["scan"]` null, so it is neither golden-covered nor fixture-backed; logged).

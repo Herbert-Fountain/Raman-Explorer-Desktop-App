@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The session gate/overlay restorer became a method (B2.39), golden-proven
+
+**Motivation.** Continuing the `targeting_window.open()` decomposition. `_restore_gates_and_overlays` was
+an 88-line closure that runs during a session load: it restores the saved **FL gates** (sanitising them and
+migrating pre-Phase-2 name-keyed gates to cid-keyed so they line up with the id-keyed readouts), the
+include/exclude region polygons, the blank spots and their monotonic id counter, the layer-display and
+scale-bar settings, and the nucleus-cell status. The gates and the exclusion polygons are
+acquisition-relevant — they decide which cells are targeted — so this is science-adjacent restore code.
+
+**What was implemented.** A mechanical closure→method conversion. Five widgets it reads were promoted to
+instance attributes at their creation sites (`_chk_scalebar`, `_sb_um`, `_sb_thick`, `_sb_font` newly, keeping
+the local bindings for the surrounding configuration code; `_btn_excl_nonuc` was already promoted), then the
+closure was converted with those five plus the `_state` seam as rewrites. No logic changed — the gate
+`sanitize_gates` + `migrate_fl_identity` pipeline, the blank-id monotonicity guard, and every redraw call are
+byte-for-byte the same, confirmed by the tool's AST body-identity check.
+
+**Verification — the golden is a real before/after here.** Unlike the band-result loader (B2.37), this path
+is exercised by the committed GUI golden: the `save_session` scenario loads the real
+`Save_Session_21` session, and that session carries gates, region and include polygons, blank spots, a
+scale bar, layer-display settings and nucleus-cell status — every one of which I confirmed is present in the
+golden fingerprint, so every branch of this restorer runs during the golden. The golden passed unchanged,
+which means the restored gate state (`artifacts.gates` in the fingerprint) and all the overlay state come out
+identical after the refactor. Combined with the body-identity proof and the dangling/self-attrs guards, the
+restore is proven output-identical, not merely rendered.
+
+*Verification calibration.* This is the strong case: body-identity (the method is the closure) **and** a
+committed golden that exercises the full restore on real saved gates and reports an unchanged fingerprint. No
+new nondeterminism (no timestamps here). `open()` 3,485 → 3,400 lines.
+
+---
+
 ## 2026-07-10 — The per-band WITec result loader became a method (B2.37), verified by body-identity
 
 **Motivation.** Resuming the decomposition of `targeting_window.open()` (the god-method), the highest

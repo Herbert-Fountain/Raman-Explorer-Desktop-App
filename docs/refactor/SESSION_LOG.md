@@ -1607,3 +1607,28 @@ open() 3,518→3,485; MAX_FN_LINES 3519→3486; subscripts 437 (flat). Suite 772
   first, gates ARE in the save_session golden), `_export_remaining` (31 L), `_place_or_remove_blank` (44 L).
 - No dual review yet for the B2.37/B2.38 decomposition mini-cluster; both are body-identity-proved mechanical
   conversions. Will review once a few more form a coherent cluster.
+
+## 2026-07-10 — B2.39: _restore_gates_and_overlays closure → method (golden-covered gates)
+
+**Landed:** `TargetingWindow._restore_gates_and_overlays` (was 88 L). 4 new widget promotions
+(_chk_scalebar/_sb_um/_sb_thick/_sb_font) + _btn_excl_nonuc (already promoted) as rewrites.
+`[body-identity PROVED]`. open() 3,485→3,400; MAX_FN_LINES 3486→3401; subscripts 437 (flat). Suite 772;
+golden 27. RESEARCH_NOTEBOOK entry (gates = science-adjacent).
+
+**Struggles / surprises:**
+- **The opposite of B2.37's blocker: this science-adjacent path IS golden-covered.** Verified (not assumed)
+  the real session carries gates, region_polys, include_polys, blank_px, scale_bar, layer_display AND
+  nucleus_cell_status — all PRESENT in save_session_fingerprint.json — so every branch of the restorer runs
+  during the golden, and the unchanged fingerprint (incl. artifacts.gates) is a genuine before/after. Checked
+  the artifact before claiming coverage ([[feedback_check_the_artifact_you_cite]]).
+- **4 promotions this time, not 0-1.** Placed each `self._X = X` immediately after the widget's single-line
+  creation, keeping the local for the surrounding config lines (same object). self-attrs guard green.
+- Clean leaf conversion; the 5-widget rewrite + _state seam applied throughout, body-identity passed.
+
+**Risks / left open:**
+- `_apply_scan_from_path` (67 L) remains the #1 depgraph target and is still fixture-blocked (no scan in the
+  golden session). Standing ask to Herb for a real scan.csv / band export.
+- **NEXT unblocked:** `_export_remaining` (31 L), `_place_or_remove_blank` (44 L), `_commit_cell_draw` (72 L),
+  `_commit_nuc_draw` (98 L). Prefer golden-covered ones.
+- **DUAL REVIEW due soon:** B2.37/B2.38/B2.39 form a decomposition cluster (3 conversions). Will run the
+  STEP-6 two-persona review on this cluster next iteration before continuing.

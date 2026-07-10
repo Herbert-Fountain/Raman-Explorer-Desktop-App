@@ -4088,6 +4088,96 @@ class TargetingWindow:
         return chk
 
 
+    def _restore_gates_and_overlays(self, bundle, manifest, names, path):
+        # 11/12/13. Gates / region polys / blanks
+        if bundle.get("gates") is not None:
+            import app_state as _app_state
+            import fl_channels as _flc_mig2
+            self._state.setdefault("fl", _app_state.FLState.new_state_dict())
+            # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
+            # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
+            _gm = _app_state.sanitize_gates(bundle["gates"])
+            self._state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
+                _gm, bundle.get("fl_channel_names") or [])
+            self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
+        if bundle.get("region_polys") is not None:
+            self._state["region_polys"] = bundle["region_polys"]
+            self._redraw_region_polys()
+            self._log(f"  restored {len(bundle['region_polys'])} "
+                 f"exclude polygon(s)")
+        if bundle.get("include_polys") is not None:
+            self._state["include_polys"] = bundle["include_polys"]
+            self._redraw_include_polys()
+            self._log(f"  restored {len(bundle['include_polys'])} "
+                 f"include polygon(s)")
+        # Re-derive exclusions from the restored polygons (manual excludes come
+        # back via the per-cell excl_reason in mosaic_cells.csv and are kept).
+        try:
+            self._recompute_spatial_gates()
+            self._show_mosaic_cells()
+        except Exception as _rge:
+            _logger.warning(f"[session] gate recompute skipped: {_rge}")
+        # Restore the monotonic blank-id counter INDEPENDENTLY of blank_px (kept
+        # monotonic via max), so a session saved with the blanks CLEARED — which
+        # persists blank_seq but no blank_px — still advances it. Otherwise a blank
+        # placed after such a restore restarts at id 1 and could, across a
+        # clear→save→restart→re-export boundary, collide with an already-exported id.
+        if bundle.get("blank_seq") is not None:
+            self._state["blank_seq"] = max(int(self._state.get("blank_seq", 0)),
+                                      int(bundle["blank_seq"]))
+        if bundle.get("blank_px") is not None:
+            self._state["blank_px"] = bundle["blank_px"]
+            # Restore the stable blank ids (+ monotonic counter) so blank_NNN names
+            # stay fixed across the save/restore. Old sessions without them synth ids
+            # 1..N in the restored order (backward compatible).
+            import blank_ids as _bid_r
+            _rids = bundle.get("blank_ids"); _rseq = bundle.get("blank_seq")
+            if _rids and len(_rids) == len(bundle["blank_px"]):
+                self._state["blank_ids"] = [int(v) for v in _rids]
+                self._state["blank_seq"] = int(_rseq) if _rseq else max(_rids)
+            else:
+                _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
+                self._state["blank_ids"] = _ids0; self._state["blank_seq"] = _seq0
+            self._refresh_blank_overlay()
+            self._log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
+
+        if bundle.get("layer_display") is not None:
+            import layer_display as _lds_a
+            self._state["layer_display"] = _lds_a.sanitize(bundle["layer_display"])
+            try:
+                self._resync_layer_panel()
+                self._apply_layer_display()
+            except Exception as _lae:
+                _logger.debug(f"[session] layer_display apply skipped: {_lae}")
+        if bundle.get("nucleus_cell_status") is not None:
+            self._state["nucleus_cell_status"] = dict(bundle["nucleus_cell_status"])
+            try:
+                self._btn_excl_nonuc.setEnabled(
+                    any(v == "none"
+                        for v in self._state["nucleus_cell_status"].values()))
+            except Exception:
+                _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
+        if bundle.get("scale_bar") is not None:
+            import scale_bar as _sb_a
+            self._state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
+            try:
+                self._chk_scalebar.blockSignals(True)
+                self._chk_scalebar.setChecked(bool(self._state["scale_bar"]["visible"]))
+                self._chk_scalebar.blockSignals(False)
+                self._sb_um.blockSignals(True)
+                self._sb_um.setValue(float(self._state["scale_bar"]["length_um"]))
+                self._sb_um.blockSignals(False)
+                self._sb_font.blockSignals(True)
+                self._sb_font.setValue(int(self._state["scale_bar"].get("font_size", 12)))
+                self._sb_font.blockSignals(False)
+                self._sb_thick.blockSignals(True)
+                self._sb_thick.setValue(int(self._state["scale_bar"].get("thickness", 6)))
+                self._sb_thick.blockSignals(False)
+                self._refresh_scale_bar()
+            except Exception as _sbre:
+                _logger.debug(f"[session] scale_bar apply skipped: {_sbre}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6643,95 +6733,6 @@ class TargetingWindow:
                 self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
                      f"tiles) → full-detail zoom enabled")
 
-        def _restore_gates_and_overlays(bundle, manifest, names, path):
-            # 11/12/13. Gates / region polys / blanks
-            if bundle.get("gates") is not None:
-                import app_state as _app_state
-                import fl_channels as _flc_mig2
-                _state.setdefault("fl", _app_state.FLState.new_state_dict())
-                # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
-                # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
-                _gm = _app_state.sanitize_gates(bundle["gates"])
-                _state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
-                    _gm, bundle.get("fl_channel_names") or [])
-                self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
-            if bundle.get("region_polys") is not None:
-                _state["region_polys"] = bundle["region_polys"]
-                self._redraw_region_polys()
-                self._log(f"  restored {len(bundle['region_polys'])} "
-                     f"exclude polygon(s)")
-            if bundle.get("include_polys") is not None:
-                _state["include_polys"] = bundle["include_polys"]
-                self._redraw_include_polys()
-                self._log(f"  restored {len(bundle['include_polys'])} "
-                     f"include polygon(s)")
-            # Re-derive exclusions from the restored polygons (manual excludes come
-            # back via the per-cell excl_reason in mosaic_cells.csv and are kept).
-            try:
-                self._recompute_spatial_gates()
-                self._show_mosaic_cells()
-            except Exception as _rge:
-                _logger.warning(f"[session] gate recompute skipped: {_rge}")
-            # Restore the monotonic blank-id counter INDEPENDENTLY of blank_px (kept
-            # monotonic via max), so a session saved with the blanks CLEARED — which
-            # persists blank_seq but no blank_px — still advances it. Otherwise a blank
-            # placed after such a restore restarts at id 1 and could, across a
-            # clear→save→restart→re-export boundary, collide with an already-exported id.
-            if bundle.get("blank_seq") is not None:
-                _state["blank_seq"] = max(int(_state.get("blank_seq", 0)),
-                                          int(bundle["blank_seq"]))
-            if bundle.get("blank_px") is not None:
-                _state["blank_px"] = bundle["blank_px"]
-                # Restore the stable blank ids (+ monotonic counter) so blank_NNN names
-                # stay fixed across the save/restore. Old sessions without them synth ids
-                # 1..N in the restored order (backward compatible).
-                import blank_ids as _bid_r
-                _rids = bundle.get("blank_ids"); _rseq = bundle.get("blank_seq")
-                if _rids and len(_rids) == len(bundle["blank_px"]):
-                    _state["blank_ids"] = [int(v) for v in _rids]
-                    _state["blank_seq"] = int(_rseq) if _rseq else max(_rids)
-                else:
-                    _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
-                    _state["blank_ids"] = _ids0; _state["blank_seq"] = _seq0
-                self._refresh_blank_overlay()
-                self._log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
-
-            if bundle.get("layer_display") is not None:
-                import layer_display as _lds_a
-                _state["layer_display"] = _lds_a.sanitize(bundle["layer_display"])
-                try:
-                    self._resync_layer_panel()
-                    self._apply_layer_display()
-                except Exception as _lae:
-                    _logger.debug(f"[session] layer_display apply skipped: {_lae}")
-            if bundle.get("nucleus_cell_status") is not None:
-                _state["nucleus_cell_status"] = dict(bundle["nucleus_cell_status"])
-                try:
-                    _btn_excl_nonuc.setEnabled(
-                        any(v == "none"
-                            for v in _state["nucleus_cell_status"].values()))
-                except Exception:
-                    _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
-            if bundle.get("scale_bar") is not None:
-                import scale_bar as _sb_a
-                _state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
-                try:
-                    _chk_scalebar.blockSignals(True)
-                    _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))
-                    _chk_scalebar.blockSignals(False)
-                    _sb_um.blockSignals(True)
-                    _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
-                    _sb_um.blockSignals(False)
-                    _sb_font.blockSignals(True)
-                    _sb_font.setValue(int(_state["scale_bar"].get("font_size", 12)))
-                    _sb_font.blockSignals(False)
-                    _sb_thick.blockSignals(True)
-                    _sb_thick.setValue(int(_state["scale_bar"].get("thickness", 6)))
-                    _sb_thick.blockSignals(False)
-                    self._refresh_scale_bar()
-                except Exception as _sbre:
-                    _logger.debug(f"[session] scale_bar apply skipped: {_sbre}")
-
         def _restore_fl(bundle, manifest, names, path):
             # 14. FL image (after cells so restored readouts survive).
             if bundle.get("fl") is not None:
@@ -6785,7 +6786,7 @@ class TargetingWindow:
             _restore_scan(bundle, manifest, names, path)
             _restore_stitch(bundle, manifest, names, path)
             self._restore_cells(bundle, manifest, names, path)
-            _restore_gates_and_overlays(bundle, manifest, names, path)
+            self._restore_gates_and_overlays(bundle, manifest, names, path)
             _restore_fl(bundle, manifest, names, path)
             self._restore_display(bundle, manifest, names, path)
 
@@ -7337,6 +7338,7 @@ class TargetingWindow:
         _sb_row = QWidget(); _sbv = QVBoxLayout(_sb_row)
         _sbv.setContentsMargins(0, 0, 0, 0); _sbv.setSpacing(2)
         _chk_scalebar = QCheckBox("Scale bar")
+        self._chk_scalebar = _chk_scalebar   # Phase-B: read by the _restore_gates_and_overlays method
         _chk_scalebar.setChecked(bool(_state["scale_bar"]["visible"]))   # off by default
         _chk_scalebar.setToolTip("Draggable, rotatable bar of a known physical size "
                                  "(needs the pixel size set). Drag the body to move, "
@@ -7346,17 +7348,20 @@ class TargetingWindow:
         _sb_form_w = QWidget(); _sb_form = _QForm_sb(_sb_form_w)
         _sb_form.setContentsMargins(20, 0, 0, 0); _sb_form.setSpacing(3)
         _sb_um = QDoubleSpinBox()
+        self._sb_um = _sb_um   # Phase-B: read by the _restore_gates_and_overlays method
         _sb_um.setRange(0.1, 100000.0); _sb_um.setDecimals(1)
         _sb_um.setValue(float(_state["scale_bar"]["length_um"]))
         _sb_um.setSuffix(" µm"); _sb_um.setKeyboardTracking(False)
         _sb_um.setFixedWidth(100)
         _sb_thick = _QSpin_sb()
+        self._sb_thick = _sb_thick   # Phase-B: read by the _restore_gates_and_overlays method
         _sb_thick.setRange(1, 40)
         _sb_thick.setValue(int(_state["scale_bar"].get("thickness", 6)))
         _sb_thick.setSuffix(" px"); _sb_thick.setKeyboardTracking(False)
         _sb_thick.setToolTip("Scale-bar line thickness (screen pixels)")
         _sb_thick.setFixedWidth(100)
         _sb_font = _QSpin_sb()
+        self._sb_font = _sb_font   # Phase-B: read by the _restore_gates_and_overlays method
         _sb_font.setRange(4, 96)
         _sb_font.setValue(int(_state["scale_bar"].get("font_size", 12)))
         _sb_font.setSuffix(" pt"); _sb_font.setKeyboardTracking(False)
