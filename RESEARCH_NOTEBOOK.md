@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The pilot whole-region area-scan analysis was removed (Herb-authorised)
+
+**Motivation.** The pilot area-scan path — `explore_window._parse_scan` and the scan branch of
+`explore_window._build` — read a whole-region WITec spectra export and produced ONE Raman spectrum per
+cell. It has been superseded since the banded multi-point acquisition landed: banded results
+(`merge_band_results` → `analysis_ingest`) are the Raman source, and they take precedence everywhere. The
+pilot reader carried a `REMOVE-LATER` note and, structurally, was **the only component that assumed one
+spectrum per cell** — it could not represent the multi-point model at all (yesterday it was made to raise
+`MultiPointScanError` on such data). Herb confirmed the pilot scan and its legacy sessions can go, and — in
+the same message — asked to be sure the system handles cells with **multiple and different numbers** of
+Raman spectra. It does, and removing this path is exactly what removes the lone single-spectrum-limited
+component.
+
+**How the multi-spectra-per-cell model works (verified, not assumed).** Banded acquisition names each
+sample `c{id}_p{k}`, so a cell may have any number of sub-points, varying between cells.
+`merge_band_results` accumulates `(cell_id) → {sub_point: spectrum}` and reduces each cell to the **mean of
+its sub-points**, while retaining every individual point spectrum in `art["point_spectra"]`
+(`{cell_id: {sub: spectrum}}`). So the per-cell analysis uses the mean, and point-level analyses (e.g. the
+within-cell nuclear-vs-cytoplasm test) use the retained individual spectra. Nothing is lost to averaging.
+
+**What was removed.** `_parse_scan` (the closure), the `_build` scan branch (~100 lines of per-cell
+area-scan analysis), and the pure `pointlist_results.parse_area_scan` + `MultiPointScanError` (extracted
+yesterday as a stepping stone) with their tests. `_build` now has two branches: banded results →
+`_build_from_band_results`; otherwise the cell/FL dot plot. **Kept deliberately:** the Targeting
+scan-**coverage** overlay (`_apply_scan_from_path`) and `scan_path` session save/restore — coverage is a
+separate, still-useful feature (it only tallies which cell ids were measured, and I fixed it for the current
+`c{id}_p{k}` format earlier today). If the coverage overlay should also go, that is a follow-up.
+
+**Verification.** No source reference to any deleted symbol remains; the dangling-globals guard passes (the
+deletion orphaned nothing); the full suite (793, down 3 with the removed `parse_area_scan` tests) and the
+GUI golden (27) are green. The golden session carries banded results, so `_build` takes the banded branch —
+the deleted scan branch was never exercised by the golden, which is consistent with it being dead for the
+current workflow. `_state[`/`art[` subscripts dropped 437 → 422.
+
+*Verification calibration.* This is a deletion of superseded code, authorised by Herb; the banded path it
+defers to is unchanged and independently tested (incl. on the real fixture). No scientific output changes
+for any current (banded) session — only the ability to reanalyse a raw area scan via Explore is gone, by
+design.
+
+---
+
 ## 2026-07-10 — The pilot area-scan reader: last stale regex removed, and it now fails loudly on banded data
 
 **Motivation.** The dual review of the acquisition cluster confirmed a third, live copy of the stale

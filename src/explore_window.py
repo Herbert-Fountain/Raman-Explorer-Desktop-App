@@ -545,28 +545,6 @@ class ExploreWindow:
         import raman_dataset as _rds
         art = _rds.RamanDataset()
 
-        def _parse_scan(path):
-            # REMOVE-LATER(2026-07-05, pilot area-scan pipeline superseded by banded
-            # multi-point results → analysis_ingest): parses a whole-region WITec
-            # area scan. unwire: readers are _build() (scan branch) and
-            # _apply_scan_from_path/scan_path load; band results now take precedence
-            # in _maybe_autobuild. Safe to remove once no session reanalyses the
-            # pilot scan — delete _parse_scan, _build()'s scan branch, the scan_path
-            # load action, and the scan_path session save/restore.
-            """Return (ids, wavenumbers_cm⁻¹, spectra[N,n_wn]) from a WITec
-            spectra export, via the tested `pointlist_results.parse_area_scan`.
-            Resolves the excitation line from config (falls back to 532 nm).
-            Raises MultiPointScanError on a banded c{id}_p{k} export (which this
-            one-spectrum-per-cell pilot reader cannot represent), so the caller
-            shows a clear message rather than an empty Raman view."""
-            import pointlist_results as _plr
-            laser = 532.0
-            try:
-                laser = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
-            except Exception:
-                _logger.debug("parsing laser wavelength from config; kept 532 nm default", exc_info=True)
-            return _plr.parse_area_scan(path, laser_nm=laser)
-
         def _band_means():
             if art["spectra"] is None or art["spectra"].size == 0:
                 return None, None
@@ -1645,107 +1623,16 @@ class ExploreWindow:
         btn_export.clicked.connect(_on_export_targets)
 
         def _build():
-            # REMOVE-LATER(2026-07-05, legacy): the scan_path branch below is the
-            # pilot area-scan path, superseded by _build_from_band_results. Kept so
-            # sessions with a scan still open; band results win in _maybe_autobuild.
-            from preprocess import preprocessor_from_config
-            import os as _os
-            from scipy import ndimage as _ndi
+            # Banded multi-point results are the Raman source for Explore. A session without
+            # them shows the cell/FL dot plot. The pilot whole-region area-scan analysis (which
+            # assumed one spectrum per cell and could not represent the banded multi-point model)
+            # was removed 2026-07-10. `scan_path` is still used by the Targeting coverage overlay
+            # (`_apply_scan_from_path`) — a separate feature that only tallies measured cell ids.
             st = _targeting_bridge.state or {}
-            # Band results are the ACTIVE Raman source once loaded — "Refresh from
-            # current scan" must refresh FROM them (staying in Raman mode) rather than
-            # dropping to the cells dot plot, which made the Raman viewer disappear.
-            # Mirrors _maybe_autobuild's preference (band results win over scan).
             if st.get("band_results") is not None:
                 _build_from_band_results()
                 return
-            if not st.get("scan_path"):
-                _build_cells()            # no Raman scan → cell/FL dot plot
-                return
-            _set_mode_raman()
-            bf = st.get("bf_img"); labels = st.get("labels"); scan = st.get("scan_path")
-            if bf is None or labels is None or not scan:
-                lbl_status.setText("Need a session + scan loaded in Targeting "
-                                   "Setup first.")
-                lbl_status.setStyleSheet("color: #b00;")
-                return
-            if not _os.path.exists(scan):
-                lbl_status.setText("Scan file no longer exists.")
-                lbl_status.setStyleSheet("color: #b00;")
-                return
-            from qtpy.QtCore import QRectF as _QRectF
-            H, W = int(bf.shape[0]), int(bf.shape[1])
-            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
-            _lv = (_targeting_bridge.state or {}).get("bf_base_levels")
-            if _lv:
-                lo, hi = float(_lv[0]), float(_lv[1])
-            else:
-                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
-                if hi <= lo:
-                    hi = lo + 1.0
-            _ex_bf.setOpts(autoDownsample=False)
-            _ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
-            if _ds > 1:
-                _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
-            bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
-
-            try:
-                ids, wn_full, raw = _parse_scan(scan)
-            except Exception as exc:
-                lbl_status.setText(f"Scan parse error: {exc}")
-                lbl_status.setStyleSheet("color: #b00;"); return
-            try:
-                pp = preprocessor_from_config(cfg)
-                proc = pp.fit_transform(raw, wn_full)
-                wn = pp.wavenumbers_
-            except Exception as exc:
-                lbl_status.setText(f"Preprocess error: {exc}")
-                lbl_status.setStyleSheet("color: #b00;"); return
-
-            maxL = int(labels.max())
-            coms = _ndi.center_of_mass(_np.ones(labels.shape), labels, list(ids))
-            xs = _np.full(ids.size, _np.nan); ys = _np.full(ids.size, _np.nan)
-            for k, (cid, c) in enumerate(zip(ids, coms)):
-                if not (0 < int(cid) <= maxL):
-                    continue
-                r, cc = c
-                if r == r and cc == cc:               # both not NaN
-                    ys[k] = r; xs[k] = cc
-
-            valid = _np.isfinite(xs)
-            art["ids"] = ids[valid]
-            art["spectra"] = proc[valid]
-            art["wn"] = wn
-            art["xs"] = xs[valid]
-            art["ys"] = ys[valid]
-            # Per-cell area from the label mask, aligned to art["ids"]. Convert
-            # pixel counts → µm² using the landmark calibration's µm/px scale
-            # when available (falls back to px² otherwise).
-            _pix_counts = _np.bincount(labels.ravel())
-            _area_px = _np.array(
-                [float(_pix_counts[int(c)]) if int(c) < _pix_counts.size else 0.0
-                 for c in art["ids"]], dtype=float)
-            _umpp = (_targeting_bridge.state or {}).get("um_per_px")
-            if _umpp:
-                art["area"] = _area_px * float(_umpp) ** 2
-                art["area_label"] = "Cell Area (µm²)"
-            else:
-                art["area"] = _area_px
-                art["area_label"] = "Cell Area (px²)"
-
-            _sel["cid"] = None
-            art["built_from"] = scan
-            art["point_spectra"] = None; art["gate_group"] = None   # area-scan: no per-point
-            _groups.clear(); _gated.clear(); _clear_gate()
-            _redraw_bf_fills()
-            _set_selection_outline(set())
-            _spec_curve.setData([], []); _clear_pt_overlay()
-            _apply_spins_to_regions()
-            _recompute_scatter()
-            lbl_status.setText(f"{art['ids'].size} measured cells — click a cell "
-                               "or a scatter point to see its spectrum.")
-            lbl_status.setStyleSheet("color: black;")
+            _build_cells()            # no banded Raman → cell/FL dot plot
 
         # --- Async band-results build -----------------------------------------
         # The per-cell preprocessing (analysis_ingest.build_art_from_merged) is the

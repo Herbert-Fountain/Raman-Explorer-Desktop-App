@@ -116,8 +116,8 @@ MAX_FN_LINES = 3312        # targeting_window.open() — the god-method being de
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
-                           # _overlay_pointlist_from_path held 4 `_state[` subscripts)
+MAX_SUBSCRIPTS = 422       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+                           # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts)
 
 
 def _src_modules():

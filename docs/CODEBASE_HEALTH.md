@@ -336,6 +336,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **DELETED the pilot area-scan Explore analysis (Herb-authorised).** `explore_window._parse_scan`
+  + the `_build` scan branch (~100 L) + `pointlist_results.parse_area_scan` / `MultiPointScanError` (+ tests)
+  removed. This was the ONLY single-spectrum-per-cell component — superseded by banded multi-point results,
+  which handle cells with variable numbers of spectra (per-cell mean + retained per-point in
+  `art["point_spectra"]`). `_build` now: banded results → build_from_band_results; else the cell/FL dot plot.
+  **Kept deliberately:** the scan-COVERAGE overlay (`_apply_scan_from_path`) + `scan_path` save/restore — a
+  separate live feature (tallies measured cell ids; fixed for `c{id}_p{k}` earlier today). Zero dangling
+  refs; suite 796→793 (removed 3 parse_area_scan tests); golden 27; subscripts 437→422; open() 3,311 (flat,
+  targeting_window untouched). Resolves the last dual-review deferral. Notebook entry.
+
 - 2026-07-10 — **B2.43: `_refresh_fl_status` (FL status-label refresher) → method.** Resumed open()
   decomposition after the acquisition-fix cluster. Golden-covered leaf of the FL-restore chain (FL is present
   in the session, so it runs on load). Promoted `lbl_fl_status` (kept the local — used at 8 sites); converted

@@ -179,63 +179,6 @@ def point_list_cell_ids(path) -> set:
     return out
 
 
-class MultiPointScanError(ValueError):
-    """Raised when a WITec spectra export uses the banded multi-point ``c{id}_p{k}`` naming — several
-    sub-points per cell — and is fed to the *pilot area-scan* reader, which assumes ONE spectrum per
-    cell. Such data is analysed via band results (``merge_band_results``), not the pilot path; the
-    message tells the user so, instead of the pilot reader failing later with a cryptic shape error."""
-
-
-def parse_area_scan(path, laser_nm: float = 532.0):
-    """Pilot WHOLE-REGION area-scan reader: ``(ids, wavenumbers_cm⁻¹, spectra[N, n_wn])`` from a WITec
-    spectra export with ONE spectrum per cell (legacy ``cell_{id}`` columns). Detects the X-axis unit
-    (nm vs rel. 1/cm) and converts nm → Raman shift with ``laser_nm``.
-
-    This is the extracted, testable body of ``explore_window._parse_scan`` (roadmap REMOVE-LATER pilot
-    path, superseded by banded multi-point results). It now parses cell ids with the canonical
-    :func:`parse_point_name` instead of a stale ``cell_{id}``-only regex, so legacy area scans still
-    read — AND it raises :class:`MultiPointScanError` the moment a cell id repeats, i.e. when handed a
-    banded ``c{id}_p{k}`` export it cannot represent one-spectrum-per-cell. Previously that stale regex
-    matched none of the ``c{id}_p{k}`` columns and the caller degraded to an empty Raman view.
-    """
-    import csv as _csv
-    import numpy as _np
-    import pandas as _pd
-    with open(path) as f:
-        _ = f.readline()                               # names row (parsed from the columns below)
-        units = f.readline().rstrip("\n").split(",")
-    x_unit = (units[0].strip().lower() if units else "")
-    df = _pd.read_csv(path, skiprows=[1])              # drop the units row
-    x = df.iloc[:, 0].to_numpy(dtype=float)
-    ids, rows, seen = [], [], set()
-    for c in df.columns[1:]:
-        try:
-            p = parse_point_name(_point_name_from_label(str(c)))
-        except ValueError:
-            continue                                   # X-Axis / unparseable column
-        if p.kind != "cell":
-            continue                                   # blanks are not area-scan cells
-        cid = int(p.cell_id)
-        if cid in seen:
-            raise MultiPointScanError(
-                "this is a banded multi-point scan (c{id}_p{k}); its Raman is loaded via band "
-                "results, not the pilot area-scan path")
-        seen.add(cid)
-        ids.append(cid)
-        rows.append(df[c].to_numpy(dtype=float))
-    spectra = _np.asarray(rows, dtype=float)
-    ids = _np.asarray(ids, dtype=int)
-    if "nm" in x_unit:
-        wn = witec_nm_to_shift(x, laser_nm=laser_nm)
-    else:
-        wn = x
-    if wn.size > 1 and wn[0] > wn[-1]:                 # ensure ascending axis
-        order = _np.argsort(wn)
-        wn = wn[order]
-        spectra = spectra[:, order] if spectra.size else spectra
-    return ids, wn, spectra
-
-
 def remaining_point_list_rows(path, measured_ids):
     """Yield the rows of a WITec point-list CSV whose cell is NOT already measured — the "export
     remaining targets" filter. A row is dropped only if its name parses to a *cell* whose id is in

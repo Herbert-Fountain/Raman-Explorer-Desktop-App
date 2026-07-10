@@ -1898,3 +1898,32 @@ to a thin wrapper. 5 tests. Suite 793→796; golden 27. open() 3,325 (flat); sub
 - The coverage-golden P3 item (drive the scan-load with the fixture) is now UNBLOCKED but not yet built — a
   larger increment; the scan-coverage fix is currently guarded by unit tests only.
 - Deletion of the pilot scan path: Herb decision (scan_path save/restore entanglement).
+
+## 2026-07-10 — DELETION: pilot area-scan Explore analysis removed (Herb-authorised)
+
+**Landed:** deleted `explore_window._parse_scan` + `_build` scan branch (~100 L) + `pointlist_results`.
+`parse_area_scan`/`MultiPointScanError` + 3 tests. `_build` → 2 branches (band results / cell dot plot).
+Zero dangling refs. Suite 796→793; golden 27; subscripts 437→422; open() 3,311 (flat). RESEARCH_NOTEBOOK entry.
+
+**Struggles / surprises:**
+- **Herb authorised the deletion + asked the multi-spectra-per-cell question in the same message** — and
+  those are the SAME concern: the pilot reader was the only one-spectrum-per-cell component. Verified in code
+  that `merge_band_results` handles variable sub-points per cell (per-cell mean + retained per-point in
+  art["point_spectra"]) before answering + deleting.
+- **Scoped the deletion carefully vs the stale REMOVE-LATER note.** The note said also delete scan_path
+  save/restore + the scan-load action. But `_apply_scan_from_path` (scan COVERAGE) now uses scan_path and is
+  a distinct live feature (I fixed it for c-format today). So KEPT coverage + scan_path; removed only the
+  pilot Explore ANALYSIS. Noted to Herb; if coverage should also go, it's a follow-up.
+- Deletion of dead code that was extracted-to-a-pure-function yesterday (parse_area_scan) — the extraction
+  was a reasonable stepping stone under the info at the time (deletion not yet authorised); now subsumed.
+  Net: cleaner codebase, one fewer dead path.
+- Golden unaffected (band session takes the band branch; scan branch was never golden-exercised — consistent
+  with it being dead for the current workflow).
+
+**Risks / left open:**
+- Coverage overlay + scan_path retained — flagged to Herb as a possible further removal.
+- Two dual-review hygiene nits still open (latin-1 encoding; data/ gitignore negation).
+- The coverage-golden P3 item (drive scan-load with the fixture) still unbuilt; scan-coverage guarded by unit
+  tests only.
+- **NEXT:** resume open() decomposition (FL chain: `_fl_lut`, `_make_overview`, then `_apply_fl_loaded`/
+  `_restore_fl`), or the two hygiene nits.
