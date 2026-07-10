@@ -13,7 +13,7 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 3693        # targeting_window.open() — the god-method being decomposed (Phase B).
+MAX_FN_LINES = 3598        # targeting_window.open() — the god-method being decomposed (Phase B).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
@@ -112,8 +112,10 @@ MAX_FN_LINES = 3693        # targeting_window.open() — the god-method being de
                            # _restore_display itself — the session's stored display dict; +3 promotions;
                            # the pre-blessed static-tour image+tree goldens are its before/after);
                            # 3727→3693 (B2.35: converted _restore_cells — zero promotions; the cells it
-                           # restores are pinned by the save_session + compute_bands goldens).
-                           # Net: 7279→3693.
+                           # restores are pinned by the save_session + compute_bands goldens);
+                           # 3693→3598 (B2.36: converted the six OVERLAY leaves of
+                           # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
+                           # polygons, scale bar; +6 promotions). Net: 7279→3598.
 MAX_SUBSCRIPTS = 437       # `_state[` / `art[` across src non-test modules (441→437 in B2.13: the deleted
                            # _overlay_pointlist_from_path held 4 `_state[` subscripts)
 

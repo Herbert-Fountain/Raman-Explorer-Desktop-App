@@ -3840,6 +3840,118 @@ class TargetingWindow:
             self._log(f"  restored {len(bundle['cells'])} segmented cells")
 
 
+    def _resync_layer_panel(self):
+        """Set every panel control from _state['layer_display'] (after a restore)."""
+        for _f in self._ld_resyncers:
+            try:
+                _f()
+            except Exception:
+                _logger.debug("layer panel control resync failed", exc_info=True)
+
+
+    def _refresh_blank_overlay(self):
+        """Draw the stored blank pixel positions on the Targeting Setup BF as
+        orange squares (_ts_blanks; pxMode so they're always visible)."""
+        bpx = self._state.get("blank_px") or []
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        self._ts_blanks.setData([x / fac for x, y in bpx],
+                           [y / fac for x, y in bpx])
+
+
+    def _redraw_include_polys(self):
+        import numpy as _np
+        st = self._state.get("stitch") or {}
+        fac = st.get("overview_factor", 1) or 1
+        ox, oy = [], []
+        for poly in (self._state.get("include_polys") or []):
+            if len(poly) < 3:
+                continue
+            for px, py in poly:
+                ox.append(px / fac); oy.append(py / fac)
+            ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)   # close
+            ox.append(float("nan")); oy.append(float("nan"))           # break
+        self._include_polys_item.setData(_np.array(ox, dtype=float),
+                                    _np.array(oy, dtype=float))
+
+
+    def _redraw_region_polys(self):
+        import numpy as _np
+        st = self._state.get("stitch") or {}
+        fac = st.get("overview_factor", 1) or 1
+        ox, oy = [], []
+        for poly in (self._state.get("region_polys") or []):
+            if len(poly) < 3:
+                continue
+            for px, py in poly:
+                ox.append(px / fac); oy.append(py / fac)
+            ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
+            ox.append(float("nan")); oy.append(float("nan"))          # break
+        self._region_polys_item.setData(_np.array(ox, dtype=float),
+                                   _np.array(oy, dtype=float))
+
+
+    def _place_scalebar_text(self, _Ldisp):
+        """Put the label at the bar's (rotated) midpoint and align its orientation to
+        the bar. Uses TextItem.rotateAxis (aligns to the bar's data-space direction
+        vector) rather than setAngle, so the label tracks the bar's ON-SCREEN
+        direction exactly — robust to the view's Y/X inversion and non-square aspect,
+        where a bare setAngle(angle) would counter-rotate or skew."""
+        import pyqtgraph as _pg_setup
+        from qtpy.QtCore import QPointF as _QPt_txt
+        try:
+            _L = float(_Ldisp)
+            _p0 = self._scalebar_roi.mapToParent(_QPt_txt(0.0, 0.0))
+            _p1 = self._scalebar_roi.mapToParent(_QPt_txt(_L, 0.0))
+            _mid = self._scalebar_roi.mapToParent(_QPt_txt(_L / 2.0, 0.0))
+            self._scalebar_text.setPos(float(_mid.x()), float(_mid.y()))
+            self._scalebar_text.rotateAxis = _pg_setup.Point(
+                float(_p1.x() - _p0.x()), float(_p1.y() - _p0.y()))
+            self._scalebar_text.setAngle(0.0)   # forces updateTransform -> align to axis
+        except Exception:
+            _logger.debug("scale bar label placement failed", exc_info=True)
+
+
+    def _refresh_scale_bar(self):
+        import pyqtgraph as _pg_setup
+        import scale_bar as _sb
+        sb = self._state.get("scale_bar") or _sb.default_settings()
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        _px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.0
+        _Lfull = _sb.bar_length_px(sb.get("length_um", 50.0), _px)
+        if not (bool(sb.get("visible")) and _Lfull > 0):
+            self._scalebar_roi.setVisible(False)
+            self._scalebar_text.setVisible(False)
+            return
+        _pos = sb.get("pos")
+        if _pos is None and self._state.get("bf_img") is not None:
+            _h, _w = self._state["bf_img"].shape[:2]
+            _pos = [float(_w) * 0.5, float(_h) * 0.5]   # image centre
+            self._state["scale_bar"]["pos"] = _pos
+        if _pos is None:
+            _pos = [0.0, 0.0]
+        _dx, _dy = _pos[0] / fac, _pos[1] / fac
+        _Ldisp = _Lfull / fac
+        self._scalebar_roi.blockSignals(True)
+        self._scalebar_roi.setSize([_Ldisp, 0.0])
+        self._scalebar_roi.setPos([_dx, _dy])
+        self._scalebar_roi.setAngle(float(sb.get("angle", 0.0)))
+        self._scalebar_roi.blockSignals(False)
+        _sbpen = _pg_setup.mkPen((255, 255, 255),
+                                 width=int(sb.get("thickness", 6)))
+        try:
+            _sbpen.setCosmetic(True)   # constant on-screen thickness at any zoom
+        except Exception:
+            _logger.debug("cosmetic pen flag on scale bar pen failed", exc_info=True)
+        self._scalebar_roi.setPen(_sbpen)
+        self._scalebar_roi.setVisible(True)
+        from qtpy.QtGui import QFont as _QFont_sb
+        _fnt = _QFont_sb(); _fnt.setPointSize(int(sb.get("font_size", 12)))
+        self._scalebar_text.setFont(_fnt)
+        self._scalebar_text.setText(f"{sb.get('length_um', 50.0):g} µm")
+        self._scalebar_text.setVisible(True)   # visible BEFORE placing: TextItem's
+        self._place_scalebar_text(_Ldisp)      # updateTransform no-ops while hidden
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4166,6 +4278,7 @@ class TargetingWindow:
         # in-progress one being drawn (orange) with its vertex dots.
         _region_polys_item = _pg_setup.PlotCurveItem(
             pen=_pg_setup.mkPen((220, 50, 50), width=2), connect='finite')
+        self._region_polys_item = _region_polys_item   # Phase-B: read by the gates/overlay-restore methods
         _region_polys_item.setZValue(7)
         plot.addItem(_region_polys_item)
         # Include ("keep only these areas") polygons — committed ones stay green.
@@ -4173,6 +4286,7 @@ class TargetingWindow:
         # tool since only one draw mode is active at a time.
         _include_polys_item = _pg_setup.PlotCurveItem(
             pen=_pg_setup.mkPen((40, 180, 60), width=2), connect='finite')
+        self._include_polys_item = _include_polys_item   # Phase-B: read by the gates/overlay-restore methods
         _include_polys_item.setZValue(7)
         plot.addItem(_include_polys_item)
         _region_draw_line = _pg_setup.PlotCurveItem(
@@ -4228,6 +4342,7 @@ class TargetingWindow:
         _ts_blanks = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('black', width=1),
             brush=_pg_setup.mkBrush(255, 140, 0), size=11, symbol='s', pxMode=True)
+        self._ts_blanks = _ts_blanks   # Phase-B: read by the gates/overlay-restore methods
         _ts_blanks.setZValue(7)
         plot.addItem(_ts_blanks)
         # Draggable error circle (radius = worst-case targeting error in px),
@@ -4298,12 +4413,14 @@ class TargetingWindow:
         # out of calibration; only the rotate handle (below) and body-drag move it.
         _scalebar_roi = _ScaleBarROI([0, 0], [100, 0], movable=True, resizable=False,
                                      pen=_sb_pen)
+        self._scalebar_roi = _scalebar_roi   # Phase-B: read by the gates/overlay-restore methods
         _scalebar_roi.addRotateHandle([1.0, 0.5], [0.5, 0.5])  # rotate about midpoint
         _scalebar_roi.setZValue(11)
         _scalebar_roi.setVisible(False)
         plot.addItem(_scalebar_roi)
         _scalebar_text = _pg_setup.TextItem("", color=(255, 255, 255),
                                             anchor=(0.5, 1.2))
+        self._scalebar_text = _scalebar_text   # Phase-B: read by the gates/overlay-restore methods
         _scalebar_text.setZValue(11)
         _scalebar_text.setVisible(False)
         plot.addItem(_scalebar_text)
@@ -6006,8 +6123,8 @@ class TargetingWindow:
             # (which starts with this apply) then re-populates only what it saved.
             _state["region_polys"] = []
             _state["include_polys"] = []
-            _redraw_region_polys()
-            _redraw_include_polys()
+            self._redraw_region_polys()
+            self._redraw_include_polys()
             _bf_detail.clear()
             _lod_detail_region["box"] = None   # stale crop must not be reused
             # A new/different BF invalidates any loaded FL overlay (different FOV)
@@ -6256,20 +6373,6 @@ class TargetingWindow:
             _region_draw_line.setData([p[0] / fac for p in v],
                                       [p[1] / fac for p in v])
 
-        def _redraw_region_polys():
-            st = _state.get("stitch") or {}
-            fac = st.get("overview_factor", 1) or 1
-            ox, oy = [], []
-            for poly in (_state.get("region_polys") or []):
-                if len(poly) < 3:
-                    continue
-                for px, py in poly:
-                    ox.append(px / fac); oy.append(py / fac)
-                ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
-                ox.append(float("nan")); oy.append(float("nan"))          # break
-            _region_polys_item.setData(_np.array(ox, dtype=float),
-                                       _np.array(oy, dtype=float))
-
         def _commit_region_polygon(dx=None, dy=None):
             verts = list(_region_inprog["verts"])
             # pyqtgraph fires a single-click (which appended a vertex) immediately
@@ -6287,7 +6390,7 @@ class TargetingWindow:
                 return
             _state.setdefault("region_polys", []).append(verts)
             self._recompute_spatial_gates()
-            _redraw_region_polys()
+            self._redraw_region_polys()
             self._show_mosaic_cells()
             _append_region_log("exclude_region_added", verts)
             _n = sum(1 for c in (_state.get("mosaic_cells") or [])
@@ -6301,7 +6404,7 @@ class TargetingWindow:
             self._recompute_spatial_gates()
             _region_inprog["verts"] = []
             _redraw_region_inprog()
-            _redraw_region_polys()
+            self._redraw_region_polys()
             self._show_mosaic_cells()
             _append_region_log("exclude_region_cleared", None)
             self._log("Cleared exclude-region polygons (manual + include gates kept).")
@@ -6309,20 +6412,6 @@ class TargetingWindow:
         btn_clear_regions.clicked.connect(_clear_region_polys)
 
         # ---- Include ("keep only these areas") polygons -----------------------
-        def _redraw_include_polys():
-            st = _state.get("stitch") or {}
-            fac = st.get("overview_factor", 1) or 1
-            ox, oy = [], []
-            for poly in (_state.get("include_polys") or []):
-                if len(poly) < 3:
-                    continue
-                for px, py in poly:
-                    ox.append(px / fac); oy.append(py / fac)
-                ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)   # close
-                ox.append(float("nan")); oy.append(float("nan"))           # break
-            _include_polys_item.setData(_np.array(ox, dtype=float),
-                                        _np.array(oy, dtype=float))
-
         def _commit_include_polygon(dx=None, dy=None):
             verts = list(_region_inprog["verts"])       # shared in-progress buffer
             if dx is not None and verts:
@@ -6337,7 +6426,7 @@ class TargetingWindow:
                 return
             _state.setdefault("include_polys", []).append(verts)
             self._recompute_spatial_gates()
-            _redraw_include_polys()
+            self._redraw_include_polys()
             self._show_mosaic_cells()
             _append_region_log("include_region_added", verts)
             _n_in = sum(1 for c in (_state.get("mosaic_cells") or [])
@@ -6351,7 +6440,7 @@ class TargetingWindow:
             self._recompute_spatial_gates()
             _region_inprog["verts"] = []
             _redraw_region_inprog()
-            _redraw_include_polys()
+            self._redraw_include_polys()
             self._show_mosaic_cells()
             _append_region_log("include_region_cleared", None)
             self._log("Cleared include-region polygons; all cells back in scope "
@@ -6511,12 +6600,12 @@ class TargetingWindow:
                 self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
             if bundle.get("region_polys") is not None:
                 _state["region_polys"] = bundle["region_polys"]
-                _redraw_region_polys()
+                self._redraw_region_polys()
                 self._log(f"  restored {len(bundle['region_polys'])} "
                      f"exclude polygon(s)")
             if bundle.get("include_polys") is not None:
                 _state["include_polys"] = bundle["include_polys"]
-                _redraw_include_polys()
+                self._redraw_include_polys()
                 self._log(f"  restored {len(bundle['include_polys'])} "
                      f"include polygon(s)")
             # Re-derive exclusions from the restored polygons (manual excludes come
@@ -6547,14 +6636,14 @@ class TargetingWindow:
                 else:
                     _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
                     _state["blank_ids"] = _ids0; _state["blank_seq"] = _seq0
-                _refresh_blank_overlay()
+                self._refresh_blank_overlay()
                 self._log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
 
             if bundle.get("layer_display") is not None:
                 import layer_display as _lds_a
                 _state["layer_display"] = _lds_a.sanitize(bundle["layer_display"])
                 try:
-                    _resync_layer_panel()
+                    self._resync_layer_panel()
                     self._apply_layer_display()
                 except Exception as _lae:
                     print(f"[session] layer_display apply skipped: {_lae}", flush=True)
@@ -6582,7 +6671,7 @@ class TargetingWindow:
                     _sb_thick.blockSignals(True)
                     _sb_thick.setValue(int(_state["scale_bar"].get("thickness", 6)))
                     _sb_thick.blockSignals(False)
-                    _refresh_scale_bar()
+                    self._refresh_scale_bar()
                 except Exception as _sbre:
                     print(f"[session] scale_bar apply skipped: {_sbre}", flush=True)
 
@@ -6694,14 +6783,6 @@ class TargetingWindow:
 
         _targeting_session_ops["load_path"] = _load_session_path
 
-        def _refresh_blank_overlay():
-            """Draw the stored blank pixel positions on the Targeting Setup BF as
-            orange squares (_ts_blanks; pxMode so they're always visible)."""
-            bpx = _state.get("blank_px") or []
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            _ts_blanks.setData([x / fac for x, y in bpx],
-                               [y / fac for x, y in bpx])
-
         def _blank_roi(shape):
             """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
             pp = self._corner_pts()
@@ -6741,7 +6822,7 @@ class TargetingWindow:
                     import blank_ids as _bid
                     _state["blank_ids"] = _bid.remove_at(
                         _state.get("blank_ids") or [], i)   # survivors keep their id
-                    _refresh_blank_overlay(); _update_blank_count_label()
+                    self._refresh_blank_overlay(); _update_blank_count_label()
                     self._log(f"Blank removed ({len(bpx)} left).")
                     return
             if self._point_on_cell(x, y):
@@ -6761,7 +6842,7 @@ class TargetingWindow:
             _nids, _nseq = _bid.add_one(_state.get("blank_ids") or [],
                                         int(_state.get("blank_seq", 0)))
             _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
-            _refresh_blank_overlay(); _update_blank_count_label()
+            self._refresh_blank_overlay(); _update_blank_count_label()
             self._log(f"Blank {len(bpx)}/{n_target} placed.")
 
         def _auto_pick_blanks():
@@ -6783,13 +6864,13 @@ class TargetingWindow:
             _nids, _nseq = _bid.assign_fresh(len(_state["blank_px"]),
                                              int(_state.get("blank_seq", 0)))
             _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
-            _refresh_blank_overlay(); _update_blank_count_label()
+            self._refresh_blank_overlay(); _update_blank_count_label()
             self._log(f"Auto-picked {len(bpx)} blank spot(s).")
 
         def _clear_blanks():
             _state["blank_px"] = []
             _state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
-            _refresh_blank_overlay(); _update_blank_count_label()
+            self._refresh_blank_overlay(); _update_blank_count_label()
             self._log("Cleared blank spots.")
 
         btn_auto_blanks.clicked.connect(_auto_pick_blanks)
@@ -6810,14 +6891,7 @@ class TargetingWindow:
         import layer_display as _lds
         _state.setdefault("layer_display", _lds.default_settings())
         _ld_resyncers = []
-
-        def _resync_layer_panel():
-            """Set every panel control from _state['layer_display'] (after a restore)."""
-            for _f in _ld_resyncers:
-                try:
-                    _f()
-                except Exception:
-                    _logger.debug("layer panel control resync failed", exc_info=True)
+        self._ld_resyncers = _ld_resyncers   # Phase-B: the SAME list the layer panel appends to (never rebound)
 
         def _mk_color_btn(layer, field):
             from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
@@ -7218,63 +7292,6 @@ class TargetingWindow:
         import scale_bar as _sb
         _state.setdefault("scale_bar", _sb.default_settings())
 
-        def _refresh_scale_bar():
-            sb = _state.get("scale_bar") or _sb.default_settings()
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            _px = pxsz_spin.value() if pxsz_spin.value() > 0 else 0.0
-            _Lfull = _sb.bar_length_px(sb.get("length_um", 50.0), _px)
-            if not (bool(sb.get("visible")) and _Lfull > 0):
-                _scalebar_roi.setVisible(False)
-                _scalebar_text.setVisible(False)
-                return
-            _pos = sb.get("pos")
-            if _pos is None and _state.get("bf_img") is not None:
-                _h, _w = _state["bf_img"].shape[:2]
-                _pos = [float(_w) * 0.5, float(_h) * 0.5]   # image centre
-                _state["scale_bar"]["pos"] = _pos
-            if _pos is None:
-                _pos = [0.0, 0.0]
-            _dx, _dy = _pos[0] / fac, _pos[1] / fac
-            _Ldisp = _Lfull / fac
-            _scalebar_roi.blockSignals(True)
-            _scalebar_roi.setSize([_Ldisp, 0.0])
-            _scalebar_roi.setPos([_dx, _dy])
-            _scalebar_roi.setAngle(float(sb.get("angle", 0.0)))
-            _scalebar_roi.blockSignals(False)
-            _sbpen = _pg_setup.mkPen((255, 255, 255),
-                                     width=int(sb.get("thickness", 6)))
-            try:
-                _sbpen.setCosmetic(True)   # constant on-screen thickness at any zoom
-            except Exception:
-                _logger.debug("cosmetic pen flag on scale bar pen failed", exc_info=True)
-            _scalebar_roi.setPen(_sbpen)
-            _scalebar_roi.setVisible(True)
-            from qtpy.QtGui import QFont as _QFont_sb
-            _fnt = _QFont_sb(); _fnt.setPointSize(int(sb.get("font_size", 12)))
-            _scalebar_text.setFont(_fnt)
-            _scalebar_text.setText(f"{sb.get('length_um', 50.0):g} µm")
-            _scalebar_text.setVisible(True)   # visible BEFORE placing: TextItem's
-            _place_scalebar_text(_Ldisp)      # updateTransform no-ops while hidden
-
-        def _place_scalebar_text(_Ldisp):
-            """Put the label at the bar's (rotated) midpoint and align its orientation to
-            the bar. Uses TextItem.rotateAxis (aligns to the bar's data-space direction
-            vector) rather than setAngle, so the label tracks the bar's ON-SCREEN
-            direction exactly — robust to the view's Y/X inversion and non-square aspect,
-            where a bare setAngle(angle) would counter-rotate or skew."""
-            from qtpy.QtCore import QPointF as _QPt_txt
-            try:
-                _L = float(_Ldisp)
-                _p0 = _scalebar_roi.mapToParent(_QPt_txt(0.0, 0.0))
-                _p1 = _scalebar_roi.mapToParent(_QPt_txt(_L, 0.0))
-                _mid = _scalebar_roi.mapToParent(_QPt_txt(_L / 2.0, 0.0))
-                _scalebar_text.setPos(float(_mid.x()), float(_mid.y()))
-                _scalebar_text.rotateAxis = _pg_setup.Point(
-                    float(_p1.x() - _p0.x()), float(_p1.y() - _p0.y()))
-                _scalebar_text.setAngle(0.0)   # forces updateTransform -> align to axis
-            except Exception:
-                _logger.debug("scale bar label placement failed", exc_info=True)
-
         def _on_scalebar_moved():
             fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
             _p = _scalebar_roi.pos()
@@ -7286,11 +7303,11 @@ class TargetingWindow:
             except Exception:
                 _logger.debug("scale bar angle capture on move failed", exc_info=True)
             try:
-                _place_scalebar_text(float(_scalebar_roi.size()[0]))
+                self._place_scalebar_text(float(_scalebar_roi.size()[0]))
             except Exception:
                 _logger.debug("scale bar label reposition on move failed", exc_info=True)
         _scalebar_roi.sigRegionChanged.connect(_on_scalebar_moved)
-        pxsz_spin.valueChanged.connect(lambda *_a: _refresh_scale_bar())
+        pxsz_spin.valueChanged.connect(lambda *_a: self._refresh_scale_bar())
 
         from qtpy.QtWidgets import (QSpinBox as _QSpin_sb, QFormLayout as _QForm_sb)
         _sb_row = QWidget(); _sbv = QVBoxLayout(_sb_row)
@@ -7328,25 +7345,25 @@ class TargetingWindow:
 
         def _on_sb_vis(on):
             _state["scale_bar"]["visible"] = bool(on)
-            _refresh_scale_bar()
+            self._refresh_scale_bar()
 
         def _on_sb_len(v):
             _state["scale_bar"]["length_um"] = float(v)
-            _refresh_scale_bar()
+            self._refresh_scale_bar()
 
         def _on_sb_thick(v):
             _state["scale_bar"]["thickness"] = int(v)
-            _refresh_scale_bar()
+            self._refresh_scale_bar()
 
         def _on_sb_font(v):
             _state["scale_bar"]["font_size"] = int(v)
-            _refresh_scale_bar()
+            self._refresh_scale_bar()
         _chk_scalebar.toggled.connect(_on_sb_vis)
         _sb_um.valueChanged.connect(_on_sb_len)
         _sb_thick.valueChanged.connect(_on_sb_thick)
         _sb_font.valueChanged.connect(_on_sb_font)
         _ld_l.addWidget(_sb_row)
-        _refresh_scale_bar()
+        self._refresh_scale_bar()
         _mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
                 [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),

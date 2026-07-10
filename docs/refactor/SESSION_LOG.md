@@ -1141,3 +1141,35 @@ golden 27 passed.
 - **NEXT INCREMENT:** `_restore_gates_and_overlays` (183 L, 7 closures). Its NEEDS list is large
   (`_redraw_include_polys`, `_redraw_region_polys`, `_refresh_blank_overlay`, `_refresh_scale_bar`,
   `_resync_layer_panel`, `_chk_scalebar`, `_sb_font`, `_sb_thick`, `_sb_um`) — convert those leaves first.
+
+## 2026-07-10 — B2.36: the six overlay leaves of `_restore_gates_and_overlays`
+
+**Landed:** `_resync_layer_panel`, `_refresh_blank_overlay`, `_redraw_include_polys`,
+`_redraw_region_polys`, `_place_scalebar_text`, `_refresh_scale_bar` → methods; +6 promotions.
+`open()` 3693→3598; subscripts 437; suite 690 passed / 10 skipped; golden 27 passed.
+
+**Struggles / surprises:**
+- **Fourth distinct promotion-placement trap.** For a MULTI-LINE constructor, `lines[end_lineno-1]` is the
+  closing-paren line, whose indent is deeper — inserting with that indent is a syntax error. The correct rule
+  is: take the indent from the statement's FIRST line (`n.lineno`), insert after its LAST (`n.end_lineno`).
+  That one rule also covers compound lines. Traps so far: multi-line ctor (B2.21), conditional try/except
+  binding (B2.29), compound line / `col_offset` (B2.31), end-line indent (here). **This belongs in a tool,
+  not in my head — next increment.**
+- **A mutation passed, and it was data, not relief (second time).** Drawing the scale bar 10% too long
+  passes BOTH goldens. Not because the bar is hidden — the session has `visible: true, length_um: 50` — but
+  because the image golden's tolerances are GLOBAL: `TOL_MEAN = 1.0` is a mean over the whole panel and
+  `TOL_FRAC_GT25 = 0.001` allows ~0.1% of pixels to differ strongly. A 6-px bar lengthened ~14 px moves ~84
+  pixels, under both thresholds.
+- **This qualifies a claim I have made repeatedly.** "The image golden guards it" is true for changes that
+  move a large fraction of the panel — the view flip (B2.34) and BF levels (B2.33) mutations both failed it,
+  correctly. It is NOT true for localized overlays: scale bar, small markers, one cell outline. Logged as a
+  P3 item with the fix (per-overlay JSON fingerprint, as `zoom_lod` already does for ImageItems).
+- `bar_length_px`'s maths IS unit-tested (`test_scale_bar.py`); its *drawing* is not.
+
+**Risks / left open:**
+- **NEXT INCREMENT (tooling): a `promote()` helper in `tools/refactor/`** that inserts `self._x = x` after
+  the statement, using the first line's indent, handling multi-line constructors, compound lines and
+  `try/except` bindings — with tests for all four traps. Four hand-rolled failures is enough evidence.
+- Then `_restore_gates_and_overlays` itself (88 L). It restores the FL GATES; the `save_session` golden
+  already pins `artifacts.gates` (every group's name/target/exclude/limit) and was blessed before, so it is
+  the before/after. Verified in B2.35.

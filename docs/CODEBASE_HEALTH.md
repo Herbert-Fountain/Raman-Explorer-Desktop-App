@@ -252,6 +252,16 @@ significant wavenumbers with no error and no log.
   pinning `_levels_for("bf")` / `_levels_for("fl")` directly, or by capturing the FL layer at full opacity.
   Also note the fixture session has `bc = {'bf': [0,0], 'fl': [-30,73]}`, so the brightness/contrast response
   curve is exercised for FL only.
+- [ ] **The image golden cannot see a small LOCALIZED change.** *(S · medium — qualifies many coverage
+  claims)* Measured 2026-07-10 (B2.36), not assumed: drawing the scale bar 10% too long passes both the
+  image and tree goldens. Its tolerances are global — `TOL_MEAN = 1.0` averages the absolute pixel
+  difference over the whole panel, and `TOL_FRAC_GT25 = 0.001` permits ~0.1% of pixels to differ strongly.
+  A 6-px-thick bar lengthened by ~14 px changes ~84 pixels, far under both. **So "the image golden guards
+  it" is only true for changes that move a LARGE fraction of the panel** (a view flip, a BF level shift —
+  both of which *were* caught). Localized overlays — scale bar, small markers, a single cell outline — are
+  not. The scale bar's *maths* is unit-tested (`test_scale_bar.py::test_bar_length_px`); its *drawing* is
+  not. Fix by adding a per-overlay JSON fingerprint (as `zoom_lod` does for ImageItems), or a tighter
+  region-of-interest comparison.
 - [ ] **Add a mypy/pyright gate scoped to the pure-logic modules first** *(L · medium)* — 17% return-annotation
   coverage overall, 0% in the UI modules; expand as closures become annotated named functions.
 
@@ -291,6 +301,16 @@ new edits.
 ---
 
 ## Progress log (append-only — newest first)
+
+- 2026-07-10 — **Decomposition B2.36** (Phase B): converted the six OVERLAY leaves of
+  `_restore_gates_and_overlays` — `_resync_layer_panel`, `_refresh_blank_overlay`, `_redraw_include_polys`,
+  `_redraw_region_polys`, `_place_scalebar_text`, `_refresh_scale_bar`; +6 promotions. All
+  `[body-identity PROVED]`. `open()` 3693→3598. **Mutation-testing measured a harness limitation** (new P3
+  item): drawing the scale bar 10% too long passes BOTH goldens, because the image golden's tolerances are
+  global (`TOL_MEAN` over the whole panel; `TOL_FRAC_GT25` allows ~0.1% of pixels). A localized overlay
+  change of ~84 pixels is invisible. This qualifies every "the image golden guards it" claim: it holds for
+  changes that move a large fraction of the panel (view flip, BF levels — both caught), not for small
+  overlays. The scale bar's maths is unit-tested; its drawing is not. Subscripts 437; suite 690; golden 27.
 
 - 2026-07-10 — **Decomposition B2.35** (Phase B): converted `_restore_cells` — the session-restore step that
   reinstates the segmented cell list and migrates any pre-Phase-2 name-keyed per-cell FL readouts to the
