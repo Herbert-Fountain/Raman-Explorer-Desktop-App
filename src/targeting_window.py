@@ -5161,6 +5161,33 @@ class TargetingWindow:
         return btn
 
 
+    def _on_compute_bands(self):
+        # Synchronous busy indicator (same _show_loading/_hide_loading pattern
+        # the sample-points preview uses): fitting the surface + evaluating it
+        # on the overlay grid takes a beat, and the follow-up touches Qt widgets
+        # (overlay setImage, band list), so we keep it on the main thread with
+        # the modal dialog rather than a worker thread.
+        if not self._confirm_band_recompute():
+            # Cancelled → revert the tolerance spinner to the active plan's value
+            # so the spinner and the (unchanged) plan stay consistent.
+            _bp0 = self._state.get("band_plan")
+            if _bp0 is not None:
+                self._band_tol_spin.blockSignals(True)
+                self._band_tol_spin.setValue(float(_bp0.get("tolerance_um",
+                                                      self._band_tol_spin.value())))
+                self._band_tol_spin.blockSignals(False)
+            return
+        self._show_loading("Computing focal bands …")
+        try:
+            ok, note = self._compute_band_plan()
+            self._lbl_fb_status.setText(note if ok else ("⚠ " + note))
+            self._refresh_band_list()
+            self._refresh_band_overlay()  # defined later; resolved at call time
+            if self._chk_preview_pts.isChecked():   # re-scope preview to new bands
+                self._update_sample_preview()
+        finally:
+            self._hide_loading()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5781,33 +5808,7 @@ class TargetingWindow:
         grp_fb_l.addWidget(btn_export_remaining_bands)
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
-        def _on_compute_bands():
-            # Synchronous busy indicator (same _show_loading/_hide_loading pattern
-            # the sample-points preview uses): fitting the surface + evaluating it
-            # on the overlay grid takes a beat, and the follow-up touches Qt widgets
-            # (overlay setImage, band list), so we keep it on the main thread with
-            # the modal dialog rather than a worker thread.
-            if not self._confirm_band_recompute():
-                # Cancelled → revert the tolerance spinner to the active plan's value
-                # so the spinner and the (unchanged) plan stay consistent.
-                _bp0 = _state.get("band_plan")
-                if _bp0 is not None:
-                    band_tol_spin.blockSignals(True)
-                    band_tol_spin.setValue(float(_bp0.get("tolerance_um",
-                                                          band_tol_spin.value())))
-                    band_tol_spin.blockSignals(False)
-                return
-            self._show_loading("Computing focal bands …")
-            try:
-                ok, note = self._compute_band_plan()
-                lbl_fb_status.setText(note if ok else ("⚠ " + note))
-                self._refresh_band_list()
-                self._refresh_band_overlay()  # defined later; resolved at call time
-                if chk_preview_pts.isChecked():   # re-scope preview to new bands
-                    self._update_sample_preview()
-            finally:
-                self._hide_loading()
-        btn_compute_bands.clicked.connect(_on_compute_bands)
+        btn_compute_bands.clicked.connect(self._on_compute_bands)
 
         def _on_show_bands_toggled(*_a):
             if not chk_show_bands.isChecked():
@@ -5823,7 +5824,7 @@ class TargetingWindow:
         def _on_tol_changed(*_a):
             # Recompute; _compute_band_plan drops the per-band lifecycle state itself
             # when the band layout changes (which a tolerance change always does).
-            _on_compute_bands()
+            self._on_compute_bands()
         band_tol_spin.valueChanged.connect(_on_tol_changed)
 
         btn_export_remaining_bands.clicked.connect(self._on_export_remaining)

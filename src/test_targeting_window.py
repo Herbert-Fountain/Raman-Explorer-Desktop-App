@@ -992,3 +992,32 @@ def test_mk_color_btn_ignores_a_cancelled_dialog(_app, monkeypatch):
     btn.click()
     assert ns._state["layer_display"]["raman_points"]["color_nuclear"] == [1, 2, 3], "cancel leaves the colour unchanged"
     assert not ns._apply_layer_display.called, "cancelling the dialog does not re-apply the display"
+
+
+# --- _on_compute_bands: the "Compute bands" click handler (B2.74) -------------------------------------
+#
+# Orchestration only — the science (surface fit + band evaluation) lives in the untouched _compute_band_plan,
+# whose OUTPUT is pinned byte-for-byte by the band_compute GUI-golden. These pin the two handler branches the
+# golden's happy path does not cover: the CANCEL path (revert the tolerance spinner, do NOT recompute) and that
+# a confirmed run surfaces the plan's status note.
+
+def test_on_compute_bands_cancel_reverts_spinner_without_recomputing(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._confirm_band_recompute.return_value = False                 # user cancels the recompute dialog
+    ns._state = {"band_plan": {"tolerance_um": 2.5}}
+    targeting_window.TargetingWindow._on_compute_bands(ns)
+    assert not ns._compute_band_plan.called, "cancelling must NOT recompute the band plan (science is untouched)"
+    ns._band_tol_spin.setValue.assert_called_once_with(2.5)         # spinner reverts to the active plan's tolerance
+
+
+def test_on_compute_bands_computes_and_surfaces_status_on_confirm(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._confirm_band_recompute.return_value = True
+    ns._compute_band_plan.return_value = (True, "8 bands")
+    ns._chk_preview_pts.isChecked.return_value = False
+    targeting_window.TargetingWindow._on_compute_bands(ns)
+    assert ns._compute_band_plan.called, "confirm -> recompute the band plan"
+    ns._lbl_fb_status.setText.assert_called_once_with("8 bands")    # ok -> the note verbatim, no warning glyph
+    assert ns._refresh_band_list.called and ns._refresh_band_overlay.called, "the band list + overlay refresh"

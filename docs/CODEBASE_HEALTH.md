@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.74: `_on_compute_bands` (the "Compute bands" click handler) → method + 2 tests.**
+  Orchestration only (the science `_compute_band_plan` is untouched and its output is pinned by the
+  `band_compute` golden). `_state` seam + 3 already-promoted widget rewrites. `[body-identity PROVED]`; 2 refs
+  rewired incl. the by-value `clicked.connect`. 2 mutation-proved tests for the golden's blind spots (cancel
+  reverts spinner + no recompute; confirm surfaces status). open() 2,494→2,468; subscripts 422 (flat). Suite
+  851→853; golden 31. RESEARCH_NOTEBOOK entry added.
+
 - 2026-07-11 — **B2.73: `_mk_color_btn` (per-layer colour-picker button factory) → method + 2 tests.** Click
   opens QColorDialog and writes the chosen RGB back into `layer_display[layer][field]`, then re-applies; nested
   `_paint`/`_pick` kept nested. `_state` + `_ld_resyncers` + `central` seams (all already attrs). `[body-identity

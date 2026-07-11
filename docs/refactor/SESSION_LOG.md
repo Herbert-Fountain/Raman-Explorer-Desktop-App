@@ -2940,3 +2940,26 @@ Suite 849→851; golden 31.
   `_load_session` (~193 L, 9 closures) / `_apply_session` (~157 L, 7 closures) / `_load_bf_async` (136 L).
 - B2.71/B2.72/B2.73 (band-highlight, BF-read, colour-btn) are unreviewed individual conversions — fold into the
   next dual-review cluster.
+
+## 2026-07-11 — B2.74: `_on_compute_bands` (the "Compute bands" click handler) → method + 2 tests
+
+**Landed:** depgraph-top (6.5). Orchestration only: confirm-recompute (revert the tolerance spinner on cancel)
+→ busy indicator → `self._compute_band_plan()` (the untouched science) → status label + refresh band
+list/overlay/preview. `_state` seam + 3 already-promoted widget rewrites (`band_tol_spin`/`chk_preview_pts`/
+`lbl_fb_status`). `[body-identity PROVED]`; 2 refs rewired incl. the by-value `clicked.connect(...)` hand-off.
+**Science proof: the existing `band_compute` golden pins `_compute_band_plan`'s output byte-for-byte (blessed
+pre-change → re-run unblessed = the before/after diff); the science method itself is untouched.** Added 2
+mutation-proved mock-self tests for the golden's blind spots (cancel reverts the spinner + does NOT recompute;
+confirm surfaces the status note + refreshes). open() 2,494→2,468; subscripts 422 (flat). Suite 851→853;
+golden 31. RESEARCH_NOTEBOOK entry added.
+
+**Struggles / surprises:**
+- The method body contains `→`/`⚠` glyphs → the tool's dry-run `print()` crashed on Windows cp1252 stdout
+  (`UnicodeEncodeError`). It is a PRINT-only crash (the real conversion writes UTF-8 via `_write`); re-run the
+  dry-run with `PYTHONIOENCODING=utf-8`. Mutation B avoided typing `⚠` by flipping `if ok`→`if not ok`.
+
+**Risks / left open:**
+- open() 2,468, still not the longest (main 3,292). Next: `_update_acq_estimate` (77 L, 2 closures) and the big
+  multi-closure clusters `_load_session` (~193 L, 9) / `_apply_session` (~157 L, 7) / `_load_bf_async` (116 L, 3).
+- Unreviewed since B2.64–B2.70: B2.71–B2.74 (band-highlight, BF-read, colour-btn, compute-bands handler). Due
+  for a dual review at the next natural boundary.

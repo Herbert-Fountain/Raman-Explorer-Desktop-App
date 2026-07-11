@@ -13,6 +13,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — The "Compute bands" click handler became a method (B2.74)
+
+**Motivation / what.** Continuing the `open()` decomposition, the "Compute bands" button handler,
+`_on_compute_bands`, was lifted out of `open()` into a `TargetingWindow` method. It is orchestration only:
+confirm the recompute (reverting the tolerance spinner if the user cancels), show a busy indicator, call the
+science, set the status label, and refresh the band list/overlay and (if enabled) the sample-point preview.
+
+**Methodological note (quantitative data).** The actual focal-band science — fitting the height surface and
+evaluating it to bin cells into focal Z-bands — lives in `_compute_band_plan`, which this change does NOT
+touch. The handler only *invokes* it. So the computed band plan (band count, per-band Z ranges, tolerance
+binning) is unchanged by construction; the conversion is a pure `_state → self._state` plus three
+already-promoted widget rewrites (`band_tol_spin`, `chk_preview_pts`, `lbl_fb_status`), proved AST-identical.
+
+**Verification.** The conversion emitted `[body-identity PROVED]` (2 references rewired incl. the by-value
+`clicked.connect(...)` hand-off). The band computation's OUTPUT is pinned byte-for-byte by the existing
+`band_compute` GUI-golden (`band_compute_fingerprint.json` + the computed-panel render), which drives the real
+"Compute bands" button; it was blessed before this change, so re-running it unblessed afterwards is the exact
+before/after diff — no throwaway worktree needed. I additionally added two fast mock-self tests for the two
+handler branches the golden's happy path does not exercise: the CANCEL path (reverts the spinner to the active
+plan's tolerance and does NOT recompute) and a confirmed run surfacing the plan's status note; both were
+mutation-proved. `open()` dropped 2,494 → 2,468 lines; `_state[`/`art[` subscripts held at 422; full non-golden
+suite 853 passed; full GUI golden 31 passed (band_compute fingerprint unchanged).
+
+---
+
 ## 2026-07-11 — The brightfield-read half of a BF load became a method + gained tests (B2.72)
 
 **Motivation / what.** Continuing the `open()` decomposition, the Qt-free heavy half of a brightfield load,
