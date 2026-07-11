@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.117: `_on_load_band_result` (single-file "Load a band result" dialog handler) → method + 2
+  tests.** Singular twin of B2.116: loads ONE WITec band-result file via `_load_band_result` (its returned status
+  string logged with a "[bands] " prefix). Trivial delegator, 0 rewrites, 0 promotions. `[body-identity PROVED]`;
+  1 call site rewired (`btn_load_band_result.clicked.connect`). Acquisition-relevant → 2 tests (delegates the exact
+  path; cancel → no-op), 2 mutations proved (invert `if _f` → cancel reddens; wrong arg → delegation test reddens).
+  open() 1,833→1,826 (−7); subscripts flat. Suite 933→935; golden 31.
+
 - 2026-07-11 — **B2.116: `_on_load_bands` (the "Load band result files" dialog handler) → method + 2 tests.** Opens
   a multi-select file dialog for WITec band-result CSVs (in-body `QFileDialog` import) and hands the chosen paths
   to `_load_band_results` (which ingests them into the analysis). Trivial delegator, 0 rewrites (no `_state`), 0

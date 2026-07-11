@@ -5865,6 +5865,14 @@ class TargetingWindow:
         if files:
             self._log(self._load_band_results(files))
 
+    def _on_load_band_result(self):
+        from qtpy.QtWidgets import QFileDialog
+        _f, _s = QFileDialog.getOpenFileName(
+            None, "Load a band result file", "",
+            "WITec export (*.csv *.txt);;All files (*)")
+        if _f:
+            self._log("[bands] " + self._load_band_result(_f))
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6500,14 +6508,7 @@ class TargetingWindow:
             "band COMPLETE and its cells measured. Load bands in any order.")
         grp_fb_l.addWidget(btn_load_band_result)
 
-        def _on_load_band_result():
-            from qtpy.QtWidgets import QFileDialog
-            _f, _s = QFileDialog.getOpenFileName(
-                None, "Load a band result file", "",
-                "WITec export (*.csv *.txt);;All files (*)")
-            if _f:
-                self._log("[bands] " + self._load_band_result(_f))
-        btn_load_band_result.clicked.connect(_on_load_band_result)
+        btn_load_band_result.clicked.connect(self._on_load_band_result)
         cov_layout.addStretch(1)
 
         splitter.addWidget(left_scroll)

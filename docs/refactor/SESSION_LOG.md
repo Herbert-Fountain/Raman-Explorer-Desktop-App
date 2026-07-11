@@ -4244,3 +4244,22 @@ golden 31.
 **Risks / left open:**
 - open() 1,833 (74.8% below audit). Next depgraph leaves (both 7.0, 0 promotions): `_on_load_band_result`,
   `_load_session_path`, then `_acq_make_table`. Unreviewed: B2.116.
+
+## 2026-07-11 — B2.117: `_on_load_band_result` (single-file "Load a band result" dialog handler) → method + 2 tests
+
+**Landed:** the single-file band-result loader button handler (7 L) — the singular twin of B2.116 `_on_load_bands`.
+Opens a single-file `QFileDialog.getOpenFileName` (in-body import) and, if a path is chosen, calls
+`self._log("[bands] " + self._load_band_result(_f))` (`_load_band_result` ingests one file and returns a status
+string that is prefixed + logged). Trivial delegator: 0 rewrites (no `_state`), 0 promotions. `[body-identity
+PROVED]`; 1 call site rewired (`btn_load_band_result.clicked.connect`).
+
+**Tests:** 2 (delegates the exact chosen path — the loader's return is set to a str since it is concatenated;
+cancel/empty-path → no-op). 2 mutations proved: inverting `if _f` calls the loader on cancel → the cancel test
+reddens; passing `""` instead of `_f` → the delegation-arg test reddens.
+
+**Verification calibration:** deterministic delegation to an already-existing single-file loader → body-identity +
+full suite + full golden. open() 1,833→1,826 (−7); subscripts flat; MAX_FN_LINES unchanged. Suite 933→935; golden 31.
+
+**Risks / left open:**
+- open() 1,826 (74.9% below audit). Next: `_load_session_path` (7.0, 0 promotions), then `_acq_make_table`, then
+  the remaining leaves; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.116, B2.117.

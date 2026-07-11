@@ -1941,6 +1941,29 @@ def test_on_load_bands_noop_when_cancelled(_app, monkeypatch):
     assert not ns._load_band_results.called, "cancelling the dialog (no files) loads nothing"
 
 
+# --- _on_load_band_result: the single-file "Load a band result" dialog handler (B2.117) ---------------
+#
+# Singular twin of _on_load_bands: loads ONE WITec band-result file via _load_band_result (whose returned status
+# string is logged with a "[bands] " prefix). Acquisition-relevant -> pin the delegation + the cancel no-op.
+
+def test_on_load_band_result_loads_the_chosen_file(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/b1.csv", ""))
+    ns = MagicMock(); ns._load_band_result.return_value = "loaded 1 band"   # str: it is concatenated + logged
+    targeting_window.TargetingWindow._on_load_band_result(ns)
+    ns._load_band_result.assert_called_once_with("/x/b1.csv")
+
+
+def test_on_load_band_result_noop_when_cancelled(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    ns = MagicMock()
+    targeting_window.TargetingWindow._on_load_band_result(ns)
+    assert not ns._load_band_result.called, "cancelling the dialog (empty path) loads nothing"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),
