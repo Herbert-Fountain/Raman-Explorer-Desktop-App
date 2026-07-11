@@ -341,6 +341,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.98–B2.100 batch (`f64cd76..HEAD`, review workflow) — CLEAN, no fixes.** Two
+  personas (senior-dev + data-scientist) in parallel with an adversarial-verify stage; both returned ZERO findings.
+  Confirmed: the two NEW widget promotions (`self._chk_cell_edit` @7514, `self._chk_nuc_edit` @7635) are each
+  assigned once at the QCheckBox creation site inside open() BEFORE the toggle/layout wiring and the button-connect
+  lambdas, never reassigned, so the promoted attr is the identical widget the sibling handlers use (setChecked
+  fires the real widget). B2.98 empties ONLY `include_polys` (not `region_polys` → exclusion gates preserved),
+  recompute reads both poly sets so cells correctly return to scope, audit row written; the include-clear TWIN at
+  5289 is the distinct `_apply_bf_loaded` new-BF invalidation path — correctly untouched, not confused. B2.99/B2.100
+  perturb no acquisition/science data. Both flagged a theoretical unpinned clear-before-recompute ORDERING gap but
+  agreed it can't manifest given machine-proved body-identity → below the confidence bar. Docs-only. Synthesis in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.100: `_start_cell_draw` (enter cell-drawing mode) → method + 2 tests.** Twin of B2.99 for cells
   (one guard: redraw needs a selected cell). Flips `cell_edit_mode`/`cell_draw_active`/`cell_draw_purpose`, checks
   the edit checkbox, resets the in-progress polygon buffer. NEW promotion `chk_cell_edit`→`self._chk_cell_edit`

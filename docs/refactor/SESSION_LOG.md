@@ -3662,3 +3662,35 @@ promotion is exercised). `test_self_attrs_exist` confirms the `self._chk_cell_ed
   REVIEW of this batch next** (B2.99+B2.100 are the draw-mode twins with a NEW widget promotion each — worth a
   review pass; B2.98 is the include-gate clear). Then `_on_plot_mouse_clicked` (promote `_click_dispatcher` +
   in-method `Qt`, handle the try/except import placement), `_click_nucleus_edit`, `_on_toggle_test_defaults`.
+
+## 2026-07-11 — DUAL REVIEW of the B2.98–B2.100 batch (`f64cd76..HEAD`) — CLEAN
+
+**Method (Ultracode):** review WORKFLOW — two personas (senior-dev correctness/wiring; data-scientist
+data-integrity) in parallel, each prompted to focus on the two NEW widget promotions + the B2.98 acquisition-scope
+change, with an adversarial-refute stage gated behind any finding. Both returned ZERO findings.
+Script: `scratchpad/review_b98_b100_batch.mjs`; 2 agents, 0 errors, ~171 s, 123k subagent tokens.
+
+**Both personas converge — NO defects.**
+- **Both new widget promotions sound.** `self._chk_cell_edit` (@7514) and `self._chk_nuc_edit` (@7635) are each
+  assigned exactly once at the QCheckBox creation site inside open(), BEFORE the tooltip/`toggled.connect`/layout
+  wiring and before the button-connect lambdas that can fire the converted methods; never reassigned. So the
+  promoted attribute IS the identical QCheckBox the sibling handlers (mutual-exclusion loops, toggle handlers) use
+  — `setChecked(True)` toggles the real widget and fires the same `toggled` signal.
+- **B2.98 clears the right key only.** Empties `self._state["include_polys"]` but NOT `region_polys`, so exclusion
+  gates are preserved; `_recompute_spatial_gates` (@389) reads BOTH poly sets, so cells previously gated out by the
+  include region correctly return to acquisition scope; the `include_region_cleared` audit row is written. The
+  include-clear TWIN at 5288-5289 is the separate `_apply_bf_loaded` new-BF invalidation path — untouched by the
+  diff, not confused; the exclude-region `_clear_region_polys` @7389 remains a local closure as intended.
+- **Seams equivalent.** `_state`/`_region_inprog` are bound once to the same mutate-in-place `self._state`
+  (@5773)/`self._region_inprog` (@6048-49) dicts the remaining closures share.
+- **B2.99/B2.100 touch no science.** Only edit-mode flags + the in-progress polygon buffer; no point list, FL
+  readouts, gates, or band plan perturbed → scope/membership cannot silently change.
+- **Tests not under-pinned.** `assert_called_once_with(True)` on the specific promoted-widget mock attr reddens on a
+  wrong-widget or dropped-setChecked mutation; each guard test reddens on inversion.
+
+**Only note (below the bar):** both flagged a theoretical unpinned clear-BEFORE-recompute ORDERING in B2.98, but
+agreed it cannot manifest given machine-proved body-identity, so neither raised it as a finding.
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.98–B2.100 reviewed.
+Next: `_on_plot_mouse_clicked` (promote `_click_dispatcher` + in-method `Qt`; the body is best-effort try/except so
+place the injected import carefully), then `_click_nucleus_edit`, `_on_toggle_test_defaults`, the mode toggles.
