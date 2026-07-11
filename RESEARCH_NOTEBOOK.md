@@ -34,16 +34,20 @@ in-method imports (`QRectF`, `QPainterPath`, `os`) stay in the body.
 
 **Verification.** The conversion emitted `[body-identity PROVED]` — the method body is AST-identical to the
 deleted closure modulo the documented rewrites — and 3 call sites were rewired (the two BF loaders and the
-session-restore `_restore_bf`). Verification calibration: `_apply_bf_loaded` runs during the `save_session`
-GUI-golden's session load (via `_restore_bf`), which fingerprints the resulting core BF state (`bf_img` shape/
-hash, `bf_base_levels`), so the science-relevant effect — the loaded image and its levels — is a genuine
-before/after guard; that fingerprint is unchanged (golden 31 green). The *defensive resets* it also performs
-(clearing gates, corners, FL) are re-populated immediately afterwards by the restore, so the golden does not
-uniquely pin those — they rest on the AST body-identity proof. Given the method's size (80 lines, 16
-collaborators) and that a mock-self test would largely duplicate the golden, no dedicated unit test was added;
-the `self_attrs_exist` guard confirms the two new promotions resolve. `open()` dropped 2,427 → 2,348 lines (the
-biggest single-increment cut of this cluster); `_state[`/`art[` subscripts held at 422; full non-golden suite
-860 passed.
+session-restore `_restore_bf`). Verification calibration (**corrected 2026-07-11 after the B2.75–B2.83 dual
+review**): my original claim here that the `save_session` GUI-golden "fingerprints `bf_img`/`bf_base_levels`"
+was WRONG — the data-scientist reviewer verified that `_save_session_fingerprint` pins the re-*saved* `data`
+dict, the display manifest carries `bc` but NOT `bf_base_levels`, and the restored BF image goes through a
+volatile `<present>` path, so no golden value-pins the restored image or its levels. `_apply_bf_loaded` does run
+during the golden's load (a wrong attribute binding would hard-fail `load_path` on every scenario, and the
+render is unchanged — golden 31 green), but that is a *smoke/render* guard, not a value guard. To actually pin
+the science-relevant effect, the review follow-up ADDED a dedicated mock-self unit test
+(`test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state`) asserting `bf_base_levels == (res["lo"],
+res["hi"])`, `setImage(ov, levels=(lo,hi), autoLevels=False)`, `setRect` only when `ds > 1`, and the new-FOV
+invalidations — mutation-proved (swapping the levels to `(hi, lo)` reddens it). The *defensive resets* (gates,
+corners, FL) are re-populated immediately by the restore, so they rest on the AST body-identity proof. `open()`
+dropped 2,427 → 2,348 lines (the biggest single-increment cut of this cluster); `_state[`/`art[` subscripts held
+at 422; full non-golden suite 860 passed at the time (870 after the review follow-up).
 
 ---
 

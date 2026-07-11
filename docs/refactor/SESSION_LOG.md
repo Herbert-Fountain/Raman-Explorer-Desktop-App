@@ -3182,3 +3182,39 @@ Suite 864→867; golden 31.
   "defined just above" comment in `_apply_session`.
 - Next depgraph after the review: re-run to find the top remaining cluster (likely `_update_acq_estimate` 77 L
   or `_load_bf_async` 116 L, then `napari_explorer.main()` 3,292 — the true remaining god-method).
+
+## 2026-07-11 — DUAL REVIEW of the `_load_session` cluster (B2.75–B2.83, range `ddadf66..HEAD`) + fixes
+
+Two independent subagent personas reviewed the 9 conversions. Both converge: **all 9 are genuinely
+body-identical and correct** — name-mappings right, the 2 new promotions (`lbl_bf_filename`, `_CORNER_LABELS`)
+assigned before any read, call-site rewiring right (incl. the by-value `_targeting_session_ops["load"]=` and the
+nested `_on_done` closure), the 11-leaf restore ORDER byte-preserved (data-sci mutation-tested my order-pin test:
+swapping scan↔stitch → RED), and `commit_session_scratch` preserved. No BLOCKER/MAJOR *correctness* defects.
+
+**TWO real test-COVERAGE gaps found (both personas), FIXED this increment:**
+1. **`_apply_bf_loaded` — the cluster's biggest, science-critical conversion — had NO direct test, and my B2.80
+   claim that "the golden fingerprints bf_img+levels" was FALSE** (data-sci verified `_save_session_fingerprint`
+   pins the re-*saved* dict; the display manifest has `bc` but not `bf_base_levels`; the BF image goes through a
+   volatile `<present>` path). Classic [[feedback_check_the_artifact_you_cite]] miss. FIX: added
+   `test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state` (pins `bf_base_levels == (lo,hi)`,
+   `setImage(..., autoLevels=False)`, `setRect` on ds>1, the new-FOV invalidations), mutation-proved (levels
+   `(lo,hi)→(hi,lo)` reddens). CORRECTED the false claim in the RESEARCH_NOTEBOOK B2.80 entry + the memory header.
+2. **`_load_session`'s nested `_on_done` callback was untested** (the 3 tests only asserted `run_in_thread` was
+   called). FIX: `test_load_session_on_done_applies_a_bundle_or_reports_an_error` pulls `on_done` from
+   `run.call_args` and exercises both branches (Exception → report + clear `_restoring`, no apply; bundle →
+   apply), mutation-proved (defeating the `isinstance(res, Exception)` branch reddens it).
+
+**MINOR/NIT fixes (both personas confirmed my B2.82-flagged items):**
+- Removed the dead `import os as _os` from `_apply_session` and dead `threading` from `_load_session` (`_os` IS
+  used there — kept); reworded the stale "defined just above" comment in `_apply_session`.
+- Strengthened the commit assertion to `assert_called_once()` and added
+  `test_apply_session_does_not_commit_scratch_when_a_restore_raises` (commit is skipped on a mid-restore failure
+  — guards against orphaning the previous scratch, cf. the 337 GB leak), mutation-proved (an injected early
+  commit reddens it).
+
+**Dispositioned, no action:** the `bf_orig_name` double-write ordering (`_restore_bf` runs after
+`_apply_bf_loaded`'s internal write) is preserved + pinned by `_apply_session`'s order test; a dedicated
+integration test would need to un-mock `_apply_bf_loaded` — low value, noted only.
+
+Source edits are dead-code/comment cleanups (no behaviour change) + test additions → the golden cannot change
+(31-green at parent `87d4300`); still re-ran the full suite + golden to be safe. Suite 867→870; golden 31.

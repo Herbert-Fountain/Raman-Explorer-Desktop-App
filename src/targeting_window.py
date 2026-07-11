@@ -5333,7 +5333,6 @@ class TargetingWindow:
         the viewer + widgets + state, mirroring the original restore order.
         MUST run on the GUI thread."""
         import session_io as _sio
-        import os as _os
         manifest = bundle["manifest"]; names = bundle["names"]
         path = bundle["path"]
 
@@ -5348,8 +5347,8 @@ class TargetingWindow:
                  + ", ".join(_skipped), color="orange")
 
 
-        # Restore each sub-dataset in the original order (see the _restore_* helpers
-        # defined just above). Each is guarded; a bad one never aborts the rest.
+        # Restore each sub-dataset in the original order (see the _restore_* methods).
+        # Each is guarded; a bad one never aborts the rest.
         self._restore_bf(bundle, manifest, names, path)
         self._restore_landmarks(bundle, manifest, names, path)
         self._restore_params(bundle, manifest, names, path)
@@ -5372,7 +5371,7 @@ class TargetingWindow:
         """Interactive session open: read + decode on a worker thread behind
         the busy dialog, then apply on the main thread when ready."""
         from qtpy.QtWidgets import QFileDialog
-        import os as _os, threading
+        import os as _os
         path, _ = QFileDialog.getOpenFileName(
             self._central, "Open session", self._sessions_dir(),
             "Session bundle (*.zip);;All files (*)"

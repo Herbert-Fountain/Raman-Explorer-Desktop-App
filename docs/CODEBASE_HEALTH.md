@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the `_load_session` cluster (B2.75–B2.83, `ddadf66..HEAD`, two personas).**
+  Both converge: all 9 conversions body-identical + correct (restore ORDER byte-preserved; data-sci
+  mutation-tested the order-pin test). Two real test-COVERAGE gaps FIXED: (1) `_apply_bf_loaded` had NO direct
+  test and my "golden fingerprints bf_img+levels" claim was FALSE (no golden value-pins the restored image/
+  levels) → added a mock-self test pinning `bf_base_levels`+`setImage(autoLevels=False)`+FOV-invalidations
+  (mutation-proved) and corrected the RESEARCH_NOTEBOOK claim; (2) `_load_session`'s nested `_on_done` was
+  untested → added a callback test for both branches. Plus: removed 2 dead imports (`_os` in `_apply_session`,
+  `threading` in `_load_session`), reworded a stale comment, strengthened the commit test to `assert_called_once`
+  + a commit-skipped-on-failure test. Golden unaffected (cleanups + tests). Suite 867→870; golden 31. Full
+  synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.83: `_load_session` (interactive session-open entry) → method + 3 tests. CLUSTER COMPLETE.**
   File dialog → worker read → main-thread apply. `_state` + `central` seams + `QFileDialog` in-method import.
   `[body-identity PROVED]`; 1 call site rewired (the by-value File-menu registration). Not golden-covered → 3

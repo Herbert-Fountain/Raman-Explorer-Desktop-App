@@ -1148,7 +1148,7 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     assert order == ["_restore_bf", "_restore_landmarks", "_restore_params", "_restore_labels",
                      "_restore_point_list", "_restore_scan", "_restore_stitch", "_restore_cells",
                      "_restore_gates_and_overlays", "_restore_fl", "_restore_display"], "documented restore order"
-    assert _sio.commit_session_scratch.called, "the session scratch is committed after a successful restore"
+    _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore
 
 
 def test_apply_session_surfaces_warnings_and_skipped(_app, monkeypatch):
@@ -1199,3 +1199,70 @@ def test_load_session_noop_when_the_dialog_is_cancelled(_app, monkeypatch):
     ns, run = _load_session_ns(monkeypatch, "", {})   # empty path = cancelled
     targeting_window.TargetingWindow._load_session(ns)
     assert not run.called and "_restoring" not in ns._state, "cancelling starts nothing"
+
+
+def test_load_session_on_done_applies_a_bundle_or_reports_an_error(_app, monkeypatch):
+    # The nested _on_done worker-completion callback does the real work; pull it out of run_in_thread and
+    # exercise both branches (added after the B2.75-B2.83 dual review flagged it as untested).
+    ns, run = _load_session_ns(monkeypatch, "/x/s.zip", {})
+    targeting_window.TargetingWindow._load_session(ns)
+    on_done = run.call_args[0][1]                       # run_in_thread(fn, on_done, name=...)
+    # error path: an Exception result is reported, _restoring cleared, apply NOT attempted
+    on_done(RuntimeError("boom"))
+    assert ns._state["_restoring"] is False, "a failed load clears the in-progress flag"
+    assert ns._hide_loading.called and not ns._apply_session.called
+    # success path: a real bundle is applied on the main thread
+    on_done({"manifest": {}, "names": [], "path": "p"})
+    assert ns._apply_session.called, "a successful read is applied via _apply_session"
+
+
+# --- _apply_bf_loaded: the science-critical BF-load core (B2.80 follow-up) -----------------------------
+#
+# Added after the B2.75-B2.83 dual review found _apply_bf_loaded (the cluster's largest conversion) had NO
+# headless test and that NO golden actually value-pins the restored bf_img / bf_base_levels. This pins the
+# science-relevant effect directly: the image + its 2/98 display levels, and the new-FOV invalidations.
+
+def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
+    from unittest.mock import MagicMock
+    import numpy as np
+    ns = MagicMock()
+    ns._state = {"fl": {"stack": "S", "path": "P", "orig_name": "O"},
+                 "mosaic_cells": [{"id": 5, "fl": {"mean": 1.0}}]}
+    ns._bc_vals = {}; ns._lod_detail_region = {}; ns._cell_fill_items = {}   # empty -> the QPainterPath loop no-ops
+    ns._bc_target.return_value = "bf"                                        # exercise the slider-reset branch
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    img = np.zeros((80, 100), dtype=np.float32)
+    ov = np.zeros((8, 10), dtype=np.float32)
+    res = {"path": "/data/scan01.tif", "img": img, "ov": ov,
+           "ds": 2, "lo": 10.0, "hi": 200.0, "W": 100, "H": 80}
+    targeting_window.TargetingWindow._apply_bf_loaded(ns, res)
+    # the brightfield image + its display levels — the quantitative core every downstream step sees
+    assert ns._state["bf_img"] is img and ns._state["bf_path"] == "/data/scan01.tif"
+    assert ns._state["bf_base_levels"] == (10.0, 200.0), "the 2/98 percentile levels are stored verbatim"
+    ns._bf_item.setImage.assert_called_once_with(ov, levels=(10.0, 200.0), autoLevels=False)
+    assert ns._bf_item.setRect.called, "ds>1 -> the overview is mapped onto the full-res coordinate box"
+    assert ns._bc_vals["bf"] == [0, 0], "B/C sliders reset to neutral for the new image"
+    # a new field-of-view invalidates every stale overlay / gate / FL
+    assert ns._state["stitch"] is None
+    assert ns._state["region_polys"] == [] and ns._state["include_polys"] == []
+    assert ns._state["_cov_args"] is None and ns._state["measured_ids"] is None and ns._state["scan_path"] is None
+    assert ns._state["fl"]["stack"] is None, "the loaded FL overlay is invalidated for the new FOV"
+    assert "fl" not in ns._state["mosaic_cells"][0], "per-cell FL readouts are cleared"
+    assert ns._do_reset_corners.called and ns._fl_item.clear.called
+    assert ns._state["bf_orig_name"] == "scan01.tif"
+    ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")
+
+
+def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monkeypatch):
+    # commit_session_scratch is the last line, unguarded, AFTER the restores; a raising restore must skip it
+    # (a premature/finally commit would orphan the previous session's scratch — cf. the 337 GB leak).
+    from unittest.mock import MagicMock
+    import session_io as _sio
+    import pytest
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = MagicMock()
+    ns._restore_cells.side_effect = RuntimeError("bad cells")
+    bundle = {"manifest": {}, "names": [], "path": "p", "warnings": [], "skipped": []}
+    with pytest.raises(RuntimeError):
+        targeting_window.TargetingWindow._apply_session(ns, bundle)
+    assert not _sio.commit_session_scratch.called, "a failed restore must not commit the session scratch"
