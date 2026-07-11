@@ -1688,6 +1688,33 @@ def test_on_show_bands_toggled_renders_with_a_spinner_when_checked(_app):
     assert ns._hide_loading.called, "the loading spinner is hidden in the finally"
 
 
+# --- _on_ppc_changed: points-per-cell spin handler (B2.108) -------------------------------------------
+#
+# Points/cell drives the sample-point preview (only when the preview checkbox is on) and ALWAYS the acquisition
+# time estimate (re-fetched from _state as a by-value callable). Pins the conditional preview + the always-estimate.
+
+def test_on_ppc_changed_updates_preview_and_estimate_when_previewing(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._chk_preview_pts.isChecked.return_value = True
+    _acb = MagicMock()
+    ns._state = {"_update_acq_estimate": _acb}
+    targeting_window.TargetingWindow._on_ppc_changed(ns)
+    assert ns._update_sample_preview.called, "preview updates when the preview checkbox is on"
+    assert _acb.called, "the acquisition-time estimate is always recomputed"
+
+
+def test_on_ppc_changed_skips_preview_when_not_previewing(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._chk_preview_pts.isChecked.return_value = False
+    _acb = MagicMock()
+    ns._state = {"_update_acq_estimate": _acb}
+    targeting_window.TargetingWindow._on_ppc_changed(ns)
+    assert not ns._update_sample_preview.called, "no preview update when the checkbox is off"
+    assert _acb.called, "the acquisition-time estimate is recomputed regardless of the preview toggle"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

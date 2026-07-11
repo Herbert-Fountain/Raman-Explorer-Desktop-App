@@ -5767,6 +5767,15 @@ class TargetingWindow:
         finally:
             self._hide_loading()
 
+    def _on_ppc_changed(self, *_a):
+        # Points/cell drives both the sample-point preview (when shown) and the
+        # acquisition time estimate (always).
+        if self._chk_preview_pts.isChecked():
+            self._update_sample_preview()
+        _acb = self._state.get("_update_acq_estimate")
+        if _acb:
+            _acb()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6870,15 +6879,7 @@ class TargetingWindow:
 
         chk_preview_pts.toggled.connect(self._update_sample_preview)
 
-        def _on_ppc_changed(*_a):
-            # Points/cell drives both the sample-point preview (when shown) and the
-            # acquisition time estimate (always).
-            if chk_preview_pts.isChecked():
-                self._update_sample_preview()
-            _acb = _state.get("_update_acq_estimate")
-            if _acb:
-                _acb()
-        pts_per_cell_spin.valueChanged.connect(_on_ppc_changed)
+        pts_per_cell_spin.valueChanged.connect(self._on_ppc_changed)
 
         # ---- Acquisition & time estimate (right panel, after Focal Z-banding) ---
         # Records provenance (laser power, objective) and auto-estimates Raman

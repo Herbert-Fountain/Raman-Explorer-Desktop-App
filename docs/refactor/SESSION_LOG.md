@@ -3942,3 +3942,25 @@ open() 1,927→1,918 (−9); subscripts flat; MAX_FN_LINES unchanged. Suite 913�
 **Risks / left open:**
 - open() 1,918 (73.6% below audit). Next: `_on_ppc_changed` (points-per-cell handler, 1 promotion), `_on_tol_changed`
   (seen adjacent @6394), then the mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.107.
+
+## 2026-07-11 — B2.108: `_on_ppc_changed` (points-per-cell spin handler) → method + 2 tests
+
+**Landed:** the points/cell spin-box `valueChanged` handler (8 L). Updates the sample-point preview ONLY when the
+preview checkbox is on, and ALWAYS recomputes the acquisition-time estimate — which it re-fetches from
+`_state["_update_acq_estimate"]` as a stored by-value callable (`_acb = self._state.get(...)`; `if _acb: _acb()`).
+All-rewrites: `_state`→`self._state` (default), `chk_preview_pts`→`self._chk_preview_pts` (already an attr @6864,
+read at 3 other sites → a rewrite not a promotion). The `"_update_acq_estimate"` STRING literal was correctly NOT
+rewritten (convert_closure rewrites NAME tokens, not string contents — confirmed in the dry-run). `[body-identity
+PROVED]`; 1 call site rewired (`pts_per_cell_spin.valueChanged.connect`).
+
+**Tests:** 2 — previewing (checkbox on → `_update_sample_preview` + estimate) and not-previewing (checkbox off →
+NO preview, estimate still runs). The estimate callable is seeded as a MagicMock into `_state`, so the test also
+exercises the by-value-callable retrieval. 2 mutations proved: inverting the `isChecked` guard makes an off-checkbox
+run the preview → the skips-preview assert reddens; dropping `_acb()` → the always-estimate assert reddens.
+
+**Verification calibration:** deterministic, no file write / no science → body-identity + full suite + full golden.
+open() 1,918→1,910 (−8); subscripts flat; MAX_FN_LINES unchanged. Suite 915→917; golden 31.
+
+**Risks / left open:**
+- open() 1,910 (73.8% below audit). Next: `_on_tol_changed` (band-tolerance handler @6394, likely a twin of this),
+  then the mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.107, B2.108 — batch-review next.

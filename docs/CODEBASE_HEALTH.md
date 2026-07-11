@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.108: `_on_ppc_changed` (points-per-cell spin handler) → method + 2 tests.** Points/cell drives
+  the sample-point preview (only when the preview checkbox is on) and ALWAYS the acquisition-time estimate
+  (re-fetched from `_state["_update_acq_estimate"]` as a by-value callable). All-rewrites (`_state`→`self._state`,
+  `chk_preview_pts`→`self._chk_preview_pts` — already an attr @6864), 0 promotions; the `"_update_acq_estimate"`
+  STRING literal was correctly NOT rewritten (only the `_state` name). `[body-identity PROVED]`; 1 call site rewired
+  (`pts_per_cell_spin.valueChanged.connect`). 2 tests, 2 mutations proved (invert the `isChecked` guard →
+  skips-preview test reddens; drop `_acb()` → the always-estimate assert reddens). open() 1,918→1,910 (−8);
+  subscripts flat. Suite 915→917; golden 31.
+
 - 2026-07-11 — **B2.107: `_on_show_bands_toggled` (show/hide the focal-band overlay) → method + 2 tests.** The "Show
   bands on image" checkbox handler. Unchecked → refresh the overlay (cheap hide), no spinner; checked → show a
   loading spinner, rebuild+refresh, hide the spinner in a `finally`. All-rewrites (`chk_show_bands`→
