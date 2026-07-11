@@ -3058,3 +3058,24 @@ Suite 855→857; golden 31.
 **Risks / left open:**
 - open() 2,447. `_load_session` leaves remaining: `_do_reset_corners` (8 L), `_restore_stitch` (10 L); then
   `_restore_bf`→`_apply_bf_loaded`→`_apply_session`→`_load_session`.
+
+## 2026-07-11 — B2.78: `_do_reset_corners` (reset to the 4 empty corner landmarks) → method + 1 test
+
+**Landed:** `_load_session` leaf, a dep of `_apply_bf_loaded` (must precede it). Resets
+`state["landmarks"]=default_corner_landmarks()`, clears `active_landmark`, refreshes the landmark table/corners/UI
+— used on a fresh BF load (a session restore repopulates landmarks afterwards). `_state` seam +
+`_lmk`→in-method `import landmarks as _lmk` (open() imported it at :5250). `[body-identity PROVED]`; 1 call site
+rewired (from `_apply_bf_loaded`). **On the golden's session-restore path the defaults it sets are immediately
+overwritten by the restored landmarks, so the golden doesn't strongly guard its effect** → added 1 test pinning
+the reset (default landmarks + cleared selection + 3 refreshers). open() 2,447→2,438; subscripts 422 (flat —
+2 `_state[` writes stay counted). Suite 857→858; golden 31.
+
+**Struggles / surprises:**
+- `self._state["active_landmark"] = None` recurs 4× (this + `_click_landmark` + others), so mutation-anchored on
+  the target-UNIQUE `self._state["landmarks"] = _lmk.default_corner_landmarks()` (truncating it to `[:2]` reddens
+  the test) — one clean RED proves the test is load-bearing.
+
+**Risks / left open:**
+- open() 2,438. `_load_session` leaves remaining: `_restore_stitch` (10 L); then the bigger `_restore_bf`
+  (needs `_apply_bf_loaded`) → `_apply_bf_loaded` (88 L, needs `_do_reset_corners` ✓ now a method) →
+  `_apply_session` → `_load_session`.

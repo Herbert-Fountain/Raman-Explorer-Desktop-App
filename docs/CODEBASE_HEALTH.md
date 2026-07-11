@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.78: `_do_reset_corners` (reset to the 4 empty corner landmarks) → method + 1 test.**
+  `_load_session` leaf (dep of `_apply_bf_loaded`); resets default corner landmarks + clears the selection +
+  refreshes. `_state` seam + `_lmk` in-method import. `[body-identity PROVED]`; 1 call site rewired. On the
+  restore path the defaults are overwritten, so the golden doesn't strongly guard it → 1 mutation-proved test
+  pins the reset. open() 2,447→2,438; subscripts 422 (flat). Suite 857→858; golden 31.
+
 - 2026-07-11 — **B2.77: `_restore_point_list` (session-restore of the point-list path) → method + 2 tests.**
   `_load_session` leaf; restores `state["point_list_path"]` iff present + clears the stale cell/blank dot
   overlays. `_state` + `_cells_item`/`_blanks_item` seams. `[body-identity PROVED]`; 1 call site rewired. Golden

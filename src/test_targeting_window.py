@@ -1066,3 +1066,19 @@ def test_restore_point_list_skips_an_empty_path_but_still_clears(_app):
     targeting_window.TargetingWindow._restore_point_list(ns, {"point_list_path": ""}, {}, [], "sess")  # falsy
     assert "point_list_path" not in ns._state, "an empty path is not written into state"
     ns._cells_item.setData.assert_called_once_with([], [])    # overlays cleared regardless of the path branch
+
+
+# --- _do_reset_corners: reset to the 4 empty corner landmarks on a fresh BF load (B2.78) --------------
+#
+# Leaf of the _load_session cluster (a dep of _apply_bf_loaded). On the session-restore path the defaults it sets
+# are immediately overwritten by the restored landmarks, so the golden does not strongly guard its effect —
+# this pins the reset directly.
+
+def test_do_reset_corners_sets_default_landmarks_and_refreshes(_app):
+    from unittest.mock import MagicMock
+    import landmarks as _lmk
+    ns = MagicMock(); ns._state = {"landmarks": "STALE", "active_landmark": 3}
+    targeting_window.TargetingWindow._do_reset_corners(ns)
+    assert ns._state["landmarks"] == _lmk.default_corner_landmarks(), "resets to the 4 empty corner landmarks"
+    assert ns._state["active_landmark"] is None, "clears the in-progress landmark selection"
+    assert ns._rebuild_landmark_table.called and ns._redraw_corners.called and ns._update_corner_ui.called

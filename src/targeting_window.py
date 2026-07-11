@@ -5213,6 +5213,17 @@ class TargetingWindow:
         self._update_dot_sizes()
 
 
+    def _do_reset_corners(self):
+        """Reset to the four (empty) corner landmarks — used on a fresh BF
+        load. A session restore repopulates landmarks afterwards."""
+        import landmarks as _lmk
+        self._state["landmarks"] = _lmk.default_corner_landmarks()
+        self._state["active_landmark"] = None
+        self._rebuild_landmark_table()
+        self._redraw_corners()
+        self._update_corner_ui()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7013,7 +7024,7 @@ class TargetingWindow:
             self._refresh_readouts_indicator()
 
             # Clear corners
-            _do_reset_corners()
+            self._do_reset_corners()
 
             import os as _os
             short = _os.path.basename(path)
@@ -7078,15 +7089,6 @@ class TargetingWindow:
 
         _lod_timer.timeout.connect(self._lod_update)
         plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
-
-        def _do_reset_corners():
-            """Reset to the four (empty) corner landmarks — used on a fresh BF
-            load. A session restore repopulates landmarks afterwards."""
-            _state["landmarks"] = _lmk.default_corner_landmarks()
-            _state["active_landmark"] = None
-            self._rebuild_landmark_table()
-            self._redraw_corners()
-            self._update_corner_ui()
 
         # E15: canvas click dispatch. Each click MODE is a small handler closure (verbatim bodies over
         # the coupled targeting state); CanvasClickDispatcher routes a click to the highest-priority
