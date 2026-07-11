@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.110: `_toggle_exclude_mode` (enter/leave exclude click-mode) → method + 2 tests. Starts the
+  mode-toggle cluster.** The click modes are mutually exclusive: ON sets `_state["exclude_mode"]` and unchecks the
+  region/blank/include mode checkboxes; OFF just clears the flag. THREE NEW promotions —
+  `chk_region_mode`/`chk_blank_mode`/`chk_include_mode`→`self._chk_*_mode` (the shared mutual-exclusion set, none
+  previously an attr; created @7018/7043/7071 which is AFTER the handler def, i.e. captured as late-binding closure
+  vars — the promotions run during open() before any toggle can fire). Rewrite `_state`→`self._state`;
+  `chk_exclude_mode` (the connected checkbox) isn't referenced in the body. `[body-identity PROVED]`; 1 call site
+  rewired (`chk_exclude_mode.toggled.connect`). 2 tests, 2 mutations proved (invert `if on` → the OFF test's
+  don't-touch-siblings assert reddens; drop one sibling's `setChecked(False)` → the ON test reddens). open()
+  1,906→1,900 (−6, closure −9 + 3 promotions); subscripts flat. Suite 919→921; golden 31.
+
 - 2026-07-11 — **B2.109: `_on_tol_changed` (band-tolerance spin handler) → method + 1 test.** A change to the band
   tolerance always changes the band layout, so it delegates to `self._on_compute_bands()` (which recomputes the
   band plan + drops the per-band lifecycle state). Trivial 1-call delegator, 0 rewrites, 0 promotions.

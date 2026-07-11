@@ -1740,6 +1740,32 @@ def test_on_tol_changed_recomputes_the_band_plan(_app):
     assert ns._on_compute_bands.called, "changing the band tolerance recomputes the band plan"
 
 
+# --- _toggle_exclude_mode: enter/leave exclude click-mode (B2.110) ------------------------------------
+#
+# The click modes are mutually exclusive: turning exclude mode ON sets _state["exclude_mode"] and unchecks the
+# region/blank/include mode checkboxes (so only one click mode is active). Turning it OFF just clears the flag.
+# Pins the flag + the mutual-exclusion clears.
+
+def test_toggle_exclude_mode_on_sets_flag_and_clears_sibling_modes(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._toggle_exclude_mode(ns, True)
+    assert ns._state["exclude_mode"] is True
+    ns._chk_region_mode.setChecked.assert_called_once_with(False)
+    ns._chk_blank_mode.setChecked.assert_called_once_with(False)
+    ns._chk_include_mode.setChecked.assert_called_once_with(False)
+
+
+def test_toggle_exclude_mode_off_clears_flag_without_touching_siblings(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._toggle_exclude_mode(ns, False)
+    assert ns._state["exclude_mode"] is False
+    assert not ns._chk_region_mode.setChecked.called, "turning exclude mode OFF must not touch the sibling modes"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

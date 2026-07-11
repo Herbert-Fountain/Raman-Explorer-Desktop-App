@@ -5781,6 +5781,16 @@ class TargetingWindow:
         # when the band layout changes (which a tolerance change always does).
         self._on_compute_bands()
 
+    def _toggle_exclude_mode(self, on):
+        self._state["exclude_mode"] = bool(on)
+        if on:
+            self._chk_region_mode.setChecked(False)   # the click modes conflict
+            self._chk_blank_mode.setChecked(False)
+            self._chk_include_mode.setChecked(False)
+            self._log("Exclude mode ON — click cells to remove artifacts "
+                 "(purple = excluded, left out of the point list). Turn it "
+                 "off to place grid corners.")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7004,18 +7014,10 @@ class TargetingWindow:
             "OUT of the WITec point list; click again to restore. When OFF, "
             "clicks place the 4 grid corners as usual.")
 
-        def _toggle_exclude_mode(on):
-            _state["exclude_mode"] = bool(on)
-            if on:
-                chk_region_mode.setChecked(False)   # the click modes conflict
-                chk_blank_mode.setChecked(False)
-                chk_include_mode.setChecked(False)
-                self._log("Exclude mode ON — click cells to remove artifacts "
-                     "(purple = excluded, left out of the point list). Turn it "
-                     "off to place grid corners.")
-        chk_exclude_mode.toggled.connect(_toggle_exclude_mode)
+        chk_exclude_mode.toggled.connect(self._toggle_exclude_mode)
         grp_seg_layout.addWidget(chk_exclude_mode)
         chk_region_mode = QCheckBox("Exclude region (draw polygon over FL debris)")
+        self._chk_region_mode = chk_region_mode   # Phase-B: read by the mode-toggle methods (mutual exclusion)
         chk_region_mode.setToolTip(
             "When ON, click to drop polygon points around debris, double-click to "
             "close. Cells inside or touching the polygon are excluded (grey) and "
@@ -7041,6 +7043,7 @@ class TargetingWindow:
             "cells they excluded (grey → green).")
         grp_seg_layout.addWidget(btn_clear_regions)
         chk_include_mode = QCheckBox("Include region (draw polygon over GOOD areas)")
+        self._chk_include_mode = chk_include_mode   # Phase-B: read by the mode-toggle methods (mutual exclusion)
         chk_include_mode.setToolTip(
             "When ON, draw polygon(s) around the good areas of the slide; double-"
             "click to close. As soon as ANY include polygon exists, ONLY cells "
@@ -7069,6 +7072,7 @@ class TargetingWindow:
             "(minus any exclusions).")
         grp_seg_layout.addWidget(btn_clear_includes)
         chk_blank_mode = QCheckBox("Place blank points (click empty spots)")
+        self._chk_blank_mode = chk_blank_mode   # Phase-B: read by the mode-toggle methods (mutual exclusion)
         chk_blank_mode.setToolTip(
             "When ON, click empty (cell-free) spots to place background/blank "
             "Raman targets (orange squares); clicking on a cell is rejected. Click "

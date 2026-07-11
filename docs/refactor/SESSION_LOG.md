@@ -4014,3 +4014,29 @@ Suite 918→919; golden 31.
 - open() 1,906 (73.8% below audit). Next: the mode-toggle cluster (`_toggle_exclude_mode`/`_toggle_region_mode`/
   `_toggle_include_mode`/`_toggle_nuc_edit`/`_toggle_cell_edit` — share a mutual-exclusion checkbox set; check which
   are already attrs) + `_acq_make_table`. Unreviewed: B2.109 (trivial delegator — low review value).
+
+## 2026-07-11 — B2.110: `_toggle_exclude_mode` (enter/leave exclude click-mode) → method + 2 tests — starts the mode-toggle cluster
+
+**Landed:** the exclude click-mode toggle (9 L). The BF click modes are MUTUALLY EXCLUSIVE — turning exclude mode
+ON sets `_state["exclude_mode"] = bool(on)` and unchecks the region/blank/include mode checkboxes so only one click
+mode is active; OFF just clears the flag. **THREE NEW promotions** — `chk_region_mode`/`chk_blank_mode`/
+`chk_include_mode`→`self._chk_*_mode` (the shared mutual-exclusion set; NONE previously an attr — grep confirmed
+0 assigns). Interesting: those checkboxes are CREATED @7018/7043/7071, which is AFTER the handler def @7007, so the
+closure captured them as LATE-BINDING free vars (fine — the handler only fires on a toggle, long after open()
+builds them); the promotions I added at each creation site run during open() before any toggle. Rewrite
+`_state`→`self._state`; the connected `chk_exclude_mode` isn't referenced in the body. `[body-identity PROVED]`;
+1 call site rewired (`chk_exclude_mode.toggled.connect`).
+
+**Tests:** 2 — ON (flag True + all 3 siblings `setChecked(False)`) and OFF (flag False, siblings untouched). 2
+mutations proved: inverting `if on` makes an OFF toggle clear the siblings → the OFF test's don't-touch-siblings
+assert reddens; dropping `self._chk_include_mode.setChecked(False)` → the ON test's include assert reddens.
+
+**Verification calibration:** deterministic mode flag + UI mutual-exclusion, no file write / no science →
+body-identity + full suite + full golden. open() 1,906→1,900 (−6); subscripts flat; MAX_FN_LINES unchanged.
+Suite 919→921; golden 31.
+
+**Risks / left open:**
+- open() 1,900 (73.9% below audit). The mode-toggle cluster continues: `_toggle_region_mode`/`_toggle_include_mode`
+  (now `chk_region_mode`/`chk_blank_mode`/`chk_include_mode` are attrs → those become rewrites; they'll add
+  `chk_exclude_mode` as the one remaining new promotion), `_toggle_blank_mode`, `_toggle_nuc_edit`,
+  `_toggle_cell_edit`, then `_acq_make_table`. Unreviewed: B2.109, B2.110 — batch-review after a couple more.
