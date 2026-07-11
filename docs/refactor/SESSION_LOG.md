@@ -4065,3 +4065,33 @@ unchanged. Suite 921→923; golden 31.
 - open() 1,890 (74.0% below audit). Remaining mode toggles are now pure rewrites: `_toggle_include_mode`,
   `_toggle_blank_mode`, `_toggle_nuc_edit`, `_toggle_cell_edit`; then `_acq_make_table`. Unreviewed: B2.109, B2.110,
   B2.111 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.109–B2.111 batch (`834d932..HEAD`) — CORRECTNESS CLEAN
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree stayed clean). senior-dev + data-scientist
+parallel, adversarial-verify gated. Script `scratchpad/review_b109_b111_batch.mjs`; 3 agents, 0 errors, ~271 s.
+
+**Correctness: CLEAN.** Both personas confirmed:
+- **The 4 new `self._chk_*_mode` promotions** (exclude/region/blank/include @7024/7033/7048/7077) are each assigned
+  exactly once at the widget creation site, are the SAME objects the sibling handlers reference (so
+  `setChecked(False)` unchecks the real widget + fires its real toggled handler). **Create-before-fire is safe**
+  because the boxes start unchecked, so the in-handler `setChecked(False)` calls emit NO `toggled` signal during
+  construction — no cascade fires before every promotion lands. `_state`/`_region_inprog` are the same aliased
+  dicts the still-closure include/blank handlers mutate.
+- **Flags not swapped (data-scientist):** `_toggle_exclude_mode` writes `_state["exclude_mode"]`,
+  `_toggle_region_mode` writes `_state["region_poly_mode"]` — exactly matching the click-router keys @7386-7389
+  (`exclude_mode`→`_click_exclude`, `region_poly_mode`→`_click_region_poly`), so no BF click can be mis-routed to
+  exclude/keep the wrong cell. Each ON unchecks exactly the other 3 seg-mode siblings → two seg-mode click modes
+  can never be simultaneously active. B2.109's delegation still triggers the band-plan recompute.
+
+**1 NIT, verifier-REJECTED (is_real=false, conf 90), NO fix:** the seg-mode handlers uncheck only the 3 seg-mode
+siblings, NOT the wider-family click modes (band_click/cell_edit/nuc_edit) — so band_click+exclude can both be
+checked. Factually true, but **byte-identical to the original closures (PRE-EXISTING, not introduced by this diff)**,
+and the `CanvasClickDispatcher` routes a click to the highest-PRIORITY active mode (E15: edit > polygons >
+exclude/blank/band > landmark), so click handling is NOT ambiguous — it's a cosmetic checkbox-state quirk, not a
+data-integrity/routing bug. Out of scope for a conversion review; NOT flagged as a task (deterministic routing =
+no functional impact); recorded here for awareness only.
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.109–B2.111 reviewed
+clean. Next: the remaining mode toggles (`_toggle_include_mode`, `_toggle_blank_mode`, `_toggle_nuc_edit`,
+`_toggle_cell_edit` — now pure rewrites) + `_acq_make_table`.

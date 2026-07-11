@@ -341,6 +341,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.109–B2.111 batch (`834d932..HEAD`, review workflow) — CORRECTNESS CLEAN.**
+  Both personas confirmed all three conversions: the 4 `self._chk_*_mode` promotions are assigned once at their
+  creation sites and are the same objects the siblings reference; the create-before-fire order is safe (boxes start
+  unchecked → the in-handler `setChecked(False)` emits no `toggled` signal during construction, so no cascade fires
+  before every promotion lands); `_state`/`_region_inprog` are the same aliased dicts; the mode flags are NOT
+  swapped (`exclude_mode`/`region_poly_mode` match the click-router keys @7386-7389, so no click mis-routing) and
+  each ON unchecks exactly the other 3 seg-mode siblings; B2.109's band-recompute delegation is intact. One NIT
+  (asymmetric mutual exclusion between the seg-modes and the wider click-mode family — band_click/cell_edit can be
+  checked alongside a seg-mode) was verifier-REJECTED (is_real=false, conf 90): it is byte-identical to the original
+  closures (PRE-EXISTING, not introduced by this diff) and the CanvasClickDispatcher routes by deterministic
+  priority so it is a cosmetic checkbox-state quirk, not a data-integrity/routing bug. No fix (out of scope); noted
+  for awareness. Docs-only. Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.111: `_toggle_region_mode` (enter/leave exclude-region draw-mode) → method + 2 tests.** ON sets
   `_state["region_poly_mode"]` + unchecks the exclude/blank/include siblings; OFF clears the flag AND resets the
   half-drawn polygon buffer (+ redraw). ONE new promotion `chk_exclude_mode`→`self._chk_exclude_mode` (@7011); the
