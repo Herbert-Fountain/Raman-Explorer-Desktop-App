@@ -4598,6 +4598,39 @@ class TargetingWindow:
         self._log(f"Excluded {_n} cell(s) with no detectable nucleus "
              f"(reason=no_nucleus).")
 
+    def _export_remaining(self):
+        from qtpy.QtWidgets import QFileDialog
+        import os as _os
+        import pointlist_results as _plr
+        measured = self._state.get("measured_ids")
+        plp = self._state.get("point_list_path")
+        if not measured or not plp or not _os.path.exists(plp):
+            self._log("ERROR: load a scan file first.", color="red")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self._central, "Export remaining targets",
+            _os.path.join(self._sessions_dir(), "remaining_point_list.csv"),
+            "CSV files (*.csv)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        # Drop the already-measured cells via the canonical point-name parser (see
+        # remaining_point_list_rows): the old inline `cell_{id}` regex never matched the
+        # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
+        kept = 0
+        try:
+            with open(path, "w", newline="") as fout:
+                for row in _plr.remaining_point_list_rows(plp, measured):
+                    fout.write(",".join(row) + "\n")
+                    kept += 1
+        except Exception as exc:
+            self._log(f"ERROR exporting remaining: {exc}", color="red")
+            return
+        self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7562,39 +7595,8 @@ class TargetingWindow:
             if path:
                 self._apply_scan_from_path(path)
 
-        def _export_remaining():
-            import os as _os
-            import pointlist_results as _plr
-            measured = _state.get("measured_ids")
-            plp = _state.get("point_list_path")
-            if not measured or not plp or not _os.path.exists(plp):
-                self._log("ERROR: load a scan file first.", color="red")
-                return
-            path, _ = QFileDialog.getSaveFileName(
-                central, "Export remaining targets",
-                _os.path.join(self._sessions_dir(), "remaining_point_list.csv"),
-                "CSV files (*.csv)"
-            )
-            if not path:
-                return
-            if not path.lower().endswith(".csv"):
-                path += ".csv"
-            # Drop the already-measured cells via the canonical point-name parser (see
-            # remaining_point_list_rows): the old inline `cell_{id}` regex never matched the
-            # `c{id}_p{k}` names this app exports, so it dropped nothing and re-exported measured points.
-            kept = 0
-            try:
-                with open(path, "w", newline="") as fout:
-                    for row in _plr.remaining_point_list_rows(plp, measured):
-                        fout.write(",".join(row) + "\n")
-                        kept += 1
-            except Exception as exc:
-                self._log(f"ERROR exporting remaining: {exc}", color="red")
-                return
-            self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
-
         btn_load_scan.clicked.connect(_load_scan_file)
-        btn_export_remaining.clicked.connect(_export_remaining)
+        btn_export_remaining.clicked.connect(self._export_remaining)
 
         # Built as a standalone panel (config + image). It is NOT docked —
         # _switch_to_targeting_setup swaps it into the window's central area so

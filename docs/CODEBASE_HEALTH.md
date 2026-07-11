@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.54: `_export_remaining` (resume-collection point-list writer) → method.** The depgraph-top
+  acquisition-file writer, unblocked by its golden. `_state` seam + `central`→`self._central` (already an
+  instance attr) + `QFileDialog` in-method import. `[body-identity PROVED]`; 1 call site rewired.
+  **File-level before/after:** the `export_remaining` golden pinned the written point list's SHA-256 on the
+  pre-change closure (`69755a2`); re-running unblessed after the conversion re-writes the file and still
+  matches → byte-identical acquisition output. open() 3,003→2,972 (below 3,000); subscripts 422 (flat). Suite
+  799; golden 31. **Acquisition-writer pair (classify B2.52 + export B2.54) done + both golden-guarded.**
+
 - 2026-07-10 — **`export_remaining` GUI-golden built — guards the resume-collection point-list writer.** New
   scenario drives the real "Export remaining targets…" button with the band-09 fixture in a partial-
   acquisition state (3/10 cells measured → 26 real remaining rows), pinning the WRITTEN file's SHA-256 + row

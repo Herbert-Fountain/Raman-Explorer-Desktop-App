@@ -2295,3 +2295,32 @@ points) fails BOTH the SHA fingerprint test and the guard-the-guard (measured_le
   (already an instance attr) + `QFileDialog` in-method import; body-identity, then re-run this golden unblessed
   as the before/after. That completes the acquisition-writer pair (classify=B2.52, export=next).
 - open() 3,003, still not the longest (main 3,292). Dual review due at the next cluster boundary.
+
+## 2026-07-10 — B2.54: `_export_remaining` (resume-collection point-list writer) → method
+
+**Landed:** the depgraph-top acquisition-file writer, unblocked last increment by the `export_remaining`
+golden. `_state` seam + `central`→`self._central` (already an instance attr, used by other converted methods)
+as a rewrite; `QFileDialog` → in-method import. `[body-identity PROVED]`; 1 call site rewired (the button
+connect). open() 3,003→2,972 (below 3,000 now); subscripts 422 (flat). Suite 799; golden 31.
+
+**Verification — file-level before/after (SHA-256):** the `export_remaining` golden's fingerprint was blessed
+one commit earlier (`69755a2`) on the PRE-change closure, pinning the SHA-256 of the written point list.
+Re-running it unblessed after this conversion re-writes the file via the real button and still matches (sha,
+n_rows=26, remaining ids) → the acquisition file is byte-identical. The committed golden is the durable
+"before"; this is the strongest proof tier (byte hash of the actual written target file).
+
+**Struggles / surprises:**
+- Dry-run print crashed on cp1252: the method body has `✓`/`→` (U+2713/2192) in an f-string; the tokenize
+  edit is fine, only the console print choked. `PYTHONIOENCODING=utf-8` for the dry-run; the real conversion
+  writes utf-8 and prints no body, so it's unaffected. (Convert-tool DRY-RUN of any unicode-bearing body
+  needs `PYTHONIOENCODING=utf-8` on Windows.)
+- Bare-ref grep noise: `_export_remaining\b` also matches `btn_export_remaining`/`_btn_export_remaining`/
+  `_on_export_remaining` (substring). Used `(^|[^a-zA-Z0-9_.])_export_remaining\b` to confirm only the `def`
+  is bare.
+
+**Risks / left open:**
+- open() 2,972, still not the longest (main 3,292). Acquisition-writer pair (classify B2.52 + export B2.54)
+  DONE and both golden-guarded at the file level.
+- **DUAL REVIEW now due** — this closes a coherent cluster: the FL-interaction leaves (B2.50–B2.51), the
+  coverage classify (B2.52) + its golden, the no-nucleus exclusion (B2.53), and the export writer (B2.54) +
+  its golden. Run the two-persona review of `048bbe9^..HEAD` before the next decomposition.

@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The "export remaining targets" writer became a method (B2.54), with the file-level before/after
+
+**Motivation / what.** `_export_remaining` — the handler that writes the resume-collection point list, the
+WITec acquisition target file of cells that still need a Raman spectrum — was lifted out of `open()` into a
+`TargetingWindow` method. It was the top of the decomposition ranking and had been held until its written
+output was guarded (previous entry). This completes the acquisition-writer pair: the classifier
+(`_apply_scan_from_path`, B2.52) and now the exporter.
+
+**Methodological note (acquisition-file writer).** The bytes this function writes become the next collection
+run's point list, so a change to which rows it emits would change what gets acquired. The conversion is a
+pure relocation: the measured/point-list reads, the `remaining_point_list_rows` filter, and the row write are
+byte-for-byte unchanged; the only edits are `_state → self._state`, the already-promoted `central` dialog
+parent rewritten to `self._central`, and `QFileDialog` moved to an in-method import.
+
+**Verification — the file-level before/after.** `convert_closure` reported `[body-identity PROVED]`.
+Independently, the `export_remaining` GUI-golden — whose fingerprint (including the **SHA-256 of the written
+point list**) was blessed one commit earlier on the *pre-change* closure — was re-run unblessed against the
+converted method: it drives the real "Export remaining targets…" button and re-writes the file, and the
+SHA-256, row count (26) and remaining cell ids still match. Because that golden pins the exact bytes the
+pre-change code wrote, its passing after the change is the byte-identical before/after diff on the acquisition
+file itself. `open()` dropped 3,003 → 2,972 lines (now below 3,000); `_state[`/`art[` subscripts held at 422;
+dangling-globals clean; the sole call site is now `self._export_remaining`. Full non-golden suite 799 passed;
+full GUI golden 31 passed.
+
+---
+
 ## 2026-07-10 — A regression golden now guards the "export remaining targets" acquisition-file writer
 
 **Motivation.** `_export_remaining` writes the resume-collection point list — the WITec acquisition target
