@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.93: `_select_band` (highlight a band without exporting) → method.** Leaf of the
+  `_handle_band_click` cluster; sets `selected_band` + calls the converted `_apply_band_row_highlight` +
+  `_update_band_sel_edge`. `_state` seam only, 0 promotions. `[body-identity PROVED]`; 2 call sites rewired. No
+  dedicated test (trivial delegator). open() 2,075→2,066 (−9); subscripts 420 (flat). Suite 887; golden 31.
+
 - 2026-07-11 — **B2.92: `_on_delete_cell` (delete the edit-selected cell) → method + 2 tests.** Removes the
   selected cell from `mosaic_cells` (drops its Raman from analysis) + resyncs labels. `_state` seam only, 0
   promotions. `[body-identity PROVED]`; 1 call site rewired. Data-integrity relevant → 2 mutation-proved tests

@@ -3433,3 +3433,18 @@ no-op without a selection). open() 2,087→2,075 (−12); subscripts 420 (flat).
 - open() 2,075. Remaining leaves: `_handle_band_click` (19 L, 2 closures), `_on_load_fl`, `_start_nuc_draw`,
   `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, `_click_nucleus_edit`, etc. Then RETARGET to
   `napari_explorer.main()` (3,292). Unreviewed: B2.92.
+
+## 2026-07-11 — B2.93: `_select_band` (highlight a band without exporting) → method (leaf of _handle_band_click)
+
+**Landed:** first LEAF of the `_handle_band_click` cluster (2 closures). `_select_band(band_idx)` sets
+`state["selected_band"]` then calls the already-converted `self._apply_band_row_highlight` (B2.71) +
+`self._update_band_sel_edge` — instant highlight, no list rebuild/export. `_state` seam only, 0 promotions.
+`[body-identity PROVED]`; 2 call sites rewired (a list-row click at :6226 + `_handle_band_click` at :7180). No
+dedicated test (trivial 3-line setter+delegator to already-tested methods, like `_acq_cell`/`_mk_slider`) —
+body-identity + the parent's future test + golden cover it. open() 2,075→2,066 (−9); subscripts 420 (flat).
+Suite 887; golden 31.
+
+**Risks / left open:**
+- open() 2,066. Next: `_handle_band_click` itself (11 L, the parent — maps a BF click to a band + highlights;
+  give it a behavioural test). Then the small `_on_load_fl`/`_click_cell_edit`/`_start_nuc_draw` leaves; then
+  RETARGET to `napari_explorer.main()` (3,292). Unreviewed: B2.92, B2.93.

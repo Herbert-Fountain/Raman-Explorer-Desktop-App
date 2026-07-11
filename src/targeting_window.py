@@ -5598,6 +5598,16 @@ class TargetingWindow:
         self._log(f"Deleted cell {_sel}.")
 
 
+    def _select_band(self, band_idx):
+        """Highlight a band WITHOUT exporting — INSTANT: just restyle the row
+        background and redraw the selected-edge contour. Does NOT rebuild the
+        list or re-tint the fill overlay (both expensive and unchanged by a mere
+        selection — the fill colours the bands, only the thin edge moves)."""
+        self._state["selected_band"] = int(band_idx)
+        self._apply_band_row_highlight()           # instant list highlight, no rebuild
+        self._update_band_sel_edge()               # cheap edge redraw (~1 ms)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6213,7 +6223,7 @@ class TargetingWindow:
                 return
             _row = band_list.currentRow()
             if 0 <= _row < len(_bp["plan"].bands):
-                _select_band(_bp["plan"].bands[_row].index)
+                self._select_band(_bp["plan"].bands[_row].index)
         band_list.itemClicked.connect(_on_band_row_clicked)
         btn_export_remaining_bands = QPushButton("Export all remaining bands")
         grp_fb_l.addWidget(btn_export_remaining_bands)
@@ -7160,15 +7170,6 @@ class TargetingWindow:
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _select_band(band_idx):
-            """Highlight a band WITHOUT exporting — INSTANT: just restyle the row
-            background and redraw the selected-edge contour. Does NOT rebuild the
-            list or re-tint the fill overlay (both expensive and unchanged by a mere
-            selection — the fill colours the bands, only the thin edge moves)."""
-            _state["selected_band"] = int(band_idx)
-            self._apply_band_row_highlight()           # instant list highlight, no rebuild
-            self._update_band_sel_edge()               # cheap edge redraw (~1 ms)
-
         def _handle_band_click(x_px, y_px):
             # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
             # row click); export is the list's per-row Export button.
@@ -7176,7 +7177,7 @@ class TargetingWindow:
             if bi is None:
                 self._log("[bands] no band here (compute bands; click inside the hull).")
                 return
-            _select_band(bi)
+            self._select_band(bi)
             _has_cells = bi in (_state.get("band_plan") or {}).get("band_cells", {})
             self._log(f"[bands] highlighted band {bi}"
                  + ("" if _has_cells else " (no cells here)") + ".")
