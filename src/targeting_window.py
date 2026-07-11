@@ -5955,6 +5955,13 @@ class TargetingWindow:
         self._place_or_remove_blank(float(_vp.x()), float(_vp.y()))
 
 
+    def _click_band(self, event):
+        if event.double():
+            return
+        _vp = self._plot.plotItem.vb.mapSceneToView(event.scenePos())
+        self._handle_band_click(float(_vp.x()), float(_vp.y()))
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7439,12 +7446,6 @@ class TargetingWindow:
                 _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
                 self._redraw_region_inprog()
 
-        def _click_band(event):
-            if event.double():
-                return
-            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            self._handle_band_click(float(_vp.x()), float(_vp.y()))
-
         _click_dispatcher = (_cc.CanvasClickDispatcher()
                              .register("cell_edit", lambda: _state.get("cell_edit_mode"), self._click_cell_edit)
                              .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), self._click_nucleus_edit)
@@ -7452,7 +7453,7 @@ class TargetingWindow:
                              .register("include_poly", lambda: _state.get("include_poly_mode"), _click_include_poly)
                              .register("exclude", lambda: _state.get("exclude_mode"), self._click_exclude)
                              .register("blank", lambda: _state.get("blank_pick_mode"), self._click_blank)
-                             .register("band", lambda: _state.get("band_click_mode"), _click_band)
+                             .register("band", lambda: _state.get("band_click_mode"), self._click_band)
                              .set_default(self._click_landmark))
         self._click_dispatcher = _click_dispatcher   # Phase-B: read by the converted _on_plot_mouse_clicked
 

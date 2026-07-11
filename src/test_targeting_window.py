@@ -2139,6 +2139,23 @@ def test_click_blank_ignores_double_clicks(_app):
     assert not ns._place_or_remove_blank.called, "a double-click does not place/remove a blank"
 
 
+# --- _click_band: route a BF click to the band handler (B2.127) ----------------------------------------
+#
+# Twin of _click_exclude/_click_blank: single click -> _handle_band_click(x, y) (highlights the band at the click);
+# double-clicks ignored. Pins the (x, y) forward + the double-click ignore.
+
+def test_click_band_routes_a_single_click_to_the_band_handler(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_band(ns, _mk_click_event(double=False))
+    ns._handle_band_click.assert_called_once_with(5.0, 6.0)
+
+
+def test_click_band_ignores_double_clicks(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_band(ns, _mk_click_event(double=True))
+    assert not ns._handle_band_click.called, "a double-click does not route to the band handler"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

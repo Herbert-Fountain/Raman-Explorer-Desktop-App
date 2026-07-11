@@ -4593,3 +4593,27 @@ full golden. open() 1,762→1,756 (−6); subscripts flat; MAX_FN_LINES unchange
 **Risks / left open:**
 - open() 1,756 (75.9% below audit). Next: `_click_band` (twin), `_on_open_bf`, `_on_laser_obj_changed`,
   `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.126.
+
+## 2026-07-11 — B2.127: `_click_band` (route a BF click to the band handler) → method + 2 tests
+
+**Landed:** the band click-mode handler (5 L), the third twin of `_click_exclude`/`_click_blank`. Ignores
+double-clicks; a single click maps the scene pos to view coords via `self._plot` and calls
+`self._handle_band_click(float(x), float(y))` (B2.94, highlights the band at the click). All-rewrites
+(`plot`→`self._plot` already an attr), 0 promotions, no `_state`. `[body-identity PROVED]`; 1 by-value call site
+rewired (the `.register("band", …, self._click_band)` dispatcher entry). 2 tests (single click →
+`_handle_band_click(5.0, 6.0)`; double-click ignored); 2 mutations proved (invert double guard → both redden;
+swap x/y → single-click test reddens).
+
+**Dispatcher-family status (VERIFIED by grep, not assumed — "check the artifact you cite"):** 5 of the 7
+`CanvasClickDispatcher` handlers are now methods (`_click_cell_edit`/`_click_nucleus_edit`/`_click_exclude`/
+`_click_blank`/`_click_band`); `_click_region_poly` + `_click_include_poly` are STILL closures (they're the polygon
+draw-mode click handlers — likely append to `_region_inprog["verts"]` + commit on double, so a richer body than
+these single-line delegators).
+
+**Verification calibration:** deterministic click routing, no science computed here → body-identity + full suite +
+full golden. open() 1,756→1,750 (−6); subscripts flat; MAX_FN_LINES unchanged. Suite 948→950; golden 31.
+
+**Risks / left open:**
+- open() 1,750 (76.0% below audit — three-quarters-plus). Next: `_click_region_poly`/`_click_include_poly`
+  (polygon draw handlers), `_on_open_bf`, `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to
+  `napari_explorer.main()` (3,294). Unreviewed: B2.126, B2.127 — batch-review next.

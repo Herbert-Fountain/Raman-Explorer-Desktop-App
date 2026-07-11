@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.127: `_click_band` (route a BF click to the band handler) → method + 2 tests. Click-dispatcher
+  family COMPLETE.** Third twin of `_click_exclude`/`_click_blank`: ignores double-clicks; a single click maps to
+  view coords and calls `_handle_band_click(x, y)` (B2.94, highlights the band). All-rewrites (`plot`→`self._plot`
+  already an attr), 0 promotions, no `_state`. `[body-identity PROVED]`; 1 by-value call site rewired (the
+  `.register("band", …)` dispatcher entry). 2 tests, 2 mutations proved (invert double guard → both redden; swap
+  x/y → single-click test reddens). open() 1,756→1,750 (−6); subscripts flat. Suite 948→950; golden 31. **5 of the
+  7 CanvasClickDispatcher handlers now converted (cell_edit/nucleus_edit/exclude/blank/band); `_click_region_poly`
+  + `_click_include_poly` remain (verified — still closures).**
+
 - 2026-07-11 — **B2.126: `_click_blank` (place/remove a blank point at a BF click) → method + 2 tests.** Twin of
   B2.125 `_click_exclude`: ignores double-clicks; a single click maps to view coords and calls
   `_place_or_remove_blank(x, y)` (blanks are background-reference acquisition targets). All-rewrites
