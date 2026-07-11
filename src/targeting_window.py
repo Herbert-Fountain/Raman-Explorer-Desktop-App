@@ -5012,6 +5012,34 @@ class TargetingWindow:
         self._log(f"Auto-picked {len(bpx)} blank spot(s).")
 
 
+    def _click_landmark(self, event):
+        if event.double():
+            return
+        slot = self._next_landmark_to_place()
+        if slot is None:
+            self._log("All landmark pixels placed — 'Add landmark' to add "
+                 "more, or a row's pixel button to re-place one.")
+            return
+        view_pos = self._plot.plotItem.vb.mapSceneToView(event.scenePos())
+        x_pix = float(view_pos.x())
+        y_pix = float(view_pos.y())
+        H, W = self._state["bf_img"].shape
+        if not (0 <= x_pix < W and 0 <= y_pix < H):
+            self._log("Click outside image bounds; ignored.")
+            return
+        self._state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
+        self._state["active_landmark"] = None
+        if slot < len(self._lm_row_widgets):
+            _pw = self._lm_row_widgets[slot]["place"]
+            _pw.setText("✓")
+            _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
+                           f"click to re-place")
+        self._redraw_corners()
+        self._update_corner_ui()
+        self._log(f"'{self._state['landmarks'][slot]['label']}': pixel "
+             f"({x_pix:.1f}, {y_pix:.1f})")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7030,33 +7058,6 @@ class TargetingWindow:
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
             _handle_band_click(float(_vp.x()), float(_vp.y()))
 
-        def _click_landmark(event):
-            if event.double():
-                return
-            slot = self._next_landmark_to_place()
-            if slot is None:
-                self._log("All landmark pixels placed — 'Add landmark' to add "
-                     "more, or a row's pixel button to re-place one.")
-                return
-            view_pos = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            x_pix = float(view_pos.x())
-            y_pix = float(view_pos.y())
-            H, W = _state["bf_img"].shape
-            if not (0 <= x_pix < W and 0 <= y_pix < H):
-                self._log("Click outside image bounds; ignored.")
-                return
-            _state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
-            _state["active_landmark"] = None
-            if slot < len(_lm_row_widgets):
-                _pw = _lm_row_widgets[slot]["place"]
-                _pw.setText("✓")
-                _pw.setToolTip(f"pixel ({x_pix:.0f}, {y_pix:.0f}) — "
-                               f"click to re-place")
-            self._redraw_corners()
-            self._update_corner_ui()
-            self._log(f"'{_state['landmarks'][slot]['label']}': pixel "
-                 f"({x_pix:.1f}, {y_pix:.1f})")
-
         _click_dispatcher = (_cc.CanvasClickDispatcher()
                              .register("cell_edit", lambda: _state.get("cell_edit_mode"), _click_cell_edit)
                              .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), _click_nucleus_edit)
@@ -7065,7 +7066,7 @@ class TargetingWindow:
                              .register("exclude", lambda: _state.get("exclude_mode"), _click_exclude)
                              .register("blank", lambda: _state.get("blank_pick_mode"), _click_blank)
                              .register("band", lambda: _state.get("band_click_mode"), _click_band)
-                             .set_default(_click_landmark))
+                             .set_default(self._click_landmark))
 
         def _on_plot_mouse_clicked(event):
             """Left-click on the BF: routed by CanvasClickDispatcher to the active click mode's handler

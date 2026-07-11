@@ -722,3 +722,51 @@ def test_nucleus_edit_then_exclude_keeps_the_annotated_cell(_app):
     assert not by[1].get("excluded"), "the cell with a hand-drawn nucleus must NOT be excluded"
     assert by[2].get("excluded") and by[2].get("excl_reason") == "no_nucleus", (
         "the cell that genuinely has no nucleus is still excluded (the gate still works)")
+
+
+# --- _click_landmark: place a landmark pixel (B2.67) --------------------------------------------------
+#
+# Landmarks are the image<->stage registration points: the pixel placed here is paired with a stage
+# coordinate, and the fit maps every cell's pixel position to the stage coords WITEc drives to. A wrong
+# pixel write would mis-register the whole acquisition. These pin the placement, the bounds guard, and the
+# double-click no-op.
+
+def _click_landmark_self(bf_shape, landmarks, slot, x_pix, y_pix):
+    from unittest.mock import MagicMock
+    import numpy as np
+    ns = MagicMock()
+    ns._state = {"bf_img": np.zeros(bf_shape), "landmarks": landmarks, "active_landmark": 999}
+    ns._next_landmark_to_place = lambda: slot
+    ns._lm_row_widgets = []                       # slot < len([]) is False -> skip the row-widget update
+    view_pos = MagicMock(); view_pos.x = lambda: x_pix; view_pos.y = lambda: y_pix
+    ns._plot.plotItem.vb.mapSceneToView = lambda _sp: view_pos
+    return ns
+
+
+def _click_event(double=False):
+    from unittest.mock import MagicMock
+    ev = MagicMock(); ev.double = lambda: double
+    return ev
+
+
+def test_click_landmark_places_the_pixel_in_bounds(_app):
+    ns = _click_landmark_self((100, 200), [{"label": "TL", "pixel": None}], slot=0, x_pix=50.0, y_pix=30.0)
+    targeting_window.TargetingWindow._click_landmark(ns, _click_event(double=False))
+    assert ns._state["landmarks"][0]["pixel"] == [50.0, 30.0], "an in-bounds click records the pixel"
+    assert ns._state["active_landmark"] is None
+    assert ns._redraw_corners.called and ns._update_corner_ui.called
+
+
+def test_click_landmark_rejects_out_of_bounds(_app):
+    # W=200, so x=250 is outside the image.
+    ns = _click_landmark_self((100, 200), [{"label": "TL", "pixel": None}], slot=0, x_pix=250.0, y_pix=30.0)
+    targeting_window.TargetingWindow._click_landmark(ns, _click_event(double=False))
+    assert ns._state["landmarks"][0]["pixel"] is None, "an out-of-bounds click must NOT record a pixel"
+    assert not ns._redraw_corners.called
+
+
+def test_click_landmark_ignores_double_click(_app):
+    ns = _click_landmark_self((100, 200), [{"label": "TL", "pixel": None}], slot=0, x_pix=50.0, y_pix=30.0)
+    targeting_window.TargetingWindow._click_landmark(ns, _click_event(double=True))
+    assert ns._state["landmarks"][0]["pixel"] is None, "a double-click must not place a landmark"
+    assert not ns._redraw_corners.called, "a double-click is a no-op — no redraw"

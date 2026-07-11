@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.67: `_click_landmark` (landmark-pixel placement) → method + 3 tests.** The click handler
+  that records a landmark pixel for the image↔stage registration fit (acquisition coordinate calibration).
+  `_state` seam + `plot`/`_lm_row_widgets` rewrites. `[body-identity PROVED]`; 1 call site rewired. 3
+  mutation-proved behavioural tests (place-in-bounds; reject-out-of-bounds; double-click no-op). open()
+  2,632→2,605; subscripts 422 (flat). Suite 835→838; golden 31.
+
 - 2026-07-11 — **FIX (user-directed): manual nucleus edit now refreshes `nucleus_cell_status`.** Closes the
   dual-review MAJOR (a hand-drawn nucleus was ignored by "exclude cells with no nucleus"). New pure
   `nucleus_seg.status_from_mask` (overlap-based); `_resync_after_nuc_edit` recomputes status from the edited

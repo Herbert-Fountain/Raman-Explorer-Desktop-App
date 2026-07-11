@@ -2755,3 +2755,22 @@ bytes (the interned `""`'s address), which varies per process. Fix (`gui_capture
 hash their CONTENT (`json.dumps(a.tolist())`); numeric arrays unchanged. Re-blessed `save_session_fingerprint`;
 re-ran unblessed in a fresh process → passes (now reproducible); full golden 31 green. NOT caused by the
 nucleus fix. Lesson: never hash an object-dtype numpy array by its raw bytes — they're addresses, not values.
+
+## 2026-07-11 — B2.67: `_click_landmark` (landmark-pixel placement) → method + 3 tests
+
+**Landed:** depgraph-top (8.7). The click handler that records a landmark pixel for the image↔stage
+registration fit (acquisition coordinate calibration). `_state` seam + `plot`→self._plot,
+`_lm_row_widgets`→self._lm_row_widgets (both already promoted). `[body-identity PROVED]`; 1 call site rewired.
+Added 3 mutation-proved behavioural tests (place-in-bounds; reject-out-of-bounds; double-click no-op). open()
+2,632→2,605; subscripts 422 (flat). Suite 835→838; golden 31.
+
+**Struggles / surprises:**
+- MagicMock event: `event.double()` returns a truthy MagicMock by default → would trip the double-click guard;
+  the test sets `ev.double = lambda: False` explicitly. Same for `mapSceneToView` (stubbed to a fixed
+  view_pos with x()/y()).
+
+**Risks / left open:**
+- open() 2,605, still not the longest (main 3,292). The landmark cluster has more (`_next_landmark_to_place`
+  is a method; `_add_landmark`/`_place_landmark_row`/`_lm_num` and the table builder remain closures). Next
+  depgraph: `_select_nucleus_at` (8.5), `_read_bf_arrays` (6.7), `_mk_color_btn` (6.7).
+- A dual review of the acquisition-input family (blanks B2.65–66 + landmarks) is due once landmarks complete.

@@ -92,6 +92,29 @@ the no-nucleus status) remains flagged for a dedicated fix — see the known-iss
 
 ---
 
+## 2026-07-11 — The landmark-pixel click handler became a method + gained tests (B2.67)
+
+**Motivation / what.** Continuing the `open()` decomposition, the landmark-placement click handler
+`_click_landmark` was lifted out into a `TargetingWindow` method. Landmarks are the image↔stage registration
+points: the operator clicks a recognizable feature in the brightfield, and that pixel is paired with the stage
+coordinate the microscope reports for the same feature; the least-squares fit over the landmark pairs is what
+converts every targeted cell's pixel position into the stage coordinates WITEc drives to.
+
+**Methodological note (acquisition calibration).** The pixel this handler records feeds that coordinate
+transform, so a wrong write would mis-register the whole acquisition. The conversion is a pure relocation: the
+scene→view pixel mapping, the image-bounds guard, the double-click no-op, and the write of
+`state["landmarks"][slot]["pixel"]` are byte-for-byte unchanged; the only edits are `_state → self._state` and
+the already-promoted `plot` / `_lm_row_widgets` rewritten to their `self.` attributes.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 1 call site rewired. Since a landmark is
+placed by a canvas click no golden performs, I added three behavioural tests: an in-bounds click records the
+pixel at the next open slot and clears `active_landmark`; an out-of-bounds click records nothing; a
+double-click is a no-op. The bounds guard and the double-click guard were mutation-proved (disabling either
+reddens its test). `open()` dropped 2,632 → 2,605 lines; `_state[`/`art[` subscripts held at 422;
+dangling-globals and self-attrs-exist guards pass. Full non-golden suite 838 passed; full GUI golden 31 passed.
+
+---
+
 ## 2026-07-11 — FIXED: a hand-drawn nucleus now refreshes the no-nucleus status (dual-review MAJOR)
 
 **Motivation.** The dual review's MAJOR finding (documented as a known issue below) was a real data-integrity
