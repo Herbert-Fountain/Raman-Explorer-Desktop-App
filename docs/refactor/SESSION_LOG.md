@@ -3994,3 +3994,23 @@ Suite 917→918; golden 31 (byte-identity).
 **Risks / left open:**
 - open() 1,910 (73.8% below audit). Next: `_on_tol_changed` (band-tolerance handler @6394, likely a twin of
   B2.108), then the mode-toggle cluster + `_acq_make_table`. B2.107/B2.108 now reviewed.
+
+## 2026-07-11 — B2.109: `_on_tol_changed` (band-tolerance spin handler) → method + 1 test
+
+**Landed:** the band-tolerance spin-box `valueChanged` handler (a trivial 1-call delegator, 4 L incl. comment). A
+tolerance change always changes the band layout, so it just calls `self._on_compute_bands()` (B2.74), which
+recomputes the band plan and drops the per-band lifecycle state. 0 rewrites (no `_state`), 0 promotions.
+`[body-identity PROVED]`; 1 call site rewired (`band_tol_spin.valueChanged.connect`).
+
+**Test:** unlike the `_select_band` trivial-delegator precedent (which skipped a test), this one triggers band
+RECOMPUTATION (acquisition-relevant), so I pinned the delegation with a 1-assert test; mutation-proved (dropping
+the `_on_compute_bands()` call → the test reddens).
+
+**Verification calibration:** deterministic delegation to an already-tested/converted method, no new logic →
+body-identity + full suite + full golden. open() 1,910→1,906 (−4); subscripts flat; MAX_FN_LINES unchanged.
+Suite 918→919; golden 31.
+
+**Risks / left open:**
+- open() 1,906 (73.8% below audit). Next: the mode-toggle cluster (`_toggle_exclude_mode`/`_toggle_region_mode`/
+  `_toggle_include_mode`/`_toggle_nuc_edit`/`_toggle_cell_edit` — share a mutual-exclusion checkbox set; check which
+  are already attrs) + `_acq_make_table`. Unreviewed: B2.109 (trivial delegator — low review value).

@@ -1728,6 +1728,18 @@ def test_on_ppc_changed_skips_preview_when_not_previewing(_app):
     assert _acb.called, "the acquisition-time estimate is recomputed regardless of the preview toggle"
 
 
+# --- _on_tol_changed: band-tolerance spin handler (B2.109) --------------------------------------------
+#
+# A change to the band tolerance always changes the band layout, so it recomputes the band plan (which drops the
+# per-band lifecycle state). Trivial delegator -> pin the recompute (it is acquisition-relevant).
+
+def test_on_tol_changed_recomputes_the_band_plan(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    targeting_window.TargetingWindow._on_tol_changed(ns)
+    assert ns._on_compute_bands.called, "changing the band tolerance recomputes the band plan"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

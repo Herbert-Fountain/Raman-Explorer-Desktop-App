@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.109: `_on_tol_changed` (band-tolerance spin handler) → method + 1 test.** A change to the band
+  tolerance always changes the band layout, so it delegates to `self._on_compute_bands()` (which recomputes the
+  band plan + drops the per-band lifecycle state). Trivial 1-call delegator, 0 rewrites, 0 promotions.
+  `[body-identity PROVED]`; 1 call site rewired (`band_tol_spin.valueChanged.connect`). Acquisition-relevant → 1
+  test pinning the recompute, mutation-proved (drop the `_on_compute_bands()` call → reddens). open() 1,910→1,906
+  (−4); subscripts flat. Suite 918→919; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.107–B2.108 batch (`600a9b6..HEAD`, review workflow) — CORRECTNESS CLEAN;
   1 optional NIT applied.** Both personas confirmed correctness: attrs assigned before their connects and never
   reassigned; `_state` is the same dict the callable is registered into; the `"_update_acq_estimate"` string literal

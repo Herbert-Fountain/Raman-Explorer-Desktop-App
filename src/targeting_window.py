@@ -5776,6 +5776,11 @@ class TargetingWindow:
         if _acb:
             _acb()
 
+    def _on_tol_changed(self, *_a):
+        # Recompute; _compute_band_plan drops the per-band lifecycle state itself
+        # when the band layout changes (which a tolerance change always does).
+        self._on_compute_bands()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6401,11 +6406,7 @@ class TargetingWindow:
 
         chk_show_bands.toggled.connect(self._on_show_bands_toggled)
 
-        def _on_tol_changed(*_a):
-            # Recompute; _compute_band_plan drops the per-band lifecycle state itself
-            # when the band layout changes (which a tolerance change always does).
-            self._on_compute_bands()
-        band_tol_spin.valueChanged.connect(_on_tol_changed)
+        band_tol_spin.valueChanged.connect(self._on_tol_changed)
 
         btn_export_remaining_bands.clicked.connect(self._on_export_remaining)
 
