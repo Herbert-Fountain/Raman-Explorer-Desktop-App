@@ -2324,3 +2324,54 @@ n_rows=26, remaining ids) → the acquisition file is byte-identical. The commit
 - **DUAL REVIEW now due** — this closes a coherent cluster: the FL-interaction leaves (B2.50–B2.51), the
   coverage classify (B2.52) + its golden, the no-nucleus exclusion (B2.53), and the export writer (B2.54) +
   its golden. Run the two-persona review of `048bbe9^..HEAD` before the next decomposition.
+
+## 2026-07-10 — DUAL REVIEW of the B2.50–B2.54 cluster (range 0786090..HEAD)
+
+Two independent personas reviewed the FL-interaction leaves + acquisition-writer pair + 2 new goldens.
+**Both verdicts: essentially clean, NO shipping bug, body-identity holds.** Persona B (data scientist)
+INDEPENDENTLY REPRODUCED both goldens from the fixtures — export_remaining SHA-256 `69f8b27…`, 26 rows, first
+row `c760_p0,229.9950,3948.3369`, and the coverage id sets — all match the committed JSON exactly. Persona A
+(senior dev) confirmed every call-site rewired (incl. the 2 non-button ones: session-restore
+`self._apply_scan_from_path`, and `read_fl_arrays=self._read_fl_arrays` into `read_session`), all promoted
+attrs identity-stable (never rebound), in-method imports semantically inert. Determinism confirmed sound
+(verbatim CSV text not reparsed floats; file-driven row order; LF bytes; sorted ids; no timestamps).
+
+Both converged on ONE real theme: **method-WIRING is unguarded on the paths no golden drives.**
+
+- **Finding 1 (Persona B, MINOR — highest value, science-relevant):** the FL read/rotate methods
+  (`_read_fl_arrays`, `_load_fl_async`, `_on_rotate_fl`) run under body-identity ONLY. The fl_channels
+  primitives are unit-tested and `_apply_fl_loaded` has a behavioral test, but the WIRING in `_read_fl_arrays`
+  — collapse-BEFORE-rotate order, pre-collapse `plane_peaks` capture, single-stain MAX-projection — is pinned
+  by nothing. Since that intensity is what the FL gate thresholds on (→ which cells get acquired), a future
+  edit that reorders/drops a step (rotate-before-collapse, mean-instead-of-max) would change acquisition and
+  no test would go red. → FIX THIS AS THE NEXT INCREMENT (behavioral test of `_read_fl_arrays`).
+- **Finding 2 (Persona A, MINOR):** the two `_on_exclude_no_nucleus` tests use a MagicMock `self`, which
+  auto-stubs any attr — so a wiring typo (`self._nuc_status` / `self._show_mosaic_cells` / `_rerender_coverage`
+  / `_invalidate_sample_pts_cache`) would still pass; no golden drives this handler either. Both reviewers
+  independently confirmed the attrs/methods all EXIST (no bug). → strengthen later (spy the mock calls, or a
+  structural check the referenced attrs are real instance attributes).
+- **Finding 3 (NIT, both):** `_load_fl_async` carries an unused `threading` import — pre-existing, preserved
+  by body-identity. Opportunistic cleanup (would need its own body-identity waiver since the method's already
+  a method now).
+- **Finding 4 (Persona B, NIT):** the `coverage` golden is symmetric (`measured_ids == target_ids`, "10/10,
+  Remaining 0") so alone it can't catch a measured↔target swap and never hits the Remaining>0 branch;
+  mitigated by `export_remaining`'s asymmetric subset, so the PAIR is fine.
+
+**Resolution:** Finding 1 is the real, science-relevant gap → fix next as its own verified increment.
+Findings 2 & 4 are guard-strength refinements (no bug) → queue behind. Finding 3 is a trivial NIT.
+
+## 2026-07-10 — Dual-review Finding 1 FIXED: behavioural guard for `_read_fl_arrays` (FL-load wiring)
+
+Added 3 headless tests pinning the FL-load pipeline's wiring (the intensity that gates acquisition): multi-
+plane collapse by per-pixel MAX (bulk 20 not mean 15), per-plane peaks captured PRE-collapse, rotation
+applied, single-plane → no peaks. Called unbound (self=None; the method uses no state) with
+`fl_channels.load_fl_stack` patched and the real collapse/rotate/validate. Mutation-proved via cp backup:
+mean-instead-of-max reddens the max test, skip-rotate reddens the rotation test. Test-only; no production
+change. open() unchanged 2,972; subscripts 422. Suite 799→802; golden unaffected (app byte-identical to
+38e0b10, already 31 green).
+
+**Review status:** Finding 1 (the science-relevant gap) CLOSED. Remaining from the review, queued (no bug,
+guard-strength only): Finding 2 (`_on_exclude_no_nucleus` MagicMock-self can't catch a wiring typo — the
+same limitation applies to these FL tests, mitigated because the FL methods DO have body-identity + primitive
+tests + now behaviour; a real-instance or call-spy check would close it); Finding 4 (coverage golden is
+symmetric measured==target — add a Remaining>0 case). Finding 3 (unused `threading` import) is a NIT.

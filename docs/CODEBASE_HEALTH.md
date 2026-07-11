@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **DUAL REVIEW of the B2.50–B2.54 cluster → Finding 1 fixed.** Two personas (senior dev +
+  data scientist), both verdict essentially clean, NO shipping bug, body-identity holds; the data scientist
+  independently reproduced both goldens' SHA-256/values. One real gap: `_read_fl_arrays` (the FL-load
+  pipeline whose intensity gates acquisition) was guarded only at the primitive level, not the wiring level.
+  Fixed with 3 behavioural tests (multi-plane collapse by MAX with pre-collapse peaks; rotation applied;
+  single-plane no-peaks), mutation-proved (mean-vs-max, drop-rotate). Test-only; suite 799→802; golden
+  unaffected. Findings 2 (exclusion MagicMock-self wiring blind spot) & 4 (coverage golden symmetric) queued
+  as guard-strength refinements (no bug); Finding 3 (unused `threading` import) a NIT. Full findings in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-10 — **B2.54: `_export_remaining` (resume-collection point-list writer) → method.** The depgraph-top
   acquisition-file writer, unblocked by its golden. `_state` seam + `central`→`self._central` (already an
   instance attr) + `QFileDialog` in-method import. `[body-identity PROVED]`; 1 call site rewired.

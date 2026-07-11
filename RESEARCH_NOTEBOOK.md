@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Behavioural guard for the fluorescence-load pipeline (dual-review follow-up)
+
+**Motivation.** The dual review of the B2.50–B2.54 cluster (both a senior-dev and a data-scientist persona;
+findings in the session log) found no shipping bug, but the data-scientist persona flagged one genuine gap:
+`_read_fl_arrays` — the step that turns a raw fluorescence tiff into the single-channel intensity image the
+per-cell FL readouts are sampled from — ran under body-identity only. Its component functions
+(`collapse_single_stain`, `rotate_stack`, `validate_fl_dims`) are unit-tested, but the *wiring* that composes
+them was pinned by nothing, and that intensity is exactly what the FL gate thresholds on to decide which
+cells get acquired. A future edit that collapsed a multi-plane stain by mean instead of max, or dropped the
+rotation, would silently change the acquisition-driving intensity with no test going red.
+
+**What was implemented.** Three headless behavioural tests for `_read_fl_arrays` (it uses no widget state, so
+it is called unbound with a patched `fl_channels.load_fl_stack` and otherwise-real primitives): (1) a
+two-plane stain with distinct hot pixels must collapse by per-pixel **max** — the bulk becomes max(10,20)=20,
+not the mean 15 — and the per-plane peaks must be captured **before** the collapse; (2) `rot=1` must actually
+rotate the collapsed image; (3) a single-plane input reports no per-plane peaks. No production code changed —
+this is a test-only guard.
+
+**Methodological note.** This does not alter how FL intensity is computed; it locks in the existing
+computation so a regression is caught. The max-projection (not mean) is the scientifically load-bearing
+choice: for a single stain arriving as an RGB/multi-plane tiff, max selects the signal plane's value at each
+pixel with no averaging-in of the dark planes, which would otherwise depress and distort the per-cell
+intensity the gate depends on.
+
+**Verification.** All three tests pass; mutation-proved by editing `_read_fl_arrays` in place (via a file
+backup, not `git checkout`): collapsing by mean reddens the max-projection test, and skipping the rotation
+reddens the rotation test; restoring makes them green. Full non-golden suite 802 passed. The GUI golden is
+unaffected (no application source changed — the app is byte-identical to the B2.54 commit, already 31 green
+this session).
+
+---
+
 ## 2026-07-10 — The "export remaining targets" writer became a method (B2.54), with the file-level before/after
 
 **Motivation / what.** `_export_remaining` — the handler that writes the resume-collection point list, the

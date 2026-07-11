@@ -193,3 +193,55 @@ def test_exclude_no_nucleus_noop_when_every_cell_has_a_nucleus(_app):
     targeting_window.TargetingWindow._on_exclude_no_nucleus(_nuc_excl_self(st))
     assert all(not c.get("excluded") for c in st["mosaic_cells"]), (
         "no cell should be excluded when every cell has a nucleus")
+
+
+# --- _read_fl_arrays: the Qt-free FL load pipeline (B2.51) — WIRING guard (dual-review finding 1) ------
+#
+# `_read_fl_arrays` turns a raw FL tiff into the single-channel intensity image that the per-cell FL
+# readouts sample and the FL gate thresholds on — i.e. this image decides which cells get acquired. The
+# fl_channels primitives are unit-tested and `_apply_fl_loaded` has a test, but the WIRING here (collapse a
+# multi-plane single stain by per-pixel MAX, capture per-plane peaks BEFORE collapsing, then rotate) was
+# pinned by nothing. A future edit that collapsed by mean, or dropped the rotation, or captured the peaks
+# after collapse, would silently change the acquisition-driving intensity. These pin it behaviourally.
+#
+# The method uses no `self` and no `_state`, so it is called unbound with self=None; only fl_channels'
+# file read is patched, so the real collapse/rotate/validate run.
+
+def _read_fl(monkeypatch, planes, bf_hw, rot):
+    import fl_channels
+    monkeypatch.setattr(fl_channels, "load_fl_stack", lambda _p: planes)
+    return targeting_window.TargetingWindow._read_fl_arrays(None, "fake.tif", bf_hw, rot)
+
+
+def test_read_fl_arrays_collapses_multiplane_by_max_with_precollapse_peaks(_app, monkeypatch):
+    import numpy as np
+    p0 = np.full((4, 4), 10, dtype=np.uint16); p0[0, 0] = 100     # plane peak 100
+    p1 = np.full((4, 4), 20, dtype=np.uint16); p1[1, 1] = 200     # plane peak 200
+    res = _read_fl(monkeypatch, np.stack([p0, p1]), (4, 4), rot=0)
+    assert res["n_in"] == 2
+    assert res["plane_peaks"] == [100, 200], "per-plane peaks must be captured BEFORE the collapse"
+    out = res["stack"]
+    assert out.shape == (1, 4, 4)
+    # MAX projection: the bulk is max(10,20)=20 (a MEAN collapse would give 15), and each plane's hot pixel
+    # survives at its own location.
+    assert np.array_equal(out[0], np.maximum(p0, p1))
+    assert out[0, 0, 0] == 100 and out[0, 1, 1] == 200 and out[0, 2, 2] == 20
+
+
+def test_read_fl_arrays_applies_the_rotation(_app, monkeypatch):
+    import numpy as np
+    p0 = np.arange(16, dtype=np.uint16).reshape(4, 4)             # asymmetric so rotation is visible
+    p1 = np.zeros((4, 4), dtype=np.uint16)
+    res0 = _read_fl(monkeypatch, np.stack([p0, p1]), (4, 4), rot=0)
+    res1 = _read_fl(monkeypatch, np.stack([p0, p1]), (4, 4), rot=1)
+    assert np.array_equal(res1["stack"][0], np.rot90(np.maximum(p0, p1), k=1)), "rot=1 must rotate the stack"
+    assert not np.array_equal(res1["stack"][0], res0["stack"][0]), "the rotation must actually change the image"
+
+
+def test_read_fl_arrays_single_plane_has_no_plane_peaks(_app, monkeypatch):
+    import numpy as np
+    single = np.arange(16, dtype=np.uint16).reshape(4, 4)         # 2-D -> (1,4,4)
+    res = _read_fl(monkeypatch, single, (4, 4), rot=0)
+    assert res["n_in"] == 1
+    assert res["plane_peaks"] is None, "a single-plane FL must report no per-plane peaks"
+    assert np.array_equal(res["stack"][0], single)
