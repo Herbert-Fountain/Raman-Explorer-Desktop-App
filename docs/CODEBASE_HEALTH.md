@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.88: `_load_scan_file` (the "Load Raman scan file" dialog handler) → method + 2 tests.**
+  Guards cells+point-list, then dialog → the golden-covered `_apply_scan_from_path`. `central`+`QFileDialog`
+  seams; removed the dead `import os as _os`. `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved
+  tests (the guard + the delegation). open() 2,151→2,135 (−16); subscripts 420 (flat). Suite 878→880; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.84–B2.87 batch (`002830b..HEAD`, two personas).** Both converge: NO
   correctness defects (all body-identical + correct; the `_load_fl_from_path` deletion + FL paths verified). One
   real test-coverage gap fixed (test-only): `_update_acq_estimate`'s per-band table-fill loop was untested, so

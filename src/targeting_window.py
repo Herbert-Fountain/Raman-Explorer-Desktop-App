@@ -5514,6 +5514,23 @@ class TargetingWindow:
             _logger.debug(f"[acq-time] estimate failed: {_e}")
 
 
+    def _load_scan_file(self):
+        from qtpy.QtWidgets import QFileDialog
+        labels = self._state.get("labels")
+        plp = self._state.get("point_list_path")
+        if labels is None or not plp:
+            self._log("ERROR: load a session (or run the pipeline) first — the "
+                 "coverage view needs the cell outlines + point list.",
+                 color="red")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self._central, "Load Raman scan file", self._sessions_dir(),
+            "Scan / spectra (*.csv *.txt);;All files (*)"
+        )
+        if path:
+            self._apply_scan_from_path(path)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7641,23 +7658,7 @@ class TargetingWindow:
             left_layout.addWidget(grp_ld)
         self._apply_layer_display()
 
-        def _load_scan_file():
-            labels = _state.get("labels")
-            plp = _state.get("point_list_path")
-            if labels is None or not plp:
-                self._log("ERROR: load a session (or run the pipeline) first — the "
-                     "coverage view needs the cell outlines + point list.",
-                     color="red")
-                return
-            import os as _os
-            path, _ = QFileDialog.getOpenFileName(
-                central, "Load Raman scan file", self._sessions_dir(),
-                "Scan / spectra (*.csv *.txt);;All files (*)"
-            )
-            if path:
-                self._apply_scan_from_path(path)
-
-        btn_load_scan.clicked.connect(_load_scan_file)
+        btn_load_scan.clicked.connect(self._load_scan_file)
         btn_export_remaining.clicked.connect(self._export_remaining)
 
         # Built as a standalone panel (config + image). It is NOT docked —

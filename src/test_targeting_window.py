@@ -1376,6 +1376,31 @@ def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeyp
     assert call(sens, 1, 0, 3, bold=True, right=True) in sens_calls, "the current points/cell row is bold"
 
 
+# --- _load_scan_file: the "Load Raman scan file" dialog handler (B2.88) -------------------------------
+#
+# Guards that cells (labels) + a point list exist before letting a scan be loaded onto the coverage view, then
+# delegates to the golden-covered _apply_scan_from_path. The coverage golden exercises the happy path with cells
+# present; this pins the guard (its blind spot) and the delegation.
+
+def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    dlg = MagicMock(return_value=("/x/s.csv", ""))
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
+    ns = MagicMock(); ns._state = {"labels": None, "point_list_path": None}   # nothing loaded yet
+    targeting_window.TargetingWindow._load_scan_file(ns)
+    assert not dlg.called and not ns._apply_scan_from_path.called, "no scan is loaded without cells + a point list"
+
+
+def test_load_scan_file_applies_a_chosen_scan(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/scan.csv", ""))
+    ns = MagicMock(); ns._state = {"labels": "L", "point_list_path": "/x/pl.csv"}
+    targeting_window.TargetingWindow._load_scan_file(ns)
+    ns._apply_scan_from_path.assert_called_once_with("/x/scan.csv")
+
+
 def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monkeypatch):
     # commit_session_scratch is the last line, unguarded, AFTER the restores; a raising restore must skip it
     # (a premature/finally commit would orphan the previous session's scratch — cf. the 337 GB leak).

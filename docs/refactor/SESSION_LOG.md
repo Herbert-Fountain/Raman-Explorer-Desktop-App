@@ -3325,3 +3325,21 @@ superseded by the B2.85 notebook entry, not load-bearing).
 
 Test-only change → the golden cannot move (31-green at parent `e426106`, app source byte-identical); ran the
 full non-golden suite. Suite 876→878.
+
+## 2026-07-11 — B2.88: `_load_scan_file` (the "Load Raman scan file" dialog handler) → method + 2 tests
+
+**Landed:** depgraph-top (15 L). Guards that cells (`labels`) + a `point_list_path` exist, then a file dialog →
+`self._apply_scan_from_path(path)` (the coverage classifier, already a method + golden-covered by the `coverage`
+scenario). `central`→`self._central`; `QFileDialog`→in-method import; no `_state[` (uses `.get`). `[body-identity
+PROVED]`; 1 call site rewired (the `btn_load_scan.clicked.connect` by-value). THEN removed the dead
+`import os as _os` (unused — 3rd loader with this same dead import). Added 2 mutation-proved tests: the guard (no
+cells/point-list → no dialog + no apply — a data-integrity guard the `coverage` golden's happy path doesn't hit)
+and the delegation (chosen scan → `_apply_scan_from_path`). open() 2,151→2,135 (−16); subscripts 420 (flat).
+Suite 878→880; golden 31.
+
+**Risks / left open:**
+- open() 2,135 (from 7,279 = 70.7% cut). Remaining open() closures are the small tail: `_on_scalebar_moved`
+  (14 L), `_toggle_err_circle`/`_toggle_laser_circle` (17-18 L), `_start_nuc_draw`, `_on_plot_mouse_clicked`, etc.
+  Once that tail clears, RETARGET the tool (`convert_closure.convert(..., path=…)` / `depgraph --file=…`) to
+  `napari_explorer.main()` (3,292 — the true remaining god-method) and `explore_window.open()` (~1,938).
+- Unreviewed since the B2.84–B2.87 review: B2.88. Fold into the next dual review.
