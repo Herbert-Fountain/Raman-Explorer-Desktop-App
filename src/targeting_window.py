@@ -5077,6 +5077,26 @@ class TargetingWindow:
         self._log(f"[bands] exported {len(todo)} remaining band(s).")
         _reveal_folder(self._state.get("point_list_path"))
 
+    def _on_delete_nucleus(self):
+        import numpy as _np
+        _sel = self._state.get("nucleus_sel_mask")
+        if _sel is None or not _np.asarray(_sel, dtype=bool).any():
+            self._log("Select a nucleus first (click it in edit mode), then Delete.")
+            return
+        _selb = _np.asarray(_sel, dtype=bool)
+        _nm = self._state.get("nucleus_mask")
+        if _nm is not None:
+            _nm = _np.asarray(_nm, dtype=bool).copy()
+            _nm[_selb] = False
+            self._state["nucleus_mask"] = _nm
+        _mm = self._nuc_manual_store()
+        if _mm is not None:
+            _mm[_selb] = False
+        self._state["nucleus_sel_mask"] = None
+        self._resync_after_nuc_edit()
+        self._log("Deleted the selected nucleus.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7429,24 +7449,6 @@ class TargetingWindow:
             self._redraw_region_inprog()
             self._log("Click to add nucleus outline points; double-click to close.")
 
-        def _on_delete_nucleus():
-            _sel = _state.get("nucleus_sel_mask")
-            if _sel is None or not _np.asarray(_sel, dtype=bool).any():
-                self._log("Select a nucleus first (click it in edit mode), then Delete.")
-                return
-            _selb = _np.asarray(_sel, dtype=bool)
-            _nm = _state.get("nucleus_mask")
-            if _nm is not None:
-                _nm = _np.asarray(_nm, dtype=bool).copy()
-                _nm[_selb] = False
-                _state["nucleus_mask"] = _nm
-            _mm = self._nuc_manual_store()
-            if _mm is not None:
-                _mm[_selb] = False
-            _state["nucleus_sel_mask"] = None
-            self._resync_after_nuc_edit()
-            self._log("Deleted the selected nucleus.")
-
         chk_cell_edit = QCheckBox("Edit cells (click to select)")
         chk_cell_edit.setToolTip(
             "When ON, click a cell to select it (highlighted white), then use "
@@ -7612,7 +7614,7 @@ class TargetingWindow:
         _btn_delete_nuc = QPushButton("Delete selected")
         _btn_draw_nuc.clicked.connect(lambda: _start_nuc_draw("new"))
         _btn_redraw_nuc.clicked.connect(lambda: _start_nuc_draw("redraw"))
-        _btn_delete_nuc.clicked.connect(_on_delete_nucleus)
+        _btn_delete_nuc.clicked.connect(self._on_delete_nucleus)
         for _b in (_btn_draw_nuc, _btn_redraw_nuc, _btn_delete_nuc):
             _nbh.addWidget(_b)
         _ld_l.addWidget(_nuc_btn_row)

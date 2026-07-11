@@ -850,3 +850,34 @@ def test_on_export_remaining_requires_a_band_plan(_app, monkeypatch):
     ns = MagicMock(); ns._state = _AnalysisState({})   # no band_plan
     targeting_window.TargetingWindow._on_export_remaining(ns)
     assert not ns._export_one_band.called, "with no band plan, nothing is exported"
+
+
+# --- _on_delete_nucleus: delete the selected nucleus (B2.70) ------------------------------------------
+#
+# Removes the selected component from BOTH the nucleus mask and the manual mask, then resyncs (which — as of
+# the 2026-07-11 fix — recomputes nucleus_cell_status, so a cell that loses its only nucleus becomes "none"
+# again). These pin the removal, the guard, and that the resync fires.
+
+def test_on_delete_nucleus_removes_the_selected_region(_app):
+    from unittest.mock import MagicMock
+    import numpy as np
+    nm = np.ones((6, 6), dtype=bool)                                  # a nucleus filling the cell
+    sel = np.zeros((6, 6), dtype=bool); sel[1:3, 1:3] = True          # the selected sub-region
+    mm = np.ones((6, 6), dtype=bool)                                  # manual mask
+    ns = MagicMock()
+    ns._state = {"nucleus_sel_mask": sel, "nucleus_mask": nm}
+    ns._nuc_manual_store = lambda: mm
+    targeting_window.TargetingWindow._on_delete_nucleus(ns)
+    out = ns._state["nucleus_mask"]
+    assert not out[1:3, 1:3].any(), "the selected region is erased from the nucleus mask"
+    assert out[0, 0], "the rest of the mask is untouched"
+    assert not mm[1:3, 1:3].any(), "the same region is erased from the manual mask"
+    assert ns._state["nucleus_sel_mask"] is None, "the selection is cleared after delete"
+    assert ns._resync_after_nuc_edit.called, "delete must resync (which refreshes the no-nucleus status)"
+
+
+def test_on_delete_nucleus_requires_a_selection(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {"nucleus_sel_mask": None}
+    targeting_window.TargetingWindow._on_delete_nucleus(ns)
+    assert not ns._resync_after_nuc_edit.called, "with nothing selected, delete is a no-op"

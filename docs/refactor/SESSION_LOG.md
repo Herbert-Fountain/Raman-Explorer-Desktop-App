@@ -2810,3 +2810,23 @@ requires a band plan). open() 2,587→2,571; subscripts 422 (flat). Suite 841→
 - open() 2,571, still not the longest (main 3,292). Next depgraph: `_on_delete_nucleus` (8.5, finishes the
   nucleus-edit family), `_read_bf_arrays` (6.7), `_mk_color_btn` (6.7).
 - Dual review of the acquisition-input + band-batch family due at a natural boundary.
+
+## 2026-07-11 — B2.70: `_on_delete_nucleus` (delete the selected nucleus component) → method + 2 tests
+
+**Landed:** depgraph-top (8.5, 1 promotion `_np`). Erases `nucleus_sel_mask` from both `nucleus_mask` (rebinds
+a fresh copy with the region set False) and the manual store `_nuc_manual_store()`, clears the selection, then
+`_resync_after_nuc_edit()` (which — since the 07-10 fix — recomputes `nucleus_cell_status` so a hand-deleted
+nucleus correctly reverts its cell to "none"). `_state` seam + `import numpy as _np` in-method. `[body-identity
+PROVED]`; 1 call site rewired. 2 mutation-proved behavioural tests (erases the region from both masks + clears
+selection + resyncs; no-op when nothing selected). open() 2,571→2,553; subscripts 422 (flat). Suite 843→845;
+golden 31. **This completes the nucleus-edit family** (draw B2.61–63, select B2.68, delete B2.70).
+
+**Struggles / surprises:**
+- Clean conversion. Mutation A anchored on the delete-unique `_nm[_selb] = False` (draw uses `_nm[_poly] =
+  True`, so no collision); mutation B on the selection-guard line. Both reddened their own test; restore green.
+
+**Risks / left open:**
+- open() 2,553, still not the longest (main 3,292). Next depgraph: `_read_bf_arrays` (6.7), `_mk_color_btn`
+  (6.7), then the landmark cluster (`_add_landmark`/`_place_landmark_row`/`_lm_num` + table builder remain).
+- **Dual review now due** — the acquisition-input (blanks B2.65–66, landmark B2.67) + nucleus-select/delete
+  (B2.68, B2.70) + band-batch (B2.69) increments form a natural cluster boundary since the B2.58–63 review.

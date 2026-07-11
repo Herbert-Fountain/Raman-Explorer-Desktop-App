@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.70: `_on_delete_nucleus` (delete the selected nucleus component) → method + 2 tests.**
+  Erases `nucleus_sel_mask` from both `nucleus_mask` and the manual store, clears the selection, then
+  `_resync_after_nuc_edit()` (which recomputes `nucleus_cell_status`). `_state` seam + `_np` in-method.
+  `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (erases from both masks + clears +
+  resyncs; no-op with nothing selected). open() 2,571→2,553; subscripts 422 (flat). Suite 843→845; golden 31.
+  **Completes the nucleus-edit family** (draw B2.61–63, select B2.68, delete B2.70). **Dual review now due.**
+
 - 2026-07-11 — **B2.69: `_on_export_remaining` (batch "export all remaining bands") → method + 2 tests.** The
   batch loop that writes every not-yet-collected/exported band via `_export_one_band` (per-band writer, already
   golden-guarded). `_state` seam only. `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests
