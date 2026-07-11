@@ -1162,3 +1162,40 @@ def test_apply_session_surfaces_warnings_and_skipped(_app, monkeypatch):
     logged = " ".join(str(c) for c in ns._log.mock_calls)
     assert "schema v2 > v1" in logged, "load warnings are surfaced to the user"
     assert "fl, labels" in logged, "the skipped datasets are surfaced"
+
+
+# --- _load_session: the interactive session-open entry (B2.83) ----------------------------------------
+#
+# File dialog -> worker-thread read -> main-thread apply. NOT golden-covered (the golden uses the headless
+# _load_session_path), so these pin the concurrency guard (refuse a second load while one is in progress — a
+# data-integrity safeguard), the happy path (mark restoring + kick off the worker), and the cancel no-op.
+
+def _load_session_ns(monkeypatch, chosen_path, restoring_state):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    import qt_worker as _qw
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: (chosen_path, ""))
+    run = MagicMock(return_value="SIG")
+    monkeypatch.setattr(_qw, "run_in_thread", run)
+    ns = MagicMock(); ns._state = dict(restoring_state)
+    return ns, run
+
+
+def test_load_session_refuses_a_concurrent_load(_app, monkeypatch):
+    ns, run = _load_session_ns(monkeypatch, "/x/s.zip", {"_restoring": True})
+    targeting_window.TargetingWindow._load_session(ns)
+    assert not run.called, "a second load is refused while one is already in progress"
+
+
+def test_load_session_starts_a_worker_read_for_a_chosen_path(_app, monkeypatch):
+    ns, run = _load_session_ns(monkeypatch, "/x/s.zip", {})
+    targeting_window.TargetingWindow._load_session(ns)
+    assert ns._state.get("_restoring") is True, "marks a load in progress"
+    assert run.called, "kicks off the worker-thread read"
+    ns._show_loading.assert_called_once()
+
+
+def test_load_session_noop_when_the_dialog_is_cancelled(_app, monkeypatch):
+    ns, run = _load_session_ns(monkeypatch, "", {})   # empty path = cancelled
+    targeting_window.TargetingWindow._load_session(ns)
+    assert not run.called and "_restoring" not in ns._state, "cancelling starts nothing"

@@ -5368,6 +5368,40 @@ class TargetingWindow:
         _sio.commit_session_scratch()
 
 
+    def _load_session(self):
+        """Interactive session open: read + decode on a worker thread behind
+        the busy dialog, then apply on the main thread when ready."""
+        from qtpy.QtWidgets import QFileDialog
+        import os as _os, threading
+        path, _ = QFileDialog.getOpenFileName(
+            self._central, "Open session", self._sessions_dir(),
+            "Session bundle (*.zip);;All files (*)"
+        )
+        if not path:
+            return
+        if self._state.get("_restoring"):
+            self._log("A session is already loading — please wait.", color="orange")
+            return
+        self._state["_restoring"] = True
+        self._show_loading(f"Opening {_os.path.basename(path)} …")
+        def _on_done(res):
+            self._state["_restoring"] = False
+            self._hide_loading()
+            if isinstance(res, Exception):
+                self._log(f"ERROR loading session: {res}", color="red")
+                return
+            try:
+                self._apply_session(res)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                self._log(f"ERROR applying session: {exc}", color="red")
+
+        import qt_worker as _qw
+        self._state["_restore_sig"] = _qw.run_in_thread(
+            lambda: self._read_session(path), _on_done, name="session-load")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7309,41 +7343,9 @@ class TargetingWindow:
 
         import session_io as _sio
 
-        def _load_session():
-            """Interactive session open: read + decode on a worker thread behind
-            the busy dialog, then apply on the main thread when ready."""
-            import os as _os, threading
-            path, _ = QFileDialog.getOpenFileName(
-                central, "Open session", self._sessions_dir(),
-                "Session bundle (*.zip);;All files (*)"
-            )
-            if not path:
-                return
-            if _state.get("_restoring"):
-                self._log("A session is already loading — please wait.", color="orange")
-                return
-            _state["_restoring"] = True
-            self._show_loading(f"Opening {_os.path.basename(path)} …")
-            def _on_done(res):
-                _state["_restoring"] = False
-                self._hide_loading()
-                if isinstance(res, Exception):
-                    self._log(f"ERROR loading session: {res}", color="red")
-                    return
-                try:
-                    self._apply_session(res)
-                except Exception as exc:
-                    import traceback
-                    traceback.print_exc()
-                    self._log(f"ERROR applying session: {exc}", color="red")
-
-            import qt_worker as _qw
-            _state["_restore_sig"] = _qw.run_in_thread(
-                lambda: self._read_session(path), _on_done, name="session-load")
-
         # Expose to the File-menu wrappers defined in main() scope.
         _targeting_session_ops["save"] = self._save_session
-        _targeting_session_ops["load"] = _load_session
+        _targeting_session_ops["load"] = self._load_session
 
         def _load_session_path(path):
             """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it

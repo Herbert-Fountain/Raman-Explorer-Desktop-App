@@ -3158,3 +3158,27 @@ open() 2,339→2,301 (−38); subscripts 422 (flat). Suite 862→864; golden 31.
 - open() 2,301. `_load_session` remaining: just `_load_session` (~31 L, the interactive file-dialog entry that
   reads+decodes on a worker thread then calls `self._apply_session`). Converting it COMPLETES the `_load_session`
   cluster → **dual review of B2.75–B2.83 due** (incl. the dead `import os` + stale comment noted above).
+
+## 2026-07-11 — B2.83: `_load_session` (interactive session-open entry) → method + 3 tests; CLUSTER COMPLETE
+
+**Landed:** the last closure of the `_load_session` cluster (31 L, nested `_on_done`). File dialog → set
+`_restoring` → `qt_worker.run_in_thread(lambda: self._read_session(path), _on_done)` → `_on_done` clears
+`_restoring`, hides loading, `self._apply_session(res)` (with error handling). `_state` seam + `central`→
+`self._central` + `QFileDialog`→in-method `from qtpy.QtWidgets import QFileDialog`. `[body-identity PROVED]`;
+1 call site rewired (the by-value `_targeting_session_ops["load"] = _load_session` File-menu registration →
+`self._load_session`). **NOT golden-covered** (the golden uses the headless `_load_session_path`), so 3
+mutation-proved tests: the concurrency guard (refuse a 2nd load while `_restoring` — data-integrity), the happy
+path (mark restoring + kick off the worker), the cancel no-op. open() 2,301→2,269 (−32); subscripts 422 (flat).
+Suite 864→867; golden 31.
+
+**🎉 The `_load_session` cluster is COMPLETE** — all 9 closures now methods: `_read_session` (B2.75),
+`_restore_scan` (76), `_restore_point_list` (77), `_do_reset_corners` (78), `_restore_stitch` (79), `_restore_bf`
+(81), `_apply_bf_loaded` (80), `_apply_session` (82), `_load_session` (83).
+
+**Risks / left open:**
+- open() 2,269 (from 7,279 at audit = 69% cut). **DUAL REVIEW of B2.75–B2.83 (the whole `_load_session`
+  cluster) is now DUE** before the next cluster. Carry into it the 2 pre-existing cosmetic items flagged in
+  B2.82: the unused `import os as _os` (and `threading` in `_load_session`) dead imports, and the stale
+  "defined just above" comment in `_apply_session`.
+- Next depgraph after the review: re-run to find the top remaining cluster (likely `_update_acq_estimate` 77 L
+  or `_load_bf_async` 116 L, then `napari_explorer.main()` 3,292 — the true remaining god-method).

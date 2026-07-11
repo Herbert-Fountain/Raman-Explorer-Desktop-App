@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.83: `_load_session` (interactive session-open entry) → method + 3 tests. CLUSTER COMPLETE.**
+  File dialog → worker read → main-thread apply. `_state` + `central` seams + `QFileDialog` in-method import.
+  `[body-identity PROVED]`; 1 call site rewired (the by-value File-menu registration). Not golden-covered → 3
+  mutation-proved tests (concurrency guard, happy path, cancel no-op). open() 2,301→2,269 (−32); subscripts 422
+  (flat). Suite 864→867; golden 31. **The `_load_session` cluster (9 closures, B2.75–B2.83) is complete; DUAL
+  REVIEW due.** open() is now 2,269 (from 7,279 at audit = 69% cut).
+
 - 2026-07-11 — **B2.82: `_apply_session` (main-thread session-restore ORCHESTRATOR) → method + 2 tests.**
   Surfaces warnings/skipped, calls the 11 `_restore_*` leaves in the documented order, commits the scratch.
   `_sio` in-method import; no `_state`. `[body-identity PROVED]`; 2 call sites rewired. 2 mutation-proved tests
