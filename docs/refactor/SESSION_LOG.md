@@ -3297,3 +3297,31 @@ golden 31. Science-adjacent → RESEARCH_NOTEBOOK entry.
   `napari_explorer.main()` (3,292 — the true remaining god-method) or `explore_window.open()`.
 - Unreviewed since the B2.75–B2.83 review: B2.84 (`_load_bf_async`), B2.85 (dead-code delete), B2.86/B2.87
   (`_acq_cell`/`_update_acq_estimate`). Fold into the next dual review at a cluster boundary.
+
+## 2026-07-11 — DUAL REVIEW of the B2.84–B2.87 batch (range `002830b..HEAD`) + test-coverage fix
+
+Two independent subagent personas reviewed the 4 increments. Both converge: **NO correctness defects** — all
+body-identical + correct (the 5 `_update_acq_estimate` promotions assigned before any synchronous read; the
+by-value `_state["_update_acq_estimate"]=` registration stores a bound method compatible with the zero-arg
+string-key retrievals; the `_load_fl_from_path` deletion safe with FL loading intact via `_load_fl_async` /
+`_apply_fl_loaded`; `_load_bf_async` correct + the dead-`threading` removal safe). Data-sci mutation-tested the
+`total_seconds` arg-order test (swap → RED) and confirmed the try/except-that-logs does NOT defeat the tests.
+
+**One real test-COVERAGE gap, both personas (senior-dev MAJOR conf-85, data-sci MINOR), FIXED this increment
+(test-only — `targeting_window.py` byte-identical to `e426106`):** `_update_acq_estimate`'s per-band table-fill
+loop was never exercised (the shared helper hard-codes `per_band=[]`), so the `acquisition_time.BandTime`
+field→display-column mapping (`n_cells`→Cells col 2, `n_spots`→Spots col 3) was unguarded — correct today, but a
+future column/field swap would pass silently. Also the sensitivity "current-row bold" branch and the
+`time_per_spot_s`/`sensitivity` arg orders were unpinned. FIX: added
+`test_update_acq_estimate_maps_band_fields_to_the_right_columns` (a real `per_band=[BandTime-like]`, asserts each
+field→column + row count + visibility flips; mutation-proved — swapping n_cells↔n_spots reddens),
+`test_update_acq_estimate_bolds_the_current_points_per_cell_row` (mutation-proved), and strengthened the
+whole-sample test to pin `time_per_spot_s(integ,accum)` + `sensitivity(cells,sweep,integ,accum)` (swap reddens)
+and `test_load_bf_async_starts_a_worker_read` to pin the worker fn calls `_read_bf_arrays(path)`.
+
+**Dispositioned, no action:** the dead-`threading` removal (NIT — already noted in the B2.84 commit); two older
+doc lines describing the pre-migration `_restore_fl`→`_load_fl_from_path` FL path (NIT — historical entries,
+superseded by the B2.85 notebook entry, not load-bearing).
+
+Test-only change → the golden cannot move (31-green at parent `e426106`, app source byte-identical); ran the
+full non-golden suite. Suite 876→878.

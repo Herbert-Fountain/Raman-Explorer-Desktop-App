@@ -1279,6 +1279,8 @@ def test_load_bf_async_starts_a_worker_read(_app, monkeypatch):
     targeting_window.TargetingWindow._load_bf_async(ns, "/x/bf.tif")
     assert ns._state.get("_bf_loading") is True, "marks a BF load in progress"
     assert run.called and ns._show_loading.called
+    run.call_args[0][0]()                                      # invoke the worker fn (dual-review binding gap)
+    ns._read_bf_arrays.assert_called_once_with("/x/bf.tif")    # it reads the exact path off the GUI thread
 
 
 def test_load_bf_async_on_done_applies_or_reports_an_error(_app, monkeypatch):
@@ -1327,7 +1329,8 @@ def test_update_acq_estimate_whole_sample_total_without_bands(_app, monkeypatch)
     ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
     targeting_window.TargetingWindow._update_acq_estimate(ns)
     _at.total_seconds.assert_called_once_with(50, 3, 2.0, 4)   # (total_cells, ppc, integ, accum) — order matters
-    assert _at.sensitivity.called, "the points/cell sensitivity table is always computed"
+    _at.time_per_spot_s.assert_called_once_with(2.0, 4)        # (integ, accum) — order pinned (dual-review gap)
+    _at.sensitivity.assert_called_once_with(50, [1, 2, 3, 5, 10], 2.0, 4)   # (total_cells, sweep, integ, accum)
 
 
 def test_update_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
@@ -1337,6 +1340,40 @@ def test_update_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
     targeting_window.TargetingWindow._update_acq_estimate(ns)
     _at.estimate.assert_called_once_with(bands, 3, 2.0, 4, npts_by_band=None)   # (bands, ppc, integ, accum)
     assert not _at.total_seconds.called, "the banded path uses estimate(), not the whole-sample total_seconds()"
+
+
+def test_update_acq_estimate_maps_band_fields_to_the_right_columns(_app, monkeypatch):
+    # Dual-review MAJOR: the per-band row-fill loop was untested (the shared helper hard-codes per_band=[]), so a
+    # future n_cells<->n_spots or column swap would pass silently. This pins the acquisition_time.BandTime field
+    # -> table column mapping directly.
+    from unittest.mock import MagicMock, call
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=[MagicMock()])
+    band = MagicMock(index=7, set_z_um=2.5, n_cells=40, n_spots=120, seconds=60.0)
+    _at.estimate.return_value = MagicMock(total_spots=120, total_seconds=60.0, per_band=[band])
+    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    tbl = ns._tbl_acq_bands
+    band_calls = [c for c in ns._acq_cell.call_args_list if c.args and c.args[0] is tbl]
+    assert call(tbl, 0, 0, "b7") in band_calls, "col 0 = band label"
+    assert call(tbl, 0, 1, "+2.5", right=True) in band_calls, "col 1 = set Z (µm), +.1f"
+    assert call(tbl, 0, 2, 40, right=True) in band_calls, "col 2 = n_cells (NOT n_spots)"
+    assert call(tbl, 0, 3, 120, right=True) in band_calls, "col 3 = n_spots (NOT n_cells)"
+    assert call(tbl, 0, 4, "60.0s", right=True) in band_calls, "col 4 = format_duration(seconds)"
+    tbl.setRowCount.assert_any_call(1)
+    tbl.setVisible.assert_called_with(True)
+    ns._lbl_acq_bands_note.setVisible.assert_called_with(False)
+
+
+def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeypatch):
+    # The sensitivity table bolds the row whose points/cell == the current spinner (_cur = _p == ppc); the shared
+    # helper's mocked sweep never equals ppc, so this case was unhit. Pin bold on the matching row only.
+    from unittest.mock import MagicMock, call
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
+    _at.sensitivity.return_value = [(2, 20.0), (3, 30.0)]   # ppc=3 matches the 2nd row
+    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    sens = ns._tbl_acq_sens
+    sens_calls = [c for c in ns._acq_cell.call_args_list if c.args and c.args[0] is sens]
+    assert call(sens, 0, 0, 2, bold=False, right=True) in sens_calls, "non-current row is not bold"
+    assert call(sens, 1, 0, 3, bold=True, right=True) in sens_calls, "the current points/cell row is bold"
 
 
 def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monkeypatch):

@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.84–B2.87 batch (`002830b..HEAD`, two personas).** Both converge: NO
+  correctness defects (all body-identical + correct; the `_load_fl_from_path` deletion + FL paths verified). One
+  real test-coverage gap fixed (test-only): `_update_acq_estimate`'s per-band table-fill loop was untested, so
+  the `acquisition_time` field→column mapping (n_cells→col2, n_spots→col3) was unguarded → added a
+  mutation-proved column-mapping test (swap reddens) + a sensitivity-bold test + pinned the
+  `time_per_spot_s`/`sensitivity` arg orders + the `_load_bf_async` worker-fn binding. `targeting_window.py`
+  byte-identical to parent → golden unaffected (31). Suite 876→878. Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.87: `_update_acq_estimate` (acquisition-time estimate orchestrator) → method + 3 tests.**
   Reads the acq spinners → the untouched `acquisition_time` arithmetic → fills the per-band/whole-sample/
   sensitivity tables. `_state` seam + 3 spinner rewrites + 5 NEW promotions. `[body-identity PROVED]`; 4 refs
