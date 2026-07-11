@@ -2098,8 +2098,10 @@ def test_resync_excl_syncs_the_checkbox_without_firing_its_signal(_app):
     ns._state = {"layer_display": {"excluded_cells": {"visible": False}}}
     targeting_window.TargetingWindow._resync_excl(ns)
     ns._chk_excl.setChecked.assert_called_once_with(False)   # matches the display-state flag
-    # signals blocked True around the setChecked, then unblocked — so the resync doesn't re-trigger _on_excl_vis
-    ns._chk_excl.blockSignals.assert_has_calls([call(True), call(False)])
+    # Pin the ORDERING (dual-review NIT): signals blocked -> setChecked -> unblocked, so the resync cannot re-fire
+    # _on_excl_vis. A mere presence assert (blockSignals called True+False) would survive moving setChecked OUTSIDE
+    # the block; asserting the full interleaved call sequence catches that reorder.
+    assert ns._chk_excl.mock_calls == [call.blockSignals(True), call.setChecked(False), call.blockSignals(False)]
 
 
 # --- _click_exclude: exclude the cell at a BF click (B2.125) -------------------------------------------

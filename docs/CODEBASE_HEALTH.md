@@ -341,6 +341,22 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.124–B2.125 batch (`d696de0..HEAD`, review workflow) — CORRECTNESS CLEAN; 1
+  confirmed ordering NIT FIXED.** Both personas confirmed. Data-scientist: B2.125 forwards the EXACT mapped (x, y)
+  to `_toggle_cell_exclusion` with no swap/offset/scaling (distinct 5.0/6.0 test coords catch a swap), double-clicks
+  are ignored (can't toggle the wrong cell), and the handler has no side effect beyond that method → the conversion
+  cannot alter which cell is excluded; B2.124 reads the visibility flag (not membership). Senior-dev: the
+  `self._chk_excl` promotion is assigned before any resyncer fires (`_ld_resyncers` iterated only by
+  `_resync_layer_panel` on restore); both call sites rewired. One confirmed NIT (is_real=true conf 90,
+  mutation-verified): `test_resync_excl` asserted the `blockSignals` True/False are PRESENT but not that `setChecked`
+  runs BETWEEN them — a reorder (setChecked before the block) would pass, yet that ordering is the load-bearing
+  invariant (block BEFORE setChecked so the resync can't re-fire `_on_excl_vis`). **FIXED** (test-only, source
+  byte-identical → golden unchanged): now asserts the full interleaved `ns._chk_excl.mock_calls == [blockSignals(True),
+  setChecked(False), blockSignals(False)]`; mutation-proved (reordering setChecked before the block now reddens). New
+  lesson variant: `assert_has_calls` on ONE child mock pins its order but not the interleaving with SIBLING calls —
+  use the PARENT mock's `mock_calls` for cross-method ordering. Suite 946 (1 test hardened); golden 31
+  (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.125: `_click_exclude` (exclude the cell at a BF click) → method + 2 tests.** The exclude
   click-mode dispatcher handler. Ignores double-clicks; a single click maps to view coords and calls
   `_toggle_cell_exclusion(x, y)` (excluding a cell drops its Raman from ALL analysis via the ingest choke-point →

@@ -4543,3 +4543,36 @@ Suite 944→946; golden 31.
 - open() 1,762 (75.8% below audit). Next: `_click_blank`, `_click_band` (twins of this), `_on_open_bf`,
   `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed:
   B2.124, B2.125 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.124–B2.125 batch (`d696de0..HEAD`) — CORRECTNESS CLEAN; 1 ordering NIT fixed
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree clean). senior-dev + data-scientist parallel,
+adversarial-verify gated. Script `scratchpad/review_b124_b125_batch.mjs`; 3 agents, 0 errors, ~287 s.
+
+**Correctness: CLEAN.**
+- **B2.125 exclusion-safety (data-scientist, load-bearing):** byte-identical except the `plot`→`self._plot` seam
+  (same ViewBox object @6066-67); forwards `float(_vp.x())` as x, `float(_vp.y())` as y to `_toggle_cell_exclusion`
+  in the CORRECT order with NO swap/offset/scaling (the distinct 5.0/6.0 test coords would break on a swap);
+  double-clicks are ignored BEFORE any toggle → a stray double can't toggle the wrong cell; the handler has no side
+  effect beyond that call, so the conversion cannot change which cell is excluded.
+- **B2.124** display-only: reads `["excluded_cells"]["visible"]` (the visibility flag, NOT any per-cell
+  excluded/excl_reason MEMBERSHIP field); the `self._chk_excl` promotion is assigned once @7552 before any resyncer
+  fires (`_ld_resyncers` is iterated only by `_resync_layer_panel` on restore); both call sites rewired.
+
+**1 confirmed ordering NIT (senior-dev, is_real=true conf 90, mutation-verified) — FIXED:** `test_resync_excl`
+asserted `blockSignals(True)`/`blockSignals(False)` are PRESENT (`assert_has_calls` on the blockSignals child mock)
++ `setChecked(False)`, but NOT that `setChecked` runs BETWEEN them. Because `assert_has_calls` on ONE child mock
+only orders THAT mock's calls (and `setChecked` is a SIBLING child mock), a reorder — `setChecked` before
+`blockSignals(True)` — stayed green. That ordering is the invariant the seam protects (block BEFORE setChecked, else
+Qt's `toggled` re-fires `_on_excl_vis` during the resync). **Fix (this increment, TEST-ONLY, source byte-identical →
+golden unchanged):** assert the full interleaved sequence on the PARENT widget mock:
+`ns._chk_excl.mock_calls == [call.blockSignals(True), call.setChecked(False), call.blockSignals(False)]`.
+Mutation-proved: reordering `setChecked` before the block now reddens (it survived the presence-only assert).
+
+**Lesson (new variant):** `assert_has_calls` on a single child mock pins THAT mock's call order but NOT the
+interleaving with SIBLING method calls on the same object — for cross-method ordering (block→set→unblock), assert
+the PARENT mock's `mock_calls`. See [[feedback_guards_check_bindings_not_values]].
+
+**Risks / left open:**
+- open() 1,762 (75.8% below audit). B2.124–B2.125 reviewed. Next: `_click_blank`, `_click_band`, `_on_open_bf`,
+  `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
