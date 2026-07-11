@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.73: `_mk_color_btn` (per-layer colour-picker button factory) → method + 2 tests.** Click
+  opens QColorDialog and writes the chosen RGB back into `layer_display[layer][field]`, then re-applies; nested
+  `_paint`/`_pick` kept nested. `_state` + `_ld_resyncers` + `central` seams (all already attrs). `[body-identity
+  PROVED]`; 5 call sites rewired. 2 mutation-proved Qt-level tests (write-back on pick; no-op on cancel).
+  open() 2,515→2,494 (**under 2,500**); subscripts 422 (flat). Suite 849→851; golden 31.
+
 - 2026-07-11 — **B2.72: `_read_bf_arrays` (Qt-free brightfield-read half) → method + 2 tests.** imread →
   float32 grayscale (RGB channel-mean in float32) → overview → 2/98-percentile contrast → dict; worker-safe.
   `numpy`+`skimage.io.imread` in-method; `[body-identity PROVED]`; 3 refs rewired incl. the by-value

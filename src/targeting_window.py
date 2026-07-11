@@ -5139,6 +5139,28 @@ class TargetingWindow:
                 "lo": lo, "hi": hi, "H": H_full, "W": W_full}
 
 
+    def _mk_color_btn(self, layer, field):
+        from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
+        from qtpy.QtGui import QColor as _QColor
+        btn = _QPB(); btn.setFixedWidth(28)
+
+        def _paint():
+            c = self._state["layer_display"][layer][field]
+            btn.setStyleSheet(
+                f"background-color: rgb({c[0]},{c[1]},{c[2]}); border:1px solid #555;")
+        _paint(); self._ld_resyncers.append(_paint)
+
+        def _pick():
+            c = self._state["layer_display"][layer][field]
+            col = _QCD.getColor(_QColor(c[0], c[1], c[2]), self._central, "Layer color")
+            if col.isValid():
+                self._state["layer_display"][layer][field] = [col.red(), col.green(),
+                                                         col.blue()]
+                _paint(); self._apply_layer_display()
+        btn.clicked.connect(_pick)
+        return btn
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7345,27 +7367,6 @@ class TargetingWindow:
         _ld_resyncers = []
         self._ld_resyncers = _ld_resyncers   # Phase-B: the SAME list the layer panel appends to (never rebound)
 
-        def _mk_color_btn(layer, field):
-            from qtpy.QtWidgets import QPushButton as _QPB, QColorDialog as _QCD
-            from qtpy.QtGui import QColor as _QColor
-            btn = _QPB(); btn.setFixedWidth(28)
-
-            def _paint():
-                c = _state["layer_display"][layer][field]
-                btn.setStyleSheet(
-                    f"background-color: rgb({c[0]},{c[1]},{c[2]}); border:1px solid #555;")
-            _paint(); _ld_resyncers.append(_paint)
-
-            def _pick():
-                c = _state["layer_display"][layer][field]
-                col = _QCD.getColor(_QColor(c[0], c[1], c[2]), central, "Layer color")
-                if col.isValid():
-                    _state["layer_display"][layer][field] = [col.red(), col.green(),
-                                                             col.blue()]
-                    _paint(); self._apply_layer_display()
-            btn.clicked.connect(_pick)
-            return btn
-
         def _ctl_lbl(text):
             """Fixed-width control label so the slider columns line up across rows."""
             _l = QLabel(text); _l.setFixedWidth(42)
@@ -7572,20 +7573,20 @@ class TargetingWindow:
         self._mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
                 [_ctl_lbl("op"), self._mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), self._mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
-                 _mk_color_btn("cell_outlines", "color")])
+                 self._mk_color_btn("cell_outlines", "color")])
         self._mk_row(_ld_l, "cell_centroids", "Centroids", None,
                 [_ctl_lbl("op"), self._mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
                  _ctl_lbl("size"), self._mk_slider("cell_centroids", "size", 1, 40, 1),
-                 _mk_color_btn("cell_centroids", "color")])
+                 self._mk_color_btn("cell_centroids", "color")])
         _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
         self._mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
                 [_ctl_lbl("op"), self._mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
                  _ctl_lbl("thick"), self._mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
-                 _mk_color_btn("nucleus_overlay", "color")])
+                 self._mk_color_btn("nucleus_overlay", "color")])
         self._mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
                 [_ctl_lbl("size"), self._mk_slider("raman_points", "size", 1, 40, 1),
-                 _mk_color_btn("raman_points", "color_nuclear"),
-                 _mk_color_btn("raman_points", "color_cytoplasm")])
+                 self._mk_color_btn("raman_points", "color_nuclear"),
+                 self._mk_color_btn("raman_points", "color_cytoplasm")])
         # Manual nucleus editing (sub-project C part 2): mirrors the cell editor.
         chk_nuc_edit = QCheckBox("Edit nuclei (click to select)")
         chk_nuc_edit.setToolTip(

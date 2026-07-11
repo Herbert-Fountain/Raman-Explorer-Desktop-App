@@ -2918,3 +2918,25 @@ deterministic tests (float32 channel-mean + 2/98 percentiles; 2D-cast + degenera
 **Risks / left open:**
 - open() 2,515, still not the longest (main 3,292). Next depgraph: `_mk_color_btn` (6.7), then `_on_compute_bands`
   (26 L) / `_update_acq_estimate` (77 L) / the big `_load_session` (213 L) & `_apply_session` (157 L) clusters.
+
+## 2026-07-11 — B2.73: `_mk_color_btn` (per-layer colour-picker button factory) → method + 2 tests
+
+**Landed:** depgraph-top (6.7). Builds a swatch button whose click opens `QColorDialog` and writes the chosen
+RGB back into `layer_display[layer][field]`, then re-applies the display; nests `_paint`/`_pick` (kept nested in
+the method). `_state` seam + `_ld_resyncers`→`self._ld_resyncers` + `central`→`self._central` (both already
+attrs = REWRITES). Qt imports already in-body. `[body-identity PROVED]`; **5 call sites rewired** (the 5 layer
+colour buttons). 2 mutation-proved Qt-level tests (`btn.click()` → picked colour written back + display
+re-applied; a cancelled/invalid dialog leaves the colour unchanged and does not re-apply). open() 2,515→2,494
+(**under 2,500**); subscripts 422 (flat — the 3 `_state["layer_display"]` reads stay counted as `self._state[`).
+Suite 849→851; golden 31.
+
+**Struggles / surprises:**
+- The `if col.isValid():` guard is inside the nested `_pick` (12-space indent, not 8) — the mutation anchor
+  missed at 16 then 8 spaces before landing at 12. Nested-closure depth matters for indent-sensitive anchors.
+
+**Risks / left open:**
+- open() 2,494, still not the longest (main 3,292). The remaining depgraph leaves thin out; next are the small
+  `_on_compute_bands` (26 L) / larger `_update_acq_estimate` (77 L) and then the big multi-closure clusters
+  `_load_session` (~193 L, 9 closures) / `_apply_session` (~157 L, 7 closures) / `_load_bf_async` (136 L).
+- B2.71/B2.72/B2.73 (band-highlight, BF-read, colour-btn) are unreviewed individual conversions — fold into the
+  next dual-review cluster.

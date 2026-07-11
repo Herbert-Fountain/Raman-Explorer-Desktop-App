@@ -956,3 +956,39 @@ def test_read_bf_arrays_casts_2d_and_widens_degenerate_contrast(_app, monkeypatc
     out = targeting_window.TargetingWindow._read_bf_arrays(ns, "g.tif")
     assert out["img"].dtype == np.float32, "a 2D input is still cast down to float32"
     assert out["hi"] == out["lo"] + 1.0, "a degenerate (flat) contrast range is widened by 1.0"
+
+
+# --- _mk_color_btn: per-layer colour-picker button factory (B2.73) ------------------------------------
+#
+# Builds a swatch button whose click opens QColorDialog and writes the chosen RGB back into
+# layer_display[layer][field], then re-applies the display. The golden renders the panel (creation + initial
+# paint) but never clicks the picker, so these pin the write-back and the cancel (invalid-colour) guard.
+
+def test_mk_color_btn_writes_picked_colour_back_to_layer_display(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    from qtpy.QtGui import QColor
+    ns = MagicMock()
+    ns._state = {"layer_display": {"cell_outlines": {"color": [10, 20, 30]}}}
+    ns._ld_resyncers = []; ns._central = None
+    monkeypatch.setattr(_QtW.QColorDialog, "getColor", lambda *a, **k: QColor(200, 100, 50))
+    btn = targeting_window.TargetingWindow._mk_color_btn(ns, "cell_outlines", "color")
+    ns._apply_layer_display.reset_mock()
+    btn.click()                                                # fires the nested _pick
+    assert ns._state["layer_display"]["cell_outlines"]["color"] == [200, 100, 50], "picked colour written back"
+    assert ns._apply_layer_display.called, "picking a colour re-applies the layer display"
+
+
+def test_mk_color_btn_ignores_a_cancelled_dialog(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    from qtpy.QtGui import QColor
+    ns = MagicMock()
+    ns._state = {"layer_display": {"raman_points": {"color_nuclear": [1, 2, 3]}}}
+    ns._ld_resyncers = []; ns._central = None
+    monkeypatch.setattr(_QtW.QColorDialog, "getColor", lambda *a, **k: QColor())   # invalid = user cancelled
+    btn = targeting_window.TargetingWindow._mk_color_btn(ns, "raman_points", "color_nuclear")
+    ns._apply_layer_display.reset_mock()
+    btn.click()
+    assert ns._state["layer_display"]["raman_points"]["color_nuclear"] == [1, 2, 3], "cancel leaves the colour unchanged"
+    assert not ns._apply_layer_display.called, "cancelling the dialog does not re-apply the display"
