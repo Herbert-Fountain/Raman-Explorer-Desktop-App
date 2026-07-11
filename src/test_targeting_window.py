@@ -1824,6 +1824,31 @@ def test_toggle_include_mode_off_resets_the_inprogress_polygon(_app):
     assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
 
 
+# --- _toggle_blank_mode: enter/leave place-blank click-mode (B2.113) ----------------------------------
+#
+# Twin of _toggle_exclude_mode (no polygon, so no OFF buffer-reset). ON sets _state["blank_pick_mode"] + unchecks
+# the exclude/region/include siblings; OFF just clears the flag. Pins the flag + the mutual-exclusion clears.
+
+def test_toggle_blank_mode_on_sets_flag_and_clears_sibling_modes(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._toggle_blank_mode(ns, True)
+    assert ns._state["blank_pick_mode"] is True
+    ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
+    ns._chk_region_mode.setChecked.assert_called_once_with(False)
+    ns._chk_include_mode.setChecked.assert_called_once_with(False)
+
+
+def test_toggle_blank_mode_off_clears_flag_without_touching_siblings(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._toggle_blank_mode(ns, False)
+    assert ns._state["blank_pick_mode"] is False
+    assert not ns._chk_exclude_mode.setChecked.called, "turning blank mode OFF must not touch the sibling modes"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

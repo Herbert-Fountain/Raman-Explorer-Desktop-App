@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.113: `_toggle_blank_mode` (enter/leave place-blank click-mode) → method + 2 tests.** Twin of
+  `_toggle_exclude_mode` (no polygon → no OFF buffer reset). ON sets `_state["blank_pick_mode"]` + unchecks the
+  exclude/region/include siblings; OFF just clears the flag. Pure rewrite (all 3 sibling checkboxes already attrs),
+  0 promotions. `[body-identity PROVED]`; 1 call site rewired (`chk_blank_mode.toggled.connect`). 2 tests, 2
+  mutations proved (invert `if on` → OFF test reddens; drop one sibling's `setChecked(False)` → ON test reddens).
+  open() 1,878→1,870 (−8); subscripts flat. Suite 925→927; golden 31.
+
 - 2026-07-11 — **B2.112: `_toggle_include_mode` (enter/leave include-region draw-mode) → method + 2 tests.** Twin of
   `_toggle_region_mode` for the INCLUDE gates. ON sets `_state["include_poly_mode"]` + unchecks exclude/region/blank
   siblings; OFF clears the flag + resets the half-drawn polygon + redraws. PURE REWRITE now (all 4 depgraph

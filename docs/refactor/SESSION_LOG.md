@@ -4114,3 +4114,21 @@ suite + full golden. open() 1,890→1,878 (−12); subscripts flat; MAX_FN_LINES
 **Risks / left open:**
 - open() 1,878 (74.2% below audit). Remaining mode toggles: `_toggle_blank_mode`, `_toggle_nuc_edit`,
   `_toggle_cell_edit` (pure rewrites); then `_acq_make_table`. Unreviewed: B2.112.
+
+## 2026-07-11 — B2.113: `_toggle_blank_mode` (enter/leave place-blank click-mode) → method + 2 tests
+
+**Landed:** the place-blank click-mode toggle (8 L), the twin of `_toggle_exclude_mode` (blank mode places points,
+draws no polygon → NO OFF buffer-reset branch). ON sets `_state["blank_pick_mode"] = bool(on)` + unchecks the
+exclude/region/include siblings; OFF just clears the flag. PURE REWRITE — all 3 sibling checkboxes are already
+attrs, 0 promotions; rewrite `_state`→`self._state` + the 3 sibling seams. `[body-identity PROVED]`; 1 call site
+rewired (`chk_blank_mode.toggled.connect`).
+
+**Tests:** 2 (ON flag + 3 siblings `setChecked(False)`; OFF flag cleared + siblings untouched), 2 mutations proved
+(invert `if on` → OFF test reddens; drop `self._chk_include_mode.setChecked(False)` → ON test reddens).
+
+**Verification calibration:** deterministic mode flag + UI mutual-exclusion → body-identity + full suite + full
+golden. open() 1,878→1,870 (−8); subscripts flat; MAX_FN_LINES unchanged. Suite 925→927; golden 31.
+
+**Risks / left open:**
+- open() 1,870 (74.3% below audit). Remaining mode toggles: `_toggle_nuc_edit`, `_toggle_cell_edit` (may have more
+  siblings — nuc/cell-edit are in the wider click-mode family); then `_acq_make_table`. Unreviewed: B2.112, B2.113.

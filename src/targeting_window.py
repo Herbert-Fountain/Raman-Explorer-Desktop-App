@@ -5816,6 +5816,15 @@ class TargetingWindow:
             self._region_inprog["verts"] = []
             self._redraw_region_inprog()
 
+    def _toggle_blank_mode(self, on):
+        self._state["blank_pick_mode"] = bool(on)
+        if on:
+            self._chk_exclude_mode.setChecked(False)
+            self._chk_region_mode.setChecked(False)
+            self._chk_include_mode.setChecked(False)
+            self._log("Place-blank ON — click empty spots to drop background "
+                 "points (orange squares); click a square to remove it.")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7081,15 +7090,7 @@ class TargetingWindow:
             "Raman targets (orange squares); clicking on a cell is rejected. Click "
             "a square to remove it. Stops at the Blanks count. Or use 'Auto-pick'.")
 
-        def _toggle_blank_mode(on):
-            _state["blank_pick_mode"] = bool(on)
-            if on:
-                chk_exclude_mode.setChecked(False)
-                chk_region_mode.setChecked(False)
-                chk_include_mode.setChecked(False)
-                self._log("Place-blank ON — click empty spots to drop background "
-                     "points (orange squares); click a square to remove it.")
-        chk_blank_mode.toggled.connect(_toggle_blank_mode)
+        chk_blank_mode.toggled.connect(self._toggle_blank_mode)
         grp_seg_layout.addWidget(chk_blank_mode)
         _blank_btn_row = QWidget()
         _blank_btn_h = QHBoxLayout(_blank_btn_row)
