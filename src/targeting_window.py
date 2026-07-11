@@ -5531,6 +5531,22 @@ class TargetingWindow:
             self._apply_scan_from_path(path)
 
 
+    def _on_scalebar_moved(self):
+        import scale_bar as _sb
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        _p = self._scalebar_roi.pos()
+        _sbst = self._state.setdefault("scale_bar", _sb.default_settings())
+        _sbst_pos = [float(_p.x()) * fac, float(_p.y()) * fac]
+        _sbst["pos"] = _sbst_pos
+        try:
+            _sbst["angle"] = float(self._scalebar_roi.angle())
+        except Exception:
+            _logger.debug("scale bar angle capture on move failed", exc_info=True)
+        try:
+            self._place_scalebar_text(float(self._scalebar_roi.size()[0]))
+        except Exception:
+            _logger.debug("scale bar label reposition on move failed", exc_info=True)
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7521,21 +7537,7 @@ class TargetingWindow:
         import scale_bar as _sb
         _state.setdefault("scale_bar", _sb.default_settings())
 
-        def _on_scalebar_moved():
-            fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            _p = _scalebar_roi.pos()
-            _sbst = _state.setdefault("scale_bar", _sb.default_settings())
-            _sbst_pos = [float(_p.x()) * fac, float(_p.y()) * fac]
-            _sbst["pos"] = _sbst_pos
-            try:
-                _sbst["angle"] = float(_scalebar_roi.angle())
-            except Exception:
-                _logger.debug("scale bar angle capture on move failed", exc_info=True)
-            try:
-                self._place_scalebar_text(float(_scalebar_roi.size()[0]))
-            except Exception:
-                _logger.debug("scale bar label reposition on move failed", exc_info=True)
-        _scalebar_roi.sigRegionChanged.connect(_on_scalebar_moved)
+        _scalebar_roi.sigRegionChanged.connect(self._on_scalebar_moved)
         pxsz_spin.valueChanged.connect(lambda *_a: self._refresh_scale_bar())
 
         from qtpy.QtWidgets import (QSpinBox as _QSpin_sb, QFormLayout as _QForm_sb)

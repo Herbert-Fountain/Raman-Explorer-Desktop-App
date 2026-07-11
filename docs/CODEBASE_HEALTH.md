@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.89: `_on_scalebar_moved` (scale-bar drag handler) → method + 1 test.** Stores the dragged
+  ROI position (× stitch overview_factor) + angle into `state["scale_bar"]`, repositions the label. `_state`
+  seam + `_scalebar_roi` rewrite + `_sb` in-method import. `[body-identity PROVED]`; 1 call site rewired. Golden
+  never drags the ROI → 1 mutation-proved test pins the overview-factor scaling. open() 2,135→2,121 (−14);
+  subscripts 420 (flat). Suite 880→881; golden 31.
+
 - 2026-07-11 — **B2.88: `_load_scan_file` (the "Load Raman scan file" dialog handler) → method + 2 tests.**
   Guards cells+point-list, then dialog → the golden-covered `_apply_scan_from_path`. `central`+`QFileDialog`
   seams; removed the dead `import os as _os`. `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved

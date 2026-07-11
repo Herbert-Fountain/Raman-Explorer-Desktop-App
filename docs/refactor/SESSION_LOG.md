@@ -3343,3 +3343,18 @@ Suite 878→880; golden 31.
   Once that tail clears, RETARGET the tool (`convert_closure.convert(..., path=…)` / `depgraph --file=…`) to
   `napari_explorer.main()` (3,292 — the true remaining god-method) and `explore_window.open()` (~1,938).
 - Unreviewed since the B2.84–B2.87 review: B2.88. Fold into the next dual review.
+
+## 2026-07-11 — B2.89: `_on_scalebar_moved` (scale-bar drag handler) → method + 1 test
+
+**Landed:** depgraph-top (14 L). On a scale-bar ROI drag, stores the new position (scaled by the stitch
+`overview_factor` to map to full-res coords) + angle into `state["scale_bar"]` and repositions the label.
+`_state` seam (`.get`/`.setdefault`, no `[`) + `_scalebar_roi`→`self.` (already attr) + `_sb`→in-method
+`import scale_bar as _sb`. `[body-identity PROVED]`; 1 call site rewired (the `sigRegionChanged.connect`
+by-value). The golden never DRAGS the ROI, so added 1 mutation-proved test pinning the overview-factor position
+scaling (dropping `* fac` reddens it). open() 2,135→2,121 (−14); subscripts 420 (flat). Suite 880→881; golden 31.
+
+**Risks / left open:**
+- open() 2,121. Remaining tail: `_toggle_err_circle`/`_toggle_laser_circle` (17-18 L), `_start_nuc_draw`,
+  `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, etc. — all small single-closure leaves. Then RETARGET to
+  `napari_explorer.main()` (3,292) / `explore_window.open()`.
+- Unreviewed: B2.88, B2.89. Fold into the next dual review.

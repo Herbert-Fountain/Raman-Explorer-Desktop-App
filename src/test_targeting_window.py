@@ -1382,6 +1382,26 @@ def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeyp
 # delegates to the golden-covered _apply_scan_from_path. The coverage golden exercises the happy path with cells
 # present; this pins the guard (its blind spot) and the delegation.
 
+# --- _on_scalebar_moved: scale-bar drag handler (B2.89) -----------------------------------------------
+#
+# On a scale-bar ROI drag, stores the new position (scaled by the stitch overview_factor so it maps to full-res
+# coords) + angle into state["scale_bar"] and repositions the label. The golden never drags the ROI, so this
+# pins the overview-factor position scaling.
+
+def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"stitch": {"overview_factor": 2}, "scale_bar": {"pos": [0, 0]}}
+    _pos = MagicMock(); _pos.x.return_value = 10.0; _pos.y.return_value = 20.0
+    ns._scalebar_roi.pos.return_value = _pos
+    ns._scalebar_roi.angle.return_value = 45.0
+    ns._scalebar_roi.size.return_value = [100.0, 0.0]
+    targeting_window.TargetingWindow._on_scalebar_moved(ns)
+    assert ns._state["scale_bar"]["pos"] == [20.0, 40.0], "ROI position is scaled by the stitch overview_factor"
+    assert ns._state["scale_bar"]["angle"] == 45.0
+    ns._place_scalebar_text.assert_called_once_with(100.0)
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
