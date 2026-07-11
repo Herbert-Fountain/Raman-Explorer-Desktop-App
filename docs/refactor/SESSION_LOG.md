@@ -3480,3 +3480,36 @@ open() 2,054→2,042 (−12); subscripts 420 (flat). Suite 889→891; golden 31.
 - open() 2,042 (72.0% below audit). Remaining small leaves: `_click_cell_edit` (2 closures), `_start_nuc_draw`,
   `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, `_click_nucleus_edit`, `_acq_make_table`, etc. Then
   RETARGET to `napari_explorer.main()` (3,292). Unreviewed: B2.92–B2.95.
+
+## 2026-07-11 — DUAL REVIEW of the B2.92–B2.95 batch (`2e6f36b..HEAD`) + 3 test-hardening NITs fixed
+
+**Reviewed** (two background personas): senior-dev (correctness/wiring) + data-scientist (data-integrity /
+acquisition safety). Range `2e6f36b..HEAD` = B2.92 `_on_delete_cell`, B2.93 `_select_band`, B2.94
+`_handle_band_click`, B2.95 `_on_load_fl`.
+
+**Both converge — NO correctness defects.**
+- **Seam soundness:** `self._state` (assigned once at `targeting_window.py:5711`) and `self._central` (once at
+  `:5720`) are never reassigned, so the closure→method rebinding introduces no divergence between the former
+  captured local and the attribute. All refs `self.`-qualified; dangling-globals guard green.
+- **`_on_delete_cell` data-integrity (both lenses):** `next(... int(c.get("id"))==_sel)` + `.remove(_tgt)` removes
+  exactly the id-matched cell, NOT by index. The only path reaching `.remove()` has `mosaic_cells` truthy, so
+  `_cells or []` returns the *same* list object — the state dict's list is mutated in place (drops the cell's
+  Raman from ALL analysis via ingest), not a detached copy. Empty/None short-circuit to early-return before any
+  mutation, so aliasing is never a silent no-op. Selection cleared + `_resync_after_cell_edit()` in original order.
+- **`_select_band`/`_handle_band_click` display-only:** touch only `_state["selected_band"]` + row-highlight/edge
+  redraw; `band_plan`/`band_cells`/`bands_exported` untouched. No acquisition data mutated.
+- **`_on_load_fl`:** BF guard + `_load_fl_async(path)` delegation byte-preserved; `central` == original.
+
+**3 test-hardening NITs fixed (this increment, TEST-ONLY):**
+1. `test_handle_band_click_highlights_the_clicked_band` now asserts `_band_index_at_pixel.assert_called_once_with(
+   10.0, 20.0)` — a MagicMock swallowed an (x,y)→(y,x) positional swap; mutation-proved RED (Actual (20.0, 10.0)).
+2. New `test_on_load_fl_noop_when_dialog_cancelled` — dialog returns `("","")` → no load; mutation-proved RED
+   against an inverted `if path:` guard (which would feed `""` to the FL loader).
+3. New `test_select_band_records_the_selection_and_redraws` — direct pin of the setter (int-coerces `"4"`→`4`) +
+   both cheap redraws; mutation-proved RED against dropping `int(band_idx)` (`'4' == 4`).
+
+**Verification calibration:** source byte-identical to the B2.95 commit (`git diff --quiet HEAD -- src/targeting_window.py`
+after restoring the mutation backup) → the golden render is provably unchanged, so the 7.5-min gui-golden is
+justifiably skipped; suite-only. Each of the 3 guards was mutation-proved to redden on the exact bug it guards
+(backup→mutate source→run the one test→restore). Suite 891→893 (+2 new tests; the coord-order pin was an added
+assertion to an existing test, not a new test); golden 31 (unchanged, by byte-identity argument).

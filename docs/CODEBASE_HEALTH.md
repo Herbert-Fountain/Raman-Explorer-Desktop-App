@@ -341,6 +341,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.92–B2.95 batch (`2e6f36b..HEAD`, two personas).** Both converge: NO
+  correctness defects. Senior-dev: all 4 conversions resolve (`self.`-seam + `central`→`self._central` never
+  reassigned), `_on_delete_cell` removes exactly the id-matched cell and mutates the *same* stored list object
+  (the `or []` detached case only occurs when `_tgt` is always None → early return, so aliasing is never a
+  silent no-op), call sites rewired. Data-scientist: display-only band select/highlight touch no
+  `band_plan`/`band_cells`/`bands_exported`; FL/delete data-integrity paths byte-preserved. Three test-hardening
+  NITs fixed (test-only, source byte-identical → golden 31 unaffected): (1) pin `_band_index_at_pixel` gets
+  `(x, y)` in order (a MagicMock swallowed a positional swap); (2) `_on_load_fl` cancel branch (`("","")` → no
+  load); (3) direct `_select_band` body test (int-coercion + both redraws) — all three mutation-proved to redden.
+  Suite 891→893 (+2 new tests; the coord-order pin was an added assertion, not a new test); golden 31. Synthesis
+  in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.95: `_on_load_fl` (the "Load FL" dialog handler) → method + 2 tests.** Guards on a
   brightfield, then dialog → `_load_fl_async`. `_state.get` + `central` seams; QFileDialog in-body.
   `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (no-BF guard; FL-load delegation).

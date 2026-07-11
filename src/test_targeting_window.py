@@ -1485,6 +1485,17 @@ def test_on_load_fl_starts_async_load_for_a_chosen_file(_app, monkeypatch):
     ns._load_fl_async.assert_called_once_with("/x/fl.tif")
 
 
+def test_on_load_fl_noop_when_dialog_cancelled(_app, monkeypatch):
+    # A cancelled file dialog returns an empty path -> no load starts (dual-review NIT: without this an inverted
+    # `if path:` guard would fire _load_fl_async("") on cancel, feeding the empty string to the FL loader).
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    ns = MagicMock(); ns._state = {"bf_img": "IMG"}
+    targeting_window.TargetingWindow._on_load_fl(ns)
+    assert not ns._load_fl_async.called, "cancelling the dialog starts no FL load"
+
+
 def test_handle_band_click_highlights_the_clicked_band(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
@@ -1492,6 +1503,9 @@ def test_handle_band_click_highlights_the_clicked_band(_app):
     ns._state = {"band_plan": {"band_cells": {3: ["c1"]}}}
     targeting_window.TargetingWindow._handle_band_click(ns, 10.0, 20.0)
     ns._select_band.assert_called_once_with(3)
+    # Pin the click coords are forwarded in (x, y) order (dual-review NIT: a MagicMock swallows a positional
+    # swap, so an (x, y)->(y, x) regression into _band_index_at_pixel would pass silently without this).
+    ns._band_index_at_pixel.assert_called_once_with(10.0, 20.0)
 
 
 def test_handle_band_click_noop_when_no_band_at_the_click(_app):
@@ -1501,6 +1515,19 @@ def test_handle_band_click_noop_when_no_band_at_the_click(_app):
     ns._state = {}
     targeting_window.TargetingWindow._handle_band_click(ns, 10.0, 20.0)
     assert not ns._select_band.called, "clicking outside a band highlights nothing"
+
+
+def test_select_band_records_the_selection_and_redraws(_app):
+    # Direct pin of _select_band's own body (dual-review NIT: it was only exercised via the mocked delegation in
+    # _handle_band_click). It records the (int-coerced) selected band in display state and does the two cheap
+    # redraws WITHOUT rebuilding the list or re-tinting the fill.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._select_band(ns, "4")   # str -> int coercion is part of the contract
+    assert ns._state["selected_band"] == 4
+    ns._apply_band_row_highlight.assert_called_once_with()
+    ns._update_band_sel_edge.assert_called_once_with()
 
 
 def test_on_delete_cell_removes_the_selected_cell(_app):
