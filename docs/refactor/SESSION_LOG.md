@@ -3513,3 +3513,28 @@ after restoring the mutation backup) → the golden render is provably unchanged
 justifiably skipped; suite-only. Each of the 3 guards was mutation-proved to redden on the exact bug it guards
 (backup→mutate source→run the one test→restore). Suite 891→893 (+2 new tests; the coord-order pin was an added
 assertion to an existing test, not a new test); golden 31 (unchanged, by byte-identity argument).
+
+## 2026-07-11 — B2.96: `_select_cell_at` (click-to-select a cell in edit mode) → method + 2 tests
+
+**Landed:** the leaf of the `_click_cell_edit` cluster (9 L). Picks the cell under the click (`self._pick_cell`),
+records its id (int-coerced) in `_state["cell_edit_selected"]`, redraws the selection overlay, and logs; an empty
+click clears the selection. Pure `_state` seam — 0 promotions: depgraph flagged `plot`/`_region_inprog` as
+promotions for the *cluster*, but this leaf touches neither, and both are already attrs (`self._plot` @5753,
+`self._region_inprog` @5987, same objects, mutate-in-place) for when the parent `_click_cell_edit` converts next.
+`[body-identity PROVED]`; 1 call site rewired (the `else` branch of the still-closure `_click_cell_edit`).
+
+**Data-integrity note:** `cell_edit_selected` is the id `_on_delete_cell` (B2.92) reads to decide what to delete,
+so the selection write is on the delete path. Pinned with 2 mutation-proved tests: records the int-coerced id
+(RED when `int()` dropped: `'7'==7`), and clears a stale selection on an empty click (RED when the miss-branch
+keeps the old value: `3 is None`).
+
+**Verification calibration:** source-changing but deterministic, no WITec-target write / science compute →
+body-identity PROVED + full suite + full golden (no worktree byte-proof needed). open() 2,042→2,032 (−10);
+subscripts flat; MAX_FN_LINES unchanged (main() still the longest fn, untouched). Suite 893→895; golden 31.
+
+**Risks / left open:**
+- open() 2,032. Next: `_click_cell_edit` itself (the parent, 11 L — `plot`→`self._plot`, `_region_inprog`→
+  `self._region_inprog`, `_state`, `_select_cell_at`→`self._select_cell_at`, all 4 REWRITES not promotions; it's
+  event-driven UI → behavioural test on the draw-active vs select branches). That closes the cluster → DUAL REVIEW.
+- Then the small leaves `_start_nuc_draw`, `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`,
+  `_click_nucleus_edit`, `_acq_make_table`, etc.; then RETARGET to `napari_explorer.main()` (3,294).

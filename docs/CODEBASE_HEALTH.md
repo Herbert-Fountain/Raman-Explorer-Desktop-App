@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.96: `_select_cell_at` (click-to-select a cell in edit mode) → method + 2 tests.** Leaf of the
+  `_click_cell_edit` cluster. Records the picked cell's id (int-coerced) in `_state["cell_edit_selected"]` — which
+  `_on_delete_cell` reads — then redraws the selection overlay; no cell → clears the selection. Pure `_state` seam,
+  0 promotions (touches neither `plot` nor `_region_inprog`). `[body-identity PROVED]`; 1 call site rewired (inside
+  the still-closure `_click_cell_edit`). Data-integrity relevant → 2 mutation-proved tests (records the int-coerced
+  id; clears a stale selection on an empty click). open() 2,042→2,032 (−10); subscripts flat. Suite 893→895; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.92–B2.95 batch (`2e6f36b..HEAD`, two personas).** Both converge: NO
   correctness defects. Senior-dev: all 4 conversions resolve (`self.`-seam + `central`→`self._central` never
   reassigned), `_on_delete_cell` removes exactly the id-matched cell and mutates the *same* stored list object

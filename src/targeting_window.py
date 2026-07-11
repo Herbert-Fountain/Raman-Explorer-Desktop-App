@@ -5634,6 +5634,17 @@ class TargetingWindow:
         self._load_fl_async(path)
 
 
+    def _select_cell_at(self, x, y):
+        _c = self._pick_cell(x, y)
+        self._state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
+        self._draw_cell_selection()
+        if _c:
+            self._log(f"Selected cell {_c['id']} "
+                 f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
+        else:
+            self._log("No cell there — click inside a cell to select it.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7251,7 +7262,7 @@ class TargetingWindow:
                     _region_inprog["verts"].append([_cxe, _cye])
                     self._redraw_region_inprog()
             else:
-                _select_cell_at(_cxe, _cye)
+                self._select_cell_at(_cxe, _cye)
 
         def _click_nucleus_edit(event):
             _vpn = plot.plotItem.vb.mapSceneToView(event.scenePos())
@@ -7467,16 +7478,6 @@ class TargetingWindow:
 
         # --- Manual cell editing (sub-project B) ------------------------------
         import cell_edit as _ce
-
-        def _select_cell_at(x, y):
-            _c = self._pick_cell(x, y)
-            _state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
-            self._draw_cell_selection()
-            if _c:
-                self._log(f"Selected cell {_c['id']} "
-                     f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
-            else:
-                self._log("No cell there — click inside a cell to select it.")
 
         def _start_cell_draw(purpose):
             if purpose == "redraw" and _state.get("cell_edit_selected") is None:

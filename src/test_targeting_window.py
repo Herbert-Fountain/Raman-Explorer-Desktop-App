@@ -1551,6 +1551,33 @@ def test_on_delete_cell_requires_a_selection(_app):
     assert not ns._resync_after_cell_edit.called
 
 
+# --- _select_cell_at: click-to-select a cell in edit mode (B2.96) -------------------------------------
+#
+# Records the clicked cell's id in _state["cell_edit_selected"] (which _on_delete_cell then reads to decide what
+# to delete) and redraws the selection overlay. Data-integrity relevant -> pin the id write (incl. int-coercion)
+# and the clear-on-miss branch.
+
+def test_select_cell_at_records_the_picked_cell_id(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._pick_cell.return_value = {"id": "7"}   # str id -> int coercion is part of the contract
+    ns._state = {}
+    targeting_window.TargetingWindow._select_cell_at(ns, 12.0, 34.0)
+    ns._pick_cell.assert_called_once_with(12.0, 34.0)
+    assert ns._state["cell_edit_selected"] == 7, "the picked cell's id (int-coerced) is recorded as selected"
+    assert ns._draw_cell_selection.called, "the selection overlay is redrawn"
+
+
+def test_select_cell_at_clears_selection_when_no_cell(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._pick_cell.return_value = None          # clicked empty space
+    ns._state = {"cell_edit_selected": 3}      # a stale prior selection
+    targeting_window.TargetingWindow._select_cell_at(ns, 0.0, 0.0)
+    assert ns._state["cell_edit_selected"] is None, "clicking empty space clears the selection"
+    assert ns._draw_cell_selection.called, "the overlay is redrawn to drop the old highlight"
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
