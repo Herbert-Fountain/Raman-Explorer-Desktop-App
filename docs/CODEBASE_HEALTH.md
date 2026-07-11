@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.72: `_read_bf_arrays` (Qt-free brightfield-read half) → method + 2 tests.** imread →
+  float32 grayscale (RGB channel-mean in float32) → overview → 2/98-percentile contrast → dict; worker-safe.
+  `numpy`+`skimage.io.imread` in-method; `[body-identity PROVED]`; 3 refs rewired incl. the by-value
+  `read_bf_arrays=` hand-off. 2 mutation-proved deterministic tests (float32 mean + percentiles; 2D-cast +
+  degenerate widen). open() 2,536→2,515; subscripts 422 (flat). Suite 847→849; golden 31. RESEARCH_NOTEBOOK
+  entry added (science-adjacent: the float32 BF image is the segmentation input).
+
 - 2026-07-11 — **B2.71: `_apply_band_row_highlight` (instant selected-band row tint) → method + 2 tests.**
   Pure display: restyles only the row whose `band.index == selected_band`, no list rebuild. `_state` seam +
   `band_list`→`self._band_list` rewrite (already an attr). `[body-identity PROVED]`; 1 call site rewired. 2

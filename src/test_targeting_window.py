@@ -917,3 +917,42 @@ def test_apply_band_row_highlight_noop_without_a_band_plan(_app):
     ns._state = {"selected_band": 1, "band_plan": None}
     targeting_window.TargetingWindow._apply_band_row_highlight(ns)
     assert not ns._band_list.itemWidget.called, "with no band plan, no row is restyled"
+
+
+# --- _read_bf_arrays: heavy Qt-free half of a brightfield load (B2.72) --------------------------------
+#
+# Science-adjacent: produces the float32 grayscale that feeds segmentation and the 2/98 percentile display
+# contrast. Deterministic (only the DOWNSTREAM Cellpose/aiSEGcell is not), so it is directly testable. These
+# pin the RGB->float32 channel-mean, the 2D->float32 cast, the exact percentile contrast, and the degenerate
+# (flat-overview) hi<=lo widening. imread is patched on skimage.io (the method imports it in-method).
+
+def test_read_bf_arrays_makes_float32_grayscale_and_percentile_contrast(_app, monkeypatch):
+    import numpy as np
+    from unittest.mock import MagicMock
+    import skimage.io as _skio
+    rgb = np.zeros((4, 4, 3), dtype=np.uint8)
+    rgb[..., 0] = 30; rgb[..., 1] = 60; rgb[..., 2] = 90        # channel mean = 60
+    monkeypatch.setattr(_skio, "imread", lambda _p: rgb)
+    ns = MagicMock()
+    ov = np.array([[0.0, 100.0], [50.0, 200.0]], dtype=np.float32)
+    ns._make_overview = lambda img: (ov, 2, 4, 4)
+    out = targeting_window.TargetingWindow._read_bf_arrays(ns, "fake.tif")
+    assert out["img"].dtype == np.float32, "grayscale is accumulated in float32, not float64"
+    assert np.allclose(out["img"], 60.0), "RGB is reduced by channel mean"
+    assert out["lo"] == float(np.percentile(ov, 2.0)), "low contrast = 2nd percentile of the overview"
+    assert out["hi"] == float(np.percentile(ov, 98.0)), "high contrast = 98th percentile of the overview"
+    assert out["H"] == 4 and out["W"] == 4 and out["ds"] == 2 and out["path"] == "fake.tif"
+
+
+def test_read_bf_arrays_casts_2d_and_widens_degenerate_contrast(_app, monkeypatch):
+    import numpy as np
+    from unittest.mock import MagicMock
+    import skimage.io as _skio
+    gray = np.full((4, 4), 7.0, dtype=np.float64)              # already 2D, non-float32
+    monkeypatch.setattr(_skio, "imread", lambda _p: gray)
+    ns = MagicMock()
+    ov = np.full((2, 2), 5.0, dtype=np.float32)                # flat overview -> hi <= lo
+    ns._make_overview = lambda img: (ov, 1, 4, 4)
+    out = targeting_window.TargetingWindow._read_bf_arrays(ns, "g.tif")
+    assert out["img"].dtype == np.float32, "a 2D input is still cast down to float32"
+    assert out["hi"] == out["lo"] + 1.0, "a degenerate (flat) contrast range is widened by 1.0"

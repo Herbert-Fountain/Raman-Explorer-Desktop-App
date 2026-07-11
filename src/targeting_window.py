@@ -5115,6 +5115,30 @@ class TargetingWindow:
             _w.setStyleSheet("#bandrow { background: #cfe0ff; }" if _on else "")
 
 
+    def _read_bf_arrays(self, path):
+        """Heavy, Qt-free half of a BF load: read the file, make a float32
+        grayscale, build the display overview, and compute percentile
+        contrast. Returns a dict. Safe to run on a worker thread."""
+        import numpy as _np
+        from skimage.io import imread as _imread
+        path = str(path)
+        img = _imread(path)
+        if img.ndim == 3:
+            # Accumulate the channel mean directly in float32 (not numpy's
+            # default float64) — on an ~800 Mpx RGB mosaic that halves a
+            # multi-GB transient with no meaningful precision loss.
+            img = img.mean(axis=-1, dtype=_np.float32)
+        else:
+            img = img.astype(_np.float32)
+        ov, ds, H_full, W_full = self._make_overview(img)
+        lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
+        hi = float(_np.percentile(ov, 98.0))
+        if hi <= lo:
+            hi = lo + 1.0
+        return {"path": path, "img": img, "ov": ov, "ds": ds,
+                "lo": lo, "hi": hi, "H": H_full, "W": W_full}
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6872,27 +6896,6 @@ class TargetingWindow:
 
         # ---- Loading indicator (busy dialog) --------------------------------
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
-        def _read_bf_arrays(path):
-            """Heavy, Qt-free half of a BF load: read the file, make a float32
-            grayscale, build the display overview, and compute percentile
-            contrast. Returns a dict. Safe to run on a worker thread."""
-            path = str(path)
-            img = _imread(path)
-            if img.ndim == 3:
-                # Accumulate the channel mean directly in float32 (not numpy's
-                # default float64) — on an ~800 Mpx RGB mosaic that halves a
-                # multi-GB transient with no meaningful precision loss.
-                img = img.mean(axis=-1, dtype=_np.float32)
-            else:
-                img = img.astype(_np.float32)
-            ov, ds, H_full, W_full = self._make_overview(img)
-            lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
-            hi = float(_np.percentile(ov, 98.0))
-            if hi <= lo:
-                hi = lo + 1.0
-            return {"path": path, "img": img, "ov": ov, "ds": ds,
-                    "lo": lo, "hi": hi, "H": H_full, "W": W_full}
-
         def _apply_bf_loaded(res):
             """Main-thread half of a BF load: push the arrays into the viewer and
             reset all dependent UI/state. MUST run on the GUI thread."""
@@ -6978,7 +6981,7 @@ class TargetingWindow:
             """Synchronous BF load — used by session restore / programmatic
             callers that must have the image in place before continuing."""
             try:
-                res = _read_bf_arrays(path)
+                res = self._read_bf_arrays(path)
             except Exception as exc:
                 self._log(f"ERROR loading BF: {exc}", color="red")
                 return
@@ -7014,7 +7017,7 @@ class TargetingWindow:
             # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
             import qt_worker as _qw
             _state["_bf_load_sig"] = _qw.run_in_thread(
-                lambda: _read_bf_arrays(path), _on_done, name="bf-load")
+                lambda: self._read_bf_arrays(path), _on_done, name="bf-load")
 
         # Patch drop handler now that the loaders are defined
         central._on_drop = _load_bf_async
@@ -7194,7 +7197,7 @@ class TargetingWindow:
         def _read_session(path):
             """Thin delegator to session_io.read_session (roadmap E6)."""
             return _sio.read_session(
-                path, read_bf_arrays=_read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
+                path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
                 exclusions_log_path=_exclusions_log_path, results_embcache_path=_results_embcache_path)
         def _restore_bf(bundle, manifest, names, path):
             # 1. BF (resets corners + view + invalidates FL, like a fresh load).

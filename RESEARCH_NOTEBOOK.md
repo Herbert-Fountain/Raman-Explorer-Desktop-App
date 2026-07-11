@@ -13,6 +13,37 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — The brightfield-read half of a BF load became a method + gained tests (B2.72)
+
+**Motivation / what.** Continuing the `open()` decomposition, the Qt-free heavy half of a brightfield load,
+`_read_bf_arrays(path)`, was lifted out of `open()` into a `TargetingWindow` method. It reads the BF file,
+reduces it to a single-channel float32 image, builds the display overview, and computes the 2/98-percentile
+display contrast — returning a plain dict, so it is safe to run on the BF-load worker thread.
+
+**Methodological note (quantitative data).** The BF image `_read_bf_arrays` produces is the segmentation input,
+so its numerics matter. Two decisions are preserved byte-for-byte by this conversion: (1) an RGB mosaic is
+reduced to grayscale by the **channel mean accumulated directly in float32** (`img.mean(axis=-1,
+dtype=np.float32)`), and a non-float32 single-channel image is cast to float32 — a deliberate memory choice
+(on an ~800 Mpx RGB mosaic this halves a multi-GB transient) with no meaningful precision loss for an 8/16-bit
+microscope image; (2) the display contrast is the **2nd and 98th percentiles of the downsampled overview** (not
+the full image — faster and representative), with a degenerate flat-overview range (`hi <= lo`) widened by
+`+1.0` to avoid a zero-width window. The conversion changes none of this: the only edits are adding `self`,
+moving `numpy` and `skimage.io.imread` to in-method imports, and rewiring the three references (two calls plus
+the by-value `read_bf_arrays=` hand-off to the async loader, now `self._read_bf_arrays`, symmetric with the
+already-converted `self._read_fl_arrays`).
+
+**Verification.** The conversion emitted `[body-identity PROVED]` (3 references rewired). Because this half is
+deterministic (only the *downstream* Cellpose/aiSEGcell segmentation is not), I tested it directly rather than
+relying on a render: two mock-self tests with `skimage.io.imread` patched pin the RGB→float32 channel-mean and
+its dtype, the 2D→float32 cast, the exact 2/98 percentile contrast, and the degenerate-range `+1.0` widening.
+Both were mutation-proved — switching the mean to float64 reddens the dtype test, and widening by `2.0` instead
+of `1.0` reddens the degenerate-contrast test (the widen line recurs in the FL/overview readers, so the mutation
+was line-targeted to this method). `open()` dropped 2,536 → 2,515 lines; `_state[`/`art[` subscripts held at
+422; dangling-globals and self-attrs-exist guards pass. Full non-golden suite 849 passed; full GUI golden 31
+passed.
+
+---
+
 ## 2026-07-10 — The automatic blank-picking became methods + gained tests (B2.66)
 
 **Motivation / what.** Continuing the blanks work, the two-closure auto-pick cluster was lifted out of `open()`

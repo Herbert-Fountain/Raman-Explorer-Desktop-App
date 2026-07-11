@@ -2895,3 +2895,26 @@ a band plan). open() 2,553→2,536; subscripts 422 (flat). Suite 845→847; gold
   (6.7), then larger clusters (`_load_session` 213 L / `_apply_session` 157 L / `_load_bf_async` 136 L).
 - The sticky-exclusion data-integrity finding from the B2.64–B2.70 review remains FLAGGED to Herb
   (task_68617e91) — do not auto-fix; awaiting his semantics.
+
+## 2026-07-11 — B2.72: `_read_bf_arrays` (Qt-free brightfield-read half) → method + 2 tests
+
+**Landed:** depgraph-top (6.7, 2 in-method imports `_np`+`_imread`). The worker-thread-safe half of a BF load:
+imread → float32 grayscale (RGB channel-mean accumulated in float32) → overview → 2/98-percentile contrast →
+dict. No `_state` at all; `numpy`+`skimage.io.imread` → in-method imports; `self._make_overview` already a
+method. `[body-identity PROVED]`; **3 references rewired incl. the by-value `read_bf_arrays=` hand-off** to the
+async loader (now `self._read_bf_arrays`, symmetric with `self._read_fl_arrays`). 2 mutation-proved
+deterministic tests (float32 channel-mean + 2/98 percentiles; 2D-cast + degenerate `+1.0` widen). open()
+2,536→2,515; subscripts 422 (flat). Suite 847→849; golden 31. Science-adjacent → RESEARCH_NOTEBOOK entry added.
+
+**Struggles / surprises:**
+- The `if hi <= lo: hi = lo + 1.0` contrast-widen line recurs in **3** BF/FL/overview readers (the cross-cluster
+  shared-line hazard) — the 2-line string anchor matched 3×, so mutation B was line-targeted (5137) to this
+  method. Lesson reaffirmed: [[feedback_guards_check_bindings_not_values]] — when the pattern recurs, anchor by
+  line, not string.
+- Gate-run contention lesson: running the full non-golden suite AND the golden in PARALLEL earlier (B2.71) made
+  both ~3× slower (each holds the full ~3.4 GB Qt/torch app) and buffered output for the whole run. Run the two
+  gates SEQUENTIALLY, not in parallel.
+
+**Risks / left open:**
+- open() 2,515, still not the longest (main 3,292). Next depgraph: `_mk_color_btn` (6.7), then `_on_compute_bands`
+  (26 L) / `_update_acq_estimate` (77 L) / the big `_load_session` (213 L) & `_apply_session` (157 L) clusters.
