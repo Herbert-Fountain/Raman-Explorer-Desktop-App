@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.128: `_click_region_poly` (draw the exclude-region polygon) → method + 2 tests.** Polygon draw
+  click handler: double-click COMMITS the polygon (`_commit_region_polygon`, which re-gates cells → data-integrity);
+  a single click appends `[x, y]` to `self._region_inprog["verts"]` + redraws. All-rewrites (`plot`→`self._plot`,
+  `_region_inprog`→`self._region_inprog` both already attrs), 0 promotions. `[body-identity PROVED]`; 1 by-value call
+  site rewired (the `.register("region_poly", …)` dispatcher entry). 2 tests (commit-on-double; append-vertex-on-
+  single), 2 mutations proved (invert double → both redden; swap x/y in the append → single-click test reddens).
+  open() 1,750→1,742 (−8); subscripts flat. Suite 950→952; golden 31. (6 of 7 dispatcher handlers now converted;
+  `_click_include_poly` remains.)
+
 - 2026-07-11 — **DUAL REVIEW of the B2.126–B2.127 batch (`2578a56..HEAD`, review workflow) — CLEAN, no fixes.** Both
   personas confirmed the two `_click_exclude` twins byte-identical to their closures (the `plot`→`self._plot` seam
   is an IDENTITY — `plot = PlotWidget(); self._plot = plot` bind the same object), calling the CORRECT non-swapped

@@ -4644,3 +4644,26 @@ but out of scope for a body-identity conversion review.
 **Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.126–B2.127 reviewed
 clean. Next: `_click_region_poly`/`_click_include_poly` (polygon draw handlers — richer bodies), `_on_open_bf`,
 `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.128: `_click_region_poly` (draw the exclude-region polygon) → method + 2 tests
+
+**Landed:** the region-polygon draw click handler (7 L). Maps the scene pos to view coords via `self._plot`, then:
+double-click → `self._commit_region_polygon(x, y)` (finishes the polygon, which re-gates cells → data-integrity);
+single click → append `[x, y]` to `self._region_inprog["verts"]` + `self._redraw_region_inprog()`. All-rewrites
+(`plot`→`self._plot`, `_region_inprog`→`self._region_inprog` both already attrs), 0 promotions, no `_state`.
+`[body-identity PROVED]`; 1 by-value call site rewired (the `.register("region_poly", …, self._click_region_poly)`
+dispatcher entry).
+
+**Tests:** 2 — commit-on-double-click (`_commit_region_polygon(5.0, 6.0)`, no vertex appended) and
+append-vertex-on-single-click (`_region_inprog["verts"] == [[5.0, 6.0]]` + redraw). 2 mutations proved: inverting
+`if event.double()` makes a single click commit and a double append (both tests redden); swapping x/y in the append
+→ the single-click test's `[[5.0, 6.0]]` assert reddens.
+
+**Verification calibration:** deterministic draw routing (the actual commit re-gating is in the already-tested
+`_commit_region_polygon`), no science computed here → body-identity + full suite + full golden. open() 1,750→1,742
+(−8); subscripts flat; MAX_FN_LINES unchanged. Suite 950→952; golden 31.
+
+**Risks / left open:**
+- open() 1,742 (76.1% below audit). Next: `_click_include_poly` (the last dispatcher handler, twin of this),
+  `_on_open_bf`, `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
+  Unreviewed: B2.128.

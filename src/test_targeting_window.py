@@ -2156,6 +2156,26 @@ def test_click_band_ignores_double_clicks(_app):
     assert not ns._handle_band_click.called, "a double-click does not route to the band handler"
 
 
+# --- _click_region_poly: draw the exclude-region polygon (B2.128) --------------------------------------
+#
+# Polygon draw click handler: double-click COMMITS the polygon (re-gates cells -> data integrity); a single click
+# appends a vertex to the in-progress buffer + redraws. Pins both branches.
+
+def test_click_region_poly_commits_the_polygon_on_double_click(_app):
+    ns = _mk_click_ns(cell_draw_active=False)   # _plot maps every click to (5.0, 6.0); _region_inprog {"verts": []}
+    targeting_window.TargetingWindow._click_region_poly(ns, _mk_click_event(double=True))
+    ns._commit_region_polygon.assert_called_once_with(5.0, 6.0)
+    assert ns._region_inprog["verts"] == [], "a double-click commits, it does not append a vertex"
+
+
+def test_click_region_poly_appends_a_vertex_on_single_click(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_region_poly(ns, _mk_click_event(double=False))
+    assert ns._region_inprog["verts"] == [[5.0, 6.0]], "a single click extends the in-progress polygon"
+    assert ns._redraw_region_inprog.called
+    assert not ns._commit_region_polygon.called, "a single click does not commit the polygon"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),
