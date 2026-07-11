@@ -3559,3 +3559,32 @@ full suite + full golden. open() 2,032→2,020 (−12); subscripts flat; MAX_FN_
 Suite 895→898; golden 31.
 
 **Cluster complete → STEP-6 DUAL REVIEW of the `_click_cell_edit` cluster (B2.96 + B2.97) is next.**
+
+## 2026-07-11 — DUAL REVIEW of the `_click_cell_edit` cluster (B2.96 + B2.97, `bb0ff56..HEAD`) — CLEAN
+
+**Method (Ultracode):** ran the review as a background WORKFLOW rather than two loose subagents — two personas
+(senior-dev correctness/wiring; data-scientist data-integrity) reviewed in parallel, with an adversarial-refute
+stage that fires on ANY finding (default is_real=false, ≥70 confidence to confirm). Both personas returned ZERO
+findings, so the verify stage had nothing to check. Script:
+`scratchpad/review_click_cell_edit_cluster.mjs`; 2 agents, 0 errors, ~173 s, 117k subagent tokens.
+
+**Both personas converge — NO defects.** Independently verified against the actual code:
+- **Seams sound & never reassigned.** `self._state` (@5735), `self._plot` (@5777), `self._region_inprog` (@6011)
+  are each assigned exactly once inside open(), all BEFORE the dispatcher registers (@7315) and before any Qt
+  click event can fire; none is ever rebound (`plot` bound once @5776; `_region_inprog` bound once @6010, every
+  later use mutates the dict in place). So the method's `self._region_inprog["verts"].append(...)` shares the exact
+  same buffer as the sibling polygon closures — object identity preserved.
+- **By-value rewire correct.** `.register("cell_edit", …, self._click_cell_edit)` captures the bound method at
+  registration; dispatch calls `handler(event)` positionally (canvas_click.py:46), matching the signature; the
+  predicate lambda still closes over the same `_state`.
+- **Delete-critical path preserved.** `_select_cell_at` writes the picked cell's int-coerced id to
+  `self._state["cell_edit_selected"]` (@5639), exactly what `_on_delete_cell` reads (@5589); an empty click writes
+  None so no stale id can leak into a later delete; nothing here perturbs the WITec point list, FL readouts, gates,
+  or band plan.
+- **Tests adequately pinned, not tautological.** The 5 new tests catch a dropped int-coercion ("7" vs 7), a missing
+  clear-on-miss (3 vs None), all three routing branches, and an x/y swap (mapped 5.0/6.0 vs input 12.0/34.0).
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. The `_click_cell_edit`
+cluster is CLOSED and reviewed. Next: the small open() leaves (`_start_nuc_draw`, `_on_plot_mouse_clicked`,
+`_on_toggle_test_defaults`, `_click_nucleus_edit`, `_acq_make_table`, `_toggle_include_mode`, …), then RETARGET to
+`napari_explorer.main()` (3,294).

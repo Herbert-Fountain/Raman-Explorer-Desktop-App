@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the `_click_cell_edit` cluster (B2.96 + B2.97, `bb0ff56..HEAD`) — CLEAN, no fixes.**
+  Ran as a review WORKFLOW: two personas (senior-dev + data-scientist) in parallel, each with an adversarial-verify
+  stage gated behind any finding. Both returned ZERO findings, so nothing to refute. Independently confirmed: all
+  three seams (`self._state` @5735, `self._plot` @5777, `self._region_inprog` @6011) are assigned exactly once
+  inside open() before the dispatcher registers and before any Qt click can fire, and never reassigned — so the
+  method's `self._region_inprog["verts"].append(...)` mutates the same shared buffer the sibling polygon handlers
+  read; the by-value `.register("cell_edit", …, self._click_cell_edit)` rewire matches the positional
+  `handler(event)` dispatch (canvas_click.py:46); the delete-critical write path is preserved (int-coerced id;
+  empty click → None, no stale-id leak into `_on_delete_cell`; no WITec/FL/gate/band-plan perturbation); the 5 new
+  tests are adequately pinned. Docs-only increment. Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.97: `_click_cell_edit` (route a BF click in cell-edit mode) → method + 3 tests. CLOSES the
   `_click_cell_edit` cluster.** The canvas-dispatcher handler for cell-edit mode: maps the scene click to view
   coords via `self._plot`, then routes — drawing + double-click → `_commit_cell_draw`; drawing + single → append a
