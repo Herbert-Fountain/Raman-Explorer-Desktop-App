@@ -5040,6 +5040,26 @@ class TargetingWindow:
              f"({x_pix:.1f}, {y_pix:.1f})")
 
 
+    def _select_nucleus_at(self, x, y):
+        import nucleus_edit as _nue
+        _nm = self._state.get("nucleus_mask")
+        if _nm is None:
+            self._state["nucleus_sel_mask"] = None
+            self._draw_nuc_selection()
+            self._log("No nuclei yet — segment or Draw new first.")
+            return
+        _comp = _nue.component_at(_nm, x, y)
+        if _comp.any():
+            self._state["nucleus_sel_mask"] = _comp
+            self._draw_nuc_selection()
+            self._log("Selected a nucleus. Redraw or Delete it "
+                 "(a single click never deletes).")
+        else:
+            self._state["nucleus_sel_mask"] = None
+            self._draw_nuc_selection()
+            self._log("No nucleus there — click on a nucleus to select it.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7022,7 +7042,7 @@ class TargetingWindow:
                     _region_inprog["verts"].append([_nxe, _nye])
                     self._redraw_region_inprog()
             else:
-                _select_nucleus_at(_nxe, _nye)
+                self._select_nucleus_at(_nxe, _nye)
 
         def _click_region_poly(event):
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
@@ -7394,24 +7414,6 @@ class TargetingWindow:
 
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
-
-        def _select_nucleus_at(x, y):
-            _nm = _state.get("nucleus_mask")
-            if _nm is None:
-                _state["nucleus_sel_mask"] = None
-                self._draw_nuc_selection()
-                self._log("No nuclei yet — segment or Draw new first.")
-                return
-            _comp = _nue.component_at(_nm, x, y)
-            if _comp.any():
-                _state["nucleus_sel_mask"] = _comp
-                self._draw_nuc_selection()
-                self._log("Selected a nucleus. Redraw or Delete it "
-                     "(a single click never deletes).")
-            else:
-                _state["nucleus_sel_mask"] = None
-                self._draw_nuc_selection()
-                self._log("No nucleus there — click on a nucleus to select it.")
 
         def _start_nuc_draw(purpose):
             if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:

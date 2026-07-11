@@ -770,3 +770,40 @@ def test_click_landmark_ignores_double_click(_app):
     targeting_window.TargetingWindow._click_landmark(ns, _click_event(double=True))
     assert ns._state["landmarks"][0]["pixel"] is None, "a double-click must not place a landmark"
     assert not ns._redraw_corners.called, "a double-click is a no-op — no redraw"
+
+
+# --- _select_nucleus_at: click-to-select a nucleus component (B2.68) ----------------------------------
+#
+# Sets state["nucleus_sel_mask"] — the component a subsequent Redraw/Delete acts on. The connected-component
+# extraction is nucleus_edit.component_at (tested); these pin THIS handler's select-vs-clear branching.
+
+def _select_nuc_self(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    return ns
+
+
+def test_select_nucleus_at_selects_the_clicked_component(_app):
+    import numpy as np
+    nm = np.zeros((10, 10), dtype=bool); nm[2:5, 2:5] = True     # a nucleus blob
+    ns = _select_nuc_self({"nucleus_mask": nm})
+    targeting_window.TargetingWindow._select_nucleus_at(ns, 3, 3)   # (col, row) inside the blob
+    sel = ns._state["nucleus_sel_mask"]
+    assert sel is not None and sel.any(), "clicking on a nucleus selects its component"
+    assert sel[3, 3], "the selected component contains the clicked pixel"
+    assert ns._draw_nuc_selection.called
+
+
+def test_select_nucleus_at_clears_on_empty_background(_app):
+    import numpy as np
+    nm = np.zeros((10, 10), dtype=bool); nm[2:5, 2:5] = True
+    ns = _select_nuc_self({"nucleus_mask": nm, "nucleus_sel_mask": "stale"})
+    targeting_window.TargetingWindow._select_nucleus_at(ns, 8, 8)   # empty area
+    assert ns._state["nucleus_sel_mask"] is None, "clicking empty background clears the selection"
+
+
+def test_select_nucleus_at_with_no_mask_clears(_app):
+    ns = _select_nuc_self({"nucleus_sel_mask": "stale"})            # no nucleus_mask at all
+    targeting_window.TargetingWindow._select_nucleus_at(ns, 3, 3)
+    assert ns._state["nucleus_sel_mask"] is None, "with no nuclei, selection is cleared"

@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.68: `_select_nucleus_at` (click-to-select a nucleus component) → method + 3 tests.** Sets
+  `nucleus_sel_mask` (the component a Redraw/Delete acts on) via `nucleus_edit.component_at`. `_state` seam +
+  in-method import. `[body-identity PROVED]`; 1 call site rewired. 3 mutation-proved tests (select/clear-empty/
+  clear-no-mask). open() 2,605→2,587; subscripts 422 (flat). Suite 838→841; golden 31.
+
 - 2026-07-11 — **B2.67: `_click_landmark` (landmark-pixel placement) → method + 3 tests.** The click handler
   that records a landmark pixel for the image↔stage registration fit (acquisition coordinate calibration).
   `_state` seam + `plot`/`_lm_row_widgets` rewrites. `[body-identity PROVED]`; 1 call site rewired. 3

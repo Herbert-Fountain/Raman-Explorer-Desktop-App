@@ -2774,3 +2774,20 @@ Added 3 mutation-proved behavioural tests (place-in-bounds; reject-out-of-bounds
   is a method; `_add_landmark`/`_place_landmark_row`/`_lm_num` and the table builder remain closures). Next
   depgraph: `_select_nucleus_at` (8.5), `_read_bf_arrays` (6.7), `_mk_color_btn` (6.7).
 - A dual review of the acquisition-input family (blanks B2.65–66 + landmarks) is due once landmarks complete.
+
+## 2026-07-11 — B2.68: `_select_nucleus_at` (click-to-select a nucleus component) → method + 3 tests
+
+**Landed:** depgraph-top (8.5). Sets `state["nucleus_sel_mask"]` — the component a subsequent Redraw/Delete
+acts on — via `nucleus_edit.component_at`. `_state` seam + `nucleus_edit` in-method import. `[body-identity
+PROVED]`; 1 call site rewired. 3 mutation-proved behavioural tests (select the clicked component; clear on
+empty background; clear when no mask). open() 2,605→2,587; subscripts 422 (flat). Suite 838→841; golden 31.
+
+**Struggles / surprises:**
+- Clean. `component_at(mask, x, y)` is `(col, row)` indexed (`m[y, x]`); the test clicks (3,3) inside a
+  [2:5,2:5] blob and asserts `sel[3,3]`.
+
+**Risks / left open:**
+- open() 2,587, still not the longest (main 3,292). Nucleus-edit family nearly done: `_on_delete_nucleus`
+  (8.5), the draw/redraw/delete buttons remain. Next depgraph also has `_read_bf_arrays` (6.7), `_mk_color_btn`
+  (6.7).
+- Dual review of the acquisition-input + nucleus-select family due at a natural boundary.
