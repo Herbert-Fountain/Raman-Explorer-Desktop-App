@@ -1388,6 +1388,30 @@ def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeyp
 # coords) + angle into state["scale_bar"] and repositions the label. The golden never drags the ROI, so this
 # pins the overview-factor position scaling.
 
+# --- _toggle_err_circle: show/hide the landmark-fit error circle (B2.90) ------------------------------
+#
+# Visualizes the worst-case landmark-registration fit error (_fit_worst_px) as a circle of diameter 2r centred
+# in the current view. Guards against showing it with no fit yet. The golden never clicks the toggle, so these
+# pin the guard (uncheck + no circle) and the 2r sizing.
+
+def test_toggle_err_circle_refuses_without_a_fit(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {"_fit_worst_px": None}   # no landmark fit yet
+    targeting_window.TargetingWindow._toggle_err_circle(ns, True)
+    ns._btn_err_circle.setChecked.assert_called_with(False)   # the toggle is bounced back off
+    assert not ns._err_circle.setSize.called, "no circle is sized/shown without a fit"
+
+
+def test_toggle_err_circle_sizes_the_circle_to_the_fit_error(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {"_fit_worst_px": 5.0}
+    vb = MagicMock(); vb.viewRange.return_value = [[0, 100], [0, 100]]
+    ns._plot.getViewBox.return_value = vb
+    targeting_window.TargetingWindow._toggle_err_circle(ns, True)
+    ns._err_circle.setSize.assert_called_once_with([10.0, 10.0], update=False)   # diameter = 2 * worst_px
+    ns._err_circle.setVisible.assert_called_with(True)
+
+
 def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

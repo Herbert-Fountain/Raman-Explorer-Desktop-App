@@ -3358,3 +3358,22 @@ scaling (dropping `* fac` reddens it). open() 2,135→2,121 (−14); subscripts 
   `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, etc. — all small single-closure leaves. Then RETARGET to
   `napari_explorer.main()` (3,292) / `explore_window.open()`.
 - Unreviewed: B2.88, B2.89. Fold into the next dual review.
+
+## 2026-07-11 — B2.90: `_toggle_err_circle` (show/hide the landmark-fit error circle) → method + 2 tests
+
+**Landed:** depgraph-top (18 L). Toggles a circle of diameter 2·`_fit_worst_px` (worst-case landmark-registration
+error) centred in the current view; guards against showing it with no fit yet (logs + bounces the toggle off).
+`_state` seam (`.get`) + `plot`/`_err_circle`→`self.` (already attrs) + **1 promotion** `btn_err_circle`→
+`self._btn_err_circle`. `[body-identity PROVED]`; 1 call site rewired (the `toggled.connect` by-value). Golden
+never clicks the toggle → 2 mutation-proved tests (no-fit guard bounces the toggle + shows nothing; diameter =
+2·worst_px). open() 2,121→2,104 (−17); subscripts 420 (flat). Suite 881→883; golden 31.
+
+**Struggles / surprises:**
+- `self._err_circle.setSize([2*r,2*r], update=False)` recurs at a second (8-space-indent) site in another
+  method; the mutation anchor matched 2× → re-anchored on the 12-space-indent copy inside `_toggle_err_circle`.
+  [[feedback_guards_check_bindings_not_values]] — indent disambiguates recurring expressions.
+
+**Risks / left open:**
+- open() 2,104. Twin `_toggle_laser_circle` (17 L, same shape — laser-spot Airy-disk circle) is the obvious next.
+  Then `_start_nuc_draw`, `_on_plot_mouse_clicked`, `_on_toggle_test_defaults` small leaves; then RETARGET to
+  `napari_explorer.main()` (3,292). Unreviewed: B2.88, B2.89, B2.90.

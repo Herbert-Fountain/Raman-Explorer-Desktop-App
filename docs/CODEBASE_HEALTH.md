@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.90: `_toggle_err_circle` (show/hide the landmark-fit error circle) → method + 2 tests.**
+  Toggles a 2·worst_px-diameter circle; guards no-fit. `_state` seam + `plot`/`_err_circle` rewrites + 1
+  promotion (`btn_err_circle`). `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (guard +
+  2r sizing; the sizing anchor was indent-disambiguated from a twin site). open() 2,121→2,104 (−17); subscripts
+  420 (flat). Suite 881→883; golden 31.
+
 - 2026-07-11 — **B2.89: `_on_scalebar_moved` (scale-bar drag handler) → method + 1 test.** Stores the dragged
   ROI position (× stitch overview_factor) + angle into `state["scale_bar"]`, repositions the label. `_state`
   seam + `_scalebar_roi` rewrite + `_sb` in-method import. `[body-identity PROVED]`; 1 call site rewired. Golden

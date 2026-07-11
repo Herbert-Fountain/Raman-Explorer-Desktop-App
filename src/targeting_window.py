@@ -5547,6 +5547,25 @@ class TargetingWindow:
         except Exception:
             _logger.debug("scale bar label reposition on move failed", exc_info=True)
 
+    def _toggle_err_circle(self, on):
+        r = self._state.get("_fit_worst_px")
+        if on and (not r or r <= 0):
+            self._log("Pick the 4 corners + stage coords first (no fit yet).",
+                 color="orange")
+            self._btn_err_circle.blockSignals(True)
+            self._btn_err_circle.setChecked(False)
+            self._btn_err_circle.blockSignals(False)
+            return
+        if on:
+            vr = self._plot.getViewBox().viewRange()   # centre in the CURRENT view
+            cx = (vr[0][0] + vr[0][1]) / 2.0
+            cy = (vr[1][0] + vr[1][1]) / 2.0
+            self._err_circle.setSize([2 * r, 2 * r], update=False)
+            self._err_circle.setPos([cx - r, cy - r])
+        self._err_circle.setVisible(bool(on))
+        self._btn_err_circle.setText("Hide error circle" if on
+                               else "Show error circle")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6461,6 +6480,7 @@ class TargetingWindow:
         lbl_fit_accuracy.setStyleSheet("color: gray;")
         grp3_layout.addRow(lbl_fit_accuracy)
         btn_err_circle = QPushButton("Show error circle")
+        self._btn_err_circle = btn_err_circle   # Phase-B: read by _toggle_err_circle method
         btn_err_circle.setCheckable(True)
         btn_err_circle.setToolTip(
             "Draw a draggable red circle whose radius is the worst-case targeting "
@@ -6523,25 +6543,7 @@ class TargetingWindow:
             "footprint to the cell.")
         grp3_layout.addRow(btn_laser_spot)
 
-        def _toggle_err_circle(on):
-            r = _state.get("_fit_worst_px")
-            if on and (not r or r <= 0):
-                self._log("Pick the 4 corners + stage coords first (no fit yet).",
-                     color="orange")
-                btn_err_circle.blockSignals(True)
-                btn_err_circle.setChecked(False)
-                btn_err_circle.blockSignals(False)
-                return
-            if on:
-                vr = plot.getViewBox().viewRange()   # centre in the CURRENT view
-                cx = (vr[0][0] + vr[0][1]) / 2.0
-                cy = (vr[1][0] + vr[1][1]) / 2.0
-                _err_circle.setSize([2 * r, 2 * r], update=False)
-                _err_circle.setPos([cx - r, cy - r])
-            _err_circle.setVisible(bool(on))
-            btn_err_circle.setText("Hide error circle" if on
-                                   else "Show error circle")
-        btn_err_circle.toggled.connect(_toggle_err_circle)
+        btn_err_circle.toggled.connect(self._toggle_err_circle)
 
         # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
         def _toggle_laser_circle(on):
