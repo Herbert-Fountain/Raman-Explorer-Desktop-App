@@ -13,6 +13,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The in-progress region-polygon redraw became a method (B2.55, leaf 1 of 3)
+
+**Motivation / what.** Starting the region-gate drawing cluster (the top of the decomposition ranking):
+`_redraw_region_inprog` — the display helper that repaints the dots and connecting line of the polygon the
+user is currently drawing on the mosaic — was lifted out of `open()` into a `TargetingWindow` method. This is
+the first (display-only) leaf of a three-closure cluster; the audit-log writer `_append_region_log` and the
+committing `_commit_region_polygon` (which actually adds an exclude region and re-gates cells) are the
+science-affecting leaves and follow in later increments, the parent likely needing its own region golden.
+
+**Methodological note.** This leaf touches no scientific quantity — it only calls `setData` on two pyqtgraph
+overlay items with the current in-progress vertices scaled by the overview factor. The three shared drawing
+objects it reads (`_region_inprog`, the vertex buffer; `_region_draw_dots`; `_region_draw_line`) were promoted
+to instance attributes at their creation sites, keeping the locals so the other closures that still reference
+the shared vertex buffer continue to work against the same mutate-in-place dict.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 16 call sites (this helper is invoked
+from every polygon interaction handler) were rewired to `self._redraw_region_inprog`. `open()` dropped
+2,972 → 2,966; `_state[`/`art[` subscripts held at 422; the dangling-globals and self-attrs-exist guards pass
+(confirming the 3 promotions are real instance attributes). Full non-golden suite 802 passed; full GUI golden
+31 passed. **Calibration:** the redraw is driven by user interaction, not by the golden load; body-identity is
+its guarantee, and the golden confirms the 16 call-site rewires across the interaction handlers broke no
+render.
+
+---
+
 ## 2026-07-10 — Behavioural guard for the fluorescence-load pipeline (dual-review follow-up)
 
 **Motivation.** The dual review of the B2.50–B2.54 cluster (both a senior-dev and a data-scientist persona;

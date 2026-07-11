@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.55: `_redraw_region_inprog` (region-polygon in-progress redraw) → method (leaf 1/3).**
+  First leaf of the top depgraph cluster (region-gate drawing). Display-only; promoted 3 shared drawing
+  objects at creation (`_region_inprog` kept local — shared by ~14 closures). `[body-identity PROVED]`; 16
+  call sites rewired. open() 2,972→2,966; subscripts 422 (flat). Suite 802; golden 31. Cluster leaves 2/3
+  (`_append_region_log` audit-writer + `_commit_region_polygon` re-gater) remain — the parent may need a
+  region-exclusion golden before conversion (the exclude_cell golden covers manual-click audit, not regions).
+
 - 2026-07-10 — **DUAL REVIEW of the B2.50–B2.54 cluster → Finding 1 fixed.** Two personas (senior dev +
   data scientist), both verdict essentially clean, NO shipping bug, body-identity holds; the data scientist
   independently reproduced both goldens' SHA-256/values. One real gap: `_read_fl_arrays` (the FL-load

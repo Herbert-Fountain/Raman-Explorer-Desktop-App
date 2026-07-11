@@ -2375,3 +2375,28 @@ guard-strength only): Finding 2 (`_on_exclude_no_nucleus` MagicMock-self can't c
 same limitation applies to these FL tests, mitigated because the FL methods DO have body-identity + primitive
 tests + now behaviour; a real-instance or call-spy check would close it); Finding 4 (coverage golden is
 symmetric measured==target — add a Remaining>0 case). Finding 3 (unused `threading` import) is a NIT.
+
+## 2026-07-10 — B2.55: `_redraw_region_inprog` (region-polygon in-progress redraw) → method (leaf 1/3)
+
+**Landed:** first leaf of the top depgraph cluster `_commit_region_polygon` (region-gate drawing). Display-only
+helper. Promoted 3 shared drawing objects at creation (`_region_inprog` vertex buffer [kept local — shared by
+~14 closures], `_region_draw_dots`, `_region_draw_line` [used only here]); `_state` seam. `[body-identity
+PROVED]`; **16 call sites rewired** (invoked from every polygon interaction handler). open() 2,972→2,966;
+subscripts 422 (flat). Suite 802; golden 31.
+
+**Struggles / surprises:**
+- Big fan-out: `_redraw_region_inprog` is called from 16 sites across many still-closures; the tool rewired
+  all to `self.` and each caller already captures `self`, so no breakage. self-attrs-exist guard confirms the
+  3 promotions.
+- `_region_inprog` is a mutate-in-place dict shared by the whole polygon subsystem → promote + KEEP local
+  (the pattern for shared buffers), so the not-yet-converted closures keep the same object.
+
+**Risks / left open:**
+- **Cluster leaves 2/3 remain:** `_append_region_log` (writes the exclusions_log.csv audit trail — an
+  ACQUISITION/science path; needs its output guarded) and `_commit_region_polygon` (adds an exclude region →
+  `_recompute_spatial_gates` re-gates cells → data integrity). The exclude_cell golden fingerprints the audit
+  log for a manual click but NOT for a region-polygon action. Before converting `_commit_region_polygon`,
+  consider a region-exclusion gui_capture scenario (drive the polygon-draw + double-click-close) so its
+  gate/audit output is guarded like coverage/export were — OR confirm body-identity + the exclude_cell
+  audit-log golden is enough. Log the decision when reached.
+- open() 2,966, still not the longest (main 3,292).

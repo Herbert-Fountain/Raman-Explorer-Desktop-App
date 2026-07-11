@@ -4631,6 +4631,16 @@ class TargetingWindow:
         self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
 
 
+    def _redraw_region_inprog(self):
+        st = self._state.get("stitch") or {}
+        fac = st.get("overview_factor", 1) or 1
+        v = self._region_inprog["verts"]
+        self._region_draw_dots.setData([p[0] / fac for p in v],
+                                  [p[1] / fac for p in v])
+        self._region_draw_line.setData([p[0] / fac for p in v],
+                                  [p[1] / fac for p in v])
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4972,11 +4982,14 @@ class TargetingWindow:
             pen=_pg_setup.mkPen((255, 140, 0), width=2))
         _region_draw_line.setZValue(8)
         plot.addItem(_region_draw_line)
+        self._region_draw_line = _region_draw_line   # Phase-B: read by _redraw_region_inprog method
         _region_draw_dots = _pg_setup.ScatterPlotItem(
             pen=None, brush=_pg_setup.mkBrush(255, 140, 0), size=8, pxMode=True)
         _region_draw_dots.setZValue(8)
         plot.addItem(_region_draw_dots)
+        self._region_draw_dots = _region_draw_dots   # Phase-B: read by _redraw_region_inprog method
         _region_inprog = {"verts": []}
+        self._region_inprog = _region_inprog   # Phase-B: shared in-progress polygon buffer (mutate-in-place)
         # Polygon outline — connects the 4 corners (TL → TR → BR → BL → TL)
         # so the ROI boundary is visually unambiguous. Empty until 4 corners
         # are clicked. Wrapped in try/except so a pyqtgraph version quirk
@@ -6065,7 +6078,7 @@ class TargetingWindow:
                      "click to close. Cells inside/touching turn grey (excluded).")
             else:
                 _region_inprog["verts"] = []
-                _redraw_region_inprog()
+                self._redraw_region_inprog()
         chk_region_mode.toggled.connect(_toggle_region_mode)
         grp_seg_layout.addWidget(chk_region_mode)
         btn_clear_regions = QPushButton("Clear region polygons")
@@ -6093,7 +6106,7 @@ class TargetingWindow:
                      "the rest go grey.")
             else:
                 _region_inprog["verts"] = []
-                _redraw_region_inprog()
+                self._redraw_region_inprog()
         chk_include_mode.toggled.connect(_toggle_include_mode)
         grp_seg_layout.addWidget(chk_include_mode)
         btn_clear_includes = QPushButton("Clear include polygons")
@@ -6594,7 +6607,7 @@ class TargetingWindow:
                     _commit_cell_draw(_cxe, _cye)
                 else:
                     _region_inprog["verts"].append([_cxe, _cye])
-                    _redraw_region_inprog()
+                    self._redraw_region_inprog()
             else:
                 _select_cell_at(_cxe, _cye)
 
@@ -6606,7 +6619,7 @@ class TargetingWindow:
                     _commit_nuc_draw(_nxe, _nye)
                 else:
                     _region_inprog["verts"].append([_nxe, _nye])
-                    _redraw_region_inprog()
+                    self._redraw_region_inprog()
             else:
                 _select_nucleus_at(_nxe, _nye)
 
@@ -6616,7 +6629,7 @@ class TargetingWindow:
                 _commit_region_polygon(float(_vp.x()), float(_vp.y()))
             else:
                 _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
-                _redraw_region_inprog()
+                self._redraw_region_inprog()
 
         def _click_include_poly(event):
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
@@ -6624,7 +6637,7 @@ class TargetingWindow:
                 _commit_include_polygon(float(_vp.x()), float(_vp.y()))
             else:
                 _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
-                _redraw_region_inprog()
+                self._redraw_region_inprog()
 
         def _click_exclude(event):
             if event.double():
@@ -6729,15 +6742,6 @@ class TargetingWindow:
             except Exception as _e:
                 self._log(f"[audit] could not write region log: {_e}", color="red")
 
-        def _redraw_region_inprog():
-            st = _state.get("stitch") or {}
-            fac = st.get("overview_factor", 1) or 1
-            v = _region_inprog["verts"]
-            _region_draw_dots.setData([p[0] / fac for p in v],
-                                      [p[1] / fac for p in v])
-            _region_draw_line.setData([p[0] / fac for p in v],
-                                      [p[1] / fac for p in v])
-
         def _commit_region_polygon(dx=None, dy=None):
             verts = list(_region_inprog["verts"])
             # pyqtgraph fires a single-click (which appended a vertex) immediately
@@ -6748,7 +6752,7 @@ class TargetingWindow:
                 if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
                     verts = verts[:-1]
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             if len(verts) < 3:
                 self._log("Region polygon needs at least 3 points "
                      "(then double-click to close).")
@@ -6768,7 +6772,7 @@ class TargetingWindow:
             _state["region_polys"] = []
             self._recompute_spatial_gates()
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             self._redraw_region_polys()
             self._show_mosaic_cells()
             _append_region_log("exclude_region_cleared", None)
@@ -6784,7 +6788,7 @@ class TargetingWindow:
                 if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
                     verts = verts[:-1]                   # drop the double-click's extra pt
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             if len(verts) < 3:
                 self._log("Include polygon needs at least 3 points "
                      "(then double-click to close).")
@@ -6804,7 +6808,7 @@ class TargetingWindow:
             _state["include_polys"] = []
             self._recompute_spatial_gates()
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             self._redraw_include_polys()
             self._show_mosaic_cells()
             _append_region_log("include_region_cleared", None)
@@ -7207,7 +7211,7 @@ class TargetingWindow:
                 if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
                     _verts = _verts[:-1]      # drop the double-click's extra vertex
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             _state["cell_draw_active"] = False
             if len(_verts) < 3:
                 self._log("A cell outline needs at least 3 points "
@@ -7240,7 +7244,7 @@ class TargetingWindow:
             _state["cell_draw_active"] = True
             _state["cell_draw_purpose"] = purpose
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             self._log("Click to add outline points; double-click to close.")
 
         def _on_delete_cell():
@@ -7334,7 +7338,7 @@ class TargetingWindow:
                 if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
                     _verts = _verts[:-1]      # drop the double-click's extra vertex
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             _state["nuc_draw_active"] = False
             if len(_verts) < 3:
                 self._log("A nucleus outline needs at least 3 points "
@@ -7381,7 +7385,7 @@ class TargetingWindow:
             _state["nuc_draw_active"] = True
             _state["nuc_draw_purpose"] = purpose
             _region_inprog["verts"] = []
-            _redraw_region_inprog()
+            self._redraw_region_inprog()
             self._log("Click to add nucleus outline points; double-click to close.")
 
         def _on_delete_nucleus():
@@ -7421,7 +7425,7 @@ class TargetingWindow:
                 _state["cell_draw_active"] = False
                 _state["cell_edit_selected"] = None
                 _region_inprog["verts"] = []
-                _redraw_region_inprog()
+                self._redraw_region_inprog()
                 _draw_cell_selection()
         chk_cell_edit.toggled.connect(_toggle_cell_edit)
         _ld_l.addWidget(chk_cell_edit)
@@ -7555,7 +7559,7 @@ class TargetingWindow:
                 _state["nuc_draw_active"] = False
                 _state["nucleus_sel_mask"] = None
                 _region_inprog["verts"] = []
-                _redraw_region_inprog()
+                self._redraw_region_inprog()
                 _draw_nuc_selection()
         chk_nuc_edit.toggled.connect(_toggle_nuc_edit)
         _ld_l.addWidget(chk_nuc_edit)
