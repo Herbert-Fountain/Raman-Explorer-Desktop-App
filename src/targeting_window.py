@@ -5431,6 +5431,18 @@ class TargetingWindow:
             lambda: self._read_bf_arrays(path), _on_done, name="bf-load")
 
 
+    def _acq_cell(self, t, r, c, text, *, bold=False, right=False):
+        from qtpy.QtWidgets import QTableWidgetItem as _QTWI
+        from qtpy.QtCore import Qt
+        it = _QTWI(str(text))
+        if bold:
+            _f = it.font(); _f.setBold(True); it.setFont(_f)
+        if right:
+            it.setTextAlignment(Qt.AlignmentFlag.AlignRight
+                                | Qt.AlignmentFlag.AlignVCenter)
+        t.setItem(r, c, it)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6685,15 +6697,6 @@ class TargetingWindow:
             t.setAlternatingRowColors(True)
             return t
 
-        def _acq_cell(t, r, c, text, *, bold=False, right=False):
-            it = _QTWI(str(text))
-            if bold:
-                _f = it.font(); _f.setBold(True); it.setFont(_f)
-            if right:
-                it.setTextAlignment(Qt.AlignmentFlag.AlignRight
-                                    | Qt.AlignmentFlag.AlignVCenter)
-            t.setItem(r, c, it)
-
         # Per-band breakdown (proper table, sized to fit all bands).
         tbl_acq_bands = _acq_make_table(["Band", "Z (µm)", "Cells", "Spots", "Time"])
         grp_acq_l.addWidget(tbl_acq_bands)
@@ -6747,12 +6750,12 @@ class TargetingWindow:
                     if est.per_band:
                         tbl_acq_bands.setRowCount(len(est.per_band))
                         for _r, _b in enumerate(est.per_band):
-                            _acq_cell(tbl_acq_bands, _r, 0, f"b{_b.index}")
-                            _acq_cell(tbl_acq_bands, _r, 1,
+                            self._acq_cell(tbl_acq_bands, _r, 0, f"b{_b.index}")
+                            self._acq_cell(tbl_acq_bands, _r, 1,
                                       f"{_b.set_z_um:+.1f}", right=True)
-                            _acq_cell(tbl_acq_bands, _r, 2, _b.n_cells, right=True)
-                            _acq_cell(tbl_acq_bands, _r, 3, _b.n_spots, right=True)
-                            _acq_cell(tbl_acq_bands, _r, 4,
+                            self._acq_cell(tbl_acq_bands, _r, 2, _b.n_cells, right=True)
+                            self._acq_cell(tbl_acq_bands, _r, 3, _b.n_spots, right=True)
+                            self._acq_cell(tbl_acq_bands, _r, 4,
                                       _at.format_duration(_b.seconds), right=True)
                         _acq_fit_table(tbl_acq_bands)
                         tbl_acq_bands.setVisible(True)
@@ -6777,8 +6780,8 @@ class TargetingWindow:
                 tbl_acq_sens.setRowCount(len(_sens))
                 for _r, (_p, _s) in enumerate(_sens):
                     _cur = (_p == ppc)
-                    _acq_cell(tbl_acq_sens, _r, 0, _p, bold=_cur, right=True)
-                    _acq_cell(tbl_acq_sens, _r, 1,
+                    self._acq_cell(tbl_acq_sens, _r, 0, _p, bold=_cur, right=True)
+                    self._acq_cell(tbl_acq_sens, _r, 1,
                               _at.format_duration(_s), bold=_cur, right=True)
                 _acq_fit_table(tbl_acq_sens)
                 lbl_acq_sens_hdr.setVisible(True)

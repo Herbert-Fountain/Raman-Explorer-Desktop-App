@@ -3256,3 +3256,17 @@ unchanged). RESEARCH_NOTEBOOK entry added (FL-adjacent).
 **Risks / left open:**
 - open() 2,225. Next depgraph: `_update_acq_estimate` (77 L, 2 closures), the `_toggle_*`/`_acq_*` small leaves;
   then `napari_explorer.main()` (3,292, the true remaining god-method) via the retargetable tool.
+
+## 2026-07-11 — B2.86: `_acq_cell` (acquisition-estimate table-cell factory) → method (leaf of _update_acq_estimate)
+
+**Landed:** first LEAF of the `_update_acq_estimate` cluster (2 closures). `_acq_cell(t,r,c,text,*,bold,right)`
+is a trivial QTableWidgetItem factory (str(text) → optional bold/right-align → `t.setItem`). No `_state`;
+`_QTWI` (QTableWidgetItem) + `Qt` → in-method imports (open() imported them at 6669/5452). `[body-identity
+PROVED]`; 7 call sites rewired (all in `_update_acq_estimate`). No dedicated test (trivial UI factory, same as
+`_mk_slider`/`_ctl_lbl`) — body-identity + the parent's future tests + the golden render cover it. open()
+2,225→2,216; subscripts 420 (flat). Suite 873; golden 31.
+
+**Risks / left open:**
+- open() 2,216. Next: `_update_acq_estimate` itself (69 L, the parent — computes the per-band acquisition
+  time/points estimate; acquisition-planning display, 8 remaining promotions incl. the acq spin boxes + tables).
+  Give it behavioural tests (the estimate arithmetic is science-adjacent).

@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.86: `_acq_cell` (acquisition-estimate table-cell factory) → method.** First leaf of the
+  `_update_acq_estimate` cluster; a trivial QTableWidgetItem factory. `_QTWI`+`Qt` in-method imports; no `_state`.
+  `[body-identity PROVED]`; 7 call sites rewired. No dedicated test (trivial UI factory). open() 2,225→2,216;
+  subscripts 420 (flat). Suite 873; golden 31.
+
 - 2026-07-11 — **B2.85: DELETE the dead `_load_fl_from_path` closure.** depgraph listed it as a conversion
   target, but grep found zero call sites (stale "used by session restore" docstring; both live FL paths bypass
   it — interactive → `_load_fl_async`, restore → `_apply_fl_loaded` on the decoded bundle). Deleted per the
