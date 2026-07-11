@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.87: `_update_acq_estimate` (acquisition-time estimate orchestrator) → method + 3 tests.**
+  Reads the acq spinners → the untouched `acquisition_time` arithmetic → fills the per-band/whole-sample/
+  sensitivity tables. `_state` seam + 3 spinner rewrites + 5 NEW promotions. `[body-identity PROVED]`; 4 refs
+  rewired incl. the by-value `_state["_update_acq_estimate"]=` registration (string-key retrievals untouched). 3
+  mutation-proved tests pin the orchestration (integ guard; `total_seconds` arg ORDER; banded→estimate branch).
+  open() 2,216→2,151 (−65; 70% below audit); subscripts 420 (flat). Suite 873→876; golden 31. RESEARCH_NOTEBOOK
+  entry. Completes the `_update_acq_estimate` cluster.
+
 - 2026-07-11 — **B2.86: `_acq_cell` (acquisition-estimate table-cell factory) → method.** First leaf of the
   `_update_acq_estimate` cluster; a trivial QTableWidgetItem factory. `_QTWI`+`Qt` in-method imports; no `_state`.
   `[body-identity PROVED]`; 7 call sites rewired. No dedicated test (trivial UI factory). open() 2,225→2,216;

@@ -3270,3 +3270,30 @@ PROVED]`; 7 call sites rewired (all in `_update_acq_estimate`). No dedicated tes
 - open() 2,216. Next: `_update_acq_estimate` itself (69 L, the parent — computes the per-band acquisition
   time/points estimate; acquisition-planning display, 8 remaining promotions incl. the acq spin boxes + tables).
   Give it behavioural tests (the estimate arithmetic is science-adjacent).
+
+## 2026-07-11 — B2.87: `_update_acq_estimate` (acquisition-time estimate orchestrator) → method + 3 tests
+
+**Landed:** the `_update_acq_estimate` parent (69 L). Reads the 3 acq spinners → `_acq_cells_and_bands` → the
+`acquisition_time` module's arithmetic (`estimate`/`total_seconds`/`sensitivity`/`time_per_spot_s`/
+`format_duration`, all UNTOUCHED + separately tested) → fills the per-band / whole-sample / sensitivity tables
+via `self._acq_cell` (B2.86). `_state` seam (one `.get`) + 3 already-attr spinner rewrites + **5 NEW promotions**
+(`lbl_acq_total`/`lbl_acq_bands_note`/`lbl_acq_sens_hdr`/`tbl_acq_bands`/`tbl_acq_sens`). `_at`+`_acq_fit_table`
+stayed (in-body / module-level). `[body-identity PROVED]`; 4 refs rewired incl. the by-value registration
+`_state["_update_acq_estimate"] = self._update_acq_estimate` (the string-key `.get()` retrievals at :1573/1618/
+2081/4246/6615 are string literals → untouched, now return the bound method). Added 3 mutation-proved tests
+pinning the ORCHESTRATION (integ<=0 guard; whole-sample arg ORDER `total_seconds(cells,ppc,integ,accum)` — swap
+reddens; banded→`estimate()` branch). open() 2,216→**2,151** (−65); subscripts 420 (flat). Suite 873→876;
+golden 31. Science-adjacent → RESEARCH_NOTEBOOK entry.
+
+**Struggles / surprises:**
+- The method wraps its whole body in `try/except: _logger.debug`, so a misconfigured mock that raises would be
+  SWALLOWED → a false-green test. Guarded every test with a POSITIVE assertion (setText / assert_called_with) so
+  an early crash fails the test. The by-value registration into `_state["_update_acq_estimate"]` + string-key
+  retrieval is a clean example of the tool rewiring the store (`= self.NAME`) while leaving the string key alone.
+
+**Risks / left open:**
+- open() 2,151 (from 7,279 = 70.4% cut). The `_update_acq_estimate` cluster is COMPLETE (both closures done).
+  Next depgraph: the small `_load_scan_file`/`_on_scalebar_moved`/`_toggle_*` leaves; then retarget the tool to
+  `napari_explorer.main()` (3,292 — the true remaining god-method) or `explore_window.open()`.
+- Unreviewed since the B2.75–B2.83 review: B2.84 (`_load_bf_async`), B2.85 (dead-code delete), B2.86/B2.87
+  (`_acq_cell`/`_update_acq_estimate`). Fold into the next dual review at a cluster boundary.

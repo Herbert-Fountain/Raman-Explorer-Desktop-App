@@ -5443,6 +5443,77 @@ class TargetingWindow:
         t.setItem(r, c, it)
 
 
+    def _update_acq_estimate(self, *_a):
+        try:
+            import acquisition_time as _at
+            integ = float(self._integration_spin.value())
+            accum = int(self._accum_spin.value())
+            ppc = int(self._pts_per_cell_spin.value())
+            total_cells, bands = self._acq_cells_and_bands()
+            self._tbl_acq_bands.setRowCount(0)
+            self._tbl_acq_sens.setRowCount(0)
+            if integ <= 0:
+                self._lbl_acq_total.setText("Enter integration time to estimate.")
+                self._tbl_acq_bands.setVisible(False)
+                self._lbl_acq_bands_note.setVisible(False)
+                self._lbl_acq_sens_hdr.setVisible(False)
+                self._tbl_acq_sens.setVisible(False)
+                return
+            tps = _at.time_per_spot_s(integ, accum)
+            if bands is not None:
+                # Bands already exported at a different points/cell keep that
+                # count; not-yet-exported bands use the current spinner (ppc).
+                est = _at.estimate(bands, ppc, integ, accum,
+                                   npts_by_band=self._state.get("band_npts"))
+                # "gated, in-hull" flags that this counts only the banded cells
+                # (FL-gated + inside the landmark hull), a subset of the pre-band
+                # "all included cells" total.
+                self._lbl_acq_total.setText(
+                    f"Whole sample (gated, in-hull): {est.total_spots} spots × "
+                    f"{tps:g} s → {_at.format_duration(est.total_seconds)}")
+                if est.per_band:
+                    self._tbl_acq_bands.setRowCount(len(est.per_band))
+                    for _r, _b in enumerate(est.per_band):
+                        self._acq_cell(self._tbl_acq_bands, _r, 0, f"b{_b.index}")
+                        self._acq_cell(self._tbl_acq_bands, _r, 1,
+                                  f"{_b.set_z_um:+.1f}", right=True)
+                        self._acq_cell(self._tbl_acq_bands, _r, 2, _b.n_cells, right=True)
+                        self._acq_cell(self._tbl_acq_bands, _r, 3, _b.n_spots, right=True)
+                        self._acq_cell(self._tbl_acq_bands, _r, 4,
+                                  _at.format_duration(_b.seconds), right=True)
+                    _acq_fit_table(self._tbl_acq_bands)
+                    self._tbl_acq_bands.setVisible(True)
+                    self._lbl_acq_bands_note.setVisible(False)
+                else:
+                    self._tbl_acq_bands.setVisible(False)
+                    self._lbl_acq_bands_note.setText("(no cells in the band plan)")
+                    self._lbl_acq_bands_note.setVisible(True)
+            else:
+                _sec = _at.total_seconds(total_cells, ppc, integ, accum)
+                self._lbl_acq_total.setText(
+                    f"Whole sample (all {total_cells} included cells): "
+                    f"{total_cells * ppc} spots × {tps:g} s → "
+                    f"{_at.format_duration(_sec)}")
+                self._tbl_acq_bands.setVisible(False)
+                self._lbl_acq_bands_note.setText(
+                    "Compute bands to gate + get the per-band breakdown "
+                    "(the total then counts only gated, in-hull cells).")
+                self._lbl_acq_bands_note.setVisible(True)
+            # sensitivity table (always, once integration is set)
+            _sens = _at.sensitivity(total_cells, [1, 2, 3, 5, 10], integ, accum)
+            self._tbl_acq_sens.setRowCount(len(_sens))
+            for _r, (_p, _s) in enumerate(_sens):
+                _cur = (_p == ppc)
+                self._acq_cell(self._tbl_acq_sens, _r, 0, _p, bold=_cur, right=True)
+                self._acq_cell(self._tbl_acq_sens, _r, 1,
+                          _at.format_duration(_s), bold=_cur, right=True)
+            _acq_fit_table(self._tbl_acq_sens)
+            self._lbl_acq_sens_hdr.setVisible(True)
+            self._tbl_acq_sens.setVisible(True)
+        except Exception as _e:
+            _logger.debug(f"[acq-time] estimate failed: {_e}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6674,6 +6745,7 @@ class TargetingWindow:
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
         grp_acq_l.addLayout(_acq_form)
         lbl_acq_total = QLabel("Enter integration time to estimate.")
+        self._lbl_acq_total = lbl_acq_total   # Phase-B: read by _update_acq_estimate method
         lbl_acq_total.setWordWrap(True)
         lbl_acq_total.setStyleSheet("font-weight: bold;")
         grp_acq_l.addWidget(lbl_acq_total)
@@ -6699,17 +6771,21 @@ class TargetingWindow:
 
         # Per-band breakdown (proper table, sized to fit all bands).
         tbl_acq_bands = _acq_make_table(["Band", "Z (µm)", "Cells", "Spots", "Time"])
+        self._tbl_acq_bands = tbl_acq_bands   # Phase-B: read by _update_acq_estimate method
         grp_acq_l.addWidget(tbl_acq_bands)
         lbl_acq_bands_note = QLabel("")          # shown in place of the empty table
+        self._lbl_acq_bands_note = lbl_acq_bands_note   # Phase-B: read by _update_acq_estimate method
         lbl_acq_bands_note.setWordWrap(True)
         lbl_acq_bands_note.setStyleSheet("color: gray;")
         grp_acq_l.addWidget(lbl_acq_bands_note)
 
         # Points/cell sensitivity (proper table; the current row is bold).
         lbl_acq_sens_hdr = QLabel("Points/cell → whole-sample time:")
+        self._lbl_acq_sens_hdr = lbl_acq_sens_hdr   # Phase-B: read by _update_acq_estimate method
         lbl_acq_sens_hdr.setStyleSheet("color: #333;")
         grp_acq_l.addWidget(lbl_acq_sens_hdr)
         tbl_acq_sens = _acq_make_table(["Points/cell", "Time"])
+        self._tbl_acq_sens = tbl_acq_sens   # Phase-B: read by _update_acq_estimate method
         grp_acq_l.addWidget(tbl_acq_sens)
 
         lbl_acq_note = QLabel(
@@ -6719,85 +6795,15 @@ class TargetingWindow:
         lbl_acq_note.setStyleSheet("color: gray; font-size: 11px;")
         grp_acq_l.addWidget(lbl_acq_note)
 
-        def _update_acq_estimate(*_a):
-            try:
-                import acquisition_time as _at
-                integ = float(integration_spin.value())
-                accum = int(accum_spin.value())
-                ppc = int(pts_per_cell_spin.value())
-                total_cells, bands = self._acq_cells_and_bands()
-                tbl_acq_bands.setRowCount(0)
-                tbl_acq_sens.setRowCount(0)
-                if integ <= 0:
-                    lbl_acq_total.setText("Enter integration time to estimate.")
-                    tbl_acq_bands.setVisible(False)
-                    lbl_acq_bands_note.setVisible(False)
-                    lbl_acq_sens_hdr.setVisible(False)
-                    tbl_acq_sens.setVisible(False)
-                    return
-                tps = _at.time_per_spot_s(integ, accum)
-                if bands is not None:
-                    # Bands already exported at a different points/cell keep that
-                    # count; not-yet-exported bands use the current spinner (ppc).
-                    est = _at.estimate(bands, ppc, integ, accum,
-                                       npts_by_band=_state.get("band_npts"))
-                    # "gated, in-hull" flags that this counts only the banded cells
-                    # (FL-gated + inside the landmark hull), a subset of the pre-band
-                    # "all included cells" total.
-                    lbl_acq_total.setText(
-                        f"Whole sample (gated, in-hull): {est.total_spots} spots × "
-                        f"{tps:g} s → {_at.format_duration(est.total_seconds)}")
-                    if est.per_band:
-                        tbl_acq_bands.setRowCount(len(est.per_band))
-                        for _r, _b in enumerate(est.per_band):
-                            self._acq_cell(tbl_acq_bands, _r, 0, f"b{_b.index}")
-                            self._acq_cell(tbl_acq_bands, _r, 1,
-                                      f"{_b.set_z_um:+.1f}", right=True)
-                            self._acq_cell(tbl_acq_bands, _r, 2, _b.n_cells, right=True)
-                            self._acq_cell(tbl_acq_bands, _r, 3, _b.n_spots, right=True)
-                            self._acq_cell(tbl_acq_bands, _r, 4,
-                                      _at.format_duration(_b.seconds), right=True)
-                        _acq_fit_table(tbl_acq_bands)
-                        tbl_acq_bands.setVisible(True)
-                        lbl_acq_bands_note.setVisible(False)
-                    else:
-                        tbl_acq_bands.setVisible(False)
-                        lbl_acq_bands_note.setText("(no cells in the band plan)")
-                        lbl_acq_bands_note.setVisible(True)
-                else:
-                    _sec = _at.total_seconds(total_cells, ppc, integ, accum)
-                    lbl_acq_total.setText(
-                        f"Whole sample (all {total_cells} included cells): "
-                        f"{total_cells * ppc} spots × {tps:g} s → "
-                        f"{_at.format_duration(_sec)}")
-                    tbl_acq_bands.setVisible(False)
-                    lbl_acq_bands_note.setText(
-                        "Compute bands to gate + get the per-band breakdown "
-                        "(the total then counts only gated, in-hull cells).")
-                    lbl_acq_bands_note.setVisible(True)
-                # sensitivity table (always, once integration is set)
-                _sens = _at.sensitivity(total_cells, [1, 2, 3, 5, 10], integ, accum)
-                tbl_acq_sens.setRowCount(len(_sens))
-                for _r, (_p, _s) in enumerate(_sens):
-                    _cur = (_p == ppc)
-                    self._acq_cell(tbl_acq_sens, _r, 0, _p, bold=_cur, right=True)
-                    self._acq_cell(tbl_acq_sens, _r, 1,
-                              _at.format_duration(_s), bold=_cur, right=True)
-                _acq_fit_table(tbl_acq_sens)
-                lbl_acq_sens_hdr.setVisible(True)
-                tbl_acq_sens.setVisible(True)
-            except Exception as _e:
-                _logger.debug(f"[acq-time] estimate failed: {_e}")
-
-        integration_spin.valueChanged.connect(_update_acq_estimate)
-        accum_spin.valueChanged.connect(_update_acq_estimate)
+        integration_spin.valueChanged.connect(self._update_acq_estimate)
+        accum_spin.valueChanged.connect(self._update_acq_estimate)
         # Publish the callback so _refresh_band_list (defined earlier) can refresh
         # the estimate whenever the band plan changes.
-        _state["_update_acq_estimate"] = _update_acq_estimate
+        _state["_update_acq_estimate"] = self._update_acq_estimate
         # Land the section immediately BEFORE "5. Collection coverage" regardless
         # of the other sections' insert bookkeeping.
         cov_layout.insertWidget(cov_layout.indexOf(grp_cov), grp_acq)
-        _update_acq_estimate()                          # initial state
+        self._update_acq_estimate()                          # initial state
         chk_exclude_mode = QCheckBox("Exclude cells (click to remove artifacts)")
         chk_exclude_mode.setToolTip(
             "When ON, clicking a cell marks it excluded (purple) so it is left "

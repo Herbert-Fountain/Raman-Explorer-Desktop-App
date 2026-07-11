@@ -13,6 +13,39 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — The acquisition-time estimate updater became a method (B2.87)
+
+**Motivation / what.** Continuing the `open()` decomposition, the acquisition-time estimate updater,
+`_update_acq_estimate`, was lifted out of `open()` into a `TargetingWindow` method (its trivial cell-factory
+leaf `_acq_cell` went first, B2.86). It reads the three acquisition spinners (integration time, accumulations,
+points/cell), asks the app which cells/bands are in scope (`_acq_cells_and_bands`), and renders the estimated
+whole-sample acquisition time — a per-band breakdown table when a band plan exists, a single whole-sample total
+otherwise — plus a points/cell sensitivity table.
+
+**Methodological note (does NOT change the estimate arithmetic).** Every number shown — time-per-spot, per-band
+and whole-sample seconds, the sensitivity sweep — is computed by the separate, separately-tested
+`acquisition_time` module (`time_per_spot_s`, `estimate`, `total_seconds`, `sensitivity`, `format_duration`);
+this method only *orchestrates* (reads the spinners, calls those functions, fills the widgets). The conversion is
+a pure name-rewrite: `_state → self._state` (one `.get("band_npts")`), the three spinner locals rewritten to
+their existing `self._…_spin` attributes, and five display widgets (`lbl_acq_total`, the two tables, two labels)
+promoted to instance attributes at their creation sites. No spinner value, argument order, band-vs-whole-sample
+branch, or guard was altered.
+
+**Verification.** The conversion emitted `[body-identity PROVED]` — AST-identical modulo the documented rewrites
+— and 4 references were rewired, including the by-value registration `_state["_update_acq_estimate"] =
+self._update_acq_estimate` that the toolbar/spinner callbacks retrieve by string key (the string-key `.get(...)`
+retrievals are untouched and now return the bound method). Because the estimate is acquisition-planning display
+(not a written WITec target, not a Raman statistic), I did not do a byte-identity worktree diff; instead I added
+three mutation-proved unit tests that pin the science-adjacent ORCHESTRATION: the integration guard (`integ <= 0`
+shows the prompt and runs no arithmetic — mutating it to `< 0` reddens), the whole-sample path calls
+`total_seconds(total_cells, ppc, integ, accum)` in that exact argument order (swapping integ↔accum reddens), and
+a present band plan routes through `estimate(bands, ppc, integ, accum, npts_by_band=…)` rather than the
+whole-sample total (inverting the branch reddens). `open()` dropped 2,216 → 2,151 lines (−65); `_state[`/`art[`
+subscripts held at 420; the `self_attrs_exist` guard confirms the five new promotions resolve; full non-golden
+suite 876 passed; full GUI golden 31.
+
+---
+
 ## 2026-07-11 — Removed the dead `_load_fl_from_path` fluorescence loader (B2.85)
 
 **Motivation / what.** While decomposing `open()`, the depgraph surfaced `_load_fl_from_path` — a 14-line

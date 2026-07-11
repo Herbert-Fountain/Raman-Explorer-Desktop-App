@@ -1291,6 +1291,54 @@ def test_load_bf_async_on_done_applies_or_reports_an_error(_app, monkeypatch):
     assert ns._apply_bf_loaded.called, "a successful read is applied via _apply_bf_loaded"
 
 
+# --- _update_acq_estimate: acquisition-time estimate orchestrator (B2.87) -----------------------------
+#
+# The arithmetic lives in the acquisition_time module; this reads the spinners and calls it, then fills the
+# tables/labels. The method wraps everything in try/except (logs on failure), so each test uses POSITIVE
+# assertions to catch a silent swallow. These pin the integration guard and the exact args passed to the
+# acquisition_time functions (a swapped integ/accum or ppc would silently mis-estimate the whole-sample time).
+
+def _acq_estimate_ns(monkeypatch, integ, accum, ppc, total_cells, bands):
+    from unittest.mock import MagicMock
+    import acquisition_time as _at
+    monkeypatch.setattr(_at, "time_per_spot_s", MagicMock(return_value=0.5))
+    monkeypatch.setattr(_at, "estimate",
+                        MagicMock(return_value=MagicMock(total_spots=100, total_seconds=50, per_band=[])))
+    monkeypatch.setattr(_at, "total_seconds", MagicMock(return_value=42.0))
+    monkeypatch.setattr(_at, "sensitivity", MagicMock(return_value=[(1, 10.0), (2, 20.0)]))
+    monkeypatch.setattr(_at, "format_duration", lambda s: f"{s}s")
+    ns = MagicMock()
+    ns._integration_spin.value.return_value = integ
+    ns._accum_spin.value.return_value = accum
+    ns._pts_per_cell_spin.value.return_value = ppc
+    ns._acq_cells_and_bands.return_value = (total_cells, bands)
+    ns._state = {"band_npts": None}
+    return ns, _at
+
+
+def test_update_acq_estimate_guards_on_zero_integration(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=0.0, accum=1, ppc=3, total_cells=50, bands=None)
+    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    ns._lbl_acq_total.setText.assert_called_with("Enter integration time to estimate.")
+    assert not _at.estimate.called and not _at.total_seconds.called, "no estimate arithmetic runs without integration"
+
+
+def test_update_acq_estimate_whole_sample_total_without_bands(_app, monkeypatch):
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=None)
+    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    _at.total_seconds.assert_called_once_with(50, 3, 2.0, 4)   # (total_cells, ppc, integ, accum) — order matters
+    assert _at.sensitivity.called, "the points/cell sensitivity table is always computed"
+
+
+def test_update_acq_estimate_per_band_estimate_when_banded(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    ns, _at = _acq_estimate_ns(monkeypatch, integ=2.0, accum=4, ppc=3, total_cells=50, bands=[MagicMock()])
+    bands = ns._acq_cells_and_bands.return_value[1]
+    targeting_window.TargetingWindow._update_acq_estimate(ns)
+    _at.estimate.assert_called_once_with(bands, 3, 2.0, 4, npts_by_band=None)   # (bands, ppc, integ, accum)
+    assert not _at.total_seconds.called, "the banded path uses estimate(), not the whole-sample total_seconds()"
+
+
 def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monkeypatch):
     # commit_session_scratch is the last line, unguarded, AFTER the restores; a raising restore must skip it
     # (a premature/finally commit would orphan the previous session's scratch — cf. the 337 GB leak).
