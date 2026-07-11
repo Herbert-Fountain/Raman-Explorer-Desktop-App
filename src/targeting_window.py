@@ -5621,6 +5621,19 @@ class TargetingWindow:
              + ("" if _has_cells else " (no cells here)") + ".")
 
 
+    def _on_load_fl(self):
+        from qtpy.QtWidgets import QFileDialog
+        if self._state.get("bf_img") is None:
+            self._log("Load a brightfield image first.", color="red")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self._central, "Select multichannel FL tiff", "",
+            "Images (*.tif *.tiff);;All files (*)")
+        if not path:
+            return
+        self._load_fl_async(path)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7115,19 +7128,7 @@ class TargetingWindow:
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
 
-        def _on_load_fl():
-            from qtpy.QtWidgets import QFileDialog
-            if _state.get("bf_img") is None:
-                self._log("Load a brightfield image first.", color="red")
-                return
-            path, _ = QFileDialog.getOpenFileName(
-                central, "Select multichannel FL tiff", "",
-                "Images (*.tif *.tiff);;All files (*)")
-            if not path:
-                return
-            self._load_fl_async(path)
-
-        btn_load_fl.clicked.connect(_on_load_fl)
+        btn_load_fl.clicked.connect(self._on_load_fl)
         btn_rotate_fl.clicked.connect(self._on_rotate_fl)
         btn_compute_readouts.clicked.connect(self._on_compute_readouts)
         # Toggling flat-field re-runs the readouts (units change), but only once

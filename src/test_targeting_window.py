@@ -1461,6 +1461,30 @@ def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
 # Clicking a band region on the brightfield highlights that band (via _select_band); a click outside any band
 # is a no-op. Pins the guard + the delegation.
 
+# --- _on_load_fl: the "Load FL" dialog handler (B2.95) ------------------------------------------------
+#
+# Guards on a brightfield being loaded (FL is aligned to the BF FOV), then dialog -> _load_fl_async. FL gates
+# acquisition, so pin the no-BF guard + the delegation.
+
+def test_on_load_fl_requires_a_brightfield(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    dlg = MagicMock(return_value=("/x/fl.tif", ""))
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
+    ns = MagicMock(); ns._state = {"bf_img": None}   # no brightfield loaded
+    targeting_window.TargetingWindow._on_load_fl(ns)
+    assert not dlg.called and not ns._load_fl_async.called, "no FL dialog/load without a brightfield"
+
+
+def test_on_load_fl_starts_async_load_for_a_chosen_file(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/fl.tif", ""))
+    ns = MagicMock(); ns._state = {"bf_img": "IMG"}
+    targeting_window.TargetingWindow._on_load_fl(ns)
+    ns._load_fl_async.assert_called_once_with("/x/fl.tif")
+
+
 def test_handle_band_click_highlights_the_clicked_band(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

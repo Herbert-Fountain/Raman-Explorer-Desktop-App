@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.95: `_on_load_fl` (the "Load FL" dialog handler) → method + 2 tests.** Guards on a
+  brightfield, then dialog → `_load_fl_async`. `_state.get` + `central` seams; QFileDialog in-body.
+  `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (no-BF guard; FL-load delegation).
+  open() 2,054→2,042 (−12); subscripts 420 (flat). Suite 889→891; golden 31.
+
 - 2026-07-11 — **B2.94: `_handle_band_click` (map a BF click to a band highlight) → method + 2 tests.** Completes
   the `_handle_band_click` cluster. `_band_index_at_pixel` → guard → `_select_band`. `_state.get` seam, 0
   promotions. `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (highlight + no-band no-op).

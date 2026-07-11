@@ -3463,3 +3463,20 @@ outside any band). open() 2,066→2,054 (−12); subscripts 420 (flat). Suite 88
   `_toggle_include_mode`, `_on_laser_obj_changed`, etc. Then RETARGET `convert_closure`/`depgraph --file=` to
   `napari_explorer.main()` (3,292) & `explore_window.open()` (~1,938).
 - Unreviewed: B2.92, B2.93, B2.94.
+
+## 2026-07-11 — B2.95: `_on_load_fl` (the "Load FL" dialog handler) → method + 2 tests
+
+**Landed:** depgraph-top (11 L). Guards on a brightfield being loaded (FL aligns to the BF FOV), then a file
+dialog → `self._load_fl_async(path)` (B2.84). `_state.get` seam + `central`→`self._central` (already attr);
+QFileDialog in-body. `[body-identity PROVED]`; 1 call site rewired (`btn_load_fl.clicked.connect`). FL gates
+acquisition → 2 mutation-proved tests (no-BF guard blocks the dialog+load; a chosen file → `_load_fl_async`).
+open() 2,054→2,042 (−12); subscripts 420 (flat). Suite 889→891; golden 31.
+
+**Struggles / surprises:**
+- The `if self._state.get("bf_img") is None: self._log("Load a brightfield image first.")` guard recurs (an FL
+  handler pair), so the guard mutation was line-targeted (5626).
+
+**Risks / left open:**
+- open() 2,042 (72.0% below audit). Remaining small leaves: `_click_cell_edit` (2 closures), `_start_nuc_draw`,
+  `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, `_click_nucleus_edit`, `_acq_make_table`, etc. Then
+  RETARGET to `napari_explorer.main()` (3,292). Unreviewed: B2.92–B2.95.
