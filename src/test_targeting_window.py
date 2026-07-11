@@ -1632,10 +1632,13 @@ def test_click_cell_edit_appends_a_vertex_on_single_click_while_drawing(_app):
 def test_clear_include_polys_resets_the_include_gates(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
-    ns._state = {"include_polys": [[[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]}   # a non-empty include region
+    _excl_sentinel = [[[9.0, 9.0], [9.0, 8.0], [8.0, 9.0]]]                 # an EXCLUDE region that must survive
+    ns._state = {"include_polys": [[[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]],   # a non-empty include region
+                 "region_polys": _excl_sentinel}
     ns._region_inprog = {"verts": [[2.0, 2.0]]}                             # a half-drawn polygon
     targeting_window.TargetingWindow._clear_include_polys(ns)
     assert ns._state["include_polys"] == [], "the include-region polygons are cleared"
+    assert ns._state["region_polys"] == _excl_sentinel, "clearing includes must NOT touch the exclude gates"
     assert ns._region_inprog["verts"] == [], "the in-progress polygon buffer is reset"
     assert ns._recompute_spatial_gates.called, "spatial gates are recomputed so all cells return to scope"
     ns._append_region_log.assert_called_once_with("include_region_cleared", None)
@@ -1650,10 +1653,13 @@ def test_clear_include_polys_resets_the_include_gates(_app):
 def test_clear_region_polys_resets_the_exclude_gates(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
-    ns._state = {"region_polys": [[[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]}   # a non-empty exclude region
+    _incl_sentinel = [[[9.0, 9.0], [9.0, 8.0], [8.0, 9.0]]]                # an INCLUDE region that must survive
+    ns._state = {"region_polys": [[[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]],  # a non-empty exclude region
+                 "include_polys": _incl_sentinel}
     ns._region_inprog = {"verts": [[2.0, 2.0]]}                            # a half-drawn polygon
     targeting_window.TargetingWindow._clear_region_polys(ns)
     assert ns._state["region_polys"] == [], "the exclude-region polygons are cleared"
+    assert ns._state["include_polys"] == _incl_sentinel, "clearing excludes must NOT touch the include gates"
     assert ns._region_inprog["verts"] == [], "the in-progress polygon buffer is reset"
     assert ns._recompute_spatial_gates.called, "spatial gates are recomputed after the clear"
     ns._append_region_log.assert_called_once_with("exclude_region_cleared", None)

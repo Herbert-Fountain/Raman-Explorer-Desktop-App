@@ -3884,3 +3884,40 @@ Suite 912→913; golden 31. The include/exclude gate-clear PAIR is now both conv
 **Risks / left open:**
 - open() 1,927 (73.5% below audit). Next: `_on_show_bands_toggled`, `_on_ppc_changed` (each 1 promotion), then the
   mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.104 (deletion), B2.105 — batch-review them next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.104–B2.105 batch (`3722e62..HEAD`) — 1 REAL NIT found + FIXED
+
+**Method (Ultracode):** review WORKFLOW with an explicit READ-ONLY instruction (the B2.103 shared-tree hazard
+lesson — no in-place mutation of the tracked file). senior-dev + data-scientist parallel, adversarial-verify gated.
+Working tree stayed clean this time. Script `scratchpad/review_b104_b105_batch.mjs`; 3 agents (2 review + 1
+verify), 0 errors, ~305 s.
+
+**Correctness: CLEAN.** Senior-dev independently re-confirmed `_load_bf` (B2.104) is dead by whole-repo grep (no
+call/by-value/string/cross-module ref; every live ref is the distinct `_load_bf_async`) and validated the 3
+reworded comments against the actual code (`_restore_stitch` re-sets stitch after `_apply_bf_loaded`; drop handler
+= `_load_bf_async`; overview = `_read_bf_arrays`). Both confirmed B2.105's seams (`self._state`/`self._region_inprog`
+are the same shared mutate-in-place dicts), wiring, and faithful-twin correctness (clears `region_polys` not
+`include_polys`, correct `exclude_region_cleared` label).
+
+**1 REAL data-integrity NIT (found by the data-scientist lens, adversarially UPHELD @ conf 80) — FIXED.** The
+gate-clear tests advertised "keeping the other gates" but never PINNED it: they seeded only their own gate and
+never asserted the sibling survived. Because the mocked `_recompute_spatial_gates` doesn't touch `_state`, a
+regressed body that ALSO did `self._state["<other>_polys"] = []` would pass all existing asserts. The verifier
+confirmed the domain impact against `_recompute_spatial_gates` (@399-429): it reads `include_polys` and excludes
+cells "outside all" of them, so silently clearing them flips out-of-include cells back to `excluded=False` →
+back into acquisition scope / the WITec point list. **The gap was in BOTH twins — B2.98's include test AND
+B2.105's region test** (a pre-existing gap I faithfully reproduced when I twinned the test).
+
+**Fix (this increment, TEST-ONLY — `src/targeting_window.py` byte-identical to HEAD → golden provably unchanged,
+suite-only):** each test now seeds the OTHER gate as a distinct sentinel and asserts it is UNTOUCHED after the
+clear. Both cross-gate guards mutation-proved: injecting `self._state["region_polys"]=[]` into `_clear_include_polys`
+reddens the include test's new sentinel assert; injecting `self._state["include_polys"]=[]` into
+`_clear_region_polys` reddens the region test's. Suite 913 (2 tests hardened, none added); golden 31 (byte-identity).
+
+**Lesson reinforced:** the data-scientist lens checks the DOMAIN INVARIANT (include/exclude independence), which
+the dev lens and the body-identity proof both miss — the conversion was byte-perfect, but the *test* under-pinned
+the invariant the handler exists to protect. See [[feedback_dual_review_finds_preexisting_bugs]].
+
+**Risks / left open:**
+- open() 1,927 (73.5% below audit). Next: `_on_show_bands_toggled`, `_on_ppc_changed` (each 1 promotion), then
+  the mode-toggle cluster + `_acq_make_table`. B2.104/B2.105 now reviewed (1 NIT fixed).

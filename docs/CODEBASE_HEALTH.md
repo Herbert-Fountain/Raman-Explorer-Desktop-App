@@ -341,6 +341,21 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.104–B2.105 batch (`3722e62..HEAD`, review workflow) — 1 REAL NIT FOUND +
+  FIXED.** Both personas confirmed correctness (senior-dev independently re-verified `_load_bf` deadness by
+  whole-repo grep + validated the 3 reworded comments; both confirmed B2.105's seams/wiring/twin-correctness). The
+  DATA-SCIENTIST lens caught a genuine data-integrity test gap (adversarially UPHELD, confidence 80): the
+  gate-clear tests advertised "keeping the other gates" but never PINNED it — a regression that ALSO cleared the
+  sibling gate (`include_polys`/`region_polys`) would pass, because the mocked `_recompute_spatial_gates` doesn't
+  touch `_state`. Domain impact is real: `_recompute_spatial_gates` reads `include_polys` and excludes cells
+  "outside all" of them, so silently clearing them pulls out-of-include cells back into acquisition scope / the
+  WITec point list. The gap existed in BOTH twins (B2.98's include test AND B2.105's region test). **FIXED here**
+  (test-only, `src/targeting_window.py` byte-identical → golden unchanged): each test now seeds the OTHER gate as a
+  sentinel and asserts it survives the clear; both cross-gate guards mutation-proved (injecting a cross-clear
+  reddens the sentinel assert). This is the "data-scientist lens checks the domain invariant, dev lens checks the
+  diff" pattern paying off. Suite 913 (2 tests hardened, none added); golden 31 (byte-identity). Synthesis in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.105: `_clear_region_polys` (reset the exclude-region spatial gates) → method + 1 test.** The
   exclude-gate twin of B2.98's `_clear_include_polys`. Empties `_state["region_polys"]` (keeping the include gates)
   and the in-progress buffer, recomputes the spatial gates, redraws, writes an `exclude_region_cleared` audit row.
