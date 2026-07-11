@@ -2548,3 +2548,24 @@ the selected cell in place. open() 2,862→2,830; subscripts 422 (flat). Suite 8
   5 closures — the nucleus-draw commit, bigger), `_place_or_remove_blank` (8.8), `_click_landmark` (8.7).
 - The cell/nucleus manual-edit family (draw/redraw/delete cell + nucleus) is a broad vein; dual review due when
   it reaches a natural boundary.
+
+## 2026-07-10 — B2.61: `_nuc_mask_shape` + `_draw_nuc_selection` (nucleus cluster leaves 1–2 of 5) → methods
+
+**Landed:** the two INDEPENDENT leaves of the top cluster `_commit_nuc_draw` (10.0, 5 closures / 90 L).
+`_nuc_mask_shape` (pure (H,W) helper) + `_draw_nuc_selection` (display: nucleus selection contour). Both:
+`_state` seam + `import numpy as _np` in-method; `_draw_nuc_selection` also rewrites the already-promoted
+`_nuc_sel_item`. Qt/skimage imports were already in-body. Both `[body-identity PROVED]`; 8 call sites rewired
+(3+5). open() 2,830→2,800; subscripts 422 (flat). Suite 815; golden 31.
+
+**Struggles / surprises:**
+- Clean display/pure leaves. Injected `import numpy as _np` lands after the docstring, before the pre-existing
+  in-body `from qtpy.QtGui import QPainterPath` — both stay in-method.
+
+**Risks / left open:**
+- **Cluster leaves 3–5 remain:** `_nuc_manual_store` (lazily creates the (H,W) bool hand-drawn nucleus mask —
+  WRITES `_state["nucleus_manual_mask"]`, mildly science-adjacent), `_resync_after_nuc_edit` (deps
+  `_draw_nuc_selection`, now a method), and `_commit_nuc_draw` (the 43-L parent that paints the drawn polygon
+  into the manual nucleus mask + recomputes nucleus↔cell status → the science leaf; convert LAST with a
+  behavioural test). Promotions still pending for the parent: `_np` (import), `_nue` (nucleus_edit module →
+  import), `_region_inprog` (already promoted).
+- open() 2,800, still not the longest (main 3,292).

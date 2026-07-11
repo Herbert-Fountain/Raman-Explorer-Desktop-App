@@ -13,6 +13,30 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The nucleus-mask helpers began decomposing (B2.61, 2 of 5 leaves)
+
+**Motivation / what.** Starting the largest remaining cluster (the manual nucleus-draw commit, 5 closures):
+the two independent leaves were lifted out of `open()` into `TargetingWindow` methods — `_nuc_mask_shape` (the
+pure helper that returns the (H, W) shape to draw nucleus masks at: the existing nucleus mask, else the
+brightfield) and `_draw_nuc_selection` (the display helper that outlines the currently-selected nucleus
+component). The three dependent closures (`_nuc_manual_store`, `_resync_after_nuc_edit`, and the committing
+`_commit_nuc_draw`) follow in later increments.
+
+**Methodological note.** Neither leaf changes a scientific quantity: `_nuc_mask_shape` reads a shape from
+state, and `_draw_nuc_selection` only paints a contour overlay. The conversions are pure relocations —
+`_state → self._state`, the already-promoted `_nuc_sel_item` overlay rewritten to its `self.` attribute, and
+`numpy` moved to an in-method import (the Qt/skimage imports were already in-body). No mask values are
+recomputed here.
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (8 call sites rewired total). `open()`
+dropped 2,830 → 2,800 lines; `_state[`/`art[` subscripts held at 422; the dangling-globals and self-attrs-exist
+guards pass. Full non-golden suite 815 passed; full GUI golden 31 passed. **Calibration:** these are display /
+pure helpers driven by nucleus-edit interactions, which no golden performs; body-identity is the guarantee,
+and the science-bearing leaf of this cluster — the one that writes the manual nucleus mask — will get a
+behavioural test when it is converted.
+
+---
+
 ## 2026-07-10 — The manual cell-draw commit became a method + gained tests (B2.60)
 
 **Motivation / what.** Continuing the cell-editing family (top of the ranking): `_commit_cell_draw` — the

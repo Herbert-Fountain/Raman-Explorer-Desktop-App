@@ -4785,6 +4785,40 @@ class TargetingWindow:
         self._resync_after_cell_edit()
 
 
+    def _nuc_mask_shape(self):
+        """(H, W) for nucleus masks: the existing nucleus_mask, else the BF."""
+        import numpy as _np
+        _nm = self._state.get("nucleus_mask")
+        if _nm is not None:
+            return _np.asarray(_nm).shape[:2]
+        _bf = self._state.get("bf_img")
+        if _bf is not None:
+            return _bf.shape[:2]
+        return None
+
+
+    def _draw_nuc_selection(self):
+        """White outline of the currently selected nucleus component (or clear)."""
+        import numpy as _np
+        from qtpy.QtGui import QPainterPath as _QPP2
+        _sel = self._state.get("nucleus_sel_mask")
+        _has_sel = _sel is not None and _np.asarray(_sel, dtype=bool).any()
+        _sp = _QPP2()
+        try:
+            if _has_sel:
+                _selb = _np.asarray(_sel, dtype=bool)
+                from skimage import measure as _skm3
+                for _c in _skm3.find_contours(_selb.astype(float), 0.5):
+                    _sp.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                    for _k in range(1, len(_c)):
+                        _sp.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                    _sp.closeSubpath()
+        except Exception as _se:
+            _logger.debug(f"[nuc-edit] selection contour skipped: {_se}")
+        self._nuc_sel_item.setPath(_sp)
+        self._nuc_sel_item.setVisible(bool(_has_sel))
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7270,20 +7304,10 @@ class TargetingWindow:
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
 
-        def _nuc_mask_shape():
-            """(H, W) for nucleus masks: the existing nucleus_mask, else the BF."""
-            _nm = _state.get("nucleus_mask")
-            if _nm is not None:
-                return _np.asarray(_nm).shape[:2]
-            _bf = _state.get("bf_img")
-            if _bf is not None:
-                return _bf.shape[:2]
-            return None
-
         def _nuc_manual_store():
             """The (H, W) bool hand-drawn-nucleus mask, lazily created to match the
             nucleus/BF shape. None if there is no image yet."""
-            _shp = _nuc_mask_shape()
+            _shp = self._nuc_mask_shape()
             if _shp is None:
                 return None
             _mm = _state.get("nucleus_manual_mask")
@@ -7292,26 +7316,6 @@ class TargetingWindow:
                 _state["nucleus_manual_mask"] = _mm
             return _mm
 
-        def _draw_nuc_selection():
-            """White outline of the currently selected nucleus component (or clear)."""
-            from qtpy.QtGui import QPainterPath as _QPP2
-            _sel = _state.get("nucleus_sel_mask")
-            _has_sel = _sel is not None and _np.asarray(_sel, dtype=bool).any()
-            _sp = _QPP2()
-            try:
-                if _has_sel:
-                    _selb = _np.asarray(_sel, dtype=bool)
-                    from skimage import measure as _skm3
-                    for _c in _skm3.find_contours(_selb.astype(float), 0.5):
-                        _sp.moveTo(float(_c[0, 1]), float(_c[0, 0]))
-                        for _k in range(1, len(_c)):
-                            _sp.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
-                        _sp.closeSubpath()
-            except Exception as _se:
-                _logger.debug(f"[nuc-edit] selection contour skipped: {_se}")
-            _nuc_sel_item.setPath(_sp)
-            _nuc_sel_item.setVisible(bool(_has_sel))
-
         def _resync_after_nuc_edit():
             """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
             points against the edited mask, and redraw the selection."""
@@ -7319,24 +7323,24 @@ class TargetingWindow:
             if _state.get("nucleus_mask") is not None:
                 self._show_nucleus_overlay(_state["nucleus_mask"])
             self._apply_layer_display()      # also calls _refresh_nucleus_points()
-            _draw_nuc_selection()
+            self._draw_nuc_selection()
 
         def _select_nucleus_at(x, y):
             _nm = _state.get("nucleus_mask")
             if _nm is None:
                 _state["nucleus_sel_mask"] = None
-                _draw_nuc_selection()
+                self._draw_nuc_selection()
                 self._log("No nuclei yet — segment or Draw new first.")
                 return
             _comp = _nue.component_at(_nm, x, y)
             if _comp.any():
                 _state["nucleus_sel_mask"] = _comp
-                _draw_nuc_selection()
+                self._draw_nuc_selection()
                 self._log("Selected a nucleus. Redraw or Delete it "
                      "(a single click never deletes).")
             else:
                 _state["nucleus_sel_mask"] = None
-                _draw_nuc_selection()
+                self._draw_nuc_selection()
                 self._log("No nucleus there — click on a nucleus to select it.")
 
         def _commit_nuc_draw(dx=None, dy=None):
@@ -7352,7 +7356,7 @@ class TargetingWindow:
                 self._log("A nucleus outline needs at least 3 points "
                      "(double-click to close).")
                 return
-            _shp = _nuc_mask_shape()
+            _shp = self._nuc_mask_shape()
             if _shp is None:
                 self._log("Load a BF image first."); return
             _poly = _nue.rasterize_polygon(_verts, _shp)
@@ -7386,7 +7390,7 @@ class TargetingWindow:
         def _start_nuc_draw(purpose):
             if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:
                 self._log("Select a nucleus first, then Redraw."); return
-            if _nuc_mask_shape() is None:
+            if self._nuc_mask_shape() is None:
                 self._log("Load a BF image first."); return
             _state["nucleus_edit_mode"] = True
             chk_nuc_edit.setChecked(True)
@@ -7568,7 +7572,7 @@ class TargetingWindow:
                 _state["nucleus_sel_mask"] = None
                 _region_inprog["verts"] = []
                 self._redraw_region_inprog()
-                _draw_nuc_selection()
+                self._draw_nuc_selection()
         chk_nuc_edit.toggled.connect(_toggle_nuc_edit)
         _ld_l.addWidget(chk_nuc_edit)
 

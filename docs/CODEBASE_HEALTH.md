@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.61: `_nuc_mask_shape` + `_draw_nuc_selection` (nucleus cluster leaves 1–2 of 5) → methods.**
+  The two independent leaves of the top cluster `_commit_nuc_draw` (5 closures / 90 L). Pure (H,W) helper +
+  nucleus-selection contour display. `_state` seam + numpy in-method import; `_nuc_sel_item` rewrite. Both
+  `[body-identity PROVED]`; 8 call sites rewired. open() 2,830→2,800; subscripts 422 (flat). Suite 815; golden
+  31. Leaves 3–5 (`_nuc_manual_store`, `_resync_after_nuc_edit`, the science parent `_commit_nuc_draw`) remain.
+
 - 2026-07-10 — **B2.60: `_commit_cell_draw` (manual cell-draw commit) → method + 3 tests.** Cell-editing
   family. Commits a hand-drawn cell to mosaic_cells (add or redraw) — a data-integrity write. `_region_inprog`
   rewrite + `_state` seam + `cell_edit` in-method import. `[body-identity PROVED]`; 1 call site rewired. 3
