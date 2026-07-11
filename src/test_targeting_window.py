@@ -1861,7 +1861,12 @@ def test_toggle_nuc_edit_on_sets_flag_and_clears_all_edit_siblings(_app):
     ns._state = {}
     targeting_window.TargetingWindow._toggle_nuc_edit(ns, True)
     assert ns._state["nucleus_edit_mode"] is True
+    # Pin the FULL mutual-exclusion loop: all 4 seg-modes AND the wider-family cell-edit sibling (a subset assert
+    # would survive dropping a member from the loop tuple — dual-review NIT).
     ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
+    ns._chk_region_mode.setChecked.assert_called_once_with(False)
+    ns._chk_include_mode.setChecked.assert_called_once_with(False)
+    ns._chk_blank_mode.setChecked.assert_called_once_with(False)
     ns._chk_cell_edit.setChecked.assert_called_once_with(False)   # the wider-family (edit) sibling
 
 
@@ -1891,7 +1896,11 @@ def test_toggle_cell_edit_on_sets_flag_and_clears_all_edit_siblings(_app):
     ns._state = {}
     targeting_window.TargetingWindow._toggle_cell_edit(ns, True)
     assert ns._state["cell_edit_mode"] is True
+    # Pin the FULL mutual-exclusion loop: all 4 seg-modes AND the wider-family nuc-edit sibling (dual-review NIT).
     ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
+    ns._chk_region_mode.setChecked.assert_called_once_with(False)
+    ns._chk_include_mode.setChecked.assert_called_once_with(False)
+    ns._chk_blank_mode.setChecked.assert_called_once_with(False)
     ns._chk_nuc_edit.setChecked.assert_called_once_with(False)   # the wider-family (edit) sibling
 
 

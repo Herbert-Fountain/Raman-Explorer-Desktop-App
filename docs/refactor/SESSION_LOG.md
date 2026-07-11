@@ -4185,3 +4185,40 @@ now converted.**
 - open() 1,840 (74.7% below audit). Next: `_acq_make_table`, then the remaining open() leaves (grep depgraph), then
   RETARGET to `napari_explorer.main()` (3,294) & `explore_window.open()` (~1,938). Unreviewed: B2.112, B2.113,
   B2.114, B2.115 — batch-review next (2 include/blank/nuc/cell toggles + the edit-mode teardowns).
+
+## 2026-07-11 — DUAL REVIEW of the B2.112–B2.115 mode-toggle batch (`d3475a2..HEAD`) — CORRECTNESS CLEAN; 1 NIT fixed
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree clean). senior-dev + data-scientist parallel,
+adversarial-verify gated. Script `scratchpad/review_b112_b115_batch.mjs`; 4 agents, 0 errors, ~329 s.
+
+**Correctness: CLEAN.** Both personas confirmed: every `self._chk_*` rewrite resolves to a promoted attr (@7078/
+7087/7102/7119/7558/7664); `_logger` is a genuine module global (@36 `_logger = _get_logger("targeting")`) hit only
+in the except path; the mutual-exclusion sets are byte-preserved and match the twin pattern (seg-modes uncheck the
+other 3 seg-modes; edit-modes uncheck the 4 seg-modes + the twin edit box, none unchecks itself); OFF teardowns
+byte-preserved (include resets buffer; blank has no else; nuc/cell clear their draw/selection state); no early-fire
+hazard; call sites rewired. **Data-scientist:** flags not swapped — `include_poly_mode`/`blank_pick_mode`/
+`nucleus_edit_mode`/`cell_edit_mode` match the click-router keys (@7418-23); B2.115 OFF clears `cell_edit_selected`
+so `_on_delete_cell` (which does `int(id)==None` → always False → deletes nothing) can't delete the wrong cell;
+redraws not swapped; and unchecking a checked edit box emits `toggled(False)` → runs the twin's OFF teardown.
+
+**1 REAL test-coverage NIT (senior-dev, adversarially UPHELD conf 95) — FIXED:** the two EDIT-mode ON tests
+(`test_toggle_nuc_edit_on_*`, `test_toggle_cell_edit_on_*`) asserted only 2 of the 5 siblings the loop unchecks
+(exclude + the edit sibling), so a mutation dropping region/include/blank from the loop tuple would SURVIVE
+(MagicMock auto-creates the unasserted attrs — the verifier confirmed empirically). Contrast: the include/blank ON
+tests already assert all 3 seg siblings. **Fix (this increment, TEST-ONLY, source byte-identical → golden
+unchanged):** both edit-mode ON tests now `assert_called_once_with(False)` on ALL 5 siblings; mutation-proved —
+dropping `chk_region_mode` from the nuc-edit loop now reddens (it survived before). Suite 931 (2 tests hardened,
+none added).
+
+**2nd NIT (data-scientist), NO fix:** the seg→edit asymmetric mutual exclusion (seg-modes don't uncheck the edit
+modes) — the SAME pre-existing quirk flagged in the B2.109-111 review; byte-identical to the originals, harmless
+because `CanvasClickDispatcher` dispatches in strict priority order (cell_edit > nucleus_edit > region_poly >
+include_poly > exclude > blank) so exactly one handler fires. Out of scope; noted for awareness only.
+
+**Lesson reinforced:** a subset assert on a fan-out (loop over N widgets) under-pins it — MagicMock swallows the
+unasserted members, so a dropped loop member survives. Pin EVERY member of a mutual-exclusion / fan-out set. See
+[[feedback_guards_check_bindings_not_values]].
+
+**Risks / left open:**
+- open() 1,840 (74.7% below audit). The mode-toggle cluster (B2.110–B2.115) is DONE + reviewed. Next:
+  `_acq_make_table`, remaining open() leaves, then RETARGET to `napari_explorer.main()` (3,294).

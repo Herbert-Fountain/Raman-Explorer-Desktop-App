@@ -341,6 +341,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.112–B2.115 mode-toggle batch (`d3475a2..HEAD`, review workflow) —
+  CORRECTNESS CLEAN; 1 confirmed NIT FIXED.** Both personas confirmed all 4 conversions: rewrites resolve, `_logger`
+  is a module global (@36), the mutual-exclusion sets + OFF teardowns are byte-preserved, mode flags aren't swapped
+  (match the click-router keys), and B2.115's OFF clears `cell_edit_selected` so `_on_delete_cell` can't act on a
+  stale selection (verified `int(None)` path is safe). The senior-dev found a REAL test-coverage NIT (adversarially
+  UPHELD, conf 95): the two EDIT-mode ON tests asserted only a SUBSET (exclude + the edit sibling) of the 5
+  siblings the loop unchecks, so a mutation dropping region/include/blank from the loop tuple would survive
+  (MagicMock auto-creates the unasserted attrs). **FIXED** (test-only, source byte-identical → golden unchanged):
+  both edit-mode ON tests now `assert_called_once_with(False)` on ALL 5 siblings; mutation-proved (dropping
+  `chk_region_mode` from the loop now reddens). The 2nd NIT (seg→edit asymmetric mutual exclusion) is the SAME
+  pre-existing quirk noted before — harmless via dispatcher priority, out of scope. Suite 931 (2 tests hardened);
+  golden 31 (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.115: `_toggle_cell_edit` (enter/leave cell-edit mode) → method + 2 tests. COMPLETES the
   mode-toggle cluster.** Twin of `_toggle_nuc_edit` for cells (the last mode toggle). ON sets
   `_state["cell_edit_mode"]` + unchecks the 4 seg-modes + `chk_nuc_edit`; OFF tears down (`cell_draw_active=False`,
