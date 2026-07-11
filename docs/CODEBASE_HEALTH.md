@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.60: `_commit_cell_draw` (manual cell-draw commit) → method + 3 tests.** Cell-editing
+  family. Commits a hand-drawn cell to mosaic_cells (add or redraw) — a data-integrity write. `_region_inprog`
+  rewrite + `_state` seam + `cell_edit` in-method import. `[body-identity PROVED]`; 1 call site rewired. 3
+  mutation-proved behavioural tests using the real cell_edit geometry (new-cell append; <3 reject; redraw in
+  place). open() 2,862→2,830; subscripts 422 (flat). Suite 812→815; golden 31.
+
 - 2026-07-10 — **B2.59: `_commit_include_polygon` (include-region commit) → method + 3 tests.** The near-twin
   of the region commit (B2.57) the review flagged as duplication — now converted symmetrically. `_region_inprog`
   rewrite (shared buffer) + `_state` seam. `[body-identity PROVED]`; 1 call site rewired. 3 mutation-proved

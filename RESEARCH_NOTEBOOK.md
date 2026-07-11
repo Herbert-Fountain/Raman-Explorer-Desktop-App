@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The manual cell-draw commit became a method + gained tests (B2.60)
+
+**Motivation / what.** Continuing the cell-editing family (top of the ranking): `_commit_cell_draw` — the
+handler that finalises a hand-drawn cell outline — was lifted out of `open()` into a `TargetingWindow` method.
+When the user manually draws (or redraws) a cell during segmentation cleanup, this is what turns the polygon
+into a cell in `state["mosaic_cells"]`.
+
+**Methodological note (data integrity).** A manually added cell becomes a real acquisition and analysis
+target, and a redrawn cell replaces an existing outline — both change the cell set the Raman is collected on.
+The conversion changes none of that: the polygon geometry (centroid, area, id assignment, the manual-tagged
+cell dict) lives in the separately-tested `cell_edit` module, and the branch that either appends a new cell or
+edits the selected one in place is byte-for-byte unchanged. The only edits are `_state → self._state`, the
+already-promoted shared `_region_inprog` buffer rewritten to its `self.` attribute, and `cell_edit` moved to
+an in-method import.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 1 call site rewired. Added three
+behavioural tests of this method's own branching (using the real `cell_edit` geometry): a valid ≥3-vertex draw
+appends exactly one new manual-tagged cell, selects it, clears the buffer, turns off draw mode and resyncs; a
+<3-vertex draw creates no cell and does not resync; and a "redraw" purpose replaces the selected cell's outline
+in place (marking it manual) without adding a second cell. All three were mutation-proved (weakening the ≥3
+guard reddens the reject test; breaking the redraw-vs-new branch reddens the redraw test). `open()` dropped
+2,862 → 2,830 lines; `_state[`/`art[` subscripts held at 422; dangling-globals and self-attrs-exist guards
+pass. Full non-golden suite 815 passed; full GUI golden 31 passed.
+
+---
+
 ## 2026-07-10 — The include-region commit became a method + gained tests (B2.59)
 
 **Motivation / what.** `_commit_include_polygon` — the near-twin of the region-exclude commit — was lifted out

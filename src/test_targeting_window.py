@@ -413,3 +413,50 @@ def test_commit_include_polygon_drops_the_double_click_close_vertex(_app):
     targeting_window.TargetingWindow._commit_include_polygon(ns, dx=10, dy=10)
     assert ns._state["include_polys"] == [[[0, 0], [10, 0], [10, 10]]], (
         "the duplicated close-point vertex must be dropped, leaving the 3 real corners")
+
+
+# --- _commit_cell_draw: commit a manually-drawn cell outline (B2.60) ----------------------------------
+#
+# This adds or redraws a cell in state["mosaic_cells"] — a data-integrity write: a manual cell becomes a
+# real acquisition + analysis target. The polygon geometry (centroid/area/id) lives in cell_edit (tested);
+# these pin THIS method's branching: the <3-vertex guard, the new-cell vs redraw purpose, and provenance.
+
+def _cell_draw_self(verts, state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._region_inprog = {"verts": list(verts)}
+    ns._state = state
+    return ns
+
+
+def test_commit_cell_draw_adds_a_new_manual_cell(_app):
+    ns = _cell_draw_self([[0, 0], [10, 0], [10, 10]], {})   # no cell_draw_purpose -> add new
+    targeting_window.TargetingWindow._commit_cell_draw(ns)
+    cells = ns._state.get("mosaic_cells")
+    assert cells and len(cells) == 1, "a valid draw must append exactly one new cell"
+    nc = cells[0]
+    assert nc["provenance"] == "manual", "a hand-drawn cell must be tagged manual"
+    assert nc["outline"] == [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]
+    assert ns._state["cell_edit_selected"] == nc["id"], "the new cell becomes the selected one"
+    assert ns._state["cell_draw_active"] is False, "drawing mode must be turned off"
+    assert ns._region_inprog["verts"] == [], "the draw buffer must be cleared"
+    assert ns._resync_after_cell_edit.called, "adding a cell must resync labels/gates"
+
+
+def test_commit_cell_draw_rejects_fewer_than_three_points(_app):
+    ns = _cell_draw_self([[0, 0], [10, 0]], {})
+    targeting_window.TargetingWindow._commit_cell_draw(ns)
+    assert not ns._state.get("mosaic_cells"), "a <3-point outline must NOT create a cell"
+    assert not ns._resync_after_cell_edit.called, "a rejected draw must not resync"
+    assert ns._state["cell_draw_active"] is False
+
+
+def test_commit_cell_draw_redraw_updates_the_selected_cell(_app):
+    tgt = {"id": 5, "outline": [[0, 0], [1, 0], [1, 1]], "provenance": "segmented"}
+    ns = _cell_draw_self([[0, 0], [20, 0], [20, 20]],
+                         {"mosaic_cells": [tgt], "cell_draw_purpose": "redraw", "cell_edit_selected": 5})
+    targeting_window.TargetingWindow._commit_cell_draw(ns)
+    assert tgt["outline"] == [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0]], "redraw must replace the outline"
+    assert tgt["provenance"] == "manual", "a redrawn cell becomes manual"
+    assert len(ns._state["mosaic_cells"]) == 1, "redraw edits in place — it must not add a second cell"
+    assert ns._resync_after_cell_edit.called

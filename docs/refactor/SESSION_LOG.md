@@ -2527,3 +2527,24 @@ composition tests. open() 2,885→2,862; subscripts 422 (flat). Suite 809→812;
   tested; `_clear_include_polys`/`_clear_region_polys` (the clear handlers) remain as closures but are trivial.
   Next depgraph: `_commit_cell_draw` (10.3), `_commit_nuc_draw` (10.0), `_place_or_remove_blank` (8.8).
 - The cell/nucleus-DRAW editing family is the next big vein; a dual review is due when it completes.
+
+## 2026-07-10 — B2.60: `_commit_cell_draw` (manual cell-draw commit) → method + 3 tests
+
+**Landed:** depgraph-top (10.3), cell-editing family. Commits a hand-drawn cell to mosaic_cells (add or
+redraw). `_region_inprog` rewrite (shared buffer) + `_state` seam + `import cell_edit as _ce` in-method.
+`[body-identity PROVED]`; 1 call site rewired. Added 3 mutation-proved behavioural tests using the REAL
+cell_edit geometry: new draw appends a manual cell + selects it + resyncs; <3 rejected; redraw purpose edits
+the selected cell in place. open() 2,862→2,830; subscripts 422 (flat). Suite 812→815; golden 31.
+
+**Struggles / surprises:**
+- `_ce` was a captured module (`import cell_edit as _ce` at open() level) → in-method import, not a self-attr
+  promotion (depgraph lists modules as "promotions" but they become imports). Note: an unrelated
+  `except Exception as _ce:` in another method shares the name — harmless, the closure's `_ce` is the module.
+- Used the real cell_edit for the geometry (make_manual_cell/centroid/area are pure) so the test exercises the
+  real cell creation, not a stub.
+
+**Risks / left open:**
+- open() 2,830, still not the longest (main 3,292). Cell-editing family continues: `_commit_nuc_draw` (10.0,
+  5 closures — the nucleus-draw commit, bigger), `_place_or_remove_blank` (8.8), `_click_landmark` (8.7).
+- The cell/nucleus manual-edit family (draw/redraw/delete cell + nucleus) is a broad vein; dual review due when
+  it reaches a natural boundary.

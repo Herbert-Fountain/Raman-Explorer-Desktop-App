@@ -4751,6 +4751,40 @@ class TargetingWindow:
              f"only {_n_in} in-scope cell(s) will be targeted.")
 
 
+    def _commit_cell_draw(self, dx=None, dy=None):
+        import cell_edit as _ce
+        _verts = list(self._region_inprog["verts"])
+        if dx is not None and _verts:
+            _lx, _ly = _verts[-1]
+            if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                _verts = _verts[:-1]      # drop the double-click's extra vertex
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._state["cell_draw_active"] = False
+        if len(_verts) < 3:
+            self._log("A cell outline needs at least 3 points "
+                 "(double-click to close).")
+            return
+        _cells = self._state.setdefault("mosaic_cells", [])
+        if self._state.get("cell_draw_purpose") == "redraw":
+            _sel = self._state.get("cell_edit_selected")
+            _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
+            if _tgt is None:
+                self._log("No selected cell to redraw."); return
+            _tgt["outline"] = [[float(x), float(y)] for x, y in _verts]
+            _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
+            _tgt["area_px"] = _ce.polygon_area(_verts)
+            _tgt["provenance"] = "manual"
+            self._log(f"Redrew cell {_sel} (now manual).")
+        else:
+            _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
+            _cells.append(_nc)
+            self._state["cell_edit_selected"] = _nc["id"]
+            self._log(f"Added manual cell {_nc['id']} "
+                 f"({len(_cells)} cells total).")
+        self._resync_after_cell_edit()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6715,7 +6749,7 @@ class TargetingWindow:
             _cxe, _cye = float(_vpc.x()), float(_vpc.y())
             if _state.get("cell_draw_active"):
                 if event.double():
-                    _commit_cell_draw(_cxe, _cye)
+                    self._commit_cell_draw(_cxe, _cye)
                 else:
                     _region_inprog["verts"].append([_cxe, _cye])
                     self._redraw_region_inprog()
@@ -7209,38 +7243,6 @@ class TargetingWindow:
                      f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
             else:
                 self._log("No cell there — click inside a cell to select it.")
-
-        def _commit_cell_draw(dx=None, dy=None):
-            _verts = list(_region_inprog["verts"])
-            if dx is not None and _verts:
-                _lx, _ly = _verts[-1]
-                if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
-                    _verts = _verts[:-1]      # drop the double-click's extra vertex
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            _state["cell_draw_active"] = False
-            if len(_verts) < 3:
-                self._log("A cell outline needs at least 3 points "
-                     "(double-click to close).")
-                return
-            _cells = _state.setdefault("mosaic_cells", [])
-            if _state.get("cell_draw_purpose") == "redraw":
-                _sel = _state.get("cell_edit_selected")
-                _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
-                if _tgt is None:
-                    self._log("No selected cell to redraw."); return
-                _tgt["outline"] = [[float(x), float(y)] for x, y in _verts]
-                _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
-                _tgt["area_px"] = _ce.polygon_area(_verts)
-                _tgt["provenance"] = "manual"
-                self._log(f"Redrew cell {_sel} (now manual).")
-            else:
-                _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
-                _cells.append(_nc)
-                _state["cell_edit_selected"] = _nc["id"]
-                self._log(f"Added manual cell {_nc['id']} "
-                     f"({len(_cells)} cells total).")
-            self._resync_after_cell_edit()
 
         def _start_cell_draw(purpose):
             if purpose == "redraw" and _state.get("cell_edit_selected") is None:
