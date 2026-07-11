@@ -2646,3 +2646,20 @@ recompute + rebuild labels; mutation-prove. Also `_nuc_manual_store`'s shape-mis
 `_draw_nuc_selection`) — FIXED in this commit. The four near-identical commit handlers (region/include/cell/
 nucleus) duplicate the de-dup+clear+<3 preamble — deferred (factoring now would break the body-identity proof;
 follow-up ticket).
+
+## 2026-07-10 — Edit-family review MINOR FIXED: behavioural guards for the post-edit resync orchestrators
+
+Added 4 tests for `_resync_after_cell_edit` + `_resync_after_nuc_edit` (previously stubbed in every test). Mock
+self + real `_state`, `fl_channels.outlines_to_labels` patched to a spy: cell resync rebuilds `labels` from the
+current outlines+BF shape, forces the relabel (`acquired_points_disp=None`), and calls `_recompute_spatial_gates`;
+skips the rebuild without a BF but still re-gates; nuc resync repaints the overlay (skips when no mask) + forces
+relabel. Mutation-proved (drop the gate recompute → cell tests red; skip the overlay → nuc test red). Test-only;
+no production change. open() unchanged 2,735; subscripts 422. Suite 818→822; golden unaffected.
+
+**Edit-family review status:** MINOR (resync guard gap) CLOSED. The MAJOR (nucleus edit doesn't refresh
+`nucleus_cell_status`) stays FLAGGED (task_365e4cfd + notebook known-issue) — out of refactor scope, a
+scientific-behaviour decision for Herb. NITs: stale comment fixed (e4cd6d8); the 4-way commit-handler
+duplication deferred.
+
+**Next:** back to decomposition — depgraph top: `_place_or_remove_blank` (8.8), `_click_landmark` (8.7),
+`_auto_pick_blanks` (7.2). open() 2,735, still not the longest (main 3,292).

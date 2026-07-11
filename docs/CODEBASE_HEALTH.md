@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Edit-family review MINOR FIXED: behavioural guards for the post-edit resync orchestrators.**
+  `_resync_after_cell_edit` + `_resync_after_nuc_edit` (previously stubbed in every test) now have 4
+  mutation-proved tests pinning their wiring (label rebuild, `_recompute_spatial_gates` call, overlay repaint,
+  forced relabel). Test-only; suite 818→822; golden unaffected. The review's MAJOR (nucleus edit doesn't
+  refresh `nucleus_cell_status`) stays FLAGGED to Herb (out of refactor scope). Duplication NIT deferred.
+
 - 2026-07-10 — **B2.63: `_commit_nuc_draw` (hand-drawn-nucleus commit) → method + 3 tests — nucleus cluster
   COMPLETE.** The science parent: rasterizes the drawn polygon and paints it into the nucleus mask + manual
   mask (which drives nucleus↔cell status → the no-nucleus exclusion); redraw removes the selected component

@@ -525,3 +525,66 @@ def test_commit_nuc_draw_redraw_removes_the_selected_component_first(_app):
     assert not nm[0:3, 0:3].any(), "redraw must remove the previously-selected component"
     assert np.array_equal(nm, poly), "redraw must leave only the new outline painted"
     assert ns._state["nucleus_sel_mask"] is None, "the selection must be cleared after a redraw"
+
+
+# --- _resync_after_cell_edit / _resync_after_nuc_edit: the post-edit ORCHESTRATORS (dual-review MINOR) -
+#
+# These run after every manual cell/nucleus edit. They are science-adjacent: the cell resync rebuilds the
+# label mask (which pixels belong to which cell → FL readouts/coverage) and re-runs the spatial-gate
+# recompute so gating stays consistent with the edited cell set; the nucleus resync repaints the overlay
+# and forces a Raman-point relabel. Every existing test STUBS them; these pin their actual wiring.
+
+def _resync_self(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    return ns
+
+
+def test_resync_after_cell_edit_rebuilds_labels_and_regates(_app, monkeypatch):
+    import numpy as np
+    import fl_channels
+    seen = {}
+    sentinel_labels = object()
+
+    def _spy_o2l(cells, shp):
+        seen["cells"] = cells; seen["shp"] = tuple(shp)
+        return sentinel_labels
+    monkeypatch.setattr(fl_channels, "outlines_to_labels", _spy_o2l)
+    cells = [{"id": 1, "outline": [[0, 0], [1, 0], [1, 1]]}]
+    ns = _resync_self({"bf_img": np.zeros((5, 7, 3), dtype=np.uint8),
+                       "mosaic_cells": cells, "acquired_points_disp": "stale"})
+    targeting_window.TargetingWindow._resync_after_cell_edit(ns)
+    assert ns._state["labels"] is sentinel_labels, "labels must be rebuilt from the current outlines"
+    assert seen["cells"] is cells and seen["shp"] == (5, 7), "rebuilt against the current cells + BF shape"
+    assert ns._state["acquired_points_disp"] is None, "must force a Raman-point relabel"
+    assert ns._recompute_spatial_gates.called, "a cell edit must re-run the spatial-gate recompute"
+    assert ns._show_mosaic_cells.called and ns._draw_cell_selection.called and ns._apply_layer_display.called
+
+
+def test_resync_after_cell_edit_skips_label_rebuild_without_a_bf_image(_app, monkeypatch):
+    import fl_channels
+    n = {"calls": 0}
+    monkeypatch.setattr(fl_channels, "outlines_to_labels", lambda *a: n.__setitem__("calls", n["calls"] + 1))
+    ns = _resync_self({"mosaic_cells": [], "acquired_points_disp": "stale"})   # no bf_img
+    targeting_window.TargetingWindow._resync_after_cell_edit(ns)
+    assert n["calls"] == 0, "no label rebuild without a BF image"
+    assert "labels" not in ns._state
+    assert ns._recompute_spatial_gates.called, "the re-gate must still run"
+
+
+def test_resync_after_nuc_edit_repaints_overlay_and_relabels(_app):
+    import numpy as np
+    nm = np.ones((4, 4), dtype=bool)
+    ns = _resync_self({"nucleus_mask": nm, "acquired_points_disp": "stale"})
+    targeting_window.TargetingWindow._resync_after_nuc_edit(ns)
+    assert ns._state["acquired_points_disp"] is None, "must force a Raman-point relabel"
+    ns._show_nucleus_overlay.assert_called_once_with(nm)
+    assert ns._apply_layer_display.called and ns._draw_nuc_selection.called
+
+
+def test_resync_after_nuc_edit_skips_overlay_when_no_mask(_app):
+    ns = _resync_self({"acquired_points_disp": "stale"})   # no nucleus_mask
+    targeting_window.TargetingWindow._resync_after_nuc_edit(ns)
+    assert not ns._show_nucleus_overlay.called, "no overlay when there is no nucleus mask"
+    assert ns._draw_nuc_selection.called, "the selection is still redrawn"

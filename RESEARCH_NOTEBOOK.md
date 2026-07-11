@@ -13,6 +13,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Behavioural guards for the post-edit resync orchestrators (dual-review MINOR fix)
+
+**Motivation.** The dual review of the cell/nucleus-edit family noted that the two orchestrators run after every
+manual edit — `_resync_after_cell_edit` and `_resync_after_nuc_edit` — were exercised under body-identity only:
+every existing test stubbed them and asserted merely that they were called. Their own wiring, which is
+science-adjacent, had no guard.
+
+**Why it matters.** `_resync_after_cell_edit` rebuilds the label mask from the current cell outlines (which
+pixels belong to which cell, and therefore what the FL readouts and coverage tally see) and re-runs the
+spatial-gate recompute so the exclusion set stays consistent with the edited cell population; it also resets
+`acquired_points_disp` to force a Raman-point relabel. `_resync_after_nuc_edit` repaints the nucleus overlay
+and forces the same relabel. A future edit that dropped the label rebuild or the gate recompute would silently
+desynchronise the analysis from the edited cells.
+
+**What was implemented (test-only; production unchanged).** Four behavioural tests drive the real methods with
+a mock `self` over a real `_state`, patching `fl_channels.outlines_to_labels` to a spy: the cell resync rebuilds
+`labels` from the current outlines and BF shape, forces the relabel, and calls `_recompute_spatial_gates`; it
+skips the label rebuild when there is no BF image but still re-gates; the nucleus resync repaints the overlay
+(and skips it when there is no mask) and forces the relabel. All four were mutation-proved — dropping the gate
+recompute reddens the cell tests, and skipping the overlay repaint reddens the nucleus test.
+
+**Verification.** Full non-golden suite 822 passed; GUI golden unaffected (no application source changed). This
+closes the MINOR guard gap the review raised; the separate MAJOR finding (a hand-drawn nucleus not refreshing
+the no-nucleus status) remains flagged for a dedicated fix — see the known-issue entry below.
+
+---
+
 ## 2026-07-10 — Known issue (flagged, not yet fixed): a hand-drawn nucleus does not refresh the no-nucleus status
 
 **What the dual review found.** While reviewing the manual cell/nucleus-edit refactor, the data-scientist
