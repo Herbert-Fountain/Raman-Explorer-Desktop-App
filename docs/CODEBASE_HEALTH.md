@@ -341,6 +341,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.119: `_acq_make_table` (build a compact read-only results table) → method + 1 test; + dead-import
+  cleanup.** A pure Qt table factory (doesn't use `self`): builds a `QTableWidget` with one column per header, 0
+  rows, read-only + no-selection. Captured 4 Qt aliases (`Qt`/`_QAIV`/`_QHV`/`_QTW`) → injected as 4 in-method
+  imports (NOT promotions — they're Qt import aliases, not widgets/state). `[body-identity PROVED]`; 2 call sites
+  rewired. **ALSO removed the now-dead open()-level multi-import** (`QTableWidget as _QTW, QTableWidgetItem as
+  _QTWI, QHeaderView as _QHV, QAbstractItemView as _QAIV`) — all 4 aliases are now used only inside converted
+  methods that carry their own imports (`_QTWI` was orphaned by B2.86 `_acq_cell`; the other 3 by this increment);
+  dangling-globals guard + "no open()-level refs" confirm it's safe. 1 test (real widget via `_app`: columns=N,
+  header labels, 0 rows), 2 mutations proved (drop `setHorizontalHeaderLabels` → header assert reddens; hardcode 0
+  columns → column-count assert reddens). open() 1,818→1,799 (−19: 15-line closure + 3-line dead import); subscripts
+  flat. Suite 936→937; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.116–B2.118 loader batch (`5180811..HEAD`, review workflow) — CORRECTNESS
   CLEAN; 1 confirmed cosmetic NIT FIXED.** Both personas confirmed all 3 trivial loader delegators byte-identical:
   in-body QFileDialog imports preserved, the `"[bands] "` prefix preserved, `_load_session_path`'s read→apply→return

@@ -1983,6 +1983,19 @@ def test_load_session_path_reads_then_applies_and_returns_the_bundle(_app):
     assert result is bundle, "returns the decoded bundle for scripting / the capture harness"
 
 
+# --- _acq_make_table: build a compact read-only results table (B2.119) --------------------------------
+#
+# A pure Qt factory (doesn't use self): builds a QTableWidget with N columns from the given headers, 0 rows,
+# read-only + no-selection. Pins the column count + header labels + empty-body (real widget via the _app fixture).
+
+def test_acq_make_table_builds_a_table_with_the_given_headers(_app):
+    from unittest.mock import MagicMock
+    t = targeting_window.TargetingWindow._acq_make_table(MagicMock(), ["Band", "Cells", "Time"])
+    assert t.columnCount() == 3, "one column per header"
+    assert [t.horizontalHeaderItem(i).text() for i in range(3)] == ["Band", "Cells", "Time"]
+    assert t.rowCount() == 0, "the table starts empty (rows added by the caller)"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

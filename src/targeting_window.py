@@ -5882,6 +5882,27 @@ class TargetingWindow:
         return bundle
 
 
+    def _acq_make_table(self, headers):
+        """A compact, read-only, non-scrolling results table. Sized to its
+        content by _acq_fit_table so the OUTER panel scrolls (no
+        scroll-inside-a-scroll), matching the band work list."""
+        from qtpy.QtWidgets import QTableWidget as _QTW
+        from qtpy.QtWidgets import QHeaderView as _QHV
+        from qtpy.QtWidgets import QAbstractItemView as _QAIV
+        from qtpy.QtCore import Qt
+        t = _QTW(0, len(headers))
+        t.setHorizontalHeaderLabels(headers)
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(_QAIV.NoEditTriggers)
+        t.setSelectionMode(_QAIV.NoSelection)
+        t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        t.horizontalHeader().setSectionResizeMode(_QHV.ResizeToContents)
+        t.horizontalHeader().setStretchLastSection(True)
+        t.setAlternatingRowColors(True)
+        return t
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7031,27 +7052,8 @@ class TargetingWindow:
         lbl_acq_total.setStyleSheet("font-weight: bold;")
         grp_acq_l.addWidget(lbl_acq_total)
 
-        from qtpy.QtWidgets import (QTableWidget as _QTW, QTableWidgetItem as _QTWI,
-                                    QHeaderView as _QHV, QAbstractItemView as _QAIV)
-
-        def _acq_make_table(headers):
-            """A compact, read-only, non-scrolling results table. Sized to its
-            content by _acq_fit_table so the OUTER panel scrolls (no
-            scroll-inside-a-scroll), matching the band work list."""
-            t = _QTW(0, len(headers))
-            t.setHorizontalHeaderLabels(headers)
-            t.verticalHeader().setVisible(False)
-            t.setEditTriggers(_QAIV.NoEditTriggers)
-            t.setSelectionMode(_QAIV.NoSelection)
-            t.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            t.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-            t.horizontalHeader().setSectionResizeMode(_QHV.ResizeToContents)
-            t.horizontalHeader().setStretchLastSection(True)
-            t.setAlternatingRowColors(True)
-            return t
-
         # Per-band breakdown (proper table, sized to fit all bands).
-        tbl_acq_bands = _acq_make_table(["Band", "Z (µm)", "Cells", "Spots", "Time"])
+        tbl_acq_bands = self._acq_make_table(["Band", "Z (µm)", "Cells", "Spots", "Time"])
         self._tbl_acq_bands = tbl_acq_bands   # Phase-B: read by _update_acq_estimate method
         grp_acq_l.addWidget(tbl_acq_bands)
         lbl_acq_bands_note = QLabel("")          # shown in place of the empty table
@@ -7065,7 +7067,7 @@ class TargetingWindow:
         self._lbl_acq_sens_hdr = lbl_acq_sens_hdr   # Phase-B: read by _update_acq_estimate method
         lbl_acq_sens_hdr.setStyleSheet("color: #333;")
         grp_acq_l.addWidget(lbl_acq_sens_hdr)
-        tbl_acq_sens = _acq_make_table(["Points/cell", "Time"])
+        tbl_acq_sens = self._acq_make_table(["Points/cell", "Time"])
         self._tbl_acq_sens = tbl_acq_sens   # Phase-B: read by _update_acq_estimate method
         grp_acq_l.addWidget(tbl_acq_sens)
 

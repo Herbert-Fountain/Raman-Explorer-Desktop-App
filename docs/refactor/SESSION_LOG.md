@@ -4316,3 +4316,32 @@ See [[feedback_guards_check_bindings_not_values]].
 **Risks / left open:**
 - open() 1,818 (75.0% below audit). B2.116–B2.118 reviewed. Next: `_acq_make_table`, remaining open() leaves, then
   RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.119: `_acq_make_table` (build a compact read-only results table) → method + 1 test; + dead-import cleanup
+
+**Landed:** the acquisition-panel table factory (15 L). A PURE Qt factory — it doesn't reference `self`; it builds
+a `QTableWidget(0, len(headers))`, sets the header labels, hides the vertical header, makes it read-only
+(`NoEditTriggers`) + non-selectable (`NoSelection`), disables the vertical scrollbar, and resizes columns to
+content. It captured 4 Qt aliases (`Qt`, `_QAIV`, `_QHV`, `_QTW`) from open()'s scope → these become 4 INJECTED
+in-method imports (they're Qt import aliases, not widgets or `_state`, so NOT promotions). `[body-identity PROVED]`;
+2 call sites rewired (`tbl_acq_bands`/`tbl_acq_sens = self._acq_make_table([...])`).
+
+**Dead-import cleanup (part of the increment):** giving the method its own imports orphaned the open()-level
+multi-import `from qtpy.QtWidgets import (QTableWidget as _QTW, QTableWidgetItem as _QTWI, QHeaderView as _QHV,
+QAbstractItemView as _QAIV)` — all 4 aliases are now used ONLY inside converted methods that carry their own
+imports (`_QTWI` was orphaned earlier by B2.86 `_acq_cell`; `_QTW`/`_QHV`/`_QAIV` by this increment). Removed it;
+verified safe by grep (no open()-level refs) + the dangling-globals guard. Same pattern as the dead-`import os as
+_os`/`threading` removals in B2.82-84.
+
+**Test:** 1 — builds a real `QTableWidget` (via the `_app` Qt fixture) with 3 headers and asserts columns=3, the 3
+header labels, and rows=0. 2 mutations proved: dropping `setHorizontalHeaderLabels(headers)` → the header-labels
+assert reddens; hardcoding `_QTW(0, 0)` → the column-count assert reddens.
+
+**Verification calibration:** deterministic Qt widget factory, no `self`/state/science → body-identity + full suite
++ full golden (the golden renders the acquisition panel, which builds these tables). open() 1,818→1,799 (−19);
+subscripts flat; MAX_FN_LINES unchanged. Suite 936→937; golden 31.
+
+**Risks / left open:**
+- open() 1,799 (75.3% below audit — under 1,800). Next depgraph leaves: `_on_open_bf`, `_on_laser_obj_changed`,
+  `_click_region_poly`, `_click_include_poly`, `_toggle_band_click`, `_on_browse_csv`; then RETARGET to
+  `napari_explorer.main()` (3,294). Unreviewed: B2.119.
