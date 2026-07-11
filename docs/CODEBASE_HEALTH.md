@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.75: `_read_session` (thin session-bundle read delegator) → method.** First leaf of the
+  `_load_session` cluster. 5-line delegator to `session_io.read_session`; `_sio` in-method, `_results_embcache_path`
+  → self attr, `_exclusions_log_path` left as the module-level global. `[body-identity PROVED]`; 2 call sites
+  rewired. No dedicated test — the `save_session` golden's load path exercises the delegation + callable wiring
+  end-to-end (wrong callable ⇒ wrong fingerprint). open() 2,468→2,463; subscripts 422 (flat). Suite 853; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.71–B2.74 cluster (`a52fcf6..HEAD`, two independent subagent personas).**
   Both converge: NO BLOCKER/MAJOR/MINOR defects — all 4 conversions faithful, call sites (incl. by-value
   hand-offs) resolve, BF numerics byte-preserved, `_compute_band_plan` untouched + genuinely golden-pinned,

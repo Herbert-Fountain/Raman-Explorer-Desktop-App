@@ -3001,3 +3001,25 @@ one; methods have no forward-reference concern). Deleted the comment (behaviour-
 **Verification of the comment fix:** comment-only source edit → cannot alter any golden fingerprint (comments are
 stripped by the tokenizer; every fingerprint is runtime-derived). Gated on syntax + dangling-globals + metrics +
 full non-golden suite; the golden was 31-green at the parent `49c2f6e` and is provably unaffected, so not re-run.
+
+## 2026-07-11 — B2.75: `_read_session` (thin session-bundle read delegator) → method
+
+**Landed:** first LEAF of the `_load_session` cluster (9 closures; leaves = `_read_session`, `_restore_scan`,
+`_restore_point_list`, `_do_reset_corners`, `_restore_stitch`). `_read_session` is a 5-line delegator to
+`session_io.read_session(path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays, …)`.
+`_sio`→in-method import; `_results_embcache_path`→`self._results_embcache_path` (open() alias of the attr);
+`_exclusions_log_path` LEFT as-is (a module-level function, resolves globally — not a promotion). `[body-identity
+PROVED]`; 2 call sites rewired (the `_load_session` worker lambda + the `_load_session_path` headless call); the
+docstring mention correctly untouched (string literals aren't rewritten). **No dedicated test:** the delegation
++ its exact callable wiring are genuinely exercised end-to-end by the `save_session` golden's load path
+(`load_path` op → `self._read_session`), which fingerprints the loaded BF/FL/gates — a wrong callable ⇒ wrong
+fingerprint. open() 2,468→2,463; subscripts 422 (flat). Suite 853; golden 31.
+
+**Struggles / surprises:**
+- Clean. Confirmed the golden actually drives it: `targeting_session_ops["load_path"] = _load_session_path`
+  which now calls `self._read_session`.
+
+**Risks / left open:**
+- open() 2,463. `_load_session` cluster continues: next leaves `_restore_scan`, `_restore_point_list`,
+  `_do_reset_corners`, `_restore_stitch`; then `_restore_bf`→`_apply_bf_loaded`→`_apply_session`→`_load_session`.
+  These restore leaves run during the `save_session` golden's load, so it is a real before/after for them.

@@ -5188,6 +5188,13 @@ class TargetingWindow:
         finally:
             self._hide_loading()
 
+    def _read_session(self, path):
+        """Thin delegator to session_io.read_session (roadmap E6)."""
+        import session_io as _sio
+        return _sio.read_session(
+            path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
+            exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path)
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7217,11 +7224,6 @@ class TargetingWindow:
 
         import session_io as _sio
 
-        def _read_session(path):
-            """Thin delegator to session_io.read_session (roadmap E6)."""
-            return _sio.read_session(
-                path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
-                exclusions_log_path=_exclusions_log_path, results_embcache_path=_results_embcache_path)
         def _restore_bf(bundle, manifest, names, path):
             # 1. BF (resets corners + view + invalidates FL, like a fresh load).
             _apply_bf_loaded(bundle["bf"])
@@ -7326,7 +7328,7 @@ class TargetingWindow:
 
             import qt_worker as _qw
             _state["_restore_sig"] = _qw.run_in_thread(
-                lambda: _read_session(path), _on_done, name="session-load")
+                lambda: self._read_session(path), _on_done, name="session-load")
 
         # Expose to the File-menu wrappers defined in main() scope.
         _targeting_session_ops["save"] = self._save_session
@@ -7336,7 +7338,7 @@ class TargetingWindow:
             """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it
             on the calling thread. For scripting / the headless GUI-capture harness. Returns the decoded
             bundle. Uses the SAME _read_session + _apply_session as the interactive load."""
-            bundle = _read_session(path)
+            bundle = self._read_session(path)
             _apply_session(bundle)
             return bundle
 
