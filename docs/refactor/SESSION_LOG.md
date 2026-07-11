@@ -4286,3 +4286,33 @@ golden-exercised (the capture harness calls it), so body-identity + full suite +
   which are attrs), the remaining open() leaves (`_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`,
   `_click_include_poly`, `_toggle_band_click`, `_on_browse_csv`, …), then RETARGET to `napari_explorer.main()`
   (3,294). Unreviewed: B2.116, B2.117, B2.118 — batch-review next (3 trivial loaders).
+
+## 2026-07-11 — DUAL REVIEW of the B2.116–B2.118 loader batch (`5180811..HEAD`) — CORRECTNESS CLEAN; 1 NIT fixed
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree clean). senior-dev + data-scientist parallel,
+adversarial-verify gated. Script `scratchpad/review_b116_b118_batch.mjs`; 3 agents, 0 errors, ~370 s.
+
+**Correctness: CLEAN.** Both personas confirmed all 3 delegators byte-identical to the base-commit closures (only
+the `self` param + 4-space dedent differ): in-body `QFileDialog` imports preserved; the singular handler's
+`"[bands] "` prefix preserved; `_load_session_path`'s read→apply→return order preserved. Every self.-callee exists
+(`_log`, `_load_band_results`, `_load_band_result`, `_read_session`, `_apply_session`); both `clicked.connect` sites
+AND the by-value `_targeting_session_ops["load_path"]` registration rewired to bound methods, and the
+`gui_capture.py:1103 load_path(session_path)` consumer is satisfied identically by a bound method. Data-scientist:
+exact paths/bundle passed untouched (list order preserved, no truncation/dedup), cancel guards block empty inputs,
+`_load_session_path` applies EXACTLY the read bundle (not stale/None) and returns it.
+
+**1 confirmed cosmetic NIT (senior-dev, is_real=true conf 80, mutation-verified by the reviewer) — FIXED:**
+`test_on_load_band_result_loads_the_chosen_file` pinned only the delegation arg, never the `"[bands] "` prefix
+passed to `_log`, so a future edit dropping the prefix would pass silently (MagicMock swallows the `_log` call —
+the reviewer ran a prefix-dropped mutant and the test still passed). **Fix (this increment, TEST-ONLY, source
+byte-identical → golden unchanged):** the test now `assert_called_once_with("[bands] loaded 1 band")` on `_log`;
+mutation-proved (dropping the prefix in `_on_load_band_result` now reddens). Cosmetic (a log-line distinguisher),
+but a confirmed gap and a 1-line fix. Suite 936 (1 test hardened, none added).
+
+**Note:** this is the SAME family as the edit-mode-loop NIT (B2.112-115 review) — a MagicMock silently absorbs any
+call whose args aren't asserted, so "delegation is called" ≠ "delegation is called with the right value/format".
+See [[feedback_guards_check_bindings_not_values]].
+
+**Risks / left open:**
+- open() 1,818 (75.0% below audit). B2.116–B2.118 reviewed. Next: `_acq_make_table`, remaining open() leaves, then
+  RETARGET to `napari_explorer.main()` (3,294).

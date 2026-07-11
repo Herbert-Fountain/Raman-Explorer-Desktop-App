@@ -1953,6 +1953,9 @@ def test_on_load_band_result_loads_the_chosen_file(_app, monkeypatch):
     ns = MagicMock(); ns._load_band_result.return_value = "loaded 1 band"   # str: it is concatenated + logged
     targeting_window.TargetingWindow._on_load_band_result(ns)
     ns._load_band_result.assert_called_once_with("/x/b1.csv")
+    # Pin the "[bands] " prefix on the logged status (dual-review NIT: the prefix distinguishes the singular vs
+    # plural band-load log lines and a dropped prefix would otherwise pass silently — MagicMock swallows _log).
+    ns._log.assert_called_once_with("[bands] loaded 1 band")
 
 
 def test_on_load_band_result_noop_when_cancelled(_app, monkeypatch):

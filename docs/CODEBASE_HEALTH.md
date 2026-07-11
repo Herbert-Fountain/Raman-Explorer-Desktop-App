@@ -341,6 +341,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.116–B2.118 loader batch (`5180811..HEAD`, review workflow) — CORRECTNESS
+  CLEAN; 1 confirmed cosmetic NIT FIXED.** Both personas confirmed all 3 trivial loader delegators byte-identical:
+  in-body QFileDialog imports preserved, the `"[bands] "` prefix preserved, `_load_session_path`'s read→apply→return
+  order preserved and the `gui_capture.py:1103 load_path(session_path)` consumer satisfied by the bound method; the
+  by-value `_targeting_session_ops["load_path"]` registration + both `clicked.connect` sites rewired; exact
+  paths/bundle passed untouched, cancel guards intact. One confirmed NIT (is_real=true, conf 80, mutation-verified
+  by the reviewer): `test_on_load_band_result_loads_the_chosen_file` pinned only the delegation arg, never the
+  `"[bands] "` log prefix, so a dropped prefix would pass silently (MagicMock swallows `_log`). **FIXED** (test-only,
+  source byte-identical → golden unchanged): the test now `assert_called_once_with("[bands] loaded 1 band")`;
+  mutation-proved (dropping the prefix now reddens). Suite 936; golden 31 (byte-identity). Synthesis in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.118: `_load_session_path` (non-interactive synchronous session load) → method + 1 test.** Reads
   a session bundle (`_read_session`) and applies it (`_apply_session`) on the calling thread, then returns the
   bundle — for scripting + the headless GUI-capture harness (registered by-value in
