@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of B2.103 (`8983e9d..HEAD`, review workflow) — CLEAN, no fixes.** Solo review because
+  it touches the stage-registration path. Two personas + adversarial-verify; both ZERO findings. Senior-dev:
+  `_STAGE_TEST_DEFAULTS` defined exactly once at module scope @59 with byte-identical values, open()-local fully
+  removed, no other referencer, no silent rebind; `self._chk_test_defaults` assigned before `toggled.connect` and
+  never reassigned; `self._state = _state` (@5823) aliases the same AppState. Data-scientist: the FILL is
+  byte-for-byte (`[float(xd), float(yd)]`, x-then-y, guarded `i < len(lms)`) so no transpose/round/reorder can
+  reach a WITec target; CLEAR sets the same indices; the 4 constant tuples are byte-identical to the removed
+  block; and — since NO `setChecked` on this checkbox exists anywhere — it cannot auto-fire on a normal load and
+  clobber real stage coords. Both mutations (isChecked invert, coord swap) redden. Docs-only. Synthesis in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.103: `_on_toggle_test_defaults` (fill/clear landmark stage coords from a dev fixture) → method
   + 2 tests. First CONSTANT LIFT in a while.** The "Fill test defaults (temp)" checkbox handler: reads the checkbox
   state and either fills each landmark's `["stage"]` from `_STAGE_TEST_DEFAULTS` or clears them, then rebuilds the

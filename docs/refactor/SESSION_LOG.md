@@ -3807,3 +3807,30 @@ unchanged. Suite 910→912; golden 31.
 - open() 1,946 (73.3% below audit). Next: the mode toggles (`_toggle_include_mode`/`_toggle_region_mode`/
   `_toggle_exclude_mode`/`_toggle_nuc_edit`/`_toggle_cell_edit` — 3-6 promotions each, check which are already
   attrs) and `_acq_make_table`. Unreviewed: B2.103 (touches the stage-registration path — review it).
+
+## 2026-07-11 — DUAL REVIEW of B2.103 (`8983e9d..HEAD`) — CLEAN
+
+**Method (Ultracode):** solo review WORKFLOW (B2.103 touches the stage-registration path, so worth reviewing before
+piling on the mode-toggle cluster) — senior-dev (constant-lift correctness) + data-scientist (stage-coord
+value-preservation), parallel, adversarial-verify gated. Both ZERO findings. Script `scratchpad/review_b103.mjs`;
+2 agents, 0 errors, ~158 s.
+
+**Both personas converge — NO defects.** Key validations of the two sensitive parts:
+- **Constant lift is byte-identical & clean.** `_STAGE_TEST_DEFAULTS` is defined exactly once at module scope @59
+  (AST-confirmed single assignment) with values byte-identical to the removed open()-local (BL −531.7,−1506.4 /
+  TL −531.6,288.2 / TR 1263.0,287.9 / BR 1263.0,−1506.4); the open()-local def is fully removed; grep finds only
+  the module def + the 2 method uses + test refs; NO other open() code referenced the old local, so nothing
+  silently rebinds. Read-only constant.
+- **Stage-coord write path is value-preserving (the load-bearing check).** The FILL is byte-for-byte:
+  `lms[i]["stage"] = [float(xd), float(yd)]` with `(xd,yd)` from `enumerate(_STAGE_TEST_DEFAULTS)`, gated `i <
+  len(lms)` — coordinate ORDER (x then y), the float cast, and the guarded index set unchanged, so no
+  transpose/round/reorder can reach a downstream WITec target. CLEAR sets the same indices to None.
+- **Cannot auto-fire.** The handler fires ONLY on the `toggled` signal; NO `setChecked(...)` on this checkbox
+  exists anywhere → it cannot fire on a normal load and clobber real stage coords during setup.
+- **Seam sound.** `self._state = _state` (@5823) aliases the same AppState object the closure mutated; the
+  `self._chk_test_defaults` promotion (@6634) precedes `toggled.connect` (@6636) and is never reassigned. Both
+  mutations (isChecked invert, coord swap) redden.
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.103 reviewed clean.
+Next: the mode-toggle cluster (`_toggle_exclude_mode` first — 3 checkbox promotions; then include/region/nuc/cell),
+then `_acq_make_table`.
