@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.59: `_commit_include_polygon` (include-region commit) → method + 3 tests.** The near-twin
+  of the region commit (B2.57) the review flagged as duplication — now converted symmetrically. `_region_inprog`
+  rewrite (shared buffer) + `_state` seam. `[body-identity PROVED]`; 1 call site rewired. 3 mutation-proved
+  behavioural tests (append to include_polys / regate / log; <3 reject; de-dup); the outside_include gating is
+  covered by the composition tests. open() 2,885→2,862; subscripts 422 (flat). Suite 809→812; golden 31.
+
 - 2026-07-10 — **B2.58: `_draw_cell_selection` + `_resync_after_cell_edit` (cell-edit resync) → methods.**
   Depgraph-top 2-closure cluster, leaf-first. Display helper + the post-edit orchestrator (rebuild labels →
   invalidate cache → recompute gates → redraw). Promoted `_cell_sel_item`; `_state` seam. Both `[body-identity

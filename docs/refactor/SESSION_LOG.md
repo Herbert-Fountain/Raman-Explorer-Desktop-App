@@ -2506,3 +2506,24 @@ subscripts 422 (flat). Suite 809; golden 31.
   outside_include gating), `_commit_cell_draw` (10.7), `_commit_nuc_draw` (10.0).
 - The cell-EDITING cluster (draw/redraw/delete cell + nucleus) is a broader family; when it completes a dual
   review is due.
+
+## 2026-07-10 — B2.59: `_commit_include_polygon` (include-region commit) → method + 3 tests
+
+**Landed:** depgraph-top (11.0). The near-twin of `_commit_region_polygon` (B2.57) the region review flagged
+as duplication — now converted, closing that loop. Clean leaf; `_region_inprog` rewrite (shared buffer,
+promoted in B2.55) + `_state` seam. `[body-identity PROVED]`; 1 call site rewired. Added 3 mutation-proved
+behavioural tests mirroring the region-commit ones (valid ≥3-vert appends to include_polys + regates + logs
+include_region_added; <3 rejected; double-click de-dup); the outside_include gating is already covered by the
+composition tests. open() 2,885→2,862; subscripts 422 (flat). Suite 809→812; golden 31.
+
+**Struggles / surprises:**
+- Mutation anchors: the de-dup block is byte-identical to the region twin EXCEPT the include version carries a
+  `# drop the double-click's extra pt` inline comment (region's doesn't), so that comment made the block
+  unique. The `<3` guard was isolated by its "Include polygon needs…" message. (Same 2-occurrence hazard as
+  B2.57 — always anchor mutations on a target-unique line.)
+
+**Risks / left open:**
+- open() 2,862, still not the longest (main 3,292). The include/region commit PAIR is now done + symmetrically
+  tested; `_clear_include_polys`/`_clear_region_polys` (the clear handlers) remain as closures but are trivial.
+  Next depgraph: `_commit_cell_draw` (10.3), `_commit_nuc_draw` (10.0), `_place_or_remove_blank` (8.8).
+- The cell/nucleus-DRAW editing family is the next big vein; a dual review is due when it completes.

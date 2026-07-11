@@ -382,3 +382,34 @@ def test_recompute_gates_reincludes_when_all_gates_cleared(_app, monkeypatch):
     assert not by[1]["excluded"] and "excl_reason" not in by[1], (
         "clearing the gates must re-include a cell that was only spatially excluded")
     assert by[2]["excluded"] and by[2]["excl_reason"] == "manual", "a manual exclude survives a gate clear"
+
+
+# --- _commit_include_polygon: the INCLUDE-region commit (B2.59) ---------------------------------------
+#
+# The near-twin of _commit_region_polygon: it records a KEEP region in state["include_polys"] and re-gates
+# (a cell outside every include polygon becomes excluded, reason "outside_include"). Shares the same drawing
+# buffer (_region_inprog). These pin its own logic (append target, de-dup, >=3 guard); the outside_include
+# gating itself is covered by test_recompute_gates_composition_*.
+
+def test_commit_include_polygon_appends_and_regates_a_valid_polygon(_app):
+    ns = _commit_self([[0, 0], [10, 0], [10, 10]])
+    targeting_window.TargetingWindow._commit_include_polygon(ns)
+    assert ns._state["include_polys"] == [[[0, 0], [10, 0], [10, 10]]], "the include polygon must be recorded"
+    assert ns._recompute_spatial_gates.called, "committing an include region must re-gate the cells"
+    ns._append_region_log.assert_called_once_with("include_region_added", [[0, 0], [10, 0], [10, 10]])
+    assert ns._region_inprog["verts"] == [], "the in-progress buffer must be cleared after commit"
+
+
+def test_commit_include_polygon_rejects_fewer_than_three_points(_app):
+    ns = _commit_self([[0, 0], [10, 0]])
+    targeting_window.TargetingWindow._commit_include_polygon(ns)
+    assert "include_polys" not in ns._state, "a <3-point include polygon must NOT be recorded"
+    assert not ns._recompute_spatial_gates.called, "a rejected include polygon must not re-gate"
+    assert not ns._append_region_log.called, "a rejected include polygon must not be logged"
+
+
+def test_commit_include_polygon_drops_the_double_click_close_vertex(_app):
+    ns = _commit_self([[0, 0], [10, 0], [10, 10], [10, 10]])
+    targeting_window.TargetingWindow._commit_include_polygon(ns, dx=10, dy=10)
+    assert ns._state["include_polys"] == [[[0, 0], [10, 0], [10, 10]]], (
+        "the duplicated close-point vertex must be dropped, leaving the 3 real corners")

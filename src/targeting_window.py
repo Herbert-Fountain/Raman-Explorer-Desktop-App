@@ -4727,6 +4727,30 @@ class TargetingWindow:
             _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
 
 
+    def _commit_include_polygon(self, dx=None, dy=None):
+        verts = list(self._region_inprog["verts"])       # shared in-progress buffer
+        if dx is not None and verts:
+            _lx, _ly = verts[-1]
+            if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                verts = verts[:-1]                   # drop the double-click's extra pt
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        if len(verts) < 3:
+            self._log("Include polygon needs at least 3 points "
+                 "(then double-click to close).")
+            return
+        self._state.setdefault("include_polys", []).append(verts)
+        self._recompute_spatial_gates()
+        self._redraw_include_polys()
+        self._show_mosaic_cells()
+        self._append_region_log("include_region_added", verts)
+        _n_in = sum(1 for c in (self._state.get("mosaic_cells") or [])
+                    if not c.get("excluded"))
+        self._log(f"Include region added ({len(verts)} pts). "
+             f"{len(self._state['include_polys'])} include polygon(s); "
+             f"only {_n_in} in-scope cell(s) will be targeted.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6721,7 +6745,7 @@ class TargetingWindow:
         def _click_include_poly(event):
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
             if event.double():
-                _commit_include_polygon(float(_vp.x()), float(_vp.y()))
+                self._commit_include_polygon(float(_vp.x()), float(_vp.y()))
             else:
                 _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
                 self._redraw_region_inprog()
@@ -6821,29 +6845,6 @@ class TargetingWindow:
         btn_clear_regions.clicked.connect(_clear_region_polys)
 
         # ---- Include ("keep only these areas") polygons -----------------------
-        def _commit_include_polygon(dx=None, dy=None):
-            verts = list(_region_inprog["verts"])       # shared in-progress buffer
-            if dx is not None and verts:
-                _lx, _ly = verts[-1]
-                if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
-                    verts = verts[:-1]                   # drop the double-click's extra pt
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            if len(verts) < 3:
-                self._log("Include polygon needs at least 3 points "
-                     "(then double-click to close).")
-                return
-            _state.setdefault("include_polys", []).append(verts)
-            self._recompute_spatial_gates()
-            self._redraw_include_polys()
-            self._show_mosaic_cells()
-            self._append_region_log("include_region_added", verts)
-            _n_in = sum(1 for c in (_state.get("mosaic_cells") or [])
-                        if not c.get("excluded"))
-            self._log(f"Include region added ({len(verts)} pts). "
-                 f"{len(_state['include_polys'])} include polygon(s); "
-                 f"only {_n_in} in-scope cell(s) will be targeted.")
-
         def _clear_include_polys():
             _state["include_polys"] = []
             self._recompute_spatial_gates()

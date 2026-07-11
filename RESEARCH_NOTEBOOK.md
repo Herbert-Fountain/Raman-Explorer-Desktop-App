@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The include-region commit became a method + gained tests (B2.59)
+
+**Motivation / what.** `_commit_include_polygon` — the near-twin of the region-exclude commit — was lifted out
+of `open()` into a `TargetingWindow` method. The dual review of the region cluster had flagged this as a real
+duplicate (it differs only in target list, redraw call, log label, and message), so converting it keeps the
+two commit paths symmetric and closes the loop the review opened.
+
+**Methodological note (data integrity).** An INCLUDE region is a keep-gate: once any include polygon exists,
+every cell that falls OUTSIDE all of them is excluded (reason `outside_include`) and drops from acquisition
+and all downstream analysis. This method records the drawn include polygon in `state["include_polys"]` and
+triggers `_recompute_spatial_gates`; the actual outside-include decision lives in that (now-tested) composition,
+unchanged. The conversion is body-identity: `_state → self._state` and the shared `_region_inprog` in-progress
+vertex buffer (already promoted for the region cluster) rewritten to its `self.` attribute; every collaborator
+call was already `self.`-qualified.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 1 call site rewired. Mirroring the
+region-commit tests, I added three behavioural tests of this method's own logic: a valid ≥3-vertex include
+polygon is appended to `include_polys` and re-gates and logs `include_region_added`; a <3-vertex polygon is
+rejected; and the double-click close vertex is dropped. All three were mutation-proved (weakening the ≥3 guard
+reddens the reject test; disabling the de-dup reddens the close-vertex test). The include-gating itself
+(`outside_include`) is already covered by the spatial-gate composition tests. `open()` dropped 2,885 → 2,862
+lines; `_state[`/`art[` subscripts held at 422; dangling-globals and self-attrs-exist guards pass. Full
+non-golden suite 812 passed; full GUI golden 31 passed.
+
+---
+
 ## 2026-07-10 — The post-cell-edit resync + selection redraw became methods (B2.58)
 
 **Motivation / what.** Continuing the decomposition (top of the ranking): the two-closure cell-edit resync
