@@ -13,6 +13,31 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The automatic blank-picking became methods + gained tests (B2.66)
+
+**Motivation / what.** Continuing the blanks work, the two-closure auto-pick cluster was lifted out of `open()`
+into `TargetingWindow` methods (leaf-first): `_blank_roi` (rasterizes the 4-corner selection polygon to a bool
+ROI mask, falling back to the whole image) and `_auto_pick_blanks` (asks `targeting.pick_blank_pixels` for N
+blank spots inside that ROI and replaces the blank target set).
+
+**Methodological note (acquisition targets).** Auto-picked blanks are WITEc acquisition targets, same as
+manually placed ones — they replace the current set (with all-new ids). The conversion changes none of that:
+the pixel picker lives in the separately-tested `targeting` module and the id assignment in `blank_ids`; the
+handler's own guards (a segmentation must exist, the Blanks count must be > 0) and the replace-with-fresh-ids
+logic are byte-for-byte unchanged. The only edits are `_state → self._state`, the `blank_spin` widget rewritten
+to its already-promoted `self.` attribute, and `numpy` moved to an in-method import for `_blank_roi` (the
+skimage/targeting/blank_ids imports were already in-body).
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (2 call sites rewired). Since auto-pick is a
+button click no golden performs, I added three behavioural tests: with a stubbed picker, a valid run sets the
+picked spots as targets and assigns a fresh id per blank; a run without a segmentation places nothing and does
+not even call the picker; a Blanks count of 0 places nothing. Both guards were mutation-proved (breaking the
+segmentation guard reddens the no-segmentation test; weakening the count guard reddens the zero-count test).
+`open()` dropped 2,670 → 2,632 lines; `_state[`/`art[` subscripts held at 422; dangling-globals and
+self-attrs-exist guards pass. Full non-golden suite 829 passed; full GUI golden 31 passed.
+
+---
+
 ## 2026-07-10 — The manual blank-spot placement became a method + gained tests (B2.65)
 
 **Motivation / what.** Continuing the decomposition, the two-closure blank-placement cluster was lifted out of

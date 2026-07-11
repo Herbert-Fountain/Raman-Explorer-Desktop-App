@@ -4959,6 +4959,47 @@ class TargetingWindow:
         self._log(f"Blank {len(bpx)}/{n_target} placed.")
 
 
+    def _blank_roi(self, shape):
+        """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
+        import numpy as _np
+        pp = self._corner_pts()
+        if len(pp) >= 4:
+            try:
+                from skimage.draw import polygon as _skpoly
+                ppa = _np.array(pp, dtype=float)
+                roi = _np.zeros(shape, dtype=bool)
+                rr, cc = _skpoly([float(p[1]) for p in ppa],
+                                 [float(p[0]) for p in ppa], shape=shape)
+                roi[rr, cc] = True
+                return roi
+            except Exception:
+                _logger.warning("blank roi polygon rasterization failed, fell back to whole image", exc_info=True)
+        return _np.ones(shape, dtype=bool)
+
+
+    def _auto_pick_blanks(self):
+        labels = self._ensure_blank_labels()
+        if labels is None:
+            self._log("Segment cells first, then auto-pick blanks.", color="red")
+            return
+        try:
+            n = int(self._blank_spin.value())
+        except Exception:
+            n = 0
+        if n <= 0:
+            self._log("Set the Blanks count (> 0) first.", color="orange")
+            return
+        from targeting import pick_blank_pixels as _pbp
+        bpx = _pbp(labels, self._blank_roi(labels.shape), n)
+        self._state["blank_px"] = [(float(x), float(y)) for x, y in bpx]
+        import blank_ids as _bid   # auto-pick REPLACES the set → all-new ids
+        _nids, _nseq = _bid.assign_fresh(len(self._state["blank_px"]),
+                                         int(self._state.get("blank_seq", 0)))
+        self._state["blank_ids"] = _nids; self._state["blank_seq"] = _nseq
+        self._refresh_blank_overlay(); self._update_blank_count_label()
+        self._log(f"Auto-picked {len(bpx)} blank spot(s).")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7220,51 +7261,13 @@ class TargetingWindow:
 
         _targeting_session_ops["load_path"] = _load_session_path
 
-        def _blank_roi(shape):
-            """The 4-corner polygon as a bool mask (whole image if < 4 corners)."""
-            pp = self._corner_pts()
-            if len(pp) >= 4:
-                try:
-                    from skimage.draw import polygon as _skpoly
-                    ppa = _np.array(pp, dtype=float)
-                    roi = _np.zeros(shape, dtype=bool)
-                    rr, cc = _skpoly([float(p[1]) for p in ppa],
-                                     [float(p[0]) for p in ppa], shape=shape)
-                    roi[rr, cc] = True
-                    return roi
-                except Exception:
-                    _logger.warning("blank roi polygon rasterization failed, fell back to whole image", exc_info=True)
-            return _np.ones(shape, dtype=bool)
-
-        def _auto_pick_blanks():
-            labels = self._ensure_blank_labels()
-            if labels is None:
-                self._log("Segment cells first, then auto-pick blanks.", color="red")
-                return
-            try:
-                n = int(blank_spin.value())
-            except Exception:
-                n = 0
-            if n <= 0:
-                self._log("Set the Blanks count (> 0) first.", color="orange")
-                return
-            from targeting import pick_blank_pixels as _pbp
-            bpx = _pbp(labels, _blank_roi(labels.shape), n)
-            _state["blank_px"] = [(float(x), float(y)) for x, y in bpx]
-            import blank_ids as _bid   # auto-pick REPLACES the set → all-new ids
-            _nids, _nseq = _bid.assign_fresh(len(_state["blank_px"]),
-                                             int(_state.get("blank_seq", 0)))
-            _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
-            self._refresh_blank_overlay(); self._update_blank_count_label()
-            self._log(f"Auto-picked {len(bpx)} blank spot(s).")
-
         def _clear_blanks():
             _state["blank_px"] = []
             _state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
             self._refresh_blank_overlay(); self._update_blank_count_label()
             self._log("Cleared blank spots.")
 
-        btn_auto_blanks.clicked.connect(_auto_pick_blanks)
+        btn_auto_blanks.clicked.connect(self._auto_pick_blanks)
         btn_clear_blanks.clicked.connect(_clear_blanks)
         blank_spin.valueChanged.connect(lambda _=None: self._update_blank_count_label())
         self._update_blank_count_label()

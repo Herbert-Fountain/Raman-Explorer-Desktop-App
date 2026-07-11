@@ -632,3 +632,53 @@ def test_click_near_existing_blank_removes_it(_app):
     targeting_window.TargetingWindow._place_or_remove_blank(ns, 105.0, 203.0)   # within the 12px tolerance
     assert ns._state["blank_px"] == [], "clicking near an existing blank must remove it"
     assert ns._state["blank_ids"] == [], "the removed blank's id must drop too"
+
+
+# --- _auto_pick_blanks: automatic blank-target placement (B2.66) --------------------------------------
+#
+# Auto-fills the blank background-reference targets by asking targeting.pick_blank_pixels for N spots inside
+# the ROI. Like the manual placement, these become WITEc acquisition targets. The pixel picker is tested in
+# targeting; these pin THIS handler's guards (needs labels + Blanks>0) and that it REPLACES the target set
+# with fresh ids.
+
+def _autopick_self(labels, cap):
+    from unittest.mock import MagicMock
+    import numpy as np
+    ns = MagicMock()
+    ns._ensure_blank_labels = lambda: labels
+    ns._blank_roi = lambda shape: np.ones(shape, dtype=bool) if labels is not None else None
+    ns._blank_spin.value = lambda: cap
+    ns._state = {"blank_seq": 0}
+    return ns
+
+
+def test_auto_pick_blanks_replaces_targets_from_the_picker(_app, monkeypatch):
+    import numpy as np
+    import targeting
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda labels, roi, n: [(10, 20), (30, 40)])
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=2)
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert ns._state["blank_px"] == [(10.0, 20.0), (30.0, 40.0)], "auto-pick must set the picked spots"
+    assert len(ns._state["blank_ids"]) == 2, "auto-pick assigns a fresh id per blank"
+    assert ns._refresh_blank_overlay.called and ns._update_blank_count_label.called
+
+
+def test_auto_pick_blanks_requires_segmentation(_app, monkeypatch):
+    import targeting
+    calls = []
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda *a: calls.append(1) or [(1, 1)])
+    ns = _autopick_self(None, cap=5)          # no labels -> segment first
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert "blank_px" not in ns._state, "without segmentation no blanks are placed"
+    assert not calls, "the picker must not even be called without labels"
+
+
+def test_auto_pick_blanks_requires_a_positive_count(_app, monkeypatch):
+    import numpy as np
+    import targeting
+    calls = []
+    monkeypatch.setattr(targeting, "pick_blank_pixels", lambda *a: calls.append(1) or [(1, 1)])
+    ns = _autopick_self(np.zeros((6, 6), dtype=int), cap=0)   # Blanks count 0
+    targeting_window.TargetingWindow._auto_pick_blanks(ns)
+    assert "blank_px" not in ns._state, "a Blanks count of 0 places nothing"
+    assert not calls

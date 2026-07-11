@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.66: `_blank_roi` + `_auto_pick_blanks` (automatic blank-picking) → methods + 3 tests.**
+  Auto-picks N blank acquisition targets via `targeting.pick_blank_pixels` inside the 4-corner ROI, replacing
+  the set with fresh ids. `blank_spin` rewrite; numpy in-method. Both `[body-identity PROVED]`; 2 call sites
+  rewired. 3 mutation-proved tests (valid run; requires segmentation; requires Blanks>0). open() 2,670→2,632;
+  subscripts 422 (flat). Suite 826→829; golden 31.
+
 - 2026-07-10 — **B2.65: `_place_or_remove_blank` + `_update_blank_count_label` (blank-spot placement) →
   methods + 4 tests.** Blanks = background-reference acquisition targets. Leaf-first; promoted `lbl_blank_count`;
   `plot`/`blank_spin` rewrites. Both `[body-identity PROVED]`; 7 call sites rewired. 4 mutation-proved

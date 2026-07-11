@@ -2700,3 +2700,24 @@ place-on-empty appends+ids, reject-on-cell, reject-at-cap, click-near-removes. o
 - open() 2,670, still not the longest (main 3,292). Next depgraph: `_click_landmark` (8.7 — landmark
   registration, science-relevant: stage-coord calibration), `_auto_pick_blanks` (7.2), `_mk_color_btn` (6.7).
 - A dual review of the acquisition-input handlers (blanks/landmarks) will be due when that group completes.
+
+## 2026-07-10 — B2.66: `_blank_roi` + `_auto_pick_blanks` (automatic blank-picking) → methods + 3 tests
+
+**Landed:** depgraph-top 2-closure cluster, leaf-first. `_blank_roi` (4-corner ROI mask; numpy in-method) +
+`_auto_pick_blanks` (picks N blanks via `targeting.pick_blank_pixels` inside the ROI, REPLACES the target set
+with fresh ids). `blank_spin` rewrite (already promoted); `_state` seam; targeting/blank_ids/skimage already
+in-method. Both `[body-identity PROVED]`; 2 call sites rewired. Added 3 mutation-proved behavioural tests
+(stub picker): valid run sets targets+ids; requires segmentation; requires Blanks>0. open() 2,670→2,632;
+subscripts 422 (flat). Suite 826→829; golden 31.
+
+**Struggles / surprises:**
+- Guard-test picker: first used a call-counter that returned None → a broken guard iterating None raised a
+  TypeError (error-based fail, messy). Switched to a spy returning a valid `[(1,1)]` so a broken guard fails
+  as a CLEAN assertion (blank_px gets set → `not in state` fails). Lesson: a guard test's stubbed collaborator
+  should return a VALID value so the broken-guard path fails on the assertion, not on a downstream crash.
+
+**Risks / left open:**
+- The BLANKS handler family (B2.65 place/remove + B2.66 auto-pick) is now decomposed + tested. Next depgraph:
+  `_click_landmark` (8.7 — landmark registration, science: stage-coord calibration), `_read_bf_arrays` (6.7),
+  `_mk_color_btn` (6.7).
+- open() 2,632, still not the longest (main 3,292). A dual review of the blanks family is due soon.
