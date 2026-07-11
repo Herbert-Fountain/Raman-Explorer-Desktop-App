@@ -3123,3 +3123,18 @@ open() 2,427→**2,348** (−79, biggest single-increment cut of this cluster); 
 - open() 2,348. `_load_session` remaining: `_restore_bf` (8 L, dep `_apply_bf_loaded` ✓ now done) →
   `_apply_session` (~37 L) → `_load_session` (~31 L). Then a dual review of the whole `_load_session` cluster
   (B2.75–B2.80 + the remaining) is due.
+
+## 2026-07-11 — B2.81: `_restore_bf` (session-restore of the brightfield + orig name) → method + 2 tests
+
+**Landed:** `_load_session` leaf (8 L, dep `_apply_bf_loaded` ✓ done). Applies the saved BF via
+`self._apply_bf_loaded(bundle["bf"])` (call already `self.` from B2.80) and resolves the display filename from
+`manifest["bright_field"].get("filename", stored_as)` → `state["bf_orig_name"]` + the label. `_state` seam +
+`lbl_bf_filename`→`self._lbl_bf_filename` (promoted in B2.80). `[body-identity PROVED]`; 1 call site rewired
+(from `_apply_session`). Added 2 mutation-proved tests for the manifest-name resolution the golden's manifest may
+not distinguish (prefers the human "filename"; falls back to "stored_as"). open() 2,348→2,339; subscripts 422
+(flat). Suite 860→862; golden 31.
+
+**Risks / left open:**
+- open() 2,339. `_load_session` remaining: `_apply_session` (~37 L, the restore ORCHESTRATOR that calls all the
+  now-converted `_restore_*` leaves) → `_load_session` (~31 L, the file-dialog entry + worker). Then the whole
+  `_load_session` cluster (B2.75–B2.81 + these two) completes → dual review due.

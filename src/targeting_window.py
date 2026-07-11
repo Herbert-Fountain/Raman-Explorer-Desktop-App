@@ -5318,6 +5318,16 @@ class TargetingWindow:
         self._log(f"Loaded BF: {short}")
 
 
+    def _restore_bf(self, bundle, manifest, names, path):
+        # 1. BF (resets corners + view + invalidates FL, like a fresh load).
+        self._apply_bf_loaded(bundle["bf"])
+        _bf_stored = manifest["bright_field"]["stored_as"]
+        _orig = manifest["bright_field"].get("filename", _bf_stored)
+        self._state["bf_orig_name"] = _orig
+        self._lbl_bf_filename.setText(_orig)
+        self._lbl_bf_filename.setStyleSheet("color: black;")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7259,15 +7269,6 @@ class TargetingWindow:
 
         import session_io as _sio
 
-        def _restore_bf(bundle, manifest, names, path):
-            # 1. BF (resets corners + view + invalidates FL, like a fresh load).
-            self._apply_bf_loaded(bundle["bf"])
-            _bf_stored = manifest["bright_field"]["stored_as"]
-            _orig = manifest["bright_field"].get("filename", _bf_stored)
-            _state["bf_orig_name"] = _orig
-            lbl_bf_filename.setText(_orig)
-            lbl_bf_filename.setStyleSheet("color: black;")
-
         def _apply_session(bundle):
             """Main-thread half of a session open: push the decoded bundle into
             the viewer + widgets + state, mirroring the original restore order.
@@ -7289,7 +7290,7 @@ class TargetingWindow:
 
             # Restore each sub-dataset in the original order (see the _restore_* helpers
             # defined just above). Each is guarded; a bad one never aborts the rest.
-            _restore_bf(bundle, manifest, names, path)
+            self._restore_bf(bundle, manifest, names, path)
             self._restore_landmarks(bundle, manifest, names, path)
             self._restore_params(bundle, manifest, names, path)
             self._restore_labels(bundle, manifest, names, path)

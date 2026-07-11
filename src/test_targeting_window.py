@@ -1105,3 +1105,27 @@ def test_restore_stitch_skips_an_empty_or_absent_montage(_app):
     targeting_window.TargetingWindow._restore_stitch(ns, {}, {}, [], "s")               # missing key
     assert "stitch" not in ns._state, "no montage is restored when stitch is empty or absent"
     assert not ns._lod_update.called, "level-of-detail is not touched without a montage"
+
+
+# --- _restore_bf: session-restore of the brightfield + its original filename (B2.81) ------------------
+#
+# Leaf of the _load_session cluster. Applies the saved BF via _apply_bf_loaded and resolves the display filename
+# from the manifest, preferring the human "filename" and falling back to the "stored_as" name. These pin that
+# manifest-name resolution (the golden's manifest may always carry a filename, so it wouldn't distinguish it).
+
+def test_restore_bf_applies_bf_and_prefers_the_manifest_filename(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {}
+    manifest = {"bright_field": {"stored_as": "bf.tif", "filename": "original.tif"}}
+    targeting_window.TargetingWindow._restore_bf(ns, {"bf": {"img": "X"}}, manifest, [], "sess")
+    ns._apply_bf_loaded.assert_called_once_with({"img": "X"})
+    assert ns._state["bf_orig_name"] == "original.tif", "prefers the human-readable manifest filename"
+    ns._lbl_bf_filename.setText.assert_called_once_with("original.tif")
+
+
+def test_restore_bf_falls_back_to_stored_as_without_a_filename(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {}
+    manifest = {"bright_field": {"stored_as": "bf.tif"}}   # no "filename"
+    targeting_window.TargetingWindow._restore_bf(ns, {"bf": {}}, manifest, [], "sess")
+    assert ns._state["bf_orig_name"] == "bf.tif", "falls back to the stored_as name"

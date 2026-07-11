@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.81: `_restore_bf` (session-restore of the brightfield + orig name) → method + 2 tests.**
+  `_load_session` leaf; applies the saved BF via `_apply_bf_loaded` and resolves the display name from the
+  manifest (`filename` preferred, `stored_as` fallback). `_state` + `lbl_bf_filename` seams. `[body-identity
+  PROVED]`; 1 call site rewired. 2 mutation-proved tests pin the manifest-name resolution. open() 2,348→2,339;
+  subscripts 422 (flat). Suite 860→862; golden 31.
+
 - 2026-07-11 — **B2.80: `_apply_bf_loaded` (main-thread half of a BF load) → method.** The largest closure of
   the `_load_session` cluster (80 L): pushes the `_read_bf_arrays` dict into the viewer + resets all
   FOV-dependent state. `_state` seam + 15 already-attr rewrites + 2 NEW promotions (`lbl_bf_filename`,
