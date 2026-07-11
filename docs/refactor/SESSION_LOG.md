@@ -2591,3 +2591,27 @@ Suite 815; golden 31.
 - Once `_commit_nuc_draw` lands, the whole cell/nucleus manual-EDIT family (B2.58–B2.62) is a completed
   cluster → DUAL REVIEW due.
 - open() 2,779, still not the longest (main 3,292).
+
+## 2026-07-10 — B2.63: `_commit_nuc_draw` (hand-drawn-nucleus commit) → method + 3 tests — NUCLEUS CLUSTER DONE
+
+**Landed:** the science parent (leaf 5/5). Rasterizes the drawn polygon (`nucleus_edit.rasterize_polygon`) and
+paints it into nucleus_mask + the manual mask; redraw removes the selected component first. `_region_inprog`
+rewrite + `_state` seam + numpy/nucleus_edit in-method imports. `[body-identity PROVED]`; 1 call site rewired.
+3 mutation-proved behavioural tests (real rasterizer): new draw paints exactly the poly into both masks +
+resyncs; <3 rejected by its OWN guard; redraw removes selected first. open() 2,779→2,735; subscripts 422 (flat).
+Suite 815→818; golden 31.
+
+**Struggles / surprises:**
+- The <3-guard reject test first passed the mutation (weaken <3 → still green): a 2-vertex input ALSO hits the
+  empty-polygon backstop guard, so the reject OUTCOME is the same. Strengthened the test to assert the <3
+  guard's OWN message (logged before rasterization) → now mutation-sensitive to the <3 guard specifically.
+  Lesson: when two guards produce the same outcome for the same input, an outcome-only test can't distinguish
+  them — pin the specific guard's side effect (its message/short-circuit).
+
+**Risks / left open:**
+- **MANUAL CELL/NUCLEUS-EDIT FAMILY COMPLETE (B2.58–B2.63):** `_resync_after_cell_edit`+`_draw_cell_selection`
+  (B2.58), `_commit_cell_draw` (B2.60), and the nucleus quintet (B2.61 `_nuc_mask_shape`+`_draw_nuc_selection`,
+  B2.62 `_nuc_manual_store`+`_resync_after_nuc_edit`, B2.63 `_commit_nuc_draw`). **DUAL REVIEW due next**
+  (range roughly `ad32285..HEAD`, or the B2.58+ subset). Note B2.59 (include-polygon) sits in this range too.
+- open() 2,735, still not the longest (main 3,292). Next: `_place_or_remove_blank` (8.8), `_click_landmark`
+  (8.7), `_auto_pick_blanks` (7.2).

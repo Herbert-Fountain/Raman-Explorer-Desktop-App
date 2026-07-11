@@ -4843,6 +4843,53 @@ class TargetingWindow:
         self._draw_nuc_selection()
 
 
+    def _commit_nuc_draw(self, dx=None, dy=None):
+        import numpy as _np
+        import nucleus_edit as _nue
+        _verts = list(self._region_inprog["verts"])
+        if dx is not None and _verts:
+            _lx, _ly = _verts[-1]
+            if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                _verts = _verts[:-1]      # drop the double-click's extra vertex
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._state["nuc_draw_active"] = False
+        if len(_verts) < 3:
+            self._log("A nucleus outline needs at least 3 points "
+                 "(double-click to close).")
+            return
+        _shp = self._nuc_mask_shape()
+        if _shp is None:
+            self._log("Load a BF image first."); return
+        _poly = _nue.rasterize_polygon(_verts, _shp)
+        if not _poly.any():
+            self._log("Drawn nucleus was empty (outside image?)."); return
+        _redraw = self._state.get("nuc_draw_purpose") == "redraw"
+        if _redraw:      # remove the selected component first
+            _sel = self._state.get("nucleus_sel_mask")
+            if _sel is not None:
+                _selb = _np.asarray(_sel, dtype=bool)
+                _nm0 = self._state.get("nucleus_mask")
+                if _nm0 is not None:
+                    _nm0 = _np.asarray(_nm0, dtype=bool).copy()
+                    _nm0[_selb] = False
+                    self._state["nucleus_mask"] = _nm0
+                _mm0 = self._nuc_manual_store()
+                if _mm0 is not None:
+                    _mm0[_selb] = False
+            self._state["nucleus_sel_mask"] = None
+        _nm = self._state.get("nucleus_mask")
+        _nm = (_np.zeros(_shp, dtype=bool) if _nm is None
+               else _np.asarray(_nm, dtype=bool).copy())
+        _nm[_poly] = True
+        self._state["nucleus_mask"] = _nm
+        _mm = self._nuc_manual_store()
+        _mm[_poly] = True
+        self._log("Redrew the selected nucleus (now manual)." if _redraw
+             else "Added a manual nucleus.")
+        self._resync_after_nuc_edit()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6819,7 +6866,7 @@ class TargetingWindow:
             _nxe, _nye = float(_vpn.x()), float(_vpn.y())
             if _state.get("nuc_draw_active"):
                 if event.double():
-                    _commit_nuc_draw(_nxe, _nye)
+                    self._commit_nuc_draw(_nxe, _nye)
                 else:
                     _region_inprog["verts"].append([_nxe, _nye])
                     self._redraw_region_inprog()
@@ -7345,50 +7392,6 @@ class TargetingWindow:
                 _state["nucleus_sel_mask"] = None
                 self._draw_nuc_selection()
                 self._log("No nucleus there — click on a nucleus to select it.")
-
-        def _commit_nuc_draw(dx=None, dy=None):
-            _verts = list(_region_inprog["verts"])
-            if dx is not None and _verts:
-                _lx, _ly = _verts[-1]
-                if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
-                    _verts = _verts[:-1]      # drop the double-click's extra vertex
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            _state["nuc_draw_active"] = False
-            if len(_verts) < 3:
-                self._log("A nucleus outline needs at least 3 points "
-                     "(double-click to close).")
-                return
-            _shp = self._nuc_mask_shape()
-            if _shp is None:
-                self._log("Load a BF image first."); return
-            _poly = _nue.rasterize_polygon(_verts, _shp)
-            if not _poly.any():
-                self._log("Drawn nucleus was empty (outside image?)."); return
-            _redraw = _state.get("nuc_draw_purpose") == "redraw"
-            if _redraw:      # remove the selected component first
-                _sel = _state.get("nucleus_sel_mask")
-                if _sel is not None:
-                    _selb = _np.asarray(_sel, dtype=bool)
-                    _nm0 = _state.get("nucleus_mask")
-                    if _nm0 is not None:
-                        _nm0 = _np.asarray(_nm0, dtype=bool).copy()
-                        _nm0[_selb] = False
-                        _state["nucleus_mask"] = _nm0
-                    _mm0 = self._nuc_manual_store()
-                    if _mm0 is not None:
-                        _mm0[_selb] = False
-                _state["nucleus_sel_mask"] = None
-            _nm = _state.get("nucleus_mask")
-            _nm = (_np.zeros(_shp, dtype=bool) if _nm is None
-                   else _np.asarray(_nm, dtype=bool).copy())
-            _nm[_poly] = True
-            _state["nucleus_mask"] = _nm
-            _mm = self._nuc_manual_store()
-            _mm[_poly] = True
-            self._log("Redrew the selected nucleus (now manual)." if _redraw
-                 else "Added a manual nucleus.")
-            self._resync_after_nuc_edit()
 
         def _start_nuc_draw(purpose):
             if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:

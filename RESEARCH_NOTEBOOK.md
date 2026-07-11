@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The hand-drawn-nucleus commit became a method + gained tests (B2.63) — nucleus cluster COMPLETE
+
+**Motivation / what.** The science parent of the nucleus-draw cluster, `_commit_nuc_draw`, was lifted out of
+`open()` into a `TargetingWindow` method — completing the cluster. When the user hand-draws (or redraws) a
+nucleus during segmentation cleanup, this rasterizes the drawn polygon and paints it into the nucleus mask
+and the manual nucleus mask.
+
+**Methodological note (data integrity).** The nucleus mask determines the nucleus↔cell status — which cells
+are counted as having a nucleus — and that in turn drives the "exclude cells with no nucleus" gate (B2.53), so
+which cells this paints into the mask changes which cells reach acquisition and analysis. The conversion
+changes none of that: the polygon rasterization lives in the separately-tested `nucleus_edit.rasterize_polygon`,
+and the paint-into-mask and redraw-removes-selected-component logic is byte-for-byte unchanged. The only edits
+are `_state → self._state`, the already-promoted shared `_region_inprog` buffer rewritten to `self.`, and
+`numpy` + `nucleus_edit` moved to in-method imports.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 1 call site rewired. Added three
+behavioural tests (using the real `nucleus_edit` rasterizer): a valid ≥3-vertex draw paints exactly the
+rasterized polygon into both the nucleus mask and the manual mask and resyncs; a <3-vertex draw is rejected by
+its own guard (asserted via the guard's message, since a degenerate polygon is also caught by the empty-polygon
+backstop) and paints nothing; and a "redraw" first removes the previously-selected component before painting
+the new outline. All were mutation-proved (weakening the ≥3 guard reddens the reject test; skipping the
+redraw-removal reddens the redraw test). `open()` dropped 2,779 → 2,735 lines; `_state[`/`art[` subscripts held
+at 422; dangling-globals and self-attrs-exist guards pass. Full non-golden suite 818 passed; full GUI golden
+31 passed. **The manual cell/nucleus-edit family (B2.58–B2.63) is now a complete, behaviourally-guarded cluster
+— a dual review of it is due next.**
+
+---
+
 ## 2026-07-10 — The nucleus-mask store + post-edit resync became methods (B2.62, leaves 3–4 of 5)
 
 **Motivation / what.** Continuing the nucleus-draw cluster, the two now-unblocked leaves were lifted out of

@@ -460,3 +460,68 @@ def test_commit_cell_draw_redraw_updates_the_selected_cell(_app):
     assert tgt["provenance"] == "manual", "a redrawn cell becomes manual"
     assert len(ns._state["mosaic_cells"]) == 1, "redraw edits in place — it must not add a second cell"
     assert ns._resync_after_cell_edit.called
+
+
+# --- _commit_nuc_draw: commit a hand-drawn nucleus outline (B2.63, nucleus cluster parent 5/5) --------
+#
+# The science parent of the nucleus-edit cluster: it rasterizes the drawn polygon and PAINTS it into the
+# nucleus mask (and the manual mask), which drives the nucleus<->cell status → the no-nucleus exclusion.
+# The rasterization (nucleus_edit.rasterize_polygon) is a tested primitive; these pin THIS method's own
+# logic: the <3-vertex guard, that a new nucleus is painted into both masks, and that a "redraw" first
+# removes the selected component.
+
+def _nuc_draw_self(verts, state, shape=(10, 10)):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._region_inprog = {"verts": list(verts)}
+    ns._state = state
+    ns._nuc_mask_shape = lambda: shape
+    ns._nuc_manual_store = lambda: ns._state["nucleus_manual_mask"]
+    return ns
+
+
+def test_commit_nuc_draw_paints_a_new_nucleus_into_both_masks(_app):
+    import numpy as np
+    import nucleus_edit
+    verts = [[2, 2], [8, 2], [8, 8]]
+    poly = nucleus_edit.rasterize_polygon(verts, (10, 10))
+    assert poly.any(), "fixture sanity: the polygon must rasterize to a non-empty region"
+    mm = np.zeros((10, 10), dtype=bool)
+    ns = _nuc_draw_self(verts, {"nucleus_manual_mask": mm})   # no existing nucleus_mask -> new
+    targeting_window.TargetingWindow._commit_nuc_draw(ns)
+    nm = ns._state["nucleus_mask"]
+    assert nm is not None and nm.dtype == bool
+    assert np.array_equal(nm, poly), "a new nucleus mask must equal the rasterized drawn polygon"
+    assert np.array_equal(mm, poly), "the drawn region must also be written into the manual mask"
+    assert ns._state["nuc_draw_active"] is False
+    assert ns._resync_after_nuc_edit.called
+
+
+def test_commit_nuc_draw_rejects_fewer_than_three_points(_app):
+    ns = _nuc_draw_self([[2, 2], [8, 2]], {"nucleus_manual_mask": None})
+    targeting_window.TargetingWindow._commit_nuc_draw(ns)
+    assert "nucleus_mask" not in ns._state, "a <3-point outline must not paint a nucleus"
+    assert not ns._resync_after_nuc_edit.called
+    assert ns._state["nuc_draw_active"] is False
+    # Pin the >=3 guard SPECIFICALLY (a 2-vertex input also hits the empty-polygon backstop, so the outcome
+    # above alone doesn't distinguish which guard fired): the >=3 guard must log its own message and return
+    # BEFORE rasterization.
+    assert any("at least 3 points" in str(c) for c in ns._log.call_args_list), (
+        "the >=3-vertex guard must reject with its own message, before rasterizing")
+
+
+def test_commit_nuc_draw_redraw_removes_the_selected_component_first(_app):
+    import numpy as np
+    import nucleus_edit
+    old = np.zeros((10, 10), dtype=bool); old[0:3, 0:3] = True    # existing nucleus in the corner
+    sel = old.copy()                                             # it is the selected component
+    mm = old.copy()
+    verts = [[5, 5], [8, 5], [8, 8]]                             # the new outline, elsewhere
+    poly = nucleus_edit.rasterize_polygon(verts, (10, 10))
+    ns = _nuc_draw_self(verts, {"nucleus_mask": old, "nucleus_sel_mask": sel,
+                                "nucleus_manual_mask": mm, "nuc_draw_purpose": "redraw"})
+    targeting_window.TargetingWindow._commit_nuc_draw(ns)
+    nm = ns._state["nucleus_mask"]
+    assert not nm[0:3, 0:3].any(), "redraw must remove the previously-selected component"
+    assert np.array_equal(nm, poly), "redraw must leave only the new outline painted"
+    assert ns._state["nucleus_sel_mask"] is None, "the selection must be cleared after a redraw"

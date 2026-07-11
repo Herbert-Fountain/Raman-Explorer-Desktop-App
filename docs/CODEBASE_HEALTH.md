@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.63: `_commit_nuc_draw` (hand-drawn-nucleus commit) → method + 3 tests — nucleus cluster
+  COMPLETE.** The science parent: rasterizes the drawn polygon and paints it into the nucleus mask + manual
+  mask (which drives nucleus↔cell status → the no-nucleus exclusion); redraw removes the selected component
+  first. `_region_inprog` rewrite + `_state` seam + numpy/nucleus_edit in-method. `[body-identity PROVED]`;
+  1 call site rewired. 3 mutation-proved behavioural tests (real rasterizer). open() 2,779→2,735; subscripts
+  422 (flat). Suite 815→818; golden 31. **Manual cell/nucleus-edit family (B2.58–B2.63) complete → DUAL
+  REVIEW due next.**
+
 - 2026-07-10 — **B2.62: `_nuc_manual_store` + `_resync_after_nuc_edit` (nucleus leaves 3–4 of 5) → methods.**
   Lazy alloc of the (H,W) bool manual nucleus mask + the post-nucleus-edit display/relabel orchestrator.
   `_state` seam + numpy in-method. Both `[body-identity PROVED]`; 5 call sites rewired. open() 2,800→2,779;
