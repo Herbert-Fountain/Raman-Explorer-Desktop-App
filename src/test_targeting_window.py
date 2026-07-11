@@ -1685,7 +1685,20 @@ def test_on_show_bands_toggled_renders_with_a_spinner_when_checked(_app):
     ns._chk_show_bands.isChecked.return_value = True
     targeting_window.TargetingWindow._on_show_bands_toggled(ns)
     assert ns._show_loading.called and ns._refresh_band_overlay.called, "checked path shows a spinner + rebuilds"
-    assert ns._hide_loading.called, "the loading spinner is hidden in the finally"
+    assert ns._hide_loading.called, "the loading spinner is hidden after the render"
+
+
+def test_on_show_bands_toggled_hides_the_spinner_even_if_render_raises(_app):
+    # Pins that _hide_loading runs in the FINALLY (not just as a trailing call): if the rebuild raises, the spinner
+    # must still be dismissed. A happy-path-only assert would survive moving _hide_loading out of the finally.
+    import pytest
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._chk_show_bands.isChecked.return_value = True
+    ns._refresh_band_overlay.side_effect = RuntimeError("render boom")
+    with pytest.raises(RuntimeError):
+        targeting_window.TargetingWindow._on_show_bands_toggled(ns)
+    assert ns._hide_loading.called, "the spinner is hidden in the finally even when the rebuild raises"
 
 
 # --- _on_ppc_changed: points-per-cell spin handler (B2.108) -------------------------------------------

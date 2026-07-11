@@ -3964,3 +3964,33 @@ open() 1,918→1,910 (−8); subscripts flat; MAX_FN_LINES unchanged. Suite 915�
 **Risks / left open:**
 - open() 1,910 (73.8% below audit). Next: `_on_tol_changed` (band-tolerance handler @6394, likely a twin of this),
   then the mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.107, B2.108 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.107–B2.108 batch (`600a9b6..HEAD`) — CORRECTNESS CLEAN; 1 optional NIT applied
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — the tree stayed clean). senior-dev + data-scientist
+parallel, adversarial-verify gated. Script `scratchpad/review_b107_b108_batch.mjs`; 3 agents, 0 errors, ~283 s.
+
+**Correctness: CLEAN.** Confirmed: `self._chk_show_bands` (@6350) and `self._chk_preview_pts` (@6873) are each
+assigned once, before their connects (6402/6882) and any user interaction, never reassigned; `self._state = _state`
+(@5853) is the same dict the registrant writes `_state["_update_acq_estimate"] = self._update_acq_estimate` (@6995)
+into, and the handler reads back (@5775) — the string literal is byte-identical at both sites. **Data-scientist
+(the load-bearing check):** B2.108's acq-estimate `_acb(); if _acb: _acb()` sits OUTSIDE the preview-checkbox guard,
+so the estimate recomputes on EVERY points/cell change exactly as the original; only `_update_sample_preview()` is
+(correctly) preview-gated; the pre-registration edge returns None under `if _acb:` (no crash, no lost update). B2.107
+is purely display (no band_plan/point-list/gate writes).
+
+**1 NIT (senior-dev), verifier-REJECTED (is_real=false, conf 73) but APPLIED anyway (cheap + true):** the
+checked-path test asserted `_hide_loading.called` but didn't exercise the finally's EXCEPTION path — a happy-path
+assert would survive moving `_hide_loading` out of the finally to a trailing call. The verifier ruled it
+not-a-defect for this body-identical diff (the conversion can't introduce that mutation). But the observation is
+factually true and the finally exists precisely for exception-safety, so I applied the hardening (test-only,
+`src/targeting_window.py` byte-identical → golden unchanged): new
+`test_on_show_bands_toggled_hides_the_spinner_even_if_render_raises` sets `_refresh_band_overlay.side_effect =
+RuntimeError` and asserts `_hide_loading` still runs. **Mutation-proved the coverage it adds:** with `_hide_loading`
+moved out of the finally, the happy-path test SURVIVES (green) while the new exception-path test REDDENS — exactly
+the gap the NIT named. Also softened the happy-path comment ("hidden after the render" vs "in the finally").
+Suite 917→918; golden 31 (byte-identity).
+
+**Risks / left open:**
+- open() 1,910 (73.8% below audit). Next: `_on_tol_changed` (band-tolerance handler @6394, likely a twin of
+  B2.108), then the mode-toggle cluster + `_acq_make_table`. B2.107/B2.108 now reviewed.

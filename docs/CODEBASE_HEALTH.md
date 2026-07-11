@@ -341,6 +341,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.107–B2.108 batch (`600a9b6..HEAD`, review workflow) — CORRECTNESS CLEAN;
+  1 optional NIT applied.** Both personas confirmed correctness: attrs assigned before their connects and never
+  reassigned; `_state` is the same dict the callable is registered into; the `"_update_acq_estimate"` string literal
+  is byte-identical at read (5775) and write (6993/6995) sites; and — the data-sensitive check — B2.108's
+  acquisition-time estimate recomputes on EVERY points/cell change (outside the preview-checkbox guard, matching the
+  original), with the `if _acb:` guard preserving the safe pre-registration no-op. Senior-dev raised a
+  test-completeness NIT (the checked-path test asserts `_hide_loading.called` but doesn't exercise the finally's
+  EXCEPTION path); the adversarial verifier REJECTED it as not-a-defect for this body-identical diff (conf 73). The
+  observation is factually true, so I applied the cheap hardening anyway (test-only, source byte-identical → golden
+  unchanged): a new `test_on_show_bands_toggled_hides_the_spinner_even_if_render_raises` sets
+  `_refresh_band_overlay.side_effect = RuntimeError` and asserts `_hide_loading` still runs — mutation-proved that
+  the happy-path test SURVIVES moving `_hide_loading` out of the finally while the new test REDDENS, closing the
+  gap. Suite 917→918; golden 31 (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.108: `_on_ppc_changed` (points-per-cell spin handler) → method + 2 tests.** Points/cell drives
   the sample-point preview (only when the preview checkbox is on) and ALWAYS the acquisition-time estimate
   (re-fetched from `_state["_update_acq_estimate"]` as a by-value callable). All-rewrites (`_state`→`self._state`,
