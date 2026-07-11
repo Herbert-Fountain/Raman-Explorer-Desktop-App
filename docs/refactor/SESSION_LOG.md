@@ -4445,3 +4445,27 @@ suite + full golden. open() 1,787→1,779 (−8); subscripts flat; MAX_FN_LINES 
 - open() 1,779 (75.6% below audit). Next: `_quick_add_corners`, `_resync_excl`, `_click_exclude`, `_on_open_bf`,
   `_on_laser_obj_changed`, `_click_region_poly`/`_click_include_poly`, `_toggle_band_click`; then RETARGET to
   `napari_explorer.main()` (3,294). Unreviewed: B2.122.
+
+## 2026-07-11 — B2.123: `_quick_add_corners` (replace landmarks with the default corner set) → method + 2 tests
+
+**Landed:** the "quick add corners" convenience button handler (6 L). Replaces `_state["landmarks"]` with
+`_lmk.default_corner_landmarks()` (a fixed set of corner placeholders from the `landmarks` module), clears
+`active_landmark`, refreshes the landmark table + corner overlay + fit accuracy, and — only if a BF image is loaded
+— arms the first corner (`_arm_landmark(0)`) for the next click. Rewrite `_state`→`self._state` + injected in-method
+`import landmarks as _lmk` (a module alias, like the many other `_lmk` in-method imports in converted methods, not
+a promotion). `[body-identity PROVED]`; 1 call site rewired (`_btn_quick_corners.clicked.connect`).
+
+**Science note:** landmark-adjacent (feeds the image↔stage registration), but byte-identical — it calls the same
+`default_corner_landmarks()`, so no coordinate values change. No RESEARCH_NOTEBOOK entry. 2 tests: replaces with
+the REAL module defaults (asserted against `landmarks.default_corner_landmarks()`, not fabricated) + clears active +
+refreshes + arms corner 0 (BF present); and the no-BF path does NOT arm. 2 mutations proved: not clearing
+`active_landmark` → the clear assert reddens; inverting the `bf_img is not None` arm guard → BOTH tests redden
+(no-arm-with-BF, arm-without-BF).
+
+**Verification calibration:** deterministic list-replace + UI refresh, no science computed → body-identity + full
+suite + full golden. open() 1,779→1,772 (−7); subscripts flat; MAX_FN_LINES unchanged. Suite 941→943; golden 31.
+
+**Risks / left open:**
+- open() 1,772 (75.7% below audit). Next: `_resync_excl`, `_click_exclude`, `_on_open_bf`, `_on_laser_obj_changed`,
+  `_click_region_poly`/`_click_include_poly`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()`
+  (3,294). Unreviewed: B2.122, B2.123 — batch-review next.

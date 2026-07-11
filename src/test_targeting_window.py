@@ -2062,6 +2062,31 @@ def test_on_band_row_clicked_noop_without_a_band_plan(_app):
     assert not ns._select_band.called, "no band plan -> clicking a row highlights nothing"
 
 
+# --- _quick_add_corners: replace landmarks with the default corner set (B2.123) -----------------------
+#
+# The "quick add corners" convenience: replaces _state["landmarks"] with landmarks.default_corner_landmarks(),
+# clears the active landmark, refreshes the table/overlay/fit, and (if a BF is loaded) arms the first corner.
+
+def test_quick_add_corners_replaces_landmarks_with_the_default_corner_set(_app):
+    from unittest.mock import MagicMock
+    import landmarks as _lmk
+    ns = MagicMock()
+    ns._state = {"landmarks": [{"stale": 1}], "active_landmark": 2, "bf_img": "IMG"}
+    targeting_window.TargetingWindow._quick_add_corners(ns)
+    assert ns._state["landmarks"] == _lmk.default_corner_landmarks(), "landmarks replaced with the module defaults"
+    assert ns._state["active_landmark"] is None, "the active landmark is cleared"
+    assert ns._rebuild_landmark_table.called and ns._redraw_corners.called and ns._refresh_fit_accuracy.called
+    ns._arm_landmark.assert_called_once_with(0)   # BF present -> arm the first corner
+
+
+def test_quick_add_corners_does_not_arm_without_a_bf_image(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"landmarks": [], "active_landmark": None, "bf_img": None}   # no BF loaded
+    targeting_window.TargetingWindow._quick_add_corners(ns)
+    assert not ns._arm_landmark.called, "no BF image -> the first corner is not armed for clicking"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.123: `_quick_add_corners` (replace landmarks with the default corner set) → method + 2 tests.**
+  The "quick add corners" convenience: replaces `_state["landmarks"]` with `landmarks.default_corner_landmarks()`,
+  clears the active landmark, refreshes the table/overlay/fit, and (if a BF is loaded) arms the first corner. Rewrite
+  `_state`→`self._state` + an injected in-method `import landmarks as _lmk` (module alias, not a promotion). 0
+  promotions. `[body-identity PROVED]`; 1 call site rewired (`_btn_quick_corners.clicked.connect`). Landmark-adjacent
+  but byte-identical (calls the same `default_corner_landmarks()`, no fabricated coords) → 2 tests (replaces with
+  the real module defaults + clears active + refreshes + arms corner 0 with BF; no-arm without BF), 2 mutations
+  proved (don't clear `active_landmark` → reddens; invert the BF-arm guard → both tests redden). open() 1,779→1,772
+  (−7); subscripts flat. Suite 941→943; golden 31.
+
 - 2026-07-11 — **B2.122: `_on_band_row_clicked` (highlight the band for the clicked list row) → method + 2 tests.**
   Clicking a band-list row HIGHLIGHTS that band via `_select_band(bands[row].index)` (export is a separate button);
   no band plan → no-op. All-rewrites (`_state`→`self._state`, `band_list`→`self._band_list` already an attr), 0
