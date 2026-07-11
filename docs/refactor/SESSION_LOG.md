@@ -4792,3 +4792,37 @@ spectrum at merge), and `_refresh_fit_accuracy()` recomputes the affine on-deman
 `blank_px` → its cross-independence assertion reddens (test line 2136). **`src/targeting_window.py` byte-identical
 to HEAD** (`git diff --quiet HEAD -- src/targeting_window.py`) → golden PROVABLY unchanged → suite-only gate (per
 the test-only recipe). Suite 956 (assertions added to existing tests, no new test); golden unchanged at 31.
+
+## 2026-07-11 — B2.133: scale-bar display controls (4 handlers) → methods, converted as ONE cluster
+
+**Landed:** the four scale-bar display setters — `_on_sb_vis` (visible, `bool`), `_on_sb_len` (length_um, `float`),
+`_on_sb_thick` (thickness, `int`), `_on_sb_font` (font_size, `int`). Each is a 2-line body: cast the incoming
+widget value, write the one `_state["scale_bar"][key]`, then `self._refresh_scale_bar()`. All pure leaves per
+depgraph (`closure-deps=[]`, 0 promotions); only the default `_state`→`self._state` seam. Each `[body-identity
+PROVED]`; 4 by-value `.connect(...)` call sites rewired (`_chk_scalebar.toggled` / `_sb_um`/`_sb_thick`/`_sb_font`
+`.valueChanged`).
+
+**Expert call — converted as ONE increment, not four.** These four are structurally identical, trivial,
+display-only setters with no promotions and no cross-deps; each conversion is independently body-identity-proved
+regardless of grouping, so splitting into four commits would quadruple the gate cost (~40 min of suite+golden) for
+zero added safety, and one commit reads more clearly as "the scale-bar controls are now methods." This contrasts
+the mode-toggle cluster (B2.110–115), which was one-per-increment because each toggle had DISTINCT widget
+promotions and a distinct OFF-branch teardown worth its own review anchor. Documented here per the autonomous
+expert-call discipline.
+
+**Test:** 1 table-driven test (`test_scale_bar_setters_write_only_their_own_key_with_the_right_cast`) iterating the
+four cases. Per handler it pins: (a) the RIGHT key gets the value; (b) the CAST, via `type(x) is T` and inputs
+chosen to change under the cast (`1→True`, `5→5.0` int→float, `3.9→3`, `12.9→12`) — note `type() is bool` catches a
+dropped `bool()` that `==` would miss (`1 == True`); (c) the other three keys keep distinct string sentinels (no
+wrong-key write); (d) the overlay refresh fires. 4 mutations proved RED (harness restored byte-identical): wrong-key
+(thick writes font_size), dropped `float()`, dropped `bool()`, dropped `_refresh_scale_bar()`.
+
+**Verification calibration:** display-only overlay (scale-bar rendering; no acquisition/science) → body-identity +
+full suite + full golden. open() 1,723→1,708 (−15); subscripts flat (392); MAX_FN_LINES unchanged. Suite 956→957;
+golden 31.
+
+**Risks / left open:**
+- open() 1,708 (76.5% below audit). Next small leaves: `_on_open_bf`, `_on_laser_obj_changed`, `_hrow`, `_ctl_lbl`,
+  `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`, `_toggle_nuclei`/`_toggle_outlines` (the display-layer
+  toggles). Then RETARGET the tooling to `napari_explorer.main()` (3,294). Unreviewed: B2.133 — review with the next
+  batch.

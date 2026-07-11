@@ -5993,6 +5993,25 @@ class TargetingWindow:
         self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
 
 
+    def _on_sb_vis(self, on):
+        self._state["scale_bar"]["visible"] = bool(on)
+        self._refresh_scale_bar()
+
+
+    def _on_sb_len(self, v):
+        self._state["scale_bar"]["length_um"] = float(v)
+        self._refresh_scale_bar()
+
+
+    def _on_sb_thick(self, v):
+        self._state["scale_bar"]["thickness"] = int(v)
+        self._refresh_scale_bar()
+
+
+    def _on_sb_font(self, v):
+        self._state["scale_bar"]["font_size"] = int(v)
+        self._refresh_scale_bar()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7640,25 +7659,10 @@ class TargetingWindow:
         _sb_form.addRow("Font", _sb_font)
         _sbv.addWidget(_sb_form_w)
 
-        def _on_sb_vis(on):
-            _state["scale_bar"]["visible"] = bool(on)
-            self._refresh_scale_bar()
-
-        def _on_sb_len(v):
-            _state["scale_bar"]["length_um"] = float(v)
-            self._refresh_scale_bar()
-
-        def _on_sb_thick(v):
-            _state["scale_bar"]["thickness"] = int(v)
-            self._refresh_scale_bar()
-
-        def _on_sb_font(v):
-            _state["scale_bar"]["font_size"] = int(v)
-            self._refresh_scale_bar()
-        _chk_scalebar.toggled.connect(_on_sb_vis)
-        _sb_um.valueChanged.connect(_on_sb_len)
-        _sb_thick.valueChanged.connect(_on_sb_thick)
-        _sb_font.valueChanged.connect(_on_sb_font)
+        _chk_scalebar.toggled.connect(self._on_sb_vis)
+        _sb_um.valueChanged.connect(self._on_sb_len)
+        _sb_thick.valueChanged.connect(self._on_sb_thick)
+        _sb_font.valueChanged.connect(self._on_sb_font)
         _ld_l.addWidget(_sb_row)
         self._refresh_scale_bar()
         self._mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,

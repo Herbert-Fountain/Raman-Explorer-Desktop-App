@@ -341,6 +341,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.133: scale-bar display controls (`_on_sb_vis` / `_on_sb_len` / `_on_sb_thick` / `_on_sb_font`)
+  → 4 methods, converted as ONE cluster + 1 table-driven test.** Four structurally-identical display-only setters,
+  each writing one key of `_state["scale_bar"]` with its cast (`bool`/`float`/`int`/`int`) then
+  `self._refresh_scale_bar()`. All pure leaves (closure-deps=[], 0 promotions); only the `_state`→`self._state`
+  seam; each `[body-identity PROVED]`; 4 by-value `.connect(...)` call sites rewired. **Expert call:** converted as
+  one increment (not 4) — identical trivial display-only setters, each independently body-identity-proved, so
+  splitting would quadruple gate cost for zero added safety (contrast the mode-toggle cluster B2.110–115, which had
+  distinct per-handler promotions/teardown → one-per-increment). 1 table-driven test pinning per handler: right
+  key, the cast (inputs chosen to change under it — `1→True`, `5→5.0`, `3.9→3`, `12.9→12`), other-keys-untouched,
+  and refresh. 4 mutations proved RED (wrong-key, dropped float cast, dropped bool cast, dropped refresh).
+  Display-only overlay → body-identity + full suite + full golden. open() 1,723→1,708 (−15); subscripts flat (392).
+  Suite 956→957; golden 31.
+
 - 2026-07-11 — **B2.132: review-hardening (test-only) — B2.130+B2.131 batch dual review, 2 confirmed NITs fixed.**
   Adversarial-verify confirmed 2 test-coverage NITs (refuted 2). Fixed: `_clear_blanks`' `self._log("Cleared blank
   spots.")` is now asserted (`assert_called_once_with`); both clear tests now pin CROSS-INDEPENDENCE (each seeds the

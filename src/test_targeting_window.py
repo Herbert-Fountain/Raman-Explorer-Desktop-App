@@ -1477,6 +1477,39 @@ def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
     ns._place_scalebar_text.assert_called_once_with(100.0)
 
 
+# --- scale-bar display controls: _on_sb_vis/_len/_thick/_font (B2.133) ---------------------------------
+#
+# Four display-only setters (converted as one cohesive cluster), each writes exactly ONE key of
+# _state["scale_bar"] with its cast, then refreshes the overlay. Cosmetic overlay only — no acquisition or
+# science impact. This table-driven test pins, per handler: (a) the RIGHT key gets the value, (b) the CAST
+# (inputs chosen to change under the cast — visible: 1 -> True; length_um: 5 -> 5.0 float; thickness: 3.9 -> 3;
+# font_size: 12.9 -> 12), (c) the other three keys keep their distinct sentinels (no wrong-key write), and
+# (d) the overlay refresh fires. Mutation-proven: swapping any handler's key, dropping any cast, or dropping
+# the refresh reddens the corresponding case.
+
+def test_scale_bar_setters_write_only_their_own_key_with_the_right_cast(_app):
+    from unittest.mock import MagicMock
+    _SENTINELS = {"visible": "SENT_V", "length_um": "SENT_L", "thickness": "SENT_T", "font_size": "SENT_F"}
+    # (method, input arg, target key, expected stored value, expected type or None)
+    cases = [
+        ("_on_sb_vis",   1,    "visible",   True, bool),
+        ("_on_sb_len",   5,    "length_um", 5.0,  float),
+        ("_on_sb_thick", 3.9,  "thickness", 3,    int),
+        ("_on_sb_font",  12.9, "font_size", 12,   int),
+    ]
+    for method, arg, key, expected, typ in cases:
+        ns = MagicMock()
+        ns._state = {"scale_bar": dict(_SENTINELS)}
+        getattr(targeting_window.TargetingWindow, method)(ns, arg)
+        sb = ns._state["scale_bar"]
+        assert sb[key] == expected, f"{method} must set scale_bar[{key!r}] to {expected!r}"
+        assert type(sb[key]) is typ, f"{method} must cast scale_bar[{key!r}] to {typ.__name__}"
+        for other in _SENTINELS:
+            if other != key:
+                assert sb[other] == _SENTINELS[other], f"{method} must not touch scale_bar[{other!r}]"
+        assert ns._refresh_scale_bar.called, f"{method} must refresh the scale-bar overlay"
+
+
 # --- _on_delete_cell: delete the selected cell (B2.92) ------------------------------------------------
 #
 # Removes the edit-selected cell from mosaic_cells (which drops its Raman from ALL analysis via the ingest
