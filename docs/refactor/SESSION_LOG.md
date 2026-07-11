@@ -4691,4 +4691,18 @@ NOT called — pins that include-mode commits the INCLUDE polygon, not the regio
 
 **Risks / left open:**
 - open() 1,734 (76.2% below audit). Next: `_on_open_bf`, `_on_laser_obj_changed`, `_toggle_band_click`, and the
-  remaining leaves; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.128, B2.129 — batch-review next.
+  remaining leaves; then RETARGET to `napari_explorer.main()` (3,294).
+
+**DUAL REVIEW (B2.128 + B2.129 batch, `74d28dd..HEAD`) — CLEAN (0 confirmed).** Senior-dev + data-scientist,
+adversarial-verify gate. Both personas confirmed the twin polygon-draw handlers are faithful body-identity moves
+preserving all three gate-integrity invariants: (1) no gate inversion — region→`_commit_region_polygon` (EXCLUDE),
+include→`_commit_include_polygon` (INCLUDE), dispatcher predicates match with no name/handler swap; (2) no vertex
+corruption — both read `_vp.x()/_vp.y()` and append `[x, y]` in order (double-click passes `(dx, dy)` only to drop
+the duplicate close-point); (3) the shared `self._region_inprog` buffer is one object (assigned once @6333) that
+both draw handlers append to in place and both `_commit_*` read/reset. Seams `plot`→`self._plot` (@6099) /
+`_region_inprog`→`self._region_inprog` (@6333) established in open() before dispatcher wiring. 1 NIT raised
+(region double-click test lacks the symmetric `assert not _commit_include_polygon.called` its include twin has) →
+**adversarially REFUTED** (is_real=false, conf 82): the realistic swap-INSTEAD bug is already caught by
+`assert_called_once_with(5.0, 6.0)` (region mock never called) + `verts == []`; the mirror assertion only fires on
+a double-commit the 6-line `if double: commit / else: append` body has no path to produce. Cosmetic symmetry only —
+not fixed (out of scope, guards nothing a plausible mutation exploits).
