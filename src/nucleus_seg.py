@@ -256,3 +256,38 @@ def coverage_two_pass(prob, labels, cell_ids, hi=0.5, lo=0.3):
         for cid, h in zip(missed, hit2):
             status[cid] = "relaxed" if float(h) > 0 else "none"
     return mask, status
+
+
+def status_from_mask(mask, labels, cell_ids, prev_status=None):
+    """Per-cell nucleus status derived from a (possibly hand-edited) binary mask.
+
+    Unlike :func:`coverage_two_pass`, which needs the probability map, this works from
+    the final boolean mask, so it is what a MANUAL nucleus edit uses to keep
+    ``nucleus_cell_status`` in sync: after the user paints/erases a nucleus, a cell must
+    stop (or start) counting as "none" for the exclude-no-nucleus gate.
+
+    A cell "has a nucleus" iff the mask overlaps its footprint (``labels == cid``).
+    Returns ``{cid: status}``:
+    - no overlap  -> ``"none"`` (excludable);
+    - overlap     -> the cell's PRIOR nucleus status (``auto``/``relaxed``/``manual``) if it
+                     had one, else ``"manual"`` (it gained a nucleus via editing).
+
+    Preserving the prior auto/relaxed label keeps the segmentation provenance for cells
+    whose overlap did not change; only the none<->has transitions flip.
+    """
+    from scipy import ndimage as _ndi
+    mask = np.asarray(mask, dtype=bool)
+    labels = np.asarray(labels)
+    ids = [int(c) for c in cell_ids]
+    prev = prev_status or {}
+    out = {}
+    if not ids:
+        return out
+    hits = np.atleast_1d(_ndi.sum(mask, labels, ids))
+    for cid, h in zip(ids, hits):
+        if float(h) > 0:
+            p = prev.get(cid, prev.get(str(cid)))
+            out[cid] = p if p in ("auto", "relaxed", "manual") else "manual"
+        else:
+            out[cid] = "none"
+    return out

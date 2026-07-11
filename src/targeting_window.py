@@ -4837,8 +4837,20 @@ class TargetingWindow:
         """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
         points against the edited mask, and redraw the selection."""
         self._state["acquired_points_disp"] = None
-        if self._state.get("nucleus_mask") is not None:
-            self._show_nucleus_overlay(self._state["nucleus_mask"])
+        _nm = self._state.get("nucleus_mask")
+        if _nm is not None:
+            # Keep the per-cell nucleus status in sync with the EDITED mask, from the mask
+            # itself (the probability map that seeded coverage_two_pass is gone by now). Without
+            # this, a cell the segmentation called "none" that the user then hand-draws a nucleus
+            # into would stay "none" and still be dropped by "Exclude cells with no nucleus".
+            _labels = self._ensure_blank_labels()
+            _cids = [int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
+                     if c.get("id") is not None]
+            if _labels is not None and _cids:
+                import nucleus_seg as _nucseg
+                self._state["nucleus_cell_status"] = _nucseg.status_from_mask(
+                    _nm, _labels, _cids, self._state.get("nucleus_cell_status"))
+            self._show_nucleus_overlay(_nm)
         self._apply_layer_display()      # also calls _refresh_nucleus_points()
         self._draw_nuc_selection()
 

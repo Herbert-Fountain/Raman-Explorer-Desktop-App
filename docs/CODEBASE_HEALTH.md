@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **FIX (user-directed): manual nucleus edit now refreshes `nucleus_cell_status`.** Closes the
+  dual-review MAJOR (a hand-drawn nucleus was ignored by "exclude cells with no nucleus"). New pure
+  `nucleus_seg.status_from_mask` (overlap-based); `_resync_after_nuc_edit` recomputes status from the edited
+  mask. 6 tests (4 pure + 2 integration/end-to-end), mutation-proved. Not a body-identity change — a
+  deliberate science-behaviour fix (Herb confirmed semantics). subscripts 422 (flat); suite 829→835; golden
+  31. task_365e4cfd resolved.
+
 - 2026-07-10 — **B2.66: `_blank_roi` + `_auto_pick_blanks` (automatic blank-picking) → methods + 3 tests.**
   Auto-picks N blank acquisition targets via `targeting.pick_blank_pixels` inside the 4-corner ROI, replacing
   the set with fresh ids. `blank_spin` rewrite; numpy in-method. Both `[body-identity PROVED]`; 2 call sites

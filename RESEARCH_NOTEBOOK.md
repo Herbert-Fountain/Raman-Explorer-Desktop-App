@@ -92,6 +92,38 @@ the no-nucleus status) remains flagged for a dedicated fix — see the known-iss
 
 ---
 
+## 2026-07-11 — FIXED: a hand-drawn nucleus now refreshes the no-nucleus status (dual-review MAJOR)
+
+**Motivation.** The dual review's MAJOR finding (documented as a known issue below) was a real data-integrity
+bug: a cell the automatic segmentation called "none" that the operator then hand-drew a nucleus into would
+keep the status "none", so "Exclude cells with no nucleus" would still drop the just-annotated cell from
+acquisition and all downstream analysis. Herb confirmed the intended semantics (a cell that now overlaps a
+nucleus must no longer count as "none") and asked for the fix.
+
+**What was implemented.** A new pure helper `nucleus_seg.status_from_mask(mask, labels, cell_ids, prev_status)`
+recomputes the per-cell nucleus status from the *final boolean mask* (the probability map that seeded
+`coverage_two_pass` is gone by edit time): a cell "has a nucleus" iff the mask overlaps its footprint. On no
+overlap → "none" (excludable); on overlap → the cell's prior status if it already had a nucleus label
+("auto"/"relaxed"/"manual"), else "manual" — so a cell that gains a nucleus via editing flips out of "none",
+and a cell whose nucleus is erased flips back to "none". `_resync_after_nuc_edit` (which runs after every
+nucleus draw/redraw/delete) now calls this against the edited mask and the cell footprints, keeping
+`nucleus_cell_status` consistent with what the operator sees.
+
+**Methodological decision (scientific behaviour).** This deliberately changes which cells the no-nucleus gate
+excludes — that is the point, and it is not a body-identity refactor. The status vocabulary gains "manual" for
+manually-annotated nuclei; the only consequential reader is the exclusion (which checks `== "none"`), and the
+provenance breakdown ("auto"/"relaxed") is preserved for cells whose overlap did not change. Nothing about how
+the nucleus mask itself is computed changed.
+
+**Verification.** Pure-helper unit tests in `test_nucleus_seg.py` (overlap→not-"none"; no-overlap→"none";
+none→"manual" on a new draw; has→"none" on erase; auto/relaxed preserved). Integration + end-to-end tests in
+`test_targeting_window.py`: `_resync_after_nuc_edit` flips a painted cell out of "none", and after the resync a
+two-cell scene excludes only the genuinely-empty cell while keeping the hand-annotated one. Mutation-proved:
+disabling the recompute makes the annotated cell wrongly excluded again (both tests go red). Full non-golden
+suite 835 passed; full GUI golden 31 passed. The old flagged task (task_365e4cfd) is now resolved.
+
+---
+
 ## 2026-07-10 — Known issue (flagged, not yet fixed): a hand-drawn nucleus does not refresh the no-nucleus status
 
 **What the dual review found.** While reviewing the manual cell/nucleus-edit refactor, the data-scientist

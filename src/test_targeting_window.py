@@ -682,3 +682,43 @@ def test_auto_pick_blanks_requires_a_positive_count(_app, monkeypatch):
     targeting_window.TargetingWindow._auto_pick_blanks(ns)
     assert "blank_px" not in ns._state, "a Blanks count of 0 places nothing"
     assert not calls
+
+
+# --- Manual-nucleus-edit → no-nucleus-status refresh (2026-07-11, fixes the dual-review MAJOR) ---------
+#
+# A hand-drawn nucleus must update the per-cell "has a nucleus?" status, or "Exclude cells with no nucleus"
+# would still drop a cell the operator just annotated (from acquisition AND all analysis). _resync_after_nuc_edit
+# now recomputes nucleus_cell_status from the edited mask; these pin that end to end.
+
+def _nuc_status_self(labels, nm, cells, prev_status):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._ensure_blank_labels = lambda: labels
+    ns._state = {"nucleus_mask": nm, "mosaic_cells": cells,
+                 "nucleus_cell_status": dict(prev_status), "acquired_points_disp": "stale"}
+    return ns
+
+
+def test_resync_after_nuc_edit_refreshes_none_status_from_the_mask(_app):
+    import numpy as np
+    labels = np.ones((6, 6), dtype=int)                     # one cell (id 1)
+    nm = np.zeros((6, 6), dtype=bool); nm[2:4, 2:4] = True  # a nucleus painted into it
+    ns = _nuc_status_self(labels, nm, [{"id": 1}], {1: "none"})
+    targeting_window.TargetingWindow._resync_after_nuc_edit(ns)
+    assert ns._state["nucleus_cell_status"][1] != "none", (
+        "after a nucleus is painted into a cell, its status must stop being 'none'")
+
+
+def test_nucleus_edit_then_exclude_keeps_the_annotated_cell(_app):
+    import numpy as np
+    labels = np.zeros((6, 10), dtype=int)
+    labels[:, 0:5] = 1      # cell 1 (left) — gets a hand-drawn nucleus
+    labels[:, 5:10] = 2     # cell 2 (right) — genuinely has none
+    nm = np.zeros((6, 10), dtype=bool); nm[2:4, 1:3] = True   # nucleus only inside cell 1
+    ns = _nuc_status_self(labels, nm, [{"id": 1}, {"id": 2}], {1: "none", 2: "none"})
+    targeting_window.TargetingWindow._resync_after_nuc_edit(ns)      # recompute status from the edited mask
+    targeting_window.TargetingWindow._on_exclude_no_nucleus(ns)      # then run the real exclusion
+    by = {c["id"]: c for c in ns._state["mosaic_cells"]}
+    assert not by[1].get("excluded"), "the cell with a hand-drawn nucleus must NOT be excluded"
+    assert by[2].get("excluded") and by[2].get("excl_reason") == "no_nucleus", (
+        "the cell that genuinely has no nucleus is still excluded (the gate still works)")

@@ -2721,3 +2721,37 @@ subscripts 422 (flat). Suite 826→829; golden 31.
   `_click_landmark` (8.7 — landmark registration, science: stage-coord calibration), `_read_bf_arrays` (6.7),
   `_mk_color_btn` (6.7).
 - open() 2,632, still not the longest (main 3,292). A dual review of the blanks family is due soon.
+
+## 2026-07-11 — FIX (user-directed): manual nucleus edit refreshes nucleus_cell_status (dual-review MAJOR)
+
+Herb surfaced task_365e4cfd and confirmed the semantics, so this iteration fixed the MAJOR (out of the pure
+refactor scope, but user-directed → in scope). New pure `nucleus_seg.status_from_mask(mask, labels, cell_ids,
+prev_status)`: a cell has a nucleus iff the mask overlaps its footprint → no-overlap "none", overlap keeps a
+prior nucleus label (auto/relaxed/manual) else "manual". `_resync_after_nuc_edit` now recomputes
+nucleus_cell_status from the EDITED mask (the seeding probability map is gone by edit time). Tests: 4 pure
+helper + 2 integration/end-to-end (a hand-drawn nucleus is no longer excluded; a genuinely-empty cell still
+is). Mutation-proved (disable the recompute → both red). Subscripts 422 (flat — used an `_nm` local to net the
+new write); open() unchanged (edited a method, not open()). Suite 829→835; golden 31.
+
+**Struggles / surprises:**
+- Not body-identity — a deliberate SCIENCE-behaviour change, so no before/after output-identity; guarded by
+  the behavioural tests + mutation proof + notebook, per the review's "confirm semantics first" note.
+- `coverage_two_pass` is probability-based (2-pass hi/lo); a manual edit only has the binary mask, so the new
+  helper is overlap-based, NOT literally the same derivation — but it agrees on the only consequential axis
+  ("none" vs has). Preserves auto/relaxed provenance for un-changed cells.
+
+**Risks / left open:**
+- The status vocabulary now includes "manual"; the post-segmentation report counts only auto/relaxed/none
+  (display, runs before edits) so a "manual" cell isn't counted there — cosmetic, noted.
+- Blanks family (B2.65–66) dual review still due. open() 2,632 (unchanged this iter), not the longest.
+
+## 2026-07-11 — Fixed a flaky golden: object-dtype arrays were hashed by pointer, not content
+
+Surfaced while verifying the nucleus fix: the save_session golden's `group` field (2044 identical empty
+strings, dtype=object) drifted session-to-session for the SAME code (proved: reverting the nucleus fix did NOT
+restore it; two same-session runs matched each other but not the golden). Root cause: `_save_session_fingerprint`'s
+`_fp` hashed every ndarray via `memoryview(a).cast("B")` — for an OBJECT array that is the PyObject POINTER
+bytes (the interned `""`'s address), which varies per process. Fix (`gui_capture.py`): object-dtype arrays now
+hash their CONTENT (`json.dumps(a.tolist())`); numeric arrays unchanged. Re-blessed `save_session_fingerprint`;
+re-ran unblessed in a fresh process → passes (now reproducible); full golden 31 green. NOT caused by the
+nucleus fix. Lesson: never hash an object-dtype numpy array by its raw bytes — they're addresses, not values.

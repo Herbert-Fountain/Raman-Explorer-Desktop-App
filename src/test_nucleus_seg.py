@@ -157,3 +157,42 @@ def test_coverage_two_pass_empty_cellids():
     mask, status = coverage_two_pass(prob, labels, [], hi=0.5, lo=0.3)
     assert status == {}
     assert not mask.any()
+
+
+# ---- status_from_mask (manual nucleus-edit status recompute, 2026-07-11) ----
+def test_status_from_mask_overlap_vs_none():
+    from nucleus_seg import status_from_mask
+    labels = np.zeros((10, 10), dtype=np.int32)
+    labels[0:5, 0:5] = 1      # cell 1 top-left
+    labels[0:5, 5:10] = 2     # cell 2 top-right
+    mask = np.zeros((10, 10), dtype=bool)
+    mask[1:3, 1:3] = True     # a nucleus inside cell 1 only
+    st = status_from_mask(mask, labels, [1, 2])
+    assert st[1] != "none", "a cell whose footprint overlaps the mask must NOT be 'none'"
+    assert st[2] == "none", "a cell with no mask overlap must be 'none'"
+
+
+def test_status_from_mask_flips_none_to_manual_on_new_overlap():
+    from nucleus_seg import status_from_mask
+    labels = np.zeros((6, 6), dtype=np.int32); labels[:, :] = 1
+    mask = np.zeros((6, 6), dtype=bool); mask[2:4, 2:4] = True
+    # cell 1 was auto-classified 'none'; the user hand-drew a nucleus into it.
+    st = status_from_mask(mask, labels, [1], prev_status={1: "none"})
+    assert st[1] == "manual", "gaining a nucleus via editing must mark the cell 'manual', not 'none'"
+
+
+def test_status_from_mask_preserves_prior_auto_relaxed():
+    from nucleus_seg import status_from_mask
+    labels = np.zeros((6, 12), dtype=np.int32)
+    labels[:, 0:6] = 1; labels[:, 6:12] = 2
+    mask = np.ones((6, 12), dtype=bool)     # both cells overlap
+    st = status_from_mask(mask, labels, [1, 2], prev_status={1: "auto", 2: "relaxed"})
+    assert st == {1: "auto", 2: "relaxed"}, "un-changed overlapping cells keep their segmentation provenance"
+
+
+def test_status_from_mask_erasing_flips_has_to_none():
+    from nucleus_seg import status_from_mask
+    labels = np.ones((6, 6), dtype=np.int32)
+    mask = np.zeros((6, 6), dtype=bool)     # nucleus erased -> no overlap
+    st = status_from_mask(mask, labels, [1], prev_status={1: "auto"})
+    assert st[1] == "none", "erasing a cell's nucleus must flip it back to 'none'"
