@@ -1711,6 +1711,42 @@ def test_start_cell_draw_redraw_requires_a_selected_cell(_app):
     assert not ns._redraw_region_inprog.called
 
 
+# --- _on_plot_mouse_clicked: route a BF canvas click to the dispatcher (B2.101) ----------------------
+#
+# The single sigMouseClicked handler on the BF plot. Ignores non-left clicks, requires a BF image, then hands
+# the event to the CanvasClickDispatcher (the promoted self._click_dispatcher) which routes it to the active
+# click mode. Pins the two guards + the dispatch.
+
+def test_on_plot_mouse_clicked_dispatches_a_left_click(_app):
+    from unittest.mock import MagicMock
+    from qtpy.QtCore import Qt
+    ns = MagicMock()
+    ns._state = {"bf_img": "IMG"}
+    ev = MagicMock(); ev.button.return_value = Qt.LeftButton
+    targeting_window.TargetingWindow._on_plot_mouse_clicked(ns, ev)
+    ns._click_dispatcher.dispatch.assert_called_once_with(ev)
+
+
+def test_on_plot_mouse_clicked_ignores_non_left_clicks(_app):
+    from unittest.mock import MagicMock
+    from qtpy.QtCore import Qt
+    ns = MagicMock()
+    ns._state = {"bf_img": "IMG"}
+    ev = MagicMock(); ev.button.return_value = Qt.RightButton
+    targeting_window.TargetingWindow._on_plot_mouse_clicked(ns, ev)
+    assert not ns._click_dispatcher.dispatch.called, "a right click is not routed to the dispatcher"
+
+
+def test_on_plot_mouse_clicked_requires_a_bf_image(_app):
+    from unittest.mock import MagicMock
+    from qtpy.QtCore import Qt
+    ns = MagicMock()
+    ns._state = {"bf_img": None}
+    ev = MagicMock(); ev.button.return_value = Qt.LeftButton
+    targeting_window.TargetingWindow._on_plot_mouse_clicked(ns, ev)
+    assert not ns._click_dispatcher.dispatch.called, "no BF image -> no dispatch"
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW

@@ -3694,3 +3694,35 @@ agreed it cannot manifest given machine-proved body-identity, so neither raised 
 **Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.98–B2.100 reviewed.
 Next: `_on_plot_mouse_clicked` (promote `_click_dispatcher` + in-method `Qt`; the body is best-effort try/except so
 place the injected import carefully), then `_click_nucleus_edit`, `_on_toggle_test_defaults`, the mode toggles.
+
+## 2026-07-11 — B2.101: `_on_plot_mouse_clicked` (route a BF canvas click to the dispatcher) → method + 3 tests
+
+**Landed:** the single `sigMouseClicked` handler on the BF plot (11 L). Ignores non-left clicks, requires a BF
+image, then hands the event to `self._click_dispatcher.dispatch(event)` (the `CanvasClickDispatcher` routes to the
+active click mode). NEW promotion `_click_dispatcher`→`self._click_dispatcher` — the dispatcher is built by an
+8-line chained `.register(...).set_default(...)` statement @7352; promoted AFTER the full statement (its only other
+ref was inside this method). Rewrite `_state`→`self._state`. `[body-identity PROVED]`; 1 call site rewired
+(`plot.scene().sigMouseClicked.connect(self._on_plot_mouse_clicked)`).
+
+**The `Qt` import decision (the careful bit):** there is NO module-level `Qt` in targeting_window.py — `Qt` was a
+free variable the closure captured from an open()-local `from qtpy.QtCore import Qt` (@5717). A method can't see
+open()'s locals, so I injected an in-method `from qtpy.QtCore import Qt`. convert_closure places the injected
+import after the docstring = just OUTSIDE the best-effort `try/except`. The mission memory says "move injected
+imports inside the try when the fn is best-effort" — but here it's IMMATERIAL: `from qtpy.QtCore import Qt` only
+rebinds a name qtpy already loaded at module import, so it cannot raise. Accepting the tool's placement keeps the
+body-identity proof exact (the check expects the import there). Honest calibration: if qtpy could fail to import
+this line, it would raise outside the try instead of being caught — but that can't happen in a running app.
+
+**Tests:** 3 — dispatch-on-left-click, ignore-non-left, require-BF-image. The method does its own `from qtpy.QtCore
+import Qt`, so the tests use the real `Qt.LeftButton`/`Qt.RightButton`. 2 mutations proved: inverting `!= Qt.LeftButton`
+→ a left click returns early → dispatch test reddens; inverting `bf_img is None` → a no-BF click dispatches →
+require-BF test reddens.
+
+**Verification calibration:** deterministic click routing, no file write / science compute → body-identity + full
+suite + full golden. open() 1,987→1,976 (−11); subscripts flat; MAX_FN_LINES unchanged. Suite 904→907; golden 31.
+
+**Risks / left open:**
+- open() 1,976 (72.9% below audit). Next: `_click_nucleus_edit` (twin of `_click_cell_edit`, all-rewrites),
+  `_on_toggle_test_defaults` (lift `_STAGE_TEST_DEFAULTS` constant + checkbox promotion — STAGE-COORD test data,
+  read carefully), the mode toggles (`_toggle_include_mode`/`_toggle_region_mode`/`_toggle_exclude_mode`/
+  `_toggle_nuc_edit`/`_toggle_cell_edit`). Unreviewed since the B2.98-100 batch review: B2.101.

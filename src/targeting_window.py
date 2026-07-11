@@ -5696,6 +5696,20 @@ class TargetingWindow:
         self._log("Click to add outline points; double-click to close.")
 
 
+    def _on_plot_mouse_clicked(self, event):
+        """Left-click on the BF: routed by CanvasClickDispatcher to the active click mode's handler
+        (edit modes > polygons > exclude/blank/band > landmark placement). See canvas_click.py."""
+        from qtpy.QtCore import Qt
+        try:
+            if event.button() != Qt.LeftButton:
+                return
+            if self._state["bf_img"] is None:
+                self._log("Load a BF image first.")
+                return
+            self._click_dispatcher.dispatch(event)
+        except Exception as _exc:
+            self._log(f"ERROR in click handler: {_exc}", color="red")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7358,20 +7372,9 @@ class TargetingWindow:
                              .register("blank", lambda: _state.get("blank_pick_mode"), _click_blank)
                              .register("band", lambda: _state.get("band_click_mode"), _click_band)
                              .set_default(self._click_landmark))
+        self._click_dispatcher = _click_dispatcher   # Phase-B: read by the converted _on_plot_mouse_clicked
 
-        def _on_plot_mouse_clicked(event):
-            """Left-click on the BF: routed by CanvasClickDispatcher to the active click mode's handler
-            (edit modes > polygons > exclude/blank/band > landmark placement). See canvas_click.py."""
-            try:
-                if event.button() != Qt.LeftButton:
-                    return
-                if _state["bf_img"] is None:
-                    self._log("Load a BF image first.")
-                    return
-                _click_dispatcher.dispatch(event)
-            except Exception as _exc:
-                self._log(f"ERROR in click handler: {_exc}", color="red")
-        plot.scene().sigMouseClicked.connect(_on_plot_mouse_clicked)
+        plot.scene().sigMouseClicked.connect(self._on_plot_mouse_clicked)
 
         # ---- Button wiring --------------------------------------------------
         def _on_open_bf():

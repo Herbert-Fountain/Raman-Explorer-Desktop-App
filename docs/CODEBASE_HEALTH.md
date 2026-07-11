@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.101: `_on_plot_mouse_clicked` (route a BF canvas click to the dispatcher) → method + 3 tests.**
+  The single `sigMouseClicked` handler on the BF plot. Ignores non-left clicks, requires a BF image, then hands the
+  event to the `CanvasClickDispatcher`. NEW promotion `_click_dispatcher`→`self._click_dispatcher` (object created
+  by an 8-line chained builder @7352, promoted after the full statement), rewrite `_state`→`self._state`, plus an
+  INJECTED in-method `from qtpy.QtCore import Qt` (there is no module-level `Qt`; it was an open()-local free var).
+  The import lands after the docstring, just OUTSIDE the best-effort `try` — immaterial because `from qtpy.QtCore
+  import Qt` only rebinds an already-loaded name (qtpy is a hard dep imported at module load) so it cannot fail.
+  `[body-identity PROVED]`; 1 call site rewired (`plot.scene().sigMouseClicked.connect`). 3 tests, 2 mutations
+  proved (invert the `!= Qt.LeftButton` guard → dispatch test reddens; invert the `bf_img is None` guard →
+  require-BF test reddens). open() 1,987→1,976 (−11); subscripts flat. Suite 904→907; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.98–B2.100 batch (`f64cd76..HEAD`, review workflow) — CLEAN, no fixes.** Two
   personas (senior-dev + data-scientist) in parallel with an adversarial-verify stage; both returned ZERO findings.
   Confirmed: the two NEW widget promotions (`self._chk_cell_edit` @7514, `self._chk_nuc_edit` @7635) are each
