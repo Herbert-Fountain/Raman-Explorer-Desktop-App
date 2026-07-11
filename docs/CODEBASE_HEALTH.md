@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.121: `_on_excl_vis` (toggle the excluded-cells overlay visibility) → method + 1 test.**
+  Display-only: flips `_state["layer_display"]["excluded_cells"]["visible"]` and re-applies the layer display (the
+  purple manual-excluded fill is always built; only its visibility toggles — no coverage rebuild). Only `_state`
+  rewrite, 0 promotions. `[body-identity PROVED]`; 1 call site rewired (`_chk_excl.toggled.connect`). 1 test (flag
+  + re-apply), 2 mutations proved (invert `bool(on)` → visible assert reddens; drop `_apply_layer_display` → apply
+  assert reddens). open() 1,792→1,787 (−5); subscripts flat. Suite 938→939; golden 31.
+
 - 2026-07-11 — **B2.120: `_add_landmark` (append a new empty registration landmark) → method + 1 test.** Appends an
   empty placeholder landmark (`{"label": "P{n+1}", "pixel": None, "stage": None, "z": None}`) to
   `_state["landmarks"]`, rebuilds the landmark table, and arms the new landmark (index len−1) for the next click.

@@ -4367,3 +4367,23 @@ suite + full golden. open() 1,799→1,792 (−7); subscripts flat; MAX_FN_LINES 
 - open() 1,792 (75.4% below audit). Next: `_quick_add_corners`, `_resync_excl`, `_on_open_bf`,
   `_on_laser_obj_changed`, the `_click_region_poly`/`_click_include_poly` twins, `_toggle_band_click`; then
   RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.119, B2.120 — batch-review after a couple more.
+
+## 2026-07-11 — B2.121: `_on_excl_vis` (toggle the excluded-cells overlay visibility) → method + 1 test
+
+**Landed:** the "show excluded cells" checkbox handler (5 L). Display-only: flips
+`_state["layer_display"]["excluded_cells"]["visible"] = bool(on)` and calls `_apply_layer_display()`. The purple
+manual-excluded fill path is always built, so `_apply_layer_display` just toggles its visibility — no coverage
+rebuild. Only `_state`→`self._state`, 0 promotions. `[body-identity PROVED]`; 1 call site rewired
+(`_chk_excl.toggled.connect`).
+
+**Test:** 1 — flips the nested `visible` flag to match the toggle arg and re-applies the layer display. 2 mutations
+proved: inverting `bool(on)` → the visible-flag assert reddens; dropping `_apply_layer_display()` → the re-apply
+assert reddens.
+
+**Verification calibration:** display-only overlay-visibility toggle, no file write / no science → body-identity +
+full suite + full golden. open() 1,792→1,787 (−5); subscripts flat; MAX_FN_LINES unchanged. Suite 938→939; golden 31.
+
+**Risks / left open:**
+- open() 1,787 (75.4% below audit). Next: `_on_band_row_clicked`, `_quick_add_corners`, `_resync_excl`,
+  `_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`/`_click_include_poly`, `_toggle_band_click`; then
+  RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.119, B2.120, B2.121 — batch-review next.

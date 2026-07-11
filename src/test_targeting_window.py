@@ -2015,6 +2015,20 @@ def test_add_landmark_appends_an_empty_placeholder_and_arms_it(_app):
     ns._arm_landmark.assert_called_once_with(1)   # arms the NEW landmark (index len-1)
 
 
+# --- _on_excl_vis: toggle the excluded-cells overlay visibility (B2.121) -------------------------------
+#
+# Display-only: flips _state["layer_display"]["excluded_cells"]["visible"] and re-applies the layer display (the
+# purple manual-excluded fill is always built; only its visibility toggles). Pins the flag + the re-apply.
+
+def test_on_excl_vis_toggles_the_excluded_overlay_visibility(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"layer_display": {"excluded_cells": {"visible": True}}}
+    targeting_window.TargetingWindow._on_excl_vis(ns, False)
+    assert ns._state["layer_display"]["excluded_cells"]["visible"] is False, "the visibility flag follows the toggle"
+    assert ns._apply_layer_display.called, "the layer display is re-applied so the overlay hides"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

@@ -5911,6 +5911,12 @@ class TargetingWindow:
         self._arm_landmark(len(self._state["landmarks"]) - 1)
 
 
+    def _on_excl_vis(self, on):
+        self._state["layer_display"]["excluded_cells"]["visible"] = bool(on)
+        # The purple (manual-excluded) fill path is always built; _apply_layer_display
+        # toggles its visibility, so no coverage rebuild is needed here.
+        self._apply_layer_display()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7539,12 +7545,7 @@ class TargetingWindow:
         _exc_h.addWidget(_chk_excl)
         _exc_h.addWidget(QLabel("Excluded cells")); _exc_h.addStretch(1)
 
-        def _on_excl_vis(on):
-            _state["layer_display"]["excluded_cells"]["visible"] = bool(on)
-            # The purple (manual-excluded) fill path is always built; _apply_layer_display
-            # toggles its visibility, so no coverage rebuild is needed here.
-            self._apply_layer_display()
-        _chk_excl.toggled.connect(_on_excl_vis)
+        _chk_excl.toggled.connect(self._on_excl_vis)
 
         def _resync_excl():
             _chk_excl.blockSignals(True)
