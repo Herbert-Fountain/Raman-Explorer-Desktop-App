@@ -5401,6 +5401,36 @@ class TargetingWindow:
             lambda: self._read_session(path), _on_done, name="session-load")
 
 
+    def _load_bf_async(self, path):
+        """Interactive BF load: read the (possibly multi-GB) file on a worker
+        thread behind a busy dialog so the window stays responsive, then apply
+        it on the main thread when ready."""
+        path = str(path)
+        if self._state.get("_bf_loading"):
+            self._log("Still loading the previous image — please wait.",
+                 color="orange")
+            return
+        import os as _os
+        self._state["_bf_loading"] = True
+        self._show_loading(f"Loading {_os.path.basename(path)} …")
+        def _on_done(res):
+            self._state["_bf_loading"] = False
+            self._hide_loading()
+            if isinstance(res, Exception):
+                self._log(f"ERROR loading BF: {res}", color="red")
+                return
+            try:
+                self._apply_bf_loaded(res)
+            except Exception as exc:
+                self._log(f"ERROR displaying BF: {exc}", color="red")
+
+        # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
+        # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
+        import qt_worker as _qw
+        self._state["_bf_load_sig"] = _qw.run_in_thread(
+            lambda: self._read_bf_arrays(path), _on_done, name="bf-load")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7147,37 +7177,8 @@ class TargetingWindow:
         # (BF/FL load + rotate, and session save/load, now run via qt_worker.run_in_thread — the
         #  hand-rolled _BfLoadSignals carrier is gone. See E9.)
 
-        def _load_bf_async(path):
-            """Interactive BF load: read the (possibly multi-GB) file on a worker
-            thread behind a busy dialog so the window stays responsive, then apply
-            it on the main thread when ready."""
-            path = str(path)
-            if _state.get("_bf_loading"):
-                self._log("Still loading the previous image — please wait.",
-                     color="orange")
-                return
-            import os as _os, threading
-            _state["_bf_loading"] = True
-            self._show_loading(f"Loading {_os.path.basename(path)} …")
-            def _on_done(res):
-                _state["_bf_loading"] = False
-                self._hide_loading()
-                if isinstance(res, Exception):
-                    self._log(f"ERROR loading BF: {res}", color="red")
-                    return
-                try:
-                    self._apply_bf_loaded(res)
-                except Exception as exc:
-                    self._log(f"ERROR displaying BF: {exc}", color="red")
-
-            # Read the (possibly multi-GB) file off the GUI thread; deliver the result / exception to
-            # _on_done on the main thread. Keep the ref so the signals object isn't GC'd mid-load.
-            import qt_worker as _qw
-            _state["_bf_load_sig"] = _qw.run_in_thread(
-                lambda: self._read_bf_arrays(path), _on_done, name="bf-load")
-
         # Patch drop handler now that the loaders are defined
-        central._on_drop = _load_bf_async
+        central._on_drop = self._load_bf_async
 
         # ---- Whole-slide level-of-detail (full-res zoom for stitched mosaics) -
         from qtpy.QtCore import QTimer as _QTimer_lod, QRectF as _QRectF_lod
@@ -7282,7 +7283,7 @@ class TargetingWindow:
                 "Images (*.tif *.tiff *.png *.bmp);;All files (*)"
             )
             if path:
-                _load_bf_async(path)
+                self._load_bf_async(path)
 
         btn_open_bf.clicked.connect(_on_open_bf)
 

@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.84: `_load_bf_async` (interactive worker-thread BF load) → method + 3 tests.** The twin of
+  `_load_session` (concurrency guard → worker read → `_on_done` applies via `_apply_bf_loaded`). 0 promotions;
+  `_state` seam only. `[body-identity PROVED]`; 2 call sites rewired (the `central._on_drop` by-value handler +
+  a call). Removed the dead `threading` import (post-conversion cleanup). 3 mutation-proved tests (guard,
+  kick-off, both `_on_done` branches). open() 2,269→2,240 (−29); subscripts 422 (flat). Suite 870→873; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the `_load_session` cluster (B2.75–B2.83, `ddadf66..HEAD`, two personas).**
   Both converge: all 9 conversions body-identical + correct (restore ORDER byte-preserved; data-sci
   mutation-tested the order-pin test). Two real test-COVERAGE gaps FIXED: (1) `_apply_bf_loaded` had NO direct

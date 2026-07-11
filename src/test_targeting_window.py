@@ -1253,6 +1253,44 @@ def test_apply_bf_loaded_sets_image_levels_and_invalidates_stale_state(_app):
     ns._lbl_bf_filename.setText.assert_called_with("scan01.tif")
 
 
+# --- _load_bf_async: interactive (worker-thread) brightfield load (B2.84) -----------------------------
+#
+# The twin of _load_session: concurrency guard (_bf_loading) -> worker read -> _on_done applies on the main
+# thread. Takes a path directly (drop/dialog upstream). These pin the guard, the kick-off, and both _on_done
+# branches (the callback is the only place the load actually completes).
+
+def _load_bf_async_ns(monkeypatch, loading_state):
+    from unittest.mock import MagicMock
+    import qt_worker as _qw
+    run = MagicMock(return_value="SIG")
+    monkeypatch.setattr(_qw, "run_in_thread", run)
+    ns = MagicMock(); ns._state = dict(loading_state)
+    return ns, run
+
+
+def test_load_bf_async_refuses_a_concurrent_load(_app, monkeypatch):
+    ns, run = _load_bf_async_ns(monkeypatch, {"_bf_loading": True})
+    targeting_window.TargetingWindow._load_bf_async(ns, "/x/bf.tif")
+    assert not run.called, "a second BF load is refused while one is in progress"
+
+
+def test_load_bf_async_starts_a_worker_read(_app, monkeypatch):
+    ns, run = _load_bf_async_ns(monkeypatch, {})
+    targeting_window.TargetingWindow._load_bf_async(ns, "/x/bf.tif")
+    assert ns._state.get("_bf_loading") is True, "marks a BF load in progress"
+    assert run.called and ns._show_loading.called
+
+
+def test_load_bf_async_on_done_applies_or_reports_an_error(_app, monkeypatch):
+    ns, run = _load_bf_async_ns(monkeypatch, {})
+    targeting_window.TargetingWindow._load_bf_async(ns, "/x/bf.tif")
+    on_done = run.call_args[0][1]
+    on_done(RuntimeError("boom"))
+    assert ns._state["_bf_loading"] is False and not ns._apply_bf_loaded.called, "a read error clears the flag, no apply"
+    on_done({"img": 1})
+    assert ns._apply_bf_loaded.called, "a successful read is applied via _apply_bf_loaded"
+
+
 def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monkeypatch):
     # commit_session_scratch is the last line, unguarded, AFTER the restores; a raising restore must skip it
     # (a premature/finally commit would orphan the previous session's scratch — cf. the 337 GB leak).

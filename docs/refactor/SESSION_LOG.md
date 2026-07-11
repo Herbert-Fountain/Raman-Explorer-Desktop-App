@@ -3218,3 +3218,20 @@ integration test would need to un-mock `_apply_bf_loaded` — low value, noted o
 
 Source edits are dead-code/comment cleanups (no behaviour change) + test additions → the golden cannot change
 (31-green at parent `87d4300`); still re-ran the full suite + golden to be safe. Suite 867→870; golden 31.
+
+## 2026-07-11 — B2.84: `_load_bf_async` (interactive worker-thread BF load) → method + 3 tests
+
+**Landed:** depgraph-top (yield 28.0 — 0 promotions, all captures already methods/attrs/in-body imports). The
+TWIN of `_load_session`: concurrency guard (`_state["_bf_loading"]`) → `qt_worker.run_in_thread(lambda:
+self._read_bf_arrays(path), _on_done)` → nested `_on_done` clears the flag, hides loading, `self._apply_bf_loaded`
+(both already methods) with error handling. `_state` seam only. `[body-identity PROVED]`; 2 call sites rewired
+(the by-value `central._on_drop = self._load_bf_async` drop-handler + a direct call). THEN removed the dead
+`threading` import (unused, same as `_load_session` — a documented post-conversion cleanup, `_os` IS used). 3
+mutation-proved tests mirroring `_load_session`: concurrency guard, worker kick-off, both `_on_done` branches.
+open() 2,269→2,240 (−29); subscripts 422 (flat). Suite 870→873; golden 31.
+
+**Risks / left open:**
+- open() 2,240 (69% below audit). Next depgraph: `_load_fl_from_path` (14 L, 0 promotions — likely another thin
+  loader twin), `_update_acq_estimate` (77 L, 2 closures), then the smaller `_toggle_*`/`_acq_*` leaves; the
+  true remaining god-method is `napari_explorer.main()` (3,292). Consider retargeting the tool to `main()` /
+  `explore_window.open()` once open()'s remaining closures are the small tail.
