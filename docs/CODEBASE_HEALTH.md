@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.56: `_append_region_log` (region-gate audit-trail writer) → method + test (leaf 2/3).**
+  Second leaf of the region cluster. Clean leaf (helpers are module-level / already methods). `[body-identity
+  PROVED]`; 4 call sites rewired. Added 2 mutation-proved behavioural tests of the written audit row (no
+  golden drives a region draw). open() 2,966→2,945; subscripts 422 (flat). Suite 802→804; golden 31. Leaf 3/3
+  `_commit_region_polygon` (the science parent that re-gates cells) is next.
+
 - 2026-07-10 — **B2.55: `_redraw_region_inprog` (region-polygon in-progress redraw) → method (leaf 1/3).**
   First leaf of the top depgraph cluster (region-gate drawing). Display-only; promoted 3 shared drawing
   objects at creation (`_region_inprog` kept local — shared by ~14 closures). `[body-identity PROVED]`; 16

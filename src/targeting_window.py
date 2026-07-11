@@ -4641,6 +4641,28 @@ class TargetingWindow:
                                   [p[1] / fac for p in v])
 
 
+    def _append_region_log(self, action, verts):
+        """Append a timestamped gate-polygon event (include/exclude region added or
+        cleared) to the same append-only exclusions_log.csv audit trail, so every
+        gate is scientifically trackable. Shares the exclusion log's columns."""
+        import os as _osx, csv as _csvx
+        try:
+            path = _exclusions_log_path()
+            _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
+            self._ensure_exclusion_log(path)
+            note = action
+            if verts:
+                xs = [p[0] for p in verts]; ys = [p[1] for p in verts]
+                note = (f"{action} ({len(verts)} pts, bbox "
+                        f"{min(xs):.0f},{min(ys):.0f}-{max(xs):.0f},{max(ys):.0f})")
+            with open(path, "a", newline="", encoding="utf-8") as _f:
+                _csvx.writer(_f).writerow([
+                    _exclusion_log_now(), "", "", "", "", note, "", "",
+                    _exclusion_log_user()])
+        except Exception as _e:
+            self._log(f"[audit] could not write region log: {_e}", color="red")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6721,27 +6743,6 @@ class TargetingWindow:
 
         import exclusion_log as _elog
 
-        def _append_region_log(action, verts):
-            """Append a timestamped gate-polygon event (include/exclude region added or
-            cleared) to the same append-only exclusions_log.csv audit trail, so every
-            gate is scientifically trackable. Shares the exclusion log's columns."""
-            import os as _osx, csv as _csvx
-            try:
-                path = _exclusions_log_path()
-                _osx.makedirs(_osx.path.dirname(path) or ".", exist_ok=True)
-                self._ensure_exclusion_log(path)
-                note = action
-                if verts:
-                    xs = [p[0] for p in verts]; ys = [p[1] for p in verts]
-                    note = (f"{action} ({len(verts)} pts, bbox "
-                            f"{min(xs):.0f},{min(ys):.0f}-{max(xs):.0f},{max(ys):.0f})")
-                with open(path, "a", newline="", encoding="utf-8") as _f:
-                    _csvx.writer(_f).writerow([
-                        _exclusion_log_now(), "", "", "", "", note, "", "",
-                        _exclusion_log_user()])
-            except Exception as _e:
-                self._log(f"[audit] could not write region log: {_e}", color="red")
-
         def _commit_region_polygon(dx=None, dy=None):
             verts = list(_region_inprog["verts"])
             # pyqtgraph fires a single-click (which appended a vertex) immediately
@@ -6761,7 +6762,7 @@ class TargetingWindow:
             self._recompute_spatial_gates()
             self._redraw_region_polys()
             self._show_mosaic_cells()
-            _append_region_log("exclude_region_added", verts)
+            self._append_region_log("exclude_region_added", verts)
             _n = sum(1 for c in (_state.get("mosaic_cells") or [])
                      if c.get("excluded"))
             self._log(f"Exclude region added ({len(verts)} pts). "
@@ -6775,7 +6776,7 @@ class TargetingWindow:
             self._redraw_region_inprog()
             self._redraw_region_polys()
             self._show_mosaic_cells()
-            _append_region_log("exclude_region_cleared", None)
+            self._append_region_log("exclude_region_cleared", None)
             self._log("Cleared exclude-region polygons (manual + include gates kept).")
 
         btn_clear_regions.clicked.connect(_clear_region_polys)
@@ -6797,7 +6798,7 @@ class TargetingWindow:
             self._recompute_spatial_gates()
             self._redraw_include_polys()
             self._show_mosaic_cells()
-            _append_region_log("include_region_added", verts)
+            self._append_region_log("include_region_added", verts)
             _n_in = sum(1 for c in (_state.get("mosaic_cells") or [])
                         if not c.get("excluded"))
             self._log(f"Include region added ({len(verts)} pts). "
@@ -6811,7 +6812,7 @@ class TargetingWindow:
             self._redraw_region_inprog()
             self._redraw_include_polys()
             self._show_mosaic_cells()
-            _append_region_log("include_region_cleared", None)
+            self._append_region_log("include_region_cleared", None)
             self._log("Cleared include-region polygons; all cells back in scope "
                  "(minus exclusions).")
 

@@ -13,6 +13,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The region-gate audit-log writer became a method + gained a test (B2.56, leaf 2 of 3)
+
+**Motivation / what.** Second leaf of the region-gate drawing cluster: `_append_region_log` was lifted out of
+`open()` into a `TargetingWindow` method. It appends a timestamped row to the append-only
+`exclusions_log.csv` audit trail whenever an include/exclude region is added or the regions are cleared, so
+every spatial gate applied during targeting is recorded for the methods section.
+
+**Methodological note (provenance/traceability).** This is scientific-provenance data: the audit trail is
+what lets a reader reconstruct exactly which cells were gated out and why. The conversion changes nothing
+about what is logged — the note format (`"{action} (N pts, bbox xmin,ymin-xmax,ymax)"`), the column layout,
+and the shared timestamp/user helpers are byte-for-byte unchanged; the only edit is adding `self`, and the
+module-level helpers (`_exclusions_log_path`, `_exclusion_log_now`, `_exclusion_log_user`) stay as
+module-global references.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 4 call sites rewired to
+`self._append_region_log`. Because no GUI-golden drives a region draw (the `exclude_cell` golden covers a
+manual-click audit row, not a region one), the audit writer previously had no behavioural test, so I added
+two: driving the real method with a mock `self` over a real temp log (and the timestamp/user/path helpers
+patched for determinism), one asserts a vertex list produces the exact bbox-note row in the right columns,
+the other asserts a no-vertex event logs the bare action with no bbox. Both were mutation-proved (disabling
+the bbox branch reddens the bbox test; shifting the note into the wrong CSV column reddens both). `open()`
+dropped 2,966 → 2,945 lines; `_state[`/`art[` subscripts held at 422; dangling-globals clean. Full non-golden
+suite 804 passed; full GUI golden 31 passed. **Remaining in the cluster:** `_commit_region_polygon` (leaf 3),
+which actually adds the region and re-gates cells — the science-affecting parent — is next.
+
+---
+
 ## 2026-07-10 — The in-progress region-polygon redraw became a method (B2.55, leaf 1 of 3)
 
 **Motivation / what.** Starting the region-gate drawing cluster (the top of the decomposition ranking):

@@ -2400,3 +2400,26 @@ subscripts 422 (flat). Suite 802; golden 31.
   gate/audit output is guarded like coverage/export were — OR confirm body-identity + the exclude_cell
   audit-log golden is enough. Log the decision when reached.
 - open() 2,966, still not the longest (main 3,292).
+
+## 2026-07-10 — B2.56: `_append_region_log` (region-gate audit-trail writer) → method + test (leaf 2/3)
+
+**Landed:** second leaf of the region cluster. Clean leaf (0 promotions; helpers `_exclusions_log_path`/
+`_exclusion_log_now`/`_exclusion_log_user` are module-level, `_ensure_exclusion_log` already a method).
+`[body-identity PROVED]`; 4 call sites rewired. Added 2 behavioural tests (mock self + temp log, det helpers):
+bbox-note row content/columns, and plain note when no verts; mutation-proved (disable bbox branch; shift note
+column). open() 2,966→2,945; subscripts 422 (flat). Suite 802→804; golden 31.
+
+**Struggles / surprises:**
+- Clean. The audit writer is a provenance path with NO golden (region draws aren't golden-driven), so the new
+  unit tests are the guard — same treatment as `_on_exclude_no_nucleus` (B2.53).
+
+**Risks / left open:**
+- **Cluster leaf 3/3: `_commit_region_polygon`** — the science parent. It appends to `_state["region_polys"]`,
+  calls `self._recompute_spatial_gates()` (re-gates which cells are excluded) and `self._append_region_log`.
+  Its deps (`_redraw_region_inprog` B2.55, `_append_region_log` B2.56) are now methods, so it's convertible.
+  DECISION for next iteration: it re-gates cells (data integrity) but the conversion is body-identity and the
+  gating math lives in `_recompute_spatial_gates` (unchanged, separately tested). A region-draw gui_capture
+  scenario would be the strongest guard but is a big lift (drive polygon vertex-appends + double-click-close);
+  weigh body-identity + a behavioural test of `_commit_region_polygon` (assert it appends the poly + calls
+  recompute) vs. the full scenario. Log the choice when taken.
+- open() 2,945, still not the longest (main 3,292).

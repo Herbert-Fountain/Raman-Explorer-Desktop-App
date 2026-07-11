@@ -245,3 +245,42 @@ def test_read_fl_arrays_single_plane_has_no_plane_peaks(_app, monkeypatch):
     assert res["n_in"] == 1
     assert res["plane_peaks"] is None, "a single-plane FL must report no per-plane peaks"
     assert np.array_equal(res["stack"][0], single)
+
+
+# --- _append_region_log: the region-gate AUDIT TRAIL writer (B2.56) ----------------------------------
+#
+# Every include/exclude region drawn on the mosaic is a scientific gate, and this appends a row to the same
+# append-only exclusions_log.csv so the gating is traceable in the methods section. No golden drives it (it
+# fires only on a region draw/clear), so these pin the written row. Driven with a mock self over a real temp
+# log; the module-level timestamp/user/path helpers are patched for determinism.
+
+def _region_log_rows(tmp_path, monkeypatch, action, verts):
+    import csv
+    from unittest.mock import MagicMock
+    import targeting_window as _tw
+    log = tmp_path / "exclusions_log.csv"
+    monkeypatch.setattr(_tw, "_exclusions_log_path", lambda: str(log))
+    monkeypatch.setattr(_tw, "_exclusion_log_now", lambda: "T0")
+    monkeypatch.setattr(_tw, "_exclusion_log_user", lambda: "tester")
+    _tw.TargetingWindow._append_region_log(MagicMock(), action, verts)
+    if not log.exists():
+        return []
+    with open(log, encoding="utf-8") as f:
+        return list(csv.reader(f))
+
+
+def test_append_region_log_writes_a_bbox_note_row(_app, tmp_path, monkeypatch):
+    rows = _region_log_rows(tmp_path, monkeypatch, "exclude_region_added",
+                            [[0, 0], [10, 0], [10, 10]])
+    assert len(rows) == 1
+    r = rows[0]
+    assert r[0] == "T0" and r[8] == "tester", "timestamp/user columns must be written"
+    assert r[5] == "exclude_region_added (3 pts, bbox 0,0-10,10)", (
+        "the note must record the action, the point count and the vertex bounding box")
+    assert r[1:5] == ["", "", "", ""] and r[6:8] == ["", ""], "the cell-id columns stay blank for a region event"
+
+
+def test_append_region_log_plain_note_when_no_verts(_app, tmp_path, monkeypatch):
+    rows = _region_log_rows(tmp_path, monkeypatch, "regions_cleared", [])
+    assert len(rows) == 1
+    assert rows[0][5] == "regions_cleared", "with no vertices the note is the bare action (no bbox)"
