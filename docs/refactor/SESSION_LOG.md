@@ -3538,3 +3538,24 @@ subscripts flat; MAX_FN_LINES unchanged (main() still the longest fn, untouched)
   event-driven UI → behavioural test on the draw-active vs select branches). That closes the cluster → DUAL REVIEW.
 - Then the small leaves `_start_nuc_draw`, `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`,
   `_click_nucleus_edit`, `_acq_make_table`, etc.; then RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.97: `_click_cell_edit` (route a BF click in cell-edit mode) → method + 3 tests — CLUSTER COMPLETE
+
+**Landed:** the parent of the `_click_cell_edit` cluster (11 L). Registered on the `CanvasClickDispatcher` as the
+"cell_edit" handler; maps the scene click to view coords via `self._plot.plotItem.vb.mapSceneToView`, then routes
+in three branches — a draw is active + double-click → `self._commit_cell_draw`; draw active + single click →
+append `[x,y]` to `self._region_inprog["verts"]` + `self._redraw_region_inprog`; not drawing →
+`self._select_cell_at` (the B2.96 leaf). Three REWRITES (`plot`→`self._plot`, `_state`→`self._state`,
+`_region_inprog`→`self._region_inprog`), 0 new promotions — all targets already attrs (`_select_cell_at` was
+already `self.`-qualified by B2.96's call-site rewire). `[body-identity PROVED]`; 1 **by-value** call site rewired
+(`.register("cell_edit", …, self._click_cell_edit)` — the tool rewires by-value hand-offs, not just `NAME(`).
+
+**Tests:** 3 branch tests via a shared `_mk_click_ns`/`_mk_click_event` helper (mock `self._plot` maps every click
+to (5.0, 6.0)); both branch CONDITIONS mutation-proved — inverting `if cell_draw_active` reddens the select test
+(`_select_cell_at` called 0×), inverting `if event.double()` reddens the commit test (`_commit_cell_draw` called 0×).
+
+**Verification calibration:** deterministic UI routing, no WITec-target write / science compute → body-identity +
+full suite + full golden. open() 2,032→2,020 (−12); subscripts flat; MAX_FN_LINES unchanged (main() longest).
+Suite 895→898; golden 31.
+
+**Cluster complete → STEP-6 DUAL REVIEW of the `_click_cell_edit` cluster (B2.96 + B2.97) is next.**

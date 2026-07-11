@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.97: `_click_cell_edit` (route a BF click in cell-edit mode) → method + 3 tests. CLOSES the
+  `_click_cell_edit` cluster.** The canvas-dispatcher handler for cell-edit mode: maps the scene click to view
+  coords via `self._plot`, then routes — drawing + double-click → `_commit_cell_draw`; drawing + single → append a
+  vertex to `self._region_inprog` + redraw; not drawing → `_select_cell_at` (B2.96). Rewrites `plot`→`self._plot`,
+  `_state`→`self._state`, `_region_inprog`→`self._region_inprog` (all 3 REWRITES — targets already attrs; `_select_cell_at`
+  already `self.`-qualified from B2.96); 0 new promotions. `[body-identity PROVED]`; 1 by-value call site rewired
+  (the `.register("cell_edit", …)` dispatcher entry). 3 tests, both branch conditions mutation-proved (invert
+  draw-active → select-test reddens; invert double → commit-test reddens). open() 2,032→2,020 (−12); subscripts
+  flat. Suite 895→898; golden 31. Cluster complete → DUAL REVIEW next.
+
 - 2026-07-11 — **B2.96: `_select_cell_at` (click-to-select a cell in edit mode) → method + 2 tests.** Leaf of the
   `_click_cell_edit` cluster. Records the picked cell's id (int-coerced) in `_state["cell_edit_selected"]` — which
   `_on_delete_cell` reads — then redraws the selection overlay; no cell → clears the selection. Pure `_state` seam,

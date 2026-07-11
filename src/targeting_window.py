@@ -5645,6 +5645,19 @@ class TargetingWindow:
             self._log("No cell there — click inside a cell to select it.")
 
 
+    def _click_cell_edit(self, event):
+        _vpc = self._plot.plotItem.vb.mapSceneToView(event.scenePos())
+        _cxe, _cye = float(_vpc.x()), float(_vpc.y())
+        if self._state.get("cell_draw_active"):
+            if event.double():
+                self._commit_cell_draw(_cxe, _cye)
+            else:
+                self._region_inprog["verts"].append([_cxe, _cye])
+                self._redraw_region_inprog()
+        else:
+            self._select_cell_at(_cxe, _cye)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7252,18 +7265,6 @@ class TargetingWindow:
         # active one (edit modes > polygons > exclude/blank/band > landmark). See canvas_click.py.
         import canvas_click as _cc
 
-        def _click_cell_edit(event):
-            _vpc = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            _cxe, _cye = float(_vpc.x()), float(_vpc.y())
-            if _state.get("cell_draw_active"):
-                if event.double():
-                    self._commit_cell_draw(_cxe, _cye)
-                else:
-                    _region_inprog["verts"].append([_cxe, _cye])
-                    self._redraw_region_inprog()
-            else:
-                self._select_cell_at(_cxe, _cye)
-
         def _click_nucleus_edit(event):
             _vpn = plot.plotItem.vb.mapSceneToView(event.scenePos())
             _nxe, _nye = float(_vpn.x()), float(_vpn.y())
@@ -7311,7 +7312,7 @@ class TargetingWindow:
             self._handle_band_click(float(_vp.x()), float(_vp.y()))
 
         _click_dispatcher = (_cc.CanvasClickDispatcher()
-                             .register("cell_edit", lambda: _state.get("cell_edit_mode"), _click_cell_edit)
+                             .register("cell_edit", lambda: _state.get("cell_edit_mode"), self._click_cell_edit)
                              .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), _click_nucleus_edit)
                              .register("region_poly", lambda: _state.get("region_poly_mode"), _click_region_poly)
                              .register("include_poly", lambda: _state.get("include_poly_mode"), _click_include_poly)

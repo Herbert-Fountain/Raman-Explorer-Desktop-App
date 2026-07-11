@@ -1578,6 +1578,51 @@ def test_select_cell_at_clears_selection_when_no_cell(_app):
     assert ns._draw_cell_selection.called, "the overlay is redrawn to drop the old highlight"
 
 
+# --- _click_cell_edit: route a BF click in cell-edit mode (B2.97) -------------------------------------
+#
+# The cell-edit click handler (registered on the canvas dispatcher). Maps the scene click to view coords, then
+# routes: while a draw is active -> commit on double-click, else append a vertex + redraw; not drawing -> select
+# the cell under the click. Pins all three branches (parent of the B2.96 cluster).
+
+def _mk_click_ns(cell_draw_active):
+    """A mock-self whose plot maps every scene click to view point (5.0, 6.0)."""
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"cell_draw_active": cell_draw_active}
+    ns._region_inprog = {"verts": []}
+    pt = MagicMock(); pt.x.return_value = 5.0; pt.y.return_value = 6.0
+    ns._plot.plotItem.vb.mapSceneToView.return_value = pt
+    return ns
+
+
+def _mk_click_event(double):
+    from unittest.mock import MagicMock
+    ev = MagicMock(); ev.double.return_value = double
+    return ev
+
+
+def test_click_cell_edit_selects_when_not_drawing(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_cell_edit(ns, _mk_click_event(double=False))
+    ns._select_cell_at.assert_called_once_with(5.0, 6.0)
+    assert not ns._commit_cell_draw.called and not ns._redraw_region_inprog.called
+
+
+def test_click_cell_edit_commits_the_draw_on_double_click(_app):
+    ns = _mk_click_ns(cell_draw_active=True)
+    targeting_window.TargetingWindow._click_cell_edit(ns, _mk_click_event(double=True))
+    ns._commit_cell_draw.assert_called_once_with(5.0, 6.0)
+    assert not ns._select_cell_at.called and ns._region_inprog["verts"] == [], "double-click commits, not appends"
+
+
+def test_click_cell_edit_appends_a_vertex_on_single_click_while_drawing(_app):
+    ns = _mk_click_ns(cell_draw_active=True)
+    targeting_window.TargetingWindow._click_cell_edit(ns, _mk_click_event(double=False))
+    assert ns._region_inprog["verts"] == [[5.0, 6.0]], "a single click while drawing extends the in-progress poly"
+    assert ns._redraw_region_inprog.called
+    assert not ns._commit_cell_draw.called and not ns._select_cell_at.called
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
