@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.71–B2.74 cluster (`a52fcf6..HEAD`, two independent subagent personas).**
+  Both converge: NO BLOCKER/MAJOR/MINOR defects — all 4 conversions faithful, call sites (incl. by-value
+  hand-offs) resolve, BF numerics byte-preserved, `_compute_band_plan` untouched + genuinely golden-pinned,
+  tests sound. One consensus finding FIXED here: deleted the stale `# defined later; resolved at call time`
+  comment at `targeting_window.py:5185` (closure-era forward-ref note, now false — the method is defined earlier
+  at 1961). NITs dispositioned without churn (float32-accumulator memory property already documented in-code;
+  `⚠` display branch unpinned; pre-existing RGBA-alpha averaging). Comment-only edit → golden provably
+  unaffected (31-green at parent `49c2f6e`). Full synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.74: `_on_compute_bands` (the "Compute bands" click handler) → method + 2 tests.**
   Orchestration only (the science `_compute_band_plan` is untouched and its output is pinned by the
   `band_compute` golden). `_state` seam + 3 already-promoted widget rewrites. `[body-identity PROVED]`; 2 refs

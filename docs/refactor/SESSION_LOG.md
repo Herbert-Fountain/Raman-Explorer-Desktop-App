@@ -2963,3 +2963,41 @@ golden 31. RESEARCH_NOTEBOOK entry added.
   multi-closure clusters `_load_session` (~193 L, 9) / `_apply_session` (~157 L, 7) / `_load_bf_async` (116 L, 3).
 - Unreviewed since B2.64–B2.70: B2.71–B2.74 (band-highlight, BF-read, colour-btn, compute-bands handler). Due
   for a dual review at the next natural boundary.
+
+## 2026-07-11 — DUAL REVIEW of the B2.71–B2.74 cluster (range `a52fcf6..HEAD`) + comment fix
+
+Two independent subagent personas reviewed the 4 conversions (band-highlight, BF-read, colour-btn factory,
+compute-bands handler). I own the synthesis.
+
+**Both personas converge: NO BLOCKER / MAJOR / MINOR defects — all 4 conversions faithful.** Verified
+independently: every reference (incl. the by-value `read_bf_arrays=self._read_bf_arrays` hand-off matching
+`session_io.read_session`'s kw-only signature, and `clicked.connect(self._on_compute_bands)`) resolves; all
+promoted widgets are assigned in `open()` before any read; `_mk_color_btn`'s nested `_paint`/`_pick` close over
+the right `self`/`btn`/`layer`/`field`; `_read_bf_arrays` is genuinely Qt-free (worker-safe); the BF numerics
+are byte-preserved (float32 channel-mean accumulator, 2D-cast, 2/98 percentile of the OVERVIEW, `+1.0` widen);
+`_compute_band_plan` is NOT in the diff and its output is genuinely pinned by the `band_compute` golden (data-sci
+confirmed `_scenario_compute_bands` drives the real button → `_assert_json_golden` fails on `got != want` vs the
+committed fingerprint). Tests judged sound + non-tautological by both (the BF test's `ov` is DISTINCT from `img`
+so a "percentile on full image" mutation is caught).
+
+**One consensus finding, FIXED this increment (senior-dev MINOR conf-90, data-sci NIT):** stale comment at
+`targeting_window.py:5185` `# defined later; resolved at call time` on `self._refresh_band_overlay()` — a
+closure-era forward-reference note that is now factually wrong (the method is defined at line 1961, before this
+one; methods have no forward-reference concern). Deleted the comment (behaviour-neutral) to match the adjacent
+`_refresh_band_list()`.
+
+**NITs dispositioned, no code churn (both agents sub-threshold):**
+- `_read_bf_arrays` tests pin float32 *dtype* but not the in-accumulator *memory* property; a future
+  `.mean(axis=-1).astype(float32)` would pass yet double peak transient on an ~800 Mpx mosaic. Already mitigated
+  by the existing in-code comment that explicitly documents the float32-accumulator rationale and warns off the
+  float64→cast form — the code comment IS the guard a test can't cheaply assert. Left as-is.
+- `_on_compute_bands` test covers `ok=True` only, not the `⚠`+note (`ok=False`) display branch. Display-only, no
+  science risk. Left as-is.
+- Pre-existing / out-of-scope (data-sci): `img.mean(axis=-1)` averages a 4th (alpha) channel into grayscale for
+  an RGBA BF input. Unchanged by this refactor; Herb's BF is grayscale/RGB so not a live risk. Noted only.
+- No RESEARCH_NOTEBOOK entry for B2.71/B2.73 (senior-dev, below bar) — both pure display/UI, covered by
+  CLAUDE.md's "skip the notebook only for trivial, non-scientific tweaks" carve-out. Intentional.
+
+**Verification of the comment fix:** comment-only source edit → cannot alter any golden fingerprint (comments are
+stripped by the tokenizer; every fingerprint is runtime-derived). Gated on syntax + dangling-globals + metrics +
+full non-golden suite; the golden was 31-green at the parent `49c2f6e` and is provably unaffected, so not re-run.

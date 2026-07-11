@@ -5182,7 +5182,7 @@ class TargetingWindow:
             ok, note = self._compute_band_plan()
             self._lbl_fb_status.setText(note if ok else ("⚠ " + note))
             self._refresh_band_list()
-            self._refresh_band_overlay()  # defined later; resolved at call time
+            self._refresh_band_overlay()
             if self._chk_preview_pts.isChecked():   # re-scope preview to new bands
                 self._update_sample_preview()
         finally:
