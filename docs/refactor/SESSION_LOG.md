@@ -2444,3 +2444,28 @@ red). open() 2,945→2,919; subscripts 422 (flat). Suite 804→807; golden 31.
   (per STEP 6, after every cluster). Review range roughly `1a15112^^..HEAD` (the 3 region commits).
 - open() 2,919, still not the longest (main 3,292). Next clusters: `_place_or_remove_blank` (8.8),
   `_click_landmark` (8.7), the include-polygon trio (8.3), `_commit_nuc_draw` (8.2).
+
+## 2026-07-10 — DUAL REVIEW of the region-gate cluster (B2.55–B2.57, range 493c261..HEAD)
+
+Two personas. **Both: conversion CLEAN, NO blocking findings, body-identity holds, tests non-vacuous.** Both
+independently verified: all call sites self-qualified (16 redraw + 1 commit + 4 append; zero dangling), the 3
+promotions bind the SAME object (kept as locals; `_region_inprog` only key-mutated, never rebound), and the
+9-column audit row aligns with `exclusion_log.HEADER` (note→col 5, user→col 8). No float/ordering hazard
+(bbox `:.0f` is cosmetic; stored `region_polys` verts keep full precision).
+
+**ONE real finding (data-scientist, MINOR) — the region-gate path is guarded only in pieces:**
+`_recompute_spatial_gates` (the actual per-cell exclude COMPOSITION — manual/no_nucleus precedence, the
+include∧exclude combine, `excl_reason=region/outside_include` bookkeeping, idempotent re-include) has NO
+direct test. My `_commit_region_polygon` test STUBS it (MagicMock), so it proves the connection FIRES but not
+that re-gating excludes the RIGHT cells. Only the primitive `fl_channels.cells_in_polygon` is tested
+(test_fl_channels.py). AND my test comment's "the gating math is in _recompute_spatial_gates (separately
+tested)" is FALSE — the composition is untested ([[feedback_check_the_artifact_you_cite]]). Not a regression
+(the method is untouched, diff is net-additive), but a precedence/sign edit would silently change the
+excluded set — which drops cells from acquisition AND all analysis — with no test going red.
+→ **NEXT INCREMENT: add a behavioural test of `_recompute_spatial_gates` (real cells + a real polygon,
+assert the exact excluded set + excl_reason + precedence) AND correct the false comment.**
+
+**NITs (queued, no bug):** (both) the `_append_region_log` tests mock `_ensure_exclusion_log` so pin row
+content but not column-alignment vs HEADER — could let it write the real header and assert against
+`exclusion_log.HEADER`. (senior dev) `_commit_include_polygon`/`_clear_include_polys` are genuine
+near-duplicates of the region variants — a future consolidation (and the next depgraph cluster ~8.3 anyway).
