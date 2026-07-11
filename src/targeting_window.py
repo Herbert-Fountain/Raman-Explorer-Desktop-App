@@ -5585,6 +5585,19 @@ class TargetingWindow:
         self._btn_laser_spot.setText("Hide laser spot" if on else "Show laser spot")
 
 
+    def _on_delete_cell(self):
+        _sel = self._state.get("cell_edit_selected")
+        _cells = self._state.get("mosaic_cells") or []
+        _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
+        if _tgt is None:
+            self._log("Select a cell first (click it in edit mode), then Delete.")
+            return
+        _cells.remove(_tgt)
+        self._state["cell_edit_selected"] = None
+        self._resync_after_cell_edit()
+        self._log(f"Deleted cell {_sel}.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7473,18 +7486,6 @@ class TargetingWindow:
             self._redraw_region_inprog()
             self._log("Click to add outline points; double-click to close.")
 
-        def _on_delete_cell():
-            _sel = _state.get("cell_edit_selected")
-            _cells = _state.get("mosaic_cells") or []
-            _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
-            if _tgt is None:
-                self._log("Select a cell first (click it in edit mode), then Delete.")
-                return
-            _cells.remove(_tgt)
-            _state["cell_edit_selected"] = None
-            self._resync_after_cell_edit()
-            self._log(f"Deleted cell {_sel}.")
-
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
 
@@ -7532,7 +7533,7 @@ class TargetingWindow:
         _btn_delete_cell = QPushButton("Delete selected")
         _btn_draw_cell.clicked.connect(lambda: _start_cell_draw("new"))
         _btn_redraw_cell.clicked.connect(lambda: _start_cell_draw("redraw"))
-        _btn_delete_cell.clicked.connect(_on_delete_cell)
+        _btn_delete_cell.clicked.connect(self._on_delete_cell)
         for _b in (_btn_draw_cell, _btn_redraw_cell, _btn_delete_cell):
             _cbh.addWidget(_b)
         _ld_l.addWidget(_cell_btn_row)

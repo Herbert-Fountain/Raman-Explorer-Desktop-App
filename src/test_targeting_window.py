@@ -1451,6 +1451,32 @@ def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
     ns._place_scalebar_text.assert_called_once_with(100.0)
 
 
+# --- _on_delete_cell: delete the selected cell (B2.92) ------------------------------------------------
+#
+# Removes the edit-selected cell from mosaic_cells (which drops its Raman from ALL analysis via the ingest
+# choke-point) and resyncs labels. Data-integrity relevant, so pin the removal + the no-selection guard.
+
+def test_on_delete_cell_removes_the_selected_cell(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    cells = [{"id": 1}, {"id": 2}, {"id": 3}]
+    ns._state = {"cell_edit_selected": 2, "mosaic_cells": cells}
+    targeting_window.TargetingWindow._on_delete_cell(ns)
+    assert [c["id"] for c in ns._state["mosaic_cells"]] == [1, 3], "only the selected cell is removed"
+    assert ns._state["cell_edit_selected"] is None, "the selection is cleared"
+    assert ns._resync_after_cell_edit.called, "labels/analysis are resynced after the delete"
+
+
+def test_on_delete_cell_requires_a_selection(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    cells = [{"id": 1}]
+    ns._state = {"cell_edit_selected": None, "mosaic_cells": cells}   # nothing selected
+    targeting_window.TargetingWindow._on_delete_cell(ns)
+    assert [c["id"] for c in cells] == [1], "no cell is deleted without a selection"
+    assert not ns._resync_after_cell_edit.called
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW

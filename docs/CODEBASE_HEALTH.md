@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.92: `_on_delete_cell` (delete the edit-selected cell) → method + 2 tests.** Removes the
+  selected cell from `mosaic_cells` (drops its Raman from analysis) + resyncs labels. `_state` seam only, 0
+  promotions. `[body-identity PROVED]`; 1 call site rewired. Data-integrity relevant → 2 mutation-proved tests
+  (removes only the selected cell; no-op without a selection; the `== _sel` mutation line-targeted from ≥3 twin
+  sites). open() 2,087→2,075 (−12); subscripts 420 (flat). Suite 885→887; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.88–B2.91 batch (`72a6ac5..HEAD`, two personas).** Both converge: NO
   correctness defects (distinct widget pairs, promotions-before-read, dead-`os` genuinely dead, laser physics
   self-consistent — no factor-of-2). One test-hardening NIT fixed (test-only): the `_load_scan_file` guard test

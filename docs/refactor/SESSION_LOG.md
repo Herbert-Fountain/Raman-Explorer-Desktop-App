@@ -3415,3 +3415,21 @@ survive. Added a `labels="L", point_list_path=None` case; mutation-proved (dropp
 separate step. Not a hidden deviation.
 
 Test-only change → the golden cannot move (31-green at parent `2601d3e`, app source byte-identical). Suite 885.
+
+## 2026-07-11 — B2.92: `_on_delete_cell` (delete the edit-selected cell) → method + 2 tests
+
+**Landed:** depgraph-top (11 L, 0 promotions). Finds the cell whose id == `cell_edit_selected`, removes it from
+`mosaic_cells` (which drops its Raman from ALL analysis via the ingest choke-point) and clears the selection,
+then `_resync_after_cell_edit` (rebuilds labels). `_state` seam only (`.get` + one `["cell_edit_selected"]=None`
+subscript, stays counted). `[body-identity PROVED]`; 1 call site rewired (the `_btn_delete_cell.clicked.connect`
+by-value). Data-integrity relevant → 2 mutation-proved tests (removes ONLY the selected cell + clears + resyncs;
+no-op without a selection). open() 2,087→2,075 (−12); subscripts 420 (flat). Suite 885→887; golden 31.
+
+**Struggles / surprises:**
+- The `_tgt = next((c ... if int(c.get("id",-1)) == _sel), None)` selection idiom recurs at ≥3 sites (parallel
+  cell/nucleus handlers) → the `== _sel`→`!= _sel` mutation was line-targeted to `_on_delete_cell` (line 5591).
+
+**Risks / left open:**
+- open() 2,075. Remaining leaves: `_handle_band_click` (19 L, 2 closures), `_on_load_fl`, `_start_nuc_draw`,
+  `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, `_click_nucleus_edit`, etc. Then RETARGET to
+  `napari_explorer.main()` (3,292). Unreviewed: B2.92.
