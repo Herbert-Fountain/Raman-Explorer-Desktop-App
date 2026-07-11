@@ -1918,6 +1918,29 @@ def test_toggle_cell_edit_off_tears_down_the_edit_state(_app):
     assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
 
 
+# --- _on_load_bands: the "Load band result files" dialog handler (B2.116) ------------------------------
+#
+# Opens a multi-select file dialog for WITec band-result CSVs and hands the chosen paths to _load_band_results
+# (which ingests them into the analysis). Acquisition-relevant -> pin the delegation + the cancel no-op.
+
+def test_on_load_bands_loads_the_chosen_files(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileNames", lambda *a, **k: (["/x/b1.csv", "/x/b2.csv"], ""))
+    ns = MagicMock()
+    targeting_window.TargetingWindow._on_load_bands(ns)
+    ns._load_band_results.assert_called_once_with(["/x/b1.csv", "/x/b2.csv"])
+
+
+def test_on_load_bands_noop_when_cancelled(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileNames", lambda *a, **k: ([], ""))
+    ns = MagicMock()
+    targeting_window.TargetingWindow._on_load_bands(ns)
+    assert not ns._load_band_results.called, "cancelling the dialog (no files) loads nothing"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

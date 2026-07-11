@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.116: `_on_load_bands` (the "Load band result files" dialog handler) → method + 2 tests.** Opens
+  a multi-select file dialog for WITec band-result CSVs (in-body `QFileDialog` import) and hands the chosen paths
+  to `_load_band_results` (which ingests them into the analysis). Trivial delegator, 0 rewrites (no `_state`), 0
+  promotions. `[body-identity PROVED]`; 1 call site rewired (`btn_load_bands.clicked.connect`). Acquisition-relevant
+  → 2 tests (delegates the chosen paths; cancel/no-files → no-op), 2 mutations proved (invert `if files` → cancel
+  test reddens; pass `[]` instead of `files` → the delegation-arg test reddens). open() 1,840→1,833 (−7); subscripts
+  flat. Suite 931→933; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.112–B2.115 mode-toggle batch (`d3475a2..HEAD`, review workflow) —
   CORRECTNESS CLEAN; 1 confirmed NIT FIXED.** Both personas confirmed all 4 conversions: rewrites resolve, `_logger`
   is a module global (@36), the mutual-exclusion sets + OFF teardowns are byte-preserved, mode flags aren't swapped

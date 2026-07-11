@@ -5857,6 +5857,14 @@ class TargetingWindow:
             self._redraw_region_inprog()
             self._draw_cell_selection()
 
+    def _on_load_bands(self):
+        from qtpy.QtWidgets import QFileDialog
+        files, _sel = QFileDialog.getOpenFileNames(
+            None, "Select band result files", "",
+            "WITec export (*.csv *.txt);;All files (*)")
+        if files:
+            self._log(self._load_band_results(files))
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6897,14 +6905,7 @@ class TargetingWindow:
             "Pick the per-band WITec result files; merge them into one per-cell "
             "dataset saved as merged_per_cell_spectra.npz next to the files.")
 
-        def _on_load_bands():
-            from qtpy.QtWidgets import QFileDialog
-            files, _sel = QFileDialog.getOpenFileNames(
-                None, "Select band result files", "",
-                "WITec export (*.csv *.txt);;All files (*)")
-            if files:
-                self._log(self._load_band_results(files))
-        btn_load_bands.clicked.connect(_on_load_bands)
+        btn_load_bands.clicked.connect(self._on_load_bands)
         grp4_layout.addRow("", btn_load_bands)
 
         left_layout.addWidget(grp4)

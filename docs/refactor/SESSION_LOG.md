@@ -4222,3 +4222,25 @@ unasserted members, so a dropped loop member survives. Pin EVERY member of a mut
 **Risks / left open:**
 - open() 1,840 (74.7% below audit). The mode-toggle cluster (B2.110–B2.115) is DONE + reviewed. Next:
   `_acq_make_table`, remaining open() leaves, then RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.116: `_on_load_bands` (the "Load band result files" dialog handler) → method + 2 tests
+
+**Landed:** the "Load band result files" button handler (7 L, depgraph top 7.0). Opens a multi-select
+`QFileDialog.getOpenFileNames` (in-body import) for WITec band-result CSVs and, if any chosen, calls
+`self._log(self._load_band_results(files))` — `_load_band_results` ingests them into the analysis. Trivial
+delegator: 0 rewrites (no `_state`, the QFileDialog import is already in-body), 0 promotions. `[body-identity
+PROVED]`; 1 call site rewired (`btn_load_bands.clicked.connect`).
+
+**Acquisition note:** this feeds band results into the analysis, so it's acquisition-relevant even though it just
+delegates. Pinned with 2 tests: delegates the exact chosen paths to `_load_band_results`; a cancelled dialog (empty
+list) is a no-op. 2 mutations proved: inverting `if files` makes a cancel call `_load_band_results([])` → the cancel
+test reddens; passing `[]` instead of `files` → the delegation-arg test reddens (asserts
+`assert_called_once_with([...])`).
+
+**Verification calibration:** deterministic delegation to an already-existing loader, no new logic → body-identity
++ full suite + full golden. open() 1,840→1,833 (−7); subscripts flat; MAX_FN_LINES unchanged. Suite 931→933;
+golden 31.
+
+**Risks / left open:**
+- open() 1,833 (74.8% below audit). Next depgraph leaves (both 7.0, 0 promotions): `_on_load_band_result`,
+  `_load_session_path`, then `_acq_make_table`. Unreviewed: B2.116.
