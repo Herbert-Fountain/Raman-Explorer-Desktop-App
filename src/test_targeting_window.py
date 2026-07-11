@@ -1456,6 +1456,29 @@ def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
 # Removes the edit-selected cell from mosaic_cells (which drops its Raman from ALL analysis via the ingest
 # choke-point) and resyncs labels. Data-integrity relevant, so pin the removal + the no-selection guard.
 
+# --- _handle_band_click: map a BF click to a band highlight (B2.94) -----------------------------------
+#
+# Clicking a band region on the brightfield highlights that band (via _select_band); a click outside any band
+# is a no-op. Pins the guard + the delegation.
+
+def test_handle_band_click_highlights_the_clicked_band(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._band_index_at_pixel.return_value = 3
+    ns._state = {"band_plan": {"band_cells": {3: ["c1"]}}}
+    targeting_window.TargetingWindow._handle_band_click(ns, 10.0, 20.0)
+    ns._select_band.assert_called_once_with(3)
+
+
+def test_handle_band_click_noop_when_no_band_at_the_click(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._band_index_at_pixel.return_value = None   # click outside any band / no plan
+    ns._state = {}
+    targeting_window.TargetingWindow._handle_band_click(ns, 10.0, 20.0)
+    assert not ns._select_band.called, "clicking outside a band highlights nothing"
+
+
 def test_on_delete_cell_removes_the_selected_cell(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

@@ -5608,6 +5608,19 @@ class TargetingWindow:
         self._update_band_sel_edge()               # cheap edge redraw (~1 ms)
 
 
+    def _handle_band_click(self, x_px, y_px):
+        # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
+        # row click); export is the list's per-row Export button.
+        bi = self._band_index_at_pixel(x_px, y_px)
+        if bi is None:
+            self._log("[bands] no band here (compute bands; click inside the hull).")
+            return
+        self._select_band(bi)
+        _has_cells = bi in (self._state.get("band_plan") or {}).get("band_cells", {})
+        self._log(f"[bands] highlighted band {bi}"
+             + ("" if _has_cells else " (no cells here)") + ".")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7170,18 +7183,6 @@ class TargetingWindow:
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _handle_band_click(x_px, y_px):
-            # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
-            # row click); export is the list's per-row Export button.
-            bi = self._band_index_at_pixel(x_px, y_px)
-            if bi is None:
-                self._log("[bands] no band here (compute bands; click inside the hull).")
-                return
-            self._select_band(bi)
-            _has_cells = bi in (_state.get("band_plan") or {}).get("band_cells", {})
-            self._log(f"[bands] highlighted band {bi}"
-                 + ("" if _has_cells else " (no cells here)") + ".")
-
         def _add_landmark():
             n = len(_state["landmarks"])
             _state["landmarks"].append(
@@ -7295,7 +7296,7 @@ class TargetingWindow:
             if event.double():
                 return
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            _handle_band_click(float(_vp.x()), float(_vp.y()))
+            self._handle_band_click(float(_vp.x()), float(_vp.y()))
 
         _click_dispatcher = (_cc.CanvasClickDispatcher()
                              .register("cell_edit", lambda: _state.get("cell_edit_mode"), _click_cell_edit)

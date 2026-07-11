@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.94: `_handle_band_click` (map a BF click to a band highlight) → method + 2 tests.** Completes
+  the `_handle_band_click` cluster. `_band_index_at_pixel` → guard → `_select_band`. `_state.get` seam, 0
+  promotions. `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (highlight + no-band no-op).
+  open() 2,066→2,054 (−12); subscripts 420 (flat). Suite 887→889; golden 31.
+
 - 2026-07-11 — **B2.93: `_select_band` (highlight a band without exporting) → method.** Leaf of the
   `_handle_band_click` cluster; sets `selected_band` + calls the converted `_apply_band_row_highlight` +
   `_update_band_sel_edge`. `_state` seam only, 0 promotions. `[body-identity PROVED]`; 2 call sites rewired. No

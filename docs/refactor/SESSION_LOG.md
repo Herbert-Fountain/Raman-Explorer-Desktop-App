@@ -3448,3 +3448,18 @@ Suite 887; golden 31.
 - open() 2,066. Next: `_handle_band_click` itself (11 L, the parent — maps a BF click to a band + highlights;
   give it a behavioural test). Then the small `_on_load_fl`/`_click_cell_edit`/`_start_nuc_draw` leaves; then
   RETARGET to `napari_explorer.main()` (3,292). Unreviewed: B2.92, B2.93.
+
+## 2026-07-11 — B2.94: `_handle_band_click` (map a BF click to a band highlight) → method + 2 tests
+
+**Landed:** the `_handle_band_click` parent (11 L) — COMPLETES the cluster. Maps a BF pixel click to a band via
+`self._band_index_at_pixel`; no band → log + return; else `self._select_band(bi)` (B2.93) + a "(no cells here)"
+note from `state["band_plan"]["band_cells"]`. `_state.get` seam only, 0 promotions. `[body-identity PROVED]`; 1
+call site rewired (the canvas click dispatcher). 2 mutation-proved tests (highlights the clicked band; no-op
+outside any band). open() 2,066→2,054 (−12); subscripts 420 (flat). Suite 887→889; golden 31.
+
+**Risks / left open:**
+- open() 2,054 (71.8% below audit). Remaining small leaves: `_on_load_fl`, `_click_cell_edit`, `_start_nuc_draw`,
+  `_on_plot_mouse_clicked`, `_on_toggle_test_defaults`, `_click_nucleus_edit`, `_acq_make_table`,
+  `_toggle_include_mode`, `_on_laser_obj_changed`, etc. Then RETARGET `convert_closure`/`depgraph --file=` to
+  `napari_explorer.main()` (3,292) & `explore_window.open()` (~1,938).
+- Unreviewed: B2.92, B2.93, B2.94.
