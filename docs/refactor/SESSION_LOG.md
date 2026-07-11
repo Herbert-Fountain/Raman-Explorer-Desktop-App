@@ -4874,3 +4874,34 @@ loader — pinned by the cancel test. Seams confirmed set at the top of open() b
 the only byte diff is one `+` blank line) → the compiled behaviour is provably unchanged → golden PROVABLY
 unaffected → suite-only gate (a stronger proof than byte-identity: identical AST ⇒ identical render). Suite 959;
 golden unchanged at 31.
+
+## 2026-07-11 — B2.136: `_on_laser_obj_changed` (objective picker → NA field + laser-spot refresh) → method
+
+**Landed:** the objective-selection handler (7 L). Reads the selected objective's preset NA from
+`self._laser_obj_combo.currentData()`; if not None, writes it into the `na_edit` field formatted `f"{float(na):.2f}"`
+with `blockSignals(True/False)` around the write (so the field's own `editingFinished` doesn't re-fire); then
+`self._refresh_laser_label(); self._update_laser_circle()`. Two seams via the Python `convert()` API: a genuine NEW
+promotion `self._laser_obj_combo = laser_obj_combo` (added @creation, local KEPT — used by 6 setup lines + the
+`.currentIndexChanged.connect` lambda) and a `na_edit`→`self._na_edit` rewrite (already an attr @6926). `[body-
+identity PROVED]`; 1 by-value call site rewired — note it's INSIDE the registration lambda
+(`lambda *_: _on_laser_obj_changed()` → `lambda *_: self._on_laser_obj_changed()`), which convert_closure rewires
+correctly by tokenizing the NAME regardless of context.
+
+**Tests:** 2, both reading `self._laser_obj_combo` so they EXERCISE the promotion (per the promotion-liveness
+lesson). NA-present (currentData → 1.234) → `setText.assert_called_once_with("1.23")` (pins the 2-decimal format) +
+`blockSignals.assert_has_calls([call(True), call(False)])` + both refreshers; None → no `setText` (no `float(None)`
+crash), still refreshes. 3 mutations proved RED (restored byte-identical): drop `:.2f` → the format assertion
+reddens (Expected "1.23", Actual "1.234"); drop `_update_laser_circle()` → both redden; invert `if na is not None:`
+→ both redden. **Mutation-anchor lesson re-learned:** the first `:.2f`-drop attempt used an 8-space indent but that
+line lives inside the `if` block (12 spaces) → it reddened as an IndentationError (wrong reason); re-ran at the
+correct indent to prove the assertion genuinely catches the FORMAT. Line-targeted mutations must preserve nesting.
+
+**Verification calibration:** the handler only COPIES a preset NA into the field + refreshes; the diffraction-limited
+spot-size computation (1.22·λ/NA) is unchanged in the already-tested `_update_laser_circle` (no science recomputed
+here) → body-identity + full suite + full golden. open() 1,700→1,693 (−7); subscripts flat (392); MAX_FN_LINES
+unchanged. Suite 959→961; golden 31.
+
+**Risks / left open:**
+- open() 1,693 (76.7% below audit). Next: `_hrow`, `_ctl_lbl`, `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`,
+  the display-layer toggles (`_toggle_nuclei`/`_toggle_outlines`/`_on_bc_slider`). Then RETARGET to
+  `napari_explorer.main()` (3,294). Unreviewed: B2.136 — batch-review with the next increment.

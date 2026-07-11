@@ -341,6 +341,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.136: `_on_laser_obj_changed` (objective picker → NA field + laser-spot refresh) → method +
+  2 tests.** Selecting an objective copies its preset NA (`self._laser_obj_combo.currentData()`) into the `na_edit`
+  field (2-decimal format, signals blocked around the write so the edit doesn't re-fire), then refreshes the laser
+  label + spot circle (Airy-disk diameter 1.22·λ/NA); a None currentData skips the field write but still refreshes.
+  One genuine NEW promotion (`self._laser_obj_combo = laser_obj_combo` @creation; `na_edit` was already
+  `self._na_edit`, a rewrite) + Python `convert()` API. `[body-identity PROVED]`; 1 by-value call site rewired
+  (inside the `lambda *_: self._on_laser_obj_changed()`). 2 tests exercising the promotion (NA-present → formatted
+  `setText("1.23")` + blockSignals(True/False); None → no setText, still refreshes); 3 mutations proved (drop
+  `:.2f` → format assertion reddens; drop `_update_laser_circle()` → both redden; invert the None-guard → both
+  redden). The conversion only COPIES a preset NA — the spot-size computation is unchanged in the already-tested
+  `_update_laser_circle` → body-identity + full suite + full golden. open() 1,700→1,693 (−7); subscripts flat (392).
+  Suite 959→961; golden 31.
+
 - 2026-07-11 — **B2.135: whitespace consistency (B2.133+B2.134 dual-review NIT).** The batch review was essentially
   clean (both personas confirmed the conversions faithful; data-scientist confirmed scale_bar values are cosmetic —
   calibration is the separate `_pxsz_spin`, not `length_um` — and that `_on_open_bf`'s `if path:` is the SOLE guard

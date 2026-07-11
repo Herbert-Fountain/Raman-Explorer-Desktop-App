@@ -1463,6 +1463,32 @@ def test_toggle_laser_circle_sizes_the_spot_to_its_radius(_app):
     ns._laser_circle.setVisible.assert_called_with(True)
 
 
+# --- _on_laser_obj_changed: objective picker -> NA field + laser-spot refresh (B2.136) ----------------
+#
+# Selecting an objective copies its preset NA (self._laser_obj_combo.currentData()) into the na_edit field,
+# formatted to 2 decimals, with signals blocked around the write so the edit doesn't re-fire; then refreshes the
+# laser label + spot circle (Airy-disk diameter 1.22*lambda/NA). A None currentData (an item with no NA) skips the
+# field write but still refreshes. Reads the promoted self._laser_obj_combo, so these EXERCISE the promotion.
+
+def test_on_laser_obj_changed_copies_the_objective_na_into_the_field(_app):
+    from unittest.mock import MagicMock, call
+    ns = MagicMock()
+    ns._laser_obj_combo.currentData.return_value = 1.234   # distinct -> format is testable
+    targeting_window.TargetingWindow._on_laser_obj_changed(ns)
+    ns._na_edit.setText.assert_called_once_with("1.23")                    # 2-decimal format
+    ns._na_edit.blockSignals.assert_has_calls([call(True), call(False)])  # blocked around the write
+    assert ns._refresh_laser_label.called and ns._update_laser_circle.called
+
+
+def test_on_laser_obj_changed_skips_the_field_when_no_na_but_still_refreshes(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._laser_obj_combo.currentData.return_value = None   # item carries no NA
+    targeting_window.TargetingWindow._on_laser_obj_changed(ns)
+    assert not ns._na_edit.setText.called, "no NA -> the field is not overwritten (no float(None) crash)"
+    assert ns._refresh_laser_label.called and ns._update_laser_circle.called, "refreshers still run"
+
+
 def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

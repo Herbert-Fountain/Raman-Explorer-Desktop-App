@@ -6023,6 +6023,15 @@ class TargetingWindow:
             self._load_bf_async(path)
 
 
+    def _on_laser_obj_changed(self):
+        na = self._laser_obj_combo.currentData()
+        if na is not None:
+            self._na_edit.blockSignals(True)
+            self._na_edit.setText(f"{float(na):.2f}")
+            self._na_edit.blockSignals(False)
+        self._refresh_laser_label(); self._update_laser_circle()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6904,6 +6913,7 @@ class TargetingWindow:
         _laser_nm = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
         self._laser_nm = _laser_nm   # Phase-B: excitation wavelength from config (always 532 nm in practice); read by the laser-spot methods
         laser_obj_combo = _QComboLS()
+        self._laser_obj_combo = laser_obj_combo   # Phase-B: objective picker; read by _on_laser_obj_changed
         laser_obj_combo.setToolTip(f"Raman laser: {_laser_nm:.0f} nm")
         # (label, NA). Add objectives here as their NA is characterised; the spot
         # math + circle work unchanged. Working distances are informational only
@@ -6958,16 +6968,8 @@ class TargetingWindow:
         btn_err_circle.toggled.connect(self._toggle_err_circle)
 
         # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
-        def _on_laser_obj_changed():
-            na = laser_obj_combo.currentData()
-            if na is not None:
-                na_edit.blockSignals(True)
-                na_edit.setText(f"{float(na):.2f}")
-                na_edit.blockSignals(False)
-            self._refresh_laser_label(); self._update_laser_circle()
-
         laser_obj_combo.currentIndexChanged.connect(
-            lambda *_: _on_laser_obj_changed())
+            lambda *_: self._on_laser_obj_changed())
         na_edit.editingFinished.connect(
             lambda: (self._refresh_laser_label(), self._update_laser_circle()))
         btn_laser_spot.toggled.connect(self._toggle_laser_circle)
