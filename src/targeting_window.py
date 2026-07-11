@@ -5113,7 +5113,7 @@ class TargetingWindow:
         plot.addItem(_nucleus_manual_item)
         # Selected-nucleus highlight (bright white) shown while Edit-nuclei is on.
         _nuc_sel_item = _QGPath()
-        self._nuc_sel_item = _nuc_sel_item   # Phase-B: read by the _apply_layer_display method
+        self._nuc_sel_item = _nuc_sel_item   # Phase-B: read by _apply_layer_display + _draw_nuc_selection
         _nuc_sel_item.setZValue(10)
         _nuc_sel_item.setVisible(False)
         plot.addItem(_nuc_sel_item)

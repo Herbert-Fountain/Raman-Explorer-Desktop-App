@@ -13,6 +13,29 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Known issue (flagged, not yet fixed): a hand-drawn nucleus does not refresh the no-nucleus status
+
+**What the dual review found.** While reviewing the manual cell/nucleus-edit refactor, the data-scientist
+persona surfaced a pre-existing data-integrity inconsistency (not caused by the refactor). The per-cell
+"has a nucleus? / none" classification, `state["nucleus_cell_status"]`, is computed in only two places — the
+automatic nucleus segmentation and session restore. The manual nucleus-edit path (draw/redraw a nucleus, which
+paints into the nucleus mask) does **not** recompute it.
+
+**Scientific consequence.** If the automatic segmentation classified a cell as having no nucleus, and the user
+then hand-draws a nucleus into that cell to correct it, the cell's stored status remains "none". The
+"exclude cells with no nucleus" action reads that stale status, so it would still exclude the cell the user
+just annotated — dropping its Raman from acquisition and from all downstream analysis. The manual correction
+is silently ignored by the exclusion, which is the opposite of the operator's intent.
+
+**Status.** This is a scientific-behaviour question (the fix changes which cells are excluded), so it is
+deliberately **not** being changed inside the mechanical refactor loop; it has been flagged for a dedicated
+fix (recompute `nucleus_cell_status` from the edited mask on a nucleus edit, sharing the segmentation's
+derivation, plus a regression test). Recording it here so the current behaviour is documented for the methods
+section: **as of this commit, only automatically-segmented nuclei affect the no-nucleus exclusion; manually
+drawn nuclei update the displayed mask but not the exclusion decision.**
+
+---
+
 ## 2026-07-10 — The hand-drawn-nucleus commit became a method + gained tests (B2.63) — nucleus cluster COMPLETE
 
 **Motivation / what.** The science parent of the nucleus-draw cluster, `_commit_nuc_draw`, was lifted out of

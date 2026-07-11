@@ -2615,3 +2615,34 @@ Suite 815→818; golden 31.
   (range roughly `ad32285..HEAD`, or the B2.58+ subset). Note B2.59 (include-polygon) sits in this range too.
 - open() 2,735, still not the longest (main 3,292). Next: `_place_or_remove_blank` (8.8), `_click_landmark`
   (8.7), `_auto_pick_blanks` (7.2).
+
+## 2026-07-10 — DUAL REVIEW of the manual cell/nucleus-edit family (B2.58–B2.63, range 2e485b5..HEAD)
+
+Two personas. **Both: conversion CLEAN, body-identity holds, NO refactor regression.** Both independently
+verified: all promoted objects are the SAME object the closures used (`_region_inprog` created once at :5241
+and never rebound — every ~20 sites mutate `["verts"]` in place; the two plot items likewise), every call site
+rewired (zero dangling), and the new MagicMock-self tests are non-vacuous (real cell_edit/nucleus_edit
+geometry; accept vs reject distinguished; the <3-guard-vs-empty-polygon-backstop trap correctly closed via the
+guard's message). No dtype/shape hazard in the nucleus mask math.
+
+**ONE MAJOR finding (data scientist) — PRE-EXISTING functional bug, NOT a refactor regression, OUT OF LOOP
+SCOPE → FLAGGED to Herb (task_365e4cfd), not fixed here.** The chain "draw nucleus → paint mask →
+nucleus↔cell status → no-nucleus exclusion" is broken: `_state["nucleus_cell_status"]` is written ONLY by
+segmentation (`coverage_two_pass` ~:2911) and session restore (~:4157). No nucleus-EDIT path recomputes it —
+`_resync_after_nuc_edit` only repaints. So a cell auto-classified `"none"`, after the user hand-draws a nucleus
+into it, KEEPS status `"none"`, and `_on_exclude_no_nucleus` (~:4576) will still exclude it → drops a
+hand-annotated cell from acquisition + all analysis. Confirmed by grep. This is a SCIENTIFIC-BEHAVIOR change
+(needs Herb's intended semantics + no-fabricated-domain-values) so it is out of the refactor+guard+review
+scope; logged as a known issue in the notebook and spawned as a task for a separate session.
+
+**MINOR (both, in-scope guard gap) → NEXT INCREMENT:** `_resync_after_cell_edit` + `_resync_after_nuc_edit`
+run under body-identity ONLY (MagicMock-stubbed in every test). Their real work (label rebuild via
+`outlines_to_labels`, `acquired_points_disp=None`, cache invalidation, and the `_recompute_spatial_gates()`
+call that re-gates after an edit) has no behavioural guard. Add tests asserting these orchestrators call
+recompute + rebuild labels; mutation-prove. Also `_nuc_manual_store`'s shape-mismatch realloc path is untested
+(discards prior manual nuclei on a shape change).
+
+**NITs (fixed/deferred):** stale `_nuc_sel_item` comment ("read by _apply_layer_display" — now also
+`_draw_nuc_selection`) — FIXED in this commit. The four near-identical commit handlers (region/include/cell/
+nucleus) duplicate the de-dup+clear+<3 preamble — deferred (factoring now would break the body-identity proof;
+follow-up ticket).
