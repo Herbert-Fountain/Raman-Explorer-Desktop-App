@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.122: `_on_band_row_clicked` (highlight the band for the clicked list row) → method + 2 tests.**
+  Clicking a band-list row HIGHLIGHTS that band via `_select_band(bands[row].index)` (export is a separate button);
+  no band plan → no-op. All-rewrites (`_state`→`self._state`, `band_list`→`self._band_list` already an attr), 0
+  promotions. `[body-identity PROVED]`; 1 call site rewired (`band_list.itemClicked.connect`). 2 tests (row→band.index
+  mapping; no-band-plan no-op), 2 mutations proved (drop `.index` → highlights test reddens; remove the None-guard
+  early return → no-op test reddens). open() 1,787→1,779 (−8); subscripts flat. Suite 939→941; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.119–B2.121 batch (`ca2ac20..HEAD`, review workflow) — CORRECTNESS CLEAN; 2
   confirmed NITs FIXED.** Both personas confirmed all 3: the B2.119 dead-import removal is SAFE (whole-file grep —
   `_QTW`/`_QHV`/`_QAIV` live only inside `_acq_make_table`, `_QTWI` only inside `_acq_cell`, each with its own

@@ -2038,6 +2038,30 @@ def test_on_excl_vis_toggles_the_excluded_overlay_visibility(_app):
     assert ns._state["layer_display"]["excluded_cells"]["visible"] is True, "a truthy non-bool is coerced to True"
 
 
+# --- _on_band_row_clicked: highlight the band for the clicked list row (B2.122) -----------------------
+#
+# Clicking a band-list row HIGHLIGHTS that band via _select_band(bands[row].index) (export is a separate button).
+# No band plan -> no-op. Pins the row->band.index mapping + the guard.
+
+def test_on_band_row_clicked_highlights_the_clicked_row_band(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    _band = MagicMock(); _band.index = 7                     # the band at list-row 1 has plan-index 7
+    _plan = MagicMock(); _plan.bands = [MagicMock(), _band, MagicMock()]
+    ns._state = {"band_plan": {"plan": _plan}}
+    ns._band_list.currentRow.return_value = 1
+    targeting_window.TargetingWindow._on_band_row_clicked(ns)
+    ns._select_band.assert_called_once_with(7)               # selects the CLICKED row's band by its .index
+
+
+def test_on_band_row_clicked_noop_without_a_band_plan(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"band_plan": None}
+    targeting_window.TargetingWindow._on_band_row_clicked(ns)
+    assert not ns._select_band.called, "no band plan -> clicking a row highlights nothing"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

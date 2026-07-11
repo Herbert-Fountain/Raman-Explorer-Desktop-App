@@ -4424,3 +4424,24 @@ increment, TEST-ONLY, source byte-identical → golden unchanged):** the acq tes
 - open() 1,787 (75.4% below audit). B2.119–B2.121 reviewed. Next: `_on_band_row_clicked`, `_quick_add_corners`,
   `_resync_excl`, `_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`/`_click_include_poly`,
   `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.122: `_on_band_row_clicked` (highlight the band for the clicked list row) → method + 2 tests
+
+**Landed:** the band-list `itemClicked` handler (8 L). A row click HIGHLIGHTS that band only (export is the per-row
+Export button): reads `band_plan`, and if the current row is in bounds calls `self._select_band(bands[row].index)`
+— note it selects by the band's own `.index`, not the raw row. No band plan → early return. All-rewrites
+(`_state`→`self._state`, `band_list`→`self._band_list` already an attr — 5 other uses, a rewrite not a promotion),
+0 promotions. `[body-identity PROVED]`; 1 call site rewired (`band_list.itemClicked.connect`).
+
+**Tests:** 2 — the row→band.index mapping (3 bands, click row 1 whose band has `.index=7` → `_select_band(7)`, so
+the row-vs-index distinction is pinned) and the no-band-plan no-op. 2 mutations proved: dropping `.index` (select
+the band object instead of its index) → the highlight test reddens; removing the `if _bp is None: return` early
+return → the no-op test reddens.
+
+**Verification calibration:** deterministic display highlight, no file write / no science → body-identity + full
+suite + full golden. open() 1,787→1,779 (−8); subscripts flat; MAX_FN_LINES unchanged. Suite 939→941; golden 31.
+
+**Risks / left open:**
+- open() 1,779 (75.6% below audit). Next: `_quick_add_corners`, `_resync_excl`, `_click_exclude`, `_on_open_bf`,
+  `_on_laser_obj_changed`, `_click_region_poly`/`_click_include_poly`, `_toggle_band_click`; then RETARGET to
+  `napari_explorer.main()` (3,294). Unreviewed: B2.122.

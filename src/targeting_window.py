@@ -5917,6 +5917,15 @@ class TargetingWindow:
         # toggles its visibility, so no coverage rebuild is needed here.
         self._apply_layer_display()
 
+    def _on_band_row_clicked(self, _item=None):
+        # Row click HIGHLIGHTS only; export is the per-row Export button.
+        _bp = self._state.get("band_plan")
+        if _bp is None:
+            return
+        _row = self._band_list.currentRow()
+        if 0 <= _row < len(_bp["plan"].bands):
+            self._select_band(_bp["plan"].bands[_row].index)
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6525,15 +6534,7 @@ class TargetingWindow:
             "QListWidget::item:selected { background: transparent; }")
         grp_fb_l.addWidget(band_list)
 
-        def _on_band_row_clicked(_item=None):
-            # Row click HIGHLIGHTS only; export is the per-row Export button.
-            _bp = _state.get("band_plan")
-            if _bp is None:
-                return
-            _row = band_list.currentRow()
-            if 0 <= _row < len(_bp["plan"].bands):
-                self._select_band(_bp["plan"].bands[_row].index)
-        band_list.itemClicked.connect(_on_band_row_clicked)
+        band_list.itemClicked.connect(self._on_band_row_clicked)
         btn_export_remaining_bands = QPushButton("Export all remaining bands")
         grp_fb_l.addWidget(btn_export_remaining_bands)
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
