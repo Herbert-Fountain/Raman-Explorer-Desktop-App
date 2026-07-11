@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.100: `_start_cell_draw` (enter cell-drawing mode) → method + 2 tests.** Twin of B2.99 for cells
+  (one guard: redraw needs a selected cell). Flips `cell_edit_mode`/`cell_draw_active`/`cell_draw_purpose`, checks
+  the edit checkbox, resets the in-progress polygon buffer. NEW promotion `chk_cell_edit`→`self._chk_cell_edit`
+  (widget @7512, used by 5 other sites → kept the local), plus rewrites `_state`→`self._state`, `_region_inprog`→
+  `self._region_inprog`. `[body-identity PROVED]`; 2 call sites rewired (the `_btn_draw_cell`/`_btn_redraw_cell`
+  lambdas). 2 tests, 2 mutations proved (invert the redraw guard → reddens; drop the promoted
+  `self._chk_cell_edit.setChecked(True)` → reddens). open() 1,997→1,987 (−10); subscripts flat. Suite 902→904;
+  golden 31. (B2.98–B2.100 now accumulated unreviewed → dual review next.)
+
 - 2026-07-11 — **B2.99: `_start_nuc_draw` (enter nucleus-drawing mode) → method + 3 tests. open() < 2,000.** The
   Draw/Redraw-nucleus button handler (depgraph top, 4.0). Guards (redraw needs a selected nucleus; any draw needs a
   BF image), then flips `nucleus_edit_mode`/`nuc_draw_active`/`nuc_draw_purpose`, checks the edit checkbox, and

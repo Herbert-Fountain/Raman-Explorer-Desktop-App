@@ -3640,3 +3640,25 @@ the 7,279 audit baseline**; subscripts flat; MAX_FN_LINES unchanged (main() long
   `_click_dispatcher` + in-method `Qt`), `_start_cell_draw` (promote `chk_cell_edit`, twin of this), `_click_nucleus_edit`
   (twin of `_click_cell_edit`, all-rewrites), `_on_toggle_test_defaults` (lift `_STAGE_TEST_DEFAULTS` constant +
   promote a checkbox — stage-coord test data, read carefully). Unreviewed since the cluster review: B2.98, B2.99.
+
+## 2026-07-11 — B2.100: `_start_cell_draw` (enter cell-drawing mode) → method + 2 tests
+
+**Landed:** the Draw/Redraw-cell button handler (10 L), the direct twin of B2.99 for cells — one guard (redraw
+needs a selected cell), then flips `cell_edit_mode`/`cell_draw_active`/`cell_draw_purpose`, checks the edit
+checkbox, resets `_region_inprog["verts"]`. NEW promotion `chk_cell_edit`→`self._chk_cell_edit` (widget @7512,
+used by 5 other sites → added `self._chk_cell_edit = chk_cell_edit` at the creation site, kept the local); plus
+rewrites `_state`→`self._state`, `_region_inprog`→`self._region_inprog`. `[body-identity PROVED]`; 2 call sites
+rewired (the `_btn_draw_cell`/`_btn_redraw_cell` connect lambdas).
+
+**Tests:** 2 — activation + the redraw-requires-a-selection guard. 2 mutations proved (invert the redraw guard →
+redraw-guard test reddens; drop `self._chk_cell_edit.setChecked(True)` → activation test reddens, proving the new
+promotion is exercised). `test_self_attrs_exist` confirms the `self._chk_cell_edit =` assignment.
+
+**Verification calibration:** deterministic UI/state, no file write / science compute → body-identity + full suite
++ full golden. open() 1,997→1,987 (−10); subscripts flat; MAX_FN_LINES unchanged. Suite 902→904; golden 31.
+
+**Risks / left open:**
+- open() 1,987 (72.7% below audit). **B2.98, B2.99, B2.100 are now accumulated unreviewed → run a STEP-6 DUAL
+  REVIEW of this batch next** (B2.99+B2.100 are the draw-mode twins with a NEW widget promotion each — worth a
+  review pass; B2.98 is the include-gate clear). Then `_on_plot_mouse_clicked` (promote `_click_dispatcher` +
+  in-method `Qt`, handle the try/except import placement), `_click_nucleus_edit`, `_on_toggle_test_defaults`.

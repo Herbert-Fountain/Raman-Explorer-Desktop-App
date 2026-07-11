@@ -5684,6 +5684,18 @@ class TargetingWindow:
         self._log("Click to add nucleus outline points; double-click to close.")
 
 
+    def _start_cell_draw(self, purpose):
+        if purpose == "redraw" and self._state.get("cell_edit_selected") is None:
+            self._log("Select a cell first, then Redraw."); return
+        self._state["cell_edit_mode"] = True
+        self._chk_cell_edit.setChecked(True)
+        self._state["cell_draw_active"] = True
+        self._state["cell_draw_purpose"] = purpose
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._log("Click to add outline points; double-click to close.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7495,21 +7507,11 @@ class TargetingWindow:
         # --- Manual cell editing (sub-project B) ------------------------------
         import cell_edit as _ce
 
-        def _start_cell_draw(purpose):
-            if purpose == "redraw" and _state.get("cell_edit_selected") is None:
-                self._log("Select a cell first, then Redraw."); return
-            _state["cell_edit_mode"] = True
-            chk_cell_edit.setChecked(True)
-            _state["cell_draw_active"] = True
-            _state["cell_draw_purpose"] = purpose
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            self._log("Click to add outline points; double-click to close.")
-
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
 
         chk_cell_edit = QCheckBox("Edit cells (click to select)")
+        self._chk_cell_edit = chk_cell_edit   # Phase-B: read by the converted _start_cell_draw method
         chk_cell_edit.setToolTip(
             "When ON, click a cell to select it (highlighted white), then use "
             "Redraw or Delete. Draw new adds a cell. A single click never "
@@ -7538,8 +7540,8 @@ class TargetingWindow:
         _btn_draw_cell = QPushButton("Draw new")
         _btn_redraw_cell = QPushButton("Redraw selected")
         _btn_delete_cell = QPushButton("Delete selected")
-        _btn_draw_cell.clicked.connect(lambda: _start_cell_draw("new"))
-        _btn_redraw_cell.clicked.connect(lambda: _start_cell_draw("redraw"))
+        _btn_draw_cell.clicked.connect(lambda: self._start_cell_draw("new"))
+        _btn_redraw_cell.clicked.connect(lambda: self._start_cell_draw("redraw"))
         _btn_delete_cell.clicked.connect(self._on_delete_cell)
         for _b in (_btn_draw_cell, _btn_redraw_cell, _btn_delete_cell):
             _cbh.addWidget(_b)

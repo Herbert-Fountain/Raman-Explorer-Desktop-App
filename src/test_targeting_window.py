@@ -1682,6 +1682,35 @@ def test_start_nuc_draw_requires_a_bf_image(_app):
     assert not ns._redraw_region_inprog.called
 
 
+# --- _start_cell_draw: enter cell-drawing mode (B2.100) -----------------------------------------------
+#
+# Twin of _start_nuc_draw for cells (one guard: redraw needs a selected cell). Flips cell_edit_mode /
+# cell_draw_active / cell_draw_purpose, checks the edit checkbox (the promoted self._chk_cell_edit), and resets
+# the in-progress polygon buffer. Pins the guard + the activation.
+
+def test_start_cell_draw_activates_draw_mode(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"cell_edit_selected": None}
+    ns._region_inprog = {"verts": [[9.0, 9.0]]}      # stale in-progress points
+    targeting_window.TargetingWindow._start_cell_draw(ns, "new")
+    assert ns._state["cell_edit_mode"] is True
+    assert ns._state["cell_draw_active"] is True
+    assert ns._state["cell_draw_purpose"] == "new"
+    assert ns._region_inprog["verts"] == [], "the in-progress polygon buffer is reset"
+    ns._chk_cell_edit.setChecked.assert_called_once_with(True)   # the promoted widget is driven
+    assert ns._redraw_region_inprog.called
+
+
+def test_start_cell_draw_redraw_requires_a_selected_cell(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"cell_edit_selected": None}         # nothing selected
+    targeting_window.TargetingWindow._start_cell_draw(ns, "redraw")
+    assert "cell_draw_active" not in ns._state, "redraw without a selected cell does not enter draw mode"
+    assert not ns._redraw_region_inprog.called
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
