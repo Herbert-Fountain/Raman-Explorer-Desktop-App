@@ -2106,6 +2106,27 @@ def test_quick_add_corners_does_not_arm_without_a_bf_image(_app):
     assert not ns._arm_landmark.called, "no BF image -> the first corner is not armed for clicking"
 
 
+# --- _clear_all_landmarks: the "Reset corners" button handler (B2.131) ---------------------------------
+#
+# Empties the landmark registration list + clears the active landmark, then refreshes the table/overlay/fit
+# accuracy. Landmarks drive the stage<->pixel affine registration, so a stale fit-accuracy readout after a
+# reset would mislead the operator — the _refresh_fit_accuracy() call is load-bearing. Distinct seed values
+# (a populated landmark, active=3) so a wrong-key mutation can't hide behind equal values. Mutation-proven:
+# deleting the active_landmark clear reddens that assertion; dropping _refresh_fit_accuracy() reddens the fit.
+
+def test_clear_all_landmarks_empties_the_registration_and_refreshes_the_fit(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"landmarks": [{"label": "A", "pixel": [1.0, 2.0], "stage": [10.0, 20.0]}],
+                 "active_landmark": 3}
+    targeting_window.TargetingWindow._clear_all_landmarks(ns)
+    assert ns._state["landmarks"] == [], "reset must empty the landmark registration list"
+    assert ns._state["active_landmark"] is None, "reset must clear the active landmark too"
+    assert ns._rebuild_landmark_table.called, "the landmark table must rebuild after a reset"
+    assert ns._redraw_corners.called, "the corner overlay must redraw after a reset"
+    assert ns._refresh_fit_accuracy.called, "the fit-accuracy readout must refresh (no stale fit after reset)"
+
+
 # --- _resync_excl: sync the excluded-cells checkbox to display state (B2.124) --------------------------
 #
 # A layer-display resyncer: sets the excluded-cells checkbox to match _state[...]["excluded_cells"]["visible"],

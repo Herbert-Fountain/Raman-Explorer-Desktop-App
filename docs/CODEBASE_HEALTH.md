@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.131: `_clear_all_landmarks` (the "Reset corners" button handler) → method + 1 test.** Pure leaf
+  (closure-deps=[], 0 promotions), twin of B2.130: empties `_state["landmarks"]` + clears
+  `_state["active_landmark"]`, then rebuilds the landmark table, redraws corners, and refreshes the fit-accuracy
+  readout. Only the `_state`→`self._state` seam; `[body-identity PROVED]`; 1 by-value call site rewired
+  (`btn_reset_corners.clicked.connect(self._clear_all_landmarks)`). 1 test with distinct seed values (a populated
+  landmark, active=3) pinning both-cleared + the three refreshers; 2 mutations proved (line-targeted past twin
+  anchors: neutralize the `active_landmark` clear → that assertion reddens; drop `_refresh_fit_accuracy()` → the
+  fit-accuracy assertion reddens). Landmarks drive the stage↔pixel affine, so the fit refresh is load-bearing (no
+  stale accuracy after a reset). open() 1,728→1,723 (−5); subscripts flat. Suite 955→956; golden 31.
+
 - 2026-07-11 — **B2.130: `_clear_blanks` (the "Clear blanks" button handler) → method + 1 test.** Pure leaf
   (closure-deps=[], 0 promotions): empties both blank lists (`_state["blank_px"]`, `_state["blank_ids"]`) while
   keeping `blank_seq` monotonic, then refreshes the overlay + count label. Only the `_state`→`self._state` seam;

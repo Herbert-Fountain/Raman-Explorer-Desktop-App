@@ -5987,6 +5987,12 @@ class TargetingWindow:
         self._log("Cleared blank spots.")
 
 
+    def _clear_all_landmarks(self):
+        self._state["landmarks"] = []
+        self._state["active_landmark"] = None
+        self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7421,14 +7427,9 @@ class TargetingWindow:
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _clear_all_landmarks():
-            _state["landmarks"] = []
-            _state["active_landmark"] = None
-            self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
-
         _btn_add_lm.clicked.connect(self._add_landmark)
         _btn_quick_corners.clicked.connect(self._quick_add_corners)
-        btn_reset_corners.clicked.connect(_clear_all_landmarks)
+        btn_reset_corners.clicked.connect(self._clear_all_landmarks)
         self._rebuild_landmark_table()
         self._update_corner_ui()
 

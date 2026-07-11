@@ -4731,3 +4731,31 @@ an overlay; the blank-target export is elsewhere) → body-identity + full suite
 - open() 1,728 (76.3% below audit). Next leaves: `_clear_all_landmarks` (yield 4.0), then the small
   promote-1/2 handlers (`_on_open_bf`, `_on_laser_obj_changed`, `_hrow`, `_ctl_lbl`, `_toggle_band_click`); then
   RETARGET the tooling to `napari_explorer.main()` (3,294 — the true remaining god-method). Unreviewed: B2.130.
+
+## 2026-07-11 — B2.131: `_clear_all_landmarks` (the "Reset corners" button handler) → method + 1 test
+
+**Landed:** the "Reset corners" click handler (3 L body), the exact twin of B2.130 `_clear_blanks` but for the
+landmark registration. A pure leaf per depgraph (`closure-deps=[]`, 0 promotions, yield 4.0). Empties
+`_state["landmarks"] = []` + clears `_state["active_landmark"] = None`, then
+`self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()`. Only the default
+`_state`→`self._state` seam. `[body-identity PROVED]`; 1 by-value call site rewired
+(`btn_reset_corners.clicked.connect(_clear_all_landmarks)` → `self._clear_all_landmarks`).
+
+**Tests:** 1 — `test_clear_all_landmarks_empties_the_registration_and_refreshes_the_fit`, seeded with DISTINCT
+values (a populated landmark dict + `active_landmark = 3`) so a wrong-key/reset mutation can't hide behind equal
+values. Asserts both lists cleared and all three refreshers called. 2 mutations proved RED (both restored
+byte-identical; anchors LINE-TARGETED past twins — the `active_landmark = None` clear appears 6× and the
+`rebuild;redraw;fit` triple 3× across the file): neutralize line 5992 (`active_landmark` clear) → the
+active-landmark assertion reddens; drop `_refresh_fit_accuracy()` from line 5993 → the fit-accuracy assertion
+reddens (leaving table+corners green — a distinct-assertion mutation).
+
+**Verification calibration:** no science computed / no WITec targets written here (this resets the landmark list +
+refreshes the display; the affine fit lives in the already-tested `_refresh_fit_accuracy`/fit sites it CALLS) →
+body-identity + full suite + full golden. Landmarks drive the stage↔pixel registration, so the fit-accuracy
+refresh is load-bearing (a stale accuracy readout after a reset would mislead the operator) — pinned by mutation B.
+open() 1,728→1,723 (−5); subscripts flat (392); MAX_FN_LINES unchanged. Suite 955→956; golden 31.
+
+**Risks / left open:**
+- open() 1,723 (76.3% below audit). Next: the small promote-1/2 handlers (`_on_open_bf`, `_on_laser_obj_changed`,
+  `_hrow`, `_ctl_lbl`, `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`); then RETARGET the tooling to
+  `napari_explorer.main()` (3,294). Unreviewed: B2.130, B2.131 — batch-review next (both trivial clear-handler leaves).
