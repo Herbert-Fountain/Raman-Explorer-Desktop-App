@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.126–B2.127 batch (`2578a56..HEAD`, review workflow) — CLEAN, no fixes.** Both
+  personas confirmed the two `_click_exclude` twins byte-identical to their closures (the `plot`→`self._plot` seam
+  is an IDENTITY — `plot = PlotWidget(); self._plot = plot` bind the same object), calling the CORRECT non-swapped
+  targets (`_place_or_remove_blank` for blank, `_handle_band_click` for band), forwarding exact (x, y) order (distinct
+  5.0/6.0 probes catch a transpose), ignoring double-clicks, and NOT cross-wired (the dispatcher predicates read
+  `blank_pick_mode`/`band_click_mode` correctly; a blank click can't run the band handler). Senior-dev's one
+  out-of-scope note (pre-existing across ALL handlers): the unit tests exercise the methods directly with a mock
+  self, not the dispatcher `.register()` wiring, so a hypothetical swap of two register lines wouldn't be
+  unit-caught — but the wiring is correct by inspection + the golden renders the panel. No action. Docs-only.
+  Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.127: `_click_band` (route a BF click to the band handler) → method + 2 tests. Click-dispatcher
   family COMPLETE.** Third twin of `_click_exclude`/`_click_blank`: ignores double-clicks; a single click maps to
   view coords and calls `_handle_band_click(x, y)` (B2.94, highlights the band). All-rewrites (`plot`→`self._plot`

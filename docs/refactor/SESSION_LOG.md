@@ -4617,3 +4617,30 @@ full golden. open() 1,756→1,750 (−6); subscripts flat; MAX_FN_LINES unchange
 - open() 1,750 (76.0% below audit — three-quarters-plus). Next: `_click_region_poly`/`_click_include_poly`
   (polygon draw handlers), `_on_open_bf`, `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to
   `napari_explorer.main()` (3,294). Unreviewed: B2.126, B2.127 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.126–B2.127 batch (`2578a56..HEAD`) — CLEAN
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree clean). senior-dev + data-scientist parallel,
+adversarial-verify gated. Both ZERO findings. Script `scratchpad/review_b126_b127_batch.mjs`; 2 agents, 0 errors,
+~128 s.
+
+**Both personas converge — NO defects.**
+- **Byte-identity & identity seam:** both methods are character-for-character identical to their closures apart
+  from `plot`→`self._plot`, which is a no-op — `plot = _pg_setup.PlotWidget(); self._plot = plot` (@6080-81) bind
+  the SAME object, so `mapSceneToView` resolves identically.
+- **Correct non-swapped targets:** `_click_blank`→`self._place_or_remove_blank`, `_click_band`→`self._handle_band_click`;
+  both targets exist (@4945, @5621) and agree on the (x, y) signature. Distinct 5.0/6.0 probes catch a transpose.
+- **No cross-wiring:** the dispatcher predicates read the right flags (`blank_pick_mode` @5820, `band_click_mode`
+  @6545); a blank click cannot run the band handler or place a blank at the wrong coord, and vice versa.
+- Double-clicks ignored before any action; both `.register(...)` entries rewired to bound methods; no dangling
+  closure refs; 4 tests mutation-verified RED by the reviewer.
+
+**Out-of-scope note (senior-dev, PRE-EXISTING across all handlers, NO action):** the unit tests exercise the
+methods DIRECTLY with a mock self, not the dispatcher `.register()` wiring — so a hypothetical swap of two
+`register(...)` lines wouldn't be unit-caught. The wiring is correct by inspection, and the golden renders the
+targeting panel. Not introduced by this diff; a whole-dispatcher integration test is a possible future hardening
+but out of scope for a body-identity conversion review.
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.126–B2.127 reviewed
+clean. Next: `_click_region_poly`/`_click_include_poly` (polygon draw handlers — richer bodies), `_on_open_bf`,
+`_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
