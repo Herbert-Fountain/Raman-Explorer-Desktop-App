@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The post-cell-edit resync + selection redraw became methods (B2.58)
+
+**Motivation / what.** Continuing the decomposition (top of the ranking): the two-closure cell-edit resync
+cluster was lifted out of `open()` into `TargetingWindow` methods, converted leaf-first — `_draw_cell_selection`
+(the display helper that outlines the currently-selected cell) and `_resync_after_cell_edit` (the orchestrator
+run after a manual segmentation edit: add / delete / redraw a cell).
+
+**Methodological note.** `_resync_after_cell_edit` is data-integrity-adjacent: after a manual cell edit it
+rebuilds `state["labels"]` from the current outlines (which pixels belong to which cell — this drives the FL
+readouts and the coverage tally), invalidates the sample-points cache, and re-runs `_recompute_spatial_gates`
+so the spatial gating stays consistent with the edited cell set. The conversion changes none of that: the
+label rebuild (`fl_channels.outlines_to_labels`, a tested primitive), the gate recompute (tested directly as
+of the previous entry), and the redraw/cache-invalidate calls are byte-for-byte unchanged; the only edits are
+`_state → self._state`, the already-lifted `outlines_to_labels` in-method import, and the promoted
+`_cell_sel_item` selection-outline plot item rewritten to its `self.` attribute.
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (5 call sites rewired total). `open()`
+dropped 2,919 → 2,885 lines; `_state[`/`art[` subscripts held at 422; the dangling-globals and self-attrs-exist
+guards pass. Full non-golden suite 809 passed; full GUI golden 31 passed. **Calibration:** the resync fires on
+a manual cell edit, which no golden scenario performs, so body-identity is the guarantee for the orchestration
+itself; its two science-relevant steps are covered independently — the label rebuild by
+`test_fl_channels`/`test_cell_geometry`, and the gate recompute by the composition tests added in the previous
+increment.
+
+---
+
 ## 2026-07-10 — Behavioural test for the spatial-gate composition (dual-review follow-up)
 
 **Motivation.** The dual review of the region-gate cluster found no shipping bug, but the data-scientist

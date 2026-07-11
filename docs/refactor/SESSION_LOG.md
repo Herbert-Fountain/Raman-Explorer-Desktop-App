@@ -2485,3 +2485,24 @@ vs HEADER; the `_commit_include_polygon` near-duplicate (next depgraph cluster ~
 
 **Next:** back to decomposition — depgraph top (`_place_or_remove_blank` 8.8 / `_click_landmark` 8.7 / the
 include-polygon trio 8.3). open() 2,919, still not the longest (main 3,292).
+
+## 2026-07-10 — B2.58: `_draw_cell_selection` + `_resync_after_cell_edit` (cell-edit resync) → methods
+
+**Landed:** the 2-closure cell-edit resync cluster (depgraph top, 11.0), leaf-first. `_draw_cell_selection`
+(display; promoted `_cell_sel_item`, used only there) + `_resync_after_cell_edit` (orchestrator: rebuild
+labels from outlines → invalidate cache → recompute gates → redraw). `_state` seam; `outlines_to_labels`
+already in-method. Both `[body-identity PROVED]`; 5 call sites rewired (3 leaf + 2 parent). open() 2,919→2,885;
+subscripts 422 (flat). Suite 809; golden 31.
+
+**Struggles / surprises:**
+- Clean. `_resync_after_cell_edit` is data-integrity-adjacent (rebuilds labels → FL readouts/coverage; reruns
+  gate recompute) but pure orchestration → body-identity; its two science steps are covered separately
+  (`outlines_to_labels` in test_fl_channels/test_cell_geometry; the gate recompute by the composition tests
+  from the last increment). Not golden-driven (cell edits aren't in the golden) — noted in notebook.
+
+**Risks / left open:**
+- open() 2,885, still not the longest (main 3,292). Next depgraph: `_commit_include_polygon` (11.0 — the
+  near-duplicate of the region commit the review flagged; my composition tests already cover its
+  outside_include gating), `_commit_cell_draw` (10.7), `_commit_nuc_draw` (10.0).
+- The cell-EDITING cluster (draw/redraw/delete cell + nucleus) is a broader family; when it completes a dual
+  review is due.

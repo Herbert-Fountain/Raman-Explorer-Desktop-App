@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.58: `_draw_cell_selection` + `_resync_after_cell_edit` (cell-edit resync) → methods.**
+  Depgraph-top 2-closure cluster, leaf-first. Display helper + the post-edit orchestrator (rebuild labels →
+  invalidate cache → recompute gates → redraw). Promoted `_cell_sel_item`; `_state` seam. Both `[body-identity
+  PROVED]`; 5 call sites rewired. Data-integrity-adjacent but pure orchestration (its science steps —
+  outlines_to_labels + the gate recompute — are separately tested). open() 2,919→2,885; subscripts 422 (flat).
+  Suite 809; golden 31.
+
 - 2026-07-10 — **Region-review finding FIXED: `_recompute_spatial_gates` composition now tested.** The dual
   review's one real finding — the per-cell exclude composition (which decides the excluded set → acquisition
   + analysis) had no direct test, and a comment falsely claimed it was "separately tested." Added 2

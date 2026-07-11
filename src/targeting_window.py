@@ -4690,6 +4690,43 @@ class TargetingWindow:
              f"{_n} cell(s) excluded total.")
 
 
+    def _draw_cell_selection(self):
+        _sel = self._state.get("cell_edit_selected")
+        _tgt = next((c for c in (self._state.get("mosaic_cells") or [])
+                     if int(c.get("id", -1)) == _sel), None)
+        _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        if _tgt and _tgt.get("outline"):
+            _p = _tgt["outline"]
+            self._cell_sel_item.setData(
+                [q[0] / _fac for q in _p] + [_p[0][0] / _fac],
+                [q[1] / _fac for q in _p] + [_p[0][1] / _fac])
+        else:
+            self._cell_sel_item.setData([], [])
+
+
+    def _resync_after_cell_edit(self):
+        try:
+            from fl_channels import outlines_to_labels as _o2l
+            if self._state.get("bf_img") is not None:
+                self._state["labels"] = _o2l(self._state.get("mosaic_cells") or [],
+                                        self._state["bf_img"].shape[:2])
+        except Exception as _re:
+            _logger.warning(f"[cell-edit] labels rebuild skipped: {_re}")
+        try:
+            self._invalidate_sample_pts_cache()
+        except Exception:
+            _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
+        self._state["acquired_points_disp"] = None
+        self._recompute_spatial_gates()
+        self._show_mosaic_cells()
+        self._draw_cell_selection()
+        self._apply_layer_display()
+        try:
+            self._rerender_coverage()
+        except Exception:
+            _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -4977,6 +5014,7 @@ class TargetingWindow:
             pen=_pg_setup.mkPen((255, 255, 255), width=3))
         _cell_sel_item.setZValue(9)
         plot.addItem(_cell_sel_item)
+        self._cell_sel_item = _cell_sel_item   # Phase-B: read by _draw_cell_selection method
         # Excluded cells (artifacts the user clicked to remove) render PURPLE —
         # dot + outline — so they're clearly marked and reversible; they are
         # omitted from the WITec point list. Same z-levels as the included items.
@@ -7161,45 +7199,10 @@ class TargetingWindow:
         # --- Manual cell editing (sub-project B) ------------------------------
         import cell_edit as _ce
 
-        def _draw_cell_selection():
-            _sel = _state.get("cell_edit_selected")
-            _tgt = next((c for c in (_state.get("mosaic_cells") or [])
-                         if int(c.get("id", -1)) == _sel), None)
-            _fac = (_state.get("stitch") or {}).get("overview_factor", 1) or 1
-            if _tgt and _tgt.get("outline"):
-                _p = _tgt["outline"]
-                _cell_sel_item.setData(
-                    [q[0] / _fac for q in _p] + [_p[0][0] / _fac],
-                    [q[1] / _fac for q in _p] + [_p[0][1] / _fac])
-            else:
-                _cell_sel_item.setData([], [])
-
-        def _resync_after_cell_edit():
-            try:
-                from fl_channels import outlines_to_labels as _o2l
-                if _state.get("bf_img") is not None:
-                    _state["labels"] = _o2l(_state.get("mosaic_cells") or [],
-                                            _state["bf_img"].shape[:2])
-            except Exception as _re:
-                _logger.warning(f"[cell-edit] labels rebuild skipped: {_re}")
-            try:
-                self._invalidate_sample_pts_cache()
-            except Exception:
-                _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
-            _state["acquired_points_disp"] = None
-            self._recompute_spatial_gates()
-            self._show_mosaic_cells()
-            _draw_cell_selection()
-            self._apply_layer_display()
-            try:
-                self._rerender_coverage()
-            except Exception:
-                _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
-
         def _select_cell_at(x, y):
             _c = self._pick_cell(x, y)
             _state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
-            _draw_cell_selection()
+            self._draw_cell_selection()
             if _c:
                 self._log(f"Selected cell {_c['id']} "
                      f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
@@ -7236,7 +7239,7 @@ class TargetingWindow:
                 _state["cell_edit_selected"] = _nc["id"]
                 self._log(f"Added manual cell {_nc['id']} "
                      f"({len(_cells)} cells total).")
-            _resync_after_cell_edit()
+            self._resync_after_cell_edit()
 
         def _start_cell_draw(purpose):
             if purpose == "redraw" and _state.get("cell_edit_selected") is None:
@@ -7258,7 +7261,7 @@ class TargetingWindow:
                 return
             _cells.remove(_tgt)
             _state["cell_edit_selected"] = None
-            _resync_after_cell_edit()
+            self._resync_after_cell_edit()
             self._log(f"Deleted cell {_sel}.")
 
         # --- Manual nucleus editing (sub-project C part 2) --------------------
@@ -7428,7 +7431,7 @@ class TargetingWindow:
                 _state["cell_edit_selected"] = None
                 _region_inprog["verts"] = []
                 self._redraw_region_inprog()
-                _draw_cell_selection()
+                self._draw_cell_selection()
         chk_cell_edit.toggled.connect(_toggle_cell_edit)
         _ld_l.addWidget(chk_cell_edit)
 
