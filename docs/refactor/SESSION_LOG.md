@@ -4132,3 +4132,30 @@ golden. open() 1,878→1,870 (−8); subscripts flat; MAX_FN_LINES unchanged. Su
 **Risks / left open:**
 - open() 1,870 (74.3% below audit). Remaining mode toggles: `_toggle_nuc_edit`, `_toggle_cell_edit` (may have more
   siblings — nuc/cell-edit are in the wider click-mode family); then `_acq_make_table`. Unreviewed: B2.112, B2.113.
+
+## 2026-07-11 — B2.114: `_toggle_nuc_edit` (enter/leave nucleus-edit mode) → method + 2 tests
+
+**Landed:** the nucleus-edit mode toggle (15 L) — a WIDER-FAMILY edit mode. ON sets
+`_state["nucleus_edit_mode"] = bool(on)` and unchecks ALL 5 conflicting modes (the 4 seg-modes exclude/region/
+include/blank PLUS `chk_cell_edit`) via a `for _m in (...)` loop wrapped in `try/except` that logs failures through
+the `_logger` module global. OFF tears down the edit state: `nuc_draw_active=False`, `nucleus_sel_mask=None`,
+`_region_inprog["verts"]=[]`, `_redraw_region_inprog()`, `_draw_nuc_selection()`. **PURE REWRITE** — all 6 depgraph
+"promotions" (`_region_inprog` + the 5 checkboxes, incl. `chk_cell_edit` promoted back in B2.100) are already
+attrs, 0 new promotions; the `_logger` module global is correctly NOT rewritten (convert_closure rewrites only the
+listed names; `_logger` isn't a closure free var). `[body-identity PROVED]`; 1 call site rewired
+(`chk_nuc_edit.toggled.connect`). Confirms the earlier review's "wider-family edit modes DO uncheck the seg-modes"
+observation.
+
+**Tests:** 2 — ON (flag + unchecks the exclude sibling AND `chk_cell_edit`, the wider-family one) and OFF (the full
+teardown: nucleus_edit_mode/nuc_draw_active False, nucleus_sel_mask None, buffer reset, both redraws, siblings
+untouched). 2 mutations proved: inverting `if on` makes OFF uncheck-siblings instead of tearing down → the OFF test
+reddens; dropping `self._state["nucleus_sel_mask"]=None` → the OFF sel-mask assert reddens.
+
+**Verification calibration:** deterministic mode flag + mutual-exclusion + edit-state teardown, no file write / no
+science → body-identity + full suite + full golden. open() 1,870→1,855 (−15); subscripts flat; MAX_FN_LINES
+unchanged. Suite 927→929; golden 31.
+
+**Risks / left open:**
+- open() 1,855 (74.5% below audit). Last mode toggle: `_toggle_cell_edit` (twin of this for cells); then
+  `_acq_make_table`, then the remaining open() leaves, then RETARGET to `napari_explorer.main()` (3,294).
+  Unreviewed: B2.112, B2.113, B2.114 — batch-review next.

@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.114: `_toggle_nuc_edit` (enter/leave nucleus-edit mode) → method + 2 tests.** A wider-family EDIT
+  mode: ON sets `_state["nucleus_edit_mode"]` and unchecks ALL 5 conflicting modes (the 4 seg-modes + `chk_cell_edit`)
+  via a `for` loop with a try/except that logs via the `_logger` module global; OFF tears down the edit state
+  (`nuc_draw_active=False`, `nucleus_sel_mask=None`, resets the polygon buffer, redraws region + nucleus-selection).
+  Pure rewrite — all 6 depgraph "promotions" (`_region_inprog` + 5 checkboxes incl. `chk_cell_edit` from B2.100)
+  are already attrs, 0 promotions; `_logger` (module global) correctly NOT rewritten. `[body-identity PROVED]`; 1
+  call site rewired (`chk_nuc_edit.toggled.connect`). 2 tests (ON clears all edit siblings incl. cell_edit; OFF
+  teardown), 2 mutations proved (invert `if on` → OFF test reddens; drop `nucleus_sel_mask=None` → OFF sel-mask
+  assert reddens). open() 1,870→1,855 (−15); subscripts flat. Suite 927→929; golden 31.
+
 - 2026-07-11 — **B2.113: `_toggle_blank_mode` (enter/leave place-blank click-mode) → method + 2 tests.** Twin of
   `_toggle_exclude_mode` (no polygon → no OFF buffer reset). ON sets `_state["blank_pick_mode"]` + unchecks the
   exclude/region/include siblings; OFF just clears the flag. Pure rewrite (all 3 sibling checkboxes already attrs),

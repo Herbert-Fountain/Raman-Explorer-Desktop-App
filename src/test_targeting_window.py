@@ -1849,6 +1849,36 @@ def test_toggle_blank_mode_off_clears_flag_without_touching_siblings(_app):
     assert not ns._chk_exclude_mode.setChecked.called, "turning blank mode OFF must not touch the sibling modes"
 
 
+# --- _toggle_nuc_edit: enter/leave nucleus-edit mode (B2.114) -----------------------------------------
+#
+# A wider-family EDIT mode: ON sets _state["nucleus_edit_mode"] and unchecks ALL conflicting modes (the 4 seg-modes
+# PLUS chk_cell_edit). OFF tears down the edit state: nuc_draw_active=False, nucleus_sel_mask=None, resets the
+# polygon buffer, and redraws the region + nucleus-selection overlays. Pins the ON mutual-exclusion + the OFF teardown.
+
+def test_toggle_nuc_edit_on_sets_flag_and_clears_all_edit_siblings(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._toggle_nuc_edit(ns, True)
+    assert ns._state["nucleus_edit_mode"] is True
+    ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
+    ns._chk_cell_edit.setChecked.assert_called_once_with(False)   # the wider-family (edit) sibling
+
+
+def test_toggle_nuc_edit_off_tears_down_the_edit_state(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"nuc_draw_active": True, "nucleus_sel_mask": "M"}
+    ns._region_inprog = {"verts": [[1.0, 2.0]]}
+    targeting_window.TargetingWindow._toggle_nuc_edit(ns, False)
+    assert ns._state["nucleus_edit_mode"] is False
+    assert ns._state["nuc_draw_active"] is False, "OFF cancels any in-progress nucleus draw"
+    assert ns._state["nucleus_sel_mask"] is None, "OFF clears the selected-nucleus mask"
+    assert ns._region_inprog["verts"] == []
+    assert ns._redraw_region_inprog.called and ns._draw_nuc_selection.called
+    assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

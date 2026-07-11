@@ -5825,6 +5825,22 @@ class TargetingWindow:
             self._log("Place-blank ON — click empty spots to drop background "
                  "points (orange squares); click a square to remove it.")
 
+    def _toggle_nuc_edit(self, on):
+        self._state["nucleus_edit_mode"] = bool(on)
+        if on:
+            for _m in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,
+                       self._chk_blank_mode, self._chk_cell_edit):
+                try:
+                    _m.setChecked(False)
+                except Exception:
+                    _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
+        else:
+            self._state["nuc_draw_active"] = False
+            self._state["nucleus_sel_mask"] = None
+            self._region_inprog["verts"] = []
+            self._redraw_region_inprog()
+            self._draw_nuc_selection()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7650,22 +7666,7 @@ class TargetingWindow:
             "Redraw or Delete. Draw new adds a nucleus (cyan = hand-drawn). A "
             "single click never deletes.")
 
-        def _toggle_nuc_edit(on):
-            _state["nucleus_edit_mode"] = bool(on)
-            if on:
-                for _m in (chk_exclude_mode, chk_region_mode, chk_include_mode,
-                           chk_blank_mode, chk_cell_edit):
-                    try:
-                        _m.setChecked(False)
-                    except Exception:
-                        _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
-            else:
-                _state["nuc_draw_active"] = False
-                _state["nucleus_sel_mask"] = None
-                _region_inprog["verts"] = []
-                self._redraw_region_inprog()
-                self._draw_nuc_selection()
-        chk_nuc_edit.toggled.connect(_toggle_nuc_edit)
+        chk_nuc_edit.toggled.connect(self._toggle_nuc_edit)
         _ld_l.addWidget(chk_nuc_edit)
 
         _nuc_btn_row = QWidget(); _nbh = QHBoxLayout(_nuc_btn_row)
