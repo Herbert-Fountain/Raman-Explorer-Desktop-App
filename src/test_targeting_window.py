@@ -588,3 +588,47 @@ def test_resync_after_nuc_edit_skips_overlay_when_no_mask(_app):
     targeting_window.TargetingWindow._resync_after_nuc_edit(ns)
     assert not ns._show_nucleus_overlay.called, "no overlay when there is no nucleus mask"
     assert ns._draw_nuc_selection.called, "the selection is still redrawn"
+
+
+# --- _place_or_remove_blank: manual blank-spot placement (B2.65) --------------------------------------
+#
+# Blanks are background-reference spots the operator places by clicking empty areas; they become WITEc
+# acquisition targets (exported alongside the cell point list). This handler places one on an empty spot
+# (rejected on a cell, capped at the Blanks count) or removes one when clicking near an existing blank.
+# The id bookkeeping lives in the tested `blank_ids` module; these pin THIS handler's own decision logic.
+
+def _blank_self(state, on_cell=False, cap=10):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    ns._point_on_cell = lambda x, y: on_cell
+    ns._blank_spin.value = lambda: cap
+    # _plot.viewPixelSize is a MagicMock -> float() raises -> the handler falls back to vps=1.0 (thr=12px).
+    return ns
+
+
+def test_place_blank_on_empty_spot_appends_a_target(_app):
+    ns = _blank_self({}, on_cell=False, cap=10)
+    targeting_window.TargetingWindow._place_or_remove_blank(ns, 100.0, 200.0)
+    assert ns._state["blank_px"] == [(100.0, 200.0)], "an empty-spot click must place a blank target"
+    assert len(ns._state["blank_ids"]) == 1, "the placed blank must get an id"
+    assert ns._refresh_blank_overlay.called and ns._update_blank_count_label.called
+
+
+def test_place_blank_rejected_on_a_cell(_app):
+    ns = _blank_self({}, on_cell=True, cap=10)
+    targeting_window.TargetingWindow._place_or_remove_blank(ns, 100.0, 200.0)
+    assert ns._state["blank_px"] == [], "a click on a cell must NOT place a blank (background only)"
+
+
+def test_place_blank_rejected_at_the_cap(_app):
+    ns = _blank_self({"blank_px": [(1.0, 1.0), (2.0, 2.0)]}, on_cell=False, cap=2)
+    targeting_window.TargetingWindow._place_or_remove_blank(ns, 500.0, 500.0)   # far from the two existing
+    assert len(ns._state["blank_px"]) == 2, "at the Blanks cap, no further blank is placed"
+
+
+def test_click_near_existing_blank_removes_it(_app):
+    ns = _blank_self({"blank_px": [(100.0, 200.0)], "blank_ids": [5], "blank_seq": 1}, on_cell=False, cap=10)
+    targeting_window.TargetingWindow._place_or_remove_blank(ns, 105.0, 203.0)   # within the 12px tolerance
+    assert ns._state["blank_px"] == [], "clicking near an existing blank must remove it"
+    assert ns._state["blank_ids"] == [], "the removed blank's id must drop too"

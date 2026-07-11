@@ -2682,3 +2682,21 @@ golden-rendered).
 **Risks / left open:**
 - open() 2,715, still not the longest (main 3,292). Next depgraph: `_place_or_remove_blank` (8.8),
   `_click_landmark` (8.7), `_auto_pick_blanks` (7.2), `_mk_color_btn` (6.7 — likely another UI factory).
+
+## 2026-07-10 — B2.65: `_place_or_remove_blank` + `_update_blank_count_label` → methods + 4 tests
+
+**Landed:** depgraph-top 2-closure cluster (blank-spot placement), leaf-first. Blanks = background-reference
+ACQUISITION targets (exported with the cell point list). Promoted `lbl_blank_count`; `plot`/`blank_spin`
+rewrites (already promoted); `_state` seam; `blank_ids` already in-method. Both `[body-identity PROVED]`; 7
+call sites rewired (6 leaf + 1 parent). Added 4 mutation-proved behavioural tests using the real `blank_ids`:
+place-on-empty appends+ids, reject-on-cell, reject-at-cap, click-near-removes. open() 2,715→2,670; subscripts
+422 (flat). Suite 822→826; golden 31.
+
+**Struggles / surprises:**
+- `_plot.viewPixelSize` under a MagicMock self: `float(MagicMock)` raises → the handler's own `except` falls
+  back to vps=1.0 (thr=12px), which is deterministic → the remove test can rely on a fixed 12px tolerance.
+
+**Risks / left open:**
+- open() 2,670, still not the longest (main 3,292). Next depgraph: `_click_landmark` (8.7 — landmark
+  registration, science-relevant: stage-coord calibration), `_auto_pick_blanks` (7.2), `_mk_color_btn` (6.7).
+- A dual review of the acquisition-input handlers (blanks/landmarks) will be due when that group completes.

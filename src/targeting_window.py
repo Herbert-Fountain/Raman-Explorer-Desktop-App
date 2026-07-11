@@ -4911,6 +4911,54 @@ class TargetingWindow:
         return sld
 
 
+    def _update_blank_count_label(self):
+        try:
+            n = int(self._blank_spin.value())
+        except Exception:
+            n = 0
+        self._lbl_blank_count.setText(
+            f"blanks: {len(self._state.get('blank_px') or [])} / {n}")
+
+
+    def _place_or_remove_blank(self, x, y):
+        """Click an empty spot -> place a blank (rejected on a cell, capped at
+        the Blanks count); click near an existing blank -> remove it."""
+        bpx = self._state.setdefault("blank_px", [])
+        try:
+            vps = float(self._plot.plotItem.vb.viewPixelSize()[0])
+        except Exception:
+            vps = 1.0
+        thr = max(8.0, 12.0 * vps)               # zoom-aware click tolerance
+        for i, (bx, by) in enumerate(bpx):
+            if (bx - x) ** 2 + (by - y) ** 2 <= thr * thr:
+                bpx.pop(i)
+                import blank_ids as _bid
+                self._state["blank_ids"] = _bid.remove_at(
+                    self._state.get("blank_ids") or [], i)   # survivors keep their id
+                self._refresh_blank_overlay(); self._update_blank_count_label()
+                self._log(f"Blank removed ({len(bpx)} left).")
+                return
+        if self._point_on_cell(x, y):
+            self._log("That spot is on a cell — pick an empty background area.",
+                 color="orange")
+            return
+        try:
+            n_target = int(self._blank_spin.value())
+        except Exception:
+            n_target = 0
+        if n_target and len(bpx) >= n_target:
+            self._log(f"Already placed {n_target} blanks (the Blanks count). "
+                 f"Remove one or raise Blanks to place more.", color="orange")
+            return
+        bpx.append((float(x), float(y)))
+        import blank_ids as _bid
+        _nids, _nseq = _bid.add_one(self._state.get("blank_ids") or [],
+                                    int(self._state.get("blank_seq", 0)))
+        self._state["blank_ids"] = _nids; self._state["blank_seq"] = _nseq
+        self._refresh_blank_overlay(); self._update_blank_count_label()
+        self._log(f"Blank {len(bpx)}/{n_target} placed.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6413,6 +6461,7 @@ class TargetingWindow:
         _blank_btn_h.addWidget(btn_clear_blanks)
         grp_seg_layout.addWidget(_blank_btn_row)
         lbl_blank_count = QLabel("blanks: 0 / 10")
+        self._lbl_blank_count = lbl_blank_count   # Phase-B: read by _update_blank_count_label method
         lbl_blank_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_blank_count)
         lbl_seg_count = QLabel("(not segmented yet)")
@@ -6920,7 +6969,7 @@ class TargetingWindow:
             if event.double():
                 return
             _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            _place_or_remove_blank(float(_vp.x()), float(_vp.y()))
+            self._place_or_remove_blank(float(_vp.x()), float(_vp.y()))
 
         def _click_band(event):
             if event.double():
@@ -7187,52 +7236,6 @@ class TargetingWindow:
                     _logger.warning("blank roi polygon rasterization failed, fell back to whole image", exc_info=True)
             return _np.ones(shape, dtype=bool)
 
-        def _update_blank_count_label():
-            try:
-                n = int(blank_spin.value())
-            except Exception:
-                n = 0
-            lbl_blank_count.setText(
-                f"blanks: {len(_state.get('blank_px') or [])} / {n}")
-
-        def _place_or_remove_blank(x, y):
-            """Click an empty spot -> place a blank (rejected on a cell, capped at
-            the Blanks count); click near an existing blank -> remove it."""
-            bpx = _state.setdefault("blank_px", [])
-            try:
-                vps = float(plot.plotItem.vb.viewPixelSize()[0])
-            except Exception:
-                vps = 1.0
-            thr = max(8.0, 12.0 * vps)               # zoom-aware click tolerance
-            for i, (bx, by) in enumerate(bpx):
-                if (bx - x) ** 2 + (by - y) ** 2 <= thr * thr:
-                    bpx.pop(i)
-                    import blank_ids as _bid
-                    _state["blank_ids"] = _bid.remove_at(
-                        _state.get("blank_ids") or [], i)   # survivors keep their id
-                    self._refresh_blank_overlay(); _update_blank_count_label()
-                    self._log(f"Blank removed ({len(bpx)} left).")
-                    return
-            if self._point_on_cell(x, y):
-                self._log("That spot is on a cell — pick an empty background area.",
-                     color="orange")
-                return
-            try:
-                n_target = int(blank_spin.value())
-            except Exception:
-                n_target = 0
-            if n_target and len(bpx) >= n_target:
-                self._log(f"Already placed {n_target} blanks (the Blanks count). "
-                     f"Remove one or raise Blanks to place more.", color="orange")
-                return
-            bpx.append((float(x), float(y)))
-            import blank_ids as _bid
-            _nids, _nseq = _bid.add_one(_state.get("blank_ids") or [],
-                                        int(_state.get("blank_seq", 0)))
-            _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
-            self._refresh_blank_overlay(); _update_blank_count_label()
-            self._log(f"Blank {len(bpx)}/{n_target} placed.")
-
         def _auto_pick_blanks():
             labels = self._ensure_blank_labels()
             if labels is None:
@@ -7252,19 +7255,19 @@ class TargetingWindow:
             _nids, _nseq = _bid.assign_fresh(len(_state["blank_px"]),
                                              int(_state.get("blank_seq", 0)))
             _state["blank_ids"] = _nids; _state["blank_seq"] = _nseq
-            self._refresh_blank_overlay(); _update_blank_count_label()
+            self._refresh_blank_overlay(); self._update_blank_count_label()
             self._log(f"Auto-picked {len(bpx)} blank spot(s).")
 
         def _clear_blanks():
             _state["blank_px"] = []
             _state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
-            self._refresh_blank_overlay(); _update_blank_count_label()
+            self._refresh_blank_overlay(); self._update_blank_count_label()
             self._log("Cleared blank spots.")
 
         btn_auto_blanks.clicked.connect(_auto_pick_blanks)
         btn_clear_blanks.clicked.connect(_clear_blanks)
-        blank_spin.valueChanged.connect(lambda _=None: _update_blank_count_label())
-        _update_blank_count_label()
+        blank_spin.valueChanged.connect(lambda _=None: self._update_blank_count_label())
+        self._update_blank_count_label()
 
         _targeting_shared["export_targets"] = self._export_gated_targets
 

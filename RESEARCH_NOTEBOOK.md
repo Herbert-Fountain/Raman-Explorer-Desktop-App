@@ -13,6 +13,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The manual blank-spot placement became a method + gained tests (B2.65)
+
+**Motivation / what.** Continuing the decomposition, the two-closure blank-placement cluster was lifted out of
+`open()` into `TargetingWindow` methods (leaf-first): `_update_blank_count_label` (the "blanks: N / target"
+readout) and `_place_or_remove_blank` (the click handler that places or removes a blank background-reference
+spot).
+
+**Methodological note (acquisition targets).** Blanks are the background/reference measurement points the
+operator places by clicking empty areas of the mosaic; they are exported alongside the cell point list as
+WITEc acquisition targets, so which blanks exist and how many changes what the instrument collects. The
+conversion changes none of that: the id bookkeeping lives in the separately-tested `blank_ids` module, and the
+handler's decision logic — remove when clicking near an existing blank (a zoom-aware pixel tolerance), reject a
+click that lands on a cell, cap the count at the "Blanks" spinbox value, otherwise place — is byte-for-byte
+unchanged. The only edits are `_state → self._state`, the `plot` / `blank_spin` widgets rewritten to their
+already-promoted `self.` attributes, the newly-promoted `lbl_blank_count` label, and the `blank_ids` module
+kept as its in-method import.
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (7 call sites rewired total). Since a blank
+is placed by a canvas click that no golden performs, I added four behavioural tests of the handler's own logic:
+an empty-spot click appends a blank (with an id) and refreshes the count; a click on a cell places nothing; a
+click at the Blanks cap places nothing; and a click near an existing blank removes it and drops its id. All
+were mutation-proved (breaking the cap guard reddens the cap test; breaking the on-cell reject reddens the
+on-cell test). `open()` dropped 2,715 → 2,670 lines; `_state[`/`art[` subscripts held at 422; dangling-globals
+and self-attrs-exist guards pass. Full non-golden suite 826 passed; full GUI golden 31 passed.
+
+---
+
 ## 2026-07-10 — Behavioural guards for the post-edit resync orchestrators (dual-review MINOR fix)
 
 **Motivation.** The dual review of the cell/nucleus-edit family noted that the two orchestrators run after every

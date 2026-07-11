@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.65: `_place_or_remove_blank` + `_update_blank_count_label` (blank-spot placement) →
+  methods + 4 tests.** Blanks = background-reference acquisition targets. Leaf-first; promoted `lbl_blank_count`;
+  `plot`/`blank_spin` rewrites. Both `[body-identity PROVED]`; 7 call sites rewired. 4 mutation-proved
+  behavioural tests (place/reject-on-cell/reject-at-cap/remove) using the real `blank_ids`. open() 2,715→2,670;
+  subscripts 422 (flat). Suite 822→826; golden 31.
+
 - 2026-07-10 — **B2.64: `_mk_slider` (layer-display slider factory) → method.** UI factory (QSlider + nested
   resync/changed closures reading/writing `_state["layer_display"]`). Display-only. `_state` seam +
   `_ld_resyncers` rewrite (already promoted). `[body-identity PROVED]`; 8 call sites rewired. open()
