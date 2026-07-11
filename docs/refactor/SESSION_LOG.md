@@ -3588,3 +3588,28 @@ findings, so the verify stage had nothing to check. Script:
 cluster is CLOSED and reviewed. Next: the small open() leaves (`_start_nuc_draw`, `_on_plot_mouse_clicked`,
 `_on_toggle_test_defaults`, `_click_nucleus_edit`, `_acq_make_table`, `_toggle_include_mode`, …), then RETARGET to
 `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.98: `_clear_include_polys` (reset the include-region spatial gates) → method + 1 test
+
+**Landed:** the "Clear include regions" button handler (10 L, depgraph top yield/cost 5.0). Empties
+`_state["include_polys"]` and the in-progress polygon buffer, recomputes the spatial gates (all cells back in
+scope, minus exclusions), redraws the three overlays, and writes an `include_region_cleared` row to the region
+audit log. Two REWRITES (`_state`→`self._state`, `_region_inprog`→`self._region_inprog` — already an attr, same
+mutate-in-place dict); 0 new promotions; every other callee already `self.`-qualified. `[body-identity PROVED]`;
+1 by-value call site rewired (`btn_clear_includes.clicked.connect(self._clear_include_polys)`).
+
+**Data-integrity note:** clearing include gates changes which cells are in acquisition scope (via
+`_recompute_spatial_gates`, itself already composition-tested). Pinned with a behavioural test asserting the
+`include_polys` clear, the in-progress-buffer reset, the recompute call, and the audit-log row. 2 mutations
+proved: neutralizing the `include_polys` clear reddens the clear assert; dropping `_recompute_spatial_gates()`
+reddens the recompute assert. The clear line `self._state["include_polys"] = []` has a TWIN at line 5289 (another
+handler) → the mutation was LINE-TARGETED at 5662, not string-matched (else it would have hit two sites).
+
+**Verification calibration:** deterministic, mutates gate STATE but writes no file / computes no science →
+body-identity + full suite + full golden (no worktree byte-proof; that's only for WITec-target/file writers).
+open() 2,020→2,009 (−11); subscripts flat; MAX_FN_LINES unchanged (main() longest). Suite 898→899; golden 31.
+
+**Risks / left open:**
+- open() 2,009 (72.4% below audit). Next depgraph leaves: `_start_nuc_draw`, `_on_plot_mouse_clicked`,
+  `_on_toggle_test_defaults`, `_click_nucleus_edit`, `_start_cell_draw`, `_acq_make_table`, the mode toggles.
+  Unreviewed since the cluster review: B2.98.

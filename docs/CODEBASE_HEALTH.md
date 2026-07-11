@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.98: `_clear_include_polys` (reset the include-region spatial gates) → method + 1 test.** The
+  "Clear include regions" button handler (depgraph top, yield/cost 5.0). Empties `_state["include_polys"]` and the
+  in-progress poly buffer, recomputes the spatial gates (all cells back in scope minus exclusions), redraws, and
+  writes an `include_region_cleared` audit-log row. Rewrites `_state`→`self._state`, `_region_inprog`→
+  `self._region_inprog` (already an attr — rewrite, not a promotion); 0 new promotions. `[body-identity PROVED]`;
+  1 by-value call site rewired (`btn_clear_includes.clicked.connect`). Data-integrity relevant (changes acquisition
+  scope) → 1 test, 2 mutations proved (neutralize the `include_polys` clear → reddens; drop
+  `_recompute_spatial_gates()` → reddens); the clear line has a twin @5289 so the mutation was line-targeted (5662).
+  open() 2,020→2,009 (−11); subscripts flat. Suite 898→899; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the `_click_cell_edit` cluster (B2.96 + B2.97, `bb0ff56..HEAD`) — CLEAN, no fixes.**
   Ran as a review WORKFLOW: two personas (senior-dev + data-scientist) in parallel, each with an adversarial-verify
   stage gated behind any finding. Both returned ZERO findings, so nothing to refute. Independently confirmed: all

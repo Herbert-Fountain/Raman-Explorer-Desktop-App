@@ -1623,6 +1623,24 @@ def test_click_cell_edit_appends_a_vertex_on_single_click_while_drawing(_app):
     assert not ns._commit_cell_draw.called and not ns._select_cell_at.called
 
 
+# --- _clear_include_polys: reset the include-region spatial gates (B2.98) -----------------------------
+#
+# The "Clear include regions" button handler. Empties _state["include_polys"] and the in-progress poly buffer,
+# then recomputes the spatial gates (all cells back in scope, minus exclusions) + redraws + writes an audit-log
+# row. Data-integrity relevant (it changes which cells are in acquisition scope) -> pin the clear + the recompute.
+
+def test_clear_include_polys_resets_the_include_gates(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"include_polys": [[[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]}   # a non-empty include region
+    ns._region_inprog = {"verts": [[2.0, 2.0]]}                             # a half-drawn polygon
+    targeting_window.TargetingWindow._clear_include_polys(ns)
+    assert ns._state["include_polys"] == [], "the include-region polygons are cleared"
+    assert ns._region_inprog["verts"] == [], "the in-progress polygon buffer is reset"
+    assert ns._recompute_spatial_gates.called, "spatial gates are recomputed so all cells return to scope"
+    ns._append_region_log.assert_called_once_with("include_region_cleared", None)
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW

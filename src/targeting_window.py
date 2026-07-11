@@ -5658,6 +5658,18 @@ class TargetingWindow:
             self._select_cell_at(_cxe, _cye)
 
 
+    def _clear_include_polys(self):
+        self._state["include_polys"] = []
+        self._recompute_spatial_gates()
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._redraw_include_polys()
+        self._show_mosaic_cells()
+        self._append_region_log("include_region_cleared", None)
+        self._log("Cleared include-region polygons; all cells back in scope "
+             "(minus exclusions).")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7361,18 +7373,7 @@ class TargetingWindow:
         btn_clear_regions.clicked.connect(_clear_region_polys)
 
         # ---- Include ("keep only these areas") polygons -----------------------
-        def _clear_include_polys():
-            _state["include_polys"] = []
-            self._recompute_spatial_gates()
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            self._redraw_include_polys()
-            self._show_mosaic_cells()
-            self._append_region_log("include_region_cleared", None)
-            self._log("Cleared include-region polygons; all cells back in scope "
-                 "(minus exclusions).")
-
-        btn_clear_includes.clicked.connect(_clear_include_polys)
+        btn_clear_includes.clicked.connect(self._clear_include_polys)
 
         btn_segment_mosaic.clicked.connect(self._on_segment_mosaic)
 
