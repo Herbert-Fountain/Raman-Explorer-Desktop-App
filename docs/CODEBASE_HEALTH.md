@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.64–B2.70 cluster (`6d85eb8..HEAD`, two independent subagent personas).**
+  Both agree the 7 conversions are body-identical + safe and `status_from_mask`/the gui-capture hash fix are
+  correct (data-sci re-ran the pure suite + confirmed the golden re-bless touched only the object-array line).
+  One real finding, both surfaced (dev sub-threshold, data-sci MAJOR + reproduced): the `d88582f` nucleus-status
+  fix closes the annotate→exclude order but NOT the reverse — `_recompute_spatial_gates` keeps `no_nucleus`
+  exclusions sticky even after a hand-drawn nucleus flips the cell's status, so an exclude→annotate cell stays
+  dropped from acquisition + analysis. FLAGGED to Herb (task_68617e91) rather than auto-fixed: it changes
+  acquisition membership (SCIENTIFIC-BEHAVIOUR — Herb confirms semantics first, per the twin task_365e4cfd) and
+  the personas disagreed on severity. NIT (deferred): gui_capture object-array `default=str` would truncate a
+  hypothetical nested-ndarray element (unexercised test-infra). Full synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.70: `_on_delete_nucleus` (delete the selected nucleus component) → method + 2 tests.**
   Erases `nucleus_sel_mask` from both `nucleus_mask` and the manual store, clears the selection, then
   `_resync_after_nuc_edit()` (which recomputes `nucleus_cell_status`). `_state` seam + `_np` in-method.

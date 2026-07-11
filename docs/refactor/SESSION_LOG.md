@@ -2830,3 +2830,47 @@ golden 31. **This completes the nucleus-edit family** (draw B2.61–63, select B
   (6.7), then the landmark cluster (`_add_landmark`/`_place_landmark_row`/`_lm_num` + table builder remain).
 - **Dual review now due** — the acquisition-input (blanks B2.65–66, landmark B2.67) + nucleus-select/delete
   (B2.68, B2.70) + band-batch (B2.69) increments form a natural cluster boundary since the B2.58–63 review.
+
+## 2026-07-11 — DUAL REVIEW of the B2.64–B2.70 cluster (range `6d85eb8..HEAD`)
+
+Two independent subagent personas reviewed all 9 unreviewed commits (B2.64–B2.70 + the two `fix()` commits
+`c603192` gui-capture object-array hash, `d88582f` nucleus-status recompute). I own the synthesis.
+
+**Both personas agree — the 7 conversions are body-identical and safe.** Verified independently: every
+promoted-widget ref (`self._plot`/`self._blank_spin`/`self._lbl_blank_count`/`self._lm_row_widgets`) resolves
+to an attribute assigned in `open()` before any handler fires; zero dangling bare-name refs; blank geometry
+(`thr = max(8.0, 12.0*vps)`, row=y/col=x order, cap + `blank_ids` bookkeeping) unchanged; `_on_export_remaining`
+selection filter (`not in done and not in exp`) exact; `status_from_mask` classification correct + idempotent on
+an unedited mask (data-sci ran its 4 tests + confirmed no off-by-one: labels/cell_ids come from the same
+`_ensure_blank_labels()`+`mosaic_cells` source as segmentation). Golden re-bless touched ONLY the `group`
+object-array hash line → numeric-array hashes (still `memoryview`) untouched, fix correctly scoped.
+
+**One real finding, both personas surfaced it (dev: sub-threshold "intentional"; data-sci: MAJOR + reproduced).
+Reconciled → REAL, but a SCIENTIFIC-BEHAVIOR fork → FLAGGED for Herb, not auto-fixed (see below).**
+`d88582f` closes the *annotate→exclude* order but NOT the reverse *exclude→annotate*: `_on_exclude_no_nucleus`
+(`:4575`) only ever sets `excluded=True`, and `_recompute_spatial_gates` (`:411`) treats `excl_reason=="no_nucleus"`
+as sticky ("win + persist") regardless of the live `nucleus_cell_status`. So: cell auto-classified `none` →
+operator clicks "Exclude no-nucleus" → operator then hand-draws the missed nucleus → `nucleus_cell_status[c]`
+flips to `"manual"` but the cell stays `{excluded:True, excl_reason:"no_nucleus"}` → still dropped from
+acquisition + all analysis via the ingest choke-point. The existing 2 integration tests only cover the
+annotate→exclude order, so they pass green over the hole. The operator CAN currently free it via two clicks of
+the manual exclude-toggle (which re-tags `manual` first), so it is not unrecoverable — that is why the dev lens
+scored it sub-threshold.
+**Why flagged, not fixed this iteration:** (1) it changes which cells reach WITec acquisition — Herb's standing
+instruction for the *twin* bug (task_365e4cfd) was "this is a SCIENTIFIC-BEHAVIOR change, confirm the intended
+semantics first"; (2) the two personas disagreed on whether it is even a defect; (3) the fix touches the
+gate-composition authority + the acquisition sample-pts cache propagation, where a wrong autonomous change
+silently mis-populates the acquisition point list. The proposed fix (documented in the spawned task): make the
+`no_nucleus` stickiness in `_recompute_spatial_gates` conditional on the cell's live status STILL being `none`
+(positive has-nucleus evidence voids it → fall through to re-derive region/include), call
+`_recompute_spatial_gates()` from `_resync_after_nuc_edit`, mirror the manual-toggle propagation
+(`_invalidate_sample_pts_cache` + `acquired_points_disp`/`nucleus_point_disp` null + `_rerender_coverage`
++ `_refresh_cov_counts`), add an exclude→draw-order behavioural test, mutation-prove. Spawned a task chip so
+Herb decides the semantics; recorded as a known-issue in [[project_mask_editing]].
+
+**NIT (data-sci, deferred):** `gui_capture._fp` object-array branch uses `json.dumps(..., default=str)`; for the
+dtypes actually present (str/None/int/float/np-scalar/datetime) it is fully reproducible, but a hypothetical
+object array holding nested **ndarrays** would hit numpy's threshold-truncated repr → two arrays differing only
+past the print threshold could collide. Not currently exercised (only the `group` string column is object-dtype)
+and it is test-golden infra that never touches written acquisition data. Optional hardening: `raise` on a
+nested-ndarray element rather than silently `str()` it. Left as-is; logged here.
