@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.122–B2.123 batch (`165b8b1..HEAD`, review workflow) — CLEAN, no fixes.** Both
+  personas confirmed. B2.123 installs EXACTLY `landmarks.default_corner_landmarks()` (verified in landmarks.py:55-58:
+  placeholder-only coords, a fresh list each call, no aliasing/fabrication); `active_landmark` cleared (no stale
+  index); arms corner 0 only with a BF; the injected `import landmarks as _lmk` resolves to the same cached module.
+  Data-scientist noted the destructive-reset (discards prior corners) is BY-DESIGN + identical to the original — not
+  a regression. B2.122 is highlight-only (`_select_band` sets a display selection, touches no export/cells/exclusion/
+  acquisition); the row-vs-index distinction is pinned by distinct test values. `self._band_list` assigned before
+  the connect; both call sites rewired; all 4 tests redden on the stated mutations. Docs-only. Synthesis in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.123: `_quick_add_corners` (replace landmarks with the default corner set) → method + 2 tests.**
   The "quick add corners" convenience: replaces `_state["landmarks"]` with `landmarks.default_corner_landmarks()`,
   clears the active landmark, refreshes the table/overlay/fit, and (if a BF is loaded) arms the first corner. Rewrite

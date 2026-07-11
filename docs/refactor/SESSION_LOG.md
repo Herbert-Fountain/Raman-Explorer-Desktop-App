@@ -4469,3 +4469,30 @@ suite + full golden. open() 1,779→1,772 (−7); subscripts flat; MAX_FN_LINES 
 - open() 1,772 (75.7% below audit). Next: `_resync_excl`, `_click_exclude`, `_on_open_bf`, `_on_laser_obj_changed`,
   `_click_region_poly`/`_click_include_poly`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()`
   (3,294). Unreviewed: B2.122, B2.123 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.122–B2.123 batch (`165b8b1..HEAD`) — CLEAN
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree clean). senior-dev + data-scientist parallel,
+adversarial-verify gated. Both ZERO findings. Script `scratchpad/review_b122_b123_batch.mjs`; 2 agents, 0 errors,
+~160 s.
+
+**Both personas converge — NO defects.**
+- **B2.123 registration-safety (the load-bearing check):** installs EXACTLY `landmarks.default_corner_landmarks()`
+  (verified in landmarks.py:55-58 — returns a FRESH list of the full 4-corner set, every coord placeholder-only
+  `{"label":lbl,"pixel":None,"stage":None,"z":None}` over CORNER_LABELS): no fabricated/edited coordinates, no
+  partial list, new list+dicts each call (no aliasing). `active_landmark=None` so no stale index survives; arms
+  corner 0 ONLY with a BF (no-BF → no-op, active stays None). Seams sound: `self._state` IS the same AppState the
+  closure used (aliased @6012, published to `_targeting_shared["state"]`), so the replaced landmark list is exactly
+  what the downstream affine fit reads; injected `import landmarks as _lmk` resolves to the same cached module as
+  open()'s original binding. **Noted (by-design, NOT a regression):** it's a DESTRUCTIVE reset — prior corners are
+  discarded — identical to the original closure.
+- **B2.122 highlight-only:** `_select_band` sets `self._state["selected_band"]` (a DISPLAY selection) + row-highlight
+  + edge redraw; it does NOT touch band export, cells, exclusion, or acquisition data. `self._band_list` (= the
+  local @6529, before the connect @6546) is the same widget; the None guard + `0<=row<len(bands)` bounds are
+  preserved; selects by band `.index` not the raw row.
+- Both call sites rewired; no dangling bare-closure refs (only a doc comment @2041); all 4 tests redden on the
+  stated mutations (distinct row-1 vs .index-7 catches a row/index swap).
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.122–B2.123 reviewed
+clean. Next: `_resync_excl`, `_click_exclude`, `_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`/
+`_click_include_poly`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
