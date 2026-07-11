@@ -341,6 +341,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.99: `_start_nuc_draw` (enter nucleus-drawing mode) → method + 3 tests. open() < 2,000.** The
+  Draw/Redraw-nucleus button handler (depgraph top, 4.0). Guards (redraw needs a selected nucleus; any draw needs a
+  BF image), then flips `nucleus_edit_mode`/`nuc_draw_active`/`nuc_draw_purpose`, checks the edit checkbox, and
+  resets the in-progress polygon buffer. First conversion in a while that needed a REAL promotion:
+  `chk_nuc_edit`→`self._chk_nuc_edit` (widget, added `self._x = x` at the creation site @7633, kept the local —
+  4 other refs use it), plus rewrites `_state`→`self._state`, `_region_inprog`→`self._region_inprog`.
+  `[body-identity PROVED]`; 2 call sites rewired (the `_btn_draw_nuc`/`_btn_redraw_nuc` lambdas). 3 tests, 2
+  mutations proved (invert the redraw guard → redraw-requires-selection test reddens; drop the promoted
+  `self._chk_nuc_edit.setChecked(True)` → activation test reddens, proving the promotion is exercised). open()
+  2,009→1,997 (−12, now under 2,000 — 72.6% below the 7,279 audit); subscripts flat. Suite 899→902; golden 31.
+
 - 2026-07-11 — **B2.98: `_clear_include_polys` (reset the include-region spatial gates) → method + 1 test.** The
   "Clear include regions" button handler (depgraph top, yield/cost 5.0). Empties `_state["include_polys"]` and the
   in-progress poly buffer, recomputes the spatial gates (all cells back in scope minus exclusions), redraws, and

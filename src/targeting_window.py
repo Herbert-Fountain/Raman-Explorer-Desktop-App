@@ -5670,6 +5670,20 @@ class TargetingWindow:
              "(minus exclusions).")
 
 
+    def _start_nuc_draw(self, purpose):
+        if purpose == "redraw" and self._state.get("nucleus_sel_mask") is None:
+            self._log("Select a nucleus first, then Redraw."); return
+        if self._nuc_mask_shape() is None:
+            self._log("Load a BF image first."); return
+        self._state["nucleus_edit_mode"] = True
+        self._chk_nuc_edit.setChecked(True)
+        self._state["nuc_draw_active"] = True
+        self._state["nuc_draw_purpose"] = purpose
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._log("Click to add nucleus outline points; double-click to close.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7495,19 +7509,6 @@ class TargetingWindow:
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
 
-        def _start_nuc_draw(purpose):
-            if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:
-                self._log("Select a nucleus first, then Redraw."); return
-            if self._nuc_mask_shape() is None:
-                self._log("Load a BF image first."); return
-            _state["nucleus_edit_mode"] = True
-            chk_nuc_edit.setChecked(True)
-            _state["nuc_draw_active"] = True
-            _state["nuc_draw_purpose"] = purpose
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            self._log("Click to add nucleus outline points; double-click to close.")
-
         chk_cell_edit = QCheckBox("Edit cells (click to select)")
         chk_cell_edit.setToolTip(
             "When ON, click a cell to select it (highlighted white), then use "
@@ -7629,6 +7630,7 @@ class TargetingWindow:
                  self._mk_color_btn("raman_points", "color_cytoplasm")])
         # Manual nucleus editing (sub-project C part 2): mirrors the cell editor.
         chk_nuc_edit = QCheckBox("Edit nuclei (click to select)")
+        self._chk_nuc_edit = chk_nuc_edit   # Phase-B: read by the converted _start_nuc_draw method
         chk_nuc_edit.setToolTip(
             "When ON, click a nucleus to select it (highlighted white), then use "
             "Redraw or Delete. Draw new adds a nucleus (cyan = hand-drawn). A "
@@ -7657,8 +7659,8 @@ class TargetingWindow:
         _btn_draw_nuc = QPushButton("Draw new")
         _btn_redraw_nuc = QPushButton("Redraw selected")
         _btn_delete_nuc = QPushButton("Delete selected")
-        _btn_draw_nuc.clicked.connect(lambda: _start_nuc_draw("new"))
-        _btn_redraw_nuc.clicked.connect(lambda: _start_nuc_draw("redraw"))
+        _btn_draw_nuc.clicked.connect(lambda: self._start_nuc_draw("new"))
+        _btn_redraw_nuc.clicked.connect(lambda: self._start_nuc_draw("redraw"))
         _btn_delete_nuc.clicked.connect(self._on_delete_nucleus)
         for _b in (_btn_draw_nuc, _btn_redraw_nuc, _btn_delete_nuc):
             _nbh.addWidget(_b)

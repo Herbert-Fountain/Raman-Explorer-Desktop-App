@@ -1641,6 +1641,47 @@ def test_clear_include_polys_resets_the_include_gates(_app):
     ns._append_region_log.assert_called_once_with("include_region_cleared", None)
 
 
+# --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
+#
+# The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),
+# then flips nucleus_edit_mode / nuc_draw_active / nuc_draw_purpose, checks the edit checkbox (the promoted
+# self._chk_nuc_edit widget), and resets the in-progress polygon buffer. Pins the guards + the activation.
+
+def test_start_nuc_draw_activates_draw_mode(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._nuc_mask_shape.return_value = (100, 100)     # a BF image is loaded
+    ns._state = {"nucleus_sel_mask": None}
+    ns._region_inprog = {"verts": [[9.0, 9.0]]}      # stale in-progress points
+    targeting_window.TargetingWindow._start_nuc_draw(ns, "new")
+    assert ns._state["nucleus_edit_mode"] is True
+    assert ns._state["nuc_draw_active"] is True
+    assert ns._state["nuc_draw_purpose"] == "new"
+    assert ns._region_inprog["verts"] == [], "the in-progress polygon buffer is reset"
+    ns._chk_nuc_edit.setChecked.assert_called_once_with(True)   # the promoted widget is driven
+    assert ns._redraw_region_inprog.called
+
+
+def test_start_nuc_draw_redraw_requires_a_selected_nucleus(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._nuc_mask_shape.return_value = (100, 100)
+    ns._state = {"nucleus_sel_mask": None}           # nothing selected
+    targeting_window.TargetingWindow._start_nuc_draw(ns, "redraw")
+    assert "nuc_draw_active" not in ns._state, "redraw without a selected nucleus does not enter draw mode"
+    assert not ns._redraw_region_inprog.called
+
+
+def test_start_nuc_draw_requires_a_bf_image(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._nuc_mask_shape.return_value = None            # no BF image loaded
+    ns._state = {"nucleus_sel_mask": "M"}
+    targeting_window.TargetingWindow._start_nuc_draw(ns, "new")
+    assert "nuc_draw_active" not in ns._state, "no BF image -> no draw mode"
+    assert not ns._redraw_region_inprog.called
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW

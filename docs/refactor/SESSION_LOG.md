@@ -3613,3 +3613,30 @@ open() 2,020→2,009 (−11); subscripts flat; MAX_FN_LINES unchanged (main() lo
 - open() 2,009 (72.4% below audit). Next depgraph leaves: `_start_nuc_draw`, `_on_plot_mouse_clicked`,
   `_on_toggle_test_defaults`, `_click_nucleus_edit`, `_start_cell_draw`, `_acq_make_table`, the mode toggles.
   Unreviewed since the cluster review: B2.98.
+
+## 2026-07-11 — B2.99: `_start_nuc_draw` (enter nucleus-drawing mode) → method + 3 tests — open() < 2,000
+
+**Landed:** the Draw/Redraw-nucleus button handler (12 L, depgraph top 4.0). Two guards (redraw needs a selected
+nucleus; any draw needs a BF image via `_nuc_mask_shape`), then flips `nucleus_edit_mode`/`nuc_draw_active`/
+`nuc_draw_purpose`, checks the edit checkbox, and resets `_region_inprog["verts"]`. **First conversion in several
+increments that needed a genuine NEW promotion** (the last three were pure rewrites): `chk_nuc_edit`→
+`self._chk_nuc_edit` — the widget is created @7631 and used by 4 other sites (a helper param, tooltip,
+toggle-connect, layout add), so I added `self._chk_nuc_edit = chk_nuc_edit` at the creation site and KEPT the
+local. Plus rewrites `_state`→`self._state`, `_region_inprog`→`self._region_inprog` (already an attr).
+`[body-identity PROVED]`; 2 call sites rewired (the `_btn_draw_nuc`/`_btn_redraw_nuc` connect lambdas).
+
+**Tests:** 3 — the happy-path activation, the redraw-requires-a-selection guard, and the requires-a-BF-image
+guard. 2 mutations proved: inverting the redraw guard (`is None`→`is not None`) lets a redraw with no selection
+enter draw mode → the redraw-guard test reddens; dropping `self._chk_nuc_edit.setChecked(True)` reddens the
+activation test — which specifically proves the NEW promotion is actually exercised (the promoted widget isn't
+dead). `test_self_attrs_exist` independently confirms the `self._chk_nuc_edit =` assignment exists.
+
+**Verification calibration:** deterministic UI/state, no file write / science compute → body-identity + full suite
++ full golden (no worktree byte-proof). open() 2,009→1,997 (−12) — **under 2,000 for the first time, 72.6% below
+the 7,279 audit baseline**; subscripts flat; MAX_FN_LINES unchanged (main() longest). Suite 899→902; golden 31.
+
+**Risks / left open:**
+- open() 1,997. Next leaves (each needs a real promotion, pre-scouted): `_on_plot_mouse_clicked` (promote
+  `_click_dispatcher` + in-method `Qt`), `_start_cell_draw` (promote `chk_cell_edit`, twin of this), `_click_nucleus_edit`
+  (twin of `_click_cell_edit`, all-rewrites), `_on_toggle_test_defaults` (lift `_STAGE_TEST_DEFAULTS` constant +
+  promote a checkbox — stage-coord test data, read carefully). Unreviewed since the cluster review: B2.98, B2.99.
