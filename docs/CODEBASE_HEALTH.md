@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.125: `_click_exclude` (exclude the cell at a BF click) → method + 2 tests.** The exclude
+  click-mode dispatcher handler. Ignores double-clicks; a single click maps to view coords and calls
+  `_toggle_cell_exclusion(x, y)` (excluding a cell drops its Raman from ALL analysis via the ingest choke-point →
+  data-integrity). All-rewrites (`plot`→`self._plot` already an attr), 0 promotions. `[body-identity PROVED]`; 1
+  by-value call site rewired (the `.register("exclude", …)` dispatcher entry). 2 tests (single-click → toggle at
+  (x, y); double-click ignored), 2 mutations proved (invert the double guard → both tests redden; swap x/y in the
+  toggle → single-click test reddens). open() 1,768→1,762 (−6); subscripts flat. Suite 944→946; golden 31.
+
 - 2026-07-11 — **B2.124: `_resync_excl` (sync the excluded-cells checkbox to display state) → method + 1 test.** A
   layer-display resyncer (registered by-value in `_ld_resyncers`): sets `_chk_excl` to match
   `_state[…]["excluded_cells"]["visible"]`, with `blockSignals(True/False)` around the `setChecked` so the resync

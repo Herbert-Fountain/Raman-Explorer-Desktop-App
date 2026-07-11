@@ -4518,3 +4518,28 @@ suite + full golden. open() 1,772→1,768 (−4); subscripts flat; MAX_FN_LINES 
 - open() 1,768 (75.8% below audit). Next: the click-dispatcher leaves `_click_exclude`/`_click_blank`/`_click_band`
   (twins of the converted `_click_cell_edit`/`_click_region_poly`?), `_on_open_bf`, `_on_laser_obj_changed`,
   `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.124.
+
+## 2026-07-11 — B2.125: `_click_exclude` (exclude the cell at a BF click) → method + 2 tests
+
+**Landed:** the exclude click-mode handler (5 L), registered on the `CanvasClickDispatcher` as the "exclude" entry.
+Ignores double-clicks (`if event.double(): return`); a single click maps the scene pos to view coords via
+`self._plot` and calls `self._toggle_cell_exclusion(float(x), float(y))`. All-rewrites (`plot`→`self._plot` already
+an attr), 0 promotions; no `_state`. `[body-identity PROVED]`; 1 by-value call site rewired (the
+`.register("exclude", …, self._click_exclude)` dispatcher entry).
+
+**Data-integrity note:** `_toggle_cell_exclusion` toggles a cell's exclusion, and excluding a cell drops its Raman
+from ALL analysis via the `analysis_ingest` choke-point ([[project_exclude_data_integrity]]). This handler only
+routes the click to that method (which does the actual membership change) and the conversion is byte-identical, so
+the exclusion semantics are unchanged. Pinned with 2 tests: a single click forwards the mapped (x, y) to
+`_toggle_cell_exclusion`; a double-click is ignored. 2 mutations proved: inverting the double guard makes a single
+click a no-op AND a double click toggle (both tests redden); swapping x/y → the single-click test reddens (called
+with (6.0, 5.0)).
+
+**Verification calibration:** deterministic click routing to an already-tested toggle, no science computed here →
+body-identity + full suite + full golden. open() 1,768→1,762 (−6); subscripts flat; MAX_FN_LINES unchanged.
+Suite 944→946; golden 31.
+
+**Risks / left open:**
+- open() 1,762 (75.8% below audit). Next: `_click_blank`, `_click_band` (twins of this), `_on_open_bf`,
+  `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed:
+  B2.124, B2.125 — batch-review next.

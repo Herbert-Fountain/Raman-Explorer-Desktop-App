@@ -5941,6 +5941,13 @@ class TargetingWindow:
             bool(self._state["layer_display"]["excluded_cells"]["visible"]))
         self._chk_excl.blockSignals(False)
 
+    def _click_exclude(self, event):
+        if event.double():
+            return
+        _vp = self._plot.plotItem.vb.mapSceneToView(event.scenePos())
+        self._toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7425,12 +7432,6 @@ class TargetingWindow:
                 _region_inprog["verts"].append([float(_vp.x()), float(_vp.y())])
                 self._redraw_region_inprog()
 
-        def _click_exclude(event):
-            if event.double():
-                return
-            _vp = plot.plotItem.vb.mapSceneToView(event.scenePos())
-            self._toggle_cell_exclusion(float(_vp.x()), float(_vp.y()))
-
         def _click_blank(event):
             if event.double():
                 return
@@ -7448,7 +7449,7 @@ class TargetingWindow:
                              .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), self._click_nucleus_edit)
                              .register("region_poly", lambda: _state.get("region_poly_mode"), _click_region_poly)
                              .register("include_poly", lambda: _state.get("include_poly_mode"), _click_include_poly)
-                             .register("exclude", lambda: _state.get("exclude_mode"), _click_exclude)
+                             .register("exclude", lambda: _state.get("exclude_mode"), self._click_exclude)
                              .register("blank", lambda: _state.get("blank_pick_mode"), _click_blank)
                              .register("band", lambda: _state.get("band_click_mode"), _click_band)
                              .set_default(self._click_landmark))

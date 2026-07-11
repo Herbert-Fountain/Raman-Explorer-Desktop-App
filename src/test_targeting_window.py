@@ -2102,6 +2102,24 @@ def test_resync_excl_syncs_the_checkbox_without_firing_its_signal(_app):
     ns._chk_excl.blockSignals.assert_has_calls([call(True), call(False)])
 
 
+# --- _click_exclude: exclude the cell at a BF click (B2.125) -------------------------------------------
+#
+# The exclude click-mode handler (registered on the canvas dispatcher). Ignores double-clicks; a single click maps
+# to view coords and toggles the cell at that point (excluding a cell drops its Raman from analysis) -- data
+# integrity relevant. Pins the (x, y) forward + the double-click ignore.
+
+def test_click_exclude_toggles_the_cell_at_a_single_click(_app):
+    ns = _mk_click_ns(cell_draw_active=False)   # reuse: mock _plot maps every click to (5.0, 6.0)
+    targeting_window.TargetingWindow._click_exclude(ns, _mk_click_event(double=False))
+    ns._toggle_cell_exclusion.assert_called_once_with(5.0, 6.0)
+
+
+def test_click_exclude_ignores_double_clicks(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_exclude(ns, _mk_click_event(double=True))
+    assert not ns._toggle_cell_exclusion.called, "a double-click does not toggle exclusion"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),
