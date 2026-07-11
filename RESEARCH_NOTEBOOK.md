@@ -13,6 +13,35 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The region-gate commit became a method + gained tests (B2.57) — region cluster COMPLETE
+
+**Motivation / what.** Final leaf of the region-gate drawing cluster: `_commit_region_polygon` was lifted
+out of `open()` into a `TargetingWindow` method. This is the science parent — when the user finishes drawing
+an exclude region, it finalises the polygon, appends it to `state["region_polys"]`, and calls
+`_recompute_spatial_gates()`, which re-decides which cells are excluded from acquisition and from all
+downstream analysis.
+
+**Methodological note (data integrity).** Region polygons are a spatial gate: any cell inside an exclude
+region is dropped, exactly like a manually-excluded cell. This method decides that a drawn polygon becomes a
+gate. The conversion changes nothing about the gating — the actual inside/outside math lives in
+`_recompute_spatial_gates` (unchanged, separately tested); this method only validates the polygon (needs ≥ 3
+vertices), records it, and triggers the recompute + the audit-log entry. Body-identity: the only edits are
+`_state → self._state` and the already-promoted `_region_inprog` buffer rewritten to its `self.` attribute.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 1 call site rewired. Since no golden
+drives a polygon draw, I added three behavioural tests of this method's own logic: a valid ≥3-vertex polygon
+is appended to `region_polys` and re-gates (spy confirms `_recompute_spatial_gates` is called) and is logged;
+a <3-vertex polygon is rejected (not recorded, no re-gate, no log); and the double-click close vertex (the
+extra point pyqtgraph appends on the single-click preceding the double-click) is dropped so a double-click
+only closes. All three were mutation-proved — weakening the ≥3 guard reddens the reject test, and disabling
+the de-dup reddens the close-vertex test. A side-finding: the mutation anchors matched twice, revealing a
+parallel `_commit_include_polygon` (include-region) with the same shape — a future cluster, logged. `open()`
+dropped 2,945 → 2,919 lines; `_state[`/`art[` subscripts held at 422; dangling-globals and self-attrs-exist
+guards pass. Full non-golden suite 807 passed; full GUI golden 31 passed. **The region-gate cluster
+(`_redraw_region_inprog` B2.55, `_append_region_log` B2.56, `_commit_region_polygon` B2.57) is complete.**
+
+---
+
 ## 2026-07-10 — The region-gate audit-log writer became a method + gained a test (B2.56, leaf 2 of 3)
 
 **Motivation / what.** Second leaf of the region-gate drawing cluster: `_append_region_log` was lifted out of

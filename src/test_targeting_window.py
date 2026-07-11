@@ -284,3 +284,45 @@ def test_append_region_log_plain_note_when_no_verts(_app, tmp_path, monkeypatch)
     rows = _region_log_rows(tmp_path, monkeypatch, "regions_cleared", [])
     assert len(rows) == 1
     assert rows[0][5] == "regions_cleared", "with no vertices the note is the bare action (no bbox)"
+
+
+# --- _commit_region_polygon: the region-gate COMMIT (B2.57, region cluster leaf 3/3) -----------------
+#
+# This is the science parent: it finalises the polygon the user drew, appends it to state["region_polys"]
+# and triggers the re-gating (which decides which cells are excluded from acquisition + analysis). The
+# gating math is in _recompute_spatial_gates (separately tested); these pin THIS method's own logic — the
+# double-click de-dup, the ">=3 vertices" guard, and that a valid polygon is appended and re-gates.
+
+def _commit_self(verts, state=None):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._region_inprog = {"verts": list(verts)}
+    ns._state = {} if state is None else state
+    return ns
+
+
+def test_commit_region_polygon_appends_and_regates_a_valid_polygon(_app):
+    ns = _commit_self([[0, 0], [10, 0], [10, 10]])
+    targeting_window.TargetingWindow._commit_region_polygon(ns)
+    assert ns._state["region_polys"] == [[[0, 0], [10, 0], [10, 10]]], "the polygon must be recorded"
+    assert ns._recompute_spatial_gates.called, "committing a region must re-gate the cells"
+    ns._append_region_log.assert_called_once_with("exclude_region_added", [[0, 0], [10, 0], [10, 10]])
+    assert ns._region_inprog["verts"] == [], "the in-progress buffer must be cleared after commit"
+
+
+def test_commit_region_polygon_rejects_fewer_than_three_points(_app):
+    ns = _commit_self([[0, 0], [10, 0]])          # only 2 vertices
+    targeting_window.TargetingWindow._commit_region_polygon(ns)
+    assert "region_polys" not in ns._state, "a <3-point polygon must NOT be recorded as a gate"
+    assert not ns._recompute_spatial_gates.called, "a rejected polygon must not re-gate"
+    assert not ns._append_region_log.called, "a rejected polygon must not be logged as an added region"
+    assert ns._region_inprog["verts"] == [], "the buffer is still cleared even on reject"
+
+
+def test_commit_region_polygon_drops_the_double_click_close_vertex(_app):
+    # pyqtgraph appends a vertex on the single-click that precedes the double-click; if the close point
+    # equals the last vertex it must be dropped so the double-click only CLOSES.
+    ns = _commit_self([[0, 0], [10, 0], [10, 10], [10, 10]])
+    targeting_window.TargetingWindow._commit_region_polygon(ns, dx=10, dy=10)
+    assert ns._state["region_polys"] == [[[0, 0], [10, 0], [10, 10]]], (
+        "the duplicated close-point vertex must be dropped, leaving the 3 real corners")

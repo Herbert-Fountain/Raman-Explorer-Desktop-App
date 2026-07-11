@@ -2423,3 +2423,24 @@ column). open() 2,966→2,945; subscripts 422 (flat). Suite 802→804; golden 31
   weigh body-identity + a behavioural test of `_commit_region_polygon` (assert it appends the poly + calls
   recompute) vs. the full scenario. Log the choice when taken.
 - open() 2,945, still not the longest (main 3,292).
+
+## 2026-07-10 — B2.57: `_commit_region_polygon` (region-gate commit) → method + 3 tests — REGION CLUSTER DONE
+
+**Landed:** the science parent (leaf 3/3). Now a clean leaf (deps already methods). `_region_inprog` rewrite
+(promoted in B2.55) + `_state` seam. `[body-identity PROVED]`; 1 call site rewired. Added 3 behavioural tests
+of THIS method's logic (the gating math is in `_recompute_spatial_gates`, unchanged/tested): valid ≥3-vert
+polygon → appended + re-gates (spy) + logged; <3-vert → rejected (no record/regate/log); double-click
+close-vertex dropped. Mutation-proved (weaken ≥3 guard → reject test red; disable de-dup → close-vertex test
+red). open() 2,945→2,919; subscripts 422 (flat). Suite 804→807; golden 31.
+
+**Struggles / surprises:**
+- Mutation anchors matched TWICE → there is a **parallel `_commit_include_polygon`** (include-region) with the
+  identical guard/de-dup shape. Used region-specific multi-line anchors (the "Region polygon needs…" message /
+  the `self._region_inprog["verts"] = []` line) to isolate. The include-polygon trio
+  (`_commit_include_polygon` + its redraw/log) is a near-identical FUTURE cluster — depgraph had it at 8.3.
+
+**Risks / left open:**
+- **REGION-GATE CLUSTER COMPLETE (B2.55–B2.57)** → a DUAL REVIEW is due next iteration before more decomposition
+  (per STEP 6, after every cluster). Review range roughly `1a15112^^..HEAD` (the 3 region commits).
+- open() 2,919, still not the longest (main 3,292). Next clusters: `_place_or_remove_blank` (8.8),
+  `_click_landmark` (8.7), the include-polygon trio (8.3), `_commit_nuc_draw` (8.2).

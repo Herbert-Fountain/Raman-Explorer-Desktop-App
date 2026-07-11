@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.57: `_commit_region_polygon` (region-gate commit) → method + 3 tests — region cluster
+  COMPLETE.** The science parent (leaf 3/3): validates a drawn polygon, records it in `region_polys`, and
+  re-gates cells via `_recompute_spatial_gates` (the gating math, unchanged/tested). `[body-identity PROVED]`;
+  1 call site rewired. 3 mutation-proved behavioural tests (valid ≥3-vert appends+regates+logs; <3 rejected;
+  double-click close-vertex dropped). open() 2,945→2,919; subscripts 422 (flat). Suite 804→807; golden 31.
+  Revealed a parallel `_commit_include_polygon` (future cluster). **DUAL REVIEW of B2.55–B2.57 due next.**
+
 - 2026-07-10 — **B2.56: `_append_region_log` (region-gate audit-trail writer) → method + test (leaf 2/3).**
   Second leaf of the region cluster. Clean leaf (helpers are module-level / already methods). `[body-identity
   PROVED]`; 4 call sites rewired. Added 2 mutation-proved behavioural tests of the written audit row (no
