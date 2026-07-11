@@ -2469,3 +2469,19 @@ assert the exact excluded set + excl_reason + precedence) AND correct the false 
 content but not column-alignment vs HEADER — could let it write the real header and assert against
 `exclusion_log.HEADER`. (senior dev) `_commit_include_polygon`/`_clear_include_polys` are genuine
 near-duplicates of the region variants — a future consolidation (and the next depgraph cluster ~8.3 anyway).
+
+## 2026-07-10 — Region-review finding FIXED: behavioural test for `_recompute_spatial_gates` composition
+
+Added 2 tests pinning the per-cell exclude composition (the review's one real finding): region-over-include
+precedence, outside-include rule, manual/no_nucleus persistence, stale-reason recompute, idempotent
+re-include on gate clear. Controlled containment via the tested `cells_in_polygon` primitive. Also CORRECTED
+the false "separately tested" comment in the B2.57 region-commit test to point at these. Mutation-proved
+(drop the precedence skip → both red; flip the outside-include sign → composition red). Test+comment only;
+no production change. open() unchanged 2,919; subscripts 422. Suite 807→809; golden unaffected.
+
+**Region-gate cluster fully closed:** geometry primitive (test_fl_channels), composition (this), commit
+wiring (B2.57), audit writer (B2.56) all tested. Review NITs still queued (no bug): audit-row column-alignment
+vs HEADER; the `_commit_include_polygon` near-duplicate (next depgraph cluster ~8.3 anyway).
+
+**Next:** back to decomposition — depgraph top (`_place_or_remove_blank` 8.8 / `_click_landmark` 8.7 / the
+include-polygon trio 8.3). open() 2,919, still not the longest (main 3,292).

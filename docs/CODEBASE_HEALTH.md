@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **Region-review finding FIXED: `_recompute_spatial_gates` composition now tested.** The dual
+  review's one real finding — the per-cell exclude composition (which decides the excluded set → acquisition
+  + analysis) had no direct test, and a comment falsely claimed it was "separately tested." Added 2
+  mutation-proved behavioural tests (region-over-include precedence, outside-include rule, manual/no_nucleus
+  persistence, stale-reason recompute, idempotent re-include) and corrected the comment. Test-only; suite
+  807→809; golden unaffected. Region-gate path now guarded end-to-end (primitive + composition + commit +
+  audit).
+
 - 2026-07-10 — **B2.57: `_commit_region_polygon` (region-gate commit) → method + 3 tests — region cluster
   COMPLETE.** The science parent (leaf 3/3): validates a drawn polygon, records it in `region_polys`, and
   re-gates cells via `_recompute_spatial_gates` (the gating math, unchanged/tested). `[body-identity PROVED]`;

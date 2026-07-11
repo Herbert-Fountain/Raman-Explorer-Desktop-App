@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — Behavioural test for the spatial-gate composition (dual-review follow-up)
+
+**Motivation.** The dual review of the region-gate cluster found no shipping bug, but the data-scientist
+persona flagged a real coverage gap: `_recompute_spatial_gates` — the function that actually decides each
+cell's exclusion when spatial gates change — had no direct test, and the region-commit test only stubs it (so
+it proved the re-gate *fires*, not that it excludes the *right* cells). The inside/outside primitive
+(`fl_channels.cells_in_polygon`) is unit-tested, but the *composition* on top of it was not. The review also
+caught that a comment I had written claimed the composition was "separately tested," which was false.
+
+**Why this matters scientifically.** An excluded cell is dropped from acquisition and from every downstream
+analysis at the `analysis_ingest` choke-point. `_recompute_spatial_gates` is where the composition of gate
+sources resolves into that exclusion set, with a specific precedence: a manual or no-nucleus exclude is
+preserved; otherwise a cell is excluded if it falls inside any exclude polygon, or (when any include polygon
+exists) if it falls outside all of them; and clearing a gate must idempotently re-include a cell that is no
+longer gated out. A silent change to that precedence or to the outside-include sign would change which cells'
+Raman data enters the analysis, with no visible error.
+
+**What was implemented.** Two behavioural tests of the composition (no production change; the method is
+untouched). By controlling containment through the tested primitive, they pin: region-over-include
+precedence, the outside-include rule, that manual and no-nucleus excludes persist, that a stale spatial
+`excl_reason` is recomputed rather than kept, and that clearing all gates re-includes a spatially-excluded
+cell while a manual exclude survives. The false "separately tested" comment was corrected to point at these
+tests.
+
+**Verification.** Both tests pass; mutation-proved against `_recompute_spatial_gates` itself — dropping the
+manual/no-nucleus precedence skip reddens both tests, and flipping the outside-include sign reddens the
+composition test. Full non-golden suite 809 passed. GUI golden unaffected (no application source changed).
+This closes the region-gate path's end-to-end guard: the geometry primitive, the composition, the commit
+wiring, and the audit-log writer are now each tested.
+
+---
+
 ## 2026-07-10 — The region-gate commit became a method + gained tests (B2.57) — region cluster COMPLETE
 
 **Motivation / what.** Final leaf of the region-gate drawing cluster: `_commit_region_polygon` was lifted

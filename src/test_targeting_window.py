@@ -290,8 +290,9 @@ def test_append_region_log_plain_note_when_no_verts(_app, tmp_path, monkeypatch)
 #
 # This is the science parent: it finalises the polygon the user drew, appends it to state["region_polys"]
 # and triggers the re-gating (which decides which cells are excluded from acquisition + analysis). The
-# gating math is in _recompute_spatial_gates (separately tested); these pin THIS method's own logic — the
-# double-click de-dup, the ">=3 vertices" guard, and that a valid polygon is appended and re-gates.
+# gating COMPOSITION lives in _recompute_spatial_gates — tested directly below (test_recompute_gates_*);
+# these tests stub it and pin THIS method's own logic: the double-click de-dup, the ">=3 vertices" guard,
+# and that a valid polygon is appended and DOES trigger a re-gate.
 
 def _commit_self(verts, state=None):
     from unittest.mock import MagicMock
@@ -326,3 +327,58 @@ def test_commit_region_polygon_drops_the_double_click_close_vertex(_app):
     targeting_window.TargetingWindow._commit_region_polygon(ns, dx=10, dy=10)
     assert ns._state["region_polys"] == [[[0, 0], [10, 0], [10, 10]]], (
         "the duplicated close-point vertex must be dropped, leaving the 3 real corners")
+
+
+# --- _recompute_spatial_gates: the per-cell exclude COMPOSITION (dual-review finding, B2.55–57) -------
+#
+# This is what actually decides the excluded set — and an excluded cell drops from acquisition AND from all
+# downstream analysis at the analysis_ingest choke-point. The inside/outside primitive (cells_in_polygon)
+# is unit-tested in test_fl_channels; what was UNTESTED (and what the region-commit test only stubs) is the
+# composition: the manual/no_nucleus precedence, region-over-include, the outside-include rule, and the
+# idempotent re-include when a gate is cleared. These pin that composition by controlling containment
+# through the primitive, so the region-gate path is guarded end-to-end, not only in pieces.
+
+def _gates_self(cells, region_polys=None, include_polys=None):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": cells,
+                 "region_polys": region_polys or [],
+                 "include_polys": include_polys or []}
+    return ns
+
+
+def test_recompute_gates_composition_precedence_and_reasons(_app, monkeypatch):
+    import fl_channels
+    R = ("region_poly",); INC = ("include_poly",)          # sentinel polys; containment is controlled below
+    contained = {id(R): {10, 11}, id(INC): {11, 12}}
+    monkeypatch.setattr(fl_channels, "cells_in_polygon", lambda cells, p: set(contained[id(p)]))
+    cells = [
+        {"id": 10},                                          # in region -> excluded(region)
+        {"id": 11},                                          # in region AND include -> region wins
+        {"id": 12},                                          # only in include -> kept
+        {"id": 13},                                          # in neither, include exists -> outside_include
+        {"id": 14, "excluded": True, "excl_reason": "manual"},      # manual persists
+        {"id": 15, "excluded": True, "excl_reason": "no_nucleus"},  # no_nucleus persists
+        {"id": 16, "excluded": True, "excl_reason": "region"},      # STALE region reason must be recomputed
+    ]
+    targeting_window.TargetingWindow._recompute_spatial_gates(_gates_self(cells, [R], [INC]))
+    by = {c["id"]: c for c in cells}
+    assert by[10]["excluded"] and by[10]["excl_reason"] == "region"
+    assert by[11]["excluded"] and by[11]["excl_reason"] == "region", "an exclude region wins over include"
+    assert not by[12]["excluded"] and "excl_reason" not in by[12]
+    assert by[13]["excluded"] and by[13]["excl_reason"] == "outside_include"
+    assert by[14]["excluded"] and by[14]["excl_reason"] == "manual", "manual exclude must persist"
+    assert by[15]["excluded"] and by[15]["excl_reason"] == "no_nucleus", "no_nucleus exclude must persist"
+    assert by[16]["excl_reason"] == "outside_include", "a stale region reason must be recomputed, not kept"
+
+
+def test_recompute_gates_reincludes_when_all_gates_cleared(_app, monkeypatch):
+    import fl_channels
+    monkeypatch.setattr(fl_channels, "cells_in_polygon", lambda cells, p: set())
+    cells = [{"id": 1, "excluded": True, "excl_reason": "region"},          # stale spatial exclude
+             {"id": 2, "excluded": True, "excl_reason": "manual"}]          # manual stays
+    targeting_window.TargetingWindow._recompute_spatial_gates(_gates_self(cells, [], []))
+    by = {c["id"]: c for c in cells}
+    assert not by[1]["excluded"] and "excl_reason" not in by[1], (
+        "clearing the gates must re-include a cell that was only spatially excluded")
+    assert by[2]["excluded"] and by[2]["excl_reason"] == "manual", "a manual exclude survives a gate clear"
