@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.88–B2.91 batch (`72a6ac5..HEAD`, two personas).** Both converge: NO
+  correctness defects (distinct widget pairs, promotions-before-read, dead-`os` genuinely dead, laser physics
+  self-consistent — no factor-of-2). One test-hardening NIT fixed (test-only): the `_load_scan_file` guard test
+  set both labels+plp None so it under-pinned the OR-guard → added a `labels="L", plp=None` case (mutation-proved:
+  dropping `not plp` now reddens). App source byte-identical → golden 31 unaffected. Suite 885. Synthesis in
+  `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.91: `_toggle_laser_circle` (show/hide the laser-spot Airy-disk circle) → method + 2 tests.**
   Twin of B2.90; diameter 2·`_laser_spot_radius_px()`, guarded on µm/px scale. No `_state`; `plot`/`_laser_circle`
   rewrites + 1 promotion (`btn_laser_spot`). `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved

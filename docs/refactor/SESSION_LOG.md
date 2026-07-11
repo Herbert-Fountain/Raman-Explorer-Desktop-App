@@ -3392,3 +3392,26 @@ subscripts 420 (flat). Suite 883→885; golden 31.
   `_on_toggle_test_defaults`, `_acq_make_table`, `_toggle_include_mode`, `_on_laser_obj_changed`, etc. — all
   small. Then RETARGET `convert_closure`/`depgraph` to `napari_explorer.main()` (3,292) & `explore_window.open()`.
 - Unreviewed: B2.88–B2.91. Dual review due soon.
+
+## 2026-07-11 — DUAL REVIEW of the B2.88–B2.91 batch (range `72a6ac5..HEAD`) + guard-hardening
+
+Two independent subagent personas reviewed the 4 small display/handler-leaf conversions. **Both converge: NO
+correctness defects.** Senior-dev found nothing ≥80 confidence (distinct widget pairs — no err/laser cross-wiring;
+promotions before read; the dead-`os` removal genuinely dead; call-site rewiring correct; tests correctly
+attributed to the right circle/button objects with verified sizing math). Data-sci confirmed SAFE + verified the
+laser physics is self-consistent (Airy DIAMETER `1.22·λ/NA`; `_laser_spot_radius_px` = d/2/µmpp = radius; `2·r`
+in the toggle reconstructs the diameter in px — no factor-of-2 double-count despite the radius/diameter wording)
+and that the scale-bar `× overview_factor` scaling + the `2·r` circle diameters are all genuinely pinned (not
+tautologies).
+
+**One legitimate test-hardening NIT (data-sci), FIXED (test-only — app source byte-identical to `2601d3e`):**
+`test_load_scan_file_requires_cells_and_a_point_list` set BOTH `labels=None` AND `point_list_path=None`, so it
+couldn't tell which half of the `labels is None or not plp` OR-guard fired — a dropped `not plp` clause would
+survive. Added a `labels="L", point_list_path=None` case; mutation-proved (dropping `not plp` now reddens it).
+[[feedback_verify_guards_by_mutation]] — an OR-guard needs a case that isolates each clause.
+
+**NIT dispositioned, no action:** the B2.88 dead-`import os as _os` removal is a documented deliberate cleanup
+(noted in that commit) — the `[body-identity PROVED]` was for the conversion; the dead-import strip was a
+separate step. Not a hidden deviation.
+
+Test-only change → the golden cannot move (31-green at parent `2601d3e`, app source byte-identical). Suite 885.

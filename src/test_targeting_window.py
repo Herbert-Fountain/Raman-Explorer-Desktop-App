@@ -1456,9 +1456,14 @@ def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     import qtpy.QtWidgets as _QtW
     dlg = MagicMock(return_value=("/x/s.csv", ""))
     monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", dlg)
-    ns = MagicMock(); ns._state = {"labels": None, "point_list_path": None}   # nothing loaded yet
-    targeting_window.TargetingWindow._load_scan_file(ns)
-    assert not dlg.called and not ns._apply_scan_from_path.called, "no scan is loaded without cells + a point list"
+    # Cover BOTH halves of the `labels is None or not plp` guard (dual-review NIT: a single all-None case can't
+    # tell which clause fired, so a dropped `not plp` clause would survive).
+    ns0 = MagicMock(); ns0._state = {"labels": None, "point_list_path": None}    # neither
+    targeting_window.TargetingWindow._load_scan_file(ns0)
+    ns1 = MagicMock(); ns1._state = {"labels": "L", "point_list_path": None}     # cells but no point list
+    targeting_window.TargetingWindow._load_scan_file(ns1)
+    assert not dlg.called, "no scan dialog opens unless BOTH cells and a point list are present"
+    assert not ns0._apply_scan_from_path.called and not ns1._apply_scan_from_path.called
 
 
 def test_load_scan_file_applies_a_chosen_scan(_app, monkeypatch):
