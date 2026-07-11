@@ -1082,3 +1082,26 @@ def test_do_reset_corners_sets_default_landmarks_and_refreshes(_app):
     assert ns._state["landmarks"] == _lmk.default_corner_landmarks(), "resets to the 4 empty corner landmarks"
     assert ns._state["active_landmark"] is None, "clears the in-progress landmark selection"
     assert ns._rebuild_landmark_table.called and ns._redraw_corners.called and ns._update_corner_ui.called
+
+
+# --- _restore_stitch: session-restore of the stitched montage + level-of-detail (B2.79) ---------------
+#
+# Leaf of the _load_session cluster. Restores state["stitch"] and re-enables level-of-detail zoom IFF the bundle
+# carries a montage. The single-tiff BF migration means the golden session has no stitch, so the golden never
+# reaches this branch — these pin the conditional.
+
+def test_restore_stitch_restores_montage_and_enables_lod(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {}
+    targeting_window.TargetingWindow._restore_stitch(ns, {"stitch": {"tiles": 4}, "stitch_ntiles": 4}, {}, [], "s")
+    assert ns._state["stitch"] == {"tiles": 4}, "the stitched montage is restored into state"
+    assert ns._lod_update.called, "level-of-detail zoom is re-enabled for the restored montage"
+
+
+def test_restore_stitch_skips_an_empty_or_absent_montage(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {}
+    targeting_window.TargetingWindow._restore_stitch(ns, {"stitch": {}}, {}, [], "s")   # empty = falsy
+    targeting_window.TargetingWindow._restore_stitch(ns, {}, {}, [], "s")               # missing key
+    assert "stitch" not in ns._state, "no montage is restored when stitch is empty or absent"
+    assert not ns._lod_update.called, "level-of-detail is not touched without a montage"

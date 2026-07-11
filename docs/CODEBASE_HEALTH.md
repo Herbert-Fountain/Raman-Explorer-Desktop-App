@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.79: `_restore_stitch` (session-restore of the stitched montage) → method + 2 tests.**
+  `_load_session` leaf; restores `state["stitch"]` + re-enables level-of-detail zoom iff the bundle has a
+  montage. `_state` seam only. `[body-identity PROVED]`; 1 call site rewired. Single-tiff migration ⇒ golden
+  session has no stitch → 2 mutation-proved tests pin the conditional. open() 2,438→2,427; subscripts 422
+  (flat). Suite 858→860; golden 31. **Completes the simple no-dep leaves of the `_load_session` cluster.**
+
 - 2026-07-11 — **B2.78: `_do_reset_corners` (reset to the 4 empty corner landmarks) → method + 1 test.**
   `_load_session` leaf (dep of `_apply_bf_loaded`); resets default corner landmarks + clears the selection +
   refreshes. `_state` seam + `_lmk` in-method import. `[body-identity PROVED]`; 1 call site rewired. On the

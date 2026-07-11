@@ -3079,3 +3079,21 @@ the reset (default landmarks + cleared selection + 3 refreshers). open() 2,447�
 - open() 2,438. `_load_session` leaves remaining: `_restore_stitch` (10 L); then the bigger `_restore_bf`
   (needs `_apply_bf_loaded`) → `_apply_bf_loaded` (88 L, needs `_do_reset_corners` ✓ now a method) →
   `_apply_session` → `_load_session`.
+
+## 2026-07-11 — B2.79: `_restore_stitch` (session-restore of the stitched montage) → method + 2 tests
+
+**Landed:** `_load_session` leaf (10 L). Restores `state["stitch"]` and re-enables level-of-detail zoom
+(`_lod_update`, in a best-effort try/except) IFF `bundle.get("stitch")`, then logs the tile count. `_state` seam
+only (`_lod_update`/`_log` already methods, `_logger` a module global). `[body-identity PROVED]`; 1 call site
+rewired (from `_apply_session`). **The single-tiff BF migration means the golden session has no stitched montage
+→ golden never reaches this branch**, so 2 mutation-proved tests pin it (restores the montage + enables LOD;
+skips an empty/absent one). open() 2,438→2,427; subscripts 422 (flat). Suite 858→860; golden 31. **This
+completes the SIMPLE (no-dep) leaves of the `_load_session` cluster** (`_read_session`, `_restore_scan`,
+`_restore_point_list`, `_do_reset_corners`, `_restore_stitch` all done).
+
+**Risks / left open:**
+- open() 2,427. `_load_session` remaining are the bigger, deeper ones: `_restore_bf` (8 L, needs
+  `_apply_bf_loaded`) → `_apply_bf_loaded` (~88 L, the big one; `_do_reset_corners` dep ✓ done) → `_apply_session`
+  (~37 L) → `_load_session` (~31 L). Consider a dual review after `_apply_bf_loaded` (the large, BF-load-adjacent
+  one) or once the whole `_load_session` cluster completes.
+- The B2.75–B2.79 `_load_session` restore leaves are unreviewed — fold into the next cluster dual review.

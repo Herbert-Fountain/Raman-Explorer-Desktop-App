@@ -5224,6 +5224,18 @@ class TargetingWindow:
         self._update_corner_ui()
 
 
+    def _restore_stitch(self, bundle, manifest, names, path):
+        # 9. Stitched montage → re-enable level-of-detail.
+        if bundle.get("stitch"):
+            self._state["stitch"] = bundle["stitch"]
+            try:
+                self._lod_update()
+            except Exception:
+                _logger.debug("level-of-detail zoom refresh for restored stitched mosaic failed", exc_info=True)
+            self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
+                 f"tiles) → full-detail zoom enabled")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7253,17 +7265,6 @@ class TargetingWindow:
             lbl_bf_filename.setText(_orig)
             lbl_bf_filename.setStyleSheet("color: black;")
 
-        def _restore_stitch(bundle, manifest, names, path):
-            # 9. Stitched montage → re-enable level-of-detail.
-            if bundle.get("stitch"):
-                _state["stitch"] = bundle["stitch"]
-                try:
-                    self._lod_update()
-                except Exception:
-                    _logger.debug("level-of-detail zoom refresh for restored stitched mosaic failed", exc_info=True)
-                self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
-                     f"tiles) → full-detail zoom enabled")
-
         def _apply_session(bundle):
             """Main-thread half of a session open: push the decoded bundle into
             the viewer + widgets + state, mirroring the original restore order.
@@ -7291,7 +7292,7 @@ class TargetingWindow:
             self._restore_labels(bundle, manifest, names, path)
             self._restore_point_list(bundle, manifest, names, path)
             self._restore_scan(bundle, manifest, names, path)
-            _restore_stitch(bundle, manifest, names, path)
+            self._restore_stitch(bundle, manifest, names, path)
             self._restore_cells(bundle, manifest, names, path)
             self._restore_gates_and_overlays(bundle, manifest, names, path)
             self._restore_fl(bundle, manifest, names, path)
