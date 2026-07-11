@@ -1555,6 +1555,32 @@ def test_on_load_fl_noop_when_dialog_cancelled(_app, monkeypatch):
     assert not ns._load_fl_async.called, "cancelling the dialog starts no FL load"
 
 
+# --- _on_open_bf: the "Open BF" dialog handler (B2.134) -----------------------------------------------
+#
+# Opens a file dialog for the BF mosaic; a chosen path -> _load_bf_async(path); a cancelled dialog (empty path)
+# starts no load (the `if path:` guard, same cancel-safety as _on_load_fl). No BF-loaded precondition — this IS
+# the BF loader. QFileDialog is imported in-method, so monkeypatch it on qtpy.QtWidgets.
+
+def test_on_open_bf_starts_async_load_for_a_chosen_file(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("/x/bf.tif", ""))
+    ns = MagicMock()
+    targeting_window.TargetingWindow._on_open_bf(ns)
+    ns._load_bf_async.assert_called_once_with("/x/bf.tif")
+
+
+def test_on_open_bf_noop_when_dialog_cancelled(_app, monkeypatch):
+    # A cancelled file dialog returns an empty path -> no load (an inverted `if path:` guard would feed
+    # _load_bf_async("") into the BF loader).
+    from unittest.mock import MagicMock
+    import qtpy.QtWidgets as _QtW
+    monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))
+    ns = MagicMock()
+    targeting_window.TargetingWindow._on_open_bf(ns)
+    assert not ns._load_bf_async.called, "cancelling the dialog starts no BF load"
+
+
 def test_handle_band_click_highlights_the_clicked_band(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

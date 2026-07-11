@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.134: `_on_open_bf` (the "Open BF" file-dialog handler) → method + 2 tests.** Opens a
+  `QFileDialog` for the BF mosaic; a chosen path → `self._load_bf_async(path)`; a cancelled dialog (empty path) is a
+  no-op via the `if path:` guard. Conversion used the Python `convert()` API (not CLI) for its two seams:
+  `central`→`self._central` (already an attr @6098, a rewrite not a promotion) and an in-method
+  `from qtpy.QtWidgets import QFileDialog` (the exact pattern at 5 other sites); no `_state`. `[body-identity
+  PROVED]`; 1 by-value `.connect(...)` rewired. 2 tests (chosen-file → `_load_bf_async("/x/bf.tif")`; cancel →
+  no load) modelled on the `_on_load_fl` twin; 2 mutations proved (invert `if path:` → both redden; `if True:`
+  always-load → only the cancel test reddens, isolating it). open() 1,708→1,700 (−8, crosses under 1,700);
+  subscripts flat (392). Suite 957→959; golden 31.
+
 - 2026-07-11 — **B2.133: scale-bar display controls (`_on_sb_vis` / `_on_sb_len` / `_on_sb_thick` / `_on_sb_font`)
   → 4 methods, converted as ONE cluster + 1 table-driven test.** Four structurally-identical display-only setters,
   each writing one key of `_state["scale_bar"]` with its cast (`bool`/`float`/`int`/`int`) then

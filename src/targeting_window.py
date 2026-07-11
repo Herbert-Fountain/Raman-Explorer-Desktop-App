@@ -6012,6 +6012,16 @@ class TargetingWindow:
         self._state["scale_bar"]["font_size"] = int(v)
         self._refresh_scale_bar()
 
+    def _on_open_bf(self):
+        from qtpy.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self._central, "Select BF mosaic", "",
+            "Images (*.tif *.tiff *.png *.bmp);;All files (*)"
+        )
+        if path:
+            self._load_bf_async(path)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7489,15 +7499,7 @@ class TargetingWindow:
         plot.scene().sigMouseClicked.connect(self._on_plot_mouse_clicked)
 
         # ---- Button wiring --------------------------------------------------
-        def _on_open_bf():
-            path, _ = QFileDialog.getOpenFileName(
-                central, "Select BF mosaic", "",
-                "Images (*.tif *.tiff *.png *.bmp);;All files (*)"
-            )
-            if path:
-                self._load_bf_async(path)
-
-        btn_open_bf.clicked.connect(_on_open_bf)
+        btn_open_bf.clicked.connect(self._on_open_bf)
 
         import exclusion_log as _elog
 

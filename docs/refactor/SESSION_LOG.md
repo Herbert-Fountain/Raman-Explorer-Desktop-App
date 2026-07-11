@@ -4826,3 +4826,29 @@ golden 31.
   `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`, `_toggle_nuclei`/`_toggle_outlines` (the display-layer
   toggles). Then RETARGET the tooling to `napari_explorer.main()` (3,294). Unreviewed: B2.133 — review with the next
   batch.
+
+## 2026-07-11 — B2.134: `_on_open_bf` (the "Open BF" file-dialog handler) → method + 2 tests
+
+**Landed:** the brightfield-open click handler (7 L). Opens a `QFileDialog.getOpenFileName` for the BF mosaic;
+`if path:` → `self._load_bf_async(path)`; a cancelled dialog (empty path) is a no-op. First conversion this run to
+use the **Python `convert()` API** rather than the CLI, because it has two non-`_state` seams: (a)
+`central`→`self._central` — a REWRITE (already `self._central = central` @6098, the same DropWidget object), NOT a
+new promotion; (b) an injected in-method `from qtpy.QtWidgets import QFileDialog` (the file's standard idiom — 5
+existing in-method copies), which the body-identity check is told about via `imports=[...]`. `[body-identity
+PROVED]`; 1 by-value `.connect(...)` rewired.
+
+**Tests:** 2, modelled on the `_on_load_fl` twin (same in-method-QFileDialog monkeypatch on `qtpy.QtWidgets`):
+chosen-file → `_load_bf_async.assert_called_once_with("/x/bf.tif")`; cancel (empty path) → `not
+_load_bf_async.called`. 2 mutations proved RED (restored byte-identical): invert `if path:`→`if not path:` → BOTH
+branch tests redden; `if path:`→`if True:` (always-load) → only the cancel test reddens (isolating that the cancel
+test independently guards against feeding `""` to the BF loader).
+
+**Verification calibration:** file-dialog delegation only — no science computed here (the heavy BF read + apply is
+in the already-tested `_load_bf_async`, and this handler just routes a chosen path to it) → body-identity + full
+suite + full golden. open() 1,708→1,700 (−8; crosses under 1,700); subscripts flat (392); MAX_FN_LINES unchanged.
+Suite 957→959; golden 31.
+
+**Risks / left open:**
+- open() 1,700 (76.7% below audit). Next: `_on_laser_obj_changed` (needs a genuine `laser_obj_combo` promotion +
+  `na_edit` rewrite), `_hrow`, `_ctl_lbl`, `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`, the display-layer
+  toggles. Then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.133, B2.134 — batch-review next.
