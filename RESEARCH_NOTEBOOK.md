@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The "exclude cells with no nucleus" handler became a method + gained a test (B2.53)
+
+**Motivation / what.** Continuing the `open()` decomposition, the button handler `_on_exclude_no_nucleus`
+was lifted into a `TargetingWindow` method. It marks every cell the nucleus segmentation found no nucleus in
+as excluded (`excluded=True`, `excl_reason="no_nucleus"`).
+
+**Methodological note (data-integrity relevance).** Exclusion is not cosmetic: an excluded cell drops out of
+**all** downstream analysis at the `analysis_ingest` choke-point, so it removes that cell's Raman from the
+group statistics and the ML dataset. This handler decides that removal for the no-nucleus cohort. The
+conversion itself changes nothing about that decision — the status scan (`nucleus_cell_status == "none"`),
+the per-cell flag write, and crucially the `and not _c.get("excluded")` guard (which prevents an
+already-excluded cell's reason from being overwritten) are byte-for-byte unchanged; the only edits are
+`_state → self._state` and the already-promoted `_nuc_status` label rewritten to its `self.` attribute.
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`. Beyond that, the handler previously had
+**no behavioural test** (only the fill-colour display maths was unit-tested), so I added two headless tests
+that drive the real method with a mock `self` over a real `_state`: one pins that a no-nucleus cell is
+excluded with reason `no_nucleus`, a cell with a nucleus is left untouched, and an already-excluded cell's
+reason is NOT clobbered; the other pins the all-cells-have-a-nucleus no-op. Both were mutation-proved —
+changing the `"none"` status match, and dropping the `not excluded` clobber-guard, each turn a test red;
+restoring makes them green. `open()` dropped 3,028 → 3,003 lines; `_state[`/`art[` subscripts held at 422;
+dangling-globals clean; the sole call site is now `self._on_exclude_no_nucleus`. Full non-golden suite 799
+passed; full GUI golden 29 passed. **Calibration:** the exclusion *action* is a button click not driven by
+any golden scenario — the body-identity proof plus the new unit tests are what guarantee its behaviour; the
+golden confirms the decomposition broke nothing else.
+
+---
+
 ## 2026-07-10 — The Raman-coverage classifier became a method (B2.52), with a real before/after proof
 
 **Motivation / what.** `_apply_scan_from_path` — the function that reads a WITec spectra export, works out

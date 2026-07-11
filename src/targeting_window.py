@@ -4572,6 +4572,32 @@ class TargetingWindow:
         return True
 
 
+    def _on_exclude_no_nucleus(self):
+        _cstat = self._state.get("nucleus_cell_status") or {}
+        _none_ids = {int(c) for c, v in _cstat.items() if v == "none"}
+        if not _none_ids:
+            self._nuc_status.setText("No cells to exclude — every cell has a nucleus.")
+            return
+        _n = 0
+        for _c in (self._state.get("mosaic_cells") or []):
+            if int(_c.get("id", -1)) in _none_ids and not _c.get("excluded"):
+                _c["excluded"] = True
+                _c["excl_reason"] = "no_nucleus"
+                _n += 1
+        try:
+            self._invalidate_sample_pts_cache()
+        except Exception:
+            _logger.warning("sample points cache not invalidated after excluding no-nucleus cells", exc_info=True)
+        self._show_mosaic_cells()
+        self._apply_layer_display()
+        try:
+            self._rerender_coverage()
+        except Exception:
+            _logger.debug("coverage re-render after no-nucleus exclusion skipped", exc_info=True)
+        self._nuc_status.setText(f"Excluded {_n} cell(s) with no nucleus.")
+        self._log(f"Excluded {_n} cell(s) with no detectable nucleus "
+             f"(reason=no_nucleus).")
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6116,32 +6142,7 @@ class TargetingWindow:
             "Mark every cell where no nucleus was found (even after the relaxed "
             "retry) as excluded, so they drop out before imaging.")
 
-        def _on_exclude_no_nucleus():
-            _cstat = _state.get("nucleus_cell_status") or {}
-            _none_ids = {int(c) for c, v in _cstat.items() if v == "none"}
-            if not _none_ids:
-                _nuc_status.setText("No cells to exclude — every cell has a nucleus.")
-                return
-            _n = 0
-            for _c in (_state.get("mosaic_cells") or []):
-                if int(_c.get("id", -1)) in _none_ids and not _c.get("excluded"):
-                    _c["excluded"] = True
-                    _c["excl_reason"] = "no_nucleus"
-                    _n += 1
-            try:
-                self._invalidate_sample_pts_cache()
-            except Exception:
-                _logger.warning("sample points cache not invalidated after excluding no-nucleus cells", exc_info=True)
-            self._show_mosaic_cells()
-            self._apply_layer_display()
-            try:
-                self._rerender_coverage()
-            except Exception:
-                _logger.debug("coverage re-render after no-nucleus exclusion skipped", exc_info=True)
-            _nuc_status.setText(f"Excluded {_n} cell(s) with no nucleus.")
-            self._log(f"Excluded {_n} cell(s) with no detectable nucleus "
-                 f"(reason=no_nucleus).")
-        _btn_excl_nonuc.clicked.connect(_on_exclude_no_nucleus)
+        _btn_excl_nonuc.clicked.connect(self._on_exclude_no_nucleus)
         grp_nuc_layout.addWidget(_btn_excl_nonuc)
 
         # Optional dependency gate: no aiSEGcell -> disabled button + install hint.

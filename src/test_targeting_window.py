@@ -148,3 +148,48 @@ def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
         "session restore (clear_readouts=False) must preserve restored per-cell readouts")
     assert st["fl"]["gates"] == {"stainA": {"threshold": 0.5}}, (
         "session restore must preserve its just-restored gates")
+
+
+# --- _on_exclude_no_nucleus: the "exclude all cells with no nucleus" button (B2.53) -------------------
+#
+# This handler flips the `excluded` integrity flag on cells the nucleus segmentation found no nucleus in —
+# and an excluded cell drops out of ALL downstream analysis (the analysis_ingest choke-point). It had no
+# behavioural test (only the fill-colour display function is unit-tested), so these pin what it excludes.
+# Driven the same way as the FL tests: a MagicMock `self` with a real `_state` dict so the mutation is
+# observable, all the downstream repaint/log calls auto-stubbed. Distinct ids + statuses so we pin bindings.
+
+def _nuc_excl_self(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    return ns
+
+
+def test_exclude_no_nucleus_excludes_only_nucleusless_not_already_excluded(_app):
+    st = {
+        "nucleus_cell_status": {1: "has", 2: "none", 3: "none", 4: "has"},
+        "mosaic_cells": [
+            {"id": 1},                                            # has nucleus -> keep
+            {"id": 2},                                            # no nucleus, not excluded -> exclude
+            {"id": 3, "excluded": True, "excl_reason": "manual"},  # no nucleus BUT already excluded -> keep reason
+            {"id": 4},                                            # has nucleus -> keep
+        ],
+    }
+    targeting_window.TargetingWindow._on_exclude_no_nucleus(_nuc_excl_self(st))
+    by_id = {c["id"]: c for c in st["mosaic_cells"]}
+    assert not by_id[1].get("excluded") and not by_id[4].get("excluded"), (
+        "cells WITH a nucleus must not be excluded")
+    assert by_id[2].get("excluded") is True and by_id[2].get("excl_reason") == "no_nucleus", (
+        "a no-nucleus cell must be excluded with reason 'no_nucleus'")
+    assert by_id[3].get("excl_reason") == "manual", (
+        "an already-excluded cell's reason must NOT be clobbered to 'no_nucleus'")
+
+
+def test_exclude_no_nucleus_noop_when_every_cell_has_a_nucleus(_app):
+    st = {
+        "nucleus_cell_status": {1: "has", 2: "has"},
+        "mosaic_cells": [{"id": 1}, {"id": 2}],
+    }
+    targeting_window.TargetingWindow._on_exclude_no_nucleus(_nuc_excl_self(st))
+    assert all(not c.get("excluded") for c in st["mosaic_cells"]), (
+        "no cell should be excluded when every cell has a nucleus")

@@ -2242,3 +2242,27 @@ fingerprint already committed). Body-identity + the pinned golden together.
   read/classify side). Then `_place_or_remove_blank` (8.8), `_click_landmark` (8.7).
 - FL-interaction mini-cluster (B2.50–B2.51) + this coverage work: a dual review is due at the next natural
   cluster boundary.
+
+## 2026-07-10 — B2.53: `_on_exclude_no_nucleus` (exclude no-nucleus cells) → method + behavioural test
+
+**Landed:** depgraph-top leaf (yield/cost 12.5). `_state` seam + already-promoted `_nuc_status` label as a
+rewrite; no imports (`_logger` stays module-global). `[body-identity PROVED]`; 1 call site rewired. ALSO added
+two headless behavioural tests (the handler had none) driving the real method with a mock self over a real
+`_state`: pins no-nucleus→excluded(reason=no_nucleus), has-nucleus→untouched, already-excluded→reason NOT
+clobbered; + the all-have-nucleus no-op. Mutation-proved (status-match flip; drop the not-excluded guard).
+open() 3,028→3,003; subscripts 422 (flat). Suite 797→799; golden 29.
+
+**Struggles / surprises:**
+- **Repeated the git-checkout hazard AGAIN:** ran the mutation block with `git checkout -- targeting_window.py`
+  to restore between mutations — but the B2.53 conversion was UNCOMMITTED, so the checkout reverted it to the
+  closure form and the "restored" run failed (method gone). Re-applied the conversion, then re-did the
+  mutation proof with a `cp` backup/restore instead of git checkout. LESSON (third time this session): for
+  in-place mutation testing on uncommitted work, back up with `cp` and restore from that — NEVER
+  `git checkout --`, which restores HEAD and silently drops the increment.
+- Data-integrity handler but a pure flag-set → body-identity is the correctness proof; the new unit tests
+  guard future changes. Not golden-driven (button click); noted in the notebook calibration.
+
+**Risks / left open:**
+- open() 3,003, still not the longest (main 3,292). Next: `_export_remaining` (depgraph 10.0) — WRITES a
+  point_list.csv, needs worktree before/after on the written file (SHA-256) + its own export golden.
+- FL-interaction + coverage + this exclusion work: a dual review is due at the next cluster boundary.

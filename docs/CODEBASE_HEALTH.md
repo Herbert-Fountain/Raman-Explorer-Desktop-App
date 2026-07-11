@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.53: `_on_exclude_no_nucleus` (exclude no-nucleus cells) → method + first behavioural
+  test.** Depgraph-top leaf. `_state` seam + already-promoted `_nuc_status` as a rewrite. `[body-identity
+  PROVED]`; 1 call site rewired. The handler (which flips the `excluded` data-integrity flag → drops cells
+  from all analysis) had no test; added two mock-`self` headless tests pinning no-nucleus→excluded,
+  has-nucleus→untouched, already-excluded→reason-not-clobbered, and the no-op; mutation-proved both. open()
+  3,028→3,003; subscripts 422 (flat). Suite 797→799; golden 29.
+
 - 2026-07-10 — **B2.52: `_apply_scan_from_path` (Raman coverage classifier) → method.** The depgraph-top
   target, unblocked by the coverage golden. `_state` seam + the already-promoted `_cells_item`/`_blanks_item`
   as rewrites; `_np` → in-method import. `[body-identity PROVED]`; 2 call sites rewired. **Real before/after:**
