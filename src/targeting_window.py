@@ -5903,6 +5903,14 @@ class TargetingWindow:
         return t
 
 
+    def _add_landmark(self):
+        n = len(self._state["landmarks"])
+        self._state["landmarks"].append(
+            {"label": f"P{n + 1}", "pixel": None, "stage": None, "z": None})
+        self._rebuild_landmark_table()
+        self._arm_landmark(len(self._state["landmarks"]) - 1)
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7345,13 +7353,6 @@ class TargetingWindow:
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _add_landmark():
-            n = len(_state["landmarks"])
-            _state["landmarks"].append(
-                {"label": f"P{n + 1}", "pixel": None, "stage": None, "z": None})
-            self._rebuild_landmark_table()
-            self._arm_landmark(len(_state["landmarks"]) - 1)
-
         def _quick_add_corners():
             _state["landmarks"] = _lmk.default_corner_landmarks()
             _state["active_landmark"] = None
@@ -7364,7 +7365,7 @@ class TargetingWindow:
             _state["active_landmark"] = None
             self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
 
-        _btn_add_lm.clicked.connect(_add_landmark)
+        _btn_add_lm.clicked.connect(self._add_landmark)
         _btn_quick_corners.clicked.connect(_quick_add_corners)
         btn_reset_corners.clicked.connect(_clear_all_landmarks)
         self._rebuild_landmark_table()

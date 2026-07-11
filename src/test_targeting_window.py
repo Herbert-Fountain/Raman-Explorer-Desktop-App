@@ -1996,6 +1996,25 @@ def test_acq_make_table_builds_a_table_with_the_given_headers(_app):
     assert t.rowCount() == 0, "the table starts empty (rows added by the caller)"
 
 
+# --- _add_landmark: append a new (empty) registration landmark (B2.120) -------------------------------
+#
+# Appends an empty placeholder landmark to _state["landmarks"] (label P{n+1}, pixel/stage/z all None -> filled
+# later by clicking), rebuilds the landmark table, and arms the NEW landmark (index len-1) for the next click.
+# Landmarks feed the image<->stage affine registration -> pin the placeholder shape + label index + the armed index.
+
+def test_add_landmark_appends_an_empty_placeholder_and_arms_it(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"landmarks": [{"label": "P1", "pixel": [1, 2]}]}   # one existing landmark
+    targeting_window.TargetingWindow._add_landmark(ns)
+    lms = ns._state["landmarks"]
+    assert len(lms) == 2, "a new landmark is appended (existing one untouched)"
+    assert lms[1] == {"label": "P2", "pixel": None, "stage": None, "z": None}, \
+        "empty placeholder, labeled P{n+1} by 1-based index"
+    assert ns._rebuild_landmark_table.called
+    ns._arm_landmark.assert_called_once_with(1)   # arms the NEW landmark (index len-1)
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

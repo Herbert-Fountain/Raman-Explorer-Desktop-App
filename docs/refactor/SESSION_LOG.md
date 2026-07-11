@@ -4345,3 +4345,25 @@ subscripts flat; MAX_FN_LINES unchanged. Suite 936→937; golden 31.
 - open() 1,799 (75.3% below audit — under 1,800). Next depgraph leaves: `_on_open_bf`, `_on_laser_obj_changed`,
   `_click_region_poly`, `_click_include_poly`, `_toggle_band_click`, `_on_browse_csv`; then RETARGET to
   `napari_explorer.main()` (3,294). Unreviewed: B2.119.
+
+## 2026-07-11 — B2.120: `_add_landmark` (append a new empty registration landmark) → method + 1 test
+
+**Landed:** the "Add landmark" button handler (6 L). Appends an EMPTY placeholder landmark
+(`{"label": f"P{n+1}", "pixel": None, "stage": None, "z": None}`) to `_state["landmarks"]`, rebuilds the landmark
+table, and arms the NEW landmark (index `len-1`) so the next BF click sets its pixel coordinate. Only
+`_state`→`self._state`, 0 promotions. `[body-identity PROVED]`; 1 call site rewired (`_btn_add_lm.clicked.connect`).
+
+**Science note:** landmarks feed the image↔stage affine registration that maps cell pixels to stage coordinates
+for the WITec targets — BUT this handler only adds an empty placeholder (pixel/stage/z all None, filled later by
+`_arm_landmark`+`_click_landmark`), and the conversion is byte-identical, so no registration math changes. No
+RESEARCH_NOTEBOOK entry. Pinned with 1 test: the placeholder shape + the 1-based `P{n+1}` label + `rebuild_table`
++ arming the new index. 2 mutations proved: label `P{n}` (off-by-one) → the label assert reddens; arm `len`
+instead of `len-1` (arms a non-existent index) → the armed-index assert reddens.
+
+**Verification calibration:** deterministic list-append + UI refresh, no science computed → body-identity + full
+suite + full golden. open() 1,799→1,792 (−7); subscripts flat; MAX_FN_LINES unchanged. Suite 937→938; golden 31.
+
+**Risks / left open:**
+- open() 1,792 (75.4% below audit). Next: `_quick_add_corners`, `_resync_excl`, `_on_open_bf`,
+  `_on_laser_obj_changed`, the `_click_region_poly`/`_click_include_poly` twins, `_toggle_band_click`; then
+  RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.119, B2.120 — batch-review after a couple more.

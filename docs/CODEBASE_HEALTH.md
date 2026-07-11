@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.120: `_add_landmark` (append a new empty registration landmark) → method + 1 test.** Appends an
+  empty placeholder landmark (`{"label": "P{n+1}", "pixel": None, "stage": None, "z": None}`) to
+  `_state["landmarks"]`, rebuilds the landmark table, and arms the new landmark (index len−1) for the next click.
+  Only `_state`→`self._state`, 0 promotions. `[body-identity PROVED]`; 1 call site rewired (`_btn_add_lm.clicked.connect`).
+  Landmarks feed the image↔stage affine registration, but this adds only an empty placeholder (filled later by
+  clicking) so no science computed → 1 test pinning the placeholder shape + P{n+1} label + the armed index; 2
+  mutations proved (label `P{n}` instead of `P{n+1}` → reddens; arm `len` instead of `len−1` → reddens). open()
+  1,799→1,792 (−7); subscripts flat. Suite 937→938; golden 31.
+
 - 2026-07-11 — **B2.119: `_acq_make_table` (build a compact read-only results table) → method + 1 test; + dead-import
   cleanup.** A pure Qt table factory (doesn't use `self`): builds a `QTableWidget` with one column per header, 0
   rows, read-only + no-selection. Captured 4 Qt aliases (`Qt`/`_QAIV`/`_QHV`/`_QTW`) → injected as 4 in-method
