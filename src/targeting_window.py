@@ -4819,6 +4819,30 @@ class TargetingWindow:
         self._nuc_sel_item.setVisible(bool(_has_sel))
 
 
+    def _nuc_manual_store(self):
+        """The (H, W) bool hand-drawn-nucleus mask, lazily created to match the
+        nucleus/BF shape. None if there is no image yet."""
+        import numpy as _np
+        _shp = self._nuc_mask_shape()
+        if _shp is None:
+            return None
+        _mm = self._state.get("nucleus_manual_mask")
+        if _mm is None or tuple(_np.asarray(_mm).shape[:2]) != tuple(_shp):
+            _mm = _np.zeros(_shp, dtype=bool)
+            self._state["nucleus_manual_mask"] = _mm
+        return _mm
+
+
+    def _resync_after_nuc_edit(self):
+        """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
+        points against the edited mask, and redraw the selection."""
+        self._state["acquired_points_disp"] = None
+        if self._state.get("nucleus_mask") is not None:
+            self._show_nucleus_overlay(self._state["nucleus_mask"])
+        self._apply_layer_display()      # also calls _refresh_nucleus_points()
+        self._draw_nuc_selection()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7304,27 +7328,6 @@ class TargetingWindow:
         # --- Manual nucleus editing (sub-project C part 2) --------------------
         import nucleus_edit as _nue
 
-        def _nuc_manual_store():
-            """The (H, W) bool hand-drawn-nucleus mask, lazily created to match the
-            nucleus/BF shape. None if there is no image yet."""
-            _shp = self._nuc_mask_shape()
-            if _shp is None:
-                return None
-            _mm = _state.get("nucleus_manual_mask")
-            if _mm is None or tuple(_np.asarray(_mm).shape[:2]) != tuple(_shp):
-                _mm = _np.zeros(_shp, dtype=bool)
-                _state["nucleus_manual_mask"] = _mm
-            return _mm
-
-        def _resync_after_nuc_edit():
-            """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
-            points against the edited mask, and redraw the selection."""
-            _state["acquired_points_disp"] = None
-            if _state.get("nucleus_mask") is not None:
-                self._show_nucleus_overlay(_state["nucleus_mask"])
-            self._apply_layer_display()      # also calls _refresh_nucleus_points()
-            self._draw_nuc_selection()
-
         def _select_nucleus_at(x, y):
             _nm = _state.get("nucleus_mask")
             if _nm is None:
@@ -7372,7 +7375,7 @@ class TargetingWindow:
                         _nm0 = _np.asarray(_nm0, dtype=bool).copy()
                         _nm0[_selb] = False
                         _state["nucleus_mask"] = _nm0
-                    _mm0 = _nuc_manual_store()
+                    _mm0 = self._nuc_manual_store()
                     if _mm0 is not None:
                         _mm0[_selb] = False
                 _state["nucleus_sel_mask"] = None
@@ -7381,11 +7384,11 @@ class TargetingWindow:
                    else _np.asarray(_nm, dtype=bool).copy())
             _nm[_poly] = True
             _state["nucleus_mask"] = _nm
-            _mm = _nuc_manual_store()
+            _mm = self._nuc_manual_store()
             _mm[_poly] = True
             self._log("Redrew the selected nucleus (now manual)." if _redraw
                  else "Added a manual nucleus.")
-            _resync_after_nuc_edit()
+            self._resync_after_nuc_edit()
 
         def _start_nuc_draw(purpose):
             if purpose == "redraw" and _state.get("nucleus_sel_mask") is None:
@@ -7411,11 +7414,11 @@ class TargetingWindow:
                 _nm = _np.asarray(_nm, dtype=bool).copy()
                 _nm[_selb] = False
                 _state["nucleus_mask"] = _nm
-            _mm = _nuc_manual_store()
+            _mm = self._nuc_manual_store()
             if _mm is not None:
                 _mm[_selb] = False
             _state["nucleus_sel_mask"] = None
-            _resync_after_nuc_edit()
+            self._resync_after_nuc_edit()
             self._log("Deleted the selected nucleus.")
 
         chk_cell_edit = QCheckBox("Edit cells (click to select)")

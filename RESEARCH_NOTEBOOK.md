@@ -13,6 +13,29 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — The nucleus-mask store + post-edit resync became methods (B2.62, leaves 3–4 of 5)
+
+**Motivation / what.** Continuing the nucleus-draw cluster, the two now-unblocked leaves were lifted out of
+`open()` into `TargetingWindow` methods: `_nuc_manual_store` (the lazily-created (H, W) bool hand-drawn nucleus
+mask, sized to the nucleus/brightfield shape) and `_resync_after_nuc_edit` (the orchestrator run after a
+nucleus edit: rebuild the nucleus overlay, relabel the Raman points against the edited mask, redraw the
+selection). Only the 43-line committing parent `_commit_nuc_draw` now remains in this cluster.
+
+**Methodological note.** `_nuc_manual_store` is lazy buffer allocation — it creates or reuses an all-False
+boolean mask of the correct shape; it does not paint any nucleus (that is the parent's job). `_resync_after_nuc_edit`
+is display/relabel orchestration. Neither recomputes a scientific quantity; the conversions are pure
+relocations (`_state → self._state`, `numpy` moved to an in-method import for the store), and every downstream
+call was already `self.`-qualified.
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (5 call sites rewired total). `open()`
+dropped 2,800 → 2,779 lines; `_state[`/`art[` subscripts held at 422; the dangling-globals and self-attrs-exist
+guards pass. Full non-golden suite 815 passed; full GUI golden 31 passed. **Calibration:** these run on
+nucleus-edit interactions, which no golden performs; body-identity is the guarantee. The one science-bearing
+leaf left — `_commit_nuc_draw`, which paints the drawn polygon into the manual mask and recomputes the
+nucleus↔cell status — will get a behavioural test when converted next.
+
+---
+
 ## 2026-07-10 — The nucleus-mask helpers began decomposing (B2.61, 2 of 5 leaves)
 
 **Motivation / what.** Starting the largest remaining cluster (the manual nucleus-draw commit, 5 closures):

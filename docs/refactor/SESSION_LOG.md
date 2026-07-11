@@ -2569,3 +2569,25 @@ the selected cell in place. open() 2,862→2,830; subscripts 422 (flat). Suite 8
   behavioural test). Promotions still pending for the parent: `_np` (import), `_nue` (nucleus_edit module →
   import), `_region_inprog` (already promoted).
 - open() 2,800, still not the longest (main 3,292).
+
+## 2026-07-10 — B2.62: `_nuc_manual_store` + `_resync_after_nuc_edit` (nucleus leaves 3–4 of 5) → methods
+
+**Landed:** the two now-unblocked leaves of the nucleus cluster. `_nuc_manual_store` (lazy alloc of the (H,W)
+bool manual nucleus mask; `_state` seam + numpy in-method; its `_nuc_mask_shape` dep is now a method) +
+`_resync_after_nuc_edit` (display/relabel orchestration; `_state` seam; its `_draw_nuc_selection` dep is now a
+method). Both `[body-identity PROVED]`; 5 call sites rewired (3+2). open() 2,800→2,779; subscripts 422 (flat).
+Suite 815; golden 31.
+
+**Struggles / surprises:**
+- Clean. `_nuc_manual_store` writes `_state["nucleus_manual_mask"]` but only lazy allocation (all-False mask);
+  the actual nucleus painting is the parent's job → body-identity, behavioural test deferred to the parent.
+
+**Risks / left open:**
+- **Cluster leaf 5/5: `_commit_nuc_draw`** (43 L) — the SCIENCE parent. It paints the drawn polygon into the
+  manual nucleus mask and recomputes nucleus↔cell status (which cells count as having a nucleus → drives the
+  no-nucleus exclusion). Deps `_nuc_manual_store` + `_resync_after_nuc_edit` are now methods, so it's
+  convertible next. Promotions still pending: `_np` (import), `_nue` (nucleus_edit module → import),
+  `_region_inprog` (already promoted). Convert with a behavioural test (paints mask + recomputes status).
+- Once `_commit_nuc_draw` lands, the whole cell/nucleus manual-EDIT family (B2.58–B2.62) is a completed
+  cluster → DUAL REVIEW due.
+- open() 2,779, still not the longest (main 3,292).

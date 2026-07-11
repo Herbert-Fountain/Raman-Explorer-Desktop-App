@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.62: `_nuc_manual_store` + `_resync_after_nuc_edit` (nucleus leaves 3–4 of 5) → methods.**
+  Lazy alloc of the (H,W) bool manual nucleus mask + the post-nucleus-edit display/relabel orchestrator.
+  `_state` seam + numpy in-method. Both `[body-identity PROVED]`; 5 call sites rewired. open() 2,800→2,779;
+  subscripts 422 (flat). Suite 815; golden 31. Leaf 5/5 `_commit_nuc_draw` (the science parent — paints the
+  mask + recomputes nucleus↔cell status) is next, with a behavioural test.
+
 - 2026-07-10 — **B2.61: `_nuc_mask_shape` + `_draw_nuc_selection` (nucleus cluster leaves 1–2 of 5) → methods.**
   The two independent leaves of the top cluster `_commit_nuc_draw` (5 closures / 90 L). Pure (H,W) helper +
   nucleus-selection contour display. `_state` seam + numpy in-method import; `_nuc_sel_item` rewrite. Both
