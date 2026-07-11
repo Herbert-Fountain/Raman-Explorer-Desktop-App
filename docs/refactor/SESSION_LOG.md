@@ -3776,3 +3776,34 @@ Both returned ZERO findings. Script `scratchpad/review_b101_b102_batch.mjs`; 2 a
 Next: `_on_toggle_test_defaults` (lift the pure `_STAGE_TEST_DEFAULTS` constant — 4 hardcoded stage-coord tuples,
 used ONLY by this closure — to module scope + promote `chk_test_defaults`; it writes landmark `stage` test coords,
 so pin a behavioural test), then the mode toggles and `_acq_make_table`.
+
+## 2026-07-11 — B2.103: `_on_toggle_test_defaults` (fill/clear landmark stage coords from a dev fixture) → method + 2 tests
+
+**Landed:** the "Fill test defaults (temp)" checkbox handler (11 L). Reads `self._chk_test_defaults.isChecked()`
+(NOT the passed `_checked` arg) and either fills each landmark's `["stage"]` from `_STAGE_TEST_DEFAULTS` (as
+`[float(x), float(y)]`, for `i < len(lms)`) or clears them to None, then `_rebuild_landmark_table` +
+`_refresh_fit_accuracy`. **First constant-lift increment in a while:** `_STAGE_TEST_DEFAULTS` (4 hardcoded
+BL/TL/TR/BR stage-coord µm tuples, a pure literal used ONLY by this closure) lifted to module scope @59 (with a
+doc comment) and the open()-local def removed — the method's `_STAGE_TEST_DEFAULTS` reference is AST-unchanged and
+now resolves to the module global (so convert_closure needs NO rewrite for it; body-identity holds). NEW promotion
+`chk_test_defaults`→`self._chk_test_defaults` (used by `toggled.connect`/`addRow` → kept the local); rewrite
+`_state`→`self._state`. `[body-identity PROVED]`; 1 call site rewired (`chk_test_defaults.toggled.connect`).
+
+**Data note:** this writes landmark `["stage"]` coordinates, which feed the image↔stage affine registration used
+for the WITec targets — BUT only hardcoded TEST/placeholder values behind a "(temp)" dev checkbox, and the
+conversion is byte-identical so nothing about the real registration changes. No RESEARCH_NOTEBOOK entry (no
+science computation changed); flagged for the next dual review since it touches the stage-registration path.
+
+**Tests:** 2 — fill-when-checked (asserts each landmark i gets `_STAGE_TEST_DEFAULTS[i]` as `[float(x),float(y)]`,
+pinned POSITIONALLY against the real module constant so it survives a value change) + clear-when-unchecked. 2
+mutations proved: invert `isChecked()` → a checked toggle clears instead of fills → fill test reddens; swap the
+coord order `[float(xd),float(yd)]`→`[float(yd),float(xd)]` → fill test reddens.
+
+**Verification calibration:** deterministic, writes only test-fixture landmark coords, no file write / no changed
+science → body-identity + full suite + full golden. open() 1,964→1,946 (−18); subscripts flat; MAX_FN_LINES
+unchanged. Suite 910→912; golden 31.
+
+**Risks / left open:**
+- open() 1,946 (73.3% below audit). Next: the mode toggles (`_toggle_include_mode`/`_toggle_region_mode`/
+  `_toggle_exclude_mode`/`_toggle_nuc_edit`/`_toggle_cell_edit` — 3-6 promotions each, check which are already
+  attrs) and `_acq_make_table`. Unreviewed: B2.103 (touches the stage-registration path — review it).

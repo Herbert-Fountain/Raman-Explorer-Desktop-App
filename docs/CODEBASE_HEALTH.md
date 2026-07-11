@@ -341,6 +341,19 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.103: `_on_toggle_test_defaults` (fill/clear landmark stage coords from a dev fixture) → method
+  + 2 tests. First CONSTANT LIFT in a while.** The "Fill test defaults (temp)" checkbox handler: reads the checkbox
+  state and either fills each landmark's `["stage"]` from `_STAGE_TEST_DEFAULTS` or clears them, then rebuilds the
+  landmark table + refreshes fit accuracy. Lifted the pure constant `_STAGE_TEST_DEFAULTS` (4 hardcoded BL/TL/TR/BR
+  stage-coord tuples, used ONLY by this closure) to module scope @59 and removed the open()-local def; the method's
+  reference is AST-unchanged (resolves to the module global). NEW promotion `chk_test_defaults`→
+  `self._chk_test_defaults` (widget used by toggle/layout → kept the local); rewrite `_state`→`self._state`.
+  `[body-identity PROVED]`; 1 call site rewired (`chk_test_defaults.toggled.connect`). Touches landmark stage data
+  (test values only) → 2 tests pinning the fill (positionally, against the real module constant) + the clear; 2
+  mutations proved (invert `isChecked` → fill test reddens; swap `[float(xd),float(yd)]` coord order → fill test
+  reddens). open() 1,964→1,946 (−18: closure + constant def both left open()); subscripts flat. Suite 910→912;
+  golden 31. (Unreviewed → include in the next batch review, since it touches the stage-registration path.)
+
 - 2026-07-11 — **DUAL REVIEW of the B2.101–B2.102 batch (`5c74e54..HEAD`, review workflow) — CLEAN, no fixes.** Two
   personas + adversarial-verify; both returned ZERO findings. The senior-dev VALIDATED the B2.101 `Qt`-import
   calibration: open() runs `from qtpy.QtCore import Qt` @5744, and the handler only fires via

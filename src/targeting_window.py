@@ -53,6 +53,16 @@ _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
 # by a NEWER app. The two are separate constants and must be bumped together; see the roadmap note.
 _SESSION_SCHEMA_VERSION = 3
 
+# Hard-coded BL/TL/TR/BR stage coordinates (µm) for the "Fill test defaults (temp)" dev checkbox, which
+# pre-populates the four landmark stage fields so the fit can be exercised without a real stage. Pure constant
+# (Phase-B lift out of open()); consumed only by _on_toggle_test_defaults.
+_STAGE_TEST_DEFAULTS = [
+    (-531.7, -1506.4),   # BL
+    (-531.6, 288.2),     # TL
+    (1263.0, 287.9),     # TR
+    (1263.0, -1506.4),   # BR
+]
+
 
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
 # These seven were proven self-contained by ``symtable`` (zero free variables — they read
@@ -5723,6 +5733,19 @@ class TargetingWindow:
             self._select_nucleus_at(_nxe, _nye)
 
 
+    def _on_toggle_test_defaults(self, _checked):
+        lms = self._state["landmarks"]
+        if self._chk_test_defaults.isChecked():
+            for i, (xd, yd) in enumerate(_STAGE_TEST_DEFAULTS):
+                if i < len(lms):
+                    lms[i]["stage"] = [float(xd), float(yd)]
+        else:
+            for i in range(min(len(_STAGE_TEST_DEFAULTS), len(lms))):
+                lms[i]["stage"] = None
+        self._rebuild_landmark_table()
+        self._refresh_fit_accuracy()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6607,28 +6630,10 @@ class TargetingWindow:
 
         # The four corner coords remain a handy test default; ticking fills the
         # stage of the first ≤4 landmarks, unticking clears them.
-        _STAGE_TEST_DEFAULTS = [
-            (-531.7, -1506.4),   # BL
-            (-531.6, 288.2),     # TL
-            (1263.0, 287.9),     # TR
-            (1263.0, -1506.4),   # BR
-        ]
-
         chk_test_defaults = QCheckBox("Fill test defaults (temp)")
+        self._chk_test_defaults = chk_test_defaults   # Phase-B: read by the converted _on_toggle_test_defaults
 
-        def _on_toggle_test_defaults(_checked):
-            lms = _state["landmarks"]
-            if chk_test_defaults.isChecked():
-                for i, (xd, yd) in enumerate(_STAGE_TEST_DEFAULTS):
-                    if i < len(lms):
-                        lms[i]["stage"] = [float(xd), float(yd)]
-            else:
-                for i in range(min(len(_STAGE_TEST_DEFAULTS), len(lms))):
-                    lms[i]["stage"] = None
-            self._rebuild_landmark_table()
-            self._refresh_fit_accuracy()
-
-        chk_test_defaults.toggled.connect(_on_toggle_test_defaults)
+        chk_test_defaults.toggled.connect(self._on_toggle_test_defaults)
         grp3_layout.addRow(chk_test_defaults)
         lbl_fit_accuracy = QLabel("Fit accuracy: place ≥3 landmarks + stage "
                                   "coords.")

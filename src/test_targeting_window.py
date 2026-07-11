@@ -1785,6 +1785,36 @@ def test_click_nucleus_edit_appends_a_vertex_on_single_click_while_drawing(_app)
     assert not ns._commit_nuc_draw.called and not ns._select_nucleus_at.called
 
 
+# --- _on_toggle_test_defaults: fill/clear landmark stage coords from a dev fixture (B2.103) -----------
+#
+# The "Fill test defaults (temp)" checkbox handler. Reads the checkbox state (NOT the passed arg) and either
+# fills each landmark's ["stage"] from the module constant _STAGE_TEST_DEFAULTS or clears them, then rebuilds the
+# landmark table + refreshes fit accuracy. Pins the fill (against the real constant, positionally) + the clear.
+
+def test_on_toggle_test_defaults_fills_stage_coords_when_checked(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    n = len(targeting_window._STAGE_TEST_DEFAULTS)
+    lms = [{"stage": None} for _ in range(n)]
+    ns._state = {"landmarks": lms}
+    ns._chk_test_defaults.isChecked.return_value = True
+    targeting_window.TargetingWindow._on_toggle_test_defaults(ns, True)
+    for i, (xd, yd) in enumerate(targeting_window._STAGE_TEST_DEFAULTS):
+        assert lms[i]["stage"] == [float(xd), float(yd)], f"landmark {i} gets test-default {i} as [x, y]"
+    assert ns._rebuild_landmark_table.called and ns._refresh_fit_accuracy.called
+
+
+def test_on_toggle_test_defaults_clears_stage_coords_when_unchecked(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    lms = [{"stage": [1.0, 2.0]}, {"stage": [3.0, 4.0]}]
+    ns._state = {"landmarks": lms}
+    ns._chk_test_defaults.isChecked.return_value = False
+    targeting_window.TargetingWindow._on_toggle_test_defaults(ns, False)
+    assert lms[0]["stage"] is None and lms[1]["stage"] is None, "unchecking clears the stage coords"
+    assert ns._rebuild_landmark_table.called
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
