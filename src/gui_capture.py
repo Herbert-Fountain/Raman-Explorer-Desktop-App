@@ -322,6 +322,15 @@ def _save_session_fingerprint(data):
             return {"len": len(v), "sha256": _h(v.encode())} if len(v) > _BIG_STR else v
         if isinstance(v, _np.ndarray):
             a = _np.ascontiguousarray(v)
+            if a.dtype == object:
+                # An object-dtype array stores PyObject POINTERS, and their raw bytes are the
+                # objects' addresses — which vary per process (e.g. the interned "" is at a
+                # different address each run), so hashing memoryview bytes is NOT reproducible.
+                # Hash the CONTENT instead. (Surfaced 2026-07-11 by the save-session `group`
+                # column — 2044 identical empty strings whose pointer-hash still drifted.)
+                return {"dtype": str(a.dtype), "shape": list(a.shape),
+                        "sha256": _h(_json.dumps(a.tolist(), default=str,
+                                                 separators=(",", ":")).encode())}
             return {"dtype": str(a.dtype), "shape": list(a.shape), "sha256": _h(memoryview(a).cast("B"))}
         if isinstance(v, (bytes, bytearray)):
             return {"len": len(v), "sha256": _h(bytes(v))}
