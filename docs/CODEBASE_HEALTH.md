@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.105: `_clear_region_polys` (reset the exclude-region spatial gates) → method + 1 test.** The
+  exclude-gate twin of B2.98's `_clear_include_polys`. Empties `_state["region_polys"]` (keeping the include gates)
+  and the in-progress buffer, recomputes the spatial gates, redraws, writes an `exclude_region_cleared` audit row.
+  All-rewrites (`_state`→`self._state`, `_region_inprog`→`self._region_inprog` already attr), 0 promotions.
+  `[body-identity PROVED]`; 1 call site rewired (`btn_clear_regions.clicked.connect`). Data-integrity relevant
+  (changes acquisition scope) → 1 test, 2 mutations proved (neutralize the `region_polys` clear → reddens; drop
+  `_recompute_spatial_gates()` → reddens); the clear line has a twin @5298 so the mutation was line-targeted (5750).
+  open() 1,937→1,927 (−10); subscripts flat. Suite 912→913; golden 31.
+
 - 2026-07-11 — **B2.104: DELETE the dead synchronous `_load_bf` closure.** depgraph top (yield/cost 9.0), but a
   dead-code check found it UNREFERENCED: the E9 migration moved BF loading to `_load_bf_async` via
   `qt_worker.run_in_thread`, orphaning this synchronous version. Exhaustive verification — no call site, no

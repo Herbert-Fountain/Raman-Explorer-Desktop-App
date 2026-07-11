@@ -5746,6 +5746,17 @@ class TargetingWindow:
         self._refresh_fit_accuracy()
 
 
+    def _clear_region_polys(self):
+        self._state["region_polys"] = []
+        self._recompute_spatial_gates()
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._redraw_region_polys()
+        self._show_mosaic_cells()
+        self._append_region_log("exclude_region_cleared", None)
+        self._log("Cleared exclude-region polygons (manual + include gates kept).")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7386,17 +7397,7 @@ class TargetingWindow:
 
         import exclusion_log as _elog
 
-        def _clear_region_polys():
-            _state["region_polys"] = []
-            self._recompute_spatial_gates()
-            _region_inprog["verts"] = []
-            self._redraw_region_inprog()
-            self._redraw_region_polys()
-            self._show_mosaic_cells()
-            self._append_region_log("exclude_region_cleared", None)
-            self._log("Cleared exclude-region polygons (manual + include gates kept).")
-
-        btn_clear_regions.clicked.connect(_clear_region_polys)
+        btn_clear_regions.clicked.connect(self._clear_region_polys)
 
         # ---- Include ("keep only these areas") polygons -----------------------
         btn_clear_includes.clicked.connect(self._clear_include_polys)

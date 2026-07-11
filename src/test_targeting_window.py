@@ -1641,6 +1641,24 @@ def test_clear_include_polys_resets_the_include_gates(_app):
     ns._append_region_log.assert_called_once_with("include_region_cleared", None)
 
 
+# --- _clear_region_polys: reset the exclude-region spatial gates (B2.105) ------------------------------
+#
+# Twin of _clear_include_polys for the EXCLUDE gates. Empties _state["region_polys"] (keeping include gates) and
+# the in-progress buffer, recomputes the spatial gates, redraws, and writes an exclude_region_cleared audit row.
+# Data-integrity relevant (changes acquisition scope) -> pin the clear + the recompute.
+
+def test_clear_region_polys_resets_the_exclude_gates(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"region_polys": [[[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]]]}   # a non-empty exclude region
+    ns._region_inprog = {"verts": [[2.0, 2.0]]}                            # a half-drawn polygon
+    targeting_window.TargetingWindow._clear_region_polys(ns)
+    assert ns._state["region_polys"] == [], "the exclude-region polygons are cleared"
+    assert ns._region_inprog["verts"] == [], "the in-progress polygon buffer is reset"
+    assert ns._recompute_spatial_gates.called, "spatial gates are recomputed after the clear"
+    ns._append_region_log.assert_called_once_with("exclude_region_cleared", None)
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

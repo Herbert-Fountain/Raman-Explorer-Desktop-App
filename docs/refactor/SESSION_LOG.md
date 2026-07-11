@@ -3862,3 +3862,25 @@ have caught a missed reference). open() 1,946→1,937 (−9); subscripts flat; M
 - open() 1,937 (73.4% below audit). Next depgraph leaves: `_on_show_bands_toggled`, `_clear_region_polys`,
   `_on_ppc_changed` (each 1 promotion), then the mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.104
   (a deletion — the gates already prove it safe, low review value, but batch it with the next couple).
+
+## 2026-07-11 — B2.105: `_clear_region_polys` (reset the exclude-region spatial gates) → method + 1 test
+
+**Landed:** the exclude-gate twin of B2.98's `_clear_include_polys` (9 L). Empties `_state["region_polys"]`
+(keeping the include gates — the log message says "manual + include gates kept"), resets the in-progress buffer,
+recomputes the spatial gates, redraws the region overlay + mosaic cells, and writes an `exclude_region_cleared`
+audit row. All-rewrites (`_state`→`self._state`, `_region_inprog`→`self._region_inprog` already an attr), 0
+promotions. `[body-identity PROVED]`; 1 call site rewired (`btn_clear_regions.clicked.connect`).
+
+**Data-integrity note:** clearing the exclude gates changes which cells are in acquisition scope (via
+`_recompute_spatial_gates`). Pinned with a behavioural test asserting the `region_polys` clear, the buffer reset,
+the recompute call, and the `exclude_region_cleared` audit label. 2 mutations proved: neutralize the clear →
+clear assert reddens; drop `_recompute_spatial_gates()` → recompute assert reddens. The clear line
+`self._state["region_polys"] = []` has a TWIN @5298 (another handler) → the mutation was LINE-TARGETED at 5750.
+
+**Verification calibration:** deterministic, mutates gate STATE but writes no file / computes no science →
+body-identity + full suite + full golden. open() 1,937→1,927 (−10); subscripts flat; MAX_FN_LINES unchanged.
+Suite 912→913; golden 31. The include/exclude gate-clear PAIR is now both converted (B2.98 + B2.105).
+
+**Risks / left open:**
+- open() 1,927 (73.5% below audit). Next: `_on_show_bands_toggled`, `_on_ppc_changed` (each 1 promotion), then the
+  mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.104 (deletion), B2.105 — batch-review them next.
