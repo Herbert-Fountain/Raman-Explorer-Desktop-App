@@ -4040,3 +4040,28 @@ Suite 919→921; golden 31.
   (now `chk_region_mode`/`chk_blank_mode`/`chk_include_mode` are attrs → those become rewrites; they'll add
   `chk_exclude_mode` as the one remaining new promotion), `_toggle_blank_mode`, `_toggle_nuc_edit`,
   `_toggle_cell_edit`, then `_acq_make_table`. Unreviewed: B2.109, B2.110 — batch-review after a couple more.
+
+## 2026-07-11 — B2.111: `_toggle_region_mode` (enter/leave exclude-region draw-mode) → method + 2 tests
+
+**Landed:** the exclude-region draw-mode toggle (11 L). ON sets `_state["region_poly_mode"] = bool(on)` and
+unchecks the exclude/blank/include sibling modes; OFF clears the flag AND resets the in-progress polygon buffer
+(`_region_inprog["verts"] = []`) + `_redraw_region_inprog()`. As predicted, only ONE new promotion was needed —
+`chk_exclude_mode`→`self._chk_exclude_mode` (@7011, not yet an attr); the siblings `chk_blank_mode`/
+`chk_include_mode` and `_region_inprog` are already attrs (from B2.110 / earlier) → rewrites. Rewrite
+`_state`→`self._state`. `[body-identity PROVED]`; 1 call site rewired (`chk_region_mode.toggled.connect`). Now ALL
+four mode checkboxes (`chk_exclude_mode`/`chk_region_mode`/`chk_blank_mode`/`chk_include_mode`) are promoted, so the
+remaining mode toggles are pure rewrites.
+
+**Tests:** 2 — ON (flag + 3 siblings `setChecked(False)`) and OFF (flag cleared + polygon buffer reset + redraw +
+siblings untouched). 2 mutations proved: inverting `if on` makes OFF run the on-branch (no buffer reset, siblings
+touched) → the OFF test reddens; dropping the else's `_region_inprog["verts"]=[]` → the OFF buffer-reset assert
+reddens.
+
+**Verification calibration:** deterministic mode flag + UI mutual-exclusion + buffer reset, no file write / no
+science → body-identity + full suite + full golden. open() 1,900→1,890 (−10); subscripts flat; MAX_FN_LINES
+unchanged. Suite 921→923; golden 31.
+
+**Risks / left open:**
+- open() 1,890 (74.0% below audit). Remaining mode toggles are now pure rewrites: `_toggle_include_mode`,
+  `_toggle_blank_mode`, `_toggle_nuc_edit`, `_toggle_cell_edit`; then `_acq_make_table`. Unreviewed: B2.109, B2.110,
+  B2.111 — batch-review next.

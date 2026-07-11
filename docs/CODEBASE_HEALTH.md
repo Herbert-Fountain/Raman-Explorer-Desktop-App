@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.111: `_toggle_region_mode` (enter/leave exclude-region draw-mode) → method + 2 tests.** ON sets
+  `_state["region_poly_mode"]` + unchecks the exclude/blank/include siblings; OFF clears the flag AND resets the
+  half-drawn polygon buffer (+ redraw). ONE new promotion `chk_exclude_mode`→`self._chk_exclude_mode` (@7011); the
+  other siblings (`chk_blank_mode`/`chk_include_mode`) and `_region_inprog` are now attrs from B2.110 → rewrites.
+  Rewrite `_state`→`self._state`. `[body-identity PROVED]`; 1 call site rewired (`chk_region_mode.toggled.connect`).
+  2 tests (ON mutual-exclusion; OFF buffer reset), 2 mutations proved (invert `if on` → OFF test reddens; drop the
+  else's `_region_inprog["verts"]=[]` → OFF buffer-reset assert reddens). open() 1,900→1,890 (−10); subscripts flat.
+  Suite 921→923; golden 31.
+
 - 2026-07-11 — **B2.110: `_toggle_exclude_mode` (enter/leave exclude click-mode) → method + 2 tests. Starts the
   mode-toggle cluster.** The click modes are mutually exclusive: ON sets `_state["exclude_mode"]` and unchecks the
   region/blank/include mode checkboxes; OFF just clears the flag. THREE NEW promotions —

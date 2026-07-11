@@ -5791,6 +5791,18 @@ class TargetingWindow:
                  "(purple = excluded, left out of the point list). Turn it "
                  "off to place grid corners.")
 
+    def _toggle_region_mode(self, on):
+        self._state["region_poly_mode"] = bool(on)
+        if on:
+            self._chk_exclude_mode.setChecked(False)   # the click modes conflict
+            self._chk_blank_mode.setChecked(False)
+            self._chk_include_mode.setChecked(False)
+            self._log("Region-exclude ON — click to add polygon points, double-"
+                 "click to close. Cells inside/touching turn grey (excluded).")
+        else:
+            self._region_inprog["verts"] = []
+            self._redraw_region_inprog()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7009,6 +7021,7 @@ class TargetingWindow:
         cov_layout.insertWidget(cov_layout.indexOf(grp_cov), grp_acq)
         self._update_acq_estimate()                          # initial state
         chk_exclude_mode = QCheckBox("Exclude cells (click to remove artifacts)")
+        self._chk_exclude_mode = chk_exclude_mode   # Phase-B: read by the mode-toggle methods (mutual exclusion)
         chk_exclude_mode.setToolTip(
             "When ON, clicking a cell marks it excluded (purple) so it is left "
             "OUT of the WITec point list; click again to restore. When OFF, "
@@ -7024,18 +7037,7 @@ class TargetingWindow:
             "left out of analysis. Mutually exclusive with the artifact-click "
             "mode above.")
 
-        def _toggle_region_mode(on):
-            _state["region_poly_mode"] = bool(on)
-            if on:
-                chk_exclude_mode.setChecked(False)   # the click modes conflict
-                chk_blank_mode.setChecked(False)
-                chk_include_mode.setChecked(False)
-                self._log("Region-exclude ON — click to add polygon points, double-"
-                     "click to close. Cells inside/touching turn grey (excluded).")
-            else:
-                _region_inprog["verts"] = []
-                self._redraw_region_inprog()
-        chk_region_mode.toggled.connect(_toggle_region_mode)
+        chk_region_mode.toggled.connect(self._toggle_region_mode)
         grp_seg_layout.addWidget(chk_region_mode)
         btn_clear_regions = QPushButton("Clear region polygons")
         btn_clear_regions.setToolTip(
