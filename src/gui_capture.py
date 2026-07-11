@@ -955,6 +955,88 @@ def _scenario_coverage(objs, out_dir, settle_ms, cap):
     cap("targeting_coverage", "scenario", _do)
 
 
+def _scenario_export_remaining(objs, out_dir, settle_ms, cap):
+    """Drive the REAL "Export remaining targets…" button and pin the point_list.csv it writes.
+
+    `_export_remaining` writes the resume-collection point list — the targeted cells that do NOT yet have a
+    Raman spectrum — which is a WITec ACQUISITION TARGET FILE. No golden touched this writer (the existing
+    export scenarios cover gated targets and per-band exports, not "remaining"). It also filters with the
+    canonical `remaining_point_list_rows`, whose predecessor (a stale `cell_{id}` regex) silently dropped
+    nothing and re-exported already-measured points.
+
+    Partial-acquisition state, nothing fabricated: the band-09 fixture point list has 10 cells / 37 points;
+    we mark 3 cells measured, so the 7 not-yet-measured cells' 26 points must be written — and every written
+    row is the fixture's own real `c{id}_p{k}, stage_x, stage_y`. The button is normally gated by
+    `_refresh_cov_counts` (enabled only when n_remaining > 0); we set the state directly and enable it, so
+    what runs for real is `_export_remaining` and the row filter.
+    """
+    import json, hashlib
+    import gui_probe as gp
+    import pointlist_results as _plr
+    from qtpy.QtWidgets import QPushButton, QFileDialog
+
+    _repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    plist_path = os.path.join(_repo, "data", "targeting", "fixtures", "point_list_band_09.csv")
+    measured = {739, 740, 746}
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+    state = objs["targeting_shared"]["state"]
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        if not os.path.exists(plist_path):
+            raise RuntimeError(f"fixture point list missing: {plist_path}")
+        state["point_list_path"] = plist_path
+        state["measured_ids"] = set(measured)          # 3 of 10 cells done -> 7 cells (26 points) remain
+        out_csv = os.path.join(out_dir, "remaining_point_list.csv")
+
+        orig = QFileDialog.getSaveFileName
+        QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out_csv, ""))
+        try:
+            btn = gp.find(central, QPushButton, text="Export remaining targets")
+            if btn is None:
+                raise RuntimeError("'Export remaining targets…' button not found on Targeting Setup")
+            btn.setEnabled(True)                       # normally gated by _refresh_cov_counts (n_remaining>0)
+            gp.click(btn)
+            gp.settle(max(settle_ms, 1500))
+        finally:
+            QFileDialog.getSaveFileName = orig
+
+        written = os.path.exists(out_csv)
+        raw = b""
+        rows = []
+        if written:
+            with open(out_csv, "rb") as f:
+                raw = f.read()
+            with open(out_csv, encoding="latin-1") as f:
+                rows = [r.rstrip("\n") for r in f if r.strip()]
+        rem_ids = set()
+        for r in rows:
+            try:
+                p = _plr.parse_point_name(r.split(",")[0])
+                if p.kind == "cell":
+                    rem_ids.add(int(p.cell_id))
+            except Exception:
+                pass
+        fp = {
+            "written": written,
+            "n_rows": len(rows),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "first_row": rows[0] if rows else None,
+            "measured_ids": sorted(measured),
+            "remaining_cell_ids": sorted(rem_ids),
+            "measured_leaked_into_output": sorted(rem_ids & measured),
+        }
+        with open(os.path.join(out_dir, "export_remaining_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(fp, f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "targeting_export_remaining"), rec)
+
+    cap("targeting_export_remaining", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
     "compute_bands": _scenario_compute_bands,
@@ -967,6 +1049,7 @@ _SCENARIOS = {
     "exclude_cell": _scenario_exclude_cell,
     "set_band_results": _scenario_set_band_results,
     "coverage": _scenario_coverage,
+    "export_remaining": _scenario_export_remaining,
 }
 
 

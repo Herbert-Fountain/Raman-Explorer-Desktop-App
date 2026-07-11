@@ -13,6 +13,43 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-10 — A regression golden now guards the "export remaining targets" acquisition-file writer
+
+**Motivation.** `_export_remaining` writes the resume-collection point list — the WITec acquisition target
+file listing the cells that still need a Raman spectrum, used to continue collection partway through a run.
+It is a genuine acquisition-output writer, and no automated test covered it (the existing export goldens pin
+gated-target and per-band exports, a different path). It is also the function whose row filter had a real
+historical bug: an inline `cell_{id}` regex that matched none of the `c{id}_p{k}` names this app exports, so
+it dropped nothing and re-exported already-measured points; the fix routed it through the canonical
+`remaining_point_list_rows`. Before refactoring `_export_remaining` (the top of the decomposition ranking), it
+needs a golden that pins the file it writes — this entry adds that golden.
+
+**What was implemented.** A new `export_remaining` scenario in the headless GUI-capture harness. It loads
+Save_Session_21, sets a partial-acquisition state, patches the save dialog to an output path, and clicks the
+real "Export remaining targets…" button — so the genuine `_export_remaining` → `remaining_point_list_rows`
+write runs. It pins the written file's SHA-256, its row count, and the remaining cell ids.
+
+**Methodological decision — real data, honest partial state.** The band-09 fixture point list holds 10 cells
+across 37 acquisition points. The scenario marks 3 of those cells as already measured, so the 7 not-yet-
+measured cells' 26 points must be written. Nothing is synthesized: every written row is the fixture's own
+real `c{id}_p{k}, stage_x_µm, stage_y_µm`. Choosing which 3 cells are "measured" is a simulated
+partial-acquisition state (the exact use case for this button), not a fabricated measurement — the
+coordinates written are real. The blessed result: 26 rows, remaining cells
+{760,763,780,783,785,787,798}, no measured cell leaking into the output.
+
+**Verification.** Blessed the golden, then mutation-tested it against the very regression it exists to
+prevent: reverting the production filter to "drop nothing" (the old behaviour) makes both the SHA-256
+fingerprint test and a guard-the-guard test (which asserts no already-measured cell appears in the output)
+fail; restoring the filter makes them pass. So the golden catches a re-exported-measured-point regression at
+the level of the bytes actually written. This is a guard-only change — no production code was modified — so it
+establishes the pre-refactor "before" fingerprint that the upcoming `_export_remaining` method conversion
+will be checked against. **Calibration:** the export button is normally enabled only when the coverage tally
+finds remaining cells; the scenario sets that state directly and force-enables the button, so what is proven
+is the writer and its row filter, not the enable gate (which `_refresh_cov_counts` owns and other tests
+cover).
+
+---
+
 ## 2026-07-10 — The "exclude cells with no nucleus" handler became a method + gained a test (B2.53)
 
 **Motivation / what.** Continuing the `open()` decomposition, the button handler `_on_exclude_no_nucleus`

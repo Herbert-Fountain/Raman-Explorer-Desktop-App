@@ -128,6 +128,11 @@ def _rendered_coverage(tmp_path_factory):
     return _capture(tmp_path_factory, "coverage", ["targeting_coverage"])
 
 
+@pytest.fixture(scope="module")
+def _rendered_export_remaining(tmp_path_factory):
+    return _capture(tmp_path_factory, "export_remaining", ["targeting_export_remaining"])
+
+
 def _downscaled(path, width=GOLDEN_WIDTH):
     from PIL import Image
     im = Image.open(path).convert("RGB")
@@ -394,3 +399,27 @@ def test_coverage_actually_ran_the_scan_classification(_rendered_coverage):
     assert fp["n_measured_in_target"] >= 1, "no measured cell overlaps the target list — wrong fixture pairing"
     assert fp["coverage_label"] and fp["coverage_label"].startswith("Measured:"), (
         f"coverage label was not refreshed (still {fp['coverage_label']!r}) — _refresh_cov_counts did not run")
+
+
+# --- interaction golden: "Export remaining targets" (guards _export_remaining + remaining_point_list_rows).
+# This writes a WITec acquisition target file — the resume-collection point list of cells that still need a
+# spectrum — which no other golden covered. Partial-acquisition fixture state (3 of 10 cells measured -> 7
+# remain); the fingerprint pins the SHA-256 + row count + remaining cell ids of the WRITTEN file, so a change
+# to the filter (e.g. a regression to the old cell_{id} regex that dropped nothing) moves the golden. ---
+def test_scenario_export_remaining_fingerprint(_rendered_export_remaining):
+    _assert_json_golden(_rendered_export_remaining, "export_remaining_fingerprint")
+
+
+def test_export_remaining_actually_filtered_measured_cells(_rendered_export_remaining):
+    """Guard the guard: if the click no-oped (button gate, cancelled dialog) or the filter dropped nothing,
+    the fingerprint would pin an empty or unfiltered file and quietly stop testing the export."""
+    with open(os.path.join(_rendered_export_remaining, "export_remaining_fingerprint.json"),
+              encoding="utf-8") as f:
+        fp = json.load(f)
+    assert fp["written"] is True, "no point list written — the export button no-oped"
+    assert fp["n_rows"] > 0, "the written point list is empty — nothing was exported"
+    assert not fp["measured_leaked_into_output"], (
+        f"already-measured cells {fp['measured_leaked_into_output']} were re-exported — the remaining filter "
+        "dropped nothing (the stale cell_{id}-regex regression)")
+    assert set(fp["remaining_cell_ids"]).isdisjoint(fp["measured_ids"]), (
+        "remaining output overlaps the measured set — the filter is not excluding measured cells")

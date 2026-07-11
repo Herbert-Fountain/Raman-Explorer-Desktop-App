@@ -1,0 +1,21 @@
+{
+  "first_row": "c760_p0,229.9950,3948.3369",
+  "measured_ids": [
+    739,
+    740,
+    746
+  ],
+  "measured_leaked_into_output": [],
+  "n_rows": 26,
+  "remaining_cell_ids": [
+    760,
+    763,
+    780,
+    783,
+    785,
+    787,
+    798
+  ],
+  "sha256": "69f8b2735f0c476892949a0b43107187e8d6218b0f74a3706ba0f775feb130ba",
+  "written": true
+}

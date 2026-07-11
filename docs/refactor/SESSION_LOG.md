@@ -2266,3 +2266,32 @@ open() 3,028→3,003; subscripts 422 (flat). Suite 797→799; golden 29.
 - open() 3,003, still not the longest (main 3,292). Next: `_export_remaining` (depgraph 10.0) — WRITES a
   point_list.csv, needs worktree before/after on the written file (SHA-256) + its own export golden.
 - FL-interaction + coverage + this exclusion work: a dual review is due at the next cluster boundary.
+
+## 2026-07-10 — `export_remaining` GUI-golden built (unblocks the `_export_remaining` conversion next)
+
+**Landed:** an `export_remaining` scenario in `gui_capture.py` + `test_scenario_export_remaining_fingerprint`
++ `test_export_remaining_actually_filtered_measured_cells` (guard-the-guard). Drives the REAL "Export
+remaining targets…" button with the band-09 fixture in a partial-acquisition state (3 of 10 cells measured →
+26 real remaining rows for 7 cells), patching `QFileDialog.getSaveFileName` to an out path. Pins the WRITTEN
+file's SHA-256 + row count + remaining cell ids. Blessed `src/gui_golden/export_remaining_fingerprint.json`
+(n_rows 26, remaining {760,763,780,783,785,787,798}). No production change; guard-only. open() unchanged 3,003;
+subscripts 422.
+
+**Verification — mutation-tested against the real historical regression:** reverting the production filter
+`remaining_point_list_rows` to "drop nothing" (the old `cell_{id}`-regex behaviour that re-exported measured
+points) fails BOTH the SHA fingerprint test and the guard-the-guard (measured_leaked_into_output becomes
+[739,740,746]); restoring makes them pass. Used a `cp` backup/restore for the production mutation — NOT
+`git checkout` (the lesson from B2.53). This golden is now the pinned pre-change "before" for the conversion.
+
+**Struggles / surprises:**
+- With the full fixture scan (all 10 cells measured) "remaining" is EMPTY → a degenerate golden. Fixed by
+  simulating partial acquisition (measured = a 3-cell subset), which also exercises the row filter for real.
+- The button is gated by `_refresh_cov_counts` (n_remaining>0); rather than thread the whole cov-args state,
+  set measured_ids directly + `btn.setEnabled(True)`. The handler re-checks its own preconditions, so the
+  writer runs faithfully; the enable gate is owned/tested elsewhere. Noted in the notebook calibration.
+
+**Risks / left open:**
+- **NEXT INCREMENT:** convert `_export_remaining` (depgraph top) — `_state` seam + `central`→`self._central`
+  (already an instance attr) + `QFileDialog` in-method import; body-identity, then re-run this golden unblessed
+  as the before/after. That completes the acquisition-writer pair (classify=B2.52, export=next).
+- open() 3,003, still not the longest (main 3,292). Dual review due at the next cluster boundary.

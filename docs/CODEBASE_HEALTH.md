@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **`export_remaining` GUI-golden built — guards the resume-collection point-list writer.** New
+  scenario drives the real "Export remaining targets…" button with the band-09 fixture in a partial-
+  acquisition state (3/10 cells measured → 26 real remaining rows), pinning the WRITTEN file's SHA-256 + row
+  count + remaining cell ids. **Mutation-proved against the real historical bug:** reverting the filter to
+  "drop nothing" fails both the SHA test and the guard-the-guard (measured cells leak into output); a `cp`
+  backup restored it. Guard-only, no production change; this is the pinned pre-change "before" for converting
+  `_export_remaining` next. Full suite 799; full golden 29→30.
+
 - 2026-07-10 — **B2.53: `_on_exclude_no_nucleus` (exclude no-nucleus cells) → method + first behavioural
   test.** Depgraph-top leaf. `_state` seam + already-promoted `_nuc_status` as a rewrite. `[body-identity
   PROVED]`; 1 call site rewired. The handler (which flips the `excluded` data-integrity flag → drops cells
