@@ -3097,3 +3097,29 @@ completes the SIMPLE (no-dep) leaves of the `_load_session` cluster** (`_read_se
   (~37 L) → `_load_session` (~31 L). Consider a dual review after `_apply_bf_loaded` (the large, BF-load-adjacent
   one) or once the whole `_load_session` cluster completes.
 - The B2.75–B2.79 `_load_session` restore leaves are unreviewed — fold into the next cluster dual review.
+
+## 2026-07-11 — B2.80: `_apply_bf_loaded` (main-thread half of a BF load) → method
+
+**Landed:** the LARGEST closure of the `_load_session` cluster (80 L). Pushes the `_read_bf_arrays` dict into the
+viewer + resets all FOV-dependent state (bf_img/levels/overview, B/C sliders, view fit, coverage/cell-fills/gate-
+polys/FL/corners invalidation). `_state` seam + **15 already-attr rewrites** (`_bf_item`/`_bc_vals`/`_coverage_item`/
+`_cell_fill_items`/`_lod_detail_region`/`_fl_item`/`sld_bright`/`sld_contrast`/`plot`/`_cells_item`/`_blanks_item`/
+`_bf_detail`/`tgl_fl`/`lbl_next_corner`) + **2 NEW promotions** (`lbl_bf_filename`→`self._lbl_bf_filename`,
+`_CORNER_LABELS`→`self._CORNER_LABELS`, at their creation sites, locals kept). 3 in-method imports (QRectF,
+QPainterPath, os) stayed in-body. `[body-identity PROVED]`; 3 call sites rewired (2 BF loaders + `_restore_bf`).
+open() 2,427→**2,348** (−79, biggest single-increment cut of this cluster); subscripts 422 (flat — the ~11
+`_state[` writes stay counted). Suite 860 (no new tests); golden 31. Science-adjacent → RESEARCH_NOTEBOOK entry.
+
+**Struggles / surprises:**
+- 16 promotions from depgraph, but only 2 genuinely needed promoting (grep-classified: 14 already `self._X`).
+  `_CORNER_LABELS` is an open() alias of `_lmk.CORNER_LABELS`; `lbl_bf_filename` an un-promoted QLabel.
+- **No dedicated unit test** (deliberate): `_apply_bf_loaded` runs during the save_session golden's load (via
+  `_restore_bf`), which fingerprints the loaded `bf_img`+levels → the science-relevant effect is genuinely
+  guarded; its defensive resets (gates/corners/FL) are overwritten by the restore so rest on body-identity. A
+  mock-self test over 16 collaborators would duplicate the golden for the guarded part and can't guard the
+  overwritten part. Calibration recorded in the notebook.
+
+**Risks / left open:**
+- open() 2,348. `_load_session` remaining: `_restore_bf` (8 L, dep `_apply_bf_loaded` ✓ now done) →
+  `_apply_session` (~37 L) → `_load_session` (~31 L). Then a dual review of the whole `_load_session` cluster
+  (B2.75–B2.80 + the remaining) is due.

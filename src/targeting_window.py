@@ -5236,6 +5236,88 @@ class TargetingWindow:
                  f"tiles) → full-detail zoom enabled")
 
 
+    def _apply_bf_loaded(self, res):
+        """Main-thread half of a BF load: push the arrays into the viewer and
+        reset all dependent UI/state. MUST run on the GUI thread."""
+        from qtpy.QtCore import QRectF as _QRectF
+        path = res["path"]; img = res["img"]
+        self._state["bf_img"] = img
+        self._state["bf_path"] = path
+        # Show a small overview mapped onto the full-res coordinate box (via
+        # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
+        # fixed small QImage rather than re-downsampling the mosaic every
+        # frame. Full-res detail is composited on zoom-in (_lod_update_single).
+        ov = res["ov"]; ds = res["ds"]; lo = res["lo"]; hi = res["hi"]
+        W_full = res["W"]; H_full = res["H"]
+        self._state["bf_overview_ds"] = ds
+        self._bf_item.setOpts(autoDownsample=False)
+        self._bf_item.setImage(ov, levels=(lo, hi), autoLevels=False)
+        if ds > 1:
+            self._bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
+        # Remember the percentile base levels + reset B/C sliders to neutral.
+        self._state["bf_base_levels"] = (lo, hi)
+        self._bc_vals["bf"] = [0, 0]
+        if self._bc_target() == "bf":
+            for _s in (self._sld_bright, self._sld_contrast):
+                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+        # Fit the whole BF into the view so it fills the panel (aspect-locked).
+        _h, _w = int(img.shape[0]), int(img.shape[1])
+        self._plot.getViewBox().setRange(xRange=(0, _w), yRange=(0, _h), padding=0.02)
+        self._log(f"  BF shape: {img.shape}")
+
+        # New BF → any prior coverage overlay is stale; restore the plain dots.
+        self._coverage_item.clear()
+        try:
+            from qtpy.QtGui import QPainterPath as _QPP_clr
+            for _cfi_clr in self._cell_fill_items.values():
+                _cfi_clr.setPath(_QPP_clr())   # drop stale vector status fills
+        except Exception:
+            _logger.debug("clearing stale vector status fills on cells failed", exc_info=True)
+        self._state["_cov_args"] = None
+        self._state["measured_ids"] = None
+        self._state["scan_path"] = None
+        self._cells_item.setVisible(True)
+        self._blanks_item.setVisible(True)
+        # A plain BF load clears any stitched-mosaic level-of-detail state;
+        # the stitch handler re-sets _state["stitch"] AFTER calling _load_bf.
+        self._state["stitch"] = None
+        # A new BF invalidates any drawn gate polygons (they're image-specific).
+        # Clear them + their curves so a later restore/recompute can never gate
+        # the new cells against a previous image's polygons. A session restore
+        # (which starts with this apply) then re-populates only what it saved.
+        self._state["region_polys"] = []
+        self._state["include_polys"] = []
+        self._redraw_region_polys()
+        self._redraw_include_polys()
+        self._bf_detail.clear()
+        self._lod_detail_region["box"] = None   # stale crop must not be reused
+        # A new/different BF invalidates any loaded FL overlay (different FOV)
+        # and its per-cell readouts; force a fresh FL load + recompute.
+        _fl = self._state.get("fl")
+        if _fl is not None:
+            _fl["stack"] = None; _fl["path"] = None; _fl["orig_name"] = None
+        self._fl_item.clear()
+        self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(False)
+        self._tgl_fl.setEnabled(False); self._tgl_fl.blockSignals(False)
+        for _c in (self._state.get("mosaic_cells") or []):
+            _c.pop("fl", None)
+        self._refresh_fl_status()
+        self._refresh_readouts_indicator()
+
+        # Clear corners
+        self._do_reset_corners()
+
+        import os as _os
+        short = _os.path.basename(path)
+        self._state["bf_orig_name"] = short
+        self._lbl_bf_filename.setText(short)
+        self._lbl_bf_filename.setStyleSheet("color: black;")
+        self._update_corner_ui()
+        self._lbl_next_corner.setText(f"Next: {self._CORNER_LABELS[0]}")
+        self._lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
+        self._log(f"Loaded BF: {short}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5312,6 +5394,7 @@ class TargetingWindow:
         # calls but this instance is reused, so self._state persists.
         self._state = _state
         _CORNER_LABELS = _lmk.CORNER_LABELS   # legacy alias (a few log lines)
+        self._CORNER_LABELS = _CORNER_LABELS   # Phase-B: read by _apply_bf_loaded method
 
         # ---- Helper: run cellpose -------------------------------------------
         # ---- Panel skeleton -------------------------------------------------
@@ -5911,6 +5994,7 @@ class TargetingWindow:
         grp1_layout.addWidget(btn_open_bf)
 
         lbl_bf_filename = QLabel("(no file loaded)")
+        self._lbl_bf_filename = lbl_bf_filename   # Phase-B: read by _apply_bf_loaded / _restore_bf methods
         lbl_bf_filename.setWordWrap(True)
         lbl_bf_filename.setStyleSheet("color: gray;")
         grp1_layout.addWidget(lbl_bf_filename)
@@ -6967,87 +7051,6 @@ class TargetingWindow:
 
         # ---- Loading indicator (busy dialog) --------------------------------
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
-        def _apply_bf_loaded(res):
-            """Main-thread half of a BF load: push the arrays into the viewer and
-            reset all dependent UI/state. MUST run on the GUI thread."""
-            from qtpy.QtCore import QRectF as _QRectF
-            path = res["path"]; img = res["img"]
-            _state["bf_img"] = img
-            _state["bf_path"] = path
-            # Show a small overview mapped onto the full-res coordinate box (via
-            # setRect) instead of the whole ~800 Mpx array, so pan/zoom blits a
-            # fixed small QImage rather than re-downsampling the mosaic every
-            # frame. Full-res detail is composited on zoom-in (_lod_update_single).
-            ov = res["ov"]; ds = res["ds"]; lo = res["lo"]; hi = res["hi"]
-            W_full = res["W"]; H_full = res["H"]
-            _state["bf_overview_ds"] = ds
-            _bf_item.setOpts(autoDownsample=False)
-            _bf_item.setImage(ov, levels=(lo, hi), autoLevels=False)
-            if ds > 1:
-                _bf_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
-            # Remember the percentile base levels + reset B/C sliders to neutral.
-            _state["bf_base_levels"] = (lo, hi)
-            _bc_vals["bf"] = [0, 0]
-            if self._bc_target() == "bf":
-                for _s in (sld_bright, sld_contrast):
-                    _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            # Fit the whole BF into the view so it fills the panel (aspect-locked).
-            _h, _w = int(img.shape[0]), int(img.shape[1])
-            plot.getViewBox().setRange(xRange=(0, _w), yRange=(0, _h), padding=0.02)
-            self._log(f"  BF shape: {img.shape}")
-
-            # New BF → any prior coverage overlay is stale; restore the plain dots.
-            _coverage_item.clear()
-            try:
-                from qtpy.QtGui import QPainterPath as _QPP_clr
-                for _cfi_clr in _cell_fill_items.values():
-                    _cfi_clr.setPath(_QPP_clr())   # drop stale vector status fills
-            except Exception:
-                _logger.debug("clearing stale vector status fills on cells failed", exc_info=True)
-            _state["_cov_args"] = None
-            _state["measured_ids"] = None
-            _state["scan_path"] = None
-            _cells_item.setVisible(True)
-            _blanks_item.setVisible(True)
-            # A plain BF load clears any stitched-mosaic level-of-detail state;
-            # the stitch handler re-sets _state["stitch"] AFTER calling _load_bf.
-            _state["stitch"] = None
-            # A new BF invalidates any drawn gate polygons (they're image-specific).
-            # Clear them + their curves so a later restore/recompute can never gate
-            # the new cells against a previous image's polygons. A session restore
-            # (which starts with this apply) then re-populates only what it saved.
-            _state["region_polys"] = []
-            _state["include_polys"] = []
-            self._redraw_region_polys()
-            self._redraw_include_polys()
-            _bf_detail.clear()
-            _lod_detail_region["box"] = None   # stale crop must not be reused
-            # A new/different BF invalidates any loaded FL overlay (different FOV)
-            # and its per-cell readouts; force a fresh FL load + recompute.
-            _fl = _state.get("fl")
-            if _fl is not None:
-                _fl["stack"] = None; _fl["path"] = None; _fl["orig_name"] = None
-            _fl_item.clear()
-            tgl_fl.blockSignals(True); tgl_fl.setChecked(False)
-            tgl_fl.setEnabled(False); tgl_fl.blockSignals(False)
-            for _c in (_state.get("mosaic_cells") or []):
-                _c.pop("fl", None)
-            self._refresh_fl_status()
-            self._refresh_readouts_indicator()
-
-            # Clear corners
-            self._do_reset_corners()
-
-            import os as _os
-            short = _os.path.basename(path)
-            _state["bf_orig_name"] = short
-            lbl_bf_filename.setText(short)
-            lbl_bf_filename.setStyleSheet("color: black;")
-            self._update_corner_ui()
-            lbl_next_corner.setText(f"Next: {_CORNER_LABELS[0]}")
-            lbl_next_corner.setStyleSheet("font-weight: bold; color: #aa4400;")
-            self._log(f"Loaded BF: {short}")
-
         def _load_bf(path):
             """Synchronous BF load — used by session restore / programmatic
             callers that must have the image in place before continuing."""
@@ -7056,7 +7059,7 @@ class TargetingWindow:
             except Exception as exc:
                 self._log(f"ERROR loading BF: {exc}", color="red")
                 return
-            _apply_bf_loaded(res)
+            self._apply_bf_loaded(res)
 
         # (BF/FL load + rotate, and session save/load, now run via qt_worker.run_in_thread — the
         #  hand-rolled _BfLoadSignals carrier is gone. See E9.)
@@ -7080,7 +7083,7 @@ class TargetingWindow:
                     self._log(f"ERROR loading BF: {res}", color="red")
                     return
                 try:
-                    _apply_bf_loaded(res)
+                    self._apply_bf_loaded(res)
                 except Exception as exc:
                     self._log(f"ERROR displaying BF: {exc}", color="red")
 
@@ -7258,7 +7261,7 @@ class TargetingWindow:
 
         def _restore_bf(bundle, manifest, names, path):
             # 1. BF (resets corners + view + invalidates FL, like a fresh load).
-            _apply_bf_loaded(bundle["bf"])
+            self._apply_bf_loaded(bundle["bf"])
             _bf_stored = manifest["bright_field"]["stored_as"]
             _orig = manifest["bright_field"].get("filename", _bf_stored)
             _state["bf_orig_name"] = _orig

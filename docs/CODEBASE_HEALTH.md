@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.80: `_apply_bf_loaded` (main-thread half of a BF load) → method.** The largest closure of
+  the `_load_session` cluster (80 L): pushes the `_read_bf_arrays` dict into the viewer + resets all
+  FOV-dependent state. `_state` seam + 15 already-attr rewrites + 2 NEW promotions (`lbl_bf_filename`,
+  `_CORNER_LABELS`). `[body-identity PROVED]`; 3 call sites rewired. Science-adjacent: runs during the
+  save_session golden's load (fingerprints bf_img+levels), so body-identity + golden are the proof — no
+  dedicated unit test (would duplicate the golden). open() 2,427→2,348 (−79); subscripts 422 (flat). Suite 860;
+  golden 31. RESEARCH_NOTEBOOK entry added.
+
 - 2026-07-11 — **B2.79: `_restore_stitch` (session-restore of the stitched montage) → method + 2 tests.**
   `_load_session` leaf; restores `state["stitch"]` + re-enables level-of-detail zoom iff the bundle has a
   montage. `_state` seam only. `[body-identity PROVED]`; 1 call site rewired. Single-tiff migration ⇒ golden

@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — The main-thread half of a brightfield load became a method (B2.80)
+
+**Motivation / what.** Continuing the `open()` decomposition, the GUI-thread half of a brightfield load,
+`_apply_bf_loaded(res)` (80 lines — the single largest closure of the `_load_session` cluster), was lifted out
+of `open()` into a `TargetingWindow` method. It takes the dict produced by `_read_bf_arrays` (already a method,
+B2.72) and pushes it into the viewer + resets all dependent UI/state: sets `bf_img`/`bf_path`/`bf_base_levels`,
+draws the downsampled overview mapped onto the full-res coordinate box, resets the brightness/contrast sliders,
+fits the view, and invalidates everything a new field-of-view makes stale (coverage overlay, per-cell status
+fills, drawn gate polygons, the loaded FL overlay + per-cell FL readouts, corner landmarks).
+
+**Methodological note (quantitative data).** This method sets the brightfield image and its percentile display
+levels — the image every downstream step (segmentation, coverage, gating) sees. The conversion preserves all of
+that byte-for-byte: it is a pure name-rewrite of `_state → self._state` plus fifteen already-existing widget /
+plot-item / mutate-in-place-dict attributes promoted to `self.` (`_bf_item`, `_bc_vals`, `_coverage_item`,
+`_cell_fill_items`, `_lod_detail_region`, `_fl_item`, the two B/C sliders, the plot, the two filename/corner
+labels, etc.), with two of them (`lbl_bf_filename`, the `_CORNER_LABELS` alias) promoted to instance attributes
+at their creation sites in this increment. No arithmetic, level, axis, or ordering was touched; the three
+in-method imports (`QRectF`, `QPainterPath`, `os`) stay in the body.
+
+**Verification.** The conversion emitted `[body-identity PROVED]` — the method body is AST-identical to the
+deleted closure modulo the documented rewrites — and 3 call sites were rewired (the two BF loaders and the
+session-restore `_restore_bf`). Verification calibration: `_apply_bf_loaded` runs during the `save_session`
+GUI-golden's session load (via `_restore_bf`), which fingerprints the resulting core BF state (`bf_img` shape/
+hash, `bf_base_levels`), so the science-relevant effect — the loaded image and its levels — is a genuine
+before/after guard; that fingerprint is unchanged (golden 31 green). The *defensive resets* it also performs
+(clearing gates, corners, FL) are re-populated immediately afterwards by the restore, so the golden does not
+uniquely pin those — they rest on the AST body-identity proof. Given the method's size (80 lines, 16
+collaborators) and that a mock-self test would largely duplicate the golden, no dedicated unit test was added;
+the `self_attrs_exist` guard confirms the two new promotions resolve. `open()` dropped 2,427 → 2,348 lines (the
+biggest single-increment cut of this cluster); `_state[`/`art[` subscripts held at 422; full non-golden suite
+860 passed.
+
+---
+
 ## 2026-07-11 — The "Compute bands" click handler became a method (B2.74)
 
 **Motivation / what.** Continuing the `open()` decomposition, the "Compute bands" button handler,
