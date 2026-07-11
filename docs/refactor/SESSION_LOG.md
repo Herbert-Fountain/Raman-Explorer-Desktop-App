@@ -3921,3 +3921,24 @@ the invariant the handler exists to protect. See [[feedback_dual_review_finds_pr
 **Risks / left open:**
 - open() 1,927 (73.5% below audit). Next: `_on_show_bands_toggled`, `_on_ppc_changed` (each 1 promotion), then
   the mode-toggle cluster + `_acq_make_table`. B2.104/B2.105 now reviewed (1 NIT fixed).
+
+## 2026-07-11 — B2.107: `_on_show_bands_toggled` (show/hide the focal-band overlay) → method + 2 tests
+
+**Landed:** the "Show bands on image" checkbox handler (9 L). Unchecked → `_refresh_band_overlay()` (cheap hide),
+return; checked → `_show_loading("Rendering focal bands …")` → `_refresh_band_overlay()` (rebuilds the grid) →
+`_hide_loading()` in a `finally`. All-rewrites: `chk_show_bands`→`self._chk_show_bands` — depgraph flagged it as a
+promotion but it's ALREADY an attr (assigned @6331, read at 4 other sites: display-manifest save @2253, restore
+@3796-98, `_refresh_band_overlay` @1972), so a rewrite not a new promotion (grep `self\._chk_show_bands\s*=`
+confirmed). No `_state`. `[body-identity PROVED]`; 1 call site rewired (`chk_show_bands.toggled.connect`).
+
+**Tests:** 2 — the cheap hide path (unchecked → refresh, NO spinner) and the spinner-wrapped render path (checked →
+`_show_loading` + `_refresh_band_overlay` + `_hide_loading` in the finally). 2 mutations proved: inverting the
+`if not …isChecked()` guard makes an unchecked toggle take the spinner path → the no-spinner assert reddens;
+dropping the finally's `_hide_loading()` → the checked test's hide-in-finally assert reddens.
+
+**Verification calibration:** display-only, no file write / no science → body-identity + full suite + full golden.
+open() 1,927→1,918 (−9); subscripts flat; MAX_FN_LINES unchanged. Suite 913→915; golden 31.
+
+**Risks / left open:**
+- open() 1,918 (73.6% below audit). Next: `_on_ppc_changed` (points-per-cell handler, 1 promotion), `_on_tol_changed`
+  (seen adjacent @6394), then the mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.107.

@@ -5757,6 +5757,16 @@ class TargetingWindow:
         self._log("Cleared exclude-region polygons (manual + include gates kept).")
 
 
+    def _on_show_bands_toggled(self, *_a):
+        if not self._chk_show_bands.isChecked():
+            self._refresh_band_overlay()      # just hides the item; cheap
+            return
+        self._show_loading("Rendering focal bands …")   # rebuilds the grid
+        try:
+            self._refresh_band_overlay()
+        finally:
+            self._hide_loading()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6380,16 +6390,7 @@ class TargetingWindow:
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)
 
-        def _on_show_bands_toggled(*_a):
-            if not chk_show_bands.isChecked():
-                self._refresh_band_overlay()      # just hides the item; cheap
-                return
-            self._show_loading("Rendering focal bands …")   # rebuilds the grid
-            try:
-                self._refresh_band_overlay()
-            finally:
-                self._hide_loading()
-        chk_show_bands.toggled.connect(_on_show_bands_toggled)
+        chk_show_bands.toggled.connect(self._on_show_bands_toggled)
 
         def _on_tol_changed(*_a):
             # Recompute; _compute_band_plan drops the per-band lifecycle state itself

@@ -1665,6 +1665,29 @@ def test_clear_region_polys_resets_the_exclude_gates(_app):
     ns._append_region_log.assert_called_once_with("exclude_region_cleared", None)
 
 
+# --- _on_show_bands_toggled: show/hide the focal-band overlay (B2.107) --------------------------------
+#
+# The "Show bands on image" checkbox handler. Unchecked -> just refresh the overlay (cheap hide), no spinner.
+# Checked -> show a loading spinner, rebuild+refresh the overlay, hide the spinner in a finally. Pins both paths.
+
+def test_on_show_bands_toggled_hides_cheaply_when_unchecked(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._chk_show_bands.isChecked.return_value = False
+    targeting_window.TargetingWindow._on_show_bands_toggled(ns)
+    assert ns._refresh_band_overlay.called, "the overlay is refreshed (hidden) when unchecked"
+    assert not ns._show_loading.called, "no loading spinner for the cheap hide path"
+
+
+def test_on_show_bands_toggled_renders_with_a_spinner_when_checked(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._chk_show_bands.isChecked.return_value = True
+    targeting_window.TargetingWindow._on_show_bands_toggled(ns)
+    assert ns._show_loading.called and ns._refresh_band_overlay.called, "checked path shows a spinner + rebuilds"
+    assert ns._hide_loading.called, "the loading spinner is hidden in the finally"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

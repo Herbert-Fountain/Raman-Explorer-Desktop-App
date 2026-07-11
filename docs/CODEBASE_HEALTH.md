@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.107: `_on_show_bands_toggled` (show/hide the focal-band overlay) → method + 2 tests.** The "Show
+  bands on image" checkbox handler. Unchecked → refresh the overlay (cheap hide), no spinner; checked → show a
+  loading spinner, rebuild+refresh, hide the spinner in a `finally`. All-rewrites (`chk_show_bands`→
+  `self._chk_show_bands` — already an attr @6331, so a rewrite not a promotion; no `_state`), 0 promotions.
+  `[body-identity PROVED]`; 1 call site rewired (`chk_show_bands.toggled.connect`). Display-only → 2 tests, 2
+  mutations proved (invert the `isChecked` guard → the unchecked/no-spinner test reddens; drop the finally's
+  `_hide_loading()` → the checked test reddens). open() 1,927→1,918 (−9); subscripts flat. Suite 913→915; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.104–B2.105 batch (`3722e62..HEAD`, review workflow) — 1 REAL NIT FOUND +
   FIXED.** Both personas confirmed correctness (senior-dev independently re-verified `_load_bf` deadness by
   whole-repo grep + validated the 3 reworded comments; both confirmed B2.105's seams/wiring/twin-correctness). The
