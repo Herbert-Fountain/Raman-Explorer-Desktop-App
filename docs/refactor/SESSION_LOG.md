@@ -3138,3 +3138,23 @@ not distinguish (prefers the human "filename"; falls back to "stored_as"). open(
 - open() 2,339. `_load_session` remaining: `_apply_session` (~37 L, the restore ORCHESTRATOR that calls all the
   now-converted `_restore_*` leaves) → `_load_session` (~31 L, the file-dialog entry + worker). Then the whole
   `_load_session` cluster (B2.75–B2.81 + these two) completes → dual review due.
+
+## 2026-07-11 — B2.82: `_apply_session` (main-thread session-restore ORCHESTRATOR) → method + 2 tests
+
+**Landed:** the `_load_session` orchestrator (37 L). Surfaces load warnings/skipped, then calls the 11
+`self._restore_*` leaves in the documented order (bf → landmarks → params → labels → point_list → scan → stitch
+→ cells → gates_and_overlays → fl → display), then `_sio.commit_session_scratch()`. No `_state`; `_sio`→in-method
+`import session_io as _sio`. `[body-identity PROVED]`; 2 call sites rewired (`_on_done` worker callback +
+`_load_session_path`). Added 2 mutation-proved tests: the **exact restore ORDER + the scratch commit** (a reorder
+can still land the same golden fingerprint, so the golden alone is weak here); warnings/skipped are surfaced.
+open() 2,339→2,301 (−38); subscripts 422 (flat). Suite 862→864; golden 31.
+
+**Struggles / surprises:**
+- `import os as _os` (line 1 of the body) is UNUSED dead code (pre-existing) — kept by body-identity; flag for
+  the cluster dual review to strip. Also the comment "see the `_restore_*` helpers defined just above" is now
+  mildly stale (they're methods, not "just above"). Both cosmetic, not converted around.
+
+**Risks / left open:**
+- open() 2,301. `_load_session` remaining: just `_load_session` (~31 L, the interactive file-dialog entry that
+  reads+decodes on a worker thread then calls `self._apply_session`). Converting it COMPLETES the `_load_session`
+  cluster → **dual review of B2.75–B2.83 due** (incl. the dead `import os` + stale comment noted above).

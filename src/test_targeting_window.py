@@ -1129,3 +1129,36 @@ def test_restore_bf_falls_back_to_stored_as_without_a_filename(_app):
     manifest = {"bright_field": {"stored_as": "bf.tif"}}   # no "filename"
     targeting_window.TargetingWindow._restore_bf(ns, {"bf": {}}, manifest, [], "sess")
     assert ns._state["bf_orig_name"] == "bf.tif", "falls back to the stored_as name"
+
+
+# --- _apply_session: the main-thread session-restore ORCHESTRATOR (B2.82) -----------------------------
+#
+# Calls the 11 _restore_* leaves in the documented order, then commits the session scratch. The restore ORDER is
+# load-bearing (BF first so later steps see the new FOV; gates after cells; etc.) and a subtle reorder can still
+# land the same golden fingerprint, so this pins the exact order + the commit + that warnings/skipped surface.
+
+def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = MagicMock()
+    bundle = {"manifest": {"m": 1}, "names": ["n"], "path": "p", "warnings": [], "skipped": []}
+    targeting_window.TargetingWindow._apply_session(ns, bundle)
+    order = [c[0] for c in ns.mock_calls if c[0].startswith("_restore_")]
+    assert order == ["_restore_bf", "_restore_landmarks", "_restore_params", "_restore_labels",
+                     "_restore_point_list", "_restore_scan", "_restore_stitch", "_restore_cells",
+                     "_restore_gates_and_overlays", "_restore_fl", "_restore_display"], "documented restore order"
+    assert _sio.commit_session_scratch.called, "the session scratch is committed after a successful restore"
+
+
+def test_apply_session_surfaces_warnings_and_skipped(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = MagicMock()
+    bundle = {"manifest": {}, "names": [], "path": "p",
+              "warnings": ["schema v2 > v1"], "skipped": ["fl", "labels"]}
+    targeting_window.TargetingWindow._apply_session(ns, bundle)
+    logged = " ".join(str(c) for c in ns._log.mock_calls)
+    assert "schema v2 > v1" in logged, "load warnings are surfaced to the user"
+    assert "fl, labels" in logged, "the skipped datasets are surfaced"

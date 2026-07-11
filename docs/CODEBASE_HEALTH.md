@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.82: `_apply_session` (main-thread session-restore ORCHESTRATOR) → method + 2 tests.**
+  Surfaces warnings/skipped, calls the 11 `_restore_*` leaves in the documented order, commits the scratch.
+  `_sio` in-method import; no `_state`. `[body-identity PROVED]`; 2 call sites rewired. 2 mutation-proved tests
+  pin the exact restore ORDER + the commit (a reorder can still land the same golden fingerprint) and the
+  warning surfacing. Noted for the cluster review: `import os as _os` is unused dead code (pre-existing). open()
+  2,339→2,301 (−38); subscripts 422 (flat). Suite 862→864; golden 31.
+
 - 2026-07-11 — **B2.81: `_restore_bf` (session-restore of the brightfield + orig name) → method + 2 tests.**
   `_load_session` leaf; applies the saved BF via `_apply_bf_loaded` and resolves the display name from the
   manifest (`filename` preferred, `stored_as` fallback). `_state` + `lbl_bf_filename` seams. `[body-identity

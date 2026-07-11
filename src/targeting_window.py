@@ -5328,6 +5328,46 @@ class TargetingWindow:
         self._lbl_bf_filename.setStyleSheet("color: black;")
 
 
+    def _apply_session(self, bundle):
+        """Main-thread half of a session open: push the decoded bundle into
+        the viewer + widgets + state, mirroring the original restore order.
+        MUST run on the GUI thread."""
+        import session_io as _sio
+        import os as _os
+        manifest = bundle["manifest"]; names = bundle["names"]
+        path = bundle["path"]
+
+        # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
+        # schema version, or an optional dataset that failed to decode) rather than failing silently,
+        # so the user knows the session loaded but something may be incomplete.
+        for _w in bundle.get("warnings", []):
+            self._log(_w, color="orange")
+        _skipped = bundle.get("skipped", [])
+        if _skipped:
+            self._log("Session loaded, but these could not be restored: "
+                 + ", ".join(_skipped), color="orange")
+
+
+        # Restore each sub-dataset in the original order (see the _restore_* helpers
+        # defined just above). Each is guarded; a bad one never aborts the rest.
+        self._restore_bf(bundle, manifest, names, path)
+        self._restore_landmarks(bundle, manifest, names, path)
+        self._restore_params(bundle, manifest, names, path)
+        self._restore_labels(bundle, manifest, names, path)
+        self._restore_point_list(bundle, manifest, names, path)
+        self._restore_scan(bundle, manifest, names, path)
+        self._restore_stitch(bundle, manifest, names, path)
+        self._restore_cells(bundle, manifest, names, path)
+        self._restore_gates_and_overlays(bundle, manifest, names, path)
+        self._restore_fl(bundle, manifest, names, path)
+        self._restore_display(bundle, manifest, names, path)
+
+        # This bundle IS the open session now, so the previous one's extracted images are
+        # unreachable and can go. Committing HERE, not at the end of the worker-thread read,
+        # is what keeps a failed load from deleting the still-displayed session's files.
+        _sio.commit_session_scratch()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7269,44 +7309,6 @@ class TargetingWindow:
 
         import session_io as _sio
 
-        def _apply_session(bundle):
-            """Main-thread half of a session open: push the decoded bundle into
-            the viewer + widgets + state, mirroring the original restore order.
-            MUST run on the GUI thread."""
-            import os as _os
-            manifest = bundle["manifest"]; names = bundle["names"]
-            path = bundle["path"]
-
-            # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
-            # schema version, or an optional dataset that failed to decode) rather than failing silently,
-            # so the user knows the session loaded but something may be incomplete.
-            for _w in bundle.get("warnings", []):
-                self._log(_w, color="orange")
-            _skipped = bundle.get("skipped", [])
-            if _skipped:
-                self._log("Session loaded, but these could not be restored: "
-                     + ", ".join(_skipped), color="orange")
-
-
-            # Restore each sub-dataset in the original order (see the _restore_* helpers
-            # defined just above). Each is guarded; a bad one never aborts the rest.
-            self._restore_bf(bundle, manifest, names, path)
-            self._restore_landmarks(bundle, manifest, names, path)
-            self._restore_params(bundle, manifest, names, path)
-            self._restore_labels(bundle, manifest, names, path)
-            self._restore_point_list(bundle, manifest, names, path)
-            self._restore_scan(bundle, manifest, names, path)
-            self._restore_stitch(bundle, manifest, names, path)
-            self._restore_cells(bundle, manifest, names, path)
-            self._restore_gates_and_overlays(bundle, manifest, names, path)
-            self._restore_fl(bundle, manifest, names, path)
-            self._restore_display(bundle, manifest, names, path)
-
-            # This bundle IS the open session now, so the previous one's extracted images are
-            # unreachable and can go. Committing HERE, not at the end of the worker-thread read,
-            # is what keeps a failed load from deleting the still-displayed session's files.
-            _sio.commit_session_scratch()
-
         def _load_session():
             """Interactive session open: read + decode on a worker thread behind
             the busy dialog, then apply on the main thread when ready."""
@@ -7329,7 +7331,7 @@ class TargetingWindow:
                     self._log(f"ERROR loading session: {res}", color="red")
                     return
                 try:
-                    _apply_session(res)
+                    self._apply_session(res)
                 except Exception as exc:
                     import traceback
                     traceback.print_exc()
@@ -7348,7 +7350,7 @@ class TargetingWindow:
             on the calling thread. For scripting / the headless GUI-capture harness. Returns the decoded
             bundle. Uses the SAME _read_session + _apply_session as the interactive load."""
             bundle = self._read_session(path)
-            _apply_session(bundle)
+            self._apply_session(bundle)
             return bundle
 
         _targeting_session_ops["load_path"] = _load_session_path
