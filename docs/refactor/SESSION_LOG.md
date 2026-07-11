@@ -4576,3 +4576,20 @@ the PARENT mock's `mock_calls`. See [[feedback_guards_check_bindings_not_values]
 **Risks / left open:**
 - open() 1,762 (75.8% below audit). B2.124–B2.125 reviewed. Next: `_click_blank`, `_click_band`, `_on_open_bf`,
   `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.126: `_click_blank` (place/remove a blank point at a BF click) → method + 2 tests
+
+**Landed:** the blank-pick click-mode handler (5 L), the exact twin of B2.125 `_click_exclude`. Ignores
+double-clicks; a single click maps the scene pos to view coords via `self._plot` and calls
+`self._place_or_remove_blank(float(x), float(y))` (blanks = background-reference acquisition targets exported with
+the cell point list). All-rewrites (`plot`→`self._plot` already an attr), 0 promotions, no `_state`.
+`[body-identity PROVED]`; 1 by-value call site rewired (the `.register("blank", …, self._click_blank)` dispatcher
+entry). 2 tests (single click → `_place_or_remove_blank(5.0, 6.0)`; double-click ignored); 2 mutations proved
+(invert the double guard → both tests redden; swap x/y → single-click test reddens).
+
+**Verification calibration:** deterministic click routing, no science computed here → body-identity + full suite +
+full golden. open() 1,762→1,756 (−6); subscripts flat; MAX_FN_LINES unchanged. Suite 946→948; golden 31.
+
+**Risks / left open:**
+- open() 1,756 (75.9% below audit). Next: `_click_band` (twin), `_on_open_bf`, `_on_laser_obj_changed`,
+  `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.126.

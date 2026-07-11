@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.126: `_click_blank` (place/remove a blank point at a BF click) → method + 2 tests.** Twin of
+  B2.125 `_click_exclude`: ignores double-clicks; a single click maps to view coords and calls
+  `_place_or_remove_blank(x, y)` (blanks are background-reference acquisition targets). All-rewrites
+  (`plot`→`self._plot` already an attr), 0 promotions, no `_state`. `[body-identity PROVED]`; 1 by-value call site
+  rewired (the `.register("blank", …)` dispatcher entry). 2 tests, 2 mutations proved (invert double guard → both
+  redden; swap x/y → single-click test reddens). open() 1,762→1,756 (−6); subscripts flat. Suite 946→948; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.124–B2.125 batch (`d696de0..HEAD`, review workflow) — CORRECTNESS CLEAN; 1
   confirmed ordering NIT FIXED.** Both personas confirmed. Data-scientist: B2.125 forwards the EXACT mapped (x, y)
   to `_toggle_cell_exclusion` with no swap/offset/scaling (distinct 5.0/6.0 test coords catch a swap), double-clicks

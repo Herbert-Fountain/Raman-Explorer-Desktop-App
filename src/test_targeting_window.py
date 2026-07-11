@@ -2122,6 +2122,23 @@ def test_click_exclude_ignores_double_clicks(_app):
     assert not ns._toggle_cell_exclusion.called, "a double-click does not toggle exclusion"
 
 
+# --- _click_blank: place/remove a blank point at a BF click (B2.126) -----------------------------------
+#
+# Twin of _click_exclude: single click -> _place_or_remove_blank(x, y) (blanks are background-reference acquisition
+# targets); double-clicks ignored. Pins the (x, y) forward + the double-click ignore.
+
+def test_click_blank_places_or_removes_a_blank_at_a_single_click(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_blank(ns, _mk_click_event(double=False))
+    ns._place_or_remove_blank.assert_called_once_with(5.0, 6.0)
+
+
+def test_click_blank_ignores_double_clicks(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_blank(ns, _mk_click_event(double=True))
+    assert not ns._place_or_remove_blank.called, "a double-click does not place/remove a blank"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),
