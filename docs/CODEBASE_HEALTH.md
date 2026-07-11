@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.76: `_restore_scan` (session-restore of the Raman scan coverage) → method + 2 tests.**
+  `_load_session` leaf; re-applies the coverage overlay via the golden-covered `_apply_scan_from_path` iff the
+  bundle has a scan_path, swallowing apply errors. Zero rewrites. `[body-identity PROVED]`; 1 call site rewired.
+  The golden session's scan_path is null, so 2 mutation-proved tests pin the conditional (applies exact path;
+  skips empty/absent). open() 2,463→2,455; subscripts 422 (flat). Suite 853→855; golden 31.
+
 - 2026-07-11 — **B2.75: `_read_session` (thin session-bundle read delegator) → method.** First leaf of the
   `_load_session` cluster. 5-line delegator to `session_io.read_session`; `_sio` in-method, `_results_embcache_path`
   → self attr, `_exclusions_log_path` left as the module-level global. `[body-identity PROVED]`; 2 call sites

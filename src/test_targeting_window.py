@@ -1021,3 +1021,24 @@ def test_on_compute_bands_computes_and_surfaces_status_on_confirm(_app):
     assert ns._compute_band_plan.called, "confirm -> recompute the band plan"
     ns._lbl_fb_status.setText.assert_called_once_with("8 bands")    # ok -> the note verbatim, no warning glyph
     assert ns._refresh_band_list.called and ns._refresh_band_overlay.called, "the band list + overlay refresh"
+
+
+# --- _restore_scan: session-restore of the Raman scan coverage (B2.76) --------------------------------
+#
+# Leaf of the _load_session cluster. Re-applies the coverage overlay via the (separately golden-covered)
+# _apply_scan_from_path IFF the bundle carries a scan_path. The save_session golden's session has scan_path=None,
+# so the golden never reaches this branch — these pin the conditional the golden misses.
+
+def test_restore_scan_applies_the_bundle_scan_path(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    targeting_window.TargetingWindow._restore_scan(ns, {"scan_path": "/x/scan.txt"}, {}, [], "sess")
+    ns._apply_scan_from_path.assert_called_once_with("/x/scan.txt")
+
+
+def test_restore_scan_skips_an_absent_or_empty_scan_path(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    targeting_window.TargetingWindow._restore_scan(ns, {"scan_path": ""}, {}, [], "sess")   # empty = falsy
+    targeting_window.TargetingWindow._restore_scan(ns, {}, {}, [], "sess")                   # missing key
+    assert not ns._apply_scan_from_path.called, "no scan is applied when scan_path is empty or absent"

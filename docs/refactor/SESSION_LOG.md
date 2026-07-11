@@ -3023,3 +3023,23 @@ fingerprint. open() 2,468→2,463; subscripts 422 (flat). Suite 853; golden 31.
 - open() 2,463. `_load_session` cluster continues: next leaves `_restore_scan`, `_restore_point_list`,
   `_do_reset_corners`, `_restore_stitch`; then `_restore_bf`→`_apply_bf_loaded`→`_apply_session`→`_load_session`.
   These restore leaves run during the `save_session` golden's load, so it is a real before/after for them.
+
+## 2026-07-11 — B2.76: `_restore_scan` (session-restore of the Raman scan coverage) → method + 2 tests
+
+**Landed:** `_load_session` leaf (7 L, no deps). Re-applies the coverage overlay via the separately
+golden-covered `self._apply_scan_from_path` IFF `bundle.get("scan_path")`, swallowing apply errors so a bad scan
+doesn't abort the whole session load. ZERO rewrites (no `_state`; `_apply_scan_from_path` already a method,
+`_logger` a module global). `[body-identity PROVED]`; 1 call site rewired (from `_apply_session`). **The
+save_session golden session has `scan_path=None` → the golden never reaches this branch**, so I added 2
+mutation-proved mock-self tests for the conditional: applies the exact bundle scan_path; skips an empty/absent
+one. open() 2,463→2,455; subscripts 422 (flat). Suite 853→855; golden 31.
+
+**Struggles / surprises:**
+- Test-2 mutation subtlety: `if True:`/removing-the-guard does NOT redden the no-scan-path test because
+  `bundle["scan_path"]` then KeyErrors inside the try/except (call never happens). Reddened it instead with the
+  truthy→`is not None` swap using an EMPTY-string scan_path (`"" is not None` → the buggy call fires).
+
+**Risks / left open:**
+- open() 2,455. `_load_session` leaves remaining: `_restore_point_list` (7 L, touches `_cells_item`/`_blanks_item`),
+  `_do_reset_corners` (8 L), `_restore_stitch` (10 L); then `_restore_bf`→`_apply_bf_loaded`→`_apply_session`→
+  `_load_session`.

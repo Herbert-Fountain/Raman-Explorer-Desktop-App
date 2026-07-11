@@ -5195,6 +5195,15 @@ class TargetingWindow:
             path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
             exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path)
 
+    def _restore_scan(self, bundle, manifest, names, path):
+        # 7. Raman scan (re-applies the coverage overlay).
+        if bundle.get("scan_path"):
+            try:
+                self._apply_scan_from_path(bundle["scan_path"])
+            except Exception as _sce:
+                _logger.warning(f"[session] scan apply skipped: {_sce}")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7241,14 +7250,6 @@ class TargetingWindow:
             _blanks_item.setData([], [])
             self._update_dot_sizes()
 
-        def _restore_scan(bundle, manifest, names, path):
-            # 7. Raman scan (re-applies the coverage overlay).
-            if bundle.get("scan_path"):
-                try:
-                    self._apply_scan_from_path(bundle["scan_path"])
-                except Exception as _sce:
-                    _logger.warning(f"[session] scan apply skipped: {_sce}")
-
         def _restore_stitch(bundle, manifest, names, path):
             # 9. Stitched montage → re-enable level-of-detail.
             if bundle.get("stitch"):
@@ -7286,7 +7287,7 @@ class TargetingWindow:
             self._restore_params(bundle, manifest, names, path)
             self._restore_labels(bundle, manifest, names, path)
             _restore_point_list(bundle, manifest, names, path)
-            _restore_scan(bundle, manifest, names, path)
+            self._restore_scan(bundle, manifest, names, path)
             _restore_stitch(bundle, manifest, names, path)
             self._restore_cells(bundle, manifest, names, path)
             self._restore_gates_and_overlays(bundle, manifest, names, path)
