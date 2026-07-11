@@ -3377,3 +3377,18 @@ never clicks the toggle → 2 mutation-proved tests (no-fit guard bounces the to
 - open() 2,104. Twin `_toggle_laser_circle` (17 L, same shape — laser-spot Airy-disk circle) is the obvious next.
   Then `_start_nuc_draw`, `_on_plot_mouse_clicked`, `_on_toggle_test_defaults` small leaves; then RETARGET to
   `napari_explorer.main()` (3,292). Unreviewed: B2.88, B2.89, B2.90.
+
+## 2026-07-11 — B2.91: `_toggle_laser_circle` (show/hide the laser-spot Airy-disk circle) → method + 2 tests
+
+**Landed:** the twin of B2.90 (17 L). Toggles a circle of diameter 2·`_laser_spot_radius_px()` (the physical
+laser spot on the sample = 1.22·λ/NA in px); guards until a µm/px scale exists. NO `_state` at all;
+`plot`/`_laser_circle`→`self.` (already attrs) + **1 promotion** `btn_laser_spot`→`self._btn_laser_spot`.
+`[body-identity PROVED]`; 1 call site rewired (`toggled.connect`). 2 mutation-proved tests (no-scale guard;
+diameter=2·radius, the size mutation indent-disambiguated from the twin site again). open() 2,104→2,087 (−17);
+subscripts 420 (flat). Suite 883→885; golden 31.
+
+**Risks / left open:**
+- open() 2,087 (71.3% below audit). Remaining leaves: `_start_nuc_draw`, `_on_plot_mouse_clicked`,
+  `_on_toggle_test_defaults`, `_acq_make_table`, `_toggle_include_mode`, `_on_laser_obj_changed`, etc. — all
+  small. Then RETARGET `convert_closure`/`depgraph` to `napari_explorer.main()` (3,292) & `explore_window.open()`.
+- Unreviewed: B2.88–B2.91. Dual review due soon.

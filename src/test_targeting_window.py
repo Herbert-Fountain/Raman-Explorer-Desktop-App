@@ -1412,6 +1412,31 @@ def test_toggle_err_circle_sizes_the_circle_to_the_fit_error(_app):
     ns._err_circle.setVisible.assert_called_with(True)
 
 
+# --- _toggle_laser_circle: show/hide the laser-spot (Airy-disk) circle (B2.91) ------------------------
+#
+# Twin of _toggle_err_circle: a circle of diameter 2 * _laser_spot_radius_px() (the physical laser spot size on
+# the sample), guarded until a µm/px scale exists. Golden never clicks the toggle.
+
+def test_toggle_laser_circle_refuses_without_a_scale(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._laser_spot_radius_px.return_value = None   # no µm/px scale yet
+    targeting_window.TargetingWindow._toggle_laser_circle(ns, True)
+    ns._btn_laser_spot.setChecked.assert_called_with(False)
+    assert not ns._laser_circle.setSize.called, "no spot circle without a µm/px scale"
+
+
+def test_toggle_laser_circle_sizes_the_spot_to_its_radius(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._laser_spot_radius_px.return_value = 3.0
+    vb = MagicMock(); vb.viewRange.return_value = [[0, 100], [0, 100]]
+    ns._plot.getViewBox.return_value = vb
+    targeting_window.TargetingWindow._toggle_laser_circle(ns, True)
+    ns._laser_circle.setSize.assert_called_once_with([6.0, 6.0], update=False)   # diameter = 2 * radius
+    ns._laser_circle.setVisible.assert_called_with(True)
+
+
 def test_on_scalebar_moved_scales_position_by_the_overview_factor(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

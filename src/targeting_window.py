@@ -5566,6 +5566,25 @@ class TargetingWindow:
         self._btn_err_circle.setText("Hide error circle" if on
                                else "Show error circle")
 
+    def _toggle_laser_circle(self, on):
+        r = self._laser_spot_radius_px()
+        if on and (not r or r <= 0):
+            self._log("Pick 4 corners + stage coords first (need µm/px to size "
+                 "the laser spot).", color="orange")
+            self._btn_laser_spot.blockSignals(True)
+            self._btn_laser_spot.setChecked(False)
+            self._btn_laser_spot.blockSignals(False)
+            return
+        if on:
+            vr = self._plot.getViewBox().viewRange()   # centre in the CURRENT view
+            cx = (vr[0][0] + vr[0][1]) / 2.0
+            cy = (vr[1][0] + vr[1][1]) / 2.0
+            self._laser_circle.setSize([2 * r, 2 * r], update=False)
+            self._laser_circle.setPos([cx - r, cy - r])
+        self._laser_circle.setVisible(bool(on))
+        self._btn_laser_spot.setText("Hide laser spot" if on else "Show laser spot")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6536,6 +6555,7 @@ class TargetingWindow:
         lbl_laser_spot.setStyleSheet("color: gray;")
         grp3_layout.addRow(lbl_laser_spot)
         btn_laser_spot = QPushButton("Show laser spot")
+        self._btn_laser_spot = btn_laser_spot   # Phase-B: read by _toggle_laser_circle method
         btn_laser_spot.setCheckable(True)
         btn_laser_spot.setToolTip(
             "Draw a draggable green circle the size of the diffraction-limited "
@@ -6546,24 +6566,6 @@ class TargetingWindow:
         btn_err_circle.toggled.connect(self._toggle_err_circle)
 
         # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
-        def _toggle_laser_circle(on):
-            r = self._laser_spot_radius_px()
-            if on and (not r or r <= 0):
-                self._log("Pick 4 corners + stage coords first (need µm/px to size "
-                     "the laser spot).", color="orange")
-                btn_laser_spot.blockSignals(True)
-                btn_laser_spot.setChecked(False)
-                btn_laser_spot.blockSignals(False)
-                return
-            if on:
-                vr = plot.getViewBox().viewRange()   # centre in the CURRENT view
-                cx = (vr[0][0] + vr[0][1]) / 2.0
-                cy = (vr[1][0] + vr[1][1]) / 2.0
-                _laser_circle.setSize([2 * r, 2 * r], update=False)
-                _laser_circle.setPos([cx - r, cy - r])
-            _laser_circle.setVisible(bool(on))
-            btn_laser_spot.setText("Hide laser spot" if on else "Show laser spot")
-
         def _on_laser_obj_changed():
             na = laser_obj_combo.currentData()
             if na is not None:
@@ -6576,7 +6578,7 @@ class TargetingWindow:
             lambda *_: _on_laser_obj_changed())
         na_edit.editingFinished.connect(
             lambda: (self._refresh_laser_label(), self._update_laser_circle()))
-        btn_laser_spot.toggled.connect(_toggle_laser_circle)
+        btn_laser_spot.toggled.connect(self._toggle_laser_circle)
         self._refresh_laser_label()
 
         cov_layout.insertWidget(1, grp3)

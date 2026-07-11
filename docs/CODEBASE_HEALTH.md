@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.91: `_toggle_laser_circle` (show/hide the laser-spot Airy-disk circle) → method + 2 tests.**
+  Twin of B2.90; diameter 2·`_laser_spot_radius_px()`, guarded on µm/px scale. No `_state`; `plot`/`_laser_circle`
+  rewrites + 1 promotion (`btn_laser_spot`). `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved
+  tests (guard + 2r sizing). open() 2,104→2,087 (−17); subscripts 420 (flat). Suite 883→885; golden 31.
+
 - 2026-07-11 — **B2.90: `_toggle_err_circle` (show/hide the landmark-fit error circle) → method + 2 tests.**
   Toggles a 2·worst_px-diameter circle; guards no-fit. `_state` seam + `plot`/`_err_circle` rewrites + 1
   promotion (`btn_err_circle`). `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests (guard +
