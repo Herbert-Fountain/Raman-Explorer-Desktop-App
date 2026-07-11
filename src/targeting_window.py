@@ -4890,6 +4890,27 @@ class TargetingWindow:
         self._resync_after_nuc_edit()
 
 
+    def _mk_slider(self, layer, field, lo, hi, scale):
+        from qtpy.QtWidgets import QSlider as _QSl
+        from qtpy.QtCore import Qt as _QtS
+        sld = _QSl(_QtS.Orientation.Horizontal)
+        sld.setRange(lo, hi); sld.setFixedWidth(84)
+
+        def _resync():
+            cur = self._state["layer_display"][layer][field]
+            sld.blockSignals(True)
+            sld.setValue(int(round(cur / scale)))
+            sld.blockSignals(False)
+        _resync(); self._ld_resyncers.append(_resync)
+
+        def _changed(v):
+            self._state["layer_display"][layer][field] = (
+                v * scale if scale != 1 else int(v))
+            self._apply_layer_display()
+        sld.valueChanged.connect(_changed)
+        return sld
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7281,26 +7302,6 @@ class TargetingWindow:
             btn.clicked.connect(_pick)
             return btn
 
-        def _mk_slider(layer, field, lo, hi, scale):
-            from qtpy.QtWidgets import QSlider as _QSl
-            from qtpy.QtCore import Qt as _QtS
-            sld = _QSl(_QtS.Orientation.Horizontal)
-            sld.setRange(lo, hi); sld.setFixedWidth(84)
-
-            def _resync():
-                cur = _state["layer_display"][layer][field]
-                sld.blockSignals(True)
-                sld.setValue(int(round(cur / scale)))
-                sld.blockSignals(False)
-            _resync(); _ld_resyncers.append(_resync)
-
-            def _changed(v):
-                _state["layer_display"][layer][field] = (
-                    v * scale if scale != 1 else int(v))
-                self._apply_layer_display()
-            sld.valueChanged.connect(_changed)
-            return sld
-
         def _ctl_lbl(text):
             """Fixed-width control label so the slider columns line up across rows."""
             _l = QLabel(text); _l.setFixedWidth(42)
@@ -7310,7 +7311,7 @@ class TargetingWindow:
         _ld_l = QVBoxLayout(grp_ld)
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
         self._mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
-                [_ctl_lbl("op"), _mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
+                [_ctl_lbl("op"), self._mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
         # Separate toggle to hide the manually-excluded (purple) outlines + fills.
         _exc_row = QWidget(); _exc_h = QHBoxLayout(_exc_row)
         _exc_h.setContentsMargins(0, 0, 0, 0); _exc_h.setSpacing(4)
@@ -7541,20 +7542,20 @@ class TargetingWindow:
         _ld_l.addWidget(_sb_row)
         self._refresh_scale_bar()
         self._mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
-                [_ctl_lbl("op"), _mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
-                 _ctl_lbl("thick"), _mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
+                [_ctl_lbl("op"), self._mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
+                 _ctl_lbl("thick"), self._mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
                  _mk_color_btn("cell_outlines", "color")])
         self._mk_row(_ld_l, "cell_centroids", "Centroids", None,
-                [_ctl_lbl("op"), _mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
-                 _ctl_lbl("size"), _mk_slider("cell_centroids", "size", 1, 40, 1),
+                [_ctl_lbl("op"), self._mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
+                 _ctl_lbl("size"), self._mk_slider("cell_centroids", "size", 1, 40, 1),
                  _mk_color_btn("cell_centroids", "color")])
         _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
         self._mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
-                [_ctl_lbl("op"), _mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
-                 _ctl_lbl("thick"), _mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
+                [_ctl_lbl("op"), self._mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
+                 _ctl_lbl("thick"), self._mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
                  _mk_color_btn("nucleus_overlay", "color")])
         self._mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
-                [_ctl_lbl("size"), _mk_slider("raman_points", "size", 1, 40, 1),
+                [_ctl_lbl("size"), self._mk_slider("raman_points", "size", 1, 40, 1),
                  _mk_color_btn("raman_points", "color_nuclear"),
                  _mk_color_btn("raman_points", "color_cytoplasm")])
         # Manual nucleus editing (sub-project C part 2): mirrors the cell editor.

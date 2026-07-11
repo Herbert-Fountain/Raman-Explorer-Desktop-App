@@ -341,6 +341,11 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-10 — **B2.64: `_mk_slider` (layer-display slider factory) → method.** UI factory (QSlider + nested
+  resync/changed closures reading/writing `_state["layer_display"]`). Display-only. `_state` seam +
+  `_ld_resyncers` rewrite (already promoted). `[body-identity PROVED]`; 8 call sites rewired. open()
+  2,735→2,715; subscripts 422 (flat). Suite 822; golden 31.
+
 - 2026-07-10 — **Edit-family review MINOR FIXED: behavioural guards for the post-edit resync orchestrators.**
   `_resync_after_cell_edit` + `_resync_after_nuc_edit` (previously stubbed in every test) now have 4
   mutation-proved tests pinning their wiring (label rebuild, `_recompute_spatial_gates` call, overlay repaint,

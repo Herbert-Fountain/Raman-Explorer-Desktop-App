@@ -2663,3 +2663,22 @@ duplication deferred.
 
 **Next:** back to decomposition — depgraph top: `_place_or_remove_blank` (8.8), `_click_landmark` (8.7),
 `_auto_pick_blanks` (7.2). open() 2,735, still not the longest (main 3,292).
+
+## 2026-07-10 — B2.64: `_mk_slider` (layer-display slider factory) → method
+
+**Landed:** depgraph-top (9.5). A UI factory building a QSlider for a layer-display field, with nested
+`_resync`/`_changed` closures that read/write `_state["layer_display"][layer][field]` and re-apply the display.
+Display-only, no science. `_state` seam + `_ld_resyncers` rewrite (the resyncer list, already promoted at
+:7261 "never rebound"); `_QSl`/`_QtS` already in-method. `[body-identity PROVED]`; 8 call sites rewired. open()
+2,735→2,715; subscripts 422 (flat). Suite 822; golden 31 (the layer-display panel with these sliders IS
+golden-rendered).
+
+**Struggles / surprises:**
+- Clean. The convert tool rewrites `_state`→`self._state` INSIDE the nested `_resync`/`_changed` closures too,
+  and those capture the method's `self` — body-identity holds. `_ld_resyncers` is a mutate-in-place list
+  shared across the panel; promote+rewrite (never rebound), so the still-closures that append to the bare
+  local and the method's `self._ld_resyncers` are the same list.
+
+**Risks / left open:**
+- open() 2,715, still not the longest (main 3,292). Next depgraph: `_place_or_remove_blank` (8.8),
+  `_click_landmark` (8.7), `_auto_pick_blanks` (7.2), `_mk_color_btn` (6.7 — likely another UI factory).
