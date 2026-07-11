@@ -687,20 +687,27 @@ def test_auto_pick_blanks_requires_a_positive_count(_app, monkeypatch):
 # --- _clear_blanks: the "Clear blanks" button handler (B2.130) ------------------------------------------
 #
 # Empties BOTH blank lists (blank_px + blank_ids) but must KEEP blank_seq monotonic (never reset it), then
-# refresh the overlay + count label. Distinct seed values (2 px, ids [7, 9], seq 3) so a mutation that clears
-# the wrong key or resets the sequence is caught. Mutation-proven: deleting the blank_ids clear reddens the
-# blank_ids assertion; injecting a blank_seq reset reddens the monotonic assertion.
+# refresh the overlay + count label + log. Distinct seed values (2 px, ids [7, 9], seq 3) so a mutation that
+# clears the wrong key or resets the sequence is caught. Cross-independence: seeds landmark keys too and pins
+# that clearing blanks does NOT touch the landmark registration (B2.132 review-hardening). Mutation-proven:
+# deleting the blank_ids clear reddens the blank_ids assertion; injecting a blank_seq reset reddens the
+# monotonic assertion; dropping the _log reddens the audit assertion; clearing landmarks reddens the
+# cross-independence assertion.
 
 def test_clear_blanks_empties_both_lists_but_keeps_the_sequence(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
-    ns._state = {"blank_px": [(1.0, 2.0), (3.0, 4.0)], "blank_ids": [7, 9], "blank_seq": 3}
+    ns._state = {"blank_px": [(1.0, 2.0), (3.0, 4.0)], "blank_ids": [7, 9], "blank_seq": 3,
+                 "landmarks": [{"label": "A"}], "active_landmark": 2}   # sibling family — must be untouched
     targeting_window.TargetingWindow._clear_blanks(ns)
     assert ns._state["blank_px"] == [], "clearing must empty the blank pixel list"
     assert ns._state["blank_ids"] == [], "clearing must empty the blank id list too (not just px)"
     assert ns._state["blank_seq"] == 3, "blank_seq must stay monotonic — clearing does NOT reset it"
+    assert ns._state["landmarks"] == [{"label": "A"}], "clearing blanks must NOT touch the landmark registration"
+    assert ns._state["active_landmark"] == 2, "clearing blanks must NOT touch the active landmark"
     assert ns._refresh_blank_overlay.called, "the overlay must refresh after clearing"
     assert ns._update_blank_count_label.called, "the count label must update after clearing"
+    ns._log.assert_called_once_with("Cleared blank spots.")   # the operator-facing audit line
 
 
 # --- Manual-nucleus-edit → no-nucleus-status refresh (2026-07-11, fixes the dual-review MAJOR) ---------
@@ -2106,22 +2113,29 @@ def test_quick_add_corners_does_not_arm_without_a_bf_image(_app):
     assert not ns._arm_landmark.called, "no BF image -> the first corner is not armed for clicking"
 
 
-# --- _clear_all_landmarks: the "Reset corners" button handler (B2.131) ---------------------------------
+# --- _clear_all_landmarks: the landmark-reset button handler (B2.131) ----------------------------------
 #
+# Wired to btn_reset_corners, whose visible label is "Clear all" (the variable name predates the label).
 # Empties the landmark registration list + clears the active landmark, then refreshes the table/overlay/fit
 # accuracy. Landmarks drive the stage<->pixel affine registration, so a stale fit-accuracy readout after a
 # reset would mislead the operator — the _refresh_fit_accuracy() call is load-bearing. Distinct seed values
-# (a populated landmark, active=3) so a wrong-key mutation can't hide behind equal values. Mutation-proven:
-# deleting the active_landmark clear reddens that assertion; dropping _refresh_fit_accuracy() reddens the fit.
+# (a populated landmark, active=3) so a wrong-key mutation can't hide behind equal values. Cross-independence:
+# seeds blank keys too and pins that resetting landmarks does NOT touch the blank targets (B2.132 review-
+# hardening). Mutation-proven: deleting the active_landmark clear reddens that assertion; dropping
+# _refresh_fit_accuracy() reddens the fit; clearing blank_px reddens the cross-independence assertion.
 
 def test_clear_all_landmarks_empties_the_registration_and_refreshes_the_fit(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = {"landmarks": [{"label": "A", "pixel": [1.0, 2.0], "stage": [10.0, 20.0]}],
-                 "active_landmark": 3}
+                 "active_landmark": 3,
+                 "blank_px": [(9.0, 9.0)], "blank_ids": [42], "blank_seq": 5}   # sibling family — untouched
     targeting_window.TargetingWindow._clear_all_landmarks(ns)
     assert ns._state["landmarks"] == [], "reset must empty the landmark registration list"
     assert ns._state["active_landmark"] is None, "reset must clear the active landmark too"
+    assert ns._state["blank_px"] == [(9.0, 9.0)], "resetting landmarks must NOT touch the blank targets"
+    assert ns._state["blank_ids"] == [42], "resetting landmarks must NOT touch the blank ids"
+    assert ns._state["blank_seq"] == 5, "resetting landmarks must NOT touch the blank sequence"
     assert ns._rebuild_landmark_table.called, "the landmark table must rebuild after a reset"
     assert ns._redraw_corners.called, "the corner overlay must redraw after a reset"
     assert ns._refresh_fit_accuracy.called, "the fit-accuracy readout must refresh (no stale fit after reset)"

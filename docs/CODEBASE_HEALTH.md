@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.132: review-hardening (test-only) — B2.130+B2.131 batch dual review, 2 confirmed NITs fixed.**
+  Adversarial-verify confirmed 2 test-coverage NITs (refuted 2). Fixed: `_clear_blanks`' `self._log("Cleared blank
+  spots.")` is now asserted (`assert_called_once_with`); both clear tests now pin CROSS-INDEPENDENCE (each seeds the
+  sibling family's keys and asserts the clear leaves them untouched). Also corrected a doc inaccuracy (button label
+  is "Clear all", not "Reset corners"). 3 mutations proved RED (drop `_log`; cross-contaminate each handler).
+  `src/targeting_window.py` byte-identical to HEAD → golden provably unchanged → suite-only. A refuted-but-real
+  PRE-EXISTING data-integrity finding (stale `_fit_worst_px`/`um_per_px` after a landmark reset → error-circle drawn
+  from a deleted fit) flagged to Herb (task_48230369), out of refactor scope. Suite 956; golden 31 (unchanged).
+
 - 2026-07-11 — **B2.131: `_clear_all_landmarks` (the "Reset corners" button handler) → method + 1 test.** Pure leaf
   (closure-deps=[], 0 promotions), twin of B2.130: empties `_state["landmarks"]` + clears
   `_state["active_landmark"]`, then rebuilds the landmark table, redraws corners, and refreshes the fit-accuracy

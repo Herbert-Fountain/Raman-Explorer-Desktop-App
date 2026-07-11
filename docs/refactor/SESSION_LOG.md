@@ -4759,3 +4759,36 @@ open() 1,728→1,723 (−5); subscripts flat (392); MAX_FN_LINES unchanged. Suit
 - open() 1,723 (76.3% below audit). Next: the small promote-1/2 handlers (`_on_open_bf`, `_on_laser_obj_changed`,
   `_hrow`, `_ctl_lbl`, `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`); then RETARGET the tooling to
   `napari_explorer.main()` (3,294). Unreviewed: B2.130, B2.131 — batch-review next (both trivial clear-handler leaves).
+
+## 2026-07-11 — DUAL REVIEW (B2.130 + B2.131 batch) + B2.132 review-hardening (test-only)
+
+**Review (`d9a2ca6~1..HEAD`, senior-dev + data-scientist + adversarial-verify).** Both clear-handler conversions
+CONFIRMED data-integrity clean: the `_state`→`self._state` seam is a true alias (open() does `self._state = _state`
+on the SAME AppState object), no cross-contamination (blanks handler touches only `blank_px`/`blank_ids`; landmarks
+handler only `landmarks`/`active_landmark`), keeping `blank_seq` monotonic is load-bearing (per `blank_ids.py` the
+per-band exports snapshot blank ids and the merge dedups first-wins on `(kind, id)` — resetting the counter would
+let a re-added blank collide with an id still referenced in a prior band's export and silently DROP a background
+spectrum at merge), and `_refresh_fit_accuracy()` recomputes the affine on-demand so the transform can't go stale.
+4 findings raised; adversarial-verify **confirmed 2 NITs** (fixed here) and **refuted 2**:
+
+- **CONFIRMED NIT (conf 92):** `_clear_blanks`' `self._log("Cleared blank spots.")` was unasserted → a dropped-log
+  mutation would slip through. **Fixed:** added `ns._log.assert_called_once_with("Cleared blank spots.")`.
+- **CONFIRMED NIT (conf 72):** neither clear test pinned cross-independence (blanks test didn't assert landmarks
+  untouched, and vice-versa) — echoes the earlier include/exclude gate-clear NIT. **Fixed:** each test now seeds the
+  SIBLING family's keys and asserts they survive the clear.
+- **REFUTED (is_real=false, conf 72):** button labeled `"Clear all"` vs my "Reset corners" docstring — cosmetic, but
+  a real doc inaccuracy I wrote. **Corrected** the test comment to "the landmark-reset button (`btn_reset_corners`,
+  visible label 'Clear all')".
+- **REFUTED but FLAGGED (data-scientist MINOR, is_real=false because PRE-EXISTING, not in this diff):** after a
+  landmark reset, `_refresh_fit_accuracy`'s <3-complete-landmarks early-return leaves `_state["_fit_worst_px"]` and
+  `_state["um_per_px"]` STALE; `_toggle_err_circle` gates on `_fit_worst_px` (not landmark count), so the registration
+  error-circle can be drawn from the DELETED fit's precision while the text says "need ≥3". Out of refactor scope +
+  a scientific-behavior decision → **flagged to Herb (task_48230369), NOT auto-fixed.**
+
+**B2.132 (this increment) — test-only review-hardening.** 3 new assertions across the two existing clear tests
+(log-audit on `_clear_blanks`; blanks→landmarks and landmarks→blanks cross-independence). 3 mutations proved RED
+(all restored byte-identical): drop the `_log` → audit assertion reddens; make `_clear_blanks` also clear
+`landmarks` → its cross-independence assertion reddens (test line 706); make `_clear_all_landmarks` also clear
+`blank_px` → its cross-independence assertion reddens (test line 2136). **`src/targeting_window.py` byte-identical
+to HEAD** (`git diff --quiet HEAD -- src/targeting_window.py`) → golden PROVABLY unchanged → suite-only gate (per
+the test-only recipe). Suite 956 (assertions added to existing tests, no new test); golden unchanged at 31.
