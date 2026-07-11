@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.102: `_click_nucleus_edit` (route a BF click in nucleus-edit mode) → method + 3 tests.** The
+  exact twin of `_click_cell_edit` (B2.97) for nuclei. Maps the scene click to view coords via `self._plot`, then
+  routes — drawing + double-click → `_commit_nuc_draw`; drawing + single → append a vertex to `self._region_inprog`
+  + redraw; not drawing → `_select_nucleus_at`. All-rewrites (`plot`→`self._plot`, `_state`→`self._state`,
+  `_region_inprog`→`self._region_inprog` — all already attrs), 0 promotions. `[body-identity PROVED]`; 1 by-value
+  call site rewired (the `.register("nucleus_edit", …)` dispatcher entry). 3 branch tests, both branch conditions
+  mutation-proved (invert draw-active → select-test reddens; invert double → commit-test reddens; the `if
+  event.double()` twin was line-targeted @5717). open() 1,976→1,964 (−12); subscripts flat. Suite 907→910; golden 31.
+
 - 2026-07-11 — **B2.101: `_on_plot_mouse_clicked` (route a BF canvas click to the dispatcher) → method + 3 tests.**
   The single `sigMouseClicked` handler on the BF plot. Ignores non-left clicks, requires a BF image, then hands the
   event to the `CanvasClickDispatcher`. NEW promotion `_click_dispatcher`→`self._click_dispatcher` (object created

@@ -3726,3 +3726,26 @@ suite + full golden. open() 1,987→1,976 (−11); subscripts flat; MAX_FN_LINES
   `_on_toggle_test_defaults` (lift `_STAGE_TEST_DEFAULTS` constant + checkbox promotion — STAGE-COORD test data,
   read carefully), the mode toggles (`_toggle_include_mode`/`_toggle_region_mode`/`_toggle_exclude_mode`/
   `_toggle_nuc_edit`/`_toggle_cell_edit`). Unreviewed since the B2.98-100 batch review: B2.101.
+
+## 2026-07-11 — B2.102: `_click_nucleus_edit` (route a BF click in nucleus-edit mode) → method + 3 tests
+
+**Landed:** the exact twin of `_click_cell_edit` (B2.97) for nuclei (11 L). Registered on the
+`CanvasClickDispatcher` as the "nucleus_edit" handler; maps the scene click to view coords via `self._plot`, then
+routes in three branches — nucleus draw active + double-click → `self._commit_nuc_draw`; draw active + single click
+→ append `[x,y]` to `self._region_inprog["verts"]` + redraw; not drawing → `self._select_nucleus_at`. All-rewrites
+(`plot`→`self._plot`, `_state`→`self._state`, `_region_inprog`→`self._region_inprog` — all already attrs), 0
+promotions. `[body-identity PROVED]`; 1 by-value call site rewired (the `.register("nucleus_edit", …,
+self._click_nucleus_edit)` dispatcher entry).
+
+**Tests:** 3 branch tests via a nucleus-specific `_mk_nuc_click_ns` helper (reusing the `_mk_click_event` helper).
+Both branch CONDITIONS mutation-proved — inverting `if nuc_draw_active` reddens the select test, inverting `if
+event.double()` reddens the commit test. The `if event.double():` line is a twin of `_click_cell_edit`'s, so the
+mutation was line-targeted @5717 (string-matching would hit two sites).
+
+**Verification calibration:** deterministic UI routing, no file write / science compute → body-identity + full
+suite + full golden. open() 1,976→1,964 (−12); subscripts flat; MAX_FN_LINES unchanged. Suite 907→910; golden 31.
+
+**Risks / left open:**
+- open() 1,964 (73.0% below audit). The cell/nucleus click+draw handler families are now BOTH fully converted.
+  Next: `_on_toggle_test_defaults` (lift `_STAGE_TEST_DEFAULTS` + checkbox promotion — stage-coord test data),
+  the mode toggles, `_acq_make_table`. Unreviewed since the B2.98-100 batch review: B2.101, B2.102.

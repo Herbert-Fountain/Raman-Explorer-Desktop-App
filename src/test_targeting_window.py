@@ -1747,6 +1747,44 @@ def test_on_plot_mouse_clicked_requires_a_bf_image(_app):
     assert not ns._click_dispatcher.dispatch.called, "no BF image -> no dispatch"
 
 
+# --- _click_nucleus_edit: route a BF click in nucleus-edit mode (B2.102) ------------------------------
+#
+# The twin of _click_cell_edit for nuclei. Maps the scene click to view coords, then routes: while a nucleus draw
+# is active -> commit on double-click, else append a vertex + redraw; not drawing -> select the nucleus under the
+# click. Pins all three branches.
+
+def _mk_nuc_click_ns(nuc_draw_active):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"nuc_draw_active": nuc_draw_active}
+    ns._region_inprog = {"verts": []}
+    pt = MagicMock(); pt.x.return_value = 5.0; pt.y.return_value = 6.0
+    ns._plot.plotItem.vb.mapSceneToView.return_value = pt
+    return ns
+
+
+def test_click_nucleus_edit_selects_when_not_drawing(_app):
+    ns = _mk_nuc_click_ns(nuc_draw_active=False)
+    targeting_window.TargetingWindow._click_nucleus_edit(ns, _mk_click_event(double=False))
+    ns._select_nucleus_at.assert_called_once_with(5.0, 6.0)
+    assert not ns._commit_nuc_draw.called and not ns._redraw_region_inprog.called
+
+
+def test_click_nucleus_edit_commits_the_draw_on_double_click(_app):
+    ns = _mk_nuc_click_ns(nuc_draw_active=True)
+    targeting_window.TargetingWindow._click_nucleus_edit(ns, _mk_click_event(double=True))
+    ns._commit_nuc_draw.assert_called_once_with(5.0, 6.0)
+    assert not ns._select_nucleus_at.called and ns._region_inprog["verts"] == [], "double-click commits, not appends"
+
+
+def test_click_nucleus_edit_appends_a_vertex_on_single_click_while_drawing(_app):
+    ns = _mk_nuc_click_ns(nuc_draw_active=True)
+    targeting_window.TargetingWindow._click_nucleus_edit(ns, _mk_click_event(double=False))
+    assert ns._region_inprog["verts"] == [[5.0, 6.0]], "a single click while drawing extends the in-progress poly"
+    assert ns._redraw_region_inprog.called
+    assert not ns._commit_nuc_draw.called and not ns._select_nucleus_at.called
+
+
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
     from unittest.mock import MagicMock
     import qtpy.QtWidgets as _QtW
