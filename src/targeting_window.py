@@ -5803,6 +5803,19 @@ class TargetingWindow:
             self._region_inprog["verts"] = []
             self._redraw_region_inprog()
 
+    def _toggle_include_mode(self, on):
+        self._state["include_poly_mode"] = bool(on)
+        if on:
+            self._chk_exclude_mode.setChecked(False)
+            self._chk_region_mode.setChecked(False)
+            self._chk_blank_mode.setChecked(False)
+            self._log("Include-region ON — draw polygon(s) around GOOD areas, "
+                 "double-click to close. Only cells inside are kept (green); "
+                 "the rest go grey.")
+        else:
+            self._region_inprog["verts"] = []
+            self._redraw_region_inprog()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7054,19 +7067,7 @@ class TargetingWindow:
             "manually exclude cells within an included area). Mutually exclusive "
             "with the other click modes.")
 
-        def _toggle_include_mode(on):
-            _state["include_poly_mode"] = bool(on)
-            if on:
-                chk_exclude_mode.setChecked(False)
-                chk_region_mode.setChecked(False)
-                chk_blank_mode.setChecked(False)
-                self._log("Include-region ON — draw polygon(s) around GOOD areas, "
-                     "double-click to close. Only cells inside are kept (green); "
-                     "the rest go grey.")
-            else:
-                _region_inprog["verts"] = []
-                self._redraw_region_inprog()
-        chk_include_mode.toggled.connect(_toggle_include_mode)
+        chk_include_mode.toggled.connect(self._toggle_include_mode)
         grp_seg_layout.addWidget(chk_include_mode)
         btn_clear_includes = QPushButton("Clear include polygons")
         btn_clear_includes.setToolTip(

@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.112: `_toggle_include_mode` (enter/leave include-region draw-mode) → method + 2 tests.** Twin of
+  `_toggle_region_mode` for the INCLUDE gates. ON sets `_state["include_poly_mode"]` + unchecks exclude/region/blank
+  siblings; OFF clears the flag + resets the half-drawn polygon + redraws. PURE REWRITE now (all 4 depgraph
+  "promotions" — `_region_inprog`/`chk_blank_mode`/`chk_exclude_mode`/`chk_region_mode` — are already attrs), 0 new
+  promotions. `[body-identity PROVED]`; 1 call site rewired (`chk_include_mode.toggled.connect`). 2 tests, 2
+  mutations proved (invert `if on` → OFF test reddens; drop the else's `_region_inprog["verts"]=[]` → OFF
+  buffer-reset assert reddens). open() 1,890→1,878 (−12); subscripts flat. Suite 923→925; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.109–B2.111 batch (`834d932..HEAD`, review workflow) — CORRECTNESS CLEAN.**
   Both personas confirmed all three conversions: the 4 `self._chk_*_mode` promotions are assigned once at their
   creation sites and are the same objects the siblings reference; the create-before-fire order is safe (boxes start

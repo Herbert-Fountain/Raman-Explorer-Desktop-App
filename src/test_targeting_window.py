@@ -1795,6 +1795,35 @@ def test_toggle_region_mode_off_resets_the_inprogress_polygon(_app):
     assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
 
 
+# --- _toggle_include_mode: enter/leave include-region draw-mode (B2.112) ------------------------------
+#
+# Twin of _toggle_region_mode for INCLUDE gates. ON sets _state["include_poly_mode"] + unchecks exclude/region/
+# blank siblings; OFF clears the flag + resets the half-drawn polygon. Pins the mutual exclusion + the OFF reset.
+
+def test_toggle_include_mode_on_sets_flag_and_clears_sibling_modes(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._region_inprog = {"verts": []}
+    targeting_window.TargetingWindow._toggle_include_mode(ns, True)
+    assert ns._state["include_poly_mode"] is True
+    ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
+    ns._chk_region_mode.setChecked.assert_called_once_with(False)
+    ns._chk_blank_mode.setChecked.assert_called_once_with(False)
+
+
+def test_toggle_include_mode_off_resets_the_inprogress_polygon(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._region_inprog = {"verts": [[1.0, 2.0]]}   # a half-drawn polygon
+    targeting_window.TargetingWindow._toggle_include_mode(ns, False)
+    assert ns._state["include_poly_mode"] is False
+    assert ns._region_inprog["verts"] == [], "turning include mode OFF clears the half-drawn polygon"
+    assert ns._redraw_region_inprog.called
+    assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

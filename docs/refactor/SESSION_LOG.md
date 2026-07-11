@@ -4095,3 +4095,22 @@ no functional impact); recorded here for awareness only.
 **Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.109–B2.111 reviewed
 clean. Next: the remaining mode toggles (`_toggle_include_mode`, `_toggle_blank_mode`, `_toggle_nuc_edit`,
 `_toggle_cell_edit` — now pure rewrites) + `_acq_make_table`.
+
+## 2026-07-11 — B2.112: `_toggle_include_mode` (enter/leave include-region draw-mode) → method + 2 tests
+
+**Landed:** the include-region draw-mode toggle (12 L), the twin of B2.111 for the INCLUDE gates. ON sets
+`_state["include_poly_mode"] = bool(on)` + unchecks the exclude/region/blank siblings; OFF clears the flag +
+resets `_region_inprog["verts"]` + redraws. **PURE REWRITE** — all 4 depgraph "promotions"
+(`_region_inprog`/`chk_blank_mode`/`chk_exclude_mode`/`chk_region_mode`) are already attrs (from B2.110/B2.111),
+so 0 new promotions; rewrite `_state`→`self._state` + the 4 seams. `[body-identity PROVED]`; 1 call site rewired
+(`chk_include_mode.toggled.connect`).
+
+**Tests:** 2 (ON mutual-exclusion; OFF flag-clear + buffer reset + redraw + siblings untouched), 2 mutations proved
+(invert `if on` → OFF test reddens; drop the else's `_region_inprog["verts"]=[]` → OFF buffer-reset assert reddens).
+
+**Verification calibration:** deterministic mode flag + UI mutual-exclusion + buffer reset → body-identity + full
+suite + full golden. open() 1,890→1,878 (−12); subscripts flat; MAX_FN_LINES unchanged. Suite 923→925; golden 31.
+
+**Risks / left open:**
+- open() 1,878 (74.2% below audit). Remaining mode toggles: `_toggle_blank_mode`, `_toggle_nuc_edit`,
+  `_toggle_cell_edit` (pure rewrites); then `_acq_make_table`. Unreviewed: B2.112.
