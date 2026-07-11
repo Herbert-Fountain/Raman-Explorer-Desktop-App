@@ -4667,3 +4667,28 @@ append-vertex-on-single-click (`_region_inprog["verts"] == [[5.0, 6.0]]` + redra
 - open() 1,742 (76.1% below audit). Next: `_click_include_poly` (the last dispatcher handler, twin of this),
   `_on_open_bf`, `_on_laser_obj_changed`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
   Unreviewed: B2.128.
+
+## 2026-07-11 — B2.129: `_click_include_poly` (draw the include-region polygon) → method + 2 tests — dispatcher family COMPLETE
+
+**Landed:** the include-polygon draw handler (7 L), the exact twin of B2.128 `_click_region_poly` for the INCLUDE
+gates. Double-click → `self._commit_include_polygon(x, y)`; single click → append `[x, y]` to
+`self._region_inprog["verts"]` + redraw. All-rewrites (`plot`→`self._plot`, `_region_inprog`→`self._region_inprog`
+both already attrs), 0 promotions, no `_state`. `[body-identity PROVED]`; 1 by-value call site rewired (the
+`.register("include_poly", …, self._click_include_poly)` dispatcher entry).
+
+**Tests:** 2 — commit-on-double (asserts `_commit_include_polygon(5.0, 6.0)` AND that `_commit_region_polygon` is
+NOT called — pins that include-mode commits the INCLUDE polygon, not the region one) and append-vertex-on-single.
+2 mutations proved: invert `if event.double()` → both redden; swap x/y in the append → single-click test reddens.
+
+**Milestone — ALL 7 `CanvasClickDispatcher` handlers converted (grep-VERIFIED, not assumed):** `_click_cell_edit`
+(B2.97), `_click_nucleus_edit` (B2.102), `_click_exclude` (B2.125), `_click_blank` (B2.126), `_click_band` (B2.127),
+`_click_region_poly` (B2.128), `_click_include_poly` (B2.129). Confirmed method=1 for each + zero remaining bare
+`def _click_` closures at open()-level.
+
+**Verification calibration:** deterministic draw routing (commit re-gating is in the already-tested
+`_commit_include_polygon`), no science computed here → body-identity + full suite + full golden. open() 1,742→1,734
+(−8); subscripts flat; MAX_FN_LINES unchanged. Suite 952→954; golden 31.
+
+**Risks / left open:**
+- open() 1,734 (76.2% below audit). Next: `_on_open_bf`, `_on_laser_obj_changed`, `_toggle_band_click`, and the
+  remaining leaves; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.128, B2.129 — batch-review next.

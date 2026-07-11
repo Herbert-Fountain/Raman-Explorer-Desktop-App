@@ -2176,6 +2176,27 @@ def test_click_region_poly_appends_a_vertex_on_single_click(_app):
     assert not ns._commit_region_polygon.called, "a single click does not commit the polygon"
 
 
+# --- _click_include_poly: draw the include-region polygon (B2.129) -------------------------------------
+#
+# Twin of _click_region_poly for INCLUDE gates: double-click COMMITS the include polygon; a single click appends a
+# vertex + redraws. Pins both branches (commits the correct include, not region, method).
+
+def test_click_include_poly_commits_the_polygon_on_double_click(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_include_poly(ns, _mk_click_event(double=True))
+    ns._commit_include_polygon.assert_called_once_with(5.0, 6.0)
+    assert ns._region_inprog["verts"] == [], "a double-click commits, it does not append a vertex"
+    assert not ns._commit_region_polygon.called, "include-mode commits the INCLUDE polygon, not the region one"
+
+
+def test_click_include_poly_appends_a_vertex_on_single_click(_app):
+    ns = _mk_click_ns(cell_draw_active=False)
+    targeting_window.TargetingWindow._click_include_poly(ns, _mk_click_event(double=False))
+    assert ns._region_inprog["verts"] == [[5.0, 6.0]], "a single click extends the in-progress polygon"
+    assert ns._redraw_region_inprog.called
+    assert not ns._commit_include_polygon.called, "a single click does not commit the polygon"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),
