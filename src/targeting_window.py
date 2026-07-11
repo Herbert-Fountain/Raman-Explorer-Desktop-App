@@ -5097,6 +5097,24 @@ class TargetingWindow:
         self._log("Deleted the selected nucleus.")
 
 
+    def _apply_band_row_highlight(self):
+        """Reflect selected_band in the row backgrounds — synchronous, touching
+        only the existing row widgets (no list rebuild), so the highlight is
+        instant."""
+        sel = self._state.get("selected_band")
+        bp = self._state.get("band_plan")
+        if bp is None:
+            return
+        _bands = bp["plan"].bands
+        for _i in range(min(self._band_list.count(), len(_bands))):
+            _it = self._band_list.item(_i)
+            _w = self._band_list.itemWidget(_it) if _it is not None else None
+            if _w is None:
+                continue
+            _on = (sel is not None and int(_bands[_i].index) == int(sel))
+            _w.setStyleSheet("#bandrow { background: #cfe0ff; }" if _on else "")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6806,30 +6824,13 @@ class TargetingWindow:
         # fit/draw/export sites a dense [[x, y], ...] of the complete landmarks
         # (name kept as _corner_* so those long-standing callers are untouched).
         # ---- Focal Z-banding: shared plan + per-band export -----------------
-        def _apply_band_row_highlight():
-            """Reflect selected_band in the row backgrounds — synchronous, touching
-            only the existing row widgets (no list rebuild), so the highlight is
-            instant."""
-            sel = _state.get("selected_band")
-            bp = _state.get("band_plan")
-            if bp is None:
-                return
-            _bands = bp["plan"].bands
-            for _i in range(min(band_list.count(), len(_bands))):
-                _it = band_list.item(_i)
-                _w = band_list.itemWidget(_it) if _it is not None else None
-                if _w is None:
-                    continue
-                _on = (sel is not None and int(_bands[_i].index) == int(sel))
-                _w.setStyleSheet("#bandrow { background: #cfe0ff; }" if _on else "")
-
         def _select_band(band_idx):
             """Highlight a band WITHOUT exporting — INSTANT: just restyle the row
             background and redraw the selected-edge contour. Does NOT rebuild the
             list or re-tint the fill overlay (both expensive and unchanged by a mere
             selection — the fill colours the bands, only the thin edge moves)."""
             _state["selected_band"] = int(band_idx)
-            _apply_band_row_highlight()           # instant list highlight, no rebuild
+            self._apply_band_row_highlight()           # instant list highlight, no rebuild
             self._update_band_sel_edge()               # cheap edge redraw (~1 ms)
 
         def _handle_band_click(x_px, y_px):

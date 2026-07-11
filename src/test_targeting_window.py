@@ -881,3 +881,39 @@ def test_on_delete_nucleus_requires_a_selection(_app):
     ns = MagicMock(); ns._state = {"nucleus_sel_mask": None}
     targeting_window.TargetingWindow._on_delete_nucleus(ns)
     assert not ns._resync_after_nuc_edit.called, "with nothing selected, delete is a no-op"
+
+
+# --- _apply_band_row_highlight: instant row-background highlight of the selected band (B2.71) ----------
+#
+# Pure display: restyles only the ONE row whose band index == selected_band, without rebuilding the list.
+# These pin the exact match logic (only the selected row is tinted, the rest are cleared) and the no-plan guard.
+
+def _band_highlight_self(selected_band, band_indices):
+    from unittest.mock import MagicMock
+    widgets = [MagicMock() for _ in band_indices]
+    bl = MagicMock()
+    bl.count.return_value = len(band_indices)
+    bl.item.side_effect = lambda i: i                 # the "item" is just the row index
+    bl.itemWidget.side_effect = lambda i: widgets[i]
+    ns = MagicMock()
+    ns._band_list = bl
+    ns._state = {"selected_band": selected_band,
+                 "band_plan": {"plan": type("_P", (), {
+                     "bands": [type("_B", (), {"index": ix})() for ix in band_indices]})()}}
+    return ns, widgets
+
+
+def test_apply_band_row_highlight_tints_only_the_selected_row(_app):
+    ns, widgets = _band_highlight_self(selected_band=3, band_indices=[2, 3, 5])
+    targeting_window.TargetingWindow._apply_band_row_highlight(ns)
+    widgets[0].setStyleSheet.assert_called_once_with("")                                    # band 2, not selected
+    widgets[1].setStyleSheet.assert_called_once_with("#bandrow { background: #cfe0ff; }")   # band 3, selected
+    widgets[2].setStyleSheet.assert_called_once_with("")                                    # band 5, not selected
+
+
+def test_apply_band_row_highlight_noop_without_a_band_plan(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"selected_band": 1, "band_plan": None}
+    targeting_window.TargetingWindow._apply_band_row_highlight(ns)
+    assert not ns._band_list.itemWidget.called, "with no band plan, no row is restyled"

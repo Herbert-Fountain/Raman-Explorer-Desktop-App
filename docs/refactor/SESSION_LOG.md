@@ -2874,3 +2874,24 @@ object array holding nested **ndarrays** would hit numpy's threshold-truncated r
 past the print threshold could collide. Not currently exercised (only the `group` string column is object-dtype)
 and it is test-golden infra that never touches written acquisition data. Optional hardening: `raise` on a
 nested-ndarray element rather than silently `str()` it. Left as-is; logged here.
+
+## 2026-07-11 — B2.71: `_apply_band_row_highlight` (instant selected-band row tint) → method + 2 tests
+
+**Landed:** depgraph-top (8.0). Pure display: restyles ONLY the row whose `band.index == selected_band` (no
+list rebuild), the rest cleared to `""`. `_state` seam + `band_list`→`self._band_list` rewrite (already an
+attr since the band-list build — a REWRITE, not a re-promotion; grep-confirmed before converting). No imports,
+no new promotions. `[body-identity PROVED]`; 1 call site rewired (from `_select_band`, still a closure). Added
+2 mutation-proved behavioural tests (only the selected row is tinted with `#cfe0ff`, others `""`; no-op without
+a band plan). open() 2,553→2,536; subscripts 422 (flat). Suite 845→847; golden 31.
+
+**Struggles / surprises:**
+- The CLI `convert_closure.py <name>` only passes the default `_state` rewrite, so `band_list` would have been
+  left dangling (NameError at method scope). Invoked `convert()` programmatically with the explicit
+  `{'band_list': 'self._band_list'}` rewrite. Mock-self tests use `bl.item.side_effect = lambda i: i` so the
+  "item" IS the row index → `itemWidget(i)` maps straight to the row widget, sidestepping MagicMock identity.
+
+**Risks / left open:**
+- open() 2,536, still not the longest (main 3,292). Next depgraph: `_read_bf_arrays` (6.7), `_mk_color_btn`
+  (6.7), then larger clusters (`_load_session` 213 L / `_apply_session` 157 L / `_load_bf_async` 136 L).
+- The sticky-exclusion data-integrity finding from the B2.64–B2.70 review remains FLAGGED to Herb
+  (task_68617e91) — do not auto-fix; awaiting his semantics.

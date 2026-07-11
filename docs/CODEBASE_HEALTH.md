@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.71: `_apply_band_row_highlight` (instant selected-band row tint) → method + 2 tests.**
+  Pure display: restyles only the row whose `band.index == selected_band`, no list rebuild. `_state` seam +
+  `band_list`→`self._band_list` rewrite (already an attr). `[body-identity PROVED]`; 1 call site rewired. 2
+  mutation-proved tests (only the selected row tinted; no-op without a band plan). open() 2,553→2,536;
+  subscripts 422 (flat). Suite 845→847; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.64–B2.70 cluster (`6d85eb8..HEAD`, two independent subagent personas).**
   Both agree the 7 conversions are body-identical + safe and `status_from_mask`/the gui-capture hash fix are
   correct (data-sci re-ran the pure suite + confirmed the golden re-bless touched only the object-array line).
