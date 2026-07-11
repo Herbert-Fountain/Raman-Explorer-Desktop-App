@@ -5060,6 +5060,23 @@ class TargetingWindow:
             self._log("No nucleus there — click on a nucleus to select it.")
 
 
+    def _on_export_remaining(self):
+        bp = self._state.get("band_plan")
+        if bp is None:
+            self._log("[bands] compute bands first.")
+            return
+        done = self._state.get("bands_collected") or set()
+        exp = self._state.get("bands_exported") or set()
+        todo = [b.index for b in bp["plan"].bands
+                if b.index not in done and b.index not in exp]
+        for _bi in todo:
+            self._log("[bands] " + self._export_one_band(_bi))
+        self._state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
+        self._refresh_band_list()
+        self._refresh_band_overlay()
+        self._log(f"[bands] exported {len(todo)} remaining band(s).")
+        _reveal_folder(self._state.get("point_list_path"))
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -5725,23 +5742,7 @@ class TargetingWindow:
             _on_compute_bands()
         band_tol_spin.valueChanged.connect(_on_tol_changed)
 
-        def _on_export_remaining():
-            bp = _state.get("band_plan")
-            if bp is None:
-                self._log("[bands] compute bands first.")
-                return
-            done = _state.get("bands_collected") or set()
-            exp = _state.get("bands_exported") or set()
-            todo = [b.index for b in bp["plan"].bands
-                    if b.index not in done and b.index not in exp]
-            for _bi in todo:
-                self._log("[bands] " + self._export_one_band(_bi))
-            _state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
-            self._refresh_band_list()
-            self._refresh_band_overlay()
-            self._log(f"[bands] exported {len(todo)} remaining band(s).")
-            _reveal_folder(_state.get("point_list_path"))
-        btn_export_remaining_bands.clicked.connect(_on_export_remaining)
+        btn_export_remaining_bands.clicked.connect(self._on_export_remaining)
 
         btn_load_band_result = QPushButton("Load band result…")
         btn_load_band_result.setToolTip(

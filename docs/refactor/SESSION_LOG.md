@@ -2791,3 +2791,22 @@ empty background; clear when no mask). open() 2,605→2,587; subscripts 422 (fla
   (8.5), the draw/redraw/delete buttons remain. Next depgraph also has `_read_bf_arrays` (6.7), `_mk_color_btn`
   (6.7).
 - Dual review of the acquisition-input + nucleus-select family due at a natural boundary.
+
+## 2026-07-11 — B2.69: `_on_export_remaining` (batch "export all remaining bands") → method + 2 tests
+
+**Landed:** depgraph-top (16.0, 0 promotions). The batch loop that writes every not-yet-collected/exported
+band via `self._export_one_band` (the per-band writer, already golden-guarded by the `export_bands` scenario).
+`_state` seam only; `_reveal_folder` is module-level (stays). `[body-identity PROVED]`; 1 call site rewired.
+Added 2 mutation-proved behavioural tests of the SELECTION logic (writes only not-collected-not-exported;
+requires a band plan). open() 2,587→2,571; subscripts 422 (flat). Suite 841→843; golden 31.
+
+**Struggles / surprises:**
+- Test needed `_state` to support BOTH dict subscripting AND `.analysis` (AppState is not a plain dict) → a
+  tiny `dict` subclass with an `.analysis` attribute. And `_reveal_folder` (opens a file explorer) is patched
+  to a no-op. Mutation B's `if bp is None:` anchor matched 3× (recurs in other band handlers) → re-anchored on
+  the `_on_export_remaining`-unique log message.
+
+**Risks / left open:**
+- open() 2,571, still not the longest (main 3,292). Next depgraph: `_on_delete_nucleus` (8.5, finishes the
+  nucleus-edit family), `_read_bf_arrays` (6.7), `_mk_color_btn` (6.7).
+- Dual review of the acquisition-input + band-batch family due at a natural boundary.

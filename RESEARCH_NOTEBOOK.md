@@ -92,6 +92,30 @@ the no-nucleus status) remains flagged for a dedicated fix — see the known-iss
 
 ---
 
+## 2026-07-11 — The "export all remaining bands" batch handler became a method + gained tests (B2.69)
+
+**Motivation / what.** Continuing the `open()` decomposition, the "Export all remaining bands" click handler
+`_on_export_remaining` was lifted out into a `TargetingWindow` method. Each band it writes is a WITEc
+acquisition target file (one CSV per focal band); this handler is the batch loop that writes every band that
+has not yet been collected or exported.
+
+**Methodological note (acquisition-file batch write).** The per-band writer it calls, `_export_one_band`, is
+already guarded by the `export_bands` GUI-golden (which pins each written file's summary + order-sensitive
+hash). What was unguarded is this handler's own selection logic — which bands the batch writes. The conversion
+is a pure relocation: the todo filter (bands whose index is in neither `bands_collected` nor `bands_exported`),
+the per-band export loop, and the analysis-fill invalidation are byte-for-byte unchanged; the only edit is
+`_state → self._state` (the module-level `_reveal_folder` stays a module reference).
+
+**Verification.** `convert_closure` reported `[body-identity PROVED]`; 1 call site rewired. Added two
+behavioural tests: given a band plan with some bands already collected and some already exported, the handler
+writes exactly the remaining ones (and invalidates the fill tint + refreshes the list/overlay); with no band
+plan it writes nothing. Both were mutation-proved (dropping the collected/exported filter makes it write all
+bands → the selection test reddens; breaking the band-plan guard reddens the no-plan test). `open()` dropped
+2,587 → 2,571 lines; `_state[`/`art[` subscripts held at 422; dangling-globals and self-attrs-exist guards
+pass. Full non-golden suite 843 passed; full GUI golden 31 passed.
+
+---
+
 ## 2026-07-11 — The landmark-pixel click handler became a method + gained tests (B2.67)
 
 **Motivation / what.** Continuing the `open()` decomposition, the landmark-placement click handler

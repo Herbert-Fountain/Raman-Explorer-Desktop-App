@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.69: `_on_export_remaining` (batch "export all remaining bands") → method + 2 tests.** The
+  batch loop that writes every not-yet-collected/exported band via `_export_one_band` (per-band writer, already
+  golden-guarded). `_state` seam only. `[body-identity PROVED]`; 1 call site rewired. 2 mutation-proved tests
+  of the selection filter (writes only remaining bands; requires a band plan). open() 2,587→2,571; subscripts
+  422 (flat). Suite 841→843; golden 31.
+
 - 2026-07-11 — **B2.68: `_select_nucleus_at` (click-to-select a nucleus component) → method + 3 tests.** Sets
   `nucleus_sel_mask` (the component a Redraw/Delete acts on) via `nucleus_edit.component_at`. `_state` seam +
   in-method import. `[body-identity PROVED]`; 1 call site rewired. 3 mutation-proved tests (select/clear-empty/

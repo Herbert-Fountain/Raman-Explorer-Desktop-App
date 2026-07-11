@@ -807,3 +807,46 @@ def test_select_nucleus_at_with_no_mask_clears(_app):
     ns = _select_nuc_self({"nucleus_sel_mask": "stale"})            # no nucleus_mask at all
     targeting_window.TargetingWindow._select_nucleus_at(ns, 3, 3)
     assert ns._state["nucleus_sel_mask"] is None, "with no nuclei, selection is cleared"
+
+
+# --- _on_export_remaining: batch-export the not-yet-collected/exported bands (B2.69) ------------------
+#
+# The "Export all remaining bands" handler. Each band it writes is a WITEc acquisition target file; the
+# actual writer (_export_one_band) is golden-guarded (export_bands scenario). These pin the BATCH loop's
+# filter: only bands neither collected nor already exported are written.
+
+class _AnalysisState(dict):
+    """Minimal stand-in for AppState: dict subscripting + an `.analysis` attribute."""
+
+
+def _export_remaining_self(band_indices, collected, exported, monkeypatch):
+    from unittest.mock import MagicMock
+    import targeting_window as _tw
+    monkeypatch.setattr(_tw, "_reveal_folder", lambda _p: None)   # don't open a file explorer in tests
+    st = _AnalysisState({
+        "band_plan": {"plan": type("_Plan", (), {
+            "bands": [type("_B", (), {"index": i})() for i in band_indices]})()},
+        "bands_collected": set(collected), "bands_exported": set(exported), "point_list_path": None})
+    st.analysis = MagicMock()
+    ns = MagicMock()
+    ns._state = st
+    ns._export_one_band = MagicMock(side_effect=lambda bi: f"band {bi}")
+    return ns
+
+
+def test_on_export_remaining_writes_only_uncollected_unexported_bands(_app, monkeypatch):
+    ns = _export_remaining_self([0, 1, 2, 3], collected={0}, exported={1}, monkeypatch=monkeypatch)
+    targeting_window.TargetingWindow._on_export_remaining(ns)
+    written = [c.args[0] for c in ns._export_one_band.call_args_list]
+    assert written == [2, 3], "only bands neither collected nor already exported are written"
+    assert ns._state.analysis.invalidate.called, "the exported-status change must invalidate the fill tint"
+    assert ns._refresh_band_list.called and ns._refresh_band_overlay.called
+
+
+def test_on_export_remaining_requires_a_band_plan(_app, monkeypatch):
+    from unittest.mock import MagicMock
+    import targeting_window as _tw
+    monkeypatch.setattr(_tw, "_reveal_folder", lambda _p: None)
+    ns = MagicMock(); ns._state = _AnalysisState({})   # no band_plan
+    targeting_window.TargetingWindow._on_export_remaining(ns)
+    assert not ns._export_one_band.called, "with no band plan, nothing is exported"
