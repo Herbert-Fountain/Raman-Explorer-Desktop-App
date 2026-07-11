@@ -341,6 +341,18 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.101–B2.102 batch (`5c74e54..HEAD`, review workflow) — CLEAN, no fixes.** Two
+  personas + adversarial-verify; both returned ZERO findings. The senior-dev VALIDATED the B2.101 `Qt`-import
+  calibration: open() runs `from qtpy.QtCore import Qt` @5744, and the handler only fires via
+  `sigMouseClicked.connect` @7378 AFTER open() returns to the event loop, so qtpy.QtCore is always in `sys.modules`
+  by click-time → the in-method import is a cached lookup+getattr that cannot realistically raise; the theoretical
+  "ImportError escapes the try" path is UNREACHABLE, behaviorally identical to the original captured free var. Also
+  confirmed: `self._click_dispatcher` (@7376) is assigned before the connect and before any click-driven read
+  (@5709), never reassigned; B2.102's `self._region_inprog` shares the same dict the sibling closures read (verts
+  reset via `["verts"]=[]`, never rebound) so no half-drawn mask can be committed / wrong component selected;
+  neither handler touches point list / FL / gates / band plan; all 6 tests mutation-proven RED. Docs-only.
+  Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.102: `_click_nucleus_edit` (route a BF click in nucleus-edit mode) → method + 3 tests.** The
   exact twin of `_click_cell_edit` (B2.97) for nuclei. Maps the scene click to view coords via `self._plot`, then
   routes — drawing + double-click → `_commit_nuc_draw`; drawing + single → append a vertex to `self._region_inprog`

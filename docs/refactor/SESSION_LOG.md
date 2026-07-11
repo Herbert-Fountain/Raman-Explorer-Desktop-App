@@ -3749,3 +3749,30 @@ suite + full golden. open() 1,976→1,964 (−12); subscripts flat; MAX_FN_LINES
 - open() 1,964 (73.0% below audit). The cell/nucleus click+draw handler families are now BOTH fully converted.
   Next: `_on_toggle_test_defaults` (lift `_STAGE_TEST_DEFAULTS` + checkbox promotion — stage-coord test data),
   the mode toggles, `_acq_make_table`. Unreviewed since the B2.98-100 batch review: B2.101, B2.102.
+
+## 2026-07-11 — DUAL REVIEW of the B2.101–B2.102 batch (`5c74e54..HEAD`) — CLEAN
+
+**Method (Ultracode):** review WORKFLOW — senior-dev (correctness/wiring, tasked to stress-test the Qt-import
+reasoning) + data-scientist (click-routing regressions), parallel, adversarial-verify gated behind any finding.
+Both returned ZERO findings. Script `scratchpad/review_b101_b102_batch.mjs`; 2 agents, 0 errors, ~242 s.
+
+**Both personas converge — NO defects.** Key validations:
+- **The B2.101 `Qt`-import-outside-try calibration HOLDS (independently verified).** open() runs
+  `from qtpy.QtCore import Qt` @5744; `sigMouseClicked.connect(self._on_plot_mouse_clicked)` is @7378 — strictly
+  after, in the same open(). The handler fires ONLY via that signal, after open() returns to the event loop, so
+  qtpy.QtCore is always in `sys.modules` by click-time → the in-method `from qtpy.QtCore import Qt` is a cached
+  lookup+getattr that cannot realistically raise. The theoretical path where an ImportError would now escape the
+  best-effort try is UNREACHABLE; behavior is identical to the original captured free var. (This confirms the
+  honest-calibration note in the B2.101 entry was correct, not just plausible.)
+- **`self._click_dispatcher`** (@7376) assigned once at the end of the builder statement, before the connect @7378
+  and before the click-driven read @5709, never reassigned.
+- **B2.102** all bare names resolve (`self._plot`=plot @5842, `self._state`=_state by identity @5800,
+  `self._region_inprog`=_region_inprog @6076, all bound before the dispatcher builds/connects); the shared
+  `_region_inprog` dict is only ever reset via `["verts"]=[]` (never rebound) so it stays the same object the
+  sibling closures read → no half-drawn mask committed / wrong component selected.
+- **No acquisition/science data perturbed** by either handler; all 6 new tests pinned + mutation-proven RED.
+
+**Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.101–B2.102 reviewed.
+Next: `_on_toggle_test_defaults` (lift the pure `_STAGE_TEST_DEFAULTS` constant — 4 hardcoded stage-coord tuples,
+used ONLY by this closure — to module scope + promote `chk_test_defaults`; it writes landmark `stage` test coords,
+so pin a behavioural test), then the mode toggles and `_acq_make_table`.
