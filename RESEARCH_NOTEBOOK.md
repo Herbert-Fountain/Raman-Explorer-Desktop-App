@@ -13,6 +13,32 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — Removed the dead `_load_fl_from_path` fluorescence loader (B2.85)
+
+**Motivation / what.** While decomposing `open()`, the depgraph surfaced `_load_fl_from_path` — a 14-line
+synchronous "read an FL tiff from a path and apply it" closure whose docstring claimed it was "used by session
+restore." Inspection showed the docstring is **stale**: a repo-wide grep found the name only at its own
+definition (zero call sites), so it is orphaned dead code, not a live loader.
+
+**Methodological note (does NOT touch the fluorescence data).** Deleting it changes no behaviour because nothing
+invokes it. The two paths that actually load fluorescence both bypass it: the **interactive** load
+(`_on_load_fl`) calls `_load_fl_async` (worker thread → `_read_fl_arrays` → `_apply_fl_loaded`), and the
+**session-restore** path (`_restore_fl`) applies the already-decoded `bundle["fl"]` directly via
+`_apply_fl_loaded` rather than re-reading from a path. `_load_fl_from_path` was superseded by those when the
+session bundle format moved to session_io (E6) and interactive FL loading went async; its docstring simply never
+got updated. So the fluorescence intensities that gate acquisition are produced entirely by the still-live
+`_read_fl_arrays`/`_apply_fl_loaded` (both already methods, both unit-tested) — this deletion removes only an
+unreachable duplicate.
+
+**Verification.** Repo-wide grep confirms zero source references (only a stale `.pyc` byte-cache matched); the
+`test_no_dangling_globals` guard passes (nothing referenced it); the full non-golden suite (873) and the GUI
+golden (31, incl. the `save_session` scenario that exercises the real `_restore_fl` FL path) are unchanged, so
+FL loading still works end-to-end without it. `open()` dropped 2,240 → 2,225 lines; `_state[`/`art[` subscripts
+fell 422 → 420 (the two subscripts inside the dead function), and I ratcheted the `MAX_SUBSCRIPTS` ceiling down
+to 420 to lock the gain.
+
+---
+
 ## 2026-07-11 — The main-thread half of a brightfield load became a method (B2.80)
 
 **Motivation / what.** Continuing the `open()` decomposition, the GUI-thread half of a brightfield load,

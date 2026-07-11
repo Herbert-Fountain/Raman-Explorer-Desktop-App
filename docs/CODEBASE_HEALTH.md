@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.85: DELETE the dead `_load_fl_from_path` closure.** depgraph listed it as a conversion
+  target, but grep found zero call sites (stale "used by session restore" docstring; both live FL paths bypass
+  it — interactive → `_load_fl_async`, restore → `_apply_fl_loaded` on the decoded bundle). Deleted per the
+  dead-code rule (verified by grep + dangling guard). open() 2,240→2,225 (−15); **subscripts 422→420** (ratcheted
+  `MAX_SUBSCRIPTS` down). Suite 873; golden 31 (real `_restore_fl` FL path unchanged). RESEARCH_NOTEBOOK entry.
+
 - 2026-07-11 — **B2.84: `_load_bf_async` (interactive worker-thread BF load) → method + 3 tests.** The twin of
   `_load_session` (concurrency guard → worker read → `_on_done` applies via `_apply_bf_loaded`). 0 promotions;
   `_state` seam only. `[body-identity PROVED]`; 2 call sites rewired (the `central._on_drop` by-value handler +

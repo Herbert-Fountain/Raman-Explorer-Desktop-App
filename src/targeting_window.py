@@ -7033,21 +7033,6 @@ class TargetingWindow:
         # though this code runs later in the build order.
         left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
 
-        def _load_fl_from_path(path, announce=True, clear_readouts=True):
-            """Synchronous FL load — used by session restore. Returns True on
-            success. (Interactive loads use _load_fl_async.)"""
-            if _state.get("bf_img") is None:
-                self._log("Load a brightfield image first.", color="red")
-                return False
-            bf_hw = _state["bf_img"].shape[:2]
-            try:
-                res = self._read_fl_arrays(path, bf_hw, _state["fl"]["rot"])
-            except Exception as exc:
-                self._log(f"FL rejected: {exc}", color="red")
-                return False
-            return self._apply_fl_loaded(res, announce=announce,
-                                    clear_readouts=clear_readouts)
-
         def _on_load_fl():
             from qtpy.QtWidgets import QFileDialog
             if _state.get("bf_img") is None:

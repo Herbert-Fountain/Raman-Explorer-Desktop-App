@@ -3235,3 +3235,24 @@ open() 2,269→2,240 (−29); subscripts 422 (flat). Suite 870→873; golden 31.
   loader twin), `_update_acq_estimate` (77 L, 2 closures), then the smaller `_toggle_*`/`_acq_*` leaves; the
   true remaining god-method is `napari_explorer.main()` (3,292). Consider retargeting the tool to `main()` /
   `explore_window.open()` once open()'s remaining closures are the small tail.
+
+## 2026-07-11 — B2.85: DELETE the dead `_load_fl_from_path` closure (not a conversion)
+
+**Landed:** depgraph-top listed `_load_fl_from_path` (14 L, yield 14.0) as a conversion target, but inspection
+showed it is DEAD — a repo-wide grep found the name ONLY at its own def (zero call sites), and its docstring
+("used by session restore") is STALE. Both live FL paths bypass it: interactive `_on_load_fl` → `_load_fl_async`;
+session-restore `_restore_fl` → `_apply_fl_loaded(bundle["fl"])` directly (no path read). Superseded by the
+session_io/E6 migration + async interactive load. Per the mission's dead-code rule, DELETED it (verified
+unreferenced by grep + the dangling guard) rather than converting. open() 2,240→2,225 (−15); **subscripts
+422→420** (the 2 `_state[` in the dead body) — ratcheted `MAX_SUBSCRIPTS` 422→420 to lock it. Suite 873 (no
+change — nothing referenced it); golden 31 (the save_session scenario exercises the real `_restore_fl` FL path,
+unchanged). RESEARCH_NOTEBOOK entry added (FL-adjacent).
+
+**Struggles / surprises:**
+- Verified it was safe to DELETE (not RESTORE-wiring): read both `_on_load_fl` (uses `_load_fl_async`) and
+  `_restore_fl` (uses `_apply_fl_loaded` on the decoded bundle) to confirm neither depends on it — so it is a
+  genuine orphan, not a broken caller. This is the mission's "delete OR restore wiring" fork resolved to delete.
+
+**Risks / left open:**
+- open() 2,225. Next depgraph: `_update_acq_estimate` (77 L, 2 closures), the `_toggle_*`/`_acq_*` small leaves;
+  then `napari_explorer.main()` (3,292, the true remaining god-method) via the retargetable tool.

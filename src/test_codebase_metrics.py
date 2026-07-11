@@ -119,8 +119,9 @@ MAX_FN_LINES = 3294        # LONGEST function anywhere in src/. As of 2026-07-10
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 422       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
-                           # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts)
+MAX_SUBSCRIPTS = 420       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+                           # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
+                           # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure)
 
 
 def _src_modules():
