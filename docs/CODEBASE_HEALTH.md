@@ -341,6 +341,13 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.135: whitespace consistency (B2.133+B2.134 dual-review NIT).** The batch review was essentially
+  clean (both personas confirmed the conversions faithful; data-scientist confirmed scale_bar values are cosmetic —
+  calibration is the separate `_pxsz_spin`, not `length_um` — and that `_on_open_bf`'s `if path:` is the SOLE guard
+  against feeding `""` to `_load_bf_async`). Sole finding: one blank line before `def _on_open_bf` where the cluster
+  uses two. Fixed for in-file consistency. **Proved AST-identical to HEAD** (only byte diff is one blank line) →
+  behaviour provably unchanged → golden provably unaffected → suite-only. Suite 959; golden 31 (unchanged).
+
 - 2026-07-11 — **B2.134: `_on_open_bf` (the "Open BF" file-dialog handler) → method + 2 tests.** Opens a
   `QFileDialog` for the BF mosaic; a chosen path → `self._load_bf_async(path)`; a cancelled dialog (empty path) is a
   no-op via the `if path:` guard. Conversion used the Python `convert()` API (not CLI) for its two seams:

@@ -4852,3 +4852,25 @@ Suite 957→959; golden 31.
 - open() 1,700 (76.7% below audit). Next: `_on_laser_obj_changed` (needs a genuine `laser_obj_combo` promotion +
   `na_edit` rewrite), `_hrow`, `_ctl_lbl`, `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`, the display-layer
   toggles. Then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.133, B2.134 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW (B2.133 + B2.134 batch) — essentially CLEAN + B2.135 (1-line whitespace fix)
+
+**Review (`c79f4e5~1..HEAD`, senior-dev + data-scientist + adversarial-verify).** Both increments confirmed
+faithful. **Data-scientist key confirmations:** (1) every `_state["scale_bar"]` key is COSMETIC — traced all reads;
+`length_um` is the DRAWN bar length converted to pixels via `scale_bar.bar_length_px(length_um, pixel_size_um)`, and
+the CALIBRATION is the separate `_pxsz_spin` pixel size (@3956), NOT `length_um`; no acquisition/measurement path
+reads any scale_bar value. (2) For `_on_open_bf`, `_load_bf_async` does `path = str(path)` with NO empty-path guard
+of its own, so the preserved `if path:` guard is the SOLE, load-bearing protection against feeding `""` to the BF
+loader — pinned by the cancel test. Seams confirmed set at the top of open() before any handler can fire
+(`self._state`@6099, `self._central`@6108). **1 finding, confirmed but trivial:**
+
+- **NIT (conf 88), whitespace:** only ONE blank line between `_on_sb_font` and `_on_open_bf` where the cluster's
+  other method boundaries use two (B2.134 inserted into B2.133's trailing single blank). The verifier noted the
+  finding's "(PEP8)" rationale is INVERTED (PEP8/black actually want ONE blank between methods) — so this is a
+  LOCAL-convention consistency nit, not a standards issue. **Fixed anyway (B2.135)** for in-file consistency.
+
+**B2.135 (this increment) — whitespace-only.** Added one blank line before `def _on_open_bf` to match the file's
+2-blank-line method convention. **Proved AST-identical to HEAD** (`ast.dump(parse(HEAD)) == ast.dump(parse(now))`;
+the only byte diff is one `+` blank line) → the compiled behaviour is provably unchanged → golden PROVABLY
+unaffected → suite-only gate (a stronger proof than byte-identity: identical AST ⇒ identical render). Suite 959;
+golden unchanged at 31.

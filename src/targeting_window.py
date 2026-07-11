@@ -6012,6 +6012,7 @@ class TargetingWindow:
         self._state["scale_bar"]["font_size"] = int(v)
         self._refresh_scale_bar()
 
+
     def _on_open_bf(self):
         from qtpy.QtWidgets import QFileDialog
         path, _ = QFileDialog.getOpenFileName(
