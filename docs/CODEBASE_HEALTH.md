@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.118: `_load_session_path` (non-interactive synchronous session load) → method + 1 test.** Reads
+  a session bundle (`_read_session`) and applies it (`_apply_session`) on the calling thread, then returns the
+  bundle — for scripting + the headless GUI-capture harness (registered by-value in
+  `_targeting_session_ops["load_path"]`, which the golden capture scenarios USE, so the golden directly exercises
+  it). Trivial delegator, 0 rewrites, 0 promotions. `[body-identity PROVED]`; 1 by-value call site rewired (the
+  ops-dict registration). 1 test pinning read→apply→return; mutation-proved (apply `None` instead of the read
+  bundle → the apply assert reddens). open() 1,826→1,818 (−8); subscripts flat. Suite 935→936; golden 31 (and the
+  golden's `load_path` scenarios re-exercise the real read+apply).
+
 - 2026-07-11 — **B2.117: `_on_load_band_result` (single-file "Load a band result" dialog handler) → method + 2
   tests.** Singular twin of B2.116: loads ONE WITec band-result file via `_load_band_result` (its returned status
   string logged with a "[bands] " prefix). Trivial delegator, 0 rewrites, 0 promotions. `[body-identity PROVED]`;

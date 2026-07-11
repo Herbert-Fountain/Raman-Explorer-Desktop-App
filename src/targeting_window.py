@@ -5873,6 +5873,15 @@ class TargetingWindow:
         if _f:
             self._log("[bands] " + self._load_band_result(_f))
 
+    def _load_session_path(self, path):
+        """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it
+        on the calling thread. For scripting / the headless GUI-capture harness. Returns the decoded
+        bundle. Uses the SAME _read_session + _apply_session as the interactive load."""
+        bundle = self._read_session(path)
+        self._apply_session(bundle)
+        return bundle
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7479,15 +7488,7 @@ class TargetingWindow:
         _targeting_session_ops["save"] = self._save_session
         _targeting_session_ops["load"] = self._load_session
 
-        def _load_session_path(path):
-            """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it
-            on the calling thread. For scripting / the headless GUI-capture harness. Returns the decoded
-            bundle. Uses the SAME _read_session + _apply_session as the interactive load."""
-            bundle = self._read_session(path)
-            self._apply_session(bundle)
-            return bundle
-
-        _targeting_session_ops["load_path"] = _load_session_path
+        _targeting_session_ops["load_path"] = self._load_session_path
 
         def _clear_blanks():
             _state["blank_px"] = []

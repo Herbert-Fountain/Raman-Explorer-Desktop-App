@@ -1964,6 +1964,22 @@ def test_on_load_band_result_noop_when_cancelled(_app, monkeypatch):
     assert not ns._load_band_result.called, "cancelling the dialog (empty path) loads nothing"
 
 
+# --- _load_session_path: non-interactive synchronous session load (B2.118) ----------------------------
+#
+# Reads a session bundle and applies it on the calling thread (no dialog) — for scripting + the headless
+# GUI-capture harness (registered in _targeting_session_ops["load_path"]). Pins read -> apply -> return-bundle.
+
+def test_load_session_path_reads_then_applies_and_returns_the_bundle(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    bundle = {"schema": 3}
+    ns._read_session.return_value = bundle
+    result = targeting_window.TargetingWindow._load_session_path(ns, "/x/s.zip")
+    ns._read_session.assert_called_once_with("/x/s.zip")
+    ns._apply_session.assert_called_once_with(bundle)   # applies exactly what was read
+    assert result is bundle, "returns the decoded bundle for scripting / the capture harness"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

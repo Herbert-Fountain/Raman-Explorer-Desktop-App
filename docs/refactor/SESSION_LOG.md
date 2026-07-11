@@ -4263,3 +4263,26 @@ full suite + full golden. open() 1,833→1,826 (−7); subscripts flat; MAX_FN_L
 **Risks / left open:**
 - open() 1,826 (74.9% below audit). Next: `_load_session_path` (7.0, 0 promotions), then `_acq_make_table`, then
   the remaining leaves; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.116, B2.117.
+
+## 2026-07-11 — B2.118: `_load_session_path` (non-interactive synchronous session load) → method + 1 test
+
+**Landed:** the scripting/harness session loader (5 L + docstring). Reads a session bundle via `_read_session`
+(B2.75), applies it via `_apply_session` (B2.82) on the calling thread, and RETURNS the decoded bundle. Registered
+by-value in `_targeting_session_ops["load_path"]` — the SAME hook the golden GUI-capture harness uses to load its
+fixture session, so the golden's load scenarios directly exercise this method (a real before/after). Trivial
+delegator: 0 rewrites (no `_state`), 0 promotions. `[body-identity PROVED]`; 1 by-value call site rewired (the
+ops-dict assignment `_targeting_session_ops["load_path"] = self._load_session_path`).
+
+**Test:** 1 — pins read→apply→return: `_read_session` called with the path, `_apply_session` called with EXACTLY
+the read bundle, and the same bundle returned. Mutation-proved: applying `None` instead of the read bundle reddens
+the apply assert.
+
+**Verification calibration:** deterministic session-load delegation to two already-converted methods; ALSO
+golden-exercised (the capture harness calls it), so body-identity + full suite + full golden all cover it. open()
+1,826→1,818 (−8); subscripts flat; MAX_FN_LINES unchanged. Suite 935→936; golden 31.
+
+**Risks / left open:**
+- open() 1,818 (75.0% below audit — three-quarters cut). Next: `_acq_make_table` (15 L, 4 promotions — check
+  which are attrs), the remaining open() leaves (`_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`,
+  `_click_include_poly`, `_toggle_band_click`, `_on_browse_csv`, …), then RETARGET to `napari_explorer.main()`
+  (3,294). Unreviewed: B2.116, B2.117, B2.118 — batch-review next (3 trivial loaders).
