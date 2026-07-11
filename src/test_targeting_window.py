@@ -1879,6 +1879,36 @@ def test_toggle_nuc_edit_off_tears_down_the_edit_state(_app):
     assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
 
 
+# --- _toggle_cell_edit: enter/leave cell-edit mode (B2.115) -------------------------------------------
+#
+# Twin of _toggle_nuc_edit for cells (the last mode toggle). ON sets _state["cell_edit_mode"] + unchecks the 4
+# seg-modes + chk_nuc_edit. OFF tears down: cell_draw_active=False, cell_edit_selected=None (the id _on_delete_cell
+# reads -> data-integrity), buffer reset, redraws. Pins the ON mutual-exclusion + the OFF teardown.
+
+def test_toggle_cell_edit_on_sets_flag_and_clears_all_edit_siblings(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    targeting_window.TargetingWindow._toggle_cell_edit(ns, True)
+    assert ns._state["cell_edit_mode"] is True
+    ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
+    ns._chk_nuc_edit.setChecked.assert_called_once_with(False)   # the wider-family (edit) sibling
+
+
+def test_toggle_cell_edit_off_tears_down_the_edit_state(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"cell_draw_active": True, "cell_edit_selected": 7}
+    ns._region_inprog = {"verts": [[1.0, 2.0]]}
+    targeting_window.TargetingWindow._toggle_cell_edit(ns, False)
+    assert ns._state["cell_edit_mode"] is False
+    assert ns._state["cell_draw_active"] is False, "OFF cancels any in-progress cell draw"
+    assert ns._state["cell_edit_selected"] is None, "OFF clears the edit selection (the id _on_delete_cell reads)"
+    assert ns._region_inprog["verts"] == []
+    assert ns._redraw_region_inprog.called and ns._draw_cell_selection.called
+    assert not ns._chk_exclude_mode.setChecked.called, "OFF doesn't touch the sibling modes"
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

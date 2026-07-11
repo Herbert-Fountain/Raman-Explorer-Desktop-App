@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.115: `_toggle_cell_edit` (enter/leave cell-edit mode) → method + 2 tests. COMPLETES the
+  mode-toggle cluster.** Twin of `_toggle_nuc_edit` for cells (the last mode toggle). ON sets
+  `_state["cell_edit_mode"]` + unchecks the 4 seg-modes + `chk_nuc_edit`; OFF tears down (`cell_draw_active=False`,
+  `cell_edit_selected=None` — the id `_on_delete_cell` reads → data-integrity, buffer reset, redraws). Pure rewrite
+  (all 6 depgraph "promotions" already attrs, incl. `chk_nuc_edit` from B2.99), 0 promotions; `_logger` module
+  global not rewritten. `[body-identity PROVED]`; 1 call site rewired (`chk_cell_edit.toggled.connect`). 2 tests, 2
+  mutations proved (invert `if on` → OFF test reddens; drop `cell_edit_selected=None` → OFF selection-clear assert
+  reddens). open() 1,855→1,840 (−15); subscripts flat. Suite 929→931; golden 31. All 6 mode toggles now converted.
+
 - 2026-07-11 — **B2.114: `_toggle_nuc_edit` (enter/leave nucleus-edit mode) → method + 2 tests.** A wider-family EDIT
   mode: ON sets `_state["nucleus_edit_mode"]` and unchecks ALL 5 conflicting modes (the 4 seg-modes + `chk_cell_edit`)
   via a `for` loop with a try/except that logs via the `_logger` module global; OFF tears down the edit state

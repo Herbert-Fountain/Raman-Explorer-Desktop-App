@@ -5841,6 +5841,22 @@ class TargetingWindow:
             self._redraw_region_inprog()
             self._draw_nuc_selection()
 
+    def _toggle_cell_edit(self, on):
+        self._state["cell_edit_mode"] = bool(on)
+        if on:
+            for _m in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,
+                       self._chk_blank_mode, self._chk_nuc_edit):
+                try:
+                    _m.setChecked(False)
+                except Exception:
+                    _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
+        else:
+            self._state["cell_draw_active"] = False
+            self._state["cell_edit_selected"] = None
+            self._region_inprog["verts"] = []
+            self._redraw_region_inprog()
+            self._draw_cell_selection()
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7545,22 +7561,7 @@ class TargetingWindow:
             "Redraw or Delete. Draw new adds a cell. A single click never "
             "deletes.")
 
-        def _toggle_cell_edit(on):
-            _state["cell_edit_mode"] = bool(on)
-            if on:
-                for _m in (chk_exclude_mode, chk_region_mode, chk_include_mode,
-                           chk_blank_mode, chk_nuc_edit):
-                    try:
-                        _m.setChecked(False)
-                    except Exception:
-                        _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
-            else:
-                _state["cell_draw_active"] = False
-                _state["cell_edit_selected"] = None
-                _region_inprog["verts"] = []
-                self._redraw_region_inprog()
-                self._draw_cell_selection()
-        chk_cell_edit.toggled.connect(_toggle_cell_edit)
+        chk_cell_edit.toggled.connect(self._toggle_cell_edit)
         _ld_l.addWidget(chk_cell_edit)
 
         _cell_btn_row = QWidget(); _cbh = QHBoxLayout(_cell_btn_row)

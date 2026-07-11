@@ -4159,3 +4159,29 @@ unchanged. Suite 927→929; golden 31.
 - open() 1,855 (74.5% below audit). Last mode toggle: `_toggle_cell_edit` (twin of this for cells); then
   `_acq_make_table`, then the remaining open() leaves, then RETARGET to `napari_explorer.main()` (3,294).
   Unreviewed: B2.112, B2.113, B2.114 — batch-review next.
+
+## 2026-07-11 — B2.115: `_toggle_cell_edit` (enter/leave cell-edit mode) → method + 2 tests — COMPLETES the mode-toggle cluster
+
+**Landed:** the cell-edit mode toggle (15 L), the exact twin of `_toggle_nuc_edit` for cells and the LAST of the 6
+mode toggles. ON sets `_state["cell_edit_mode"] = bool(on)` + unchecks the 4 seg-modes + `chk_nuc_edit` via the
+same `for`-loop/`try`/`_logger` idiom. OFF tears down: `cell_draw_active=False`, `cell_edit_selected=None`,
+`_region_inprog["verts"]=[]`, `_redraw_region_inprog()`, `_draw_cell_selection()`. PURE REWRITE — all 6 depgraph
+"promotions" already attrs (incl. `chk_nuc_edit` promoted in B2.99), 0 new promotions; `_logger` not rewritten.
+`[body-identity PROVED]`; 1 call site rewired (`chk_cell_edit.toggled.connect`).
+
+**Data-integrity note:** OFF clears `_state["cell_edit_selected"]` — the exact id `_on_delete_cell` (B2.92) reads to
+decide what to delete — so a stale selection can't survive leaving edit mode. Pinned explicitly in the OFF test and
+mutation-proved (dropping the clear reddens the selection assert).
+
+**Tests:** 2 (ON clears all edit siblings incl. `chk_nuc_edit`; OFF full teardown). 2 mutations proved (invert
+`if on` → OFF test reddens; drop `cell_edit_selected=None` → OFF selection-clear assert reddens).
+
+**Verification calibration:** deterministic mode flag + mutual-exclusion + edit-state teardown → body-identity +
+full suite + full golden. open() 1,855→1,840 (−15); subscripts flat; MAX_FN_LINES unchanged. Suite 929→931;
+golden 31. **The entire mode-toggle cluster (B2.110–B2.115: exclude/region/include/blank/nuc-edit/cell-edit) is
+now converted.**
+
+**Risks / left open:**
+- open() 1,840 (74.7% below audit). Next: `_acq_make_table`, then the remaining open() leaves (grep depgraph), then
+  RETARGET to `napari_explorer.main()` (3,294) & `explore_window.open()` (~1,938). Unreviewed: B2.112, B2.113,
+  B2.114, B2.115 — batch-review next (2 include/blank/nuc/cell toggles + the edit-mode teardowns).
