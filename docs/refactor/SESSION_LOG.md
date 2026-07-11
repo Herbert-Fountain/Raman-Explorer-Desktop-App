@@ -3834,3 +3834,31 @@ value-preservation), parallel, adversarial-verify gated. Both ZERO findings. Scr
 **Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.103 reviewed clean.
 Next: the mode-toggle cluster (`_toggle_exclude_mode` first — 3 checkbox promotions; then include/region/nuc/cell),
 then `_acq_make_table`.
+
+## 2026-07-11 — B2.104: DELETE the dead synchronous `_load_bf` closure
+
+**Landed:** deleted `_load_bf(path)` — the synchronous BF loader (`_read_bf_arrays` → `_apply_bf_loaded` with error
+logging). depgraph ranked it top (yield/cost 9.0, 0 promotions) as a convertible closure, but depgraph doesn't
+detect deadness — a dead-code check did. The E9 migration (comment @7318) moved BF/FL loading to
+`qt_worker.run_in_thread`, and the drop handler is patched to `self._load_bf_async` (@7313), so the synchronous
+`_load_bf` was orphaned. **Exhaustive verification before deleting:** `grep -rn "_load_bf\b"` across all of src
+found ONLY 3 comments + the def; no `_load_bf(` call, no `= _load_bf` by-value pass, no quoted `"_load_bf"`
+string/getattr, no cross-module reference. A closure can only be referenced by its exact textual name, so this is
+conclusive. (Its docstring CLAIMED "used by session restore / programmatic callers" — stale; session restore uses
+`_apply_bf_loaded`/`_restore_bf` directly.)
+
+**Cleanup:** removed the 9-line def and de-dangled the 3 comments that named it — `_load_bf`→`_load_bf_async` (the
+drop-handler patch note), `_load_bf`→`_read_bf_arrays` (the mosaic-overview cross-ref, which is where the overview
+is actually computed), and "AFTER calling _load_bf"→"AFTER the BF load" (the stitch-order note); plus a one-line
+note at the E9 comment recording the removal.
+
+**Verification calibration:** deleting UNREACHABLE code cannot change runtime behavior, so body-identity of the
+live code is trivially preserved. The full suite + full golden are the PROOF the deletion was safe: if any path
+had used `_load_bf`, they would break — they stay green, confirming deadness. dangling-globals guard clean (would
+have caught a missed reference). open() 1,946→1,937 (−9); subscripts flat; MAX_FN_LINES unchanged. Suite 912
+(unchanged — a deletion, no new tests); golden 31.
+
+**Risks / left open:**
+- open() 1,937 (73.4% below audit). Next depgraph leaves: `_on_show_bands_toggled`, `_clear_region_polys`,
+  `_on_ppc_changed` (each 1 promotion), then the mode-toggle cluster + `_acq_make_table`. Unreviewed: B2.104
+  (a deletion — the gates already prove it safe, low review value, but batch it with the next couple).

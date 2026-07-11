@@ -5289,7 +5289,7 @@ class TargetingWindow:
         self._cells_item.setVisible(True)
         self._blanks_item.setVisible(True)
         # A plain BF load clears any stitched-mosaic level-of-detail state;
-        # the stitch handler re-sets _state["stitch"] AFTER calling _load_bf.
+        # the stitch handler re-sets _state["stitch"] AFTER the BF load.
         self._state["stitch"] = None
         # A new BF invalidates any drawn gate polygons (they're image-specific).
         # Clear them + their curves so a later restore/recompute can never gate
@@ -5827,7 +5827,7 @@ class TargetingWindow:
         # ---- Helper: run cellpose -------------------------------------------
         # ---- Panel skeleton -------------------------------------------------
         # `central` is the docked content. It accepts BF image drops directly
-        # (drop handler patched below once _load_bf is defined).
+        # (drop handler patched below once _load_bf_async is defined).
         central = _DropWidget(on_drop=None)
         self._central = central   # Phase-B: read by _on_segment_mosaic method
         central.setMinimumWidth(900)
@@ -5871,7 +5871,7 @@ class TargetingWindow:
         plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         # The image, the corner-click scatter, and the result scatters
         # all live in this single plot.
-        # Big mosaics are shown as a small precomputed overview (see _load_bf),
+        # Big mosaics are shown as a small precomputed overview (see _read_bf_arrays),
         # mapped onto the full-res coordinate box, with full-res detail composited
         # on zoom-in (_lod_update_single). autoDownsample here is only a safe
         # default before the first load. Display only — the full-res array in
@@ -7305,18 +7305,9 @@ class TargetingWindow:
 
         # ---- Loading indicator (busy dialog) --------------------------------
         # ---- BF load: heavy read off-thread, Qt apply on the main thread ----
-        def _load_bf(path):
-            """Synchronous BF load — used by session restore / programmatic
-            callers that must have the image in place before continuing."""
-            try:
-                res = self._read_bf_arrays(path)
-            except Exception as exc:
-                self._log(f"ERROR loading BF: {exc}", color="red")
-                return
-            self._apply_bf_loaded(res)
-
         # (BF/FL load + rotate, and session save/load, now run via qt_worker.run_in_thread — the
-        #  hand-rolled _BfLoadSignals carrier is gone. See E9.)
+        #  hand-rolled _BfLoadSignals carrier is gone. See E9. The old synchronous _load_bf helper
+        #  was removed as dead code once every caller moved to the async path; see _load_bf_async.)
 
         # Patch drop handler now that the loaders are defined
         central._on_drop = self._load_bf_async

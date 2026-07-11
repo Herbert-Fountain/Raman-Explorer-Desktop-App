@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.104: DELETE the dead synchronous `_load_bf` closure.** depgraph top (yield/cost 9.0), but a
+  dead-code check found it UNREFERENCED: the E9 migration moved BF loading to `_load_bf_async` via
+  `qt_worker.run_in_thread`, orphaning this synchronous version. Exhaustive verification — no call site, no
+  by-value pass, no string/getattr reference, no cross-module use anywhere in src (only 3 stale comments + the
+  def; the drop handler is patched to `self._load_bf_async` @7313). Deleted the 9-line def and fixed the 3
+  dangling comment references (→ `_load_bf_async` for the drop handler, `_read_bf_arrays` for the overview, and a
+  generic "the BF load" for the stitch-order note). No behavior change (unreachable code); the full suite + golden
+  are the PROOF of deadness (they stay green → nothing used it). Dangling-globals guard clean. open() 1,946→1,937
+  (−9); subscripts flat. Suite 912 (unchanged — deletion, no new tests); golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of B2.103 (`8983e9d..HEAD`, review workflow) — CLEAN, no fixes.** Solo review because
   it touches the stage-registration path. Two personas + adversarial-verify; both ZERO findings. Senior-dev:
   `_STAGE_TEST_DEFAULTS` defined exactly once at module scope @59 with byte-identical values, open()-local fully
