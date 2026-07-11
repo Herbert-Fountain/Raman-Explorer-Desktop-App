@@ -4706,3 +4706,28 @@ both draw handlers append to in place and both `_commit_*` read/reset. Seams `pl
 `assert_called_once_with(5.0, 6.0)` (region mock never called) + `verts == []`; the mirror assertion only fires on
 a double-commit the 6-line `if double: commit / else: append` body has no path to produce. Cosmetic symmetry only —
 not fixed (out of scope, guards nothing a plausible mutation exploits).
+
+## 2026-07-11 — B2.130: `_clear_blanks` (the "Clear blanks" button handler) → method + 1 test
+
+**Landed:** the "Clear blanks" click handler (4 L body). A pure leaf per depgraph (`closure-deps=[]`, 0 promotions,
+top yield/cost 5.0). Empties both blank lists — `_state["blank_px"] = []`, `_state["blank_ids"] = []` — while
+deliberately KEEPING `blank_seq` monotonic (the id counter never resets, so re-added blanks keep unique ids), then
+`self._refresh_blank_overlay(); self._update_blank_count_label(); self._log(...)`. Only the default
+`_state`→`self._state` seam (no promotions, no captured aliases). `[body-identity PROVED]`; 1 by-value call site
+rewired (`btn_clear_blanks.clicked.connect(_clear_blanks)` → `self._clear_blanks`). The `clicked` signal emits a
+`checked` bool that PySide6's arity-adapter drops for the zero-extra-arg bound method — behavior-identical.
+
+**Tests:** 1 — `test_clear_blanks_empties_both_lists_but_keeps_the_sequence`, seeded with DISTINCT values (2 px,
+ids `[7, 9]`, seq 3) so a wrong-key or reset mutation can't hide behind equal values. Asserts both lists emptied,
+`blank_seq` unchanged at 3, and both refreshers called. 2 mutations proved RED (both restored byte-identical):
+delete the `blank_ids` clear → the blank_ids assertion reddens (proves it clears BOTH lists, not just px); inject
+`self._state["blank_seq"] = 0` → the monotonic assertion reddens (proves the "do not reset" invariant is guarded).
+
+**Verification calibration:** no science computed, no WITec targets written here (this only clears state + refreshes
+an overlay; the blank-target export is elsewhere) → body-identity + full suite + full golden. open() 1,734→1,728
+(−6); subscripts flat (392); MAX_FN_LINES unchanged. Suite 954→955; golden 31.
+
+**Risks / left open:**
+- open() 1,728 (76.3% below audit). Next leaves: `_clear_all_landmarks` (yield 4.0), then the small
+  promote-1/2 handlers (`_on_open_bf`, `_on_laser_obj_changed`, `_hrow`, `_ctl_lbl`, `_toggle_band_click`); then
+  RETARGET the tooling to `napari_explorer.main()` (3,294 — the true remaining god-method). Unreviewed: B2.130.

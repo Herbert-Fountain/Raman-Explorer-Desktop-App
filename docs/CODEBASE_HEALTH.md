@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.130: `_clear_blanks` (the "Clear blanks" button handler) → method + 1 test.** Pure leaf
+  (closure-deps=[], 0 promotions): empties both blank lists (`_state["blank_px"]`, `_state["blank_ids"]`) while
+  keeping `blank_seq` monotonic, then refreshes the overlay + count label. Only the `_state`→`self._state` seam;
+  `[body-identity PROVED]`; 1 by-value call site rewired (`btn_clear_blanks.clicked.connect(self._clear_blanks)`).
+  1 test with distinct seed values (2 px, ids `[7, 9]`, seq 3) pinning both-lists-cleared AND sequence-not-reset;
+  2 mutations proved (delete the `blank_ids` clear → blank_ids assertion reddens; inject a `blank_seq = 0` reset →
+  monotonic assertion reddens). open() 1,734→1,728 (−6); subscripts flat. Suite 954→955; golden 31.
+
 - 2026-07-11 — **B2.129: `_click_include_poly` (draw the include-region polygon) → method + 2 tests. Click-dispatcher
   family COMPLETE (all 7).** Twin of `_click_region_poly` for INCLUDE gates: double-click commits the include
   polygon (`_commit_include_polygon`); single click appends a vertex + redraws. All-rewrites

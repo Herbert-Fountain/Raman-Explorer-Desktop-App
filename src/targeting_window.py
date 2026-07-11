@@ -5980,6 +5980,13 @@ class TargetingWindow:
             self._redraw_region_inprog()
 
 
+    def _clear_blanks(self):
+        self._state["blank_px"] = []
+        self._state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
+        self._refresh_blank_overlay(); self._update_blank_count_label()
+        self._log("Cleared blank spots.")
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7513,14 +7520,8 @@ class TargetingWindow:
 
         _targeting_session_ops["load_path"] = self._load_session_path
 
-        def _clear_blanks():
-            _state["blank_px"] = []
-            _state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
-            self._refresh_blank_overlay(); self._update_blank_count_label()
-            self._log("Cleared blank spots.")
-
         btn_auto_blanks.clicked.connect(self._auto_pick_blanks)
-        btn_clear_blanks.clicked.connect(_clear_blanks)
+        btn_clear_blanks.clicked.connect(self._clear_blanks)
         blank_spin.valueChanged.connect(lambda _=None: self._update_blank_count_label())
         self._update_blank_count_label()
 

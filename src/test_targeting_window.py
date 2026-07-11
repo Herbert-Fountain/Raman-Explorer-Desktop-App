@@ -684,6 +684,25 @@ def test_auto_pick_blanks_requires_a_positive_count(_app, monkeypatch):
     assert not calls
 
 
+# --- _clear_blanks: the "Clear blanks" button handler (B2.130) ------------------------------------------
+#
+# Empties BOTH blank lists (blank_px + blank_ids) but must KEEP blank_seq monotonic (never reset it), then
+# refresh the overlay + count label. Distinct seed values (2 px, ids [7, 9], seq 3) so a mutation that clears
+# the wrong key or resets the sequence is caught. Mutation-proven: deleting the blank_ids clear reddens the
+# blank_ids assertion; injecting a blank_seq reset reddens the monotonic assertion.
+
+def test_clear_blanks_empties_both_lists_but_keeps_the_sequence(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"blank_px": [(1.0, 2.0), (3.0, 4.0)], "blank_ids": [7, 9], "blank_seq": 3}
+    targeting_window.TargetingWindow._clear_blanks(ns)
+    assert ns._state["blank_px"] == [], "clearing must empty the blank pixel list"
+    assert ns._state["blank_ids"] == [], "clearing must empty the blank id list too (not just px)"
+    assert ns._state["blank_seq"] == 3, "blank_seq must stay monotonic — clearing does NOT reset it"
+    assert ns._refresh_blank_overlay.called, "the overlay must refresh after clearing"
+    assert ns._update_blank_count_label.called, "the count label must update after clearing"
+
+
 # --- Manual-nucleus-edit → no-nucleus-status refresh (2026-07-11, fixes the dual-review MAJOR) ---------
 #
 # A hand-drawn nucleus must update the per-cell "has a nucleus?" status, or "Exclude cells with no nucleus"
