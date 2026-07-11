@@ -341,6 +341,12 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.77: `_restore_point_list` (session-restore of the point-list path) → method + 2 tests.**
+  `_load_session` leaf; restores `state["point_list_path"]` iff present + clears the stale cell/blank dot
+  overlays. `_state` + `_cells_item`/`_blanks_item` seams. `[body-identity PROVED]`; 1 call site rewired. Golden
+  session's point_list_path is null → 2 mutation-proved tests pin the path-restore branch (restores exact path +
+  clears; skips empty). open() 2,455→2,447; subscripts 422 (flat). Suite 855→857; golden 31.
+
 - 2026-07-11 — **B2.76: `_restore_scan` (session-restore of the Raman scan coverage) → method + 2 tests.**
   `_load_session` leaf; re-applies the coverage overlay via the golden-covered `_apply_scan_from_path` iff the
   bundle has a scan_path, swallowing apply errors. Zero rewrites. `[body-identity PROVED]`; 1 call site rewired.

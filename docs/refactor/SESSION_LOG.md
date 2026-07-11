@@ -3043,3 +3043,18 @@ one. open() 2,463→2,455; subscripts 422 (flat). Suite 853→855; golden 31.
 - open() 2,455. `_load_session` leaves remaining: `_restore_point_list` (7 L, touches `_cells_item`/`_blanks_item`),
   `_do_reset_corners` (8 L), `_restore_stitch` (10 L); then `_restore_bf`→`_apply_bf_loaded`→`_apply_session`→
   `_load_session`.
+
+## 2026-07-11 — B2.77: `_restore_point_list` (session-restore of the point-list path) → method + 2 tests
+
+**Landed:** `_load_session` leaf (7 L). Restores `state["point_list_path"]` (path only — the gate workflow
+redraws its own overlay) IFF `bundle.get("point_list_path")`, then clears the stale cell/blank dot overlays and
+re-sizes dots. `_state` seam + `_cells_item`/`_blanks_item`→`self.` (already attrs). `[body-identity PROVED]`;
+1 call site rewired (from `_apply_session`; the comment mention at :7234 untouched). **golden session has
+`point_list_path=None` → golden clears the overlays but never reaches the path-restore branch**, so 2
+mutation-proved tests pin it (restores the exact path + clears both overlays; skips an empty path but still
+clears). open() 2,455→2,447; subscripts 422 (flat — the one `_state["point_list_path"]` write stays counted).
+Suite 855→857; golden 31.
+
+**Risks / left open:**
+- open() 2,447. `_load_session` leaves remaining: `_do_reset_corners` (8 L), `_restore_stitch` (10 L); then
+  `_restore_bf`→`_apply_bf_loaded`→`_apply_session`→`_load_session`.

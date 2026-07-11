@@ -5204,6 +5204,15 @@ class TargetingWindow:
                 _logger.warning(f"[session] scan apply skipped: {_sce}")
 
 
+    def _restore_point_list(self, bundle, manifest, names, path):
+        # 6. Point list (path only; no stale overlay — gate workflow draws its own)
+        if bundle.get("point_list_path"):
+            self._state["point_list_path"] = bundle["point_list_path"]
+        self._cells_item.setData([], [])
+        self._blanks_item.setData([], [])
+        self._update_dot_sizes()
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7242,14 +7251,6 @@ class TargetingWindow:
             lbl_bf_filename.setText(_orig)
             lbl_bf_filename.setStyleSheet("color: black;")
 
-        def _restore_point_list(bundle, manifest, names, path):
-            # 6. Point list (path only; no stale overlay — gate workflow draws its own)
-            if bundle.get("point_list_path"):
-                _state["point_list_path"] = bundle["point_list_path"]
-            _cells_item.setData([], [])
-            _blanks_item.setData([], [])
-            self._update_dot_sizes()
-
         def _restore_stitch(bundle, manifest, names, path):
             # 9. Stitched montage → re-enable level-of-detail.
             if bundle.get("stitch"):
@@ -7286,7 +7287,7 @@ class TargetingWindow:
             self._restore_landmarks(bundle, manifest, names, path)
             self._restore_params(bundle, manifest, names, path)
             self._restore_labels(bundle, manifest, names, path)
-            _restore_point_list(bundle, manifest, names, path)
+            self._restore_point_list(bundle, manifest, names, path)
             self._restore_scan(bundle, manifest, names, path)
             _restore_stitch(bundle, manifest, names, path)
             self._restore_cells(bundle, manifest, names, path)

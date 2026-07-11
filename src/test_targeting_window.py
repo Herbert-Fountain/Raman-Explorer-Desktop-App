@@ -1042,3 +1042,27 @@ def test_restore_scan_skips_an_absent_or_empty_scan_path(_app):
     targeting_window.TargetingWindow._restore_scan(ns, {"scan_path": ""}, {}, [], "sess")   # empty = falsy
     targeting_window.TargetingWindow._restore_scan(ns, {}, {}, [], "sess")                   # missing key
     assert not ns._apply_scan_from_path.called, "no scan is applied when scan_path is empty or absent"
+
+
+# --- _restore_point_list: session-restore of the WITec point-list path (B2.77) ------------------------
+#
+# Leaf of the _load_session cluster. Restores point_list_path (path only) and clears the stale cell/blank dot
+# overlays. The save_session golden's session has point_list_path=None, so the golden clears the overlays but
+# never reaches the path-restore branch — these pin that conditional.
+
+def test_restore_point_list_restores_path_and_clears_overlays(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {}
+    targeting_window.TargetingWindow._restore_point_list(ns, {"point_list_path": "/x/pl.csv"}, {}, [], "sess")
+    assert ns._state["point_list_path"] == "/x/pl.csv", "the bundle's point-list path is restored"
+    ns._cells_item.setData.assert_called_once_with([], [])    # stale cell dots cleared
+    ns._blanks_item.setData.assert_called_once_with([], [])   # stale blank dots cleared
+    assert ns._update_dot_sizes.called
+
+
+def test_restore_point_list_skips_an_empty_path_but_still_clears(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {}
+    targeting_window.TargetingWindow._restore_point_list(ns, {"point_list_path": ""}, {}, [], "sess")  # falsy
+    assert "point_list_path" not in ns._state, "an empty path is not written into state"
+    ns._cells_item.setData.assert_called_once_with([], [])    # overlays cleared regardless of the path branch
