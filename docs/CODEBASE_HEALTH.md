@@ -341,6 +341,20 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **DUAL REVIEW of the B2.119–B2.121 batch (`ca2ac20..HEAD`, review workflow) — CORRECTNESS CLEAN; 2
+  confirmed NITs FIXED.** Both personas confirmed all 3: the B2.119 dead-import removal is SAFE (whole-file grep —
+  `_QTW`/`_QHV`/`_QAIV` live only inside `_acq_make_table`, `_QTWI` only inside `_acq_cell`, each with its own
+  imports → no open()-scope NameError); B2.120's placeholder is empty (no fabricated coords) and arms the new index
+  (click path correct end-to-end); B2.121 writes ONLY the display-visibility flag — `_apply_layer_display` never
+  touches `c["excluded"]`, so visibility ≠ membership (toggling can't change which cells reach the point
+  list/analysis). Also noted `self._state` is assigned once (@5994) and never reassigned → closure-vs-method has
+  zero behavioral effect. TWO confirmed test-coverage NITs (same family as before): `test_acq_make_table` didn't
+  pin the read-only/no-selection config (the table's stated purpose; conf 85), and `test_on_excl_vis` used a real
+  bool so the `bool(on)` coercion was untested. **Both FIXED** (test-only, source byte-identical → golden unchanged):
+  the acq test now asserts `editTriggers()==NoEditTriggers` + `selectionMode()==NoSelection`; the excl test now
+  also passes `1` and asserts `is True`. Both mutation-proved (NoEditTriggers→AllEditTriggers reddens; drop `bool()`
+  reddens). Suite 939 (2 tests hardened); golden 31 (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+
 - 2026-07-11 — **B2.121: `_on_excl_vis` (toggle the excluded-cells overlay visibility) → method + 1 test.**
   Display-only: flips `_state["layer_display"]["excluded_cells"]["visible"]` and re-applies the layer display (the
   purple manual-excluded fill is always built; only its visibility toggles — no coverage rebuild). Only `_state`

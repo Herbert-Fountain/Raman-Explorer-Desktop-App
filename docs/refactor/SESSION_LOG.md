@@ -4387,3 +4387,40 @@ full suite + full golden. open() 1,792→1,787 (−5); subscripts flat; MAX_FN_L
 - open() 1,787 (75.4% below audit). Next: `_on_band_row_clicked`, `_quick_add_corners`, `_resync_excl`,
   `_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`/`_click_include_poly`, `_toggle_band_click`; then
   RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.119, B2.120, B2.121 — batch-review next.
+
+## 2026-07-11 — DUAL REVIEW of the B2.119–B2.121 batch (`ca2ac20..HEAD`) — CORRECTNESS CLEAN; 2 NITs fixed
+
+**Method (Ultracode):** review WORKFLOW (READ-ONLY prompt — tree clean). senior-dev + data-scientist parallel,
+adversarial-verify gated. Script `scratchpad/review_b119_b121_batch.mjs`; 4 agents, 0 errors, ~330 s.
+
+**Correctness: CLEAN.** Confirmed:
+- **B2.119 dead-import removal SAFE** — whole-file grep: `_QTW`/`_QHV`/`_QAIV` appear ONLY inside `_acq_make_table`
+  (which carries its own imports), `_QTWI` ONLY inside `_acq_cell` (its own import). The removed open()-level 4-way
+  import was already partially dead (`_QTWI` since B2.86) and is now fully dead → no open()-scope NameError. The 4
+  injected in-method imports match the body's aliases exactly (incl. `Qt`).
+- **B2.120** placeholder is EMPTY (pixel/stage/z all None — no fabricated coords enter the registration set); the
+  1-based `P{n+1}` label + armed index `len-1` are byte-preserved; the click path is correct end-to-end
+  (`_arm_landmark`→`next_landmark_to_place` returns the armed index iff pixel is None → `_click_landmark` writes
+  that landmark's pixel).
+- **B2.121 visibility ≠ membership (the load-bearing check):** it writes ONLY
+  `_state["layer_display"]["excluded_cells"]["visible"]` and calls `_apply_layer_display`, which only calls display
+  setters and NEVER writes `c["excluded"]`. Exclusion MEMBERSHIP lives in `c["excluded"]`, read by every point-list
+  filter + the `analysis_ingest` `excluded_ids` choke-point → toggling the overlay cannot change which cells are
+  excluded from the point list or analysis.
+- `self._state = _state` assigned once (@5994), never reassigned → the method and surviving closures share one
+  AppState object; the closure→method distinction has zero behavioral effect.
+
+**2 confirmed test-coverage NITs (senior-dev) — FIXED:** same family as the `[bands]`-prefix / edit-mode-loop NITs
+(the test pins the happy quantities but not the specific behavior the conversion preserves). (1)
+`test_acq_make_table` asserted columns/headers/rows but NOT the read-only (`NoEditTriggers`) / no-selection
+(`NoSelection`) config — the table's STATED PURPOSE; a mutation making it editable would pass silently (verifier
+conf 85). (2) `test_on_excl_vis` passed a real `bool`, so the `bool(on)` coercion was unexercised. **Fix (this
+increment, TEST-ONLY, source byte-identical → golden unchanged):** the acq test now asserts
+`editTriggers()==NoEditTriggers` + `selectionMode()==NoSelection`; the excl test now also passes `1` and asserts
+`is True`. Both mutation-proved (`NoEditTriggers`→`AllEditTriggers` reddens; dropping `bool()` reddens). Suite 939
+(2 tests hardened, none added).
+
+**Risks / left open:**
+- open() 1,787 (75.4% below audit). B2.119–B2.121 reviewed. Next: `_on_band_row_clicked`, `_quick_add_corners`,
+  `_resync_excl`, `_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`/`_click_include_poly`,
+  `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).

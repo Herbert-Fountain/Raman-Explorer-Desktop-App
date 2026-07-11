@@ -1990,10 +1990,15 @@ def test_load_session_path_reads_then_applies_and_returns_the_bundle(_app):
 
 def test_acq_make_table_builds_a_table_with_the_given_headers(_app):
     from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QAbstractItemView
     t = targeting_window.TargetingWindow._acq_make_table(MagicMock(), ["Band", "Cells", "Time"])
     assert t.columnCount() == 3, "one column per header"
     assert [t.horizontalHeaderItem(i).text() for i in range(3)] == ["Band", "Cells", "Time"]
     assert t.rowCount() == 0, "the table starts empty (rows added by the caller)"
+    # Pin the table's STATED PURPOSE — read-only + non-selectable (dual-review NIT: without these a future edit
+    # making the results table editable/selectable would pass silently since columns/headers/rows are unchanged).
+    assert t.editTriggers() == QAbstractItemView.NoEditTriggers, "the results table is read-only"
+    assert t.selectionMode() == QAbstractItemView.NoSelection, "the results table is non-selectable"
 
 
 # --- _add_landmark: append a new (empty) registration landmark (B2.120) -------------------------------
@@ -2027,6 +2032,10 @@ def test_on_excl_vis_toggles_the_excluded_overlay_visibility(_app):
     targeting_window.TargetingWindow._on_excl_vis(ns, False)
     assert ns._state["layer_display"]["excluded_cells"]["visible"] is False, "the visibility flag follows the toggle"
     assert ns._apply_layer_display.called, "the layer display is re-applied so the overlay hides"
+    # Exercise the bool() coercion (dual-review NIT: a real bool arg doesn't test it) — a truthy non-bool must be
+    # stored as an actual bool, since the flag is compared with `is` and serialized into the display manifest.
+    targeting_window.TargetingWindow._on_excl_vis(ns, 1)
+    assert ns._state["layer_display"]["excluded_cells"]["visible"] is True, "a truthy non-bool is coerced to True"
 
 
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
