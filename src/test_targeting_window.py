@@ -2087,6 +2087,21 @@ def test_quick_add_corners_does_not_arm_without_a_bf_image(_app):
     assert not ns._arm_landmark.called, "no BF image -> the first corner is not armed for clicking"
 
 
+# --- _resync_excl: sync the excluded-cells checkbox to display state (B2.124) --------------------------
+#
+# A layer-display resyncer: sets the excluded-cells checkbox to match _state[...]["excluded_cells"]["visible"],
+# with signals blocked around the setChecked so it does not re-fire _on_excl_vis. Pins the value + the block/unblock.
+
+def test_resync_excl_syncs_the_checkbox_without_firing_its_signal(_app):
+    from unittest.mock import MagicMock, call
+    ns = MagicMock()
+    ns._state = {"layer_display": {"excluded_cells": {"visible": False}}}
+    targeting_window.TargetingWindow._resync_excl(ns)
+    ns._chk_excl.setChecked.assert_called_once_with(False)   # matches the display-state flag
+    # signals blocked True around the setChecked, then unblocked — so the resync doesn't re-trigger _on_excl_vis
+    ns._chk_excl.blockSignals.assert_has_calls([call(True), call(False)])
+
+
 # --- _start_nuc_draw: enter nucleus-drawing mode (B2.99) ----------------------------------------------
 #
 # The Draw/Redraw-nucleus button handler. Guards (redraw needs a selected nucleus; any draw needs a BF image),

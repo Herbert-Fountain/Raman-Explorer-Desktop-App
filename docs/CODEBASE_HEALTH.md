@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B2.124: `_resync_excl` (sync the excluded-cells checkbox to display state) → method + 1 test.** A
+  layer-display resyncer (registered by-value in `_ld_resyncers`): sets `_chk_excl` to match
+  `_state[…]["excluded_cells"]["visible"]`, with `blockSignals(True/False)` around the `setChecked` so the resync
+  doesn't re-fire `_on_excl_vis`. NEW promotion `_chk_excl`→`self._chk_excl` (created @7544, used by setup + this
+  handler → kept the local), rewrite `_state`→`self._state`. `[body-identity PROVED]`; 1 by-value call site rewired
+  (`_ld_resyncers.append`). 1 test (setChecked matches the state flag; blockSignals True→False around it), 2
+  mutations proved (invert the `bool(...)` value → setChecked assert reddens; drop `blockSignals(True)` →
+  block-order assert reddens). open() 1,772→1,768 (−4); subscripts flat. Suite 943→944; golden 31.
+
 - 2026-07-11 — **DUAL REVIEW of the B2.122–B2.123 batch (`165b8b1..HEAD`, review workflow) — CLEAN, no fixes.** Both
   personas confirmed. B2.123 installs EXACTLY `landmarks.default_corner_landmarks()` (verified in landmarks.py:55-58:
   placeholder-only coords, a fresh list each call, no aliasing/fabrication); `active_landmark` cleared (no stale

@@ -4496,3 +4496,25 @@ adversarial-verify gated. Both ZERO findings. Script `scratchpad/review_b122_b12
 **Outcome:** no real findings → no fix increment. Recorded as this docs-only increment. B2.122–B2.123 reviewed
 clean. Next: `_resync_excl`, `_click_exclude`, `_on_open_bf`, `_on_laser_obj_changed`, `_click_region_poly`/
 `_click_include_poly`, `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294).
+
+## 2026-07-11 — B2.124: `_resync_excl` (sync the excluded-cells checkbox to display state) → method + 1 test
+
+**Landed:** a layer-display resyncer (5 L) registered by-value in `_ld_resyncers` (the list of callbacks invoked
+when the display state changes). Sets the excluded-cells checkbox to match
+`_state["layer_display"]["excluded_cells"]["visible"]`, with `blockSignals(True)` … `blockSignals(False)` around the
+`setChecked` so the resync does NOT re-fire `_on_excl_vis` (the toggle handler). NEW promotion `_chk_excl`→
+`self._chk_excl` (created @7544, used by the setup rows AND this handler → added `self._chk_excl = _chk_excl` at the
+creation site, kept the local). Rewrite `_state`→`self._state`. `[body-identity PROVED]`; 1 by-value call site
+rewired (`_ld_resyncers.append(self._resync_excl)`).
+
+**Test:** 1 — `setChecked` called once with the state's `visible` flag, and `blockSignals` called `[True, False]`
+around it (via `assert_has_calls`). 2 mutations proved: inverting the `bool(...)` value → the setChecked assert
+reddens; dropping `blockSignals(True)` → the block-order `assert_has_calls([True, False])` reddens.
+
+**Verification calibration:** display-state ↔ checkbox sync, no file write / no science → body-identity + full
+suite + full golden. open() 1,772→1,768 (−4); subscripts flat; MAX_FN_LINES unchanged. Suite 943→944; golden 31.
+
+**Risks / left open:**
+- open() 1,768 (75.8% below audit). Next: the click-dispatcher leaves `_click_exclude`/`_click_blank`/`_click_band`
+  (twins of the converted `_click_cell_edit`/`_click_region_poly`?), `_on_open_bf`, `_on_laser_obj_changed`,
+  `_toggle_band_click`; then RETARGET to `napari_explorer.main()` (3,294). Unreviewed: B2.124.

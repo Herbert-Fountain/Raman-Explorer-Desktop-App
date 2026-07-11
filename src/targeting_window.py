@@ -5935,6 +5935,12 @@ class TargetingWindow:
             self._arm_landmark(0)
 
 
+    def _resync_excl(self):
+        self._chk_excl.blockSignals(True)
+        self._chk_excl.setChecked(
+            bool(self._state["layer_display"]["excluded_cells"]["visible"]))
+        self._chk_excl.blockSignals(False)
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -7542,6 +7548,7 @@ class TargetingWindow:
         _exc_row = QWidget(); _exc_h = QHBoxLayout(_exc_row)
         _exc_h.setContentsMargins(0, 0, 0, 0); _exc_h.setSpacing(4)
         _chk_excl = QCheckBox()
+        self._chk_excl = _chk_excl   # Phase-B: read by the converted _resync_excl method
         _chk_excl.setChecked(
             bool(_state["layer_display"]["excluded_cells"]["visible"]))
         _chk_excl.setToolTip("Show manually-excluded cells (purple outlines + fill).")
@@ -7550,12 +7557,7 @@ class TargetingWindow:
 
         _chk_excl.toggled.connect(self._on_excl_vis)
 
-        def _resync_excl():
-            _chk_excl.blockSignals(True)
-            _chk_excl.setChecked(
-                bool(_state["layer_display"]["excluded_cells"]["visible"]))
-            _chk_excl.blockSignals(False)
-        _ld_resyncers.append(_resync_excl)
+        _ld_resyncers.append(self._resync_excl)
         _ld_l.addWidget(_exc_row)
 
         # --- Manual cell editing (sub-project B) ------------------------------
