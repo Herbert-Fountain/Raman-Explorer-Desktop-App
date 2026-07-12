@@ -209,6 +209,60 @@ class SegmentationState:
     nucleus_mask: object = None      # (H, W) bool
     nucleus_manual_mask: object = None
     nucleus_cell_status: object = None
+    # Runtime nucleus overlays, rebuilt from nucleus_mask + interaction (never persisted). All reads are
+    # _state.get(...) (default None) and all direct subscripts are writes, so a None field default matches
+    # the current absent-key behaviour exactly.
+    nucleus_sel_mask: object = None    # current nucleus-edit selection mask
+    nucleus_point_disp: object = None  # acquired nucleus-point display list
+    nucleus_mask_disp: object = None   # nucleus-mask display layer
+
+
+@dataclass
+class InteractionState:
+    """Transient click-dispatch interaction state (roadmap E11): the mutually-exclusive edit/draw MODE
+    flags and the in-progress draw/edit selection. Ephemeral — driven by user interaction, NEVER persisted
+    (no ``to_dict``, structurally excluded from the serializer). All reads are ``_state.get(name)`` with no
+    default, so a ``None`` field default matches the current absent-key behaviour exactly; no key is
+    ``del``/``pop``'d."""
+    active_landmark: object = None       # index of the corner landmark being placed
+    exclude_mode: object = None          # click toggles cell exclusion
+    region_poly_mode: object = None      # drawing an exclude-region polygon
+    include_poly_mode: object = None     # drawing an include-region polygon
+    blank_pick_mode: object = None       # clicking to place blank spots
+    nucleus_edit_mode: object = None     # nucleus draw/redraw/delete mode
+    cell_edit_mode: object = None        # cell draw/redraw/delete mode
+    cell_edit_selected: object = None    # the currently-selected cell id in edit mode
+    cell_draw_active: object = None      # a cell polygon is being drawn
+    nuc_draw_active: object = None       # a nucleus polygon is being drawn
+    nuc_draw_purpose: object = None      # 'draw' | 'redraw' target for the nucleus draw
+    cell_draw_purpose: object = None     # 'draw' | 'redraw' target for the cell draw
+
+
+@dataclass
+class RuntimeFlags:
+    """Transient concurrency guards + live Qt keepalive refs (roadmap E11): the ``*_loading`` / ``*_running``
+    / ``_saving`` / ``_restoring`` flags, the ``*_sig`` worker/signal objects kept alive during off-thread
+    work, the load ``QProgressDialog``, and a bound debounce callback. Ephemeral, MUST NEVER be persisted —
+    this holder has **no** ``to_dict`` and is structurally excluded from the serializer, so a live Qt ref can
+    never reach save. All reads are ``_state.get(...)`` (or a write-only keepalive); no ``del``/``pop`` — so a
+    ``None`` field default matches the current absent-key behaviour. Routing keeps the keepalive lifetime
+    identical (the ref lives on the field instead of in ``_extra``)."""
+    _bf_loading: object = None
+    _bf_load_sig: object = None
+    _fl_loading: object = None
+    _fl_load_sig: object = None
+    _fl_rotating: object = None
+    _fl_rot_sig: object = None
+    _nuc_seg_running: object = None
+    _nuc_seg_sig: object = None
+    _readouts_running: object = None
+    _saving: object = None
+    _save_sig: object = None
+    _restoring: object = None
+    _restore_sig: object = None
+    _load_dlg: object = None
+    _update_acq_estimate: object = None
+    band_click_mode: object = None
 
 
 @dataclass
@@ -235,6 +289,8 @@ class AppState(MutableMapping):
     analysis: AnalysisState = field(default_factory=AnalysisState)
     image: ImageState = field(default_factory=ImageState)
     segmentation: SegmentationState = field(default_factory=SegmentationState)
+    interaction: InteractionState = field(default_factory=InteractionState)
+    flags: RuntimeFlags = field(default_factory=RuntimeFlags)
     _extra: dict = field(default_factory=dict)
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
@@ -249,7 +305,8 @@ class AppState(MutableMapping):
         **{k: "image" for k in (
             "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px")},
         **{k: "segmentation" for k in (
-            "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status")},
+            "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
+            "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},
         # E11 display scalars (2026-07-12): the DisplayState fields already existed with to_dict/from_dict,
         # but the runtime `_state["view_*"]` accesses went to _extra — a duplicate source of truth. Route
         # them so DisplayState is the single source. Verified route-safe: read only via _state.get(...),
@@ -257,6 +314,19 @@ class AppState(MutableMapping):
         # which honour the routing. (scale_bar/layer_display dicts + the cross-window subtract_background
         # follow after the adversarial routing-safety check.)
         **{k: "display" for k in ("view_rot", "view_flip_h", "view_flip_v")},
+        # E11 transient interaction modes (2026-07-12): the mutually-exclusive edit/draw mode flags +
+        # in-progress selection. All .get-read (default None), no del/pop → route-safe; InteractionState
+        # has NO to_dict so these can never be persisted.
+        **{k: "interaction" for k in (
+            "active_landmark", "exclude_mode", "region_poly_mode", "include_poly_mode", "blank_pick_mode",
+            "nucleus_edit_mode", "cell_edit_mode", "cell_edit_selected", "cell_draw_active",
+            "nuc_draw_active", "nuc_draw_purpose", "cell_draw_purpose")},
+        # E11 transient runtime flags + Qt keepalives (2026-07-12): .get-read or write-only refs, no del/pop.
+        # RuntimeFlags has NO to_dict, so these (incl. live Qt worker/dialog refs) can never be persisted.
+        **{k: "flags" for k in (
+            "_bf_loading", "_bf_load_sig", "_fl_loading", "_fl_load_sig", "_fl_rotating", "_fl_rot_sig",
+            "_nuc_seg_running", "_nuc_seg_sig", "_readouts_running", "_saving", "_save_sig", "_restoring",
+            "_restore_sig", "_load_dlg", "_update_acq_estimate", "band_click_mode")},
     }
 
     @classmethod

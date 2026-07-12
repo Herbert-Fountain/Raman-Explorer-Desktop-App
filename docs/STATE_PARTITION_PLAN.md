@@ -35,12 +35,17 @@ value is not a live Qt ref that a serializer could walk.
    `PERSISTED_KEYS` allow-list + a guard test (key-set equality on the REAL AppState, mutation-proven RED).
    **CRITICAL:** do NOT wire `to_persisted()` into `targeting_session` save until every persisted slice is
    routed (phase 5+), or live values get overwritten with dataclass defaults on save. Register slices into
-   the enumeration as they actually route.
-2. **Runtime slice extensions** (ImageState/SegmentationState) — no `to_dict`, no save surface → low risk.
-3. **InteractionState** — the interaction-mode flags (non-persisted).
-4. **RuntimeFlags** — the loading/saving guards + Qt refs (non-persisted; must be structurally excluded from
-   the serializer).
-5. **DisplayState scalars** — layer_display, scale_bar, view_* *(view_* DONE 2026-07-12)*, subtract_background
+   the enumeration as they actually route. *(pending — capstone; best done after the persisted slices)*
+2. **✅ DONE (2026-07-12)** — Runtime segmentation overlays (`nucleus_sel_mask`/`nucleus_point_disp`/
+   `nucleus_mask_disp`) → SegmentationState. No `to_dict`, no save surface.
+3. **✅ DONE (2026-07-12)** — `InteractionState` (new): the 12 interaction-mode flags (non-persisted).
+4. **✅ DONE (2026-07-12)** — `RuntimeFlags` (new): the 16 loading/saving guards + Qt keepalive refs
+   (non-persisted; no `to_dict`, so a live Qt ref can never be serialized).
+
+   *Phases 1a+2+3+4 drained the entire NON-PERSISTED half (~34 keys) of `_extra` into typed slices. The
+   remaining phases touch save/load and are higher-risk.*
+
+5. **DisplayState scalars** — layer_display, scale_bar, view_* *(view_* ✅ DONE)*, subtract_background
    (cross-window; the delicate one).
 6. **RegistrationState** *(high)* — landmarks (persisted) + `_fit_worst_px` (change its `pop` to set-None first).
 7. **GatingState** *(high)* — region/include polys.
