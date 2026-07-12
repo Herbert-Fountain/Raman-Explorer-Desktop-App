@@ -341,6 +341,27 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **B4.1: `napari_explorer.main()` decomposition BEGUN — lifted `_color_for_cid` +
+  `_silhouette_indicator_html` to module scope + 12 tests. FIRST time `MAX_FN_LINES` falls since B2.46.** New
+  series (B4) for the largest remaining god-method, `main()` (3,292 lines). Unlike `targeting_window.open()` /
+  `explore_window.ExploreWindow.open()`, `main()` is a **top-level function**, not a class method — so the
+  `closure→self.method` tool does not apply. Strategy for the pure leaves (mirrors how Phase B itself started at
+  B2.0): closures that `symtable` proves capture ZERO free variables move to module scope with call sites
+  unchanged (Python resolves the same name), and become directly unit-testable. Both lifted helpers are pure
+  (`_color_for_cid` reads only its `ctx` arg; `_silhouette_indicator_html` only its `score` arg + module-global
+  `np`). Extraction done by a scripted move with an **AST body-identity proof modulo docstring whitespace**
+  (dedenting a nested fn shifts docstring indentation — behaviour-neutral; proven by comparing non-docstring AST +
+  `inspect.cleandoc`'d docstrings). 12 characterization tests (new `test_napari_explorer_helpers.py`, mirroring
+  `test_targeting_window_helpers.py`) pinning the Kaufman-&-Rousseeuw silhouette thresholds (strict `>`) + the
+  group/selection color priority; 2 mutations proved (silhouette `>0.7`→`>=0.7` reddens the boundary test; group-A
+  color alpha 200→201 reddens the color test). The GUI golden boots the real `main()` (`gui_capture.py` →
+  `napari_explorer.main()` with `napari.run()` patched), so this is body-identity + full suite + full golden.
+  **main() 3,292→3,254** (guard count 3,294→3,256); `MAX_FN_LINES` ratcheted 3,294→3,256 — the first drop since
+  main() overtook open() at B2.46. Suite 961→973; golden 31. **Open fork (flagged, not yet decided):** the
+  ENTANGLED panel-builders (`_build_ask_widget` 816 L, `_build_group_stats_widget` 421 L, …) capture the viewer +
+  many locals + each other; those need either a controller-class wrap (tooling-supported, consistent with the other
+  2 god-methods) or extraction into helper modules — a design call to make before tackling them.
+
 - 2026-07-11 — **B2.136: `_on_laser_obj_changed` (objective picker → NA field + laser-spot refresh) → method +
   2 tests.** Selecting an objective copies its preset NA (`self._laser_obj_combo.currentData()`) into the `na_edit`
   field (2-decimal format, signals blocked around the write so the edit doesn't re-fire), then refreshes the laser

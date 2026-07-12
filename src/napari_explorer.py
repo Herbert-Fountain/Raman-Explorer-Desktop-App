@@ -134,6 +134,45 @@ def hide_in_capture(widget):
         _logger.debug("flagging capture widget wa_dontshowonscreen", exc_info=True)
 
 
+def _color_for_cid(cid_int, ctx=None):
+    """Group/selection palette (same as main scatter).
+
+    ``ctx`` is the analysis context (see ``_make_analysis_panel``); we read
+    the context's own selection sets (the Results tab, backed by the Explore
+    bright-field)."""
+    ga = ctx.group_a
+    gb = ctx.group_b
+    sel = ctx.selected
+    if cid_int in ga:
+        return (214, 39, 40, 200)
+    if cid_int in gb:
+        return (44, 160, 44, 200)
+    if cid_int in sel:
+        return (0, 200, 255, 200)
+    return (80, 80, 80, 160)
+
+def _silhouette_indicator_html(score):
+    """Return colored-dot + descriptor for a silhouette score, using
+    the standard Kaufman & Rousseeuw (1990) interpretation thresholds:
+        > 0.7  strong structure
+        > 0.5  reasonable structure
+        > 0.25 weak / could be artificial
+        ≤ 0.25 poor / no substantial structure
+    Returns HTML so QLabel renders the ● in color inline with the
+    rest of the silhouette text. Thresholds documented in the Help tab."""
+    if not np.isfinite(score):
+        return "<span style='color: gray;'>● N/A</span>"
+    if score > 0.7:
+        color, word = "#2ca02c", "Strong Clustering"
+    elif score > 0.5:
+        color, word = "#7fbf3f", "Reasonable Clustering"
+    elif score > 0.25:
+        color, word = "#ff9f00", "Weak Clustering"
+    else:
+        color, word = "#d62728", "Poor Clustering"
+    return f"<span style='color: {color}; font-weight: bold;'>● {word}</span>"
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -444,44 +483,6 @@ def main():
         lbl = QLabel(msg)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         return lbl
-
-    def _color_for_cid(cid_int, ctx=None):
-        """Group/selection palette (same as main scatter).
-
-        ``ctx`` is the analysis context (see ``_make_analysis_panel``); we read
-        the context's own selection sets (the Results tab, backed by the Explore
-        bright-field)."""
-        ga = ctx.group_a
-        gb = ctx.group_b
-        sel = ctx.selected
-        if cid_int in ga:
-            return (214, 39, 40, 200)
-        if cid_int in gb:
-            return (44, 160, 44, 200)
-        if cid_int in sel:
-            return (0, 200, 255, 200)
-        return (80, 80, 80, 160)
-
-    def _silhouette_indicator_html(score):
-        """Return colored-dot + descriptor for a silhouette score, using
-        the standard Kaufman & Rousseeuw (1990) interpretation thresholds:
-            > 0.7  strong structure
-            > 0.5  reasonable structure
-            > 0.25 weak / could be artificial
-            ≤ 0.25 poor / no substantial structure
-        Returns HTML so QLabel renders the ● in color inline with the
-        rest of the silhouette text. Thresholds documented in the Help tab."""
-        if not np.isfinite(score):
-            return "<span style='color: gray;'>● N/A</span>"
-        if score > 0.7:
-            color, word = "#2ca02c", "Strong Clustering"
-        elif score > 0.5:
-            color, word = "#7fbf3f", "Reasonable Clustering"
-        elif score > 0.25:
-            color, word = "#ff9f00", "Weak Clustering"
-        else:
-            color, word = "#d62728", "Poor Clustering"
-        return f"<span style='color: {color}; font-weight: bold;'>● {word}</span>"
 
     # All live embedding scatters — list of dicts {"dots", "base_spots", "ids"}.
 

@@ -4905,3 +4905,46 @@ unchanged. Suite 959→961; golden 31.
 - open() 1,693 (76.7% below audit). Next: `_hrow`, `_ctl_lbl`, `_toggle_band_click`, `_on_browse_csv`, `_reset_bc`,
   the display-layer toggles (`_toggle_nuclei`/`_toggle_outlines`/`_on_bc_slider`). Then RETARGET to
   `napari_explorer.main()` (3,294). Unreviewed: B2.136 — batch-review with the next increment.
+
+## 2026-07-11 — B4.1: `napari_explorer.main()` decomposition BEGUN (RETARGET) — 2 pure leaves → module scope
+
+**Context / pivot:** Herb chose to start the largest remaining god-method, `napari_explorer.main()` (3,292 lines),
+ahead of finishing `open()`'s last ~12 tiny leaves and ahead of the two flagged data-integrity fixes (task_68617e91
+sticky-exclusion, task_48230369 stale fit-state — both remain parked chips). New increment series **B4** (B2 =
+targeting_window.open(); B4 = napari_explorer.main()).
+
+**The structural difference that shapes everything:** `main()` is a **top-level `def main():`**, NOT a class method.
+`targeting_window.TargetingWindow.open()` and `explore_window.ExploreWindow.open()` are class methods, so their
+closures became `self._method` with a `self._state` seam. `main()` has no `self` and no single shared `_state`
+dict (it has `viewer`, `_explore_source`, and a few small local dicts). So the `convert_closure` tool
+(closure→`self.method`, 8-space class-method shape) does NOT apply. The tool's own docstring anticipates a class
+wrap ("a class whose open()/main() builder nests the closures"), which for the ENTANGLED panel-builders is the
+likely path — but that's a design fork (controller-class wrap vs. helper-module extraction) to settle later.
+
+**What this increment does (the safe opener, exactly how Phase B itself began at B2.0 — "lift self-contained leaf
+helpers to module scope"):** two closures that `symtable` proves capture ZERO free variables — `_color_for_cid`
+(reads only its `ctx` arg) and `_silhouette_indicator_html` (only its `score` arg + module-global `np`) — moved to
+module scope right before `def main()`. Because they capture nothing local, all call sites (bare `NAME(...)`) keep
+resolving to the same name at module scope → **no call-site rewiring**. Extraction via a scripted move
+(`scratchpad/extract_leaves_b41.py`) with an **AST body-identity proof modulo docstring whitespace**: dedenting a
+nested fn shifts its docstring's internal indentation (a behaviour-neutral Constant-value change), so the proof
+compares the non-docstring body AST for exact equality AND the docstrings after `inspect.cleandoc` — both held.
+
+**Tests:** new `test_napari_explorer_helpers.py` (mirrors `test_targeting_window_helpers.py`), 12 characterization
+tests now possible because these are module functions: the Kaufman-&-Rousseeuw silhouette thresholds pinned with
+their exact STRICT `>` boundaries (0.7→Reasonable not Strong, etc.) + the group/selection color priority
+(group_a > group_b > selected > default). 2 mutations proved RED (restored byte-identical): `>0.7`→`>=0.7` reddens
+the strict-boundary test; group-A color alpha `200`→`201` reddens the color test.
+
+**Verification calibration:** the GUI golden BOOTS the real `main()` (`gui_capture.py:1133` → `napari_explorer.main()`
+with `napari.run()` patched out), so `main()` changes ARE golden-covered → body-identity + full suite + full golden.
+**main() 3,292→3,254** (this-guard count 3,294→3,256). `MAX_FN_LINES` ratcheted **3,294→3,256** — the FIRST drop
+since main() overtook open() at B2.46 (the ratchet is finally moving on the true longest function again); tightness
+re-proved (3,255 fails). Subscripts flat (moving code within one file doesn't change the count). Suite 961→973;
+golden 31.
+
+**Risks / left open:**
+- main() 3,254 (down from 3,292). Next pure leaves to lift (symtable-check each first): `_placeholder`,
+  `_embedding_cache_path`, `_results_embcache_path`, `_results_token` and other small zero-capture helpers. The
+  ENTANGLED panel-builders (`_build_ask_widget`, `_build_group_stats_widget`, `_build_pca`, `_build_clustering_widget`,
+  …) need the class-wrap-vs-helper-module design decision FIRST. Unreviewed: B4.1 — review with the next B4 increment.
