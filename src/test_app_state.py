@@ -442,7 +442,9 @@ def test_acquisition_to_dict_excludes_runtime_and_round_trips_blanks():
     a.band_plan = {"bands": [1]}; a._cov_args = ("x",)   # runtime — must be excluded from to_dict
     a.blank_ids = [7, 8]; a.blank_seq = 9; a.blank_px = [(1.0, 2.0), (3.0, 4.0)]
     d = a.to_dict()
-    assert set(d) == {"blank_ids", "blank_seq", "blank_px"}   # runtime members excluded
+    assert {"blank_ids", "blank_seq", "blank_px"} <= set(d)   # persisted members present (set grows in A4b-2/3)
+    assert not (set(d) & {"band_plan", "band_results_gen", "_cov_args", "_band_plan_sig",
+                          "_blank_diag", "acquired_points_disp"})   # runtime members never serialized
     assert d["blank_px"] == [[1.0, 2.0], [3.0, 4.0]]          # tuples coerced to JSON-friendly [x, y] lists
     back = app_state.AcquisitionState.from_dict(d)
     assert back.blank_ids == [7, 8] and back.blank_seq == 9
@@ -467,3 +469,28 @@ def test_appstate_routes_blank_members_to_acquisition_and_round_trips():
     reloaded.acquisition = app_state.AcquisitionState.from_dict(s.acquisition.to_dict())
     assert reloaded["blank_ids"] == [7, 8] and reloaded["blank_seq"] == 9
     assert reloaded["blank_px"] == [[1.0, 2.0], [3.0, 4.0]]  # restored JSON-friendly (lists)
+
+
+def test_appstate_routes_band_lifecycle_to_acquisition_and_round_trips():
+    # A4b-2: band-lifecycle bookkeeping (sets + int-keyed dicts + audit list) routes to AcquisitionState and
+    # survives to_dict/from_dict in the ad-hoc-save shapes (sets -> sorted int lists, dicts -> str-keyed).
+    # Uses setdefault-mutate (the app's actual pattern) to prove object identity is preserved.
+    s = app_state.AppState()
+    s.setdefault("bands_exported", set()).add(3)         # setdefault-add via the mapping
+    s.setdefault("bands_collected", set()).add(5)
+    s.setdefault("band_npts", {})[2] = 40
+    s.setdefault("band_timestamps", {})[2] = 1234.5
+    s.setdefault("band_audit", []).append({"lost": [1]})
+    assert s.acquisition.bands_exported == {3} and s.acquisition.band_npts == {2: 40}  # reached the slice...
+    for k in ("bands_exported", "bands_collected", "band_npts", "band_timestamps", "band_audit"):
+        assert k not in s._extra                          # ...not the _extra bag
+    assert s["bands_exported"] is s.acquisition.bands_exported   # object identity -> setdefault-add persists
+    d = s.acquisition.to_dict()
+    assert d["bands_exported"] == [3]                     # set -> sorted list
+    assert d["band_npts"] == {"2": 40}                    # int-keyed dict -> str-keyed
+    reloaded = app_state.AppState()
+    reloaded.acquisition = app_state.AcquisitionState.from_dict(d)
+    assert reloaded["bands_exported"] == {3} and reloaded["bands_collected"] == {5}
+    assert reloaded["band_npts"] == {2: 40}               # str keys -> int keys restored
+    assert reloaded["band_timestamps"] == {2: 1234.5}
+    assert reloaded["band_audit"] == [{"lost": [1]}]

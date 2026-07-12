@@ -335,6 +335,11 @@ class AcquisitionState:
     blank_ids: list = field(default_factory=list)
     blank_seq: int = 0
     blank_px: list = field(default_factory=list)
+    bands_exported: set = field(default_factory=set)
+    bands_collected: set = field(default_factory=set)
+    band_npts: dict = field(default_factory=dict)
+    band_timestamps: dict = field(default_factory=dict)
+    band_audit: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         # PERSISTED members only — the runtime members above are recomputable and never serialized. Grown
@@ -344,6 +349,12 @@ class AcquisitionState:
             "blank_ids": [int(v) for v in self.blank_ids],
             "blank_seq": int(self.blank_seq),
             "blank_px": [[float(x), float(y)] for x, y in self.blank_px],
+            # A4b-2 band lifecycle — ad-hoc-save shapes: sets -> sorted int lists, dicts -> str-keyed.
+            "bands_exported": sorted(int(i) for i in self.bands_exported),
+            "bands_collected": sorted(int(i) for i in self.bands_collected),
+            "band_npts": {str(k): int(v) for k, v in self.band_npts.items()},
+            "band_timestamps": {str(k): v for k, v in self.band_timestamps.items()},
+            "band_audit": list(self.band_audit),
         }
 
     @classmethod
@@ -353,6 +364,11 @@ class AcquisitionState:
             blank_ids=[int(v) for v in (d.get("blank_ids") or [])],
             blank_seq=int(d.get("blank_seq") or 0),
             blank_px=[[float(x), float(y)] for x, y in (d.get("blank_px") or [])],
+            bands_exported=set(int(i) for i in (d.get("bands_exported") or [])),
+            bands_collected=set(int(i) for i in (d.get("bands_collected") or [])),
+            band_npts={int(k): int(v) for k, v in (d.get("band_npts") or {}).items()},
+            band_timestamps={int(k): v for k, v in (d.get("band_timestamps") or {}).items()},
+            band_audit=list(d.get("band_audit") or []),
         )
 
 
@@ -446,7 +462,11 @@ class AppState(MutableMapping):
             # A4b-1 PERSISTED blank bookkeeping. Route-safe: reads are _state.get(k) or [] / .get("blank_seq",
             # 0); writes are _state[k]= or setdefault-append; no del/pop. Save reads via .get and the explore
             # window reads blank_px cross-window via the shared bridge AppState — both transparent.
-            "blank_ids", "blank_seq", "blank_px")},
+            "blank_ids", "blank_seq", "blank_px",
+            # A4b-2 PERSISTED band lifecycle (sets/dicts/list). Route-safe: reads are _state.get(k) or set()/
+            # {}/[]; writes are _state[k]= or setdefault-add/append (object identity preserved); no del/pop.
+            # The one bare .get("band_npts") (acquisition_time.estimate) treats None and {} identically.
+            "bands_exported", "bands_collected", "band_npts", "band_timestamps", "band_audit")},
     }
 
     @classmethod

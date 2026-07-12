@@ -41,8 +41,9 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       cross-window by explore via the bridge — transparent (shared AppState), verify per key.
   - [x] A4b-1 — blank bookkeeping: `blank_ids`, `blank_seq` (default 0), `blank_px`. to_dict/from_dict
         JSON-friendly (matches the ad-hoc save: blank_px → [[x,y] floats], ids → ints). Round-trip guard.
-  - [ ] A4b-2 — band lifecycle: `bands_exported`, `bands_collected`, `band_npts`, `band_timestamps`,
-        `band_audit` (check each for pop/del → set-None first; extend to_dict; round-trip guard).
+  - [x] A4b-2 — band lifecycle: `bands_exported`, `bands_collected` (sets), `band_npts`, `band_timestamps`
+        (int-keyed dicts), `band_audit` (list). No pop/del. to_dict mirrors the ad-hoc save (sets→sorted lists,
+        dicts→str-keyed). Verified the one bare `.get("band_npts")` (estimate) treats None≡{}. Round-trip guard.
   - [ ] A4b-3 — results/scan/caches: `band_results_npz`, `measured_ids`, `scan_path`, `point_list_path`,
         `avg_cell_diam_px`, `sample_pts_cache` (measured_ids is a set → serialize as sorted list; verify the
         cross-window explore reads; extend to_dict; round-trip guard).
@@ -101,6 +102,13 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4b-2` — routed the persisted band-lifecycle bookkeeping (bands_exported/collected sets,
+  band_npts/band_timestamps int-keyed dicts, band_audit list) to AcquisitionState; extended to_dict/from_dict
+  (sets→sorted int lists, dicts→str-keyed, matching the ad-hoc save). **Substantive**. Route-safe (reads
+  `.get(k) or set()/{}/[]`, writes `_state[k]=`/setdefault-add/append, no del/pop). Verified the lone bare
+  `.get("band_npts")` at estimate() treats None≡{} (acquisition_time:91 `(npts_by_band or {})`). Made the
+  A4b-1 to_dict test durable (subset+runtime-exclusion, not exact keyset). Round-trip guard mutation-proven
+  RED→GREEN. Fast suite 1022 passed / 11 skipped. Golden deferred.
 - `[INCREMENT] A4b-1` — routed the persisted blank bookkeeping (blank_ids, blank_seq, blank_px) to
   AcquisitionState + added to_dict/from_dict (JSON-friendly, matches the ad-hoc save). **Substantive** (new
   persisted to_dict members). Route-safe (all reads `.get`, no del/pop; explore reads blank_px cross-window
