@@ -3314,6 +3314,14 @@ class TargetingWindow:
             rw["res"].setText("—")
             rw["res"].setStyleSheet("color: gray; font-size: 11px;")
         if len(comp) < 3 or bf is None:
+            # No valid fit -> DROP the fit-derived values so nothing downstream reads a registration
+            # that no longer exists: _toggle_err_circle gates on _fit_worst_px (its "no fit yet" guard
+            # then fires), and _laser_spot_radius_px + the Explore Cell-Area axis reuse um_per_px.
+            # Otherwise "Clear all" landmarks leaves the error-circle drawable at the DELETED fit's
+            # precision while the text correctly says "need >=3" (task_48230369).
+            self._state.pop("_fit_worst_px", None)   # transient plain key -> drop it
+            self._state["um_per_px"] = None           # routed AppState field (default None): SET it;
+            #                                           a routed key can't be popped/deleted
             self._lbl_fit_accuracy.setText(
                 f"Fit accuracy: need ≥3 complete landmarks "
                 f"(have {len(comp)}) + a BF image.")

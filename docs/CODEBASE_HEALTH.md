@@ -341,6 +341,15 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **FIX (state/UX-integrity, PI-approved): stale fit after a landmark reset — task_48230369 CLOSED.**
+  `_refresh_fit_accuracy` now `pop`s `_fit_worst_px` + `um_per_px` in its <3-complete-landmarks early return, so
+  after "Clear all" landmarks the registration error-circle can't draw from the DELETED fit (the existing
+  `_toggle_err_circle` "no fit yet" guard fires) and the Explore Cell-Area axis / laser-spot don't reuse a stale
+  µm/px calibration. `_fit_worst_px` is popped; `um_per_px` is SET to None (it's a ROUTED AppState field that can't
+  be popped — the golden caught the initial pop() attempt, and the unit test was hardened to the real AppState to
+  catch it without the golden). Subscript ceiling 421→422 (deliberate, the `um_per_px = None` assignment). New test
+  with distinct sentinels on the real AppState. Full record in RESEARCH_NOTEBOOK.md. Full suite + golden.
+
 - 2026-07-11 — **Sticky-exclusion fix — dual-review follow-up (2 confirmed MINORs + 1 test NIT, all fixed).** The
   review confirmed NO data-integrity hole; the three refinements: (1) moved the `restored_no_nucleus` audit INTO
   `_recompute_spatial_gates` (uniform provenance across all ~9 freeing call sites, closing the re-seg audit gap);

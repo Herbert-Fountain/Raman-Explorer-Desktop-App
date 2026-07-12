@@ -1489,6 +1489,29 @@ def test_toggle_err_circle_sizes_the_circle_to_the_fit_error(_app):
     ns._err_circle.setVisible.assert_called_with(True)
 
 
+def test_refresh_fit_accuracy_clears_stale_fit_below_3_landmarks(_app):
+    # task_48230369: with <3 complete landmarks (e.g. right after "Clear all"), there is no valid fit,
+    # so the fit-derived values must be DROPPED — otherwise the registration error-circle stays drawable
+    # at the DELETED fit's precision (it gates on _fit_worst_px, not landmark count) and the Explore
+    # Cell-Area axis / laser-spot reuse a stale um_per_px. Distinct sentinels (5.0 vs 0.25) so the two
+    # pops can't be conflated. The existing test_toggle_err_circle_refuses_without_a_fit then proves the
+    # downstream guard fires once _fit_worst_px is absent.
+    from unittest.mock import MagicMock
+    from app_state import AppState
+    ns = MagicMock()
+    # Use the REAL AppState (not a plain dict): um_per_px is a ROUTED, typed field that CANNOT be
+    # popped/deleted (only set), so this test also guards that the clear uses the right mechanism. A
+    # plain-dict stand-in misses this — a pop("um_per_px") regression sails past a dict but raises
+    # KeyError against the real state (the golden caught exactly that here).
+    st = AppState()
+    st["landmarks"] = []; st["bf_img"] = None; st["_fit_worst_px"] = 5.0; st["um_per_px"] = 0.25
+    ns._state = st
+    ns._lm_row_widgets = []                       # no residual rows to clear
+    targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
+    assert ns._state.get("_fit_worst_px") is None, "the stale error-circle radius must be dropped"
+    assert ns._state.get("um_per_px") is None, "the stale um/px calibration must be dropped"
+
+
 # --- _toggle_laser_circle: show/hide the laser-spot (Airy-disk) circle (B2.91) ------------------------
 #
 # Twin of _toggle_err_circle: a circle of diameter 2 * _laser_spot_radius_px() (the physical laser spot size on

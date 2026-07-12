@@ -13,6 +13,41 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — Clearing landmarks now drops the stale fit calibration + error-circle (task_48230369)
+
+**Motivation.** A dual review flagged that after the operator clears the landmark registration (e.g. the
+"Clear all" button → `_clear_all_landmarks` → `_refresh_fit_accuracy`), two fit-derived state values were left
+STALE: `_state["_fit_worst_px"]` (the worst registration error, which sizes the on-screen error circle) and
+`_state["um_per_px"]` (the pixel→µm calibration). `_refresh_fit_accuracy` takes an early return when there are
+<3 complete landmarks (or no BF image) that reset the *text* readout but did not clear those values. Downstream,
+`_toggle_err_circle` gates on `_fit_worst_px` (not on landmark count), so the registration error circle stayed
+drawable — at the DELETED fit's precision — while the text correctly said "need ≥3 landmarks"; and
+`_laser_spot_radius_px` + the Explore Cell-Area axis kept reusing the stale `um_per_px`.
+
+**What / methodological decision.** In that early return, `_refresh_fit_accuracy` now clears both fit-derived
+values before returning: `_fit_worst_px` (a transient plain key) is `pop`ped, and `um_per_px` is **set to `None`**
+— `um_per_px` is a *routed, typed field of the `AppState`* that cannot be popped/deleted (only assigned its empty
+default). `um_per_px` is the calibration that converts pixels to microns for the Explore **Cell Area** axis and
+the diffraction-limited laser-spot circle; clearing it when there is no valid landmark fit means those readouts
+fall back to their no-calibration behaviour rather than silently scaling by a calibration from a registration that
+no longer exists. Confirmed safe to clear here: all three `um_per_px` write sites in this window derive it from
+the landmark/corner fit (there is no independent scan-calibration source to protect). `_fit_worst_px` sizes the
+registration error circle; dropping it makes the existing "no fit yet" guard in `_toggle_err_circle` fire, so the
+circle can no longer assert a deleted fit's precision. This is a state-/UX-integrity change — no scientific value
+is re-computed here; it only prevents downstream code from READING a fit that has been cleared. (Re-adding ≥3
+complete landmarks recomputes and republishes both values as before.)
+
+*Verification note worth recording:* the first implementation `pop`ped both keys; the unit test (a plain-dict
+`_state` stand-in) passed, but the **GUI golden — which boots the app on the real `AppState` — caught it**, because
+popping the routed `um_per_px` raises `KeyError`. The unit test was then hardened to construct the real `AppState`,
+so a future `pop`-vs-set regression is now caught without waiting on the 7.5-min golden.
+
+**Verification.** New unit test (`test_refresh_fit_accuracy_clears_stale_fit_below_3_landmarks`) seeds distinct
+sentinel values (`_fit_worst_px=5.0`, `um_per_px=0.25`) and asserts both are dropped after the <3-landmark early
+return; both pops are mutation-proved (removing either reddens its assertion). The pre-existing
+`test_toggle_err_circle_refuses_without_a_fit` proves the downstream error-circle guard fires once `_fit_worst_px`
+is absent. Full unit suite + full GUI golden.
+
 ## 2026-07-11 — A hand-drawn nucleus now re-includes a cell excluded for "no nucleus" (data-integrity fix)
 
 **Motivation.** A dual code review (senior-dev + data-scientist lenses) surfaced a silent data-loss bug that is

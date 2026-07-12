@@ -121,13 +121,16 @@ MAX_FN_LINES = 3256        # LONGEST function anywhere in src/. As of 2026-07-10
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 421       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 422       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds
                            # one deliberate `self._state["nucleus_point_disp"] = None` in _resync_after_nuc_edit —
                            # the same point-cache null _toggle_cell_exclusion uses — so a re-included cell's Raman
-                           # dots repaint. Raised on purpose per this guard's own contract; NOT refactor bloat)
+                           # dots repaint. Raised on purpose per this guard's own contract; NOT refactor bloat;
+                           # 421→422 on 2026-07-11: the stale-fit FIX (task_48230369) clears the ROUTED AppState
+                           # field um_per_px via `self._state["um_per_px"] = None` (a routed key can't be popped),
+                           # so nothing reads a µm/px calibration from a deleted landmark fit. Also deliberate)
 
 
 def _src_modules():
