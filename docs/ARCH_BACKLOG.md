@@ -3,12 +3,17 @@
 Single source of truth for the architecture + hardening loop (see docs/RALPH_LOOP.md). The loop reads this
 first and updates it last. `[ ]` = todo, `[x]` = done, `🔒` = HUMAN-GATE (propose, don't auto-do).
 
-## COUNTERS
+## CONFIG (loop cadence knobs — tune these in a RETRO)
 ```
-iters_since_golden: 0
-iters_since_retro: 0
-iters_since_critique: 0
+golden_every: 10     # run the ~7-min GUI golden only after this many increments AND only if a
+                     # non-statically-proven GUI/structural change happened since the last golden
+retro_every: 8
+critique_every: 6    # counts only SUBSTANTIVE increments (persistence / stats / sampling / gating,
+                     # or >~150 changed lines); mechanical relocations & transparent routing don't count
 ```
+The per-iteration counters are **derived from the mode-tagged PROGRESS LOG**, not stored here: e.g.
+`iters_since_golden` = number of `[INCREMENT]` entries since the last `[GOLDEN]` entry. This removes the
+hand-maintained counter that could silently drift (a forgotten reset used to turn every turn into a RETRO).
 
 ## ORDERED TASKS (safest-first)
 
@@ -81,4 +86,8 @@ external/outward side effects • hardware-acceptance-dependent driver changes.
 _(empty)_
 
 ## PROGRESS LOG (newest first)
+Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRITIQUE]`, or `FAILED: <task> —
+<reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
+**every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
+
 _(empty — the loop appends here each iteration)_
