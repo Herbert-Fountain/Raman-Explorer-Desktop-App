@@ -56,6 +56,11 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 - [ ] A6 🔒 — Persistence-boundary capstone: add `AppState.to_persisted()`/`from_persisted()` + `PERSISTED_KEYS`
       + a guard test (key-set equality on the REAL AppState, mutation-proven), then WIRE it into
       `targeting_session` save/restore and delete the ad-hoc assembly. Do NOT wire until A1–A4 are routed.
+      Must also reconcile the A4b-3 file/context members (scan_path/point_list_path/band_results_npz/
+      sample_pts_cache) that are routed but not in to_dict. **RETRO(1) note: A6 is the FIRST increment where
+      to_dict drives the REAL save — it MUST run the GUI golden AND/OR a full targeting_session save→restore
+      integration test on a real AppState; do NOT defer the golden here.** (Routing itself is transparent, so
+      A1–A4 correctly deferred it — but A6 changes what actually gets written.)
 
 ### B. God-methods — a SEPARATE decomposition from the state bag, NOT YET STARTED (docs review issue: "biggest functions still big")
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
@@ -104,6 +109,16 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[RETRO]` (after 8 increments A1–A4b-3) — Loop is efficient + correct; no re-granulation, no CONFIG change.
+  **Increment size**: good — the A4b split into 1/2/3 (by member kind) beat one 14-member save-path commit;
+  A2a (1 line) was a genuine prereq (routed keys can't be popped), not churn. **Golden ratio**: 0 goldens / 8
+  increments — deferral logic working (all transparent non-GUI routing, fast-suite + isolated round-trip
+  covered). **Guards**: every routing guard mutation-proven RED→GREEN on the REAL AppState with DISTINCT
+  values (catches "routed to _extra, not the slice") — real, not green-theatre. **Cheap gate**: one
+  `pytest src -x` run, no double-run; suite stable (~1024, no flakes). **Critique**: iters_since_critique=5,
+  fires imminently — correct place to adversarially review the whole persisted-routing effort (no per-increment
+  workflow needed → efficiency design confirmed). **Action**: flagged A6 as the first non-deferrable golden
+  (it's where to_dict starts driving the real save). Ordering unchanged: finish Track A (A4c) → then Track B.
 - `[INCREMENT] A4b-3` — routed results/scan/caches (band_results_npz, measured_ids, scan_path,
   point_list_path, avg_cell_diam_px, sample_pts_cache) to AcquisitionState. **Substantive**. measured_ids
   (None|set) + avg_cell_diam_px → to_dict; the 3 path members + sample_pts_cache are routed but EXCLUDED from
