@@ -12,7 +12,12 @@ iters_since_critique: 0
 
 ## ORDERED TASKS (safest-first)
 
-### A. Finish the `_state` partition (docs/STATE_PARTITION_PLAN.md). Non-persisted half is DONE (phases 1a–4).
+### A. Finish the `_state` partition — the PERSISTED half (docs/STATE_PARTITION_PLAN.md). Non-persisted half is DONE (phases 1a–4).
+> ⚠ **CATASTROPHIC-RISK TRACK.** These are the persisted slices — landmarks, polygon gates, band/blank
+> acquisition bookkeeping, `subtract_background` — plus wiring the enforced persistence boundary (A6). Unlike
+> the drained non-persisted keys, EVERY item here touches the session save/load path: a wrong move can silently
+> **corrupt a saved research session**. Route each key transparently first (safe + testable); `subtract_background`
+> (A5) and the boundary wiring (A6) are 🔒 because they cross windows / replace the save assembly.
 - [ ] A1 — Route `scale_bar` + `layer_display` to DisplayState (fields already exist with to_dict/from_dict;
       verify route-safe: `.get`-read, no del/pop, dict-mutated-via-setdefault → default_factory). Medium: they
       have ~15 sites each and feed the save manifest, so confirm `_save_session` reads them through the mapping.
@@ -33,7 +38,10 @@ iters_since_critique: 0
       + a guard test (key-set equality on the REAL AppState, mutation-proven), then WIRE it into
       `targeting_session` save/restore and delete the ad-hoc assembly. Do NOT wire until A1–A4 are routed.
 
-### B. God-methods (docs review issue: "biggest functions still big")
+### B. God-methods — a SEPARATE decomposition from the state bag, NOT YET STARTED (docs review issue: "biggest functions still big")
+> Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
+> proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
+> are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
 - [ ] B1 — `targeting_window.open()` (~1,631 L): extract cohesive UI-build sections (segmentation-tuning
       panel, acquisition controls, landmark controls, …) into `TargetingWindow` builder methods, body-identity
       proved (promote section-local widgets to self at their creation site; the wave/extract tooling applies).

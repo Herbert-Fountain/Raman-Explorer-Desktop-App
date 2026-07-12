@@ -16,6 +16,22 @@ starts fresh and reads what you leave behind — never try to do the whole backl
 SINGLE SOURCE OF TRUTH: docs/ARCH_BACKLOG.md (ordered tasks, counters, human-gate list, progress log).
 Read it first; update it last.
 
+SCOPE — TWO INDEPENDENT TRACKS (both live in the backlog; do NOT conflate them):
+  TRACK A — the PERSISTED half of `_state`: landmarks, polygon gates, band/blank acquisition bookkeeping, and
+    subtract_background, PLUS wiring the enforced persistence boundary (to_persisted()/from_persisted()).
+    ⚠ CATASTROPHIC-RISK EDGE — this is where it lives: unlike the already-drained NON-persisted keys, EVERY
+    item here touches the session SAVE/LOAD path, so a wrong move can silently CORRUPT a saved research session
+    (overwrite live values with dataclass defaults on save, drop landmarks/gates, mis-persist a preprocessing
+    flag). The plan sub-phases these (backlog A1–A6): route each key TRANSPARENTLY first (the ad-hoc save reads
+    through the mapping, so routing alone is testable + reversible), but treat subtract_background (A5,
+    cross-window + drives the Raman build) and the persistence-boundary WIRING (A6, replacing the _save_session
+    assembly) as 🔒 HUMAN-GATE. This track is the reason the whole loop is deliberately conservative.
+  TRACK B — the GOD-METHODS: targeting_window.open() (~1,631 L) and napari_explorer.main() (~1,141 L). A
+    SEPARATE decomposition from the state bag, NOT YET STARTED (backlog B1–B3). Pure structural relocation
+    (builder-section → method/module) proved by body-identity + name-resolution; it does NOT touch persistence,
+    so it is lower-risk than Track A — but still ratchet MAX_FN_LINES down as each function shrinks, one
+    cohesive section per increment. Do not let Track B's safety tempt you into batching multiple sections.
+
 STEP 0 — ORIENT (cheap, every iteration)
   1. `git fetch`; confirm the working tree is CLEAN and you are on the working branch (not committing to a
      protected branch unless this repo already mirrors to it). If dirty or on an unexpected branch, STOP and
