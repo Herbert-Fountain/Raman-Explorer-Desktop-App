@@ -43,6 +43,68 @@ class ExploreWindow:
         # Singleton registry — was a main() local; nothing outside the builder referenced it.
         self._explore_windows = []
 
+    def _get_cmap(self, name):
+        import matplotlib
+        try:
+            return matplotlib.colormaps[name]          # mpl ≥ 3.5
+        except Exception:
+            import matplotlib.cm as _cm
+            return _cm.get_cmap(name)
+
+
+    def _limit_val(self, w):
+        t = w.text().strip()
+        try:
+            return int(t) if t else 0            # empty → 0 → no cap
+        except ValueError:
+            return 0
+
+
+    def _set_limit(self, w, n):
+        try:
+            n = int(n or 0)
+        except (TypeError, ValueError):
+            n = 0
+        w.blockSignals(True)
+        w.setText(str(n) if n > 0 else "")       # 0 → blank
+        w.blockSignals(False)
+
+
+    def _as_float(self, v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return float("nan")
+
+
+    def _reveal_path(self, p):
+        """Open the OS file browser at `p`'s folder, selecting the file if it
+        exists — so the freshly-exported point list is easy to find. Returns
+        the folder that was opened (or None)."""
+        import os as _osr, sys as _sysr, subprocess as _spr
+        try:
+            p = _osr.path.abspath(p)
+            folder = p if _osr.path.isdir(p) else _osr.path.dirname(p)
+            if _sysr.platform.startswith("win"):
+                if _osr.path.isfile(p):
+                    # explorer needs the odd `/select,"<path>"` form with the
+                    # path attached to the comma (no space) — the single-string
+                    # form is the reliable one. explorer returns a non-zero
+                    # exit code even on success, so we don't check it.
+                    _spr.Popen(f'explorer /select,"{_osr.path.normpath(p)}"')
+                else:
+                    _osr.startfile(folder)
+            elif _sysr.platform == "darwin":
+                _spr.Popen(["open", "-R", p] if _osr.path.exists(p)
+                           else ["open", folder])
+            else:
+                _spr.Popen(["xdg-open", folder])
+            return folder
+        except Exception as _e:
+            _logger.debug(f"[reveal] could not open output folder: {_e}")
+            return None
+
+
     def open(self):
         """Explore mode (standalone full-window panel): browse the targeted
         Raman data collected for the loaded session. Mirrors Setup's analysis
@@ -71,14 +133,6 @@ class ExploreWindow:
         )
         import pyqtgraph as _pg
         import numpy as _np
-
-        def _get_cmap(name):
-            import matplotlib
-            try:
-                return matplotlib.colormaps[name]          # mpl ≥ 3.5
-            except Exception:
-                import matplotlib.cm as _cm
-                return _cm.get_cmap(name)
 
         def _get_pg_cmap(name):
             try:
@@ -448,22 +502,6 @@ class ExploreWindow:
             le.setPlaceholderText("all"); le.setToolTip(tip)
             return le
 
-        def _limit_val(w):
-            t = w.text().strip()
-            try:
-                return int(t) if t else 0            # empty → 0 → no cap
-            except ValueError:
-                return 0
-
-        def _set_limit(w, n):
-            try:
-                n = int(n or 0)
-            except (TypeError, ValueError):
-                n = 0
-            w.blockSignals(True)
-            w.setText(str(n) if n > 0 else "")       # 0 → blank
-            w.blockSignals(False)
-
         def _gate_row(lbl, name_w, excl_w, tgt_w, limit_w):
             w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0)
             h.addWidget(QLabel(lbl)); h.addWidget(name_w)
@@ -660,7 +698,7 @@ class ExploreWindow:
                     if vmax <= vmin:
                         vmax = vmin + 1.0
                     _heat["vmin"], _heat["vmax"] = vmin, vmax
-                    cmap = _get_cmap(_heat["name"])
+                    cmap = self._get_cmap(_heat["name"])
                     for cid, v in zip(art["ids"], a):
                         ci = int(cid)
                         if 0 < ci <= maxL and _np.isfinite(v):
@@ -1125,12 +1163,6 @@ class ExploreWindow:
             _groups.clear(); _redraw_bf_fills(); _recompute_scatter()
 
         # ---- FL threshold gating (cell mode: BF + FL, no Raman) ------------
-        def _as_float(v):
-            try:
-                return float(v)
-            except (TypeError, ValueError):
-                return float("nan")
-
         def _fl_cid_to_name_expl():
             """``{cid: current display name}`` for FL channels, read from the bridged targeting
             state (widgets if present, else the persisted channel_names). Used on the MAIN thread
@@ -1222,11 +1254,11 @@ class ExploreWindow:
                 {"name": neg_name_w.text().strip() or "negative",
                  "exclude": neg_excl_w.isChecked(),
                  "target": neg_tgt_w.isChecked(),
-                 "limit": _limit_val(neg_limit_w)},    # 0 = export all
+                 "limit": self._limit_val(neg_limit_w)},    # 0 = export all
                 {"name": pos_name_w.text().strip() or "positive",
                  "exclude": pos_excl_w.isChecked(),
                  "target": pos_tgt_w.isChecked(),
-                 "limit": _limit_val(pos_limit_w)},
+                 "limit": self._limit_val(pos_limit_w)},
             ]}}
 
         def _apply_threshold(finalize=False):
@@ -1304,7 +1336,7 @@ class ExploreWindow:
                     _w.blockSignals(False)
                 for _w, _lim in ((neg_limit_w, groups[0].get("limit")),
                                  (pos_limit_w, groups[1].get("limit"))):
-                    _set_limit(_w, _lim)
+                    self._set_limit(_w, _lim)
             try:
                 return float(g["thresholds"][0])
             except (TypeError, ValueError, IndexError):
@@ -1414,9 +1446,9 @@ class ExploreWindow:
             _apply_explore_orient()      # match Targeting Setup's flip/rotate
 
             ids = _np.array([int(c["id"]) for c in cells], dtype=int)
-            xs = _np.array([_as_float(c.get("x")) for c in cells])
-            ys = _np.array([_as_float(c.get("y")) for c in cells])
-            area_px = _np.array([_as_float(c.get("area_px")) for c in cells])
+            xs = _np.array([self._as_float(c.get("x")) for c in cells])
+            ys = _np.array([self._as_float(c.get("y")) for c in cells])
+            area_px = _np.array([self._as_float(c.get("area_px")) for c in cells])
             umpp = st.get("um_per_px")
             if umpp:
                 art["area"] = area_px * float(umpp) ** 2
@@ -1433,7 +1465,7 @@ class ExploreWindow:
             art["fl"], art["fl_cid"] = {}, {}
             for _cid in _cids:
                 _nm = _uniq[_cid]
-                art["fl"][_nm] = _np.array([_as_float((c.get("fl") or {}).get(_cid))
+                art["fl"][_nm] = _np.array([self._as_float((c.get("fl") or {}).get(_cid))
                                             for c in cells])
                 art["fl_cid"][_nm] = _cid
             art["ids"] = ids; art["xs"] = xs; art["ys"] = ys
@@ -1550,33 +1582,6 @@ class ExploreWindow:
                 lbl_export.setText("No group marked 'target' — would export all "
                                    f"{len(cells)} gated-in cell(s) to one list.")
 
-        def _reveal_path(p):
-            """Open the OS file browser at `p`'s folder, selecting the file if it
-            exists — so the freshly-exported point list is easy to find. Returns
-            the folder that was opened (or None)."""
-            import os as _osr, sys as _sysr, subprocess as _spr
-            try:
-                p = _osr.path.abspath(p)
-                folder = p if _osr.path.isdir(p) else _osr.path.dirname(p)
-                if _sysr.platform.startswith("win"):
-                    if _osr.path.isfile(p):
-                        # explorer needs the odd `/select,"<path>"` form with the
-                        # path attached to the comma (no space) — the single-string
-                        # form is the reliable one. explorer returns a non-zero
-                        # exit code even on success, so we don't check it.
-                        _spr.Popen(f'explorer /select,"{_osr.path.normpath(p)}"')
-                    else:
-                        _osr.startfile(folder)
-                elif _sysr.platform == "darwin":
-                    _spr.Popen(["open", "-R", p] if _osr.path.exists(p)
-                               else ["open", folder])
-                else:
-                    _spr.Popen(["xdg-open", folder])
-                return folder
-            except Exception as _e:
-                _logger.debug(f"[reveal] could not open output folder: {_e}")
-                return None
-
         def _on_export_targets():
             try:
                 msg = _targeting_bridge.export_targets()
@@ -1590,7 +1595,7 @@ class ExploreWindow:
             if not msg.startswith("ERROR"):
                 _p = (_targeting_bridge.state or {}).get("point_list_path")
                 if _p:
-                    _folder = _reveal_path(_p)
+                    _folder = self._reveal_path(_p)
                     if _folder:
                         msg = msg + f"\nSaved in {_folder} (opened)."
             lbl_status.setText(msg)
@@ -1884,7 +1889,7 @@ class ExploreWindow:
                     _ch_fl = sorted({_k for _fl in _fl_by_id.values() for _k in _fl})
                     if _ch_fl:
                         fl = {_ch: _np.array(
-                            [_as_float(_fl_by_id.get(int(_id), {}).get(_ch))
+                            [self._as_float(_fl_by_id.get(int(_id), {}).get(_ch))
                              for _id in out["ids"]]) for _ch in _ch_fl}
                     else:
                         fl = {}
