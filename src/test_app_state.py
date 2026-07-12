@@ -433,3 +433,37 @@ def test_appstate_routes_acquisition_runtime_members_both_ways():
         assert k not in s._extra                         # routed, not the untyped _extra bag
     s.acquisition._blank_diag = "3 blanks"               # typed-write -> dict-read
     assert s["_blank_diag"] == "3 blanks" and s.get("_blank_diag") == "3 blanks"
+
+
+def test_acquisition_to_dict_excludes_runtime_and_round_trips_blanks():
+    # A4b-1: to_dict serializes ONLY the persisted members (blank bookkeeping so far); the A4a runtime members
+    # must never appear, and from_dict restores the persisted values in the JSON-friendly shape.
+    a = app_state.AcquisitionState()
+    a.band_plan = {"bands": [1]}; a._cov_args = ("x",)   # runtime — must be excluded from to_dict
+    a.blank_ids = [7, 8]; a.blank_seq = 9; a.blank_px = [(1.0, 2.0), (3.0, 4.0)]
+    d = a.to_dict()
+    assert set(d) == {"blank_ids", "blank_seq", "blank_px"}   # runtime members excluded
+    assert d["blank_px"] == [[1.0, 2.0], [3.0, 4.0]]          # tuples coerced to JSON-friendly [x, y] lists
+    back = app_state.AcquisitionState.from_dict(d)
+    assert back.blank_ids == [7, 8] and back.blank_seq == 9
+    assert back.blank_px == [[1.0, 2.0], [3.0, 4.0]]
+    assert back.band_plan is None and back._cov_args is None  # runtime not restored
+    assert app_state.AcquisitionState.from_dict(None).blank_ids == []
+
+
+def test_appstate_routes_blank_members_to_acquisition_and_round_trips():
+    # A4b-1: the persisted blank bookkeeping routes to AcquisitionState and survives to_dict/from_dict into a
+    # FRESH state. blank_seq honors its non-None 0 default (read across the app as .get("blank_seq", 0)).
+    s = app_state.AppState()
+    assert s["blank_seq"] == 0                               # non-None default before any write
+    s["blank_px"] = [(1.0, 2.0), (3.0, 4.0)]
+    s["blank_ids"] = [7, 8]
+    s["blank_seq"] = 9
+    assert s.acquisition.blank_px == [(1.0, 2.0), (3.0, 4.0)]   # reached the typed slice...
+    assert s.acquisition.blank_ids == [7, 8] and s.acquisition.blank_seq == 9
+    for k in ("blank_ids", "blank_seq", "blank_px"):
+        assert k not in s._extra                             # ...not the _extra bag
+    reloaded = app_state.AppState()
+    reloaded.acquisition = app_state.AcquisitionState.from_dict(s.acquisition.to_dict())
+    assert reloaded["blank_ids"] == [7, 8] and reloaded["blank_seq"] == 9
+    assert reloaded["blank_px"] == [[1.0, 2.0], [3.0, 4.0]]  # restored JSON-friendly (lists)

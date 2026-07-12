@@ -316,20 +316,44 @@ class GatingState:
 
 @dataclass
 class AcquisitionState:
-    """Band/blank acquisition bookkeeping. Built in two steps: A4a adds the RUNTIME members below
-    (recomputable caches + in-flight signatures — this slice has NO ``to_dict`` yet, so they are
-    structurally unpersistable); A4b adds the PERSISTED members and a ``to_dict`` that lists ONLY those.
+    """Band/blank acquisition bookkeeping. Built in stages: A4a routes the RUNTIME members (recomputable
+    caches + in-flight signatures — never in ``to_dict``, so structurally unpersistable); A4b routes the
+    PERSISTED members and grows a ``to_dict`` listing ONLY those (A4b-1 = blank bookkeeping so far).
 
-    ``band_results_gen`` is a monotonically-increasing cache-generation counter, read across the app as
-    ``_state.get("band_results_gen", 0)`` — hence its ``0`` default (not ``None``), so a fresh state reads
-    ``0`` exactly as the absent key used to. The other runtime members default to ``None``.
+    ``band_results_gen`` and ``blank_seq`` are counters read across the app as ``_state.get(k, 0)`` — hence
+    their ``0`` defaults (not ``None``), so a fresh state reads ``0`` exactly as the absent key used to. The
+    other runtime members default to ``None``; the persisted collections default to empty.
     """
+    # --- runtime (A4a): recomputable caches + in-flight signatures; NEVER in to_dict ---
     band_plan: object = None
     band_results_gen: int = 0
     _band_plan_sig: object = None
     _blank_diag: object = None
     acquired_points_disp: object = None
     _cov_args: object = None
+    # --- persisted (A4b): serialized via to_dict. A4b-1 = blank bookkeeping; A4b-2/3 add the rest ---
+    blank_ids: list = field(default_factory=list)
+    blank_seq: int = 0
+    blank_px: list = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        # PERSISTED members only — the runtime members above are recomputable and never serialized. Grown
+        # across A4b-1/2/3; shapes match the ad-hoc save (JSON-friendly) so the A6 boundary wiring is a clean
+        # swap: blank_px -> list of [x, y] float pairs, blank_ids -> ints, blank_seq -> int.
+        return {
+            "blank_ids": [int(v) for v in self.blank_ids],
+            "blank_seq": int(self.blank_seq),
+            "blank_px": [[float(x), float(y)] for x, y in self.blank_px],
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "AcquisitionState":
+        d = d or {}
+        return cls(
+            blank_ids=[int(v) for v in (d.get("blank_ids") or [])],
+            blank_seq=int(d.get("blank_seq") or 0),
+            blank_px=[[float(x), float(y)] for x, y in (d.get("blank_px") or [])],
+        )
 
 
 @dataclass
@@ -418,7 +442,11 @@ class AppState(MutableMapping):
         # these are structurally unpersistable; A4b adds the persisted members + a to_dict listing only those.
         **{k: "acquisition" for k in (
             "band_plan", "band_results_gen", "_band_plan_sig", "_blank_diag",
-            "acquired_points_disp", "_cov_args")},
+            "acquired_points_disp", "_cov_args",
+            # A4b-1 PERSISTED blank bookkeeping. Route-safe: reads are _state.get(k) or [] / .get("blank_seq",
+            # 0); writes are _state[k]= or setdefault-append; no del/pop. Save reads via .get and the explore
+            # window reads blank_px cross-window via the shared bridge AppState — both transparent.
+            "blank_ids", "blank_seq", "blank_px")},
     }
 
     @classmethod

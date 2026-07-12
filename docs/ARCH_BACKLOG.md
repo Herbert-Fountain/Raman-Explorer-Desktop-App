@@ -36,10 +36,16 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 - [x] A4a — New `AcquisitionState`: routed the 6 RUNTIME members (band_plan, band_results_gen, _band_plan_sig,
       _blank_diag, acquired_points_disp, _cov_args). NO to_dict → structurally unpersistable. `band_results_gen`
       defaults to 0 (read as `.get(..., 0)`); the rest default None.
-- [ ] A4b — Route the PERSISTED `AcquisitionState` members (blank_ids/seq/px, bands_exported/collected,
-      band_npts/timestamps/audit, band_results_npz, measured_ids, scan_path, point_list_path, avg_cell_diam_px,
-      sample_pts_cache — reset via set-None not pop) + add a `to_dict` listing ONLY these. Distinct-value
-      save→load round-trip guard per persisted key; check each site for pop/del (convert to set-None first).
+- [ ] A4b — Route the PERSISTED `AcquisitionState` members + a `to_dict` listing ONLY these (split by group;
+      each: verify no pop/del, add distinct-value round-trip guard, extend to_dict). Several are read
+      cross-window by explore via the bridge — transparent (shared AppState), verify per key.
+  - [x] A4b-1 — blank bookkeeping: `blank_ids`, `blank_seq` (default 0), `blank_px`. to_dict/from_dict
+        JSON-friendly (matches the ad-hoc save: blank_px → [[x,y] floats], ids → ints). Round-trip guard.
+  - [ ] A4b-2 — band lifecycle: `bands_exported`, `bands_collected`, `band_npts`, `band_timestamps`,
+        `band_audit` (check each for pop/del → set-None first; extend to_dict; round-trip guard).
+  - [ ] A4b-3 — results/scan/caches: `band_results_npz`, `measured_ids`, `scan_path`, `point_list_path`,
+        `avg_cell_diam_px`, `sample_pts_cache` (measured_ids is a set → serialize as sorted list; verify the
+        cross-window explore reads; extend to_dict; round-trip guard).
 - [ ] A4c — Reconcile bf_overview_ds/stitch (plain-dict absence tests) into ImageState + fl_base_levels into
       FLState.
 - [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
@@ -95,6 +101,11 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4b-1` — routed the persisted blank bookkeeping (blank_ids, blank_seq, blank_px) to
+  AcquisitionState + added to_dict/from_dict (JSON-friendly, matches the ad-hoc save). **Substantive** (new
+  persisted to_dict members). Route-safe (all reads `.get`, no del/pop; explore reads blank_px cross-window
+  via the shared bridge AppState → transparent). blank_seq default 0. Round-trip guard mutation-proven
+  RED→GREEN. Fast suite 1021 passed / 11 skipped. Golden deferred. (A4b split into A4b-1/2/3.)
 - `[INCREMENT] A4a` — new `AcquisitionState` slice; routed the 6 RUNTIME members (band_plan,
   band_results_gen, _band_plan_sig, _blank_diag, acquired_points_disp, _cov_args). **Non-substantive** (runtime
   routing, no to_dict). band_results_gen field default 0 (matches `.get(..., 0)`); rest None. Route-safe (all
