@@ -768,6 +768,532 @@ class ExploreWindow:
             self._scat_top.setData([], [])
 
 
+    def _on_spin_changed(self, _=None):
+        if self._sync["on"]:
+            return
+        self._apply_spins_to_regions()
+        self._recompute_scatter()
+        if self._heat["on"]:
+            self._redraw_bf_fills()       # Band A changed → recolor the heatmap
+
+
+    def _region_finished(self, *_a):
+        self._band_timer.stop()
+        self._recompute_scatter()
+        if self._heat["on"]:
+            self._redraw_bf_fills()       # heavy gigapixel redraw only on release
+
+
+    def _select_cell(self, cid):
+        import numpy as _np
+        import pyqtgraph as _pg
+        if self._art["ids"] is None:
+            return
+        idx = _np.where(self._art["ids"] == cid)[0]
+        if idx.size == 0:
+            return
+        i = int(idx[0])
+        self._gated.clear()                 # single-click selection overrides a gate
+        self._sel["cid"] = int(cid)
+        self._clear_pt_overlay()            # clear any previous per-point overlay
+        if self._art.get("spectra") is not None:
+            self._spec_curve.setData(self._art["wn"], self._art["spectra"][i])
+            # Overlay this cell's individual point spectra (banded data only):
+            # faint coloured curves behind the bold per-cell mean, so within-cell
+            # heterogeneity is visible at a glance.
+            _ps = (self._art.get("point_spectra") or {}).get(int(cid))
+            if _ps and self._art.get("wn") is not None:
+                _pal = [(31, 119, 180), (255, 127, 14), (44, 160, 44),
+                        (214, 39, 40), (148, 103, 189), (140, 86, 75),
+                        (227, 119, 194), (127, 127, 127), (188, 189, 34),
+                        (23, 190, 207)]
+                for _k, _sub in enumerate(sorted(_ps)):
+                    _cv = self._spec_plot.plot(
+                        self._art["wn"], _ps[_sub],
+                        pen=_pg.mkPen(_pal[_k % len(_pal)] + (110,), width=1))
+                    self._pt_curves.append(_cv)
+        else:
+            self._spec_curve.setData([], []); self._clear_pt_overlay()    # cell mode: no Raman spectrum
+        self._set_selection_outline({int(cid)})
+        self._recompute_scatter()           # recolors the selected dot cyan
+
+
+    def _highlight_gated(self):
+        self._set_selection_outline(self._gated if self._gated else set())
+        self._recompute_scatter()           # gated dots → cyan via brushes
+
+
+    def _clear_selection(self):
+        self._gated.clear(); self._sel["cid"] = None
+        self._set_selection_outline(set())
+        self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._recompute_scatter()           # reset dot colors
+
+
+    def _set_group(self, name):
+        name = (name or "").strip()
+        if not name:
+            self._lbl_status.setText("Type a group name first."); return
+        if not self._gated:
+            self._lbl_status.setText("Gate some cells, then name the group."); return
+        for cid in self._gated:
+            self._groups[int(cid)] = name
+        self._redraw_bf_fills(); self._recompute_scatter()
+        _msg = f"Assigned {len(self._gated)} cells to group '{name}'."
+        _fls = self._group_fl_summary()          # exploratory Live/Dead per group
+        if _fls:
+            _msg += "  " + _fls
+        self._lbl_status.setText(_msg)
+        self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _reset_groups(self):
+        self._groups.clear(); self._redraw_bf_fills(); self._recompute_scatter()
+
+
+    def _write_fl_gate_config(self, t=None):
+        """Persist the slider into the SAME gate config the Run pipeline
+        reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
+        if self._axis_state["y"] != "fluor":
+            return
+        _cid = self._current_fl_cid()
+        if not _cid:
+            return
+        if t is None:
+            t = float(self._thr_line.value())
+        st = self._targeting_bridge.state or {}
+        fl_state = st.get("fl")
+        if not isinstance(fl_state, dict):
+            fl_state = {}
+            st["fl"] = fl_state
+        # Single-stain workflow: keep exactly ONE active FL gate, so merely
+        # browsing the channel dropdown can't leave stale per-channel gates
+        # that the Run pipeline would all apply. (Revisit for multi-channel.)
+        # Keyed by the STABLE channel id (cid) so a rename never orphans it.
+        fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
+            {"name": self._neg_name_w.text().strip() or "negative",
+             "exclude": self._neg_excl_w.isChecked(),
+             "target": self._neg_tgt_w.isChecked(),
+             "limit": self._limit_val(self._neg_limit_w)},    # 0 = export all
+            {"name": self._pos_name_w.text().strip() or "positive",
+             "exclude": self._pos_excl_w.isChecked(),
+             "target": self._pos_tgt_w.isChecked(),
+             "limit": self._limit_val(self._pos_limit_w)},
+        ]}}
+
+
+    def _load_gate_into_ui(self):
+        """Restore the threshold line value + the group name/exclude/target
+        widgets for the current channel from the saved gate config, so a user's
+        gate is remembered across rebuilds / tab switches / session reloads.
+        Returns the saved threshold, or None if there is no saved gate."""
+        _cid = self._current_fl_cid()
+        if not _cid:
+            return None
+        st = self._targeting_bridge.state or {}
+        g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
+        if not g or not g.get("thresholds"):
+            return None
+        groups = g.get("groups") or []
+        if len(groups) >= 2:
+            for _w, _txt in ((self._neg_name_w, groups[0].get("name", "negative")),
+                             (self._pos_name_w, groups[1].get("name", "positive"))):
+                _w.blockSignals(True); _w.setText(_txt); _w.blockSignals(False)
+            for _w, _v in ((self._neg_excl_w, groups[0].get("exclude")),
+                           (self._neg_tgt_w, groups[0].get("target")),
+                           (self._pos_excl_w, groups[1].get("exclude")),
+                           (self._pos_tgt_w, groups[1].get("target"))):
+                _w.blockSignals(True); _w.setChecked(bool(_v))
+                _w.blockSignals(False)
+            for _w, _lim in ((self._neg_limit_w, groups[0].get("limit")),
+                             (self._pos_limit_w, groups[1].get("limit"))):
+                self._set_limit(_w, _lim)
+        try:
+            return float(g["thresholds"][0])
+        except (TypeError, ValueError, IndexError):
+            return None
+
+
+    def _set_mode_raman(self):
+        # Default to the two-band scatter only when ENTERING Raman mode; on a
+        # refresh that is already in Raman mode (e.g. more spectra just loaded),
+        # keep whatever axis the user chose — including Y = Fluorescence for
+        # live/dead — so new data never resets their view.
+        if self._view_mode.get("mode") != "raman":
+            self._axis_state["x"] = "band_a"; self._axis_state["y"] = "band_b"
+        self._view_mode["mode"] = "raman"
+        self._art["fl"] = {}; self._art["fl_cid"] = {}; self._sync_fl_combo([])  # stale FL must not leak into Raman
+        self._hdr.setText("Explore — targeted Raman")
+        self._scat_lbl.setText("Two-Band Scatter")
+        # Raman data present → the spectral viewer is available. Show its toggle;
+        # the plot itself follows the toggle (default ON → open by default).
+        self._chk_show_spec.setVisible(True)
+        _sv = self._chk_show_spec.isChecked()
+        self._spec_lbl.setVisible(_sv); self._spec_plot.setVisible(_sv)
+        for w in (self._bands_box, self._btn_heatmap, self._cmap_combo,
+                  self._row_gate, self._row_grp, self._row_grp2):
+            w.setVisible(True)
+        self._fl_box.setVisible(False)
+        self._thr_line.setVisible(False)
+
+
+    def _set_mode_cells(self):
+        self._view_mode["mode"] = "cells"
+        self._hdr.setText("Explore — cells (BF + FL, no Raman yet)")
+        self._scat_lbl.setText("Cell dot plot  (area × fluorescence)")
+        self._chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
+        for w in (self._spec_lbl, self._spec_plot, self._bands_box, self._btn_heatmap, self._cmap_combo,
+                  self._row_gate, self._row_grp, self._row_grp2):
+            w.setVisible(False)
+        self._fl_box.setVisible(True)
+
+
+    def _on_bf_click(self, ev):
+        if self._art["ids"] is None:
+            return
+        labels = (self._targeting_bridge.state or {}).get("labels")
+        if labels is None:
+            return
+        p = self._bf_plot.getViewBox().mapSceneToView(ev.scenePos())
+        x = int(round(p.x())); y = int(round(p.y()))
+        H, W = labels.shape[0], labels.shape[1]
+        if 0 <= y < H and 0 <= x < W:
+            cid = int(labels[y, x])
+            if cid > 0 and cid in {int(c) for c in self._art["ids"]}:
+                self._select_cell(cid)
+        ev.accept()
+
+    def _on_pt_clicked(self, _item, pts):
+        if self._gate["mode"] == "drawing":
+            return
+        if len(pts):
+            d = pts[0].data()
+            if d is not None:
+                self._select_cell(int(d))
+
+    def _apply_gate(self):
+        import numpy as _np
+        roi = self._gate["roi"]
+        if roi is None or self._art["ids"] is None or self._art["ids"].size == 0:
+            return
+        # Gate against whatever the axes currently show; no gating over a
+        # histogram (Cell Count) or an unavailable metric.
+        if self._axis_state["x"] == "cell_count" or self._axis_state["y"] == "cell_count":
+            return
+        _, xv = self._axis_values(self._axis_state["x"])
+        _, yv = self._axis_values(self._axis_state["y"])
+        if xv is None or yv is None:
+            return
+        handles = roi.getHandles()
+        if len(handles) < 3:
+            return
+        rp = roi.pos()
+        verts = _np.array([(h.pos().x() + rp.x(), h.pos().y() + rp.y())
+                           for h in handles])
+        import gating as _gating
+        self._gated.clear()
+        self._gated.update(_gating.select_in_polygon(verts, xv, yv, self._art["ids"]))
+        self._sel["cid"] = None
+        self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._highlight_gated()
+        self._lbl_status.setText(f"Gate: {len(self._gated)} cells selected.")
+        self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _apply_threshold(self, finalize=False):
+        """Split cells by the draggable line: > line = positive (gated red).
+        During a drag only the dots recolor (cheap); the BF membrane outline
+        (an expensive full-image trace) catches up when the drag finishes."""
+        if not self._thr_line.isVisible() or self._art.get("ids") is None:
+            return
+        _, yv = self._axis_values(self._axis_state["y"])
+        if yv is None:
+            return
+        t = float(self._thr_line.value())
+        if self._fl_log_y():                              # line is in log10 units
+            t = 10.0 ** t
+        import gating as _gating
+        positive_ids, negative_ids, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
+        self._gated.clear()
+        self._gated.update(positive_ids)
+        self._sel["cid"] = None
+        self._recompute_scatter()                     # recolor dots (cheap)
+        self._fl_count_lbl.setText(
+            f"{nneg} {self._neg_name_w.text().strip() or 'negative'}  /  "
+            f"{npos} {self._pos_name_w.text().strip() or 'positive'}   "
+            f"(line = {t:.1f})")
+        if finalize:                             # expensive BF recolor
+            # Persist the gate config + refresh the export summary only on RELEASE.
+            # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
+            # for no visible benefit — only the final threshold matters.
+            self._write_fl_gate_config(t)
+            self._refresh_export_summary()
+            self._set_selection_outline(set())        # clear any single-cell outline
+            # Persist the split as named groups so the BF fills / group tools
+            # reflect the neg/pos names the user typed. Only finite-FL cells are
+            # labelled; non-finite FL cells are left ungrouped.
+            _neg = (self._neg_name_w.text().strip() or "negative")
+            _pos = (self._pos_name_w.text().strip() or "positive")
+            self._groups.clear()
+            for c in negative_ids:               # finite FL, at/below the line
+                self._groups[int(c)] = _neg
+            for c in positive_ids:               # above the line
+                self._groups[int(c)] = _pos
+            self._redraw_bf_fills()                   # positives → red fill on BF
+            # The '% stained' in the group summary is computed against this
+            # threshold, so refresh it when the threshold is moved (else it goes
+            # stale). Only when Raman groups exist; _write_fl_gate_config above
+            # already saved the new threshold that _group_fl_summary reads.
+            if self._groups:
+                _fls = self._group_fl_summary()
+                if _fls:
+                    self._lbl_status.setText("Stain threshold → " + _fls)
+                    self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _set_external_selection(self, ids):
+        """Select the given cell ids from another tab (Results). Mirrors a
+        gate selection so the cells show red on the BF outline + the scatter
+        top layer; passing an empty set clears the selection."""
+        self._gated.clear()
+        self._gated.update(int(c) for c in ids)
+        self._sel["cid"] = None
+        self._highlight_gated()
+
+    def _finish_gate(self):
+        import pyqtgraph as _pg
+        verts = list(self._gate["verts"])
+        for k in ("line", "dots"):
+            if self._gate[k] is not None:
+                self._scat_plot.removeItem(self._gate[k]); self._gate[k] = None
+        self._gate["mode"] = "idle"
+        if len(verts) < 3:
+            self._lbl_status.setText("Gate needs at least 3 points."); return
+        roi = _pg.PolyLineROI([list(v) for v in verts], closed=True,
+                              pen=_pg.mkPen('orange', width=2))
+        self._scat_plot.addItem(roi)
+        self._gate["roi"] = roi
+        roi.sigRegionChanged.connect(self._apply_gate)
+        self._apply_gate()
+
+
+    def _position_threshold(self):
+        """Place the line at the user's saved gate threshold if one exists for
+        this channel, else at the median FL value; then apply once (full). This
+        is what makes a set gate persist across rebuilds and tab switches."""
+        import numpy as _np
+        if self._axis_state["y"] != "fluor":
+            self._thr_line.setVisible(False); return
+        _, yv = self._axis_values("fluor")
+        if yv is None:
+            self._thr_line.setVisible(False); return
+        saved = self._load_gate_into_ui()
+        if saved is not None:
+            _tval = float(saved)
+        else:
+            finite = _np.asarray(yv, dtype=float)
+            finite = finite[_np.isfinite(finite)]
+            _tval = float(_np.median(finite)) if finite.size else None
+        if _tval is not None:
+            # The line lives in the axis's coordinates — log10 when the FL
+            # axis is logged, linear otherwise.
+            self._thr_line.setValue(_np.log10(_tval)
+                               if (self._fl_log_y() and _tval > 0) else _tval)
+        self._thr_line.setVisible(True)
+        self._apply_threshold(finalize=True)
+
+
+    def _set_axis(self, which, key):
+        self._axis_state[which] = key
+        # Axis units changed → an existing gate / selection no longer maps.
+        self._clear_gate(); self._gated.clear(); self._sel["cid"] = None
+        self._set_selection_outline(set()); self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._recompute_scatter()
+        # Update the threshold gate FIRST so a leftover line (from the previous
+        # axes, e.g. still sitting at a large FL value) can't pollute the view
+        # fit below. The line only applies when Y is fluorescence.
+        if self._axis_state["y"] == "fluor" and self._art.get("fl"):
+            self._position_threshold()
+        else:
+            self._thr_line.setVisible(False)
+        # Then refit: the metric / orientation changed, so the previous view
+        # range no longer fits (a scatter's large area range vs a histogram's
+        # small count range). One-shot so it won't fight later threshold drags.
+        self._fit_view_to_axes()
+
+
+    def _build_cells(self):
+        """Build the Explore dot plot from segmentation + FL only (no scan):
+        per-cell area + fluorescence, gated by the sliding threshold line."""
+        import numpy as _np
+        import raman_dataset as _rds
+        st = self._targeting_bridge.state or {}
+        bf = st.get("bf_img"); labels = st.get("labels")
+        cells = [c for c in (st.get("mosaic_cells") or [])
+                 if not c.get("excluded")]
+        # The dot plot needs only per-cell data (id / area / FL from
+        # mosaic_cells). The label MASK is OPTIONAL here — it is used only to
+        # shade cells on the BF image; _redraw_bf_fills / _set_selection_outline
+        # already no-op without it. A session saved without labels.npz must
+        # still be gateable.
+        if bf is None or not cells:
+            self._lbl_status.setText("Load a brightfield + segment cells in "
+                               "Targeting Setup first.")
+            self._lbl_status.setStyleSheet("color: #b00;")
+            return
+        # Reconstruct a label mask from the cell outlines if the session has
+        # none, so the BF gate overlay works (and a re-save includes it). Done
+        # once; a real segmentation mask always takes precedence.
+        if labels is None:
+            try:
+                import fl_channels as _flc_e
+                labels = _flc_e.outlines_to_labels(cells, bf.shape[:2])
+                st["labels"] = labels
+                _logger.info("[Explore] reconstructed cell mask from outlines for "
+                      "the BF overlay.")
+            except Exception as _re:
+                _logger.debug(f"[Explore] mask reconstruction skipped: {_re}")
+        from qtpy.QtCore import QRectF as _QRectF
+        H, W = int(bf.shape[0]), int(bf.shape[1])
+        _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+        _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
+        _lv = (self._targeting_bridge.state or {}).get("bf_base_levels")
+        if _lv:
+            lo, hi = float(_lv[0]), float(_lv[1])
+        else:
+            lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
+            if hi <= lo:
+                hi = lo + 1.0
+        self._ex_bf.setOpts(autoDownsample=False)
+        self._ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
+        if _ds > 1:
+            self._ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+        self._bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+        self._apply_explore_orient()      # match Targeting Setup's flip/rotate
+
+        ids = _np.array([int(c["id"]) for c in cells], dtype=int)
+        xs = _np.array([self._as_float(c.get("x")) for c in cells])
+        ys = _np.array([self._as_float(c.get("y")) for c in cells])
+        area_px = _np.array([self._as_float(c.get("area_px")) for c in cells])
+        umpp = st.get("um_per_px")
+        if umpp:
+            self._art["area"] = area_px * float(umpp) ** 2
+            self._art["area_label"] = "Cell Area (µm²)"
+        else:
+            self._art["area"] = area_px
+            self._art["area_label"] = "Cell Area (px²)"
+        # c["fl"] is keyed by the stable channel id (cid); translate to a NAME-keyed
+        # art["fl"] for display and keep art["fl_cid"] = {name: cid} for id-exact gating.
+        _c2n = self._fl_cid_to_name_expl()
+        _cids = sorted({k for c in cells for k in (c.get("fl") or {})})
+        import fl_channels as _flc_u
+        _uniq = _flc_u.unique_channel_names(_cids, _c2n)   # unique display keys: no channel dropped
+        self._art["fl"], self._art["fl_cid"] = {}, {}
+        for _cid in _cids:
+            _nm = _uniq[_cid]
+            self._art["fl"][_nm] = _np.array([self._as_float((c.get("fl") or {}).get(_cid))
+                                        for c in cells])
+            self._art["fl_cid"][_nm] = _cid
+        self._art["ids"] = ids; self._art["xs"] = xs; self._art["ys"] = ys
+        self._art["spectra"] = None; self._art["wn"] = None
+        # Content-hash token (each cell's id + FL readouts) so a cell swap / re-exclude /
+        # readout recompute all re-trigger a rebuild; _maybe_autobuild derives the SAME token
+        # from the SAME non-excluded mosaic_cells list.
+        self._art["built_from"] = _flc_u.cells_content_token(cells)
+        self._art["point_spectra"] = None; self._art["gate_group"] = None   # no per-point here
+        # INTEGRITY CHOKE-POINT (roadmap P0). The ids and every FL column above are built by
+        # iterating the SAME `cells` list, so row i describes the same cell in both — by
+        # construction. `validate_or_raise` enforces what it CAN cheaply enforce: that every FL
+        # column has one value per cell (length == n_obs) and that fl / fl_cid share a key set. It
+        # does NOT detect a same-length REORDERING of a column — that has the right length and keys
+        # (see test_validate_does_NOT_catch_a_reordered_fl_channel); catching it would need
+        # id-keyed FL storage, i.e. the AnnData/obs migration. So this raises on a truncated,
+        # extra, or mis-keyed FL column — an edit that filters one list and not the other — not on
+        # a permutation, which cannot arise while both are built from one `cells` list.
+        # As in the Raman+FL join, a failure is surfaced as a red "refuse + explain" status rather
+        # than escaping to _build_cells' callers as an uncaught traceback.
+        try:
+            self._art.validate_or_raise("explore_window: BF+FL cell build")
+        except _rds.DataModelError as _dme:
+            self._lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
+            self._lbl_status.setStyleSheet("color: #b00;")
+            return
+        self._sync_fl_combo(list(self._art["fl"].keys()))
+        self._axis_state["x"] = "cell_area"
+        self._axis_state["y"] = "fluor"
+        self._sel["cid"] = None
+        self._groups.clear(); self._gated.clear(); self._clear_gate()
+        self._set_mode_cells()
+        self._set_selection_outline(set())
+        _exb = (st.get("blank_px") or [])   # show last/restored blank spots
+        self._ex_blanks.setData([x for x, y in _exb], [y for x, y in _exb])
+        self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._redraw_bf_fills()
+        self._recompute_scatter()
+        if not _cids:                            # no FL channels/readouts on any cell (see above)
+            self._thr_line.setVisible(False)
+            self._lbl_status.setText("No FL readouts yet — in Targeting Setup load "
+                               "an FL tiff and click 'Compute per-cell "
+                               "readouts', then return here.")
+            self._lbl_status.setStyleSheet("color: #b00;")
+        else:
+            self._position_threshold()
+            _note = ("" if labels is not None else "  (cell shading on the "
+                     "image needs the segmentation mask; re-save the session "
+                     "after segmenting to include it)")
+            self._lbl_status.setText(f"{ids.size} cells — drag the orange line to "
+                               "split negative / positive, then Run pipeline "
+                               f"in Targeting Setup to export.{_note}")
+            self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _on_log_fl_toggled(self, _=None):
+        # Redraw (sets log mode + re-bins), reposition the gate line into the
+        # new (log/linear) coordinates, then refit the view.
+        self._recompute_scatter()
+        if self._axis_state["y"] == "fluor" and self._art.get("fl"):
+            self._position_threshold()
+        self._fit_view_to_axes()
+
+    def _show_axis_menu(self, which):
+        from qtpy.QtWidgets import QMenu
+        from qtpy.QtGui import QCursor
+        menu = QMenu()
+        # Force an OPAQUE background; the default themed menu is slightly
+        # translucent, so the rotated axis label behind it bled through the
+        # top items and garbled their text.
+        menu.setStyleSheet(
+            "QMenu { background-color: #3c3c3c; color: #f0f0f0;"
+            " border: 1px solid #6a6a6a; }"
+            "QMenu::item { padding: 4px 22px; }"
+            "QMenu::item:selected { background-color: #5a5a5a; }")
+        for key, label in self._AXIS_MENU:
+            act = menu.addAction(label)
+            act.triggered.connect(
+                lambda _checked=False, k=key, w=which: self._set_axis(w, k))
+        menu.exec_(QCursor.pos())
+
+
+    def _on_scene_click(self, ev):
+        # Right-click an axis title → metric picker for that axis.
+        from qtpy.QtCore import Qt
+        if ev.button() == Qt.MouseButton.RightButton and not ev.double():
+            sp = ev.scenePos()
+            if self._scat_plot.getAxis("bottom").label.sceneBoundingRect().contains(sp):
+                self._show_axis_menu("x"); ev.accept(); return
+            if self._scat_plot.getAxis("left").label.sceneBoundingRect().contains(sp):
+                self._show_axis_menu("y"); ev.accept(); return
+        if self._gate["mode"] != "drawing":
+            return
+        p = self._scat_plot.getViewBox().mapSceneToView(ev.scenePos())
+        if ev.double():
+            self._finish_gate(); ev.accept(); return
+        self._gate["verts"].append((float(p.x()), float(p.y())))
+        vx = [v[0] for v in self._gate["verts"]]; vy = [v[1] for v in self._gate["verts"]]
+        self._gate["dots"].setData(vx, vy)
+        self._gate["line"].setData(vx, vy)
+        ev.accept()
+
     def open(self):
         """Explore mode (standalone full-window panel): browse the targeted
         Raman data collected for the loaded session. Mirrors Setup's analysis
@@ -832,6 +1358,7 @@ class ExploreWindow:
         _targeting_shared["reapply_explore_orient"] = self._apply_explore_orient
 
         _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
+        self._ex_bf = _ex_bf   # Phase-B wave promotion
         bf_plot.addItem(_ex_bf)
         # Measured cells are shown as FILLED footprints (RGBA built from the
         # label mask), like the Targeting Setup coverage view — not dots. Fills
@@ -896,6 +1423,7 @@ class ExploreWindow:
         right_l = QVBoxLayout(right)
 
         hdr = QLabel("Explore — targeted Raman")
+        self._hdr = hdr   # Phase-B wave promotion
         hdr.setStyleSheet("font-weight: bold;")
         right_l.addWidget(hdr)
         btn_build = QPushButton("Refresh from current scan")
@@ -933,6 +1461,7 @@ class ExploreWindow:
         # plot without leaving Raman mode. Defaults open each session (state not
         # persisted).
         chk_show_spec = QCheckBox("Show spectral viewer")
+        self._chk_show_spec = chk_show_spec   # Phase-B wave promotion
         chk_show_spec.setChecked(True)
         chk_show_spec.setToolTip("Show the selected-cell Raman spectrum plot. "
                                  "Auto-opens whenever Raman data is loaded.")
@@ -990,6 +1519,7 @@ class ExploreWindow:
         spec_plot.getViewBox().setMouseEnabled(x=False, y=False)
         spec_plot.getViewBox().setMenuEnabled(False)
         _spec_curve = spec_plot.plot([], [], pen=_pg.mkPen((30, 30, 30), width=2))
+        self._spec_curve = _spec_curve   # Phase-B wave promotion
         _spec_curve.setZValue(10)         # per-cell mean stays on top of the overlay
         _pt_curves = []                   # per-point overlay pool (banded data only)
         self._pt_curves = _pt_curves   # Phase-B batch promotion
@@ -1013,12 +1543,14 @@ class ExploreWindow:
         sB_w = QDoubleSpinBox(); sB_w.setRange(1, 1000); sB_w.setDecimals(0); sB_w.setValue(50)
         self._sB_w = sB_w   # Phase-B batch promotion
         bands_box = QGroupBox("Bands (cm⁻¹)")
+        self._bands_box = bands_box   # Phase-B wave promotion
         bands_l = QVBoxLayout(bands_box)
         bands_l.addWidget(self._row(QLabel("Band A:  center"), sA_c, QLabel("±"), sA_w))
         bands_l.addWidget(self._row(QLabel("Band B:  center"), sB_c, QLabel("±"), sB_w))
         right_l.addWidget(bands_box)
 
         scat_lbl = QLabel("Two-Band Scatter")
+        self._scat_lbl = scat_lbl   # Phase-B wave promotion
         right_l.addWidget(scat_lbl)
         scat_plot = _pg.PlotWidget()
         self._scat_plot = scat_plot   # Phase-B batch promotion
@@ -1070,6 +1602,7 @@ class ExploreWindow:
         _thr_line = _pg.InfiniteLine(
             angle=0, movable=True, pen=_pg.mkPen('orange', width=2),
             hoverPen=_pg.mkPen('red', width=3))
+        self._thr_line = _thr_line   # Phase-B wave promotion
         _thr_line.setZValue(30)
         _thr_line.setVisible(False)
         scat_plot.addItem(_thr_line)
@@ -1091,14 +1624,18 @@ class ExploreWindow:
         btn_reset_grp = QPushButton("Reset Groups")
         btn_clear_sel = QPushButton("Clear Selection")
         row_gate = self._row(btn_gate, btn_clear_gate)
+        self._row_gate = row_gate   # Phase-B wave promotion
         row_grp = self._row(grp_name_edit, btn_name_group)
+        self._row_grp = row_grp   # Phase-B wave promotion
         row_grp2 = self._row(btn_reset_grp, btn_clear_sel)
+        self._row_grp2 = row_grp2   # Phase-B wave promotion
         right_l.addWidget(row_gate)
         right_l.addWidget(row_grp)
         right_l.addWidget(row_grp2)
 
         # ---- FL gate (cell mode): slide the threshold to split neg / pos -----
         fl_box = QGroupBox("Fluorescence gate")
+        self._fl_box = fl_box   # Phase-B wave promotion
         fl_box_l = QVBoxLayout(fl_box)
         fl_combo = QComboBox()
         self._fl_combo = fl_combo        # Phase-B: FL channel picker; read by _current_fl_channel/_cid
@@ -1106,16 +1643,24 @@ class ExploreWindow:
         from qtpy.QtGui import QIntValidator as _QIntVal
 
         neg_name_w = QLineEdit("negative"); neg_name_w.setMaximumWidth(84)
+        self._neg_name_w = neg_name_w   # Phase-B wave promotion
         neg_excl_w = QCheckBox("exclude"); neg_tgt_w = QCheckBox("target")
+        self._neg_tgt_w = neg_tgt_w   # Phase-B wave promotion
+        self._neg_excl_w = neg_excl_w   # Phase-B wave promotion
         neg_limit_w = self._mk_limit("Max cells to export from this gate (blank = all). "
                                 "Ranked by fluorescence — this gate keeps its "
                                 "LOWEST-FL cells (the most confident negatives).")
+        self._neg_limit_w = neg_limit_w   # Phase-B wave promotion
         pos_name_w = QLineEdit("positive"); pos_name_w.setMaximumWidth(84)
+        self._pos_name_w = pos_name_w   # Phase-B wave promotion
         pos_excl_w = QCheckBox("exclude"); pos_tgt_w = QCheckBox("target")
+        self._pos_tgt_w = pos_tgt_w   # Phase-B wave promotion
+        self._pos_excl_w = pos_excl_w   # Phase-B wave promotion
         pos_tgt_w.setChecked(True)
         pos_limit_w = self._mk_limit("Max cells to export from this gate (blank = all). "
                                 "Ranked by fluorescence — this gate keeps its "
                                 "HIGHEST-FL cells (the strongest positives).")
+        self._pos_limit_w = pos_limit_w   # Phase-B wave promotion
         fl_box_l.addWidget(self._gate_row("≤ line:", neg_name_w, neg_excl_w,
                                      neg_tgt_w, neg_limit_w))
         fl_box_l.addWidget(self._gate_row("> line:", pos_name_w, pos_excl_w,
@@ -1130,6 +1675,7 @@ class ExploreWindow:
         chk_combine.setChecked(True)   # default: one combined, labeled file
         fl_box_l.addWidget(chk_combine)
         fl_count_lbl = QLabel("—")
+        self._fl_count_lbl = fl_count_lbl   # Phase-B wave promotion
         fl_box_l.addWidget(fl_count_lbl)
         lbl_export = QLabel("")
         self._lbl_export = lbl_export   # Phase-B batch promotion
@@ -1156,21 +1702,7 @@ class ExploreWindow:
 
         # Click a filled cell on the BF to select it — hit-test the label mask
         # under the cursor (there are no dots to click anymore).
-        def _on_bf_click(ev):
-            if art["ids"] is None:
-                return
-            labels = (_targeting_bridge.state or {}).get("labels")
-            if labels is None:
-                return
-            p = bf_plot.getViewBox().mapSceneToView(ev.scenePos())
-            x = int(round(p.x())); y = int(round(p.y()))
-            H, W = labels.shape[0], labels.shape[1]
-            if 0 <= y < H and 0 <= x < W:
-                cid = int(labels[y, x])
-                if cid > 0 and cid in {int(c) for c in art["ids"]}:
-                    _select_cell(cid)
-            ev.accept()
-        bf_plot.scene().sigMouseClicked.connect(_on_bf_click)
+        bf_plot.scene().sigMouseClicked.connect(self._on_bf_click)
 
         # ---- data + interactions -------------------------------------------
         # The live analysis state (roadmap E17 Phase 4): a RamanDataset that behaves like the legacy
@@ -1202,6 +1734,7 @@ class ExploreWindow:
         # snapping back to the two-band default — only a fresh entry INTO Raman mode
         # (from cells / first load) applies that default. See _set_mode_raman.
         _view_mode = {"mode": None}
+        self._view_mode = _view_mode   # Phase-B wave promotion
         _heat = {"on": False, "name": "magma", "vmin": 0.0, "vmax": 1.0}
         self._heat = _heat   # Phase-B batch promotion
 
@@ -1221,50 +1754,7 @@ class ExploreWindow:
             ("cell_count", "Cell Count"),
             ("fluor", "Fluorescence Intensity"),
         ]
-
-        def _set_axis(which, key):
-            _axis_state[which] = key
-            # Axis units changed → an existing gate / selection no longer maps.
-            self._clear_gate(); _gated.clear(); _sel["cid"] = None
-            self._set_selection_outline(set()); _spec_curve.setData([], []); self._clear_pt_overlay()
-            self._recompute_scatter()
-            # Update the threshold gate FIRST so a leftover line (from the previous
-            # axes, e.g. still sitting at a large FL value) can't pollute the view
-            # fit below. The line only applies when Y is fluorescence.
-            if _axis_state["y"] == "fluor" and art.get("fl"):
-                _position_threshold()
-            else:
-                _thr_line.setVisible(False)
-            # Then refit: the metric / orientation changed, so the previous view
-            # range no longer fits (a scatter's large area range vs a histogram's
-            # small count range). One-shot so it won't fight later threshold drags.
-            self._fit_view_to_axes()
-
-        def _show_axis_menu(which):
-            from qtpy.QtWidgets import QMenu
-            from qtpy.QtGui import QCursor
-            menu = QMenu()
-            # Force an OPAQUE background; the default themed menu is slightly
-            # translucent, so the rotated axis label behind it bled through the
-            # top items and garbled their text.
-            menu.setStyleSheet(
-                "QMenu { background-color: #3c3c3c; color: #f0f0f0;"
-                " border: 1px solid #6a6a6a; }"
-                "QMenu::item { padding: 4px 22px; }"
-                "QMenu::item:selected { background-color: #5a5a5a; }")
-            for key, label in _AXIS_MENU:
-                act = menu.addAction(label)
-                act.triggered.connect(
-                    lambda _checked=False, k=key, w=which: _set_axis(w, k))
-            menu.exec_(QCursor.pos())
-
-        def _on_spin_changed(_=None):
-            if _sync["on"]:
-                return
-            self._apply_spins_to_regions()
-            self._recompute_scatter()
-            if _heat["on"]:
-                self._redraw_bf_fills()       # Band A changed → recolor the heatmap
+        self._AXIS_MENU = _AXIS_MENU   # Phase-B wave promotion
 
         # Coalesce band-region drags. A scatter setData on EVERY drag pixel — plus the
         # gigapixel BF-fill redraw when the heatmap is on — combined with a GC pass
@@ -1278,444 +1768,22 @@ class ExploreWindow:
         _band_timer.setInterval(40)
         _band_timer.timeout.connect(self._recompute_scatter)
 
-        def _region_finished(*_a):
-            _band_timer.stop()
-            self._recompute_scatter()
-            if _heat["on"]:
-                self._redraw_bf_fills()       # heavy gigapixel redraw only on release
-
         _regA.sigRegionChanged.connect(lambda: self._region_to_spins(_regA, sA_c, sA_w))
         _regB.sigRegionChanged.connect(lambda: self._region_to_spins(_regB, sB_c, sB_w))
-        _regA.sigRegionChangeFinished.connect(_region_finished)
-        _regB.sigRegionChangeFinished.connect(_region_finished)
+        _regA.sigRegionChangeFinished.connect(self._region_finished)
+        _regB.sigRegionChangeFinished.connect(self._region_finished)
 
-        def _select_cell(cid):
-            if art["ids"] is None:
-                return
-            idx = _np.where(art["ids"] == cid)[0]
-            if idx.size == 0:
-                return
-            i = int(idx[0])
-            _gated.clear()                 # single-click selection overrides a gate
-            _sel["cid"] = int(cid)
-            self._clear_pt_overlay()            # clear any previous per-point overlay
-            if art.get("spectra") is not None:
-                _spec_curve.setData(art["wn"], art["spectra"][i])
-                # Overlay this cell's individual point spectra (banded data only):
-                # faint coloured curves behind the bold per-cell mean, so within-cell
-                # heterogeneity is visible at a glance.
-                _ps = (art.get("point_spectra") or {}).get(int(cid))
-                if _ps and art.get("wn") is not None:
-                    _pal = [(31, 119, 180), (255, 127, 14), (44, 160, 44),
-                            (214, 39, 40), (148, 103, 189), (140, 86, 75),
-                            (227, 119, 194), (127, 127, 127), (188, 189, 34),
-                            (23, 190, 207)]
-                    for _k, _sub in enumerate(sorted(_ps)):
-                        _cv = spec_plot.plot(
-                            art["wn"], _ps[_sub],
-                            pen=_pg.mkPen(_pal[_k % len(_pal)] + (110,), width=1))
-                        _pt_curves.append(_cv)
-            else:
-                _spec_curve.setData([], []); self._clear_pt_overlay()    # cell mode: no Raman spectrum
-            self._set_selection_outline({int(cid)})
-            self._recompute_scatter()           # recolors the selected dot cyan
-
-        def _on_pt_clicked(_item, pts):
-            if _gate["mode"] == "drawing":
-                return
-            if len(pts):
-                d = pts[0].data()
-                if d is not None:
-                    _select_cell(int(d))
-        _scat.sigClicked.connect(_on_pt_clicked)   # BF clicks handled by _on_bf_click
+        _scat.sigClicked.connect(self._on_pt_clicked)   # BF clicks handled by _on_bf_click
 
         # ---- Polygon gating + groups ---------------------------------------
-        def _highlight_gated():
-            self._set_selection_outline(_gated if _gated else set())
-            self._recompute_scatter()           # gated dots → cyan via brushes
-
-        def _apply_gate():
-            roi = _gate["roi"]
-            if roi is None or art["ids"] is None or art["ids"].size == 0:
-                return
-            # Gate against whatever the axes currently show; no gating over a
-            # histogram (Cell Count) or an unavailable metric.
-            if _axis_state["x"] == "cell_count" or _axis_state["y"] == "cell_count":
-                return
-            _, xv = self._axis_values(_axis_state["x"])
-            _, yv = self._axis_values(_axis_state["y"])
-            if xv is None or yv is None:
-                return
-            handles = roi.getHandles()
-            if len(handles) < 3:
-                return
-            rp = roi.pos()
-            verts = _np.array([(h.pos().x() + rp.x(), h.pos().y() + rp.y())
-                               for h in handles])
-            import gating as _gating
-            _gated.clear()
-            _gated.update(_gating.select_in_polygon(verts, xv, yv, art["ids"]))
-            _sel["cid"] = None
-            _spec_curve.setData([], []); self._clear_pt_overlay()
-            _highlight_gated()
-            lbl_status.setText(f"Gate: {len(_gated)} cells selected.")
-            lbl_status.setStyleSheet("color: black;")
-
-        def _finish_gate():
-            verts = list(_gate["verts"])
-            for k in ("line", "dots"):
-                if _gate[k] is not None:
-                    scat_plot.removeItem(_gate[k]); _gate[k] = None
-            _gate["mode"] = "idle"
-            if len(verts) < 3:
-                lbl_status.setText("Gate needs at least 3 points."); return
-            roi = _pg.PolyLineROI([list(v) for v in verts], closed=True,
-                                  pen=_pg.mkPen('orange', width=2))
-            scat_plot.addItem(roi)
-            _gate["roi"] = roi
-            roi.sigRegionChanged.connect(_apply_gate)
-            _apply_gate()
-
-        def _on_scene_click(ev):
-            # Right-click an axis title → metric picker for that axis.
-            if ev.button() == Qt.MouseButton.RightButton and not ev.double():
-                sp = ev.scenePos()
-                if scat_plot.getAxis("bottom").label.sceneBoundingRect().contains(sp):
-                    _show_axis_menu("x"); ev.accept(); return
-                if scat_plot.getAxis("left").label.sceneBoundingRect().contains(sp):
-                    _show_axis_menu("y"); ev.accept(); return
-            if _gate["mode"] != "drawing":
-                return
-            p = scat_plot.getViewBox().mapSceneToView(ev.scenePos())
-            if ev.double():
-                _finish_gate(); ev.accept(); return
-            _gate["verts"].append((float(p.x()), float(p.y())))
-            vx = [v[0] for v in _gate["verts"]]; vy = [v[1] for v in _gate["verts"]]
-            _gate["dots"].setData(vx, vy)
-            _gate["line"].setData(vx, vy)
-            ev.accept()
-        scat_plot.scene().sigMouseClicked.connect(_on_scene_click)
-
-        def _clear_selection():
-            _gated.clear(); _sel["cid"] = None
-            self._set_selection_outline(set())
-            _spec_curve.setData([], []); self._clear_pt_overlay()
-            self._recompute_scatter()           # reset dot colors
-
-        def _set_group(name):
-            name = (name or "").strip()
-            if not name:
-                lbl_status.setText("Type a group name first."); return
-            if not _gated:
-                lbl_status.setText("Gate some cells, then name the group."); return
-            for cid in _gated:
-                _groups[int(cid)] = name
-            self._redraw_bf_fills(); self._recompute_scatter()
-            _msg = f"Assigned {len(_gated)} cells to group '{name}'."
-            _fls = self._group_fl_summary()          # exploratory Live/Dead per group
-            if _fls:
-                _msg += "  " + _fls
-            lbl_status.setText(_msg)
-            lbl_status.setStyleSheet("color: black;")
-
-        def _reset_groups():
-            _groups.clear(); self._redraw_bf_fills(); self._recompute_scatter()
+        scat_plot.scene().sigMouseClicked.connect(self._on_scene_click)
 
         # ---- FL threshold gating (cell mode: BF + FL, no Raman) ------------
-        def _write_fl_gate_config(t=None):
-            """Persist the slider into the SAME gate config the Run pipeline
-            reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
-            if _axis_state["y"] != "fluor":
-                return
-            _cid = self._current_fl_cid()
-            if not _cid:
-                return
-            if t is None:
-                t = float(_thr_line.value())
-            st = _targeting_bridge.state or {}
-            fl_state = st.get("fl")
-            if not isinstance(fl_state, dict):
-                fl_state = {}
-                st["fl"] = fl_state
-            # Single-stain workflow: keep exactly ONE active FL gate, so merely
-            # browsing the channel dropdown can't leave stale per-channel gates
-            # that the Run pipeline would all apply. (Revisit for multi-channel.)
-            # Keyed by the STABLE channel id (cid) so a rename never orphans it.
-            fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
-                {"name": neg_name_w.text().strip() or "negative",
-                 "exclude": neg_excl_w.isChecked(),
-                 "target": neg_tgt_w.isChecked(),
-                 "limit": self._limit_val(neg_limit_w)},    # 0 = export all
-                {"name": pos_name_w.text().strip() or "positive",
-                 "exclude": pos_excl_w.isChecked(),
-                 "target": pos_tgt_w.isChecked(),
-                 "limit": self._limit_val(pos_limit_w)},
-            ]}}
-
-        def _apply_threshold(finalize=False):
-            """Split cells by the draggable line: > line = positive (gated red).
-            During a drag only the dots recolor (cheap); the BF membrane outline
-            (an expensive full-image trace) catches up when the drag finishes."""
-            if not _thr_line.isVisible() or art.get("ids") is None:
-                return
-            _, yv = self._axis_values(_axis_state["y"])
-            if yv is None:
-                return
-            t = float(_thr_line.value())
-            if self._fl_log_y():                              # line is in log10 units
-                t = 10.0 ** t
-            import gating as _gating
-            positive_ids, negative_ids, npos, nneg = _gating.threshold_split(yv, art["ids"], t)
-            _gated.clear()
-            _gated.update(positive_ids)
-            _sel["cid"] = None
-            self._recompute_scatter()                     # recolor dots (cheap)
-            fl_count_lbl.setText(
-                f"{nneg} {neg_name_w.text().strip() or 'negative'}  /  "
-                f"{npos} {pos_name_w.text().strip() or 'positive'}   "
-                f"(line = {t:.1f})")
-            if finalize:                             # expensive BF recolor
-                # Persist the gate config + refresh the export summary only on RELEASE.
-                # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
-                # for no visible benefit — only the final threshold matters.
-                _write_fl_gate_config(t)
-                self._refresh_export_summary()
-                self._set_selection_outline(set())        # clear any single-cell outline
-                # Persist the split as named groups so the BF fills / group tools
-                # reflect the neg/pos names the user typed. Only finite-FL cells are
-                # labelled; non-finite FL cells are left ungrouped.
-                _neg = (neg_name_w.text().strip() or "negative")
-                _pos = (pos_name_w.text().strip() or "positive")
-                _groups.clear()
-                for c in negative_ids:               # finite FL, at/below the line
-                    _groups[int(c)] = _neg
-                for c in positive_ids:               # above the line
-                    _groups[int(c)] = _pos
-                self._redraw_bf_fills()                   # positives → red fill on BF
-                # The '% stained' in the group summary is computed against this
-                # threshold, so refresh it when the threshold is moved (else it goes
-                # stale). Only when Raman groups exist; _write_fl_gate_config above
-                # already saved the new threshold that _group_fl_summary reads.
-                if _groups:
-                    _fls = self._group_fl_summary()
-                    if _fls:
-                        lbl_status.setText("Stain threshold → " + _fls)
-                        lbl_status.setStyleSheet("color: black;")
-
-        def _load_gate_into_ui():
-            """Restore the threshold line value + the group name/exclude/target
-            widgets for the current channel from the saved gate config, so a user's
-            gate is remembered across rebuilds / tab switches / session reloads.
-            Returns the saved threshold, or None if there is no saved gate."""
-            _cid = self._current_fl_cid()
-            if not _cid:
-                return None
-            st = _targeting_bridge.state or {}
-            g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
-            if not g or not g.get("thresholds"):
-                return None
-            groups = g.get("groups") or []
-            if len(groups) >= 2:
-                for _w, _txt in ((neg_name_w, groups[0].get("name", "negative")),
-                                 (pos_name_w, groups[1].get("name", "positive"))):
-                    _w.blockSignals(True); _w.setText(_txt); _w.blockSignals(False)
-                for _w, _v in ((neg_excl_w, groups[0].get("exclude")),
-                               (neg_tgt_w, groups[0].get("target")),
-                               (pos_excl_w, groups[1].get("exclude")),
-                               (pos_tgt_w, groups[1].get("target"))):
-                    _w.blockSignals(True); _w.setChecked(bool(_v))
-                    _w.blockSignals(False)
-                for _w, _lim in ((neg_limit_w, groups[0].get("limit")),
-                                 (pos_limit_w, groups[1].get("limit"))):
-                    self._set_limit(_w, _lim)
-            try:
-                return float(g["thresholds"][0])
-            except (TypeError, ValueError, IndexError):
-                return None
-
-        def _position_threshold():
-            """Place the line at the user's saved gate threshold if one exists for
-            this channel, else at the median FL value; then apply once (full). This
-            is what makes a set gate persist across rebuilds and tab switches."""
-            if _axis_state["y"] != "fluor":
-                _thr_line.setVisible(False); return
-            _, yv = self._axis_values("fluor")
-            if yv is None:
-                _thr_line.setVisible(False); return
-            saved = _load_gate_into_ui()
-            if saved is not None:
-                _tval = float(saved)
-            else:
-                finite = _np.asarray(yv, dtype=float)
-                finite = finite[_np.isfinite(finite)]
-                _tval = float(_np.median(finite)) if finite.size else None
-            if _tval is not None:
-                # The line lives in the axis's coordinates — log10 when the FL
-                # axis is logged, linear otherwise.
-                _thr_line.setValue(_np.log10(_tval)
-                                   if (self._fl_log_y() and _tval > 0) else _tval)
-            _thr_line.setVisible(True)
-            _apply_threshold(finalize=True)
-
-        def _set_mode_raman():
-            # Default to the two-band scatter only when ENTERING Raman mode; on a
-            # refresh that is already in Raman mode (e.g. more spectra just loaded),
-            # keep whatever axis the user chose — including Y = Fluorescence for
-            # live/dead — so new data never resets their view.
-            if _view_mode.get("mode") != "raman":
-                _axis_state["x"] = "band_a"; _axis_state["y"] = "band_b"
-            _view_mode["mode"] = "raman"
-            art["fl"] = {}; art["fl_cid"] = {}; self._sync_fl_combo([])  # stale FL must not leak into Raman
-            hdr.setText("Explore — targeted Raman")
-            scat_lbl.setText("Two-Band Scatter")
-            # Raman data present → the spectral viewer is available. Show its toggle;
-            # the plot itself follows the toggle (default ON → open by default).
-            chk_show_spec.setVisible(True)
-            _sv = chk_show_spec.isChecked()
-            spec_lbl.setVisible(_sv); spec_plot.setVisible(_sv)
-            for w in (bands_box, btn_heatmap, cmap_combo,
-                      row_gate, row_grp, row_grp2):
-                w.setVisible(True)
-            fl_box.setVisible(False)
-            _thr_line.setVisible(False)
-
-        def _set_mode_cells():
-            _view_mode["mode"] = "cells"
-            hdr.setText("Explore — cells (BF + FL, no Raman yet)")
-            scat_lbl.setText("Cell dot plot  (area × fluorescence)")
-            chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
-            for w in (spec_lbl, spec_plot, bands_box, btn_heatmap, cmap_combo,
-                      row_gate, row_grp, row_grp2):
-                w.setVisible(False)
-            fl_box.setVisible(True)
-
-        def _build_cells():
-            """Build the Explore dot plot from segmentation + FL only (no scan):
-            per-cell area + fluorescence, gated by the sliding threshold line."""
-            st = _targeting_bridge.state or {}
-            bf = st.get("bf_img"); labels = st.get("labels")
-            cells = [c for c in (st.get("mosaic_cells") or [])
-                     if not c.get("excluded")]
-            # The dot plot needs only per-cell data (id / area / FL from
-            # mosaic_cells). The label MASK is OPTIONAL here — it is used only to
-            # shade cells on the BF image; _redraw_bf_fills / _set_selection_outline
-            # already no-op without it. A session saved without labels.npz must
-            # still be gateable.
-            if bf is None or not cells:
-                lbl_status.setText("Load a brightfield + segment cells in "
-                                   "Targeting Setup first.")
-                lbl_status.setStyleSheet("color: #b00;")
-                return
-            # Reconstruct a label mask from the cell outlines if the session has
-            # none, so the BF gate overlay works (and a re-save includes it). Done
-            # once; a real segmentation mask always takes precedence.
-            if labels is None:
-                try:
-                    import fl_channels as _flc_e
-                    labels = _flc_e.outlines_to_labels(cells, bf.shape[:2])
-                    st["labels"] = labels
-                    _logger.info("[Explore] reconstructed cell mask from outlines for "
-                          "the BF overlay.")
-                except Exception as _re:
-                    _logger.debug(f"[Explore] mask reconstruction skipped: {_re}")
-            from qtpy.QtCore import QRectF as _QRectF
-            H, W = int(bf.shape[0]), int(bf.shape[1])
-            _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
-            _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
-            _lv = (_targeting_bridge.state or {}).get("bf_base_levels")
-            if _lv:
-                lo, hi = float(_lv[0]), float(_lv[1])
-            else:
-                lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
-                if hi <= lo:
-                    hi = lo + 1.0
-            _ex_bf.setOpts(autoDownsample=False)
-            _ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
-            if _ds > 1:
-                _ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
-            bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
-            self._apply_explore_orient()      # match Targeting Setup's flip/rotate
-
-            ids = _np.array([int(c["id"]) for c in cells], dtype=int)
-            xs = _np.array([self._as_float(c.get("x")) for c in cells])
-            ys = _np.array([self._as_float(c.get("y")) for c in cells])
-            area_px = _np.array([self._as_float(c.get("area_px")) for c in cells])
-            umpp = st.get("um_per_px")
-            if umpp:
-                art["area"] = area_px * float(umpp) ** 2
-                art["area_label"] = "Cell Area (µm²)"
-            else:
-                art["area"] = area_px
-                art["area_label"] = "Cell Area (px²)"
-            # c["fl"] is keyed by the stable channel id (cid); translate to a NAME-keyed
-            # art["fl"] for display and keep art["fl_cid"] = {name: cid} for id-exact gating.
-            _c2n = self._fl_cid_to_name_expl()
-            _cids = sorted({k for c in cells for k in (c.get("fl") or {})})
-            import fl_channels as _flc_u
-            _uniq = _flc_u.unique_channel_names(_cids, _c2n)   # unique display keys: no channel dropped
-            art["fl"], art["fl_cid"] = {}, {}
-            for _cid in _cids:
-                _nm = _uniq[_cid]
-                art["fl"][_nm] = _np.array([self._as_float((c.get("fl") or {}).get(_cid))
-                                            for c in cells])
-                art["fl_cid"][_nm] = _cid
-            art["ids"] = ids; art["xs"] = xs; art["ys"] = ys
-            art["spectra"] = None; art["wn"] = None
-            # Content-hash token (each cell's id + FL readouts) so a cell swap / re-exclude /
-            # readout recompute all re-trigger a rebuild; _maybe_autobuild derives the SAME token
-            # from the SAME non-excluded mosaic_cells list.
-            art["built_from"] = _flc_u.cells_content_token(cells)
-            art["point_spectra"] = None; art["gate_group"] = None   # no per-point here
-            # INTEGRITY CHOKE-POINT (roadmap P0). The ids and every FL column above are built by
-            # iterating the SAME `cells` list, so row i describes the same cell in both — by
-            # construction. `validate_or_raise` enforces what it CAN cheaply enforce: that every FL
-            # column has one value per cell (length == n_obs) and that fl / fl_cid share a key set. It
-            # does NOT detect a same-length REORDERING of a column — that has the right length and keys
-            # (see test_validate_does_NOT_catch_a_reordered_fl_channel); catching it would need
-            # id-keyed FL storage, i.e. the AnnData/obs migration. So this raises on a truncated,
-            # extra, or mis-keyed FL column — an edit that filters one list and not the other — not on
-            # a permutation, which cannot arise while both are built from one `cells` list.
-            # As in the Raman+FL join, a failure is surfaced as a red "refuse + explain" status rather
-            # than escaping to _build_cells' callers as an uncaught traceback.
-            try:
-                art.validate_or_raise("explore_window: BF+FL cell build")
-            except _rds.DataModelError as _dme:
-                lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
-                lbl_status.setStyleSheet("color: #b00;")
-                return
-            self._sync_fl_combo(list(art["fl"].keys()))
-            _axis_state["x"] = "cell_area"
-            _axis_state["y"] = "fluor"
-            _sel["cid"] = None
-            _groups.clear(); _gated.clear(); self._clear_gate()
-            _set_mode_cells()
-            self._set_selection_outline(set())
-            _exb = (st.get("blank_px") or [])   # show last/restored blank spots
-            _ex_blanks.setData([x for x, y in _exb], [y for x, y in _exb])
-            _spec_curve.setData([], []); self._clear_pt_overlay()
-            self._redraw_bf_fills()
-            self._recompute_scatter()
-            if not _cids:                            # no FL channels/readouts on any cell (see above)
-                _thr_line.setVisible(False)
-                lbl_status.setText("No FL readouts yet — in Targeting Setup load "
-                                   "an FL tiff and click 'Compute per-cell "
-                                   "readouts', then return here.")
-                lbl_status.setStyleSheet("color: #b00;")
-            else:
-                _position_threshold()
-                _note = ("" if labels is not None else "  (cell shading on the "
-                         "image needs the segmentation mask; re-save the session "
-                         "after segmenting to include it)")
-                lbl_status.setText(f"{ids.size} cells — drag the orange line to "
-                                   "split negative / positive, then Run pipeline "
-                                   f"in Targeting Setup to export.{_note}")
-                lbl_status.setStyleSheet("color: black;")
-
         btn_gate.clicked.connect(self._start_gate)
-        btn_clear_gate.clicked.connect(lambda: (self._clear_gate(), _clear_selection()))
-        btn_name_group.clicked.connect(lambda: _set_group(grp_name_edit.text()))
-        btn_reset_grp.clicked.connect(_reset_groups)
-        btn_clear_sel.clicked.connect(_clear_selection)
+        btn_clear_gate.clicked.connect(lambda: (self._clear_gate(), self._clear_selection()))
+        btn_name_group.clicked.connect(lambda: self._set_group(grp_name_edit.text()))
+        btn_reset_grp.clicked.connect(self._reset_groups)
+        btn_clear_sel.clicked.connect(self._clear_selection)
 
         # FL threshold gate wiring (cell mode). Live recolor on drag; the heavy
         # BF outline + a final config write happen when the drag finishes.
@@ -1726,32 +1794,25 @@ class ExploreWindow:
         from qtpy.QtCore import QTimer as _QT_thr
         _thr_throttle = _QT_thr(); _thr_throttle.setSingleShot(True)
         _thr_throttle.setInterval(16)
-        _thr_throttle.timeout.connect(lambda: _apply_threshold(False))
+        _thr_throttle.timeout.connect(lambda: self._apply_threshold(False))
         _thr_line.sigPositionChanged.connect(
             lambda: None if _thr_throttle.isActive() else _thr_throttle.start())
         _thr_line.sigPositionChangeFinished.connect(
-            lambda: (_thr_throttle.stop(), _apply_threshold(True)))
+            lambda: (_thr_throttle.stop(), self._apply_threshold(True)))
         fl_combo.currentTextChanged.connect(
-            lambda _=None: (self._recompute_scatter(), _position_threshold()))
+            lambda _=None: (self._recompute_scatter(), self._position_threshold()))
 
-        def _on_log_fl_toggled(_=None):
-            # Redraw (sets log mode + re-bins), reposition the gate line into the
-            # new (log/linear) coordinates, then refit the view.
-            self._recompute_scatter()
-            if _axis_state["y"] == "fluor" and art.get("fl"):
-                _position_threshold()
-            self._fit_view_to_axes()
-        chk_log_fl.toggled.connect(_on_log_fl_toggled)
+        chk_log_fl.toggled.connect(self._on_log_fl_toggled)
         for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
             _w.toggled.connect(
-                lambda _=None: (_write_fl_gate_config(), self._refresh_export_summary()))
+                lambda _=None: (self._write_fl_gate_config(), self._refresh_export_summary()))
         for _w in (neg_limit_w, pos_limit_w):
             _w.editingFinished.connect(
-                lambda: (_write_fl_gate_config(), self._refresh_export_summary()))
+                lambda: (self._write_fl_gate_config(), self._refresh_export_summary()))
 
         chk_combine.toggled.connect(self._on_combine_toggled)
         for _w in (neg_name_w, pos_name_w):
-            _w.editingFinished.connect(lambda: _apply_threshold(True))
+            _w.editingFinished.connect(lambda: self._apply_threshold(True))
         btn_export.clicked.connect(self._on_export_targets)
 
         def _build():
@@ -1764,7 +1825,7 @@ class ExploreWindow:
             if st.get("band_results") is not None:
                 _build_from_band_results()
                 return
-            _build_cells()            # no banded Raman → cell/FL dot plot
+            self._build_cells()            # no banded Raman → cell/FL dot plot
 
         # --- Async band-results build -----------------------------------------
         # The per-cell preprocessing (analysis_ingest.build_art_from_merged) is the
@@ -1860,7 +1921,7 @@ class ExploreWindow:
                 out = payload["out"]
                 # _set_mode_raman preserves the user's chosen axis on a refresh and
                 # clears art["fl"] (repopulated below from the FL join).
-                _set_mode_raman()
+                self._set_mode_raman()
                 _ex_bf.setOpts(autoDownsample=False)
                 _ex_bf.setImage(payload["ov"], levels=(payload["lo"], payload["hi"]),
                                 autoLevels=False)
@@ -2041,7 +2102,7 @@ class ExploreWindow:
             import fl_channels as _flc_t
             token = _flc_t.cells_content_token(cells)
             if cells and art.get("built_from") != token:
-                _build_cells()
+                self._build_cells()
 
         _explore_ops["autobuild"] = _maybe_autobuild
         # Expose the live `art` dict (ids / preprocessed spectra / wn / area …)
@@ -2062,19 +2123,11 @@ class ExploreWindow:
         # variable for the Group Stats tab (live/dead).
         _explore_ops["get_gate_group"] = lambda: art.get("gate_group")
 
-        def _set_external_selection(ids):
-            """Select the given cell ids from another tab (Results). Mirrors a
-            gate selection so the cells show red on the BF outline + the scatter
-            top layer; passing an empty set clears the selection."""
-            _gated.clear()
-            _gated.update(int(c) for c in ids)
-            _sel["cid"] = None
-            _highlight_gated()
-        _explore_ops["set_selection"] = _set_external_selection
+        _explore_ops["set_selection"] = self._set_external_selection
 
         btn_build.clicked.connect(_build)
         for _s in (sA_c, sA_w, sB_c, sB_w):
-            _s.valueChanged.connect(_on_spin_changed)
+            _s.valueChanged.connect(self._on_spin_changed)
 
         _explore_windows.append(central)
         return central

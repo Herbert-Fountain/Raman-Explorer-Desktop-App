@@ -125,10 +125,16 @@ def _fl_population_and_validate_lines(method_name, label):
                if isinstance(n, ast.FunctionDef) and n.name == method_name), None)
     assert fn is not None, f"{method_name}() not found in explore_window"
 
+    def _is_art_ref(node):
+        # the `art` dataset, either as the bare open()-local `art` or, after a Phase-B
+        # closure->method conversion promoted it, as the attribute `self._art`.
+        return ((isinstance(node, ast.Name) and node.id == "art")
+                or (isinstance(node, ast.Attribute) and node.attr == "_art"))
+
     def _is_fl_population(target):
-        # art["fl"][key] = ...  ->  Subscript(value=Subscript(value=Name('art'), slice='fl'))
+        # art["fl"][key] = ...  ->  Subscript(value=Subscript(value=<art ref>, slice='fl'))
         return (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Subscript)
-                and isinstance(target.value.value, ast.Name) and target.value.value.id == "art"
+                and _is_art_ref(target.value.value)
                 and isinstance(target.value.slice, ast.Constant) and target.value.slice.value == "fl")
 
     pops = sorted(a.lineno for a in ast.walk(fn) if isinstance(a, ast.Assign)
