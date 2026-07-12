@@ -1,0 +1,58 @@
+# Fast unit-suite CI (Phase 1 of the cloud/parallelization plan).
+#
+# Runs the headless fast suite — `pytest src --ignore=src/test_gui_golden.py` — on every push to the
+# active branches and on PRs. This is the continuous safety net the repo lacked: until now the tests
+# only ever ran on the developer's Windows machine.
+#
+# Design notes (grounded in the cloud-feasibility assessment, 2026-07-11):
+#   * The suite is already headless-clean: src/conftest.py sets QT_QPA_PLATFORM=offscreen before any Qt
+#     import, so no X server is needed. We still set it in env as belt-and-suspenders.
+#   * The GUI golden (test_gui_golden.py) is EXCLUDED here — it boots the real napari app and needs a real
+#     GL context (xvfb + Mesa), plus its image/tree goldens are pinned to Windows font rendering. Those run
+#     on the Windows box / the future AWS golden runner, not in this lightweight CI.
+#   * torch: requirements.txt pins torch==2.11.0 (the dev env used the CUDA +cu128 build, which is not on
+#     PyPI). The PyTorch CPU index is added so the CPU wheel resolves here — CI needs no GPU (the fast
+#     suite never loads torch/cellpose; they're lazy imports).
+#   * The Qt offscreen platform plugin links a handful of system libs that aren't on a bare ubuntu runner;
+#     miss them and QApplication([]) aborts with "could not load the Qt platform plugin".
+
+name: fast-suite
+
+on:
+  push:
+    branches: [main, witec-com-acquisition-driver]
+  pull_request:
+
+# A newer push to the same ref cancels the older in-flight run — keeps Actions minutes down.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fast-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+
+      - name: Install Qt/GL system libraries (for the PySide6 offscreen platform plugin)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libglib2.0-0 libdbus-1-3 libxkbcommon0 \
+            libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1
+
+      - name: Install Python dependencies (CPU torch)
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+
+      - name: Run the fast suite (GUI golden excluded)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest src -q --ignore=src/test_gui_golden.py
