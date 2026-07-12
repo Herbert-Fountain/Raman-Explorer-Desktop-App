@@ -1,0 +1,76 @@
+# ARCH_BACKLOG — the Ralph loop's state file
+
+Single source of truth for the architecture + hardening loop (see docs/RALPH_LOOP.md). The loop reads this
+first and updates it last. `[ ]` = todo, `[x]` = done, `🔒` = HUMAN-GATE (propose, don't auto-do).
+
+## COUNTERS
+```
+iters_since_golden: 0
+iters_since_retro: 0
+iters_since_critique: 0
+```
+
+## ORDERED TASKS (safest-first)
+
+### A. Finish the `_state` partition (docs/STATE_PARTITION_PLAN.md). Non-persisted half is DONE (phases 1a–4).
+- [ ] A1 — Route `scale_bar` + `layer_display` to DisplayState (fields already exist with to_dict/from_dict;
+      verify route-safe: `.get`-read, no del/pop, dict-mutated-via-setdefault → default_factory). Medium: they
+      have ~15 sites each and feed the save manifest, so confirm `_save_session` reads them through the mapping.
+- [ ] A2 — New `RegistrationState` (persisted): route `landmarks` (36 sites, seeded, `sanitize_landmarks`
+      to_dict) + the runtime `_fit_worst_px`. **First change `_state.pop("_fit_worst_px", None)` to set-None**
+      (routed keys can't be popped) as its own tiny committed step, then route.
+- [ ] A3 — New `GatingState` (persisted): route `region_polys` + `include_polys` (setdefault-append lists →
+      default_factory; the Qt overlay items are separate self attrs, not in `_state`).
+- [ ] A4 — New `AcquisitionState` — sub-phase: A4a route the runtime members (band_plan, band_results_gen,
+      _band_plan_sig, _blank_diag, acquired_points_disp, _cov_args; no to_dict); A4b route the persisted
+      members (blank_ids/seq/px, bands_exported/collected, band_npts/timestamps/audit, band_results_npz,
+      measured_ids, scan_path, point_list_path, avg_cell_diam_px, sample_pts_cache — reset via set-None not
+      pop); A4c reconcile bf_overview_ds/stitch (plain-dict absence tests) into ImageState + fl_base_levels
+      into FLState.
+- [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
+      bridge; it drives the Raman build signature). Needs a proposal + careful cross-window verification.
+- [ ] A6 🔒 — Persistence-boundary capstone: add `AppState.to_persisted()`/`from_persisted()` + `PERSISTED_KEYS`
+      + a guard test (key-set equality on the REAL AppState, mutation-proven), then WIRE it into
+      `targeting_session` save/restore and delete the ad-hoc assembly. Do NOT wire until A1–A4 are routed.
+
+### B. God-methods (docs review issue: "biggest functions still big")
+- [ ] B1 — `targeting_window.open()` (~1,631 L): extract cohesive UI-build sections (segmentation-tuning
+      panel, acquisition controls, landmark controls, …) into `TargetingWindow` builder methods, body-identity
+      proved (promote section-local widgets to self at their creation site; the wave/extract tooling applies).
+      One section per increment; ratchet MAX_FN_LINES down as it shrinks.
+- [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
+      `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
+- [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
+      constructor-injected collaborators (a bigger design — likely a CRITIQUE output, may be 🔒).
+
+### C. Zarr migration (docs/ZARR_MIGRATION.md). Phase-1 core is DONE.
+- [ ] C1 — Extend `session_zarr` with the image/label/config groups (bf/fl/labels/masks + the JSON configs)
+      behind the flag; round-trip test each. (Standalone module — not wired to the live path → safe.)
+- [ ] C2 🔒 — Wire the zarr reader/writer into the live save/load behind a flag; out-of-core reads;
+      chunk-level incremental save. Touches persistence → gated. Depends on A6.
+
+### D. Remaining review findings (docs/REVIEW_FINDINGS.md) — safe subset
+- [ ] D1 — Validate `configs/config.yaml` at load into a typed structure (clear "missing/unknown key" error),
+      replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config.
+- [ ] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
+      `_logger.warning(..., exc_info=True)` + narrow the caught type; add a test asserting the log on fallback.
+- [ ] D3 — Add a standardized per-wavenumber effect size (delta / pooled SD; rank-biserial for paired) +
+      bootstrap CI to the stats output + saved provenance (ADDITIVE reporting; not a p-value change).
+- [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
+      recomputed by the lossy sampler (touches acquisition + provenance; larger).
+
+### E. Stats-semantics (docs/REVIEW_FINDINGS.md DEFER list) — ALL 🔒 (change published numbers)
+- [ ] E1 🔒 — FDR step-up monotonicity + Phipson-Smyth (count+1)/(N+1) consistency in `_finalize`.
+- [ ] E2 🔒 — L2 near-zero-norm relative floor (Herb picks the threshold).
+- [ ] E3 🔒 — Small-n exact-p resolution cap + a minimum group-size warning.
+- [ ] E4 🔒 — Canonical per-cell spectrum decision (preprocess(mean) vs mean(preprocess)).
+
+## HUMAN-GATE categories (never auto-do; propose in "Awaiting human")
+Save/load persistence path • published statistical numbers • data deletion / force-push / history rewrite •
+external/outward side effects • hardware-acceptance-dependent driver changes.
+
+## Awaiting human
+_(empty)_
+
+## PROGRESS LOG (newest first)
+_(empty — the loop appends here each iteration)_
