@@ -6086,6 +6086,84 @@ class TargetingWindow:
         self._refresh_laser_label(); self._update_laser_circle()
 
 
+    def _on_rotate(self):
+        self._state["view_rot"] = (int(self._state.get("view_rot", 0)) + 90) % 360
+        self._apply_view_rot()
+
+    def _on_flip_h(self, on):
+        self._state["view_flip_h"] = bool(on); self._apply_view_flip()
+
+
+    def _on_flip_v(self, on):
+        self._state["view_flip_v"] = bool(on); self._apply_view_flip()
+
+    def _hrow(self, *ws):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout
+        _w = QWidget(); _h = QHBoxLayout(_w)
+        _h.setContentsMargins(0, 0, 0, 0)
+        for _x in ws:
+            _h.addWidget(_x)
+        return _w
+
+
+    def _ctl_lbl(self, text):
+        """Fixed-width control label so the slider columns line up across rows."""
+        from qtpy.QtWidgets import QLabel
+        _l = QLabel(text); _l.setFixedWidth(42)
+        return _l
+
+
+    def _toggle_band_click(self, on):
+        self._state["band_click_mode"] = bool(on)
+        if on:                                   # keep click modes exclusive
+            for _cm in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,
+                        self._chk_blank_mode):
+                try:
+                    _cm.setChecked(False)
+                except Exception:
+                    _logger.debug("unchecking other click-mode checkboxes failed", exc_info=True)
+
+    def _on_browse_csv(self):
+        from qtpy.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(
+            self._central, "Save point list CSV", "",
+            "CSV files (*.csv);;All files (*)"
+        )
+        if path:
+            self._out_csv_edit.setText(path)
+
+
+    def _reset_bc(self):
+        which = self._bc_target()
+        self._bc_vals[which] = [0, 0]
+        for _s in (self._sld_bright, self._sld_contrast):
+            _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
+        self._apply_levels(which)
+
+
+    def _on_bc_slider(self, _=None):
+        which = self._bc_target()
+        self._bc_vals[which] = [self._sld_bright.value(), self._sld_contrast.value()]
+        self._apply_levels(which)
+
+
+    def _toggle_nuclei(self, on):
+        self._nucleus_overlay_item.setVisible(
+            bool(on) and self._state.get("nucleus_mask") is not None)
+
+    def _toggle_outlines(self, on):
+        self._mosaic_outlines_item.setVisible(on)
+        self._mosaic_excl_outlines_item.setVisible(on)
+        self._mosaic_region_outlines_item.setVisible(on)
+
+    def _on_fl_opacity(self, _=None):
+        self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
+
+
+    def _on_fl_color(self, _=None):
+        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentText()))
+
+
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
         # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
@@ -6665,16 +6743,7 @@ class TargetingWindow:
                                   "band's Export button.")
         grp_fb_l.addWidget(chk_band_click)
 
-        def _toggle_band_click(on):
-            _state["band_click_mode"] = bool(on)
-            if on:                                   # keep click modes exclusive
-                for _cm in (chk_exclude_mode, chk_region_mode, chk_include_mode,
-                            chk_blank_mode):
-                    try:
-                        _cm.setChecked(False)
-                    except Exception:
-                        _logger.debug("unchecking other click-mode checkboxes failed", exc_info=True)
-        chk_band_click.toggled.connect(_toggle_band_click)
+        chk_band_click.toggled.connect(self._toggle_band_click)
         grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
         band_list = _QLW()
         self._band_list = band_list   # Phase-B: read by _refresh_band_list method
@@ -6745,13 +6814,6 @@ class TargetingWindow:
         from qtpy.QtWidgets import QSlider as _QSlider, QComboBox as _QCombo
         from qtpy.QtCore import Qt as _QtBC
 
-        def _hrow(*ws):
-            _w = QWidget(); _h = QHBoxLayout(_w)
-            _h.setContentsMargins(0, 0, 0, 0)
-            for _x in ws:
-                _h.addWidget(_x)
-            return _w
-
         # Colorized fluorescence LUTs: dark → transparent (BF shows through),
         # bright → the chosen colour. Default blue (Hoechst is usually blue).
         # (_FL_COLORS lifted to module scope — a pure constant.)
@@ -6766,7 +6828,7 @@ class TargetingWindow:
         tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
         self._tgl_fl = tgl_fl   # Phase-B: read by the _save_session method
         tgl_fl.setEnabled(False)
-        grp_bc_layout.addWidget(_hrow(tgl_bf, tgl_fl))
+        grp_bc_layout.addWidget(self._hrow(tgl_bf, tgl_fl))
 
         # View mirroring — orientation aid ONLY. The Keyence images the slide from
         # below (inverted objective) while the Raman images it from above, so the
@@ -6787,14 +6849,9 @@ class TargetingWindow:
                               "objective. Display only — does not change recorded "
                               "coordinates.")
 
-        def _on_flip_h(on):
-            _state["view_flip_h"] = bool(on); self._apply_view_flip()
-
-        def _on_flip_v(on):
-            _state["view_flip_v"] = bool(on); self._apply_view_flip()
-        btn_flip_h.toggled.connect(_on_flip_h)
-        btn_flip_v.toggled.connect(_on_flip_v)
-        grp_bc_layout.addWidget(_hrow(btn_flip_h, btn_flip_v))
+        btn_flip_h.toggled.connect(self._on_flip_h)
+        btn_flip_v.toggled.connect(self._on_flip_v)
+        grp_bc_layout.addWidget(self._hrow(btn_flip_h, btn_flip_v))
 
         # Rotate the view in 90° steps (also display-only). Unlike the flips (which
         # are ViewBox axis inversions), this rotates the pyqtgraph VIEWPORT, which
@@ -6807,13 +6864,10 @@ class TargetingWindow:
         except Exception:
             _logger.debug("setting viewport rotation anchor failed", exc_info=True)
 
-        def _on_rotate():
-            _state["view_rot"] = (int(_state.get("view_rot", 0)) + 90) % 360
-            self._apply_view_rot()
         btn_rotate = QPushButton("⟳ Rotate 90°")
         btn_rotate.setToolTip("Rotate the view 90° to match the Raman camera. "
                               "Display only — does not change recorded coordinates.")
-        btn_rotate.clicked.connect(_on_rotate)
+        btn_rotate.clicked.connect(self._on_rotate)
         grp_bc_layout.addWidget(btn_rotate)
         # pyqtgraph resets the viewport transform on resize → re-apply after.
         plot.getViewBox().sigResized.connect(
@@ -6834,7 +6888,7 @@ class TargetingWindow:
         sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
         sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
-        grp_bc_layout.addWidget(_hrow(QLabel("FL colour"), fl_color_combo))
+        grp_bc_layout.addWidget(self._hrow(QLabel("FL colour"), fl_color_combo))
         grp_bc_layout.addWidget(QLabel("FL opacity"))
         grp_bc_layout.addWidget(sld_fl_opacity)
 
@@ -6844,7 +6898,7 @@ class TargetingWindow:
         self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
         bc_target_combo.addItem("Bright Field", "bf")
         bc_target_combo.addItem("Fluorescence", "fl")
-        grp_bc_layout.addWidget(_hrow(QLabel("Adjusting"), bc_target_combo))
+        grp_bc_layout.addWidget(self._hrow(QLabel("Adjusting"), bc_target_combo))
         sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
         sld_bright.setRange(-100, 100); sld_bright.setValue(0)
@@ -6863,32 +6917,14 @@ class TargetingWindow:
         _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
         self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
 
-        def _on_bc_slider(_=None):
-            which = self._bc_target()
-            _bc_vals[which] = [sld_bright.value(), sld_contrast.value()]
-            self._apply_levels(which)
-
-        def _reset_bc():
-            which = self._bc_target()
-            _bc_vals[which] = [0, 0]
-            for _s in (sld_bright, sld_contrast):
-                _s.blockSignals(True); _s.setValue(0); _s.blockSignals(False)
-            self._apply_levels(which)
-
-        def _on_fl_color(_=None):
-            _fl_item.setLookupTable(self._fl_lut(fl_color_combo.currentText()))
-
-        def _on_fl_opacity(_=None):
-            _fl_item.setOpacity(sld_fl_opacity.value() / 100.0)
-
-        sld_bright.valueChanged.connect(_on_bc_slider)
-        sld_contrast.valueChanged.connect(_on_bc_slider)
+        sld_bright.valueChanged.connect(self._on_bc_slider)
+        sld_contrast.valueChanged.connect(self._on_bc_slider)
         bc_target_combo.currentIndexChanged.connect(self._on_bc_target_changed)
-        _btn_bc_reset.clicked.connect(_reset_bc)
+        _btn_bc_reset.clicked.connect(self._reset_bc)
         tgl_bf.toggled.connect(self._on_toggle_layers)
         tgl_fl.toggled.connect(self._on_toggle_layers)
-        fl_color_combo.currentTextChanged.connect(_on_fl_color)
-        sld_fl_opacity.valueChanged.connect(_on_fl_opacity)
+        fl_color_combo.currentTextChanged.connect(self._on_fl_color)
+        sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
         _fl_item.setLookupTable(self._fl_lut("blue"))
         _fl_item.setOpacity(0.70)
 
@@ -7134,13 +7170,9 @@ class TargetingWindow:
         chk_show_outlines.setToolTip(
             "Draw the yellow Cellpose cell boundaries over the image "
             "(green dots mark the centroids).")
-        def _toggle_outlines(on):
-            _mosaic_outlines_item.setVisible(on)
-            _mosaic_excl_outlines_item.setVisible(on)
-            _mosaic_region_outlines_item.setVisible(on)
-        chk_show_outlines.toggled.connect(_toggle_outlines)
+        chk_show_outlines.toggled.connect(self._toggle_outlines)
         grp_seg_layout.addWidget(chk_show_outlines)
-        _toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
+        self._toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
 
         # Toggle showing the per-cell sample points on the BF overlay (cyan dots =
         # exactly what the export places). Created here (next to
@@ -7341,10 +7373,7 @@ class TargetingWindow:
         chk_show_nuclei.setToolTip("Draw the magenta nucleus overlay over the "
                                    "Bright Field image.")
 
-        def _toggle_nuclei(on):
-            _nucleus_overlay_item.setVisible(
-                bool(on) and _state.get("nucleus_mask") is not None)
-        chk_show_nuclei.toggled.connect(_toggle_nuclei)
+        chk_show_nuclei.toggled.connect(self._toggle_nuclei)
         grp_nuc_layout.addWidget(chk_show_nuclei)
         chk_show_nuc_points = QCheckBox("Show nuclear/cytoplasm points")
         chk_show_nuc_points.setChecked(True)
@@ -7567,15 +7596,7 @@ class TargetingWindow:
 
         btn_segment_mosaic.clicked.connect(self._on_segment_mosaic)
 
-        def _on_browse_csv():
-            path, _ = QFileDialog.getSaveFileName(
-                central, "Save point list CSV", "",
-                "CSV files (*.csv);;All files (*)"
-            )
-            if path:
-                out_csv_edit.setText(path)
-
-        browse_btn.clicked.connect(_on_browse_csv)
+        browse_btn.clicked.connect(self._on_browse_csv)
 
         # ---- Run pipeline ---------------------------------------------------
         btn_run.clicked.connect(self._on_run)
@@ -7619,16 +7640,11 @@ class TargetingWindow:
         _ld_resyncers = []
         self._ld_resyncers = _ld_resyncers   # Phase-B: the SAME list the layer panel appends to (never rebound)
 
-        def _ctl_lbl(text):
-            """Fixed-width control label so the slider columns line up across rows."""
-            _l = QLabel(text); _l.setFixedWidth(42)
-            return _l
-
         grp_ld = QGroupBox("Display layers")
         _ld_l = QVBoxLayout(grp_ld)
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
         self._mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
-                [_ctl_lbl("op"), self._mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
+                [self._ctl_lbl("op"), self._mk_slider("cell_fills", "opacity", 0, 100, 0.01)])
         # Separate toggle to hide the manually-excluded (purple) outlines + fills.
         _exc_row = QWidget(); _exc_h = QHBoxLayout(_exc_row)
         _exc_h.setContentsMargins(0, 0, 0, 0); _exc_h.setSpacing(4)
@@ -7725,20 +7741,20 @@ class TargetingWindow:
         _ld_l.addWidget(_sb_row)
         self._refresh_scale_bar()
         self._mk_row(_ld_l, "cell_outlines", "Cell outlines", chk_show_outlines,
-                [_ctl_lbl("op"), self._mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
-                 _ctl_lbl("thick"), self._mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
+                [self._ctl_lbl("op"), self._mk_slider("cell_outlines", "opacity", 0, 100, 0.01),
+                 self._ctl_lbl("thick"), self._mk_slider("cell_outlines", "thickness", 1, 24, 0.5),
                  self._mk_color_btn("cell_outlines", "color")])
         self._mk_row(_ld_l, "cell_centroids", "Centroids", None,
-                [_ctl_lbl("op"), self._mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
-                 _ctl_lbl("size"), self._mk_slider("cell_centroids", "size", 1, 40, 1),
+                [self._ctl_lbl("op"), self._mk_slider("cell_centroids", "opacity", 0, 100, 0.01),
+                 self._ctl_lbl("size"), self._mk_slider("cell_centroids", "size", 1, 40, 1),
                  self._mk_color_btn("cell_centroids", "color")])
         _ld_l.addWidget(QLabel("<b>Nuclei</b>"))
         self._mk_row(_ld_l, "nucleus_overlay", "Nucleus (outline+fill)", chk_show_nuclei,
-                [_ctl_lbl("op"), self._mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
-                 _ctl_lbl("thick"), self._mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
+                [self._ctl_lbl("op"), self._mk_slider("nucleus_overlay", "opacity", 0, 100, 0.01),
+                 self._ctl_lbl("thick"), self._mk_slider("nucleus_overlay", "thickness", 1, 24, 0.5),
                  self._mk_color_btn("nucleus_overlay", "color")])
         self._mk_row(_ld_l, "raman_points", "Raman points", chk_show_nuc_points,
-                [_ctl_lbl("size"), self._mk_slider("raman_points", "size", 1, 40, 1),
+                [self._ctl_lbl("size"), self._mk_slider("raman_points", "size", 1, 40, 1),
                  self._mk_color_btn("raman_points", "color_nuclear"),
                  self._mk_color_btn("raman_points", "color_cytoplasm")])
         # Manual nucleus editing (sub-project C part 2): mirrors the cell editor.
