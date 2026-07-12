@@ -1,0 +1,1002 @@
+"""targeting_segmentation.py — TargetingWindow.SegmentationMixin: Cell + nucleus segmentation (detection, re-segment, Cellpose, coverage readouts, manual mask/nucleus editing).
+
+Extracted from the TargetingWindow god-class (E14). Methods moved VERBATIM; mixed into
+TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve via the MRO.
+Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
+from __future__ import annotations
+
+from targeting_common import (
+    _tgeo,
+    _logger,
+)
+
+
+class SegmentationMixin:
+    def _ensure_blank_labels(self):
+        """Return the label mask, reconstructing it from the cell outlines (and
+        caching it) when the single-tiff segmentation left _state['labels']
+        unset. Used by auto-pick + the place-blank cell-safety check."""
+        labels = self._state.get("labels")
+        if (labels is None and self._state.get("mosaic_cells")
+                and self._state.get("bf_img") is not None):
+            try:
+                from fl_channels import outlines_to_labels as _o2l
+                labels = _o2l(self._state["mosaic_cells"],
+                              self._state["bf_img"].shape[:2])
+                self._state["labels"] = labels
+            except Exception as _le:
+                _logger.warning(f"[blanks] mask reconstruction failed: {_le}")
+                labels = None
+        return labels
+
+    def _point_on_cell(self, x, y):
+        """True if (x, y) full-res px falls inside any cell outline."""
+        return _tgeo.point_on_cell(self._state.get("mosaic_cells") or [], x, y)
+
+    def _pick_cell(self, x, y):
+        return _tgeo.pick_cell(self._state.get("mosaic_cells") or [], x, y)
+
+    def _default_cell_diam_px(self):
+        # Fallback until cellpose has measured real cells (e.g. Load-CSV
+        # path before any Run): assume a ~15 µm cell.
+        px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
+        return 15.0 / px
+
+    def _run_cellpose_setup(self, bf):
+        import numpy as _np
+        from cellpose import models as cellpose_models
+        if hasattr(cellpose_models, "CellposeModel"):
+            model = cellpose_models.CellposeModel(gpu=False)
+            masks, *_ = model.eval(bf, diameter=None)
+        else:
+            model = cellpose_models.Cellpose(model_type="cyto3", gpu=False)
+            masks, *_ = model.eval(bf, channels=[0, 0], diameter=None)
+        return masks.astype(_np.int32)
+
+    def _refresh_readouts_indicator(self):
+        cells = self._state.get("mosaic_cells") or []
+        n = sum(1 for c in cells if c.get("fl"))
+        if n:
+            self._lbl_readouts.setText(f"✓ readouts computed ({n} cells)")
+            self._lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
+        else:
+            self._lbl_readouts.setText("readouts not computed yet")
+            self._lbl_readouts.setStyleSheet("color: gray;")
+
+    def _show_mosaic_cells(self):
+        """Overlay segmented cells on the BF in overview coords: included =
+        green dots + yellow outlines; excluded (artifacts the user clicked) =
+        purple dots + purple outlines. Subsamples if there are very many
+        cells, to keep the view snappy."""
+        import numpy as _np
+        cells = self._state.get("mosaic_cells") or []
+        st = self._state.get("stitch") or {}
+        fac = st.get("overview_factor", 1) or 1
+        if not cells:
+            self._mosaic_cells_item.setData([], [])
+            self._mosaic_outlines_item.setData([], [])
+            self._mosaic_excl_dots_item.setData([], [])
+            self._mosaic_excl_outlines_item.setData([], [])
+            self._mosaic_region_dots_item.setData([], [])
+            self._mosaic_region_outlines_item.setData([], [])
+            self._sample_pts_item.setData([], [])   # clear any stale point preview
+            self._lbl_seg_count.setText("(not segmented yet)")
+            self._lbl_seg_count.setStyleSheet("color: gray;")
+            _acb = self._state.get("_update_acq_estimate")
+            if _acb:
+                _acb()
+            return
+        step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
+        shown = cells[::step]
+        inc = [c for c in shown if not c.get("excluded")]
+        exc = [c for c in shown if c.get("excluded")           # purple = manual
+               and c.get("excl_reason") == "manual"]
+        exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
+               and c.get("excl_reason") in ("region", "outside_include")]
+
+        def _outline_xy(subset):
+            # Concatenate each cell polygon (closed) with a NaN break between
+            # cells so they render as separate loops in one curve.
+            ox, oy = [], []
+            for c in subset:
+                poly = c.get("outline")
+                if not poly:
+                    continue
+                for px, py in poly:
+                    ox.append(px / fac); oy.append(py / fac)
+                ox.append(poly[0][0] / fac); oy.append(poly[0][1] / fac)  # close
+                ox.append(float("nan")); oy.append(float("nan"))          # break
+            return _np.array(ox, dtype=float), _np.array(oy, dtype=float)
+
+        self._mosaic_cells_item.setData([c["x"] / fac for c in inc],
+                                   [c["y"] / fac for c in inc])
+        self._mosaic_excl_dots_item.setData([c["x"] / fac for c in exc],
+                                       [c["y"] / fac for c in exc])
+        self._mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
+                                         [c["y"] / fac for c in exr])
+        _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
+        _inc_man = [c for c in inc if c.get("provenance") == "manual"]
+        self._mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
+        self._mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
+        self._mosaic_excl_outlines_item.setData(*_outline_xy(exc))
+        self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
+        _n_exc = sum(1 for c in cells if c.get("excluded"))
+        self._lbl_seg_count.setText(
+            f"{len(cells)} cells segmented"
+            + (f" ({_n_exc} excluded)" if _n_exc else ""))
+        self._lbl_seg_count.setStyleSheet("color: black;")
+        # Live cell-count changed (exclude / restore / region / include) →
+        # refresh the acquisition time estimate's no-bands fallback count.
+        _acb = self._state.get("_update_acq_estimate")
+        if _acb:
+            _acb()
+
+    def _on_segment_mosaic(self):
+        # Guard: re-segmenting renumbers every cell, so it BREAKS the link between
+        # already-acquired Raman and cells (spectra are keyed to this run's label
+        # ids). If Raman has been collected, require an explicit confirmation —
+        # this is not a recoverable operation for the measured data.
+        import numpy as _np
+        _has_raman = (self._state.get("band_results") is not None
+                      or bool(self._state.get("measured_ids")))
+        if _has_raman:
+            from qtpy.QtWidgets import QMessageBox as _QMB
+            _n_meas = len(self._state.get("measured_ids") or ())
+            _resp = _QMB.warning(
+                self._central, "Re-segment after Raman was collected?",
+                "Raman data has already been collected for the current "
+                "segmentation"
+                + (f" ({_n_meas} measured cell(s))" if _n_meas else "")
+                + ".\n\nRe-segmenting renumbers every cell, which BREAKS the link "
+                "between the acquired spectra and the cells: the measured Raman can "
+                "no longer be matched to the new cells, and all manual exclusions "
+                "are discarded. This cannot be undone.\n\nRe-segment anyway?",
+                _QMB.StandardButton.Yes | _QMB.StandardButton.No,
+                _QMB.StandardButton.No)
+            if _resp != _QMB.StandardButton.Yes:
+                self._log("Re-segmentation cancelled — acquired Raman data preserved.")
+                return
+        _prev_exc = sum(1 for c in (self._state.get("mosaic_cells") or [])
+                        if c.get("excluded"))
+        if _prev_exc:
+            self._log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
+                 f"cells are renumbered. (The exclusions_log.csv history is "
+                 f"preserved.)", color="red")
+        from qtpy.QtWidgets import (QProgressDialog as _QPD2,
+                                    QApplication as _QApp3)
+        from qtpy.QtCore import Qt as _Qt3
+        import time as _t
+        # Source of the image to segment: either a restored stitched mosaic
+        # (composite blocks from its tiles via the plan) or — the normal case
+        # now — a single loaded Bright Field image (read blocks straight from
+        # the in-memory array). The block engine below is identical either way.
+        st = self._state.get("stitch")
+        _bf = self._state.get("bf_img")
+        if (not st or not st.get("plan")) and _bf is None:
+            self._log("Segment: load a Bright Field image first.", color="red")
+            return
+        try:
+            import segment_mosaic as _seg
+        except Exception as exc:
+            self._log(f"ERROR: segmentation needs segment_mosaic + scipy + cellpose: "
+                 f"{exc}", color="red")
+            return
+        if st and st.get("plan"):
+            # Restored stitched-mosaic session: composite blocks from tiles.
+            plan = st["plan"]
+            bfk = st.get("bf_channel") or plan["ref"]
+            W, H = plan["W"], plan["H"]
+            read_block = _seg.make_tile_reader(plan, bfk)
+        else:
+            # Single pre-stitched BF image: read blocks from the loaded array.
+            H, W = int(_bf.shape[0]), int(_bf.shape[1])
+            read_block = _seg.make_array_reader(_bf)
+        diam = float(self._seg_mosaic_diam.value())
+        # The Cellpose model load, GPU/VRAM probe, block-size auto-tune and
+        # segmentation ALL run inside the worker below, so the UI never
+        # blocks — even the model load (a few seconds) is off the GUI thread.
+        # gpu / free-VRAM aren't known until the worker reports them via the
+        # sentinel yield. Block size is chosen dynamically and verified by a
+        # measured probe that backs off on GPU out-of-memory.
+        margin = max(128, int(round(diam))) if diam else 128
+        self._log("Segmenting cells — loading Cellpose model…")
+        dlg = _QPD2("Loading Cellpose model…",
+                    "Cancel", 0, 0, self._central)
+        dlg.setMinimumDuration(0); dlg.setValue(0)
+        import napari_explorer as _ne_cap
+        _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+        t0 = _t.time()
+
+        def _fmt_dur(s):
+            """Human-readable duration: s -> '45s' / '3m 05s' / '2h 11m'."""
+            s = max(0, int(round(s)))
+            if s < 90:
+                return f"{s}s"
+            m, sec = divmod(s, 60)
+            if m < 90:
+                return f"{m}m {sec:02d}s"
+            h, m = divmod(m, 60)
+            return f"{h}h {m:02d}m"
+
+        def _upd(done, total):
+            el = _t.time() - t0
+            eta = (el / done * (total - done)) if done else 0.0
+            dlg.setMaximum(total)
+            dlg.setLabelText(f"Block {done}/{total}   elapsed {_fmt_dur(el)}"
+                             f"   eta {_fmt_dur(eta)}")
+            dlg.setValue(done)
+
+        def _finish_ok(cells):
+            self._state["mosaic_cells"] = cells
+            self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
+            # New cell IDs → manual excludes are gone, but the spatial gates
+            # (include/exclude polygons) still apply; re-derive them.
+            self._recompute_spatial_gates()
+            self._show_mosaic_cells()
+            self._refresh_readouts_indicator()   # new cells → readouts now stale
+            self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
+                 f" Now pick the 4 corners + enter stage coords, then Run "
+                 f"pipeline to export targets.")
+
+        # Run on a background thread (napari thread_worker) so the window
+        # stays responsive and can be brought to the front while a long
+        # segmentation runs. Progress/result are delivered to the main
+        # thread via Qt signals. Falls back to a synchronous run if
+        # thread_worker is unavailable.
+        try:
+            from napari.qt.threading import thread_worker as _tw
+        except Exception:
+            _tw = None
+
+        if _tw is not None:
+            dlg.setWindowModality(_Qt3.WindowModality.NonModal)
+            _segstate = {"cancelled": False, "done": False}
+
+            @_tw
+            def _job():
+                run_seg, gpu = _seg.make_cellpose_runner(diam)   # off-thread
+                free_vram = _seg.gpu_free_bytes()
+                start = _seg.choose_block_size(W, H, gpu, free_vram)
+                block = _seg.autotune_block(read_block, run_seg, W, H, gpu,
+                                            start, margin=margin)
+                # sentinel: chosen block size + gpu flag + free VRAM
+                yield (-1, block, int(bool(gpu)), float(free_vram or 0))
+                gen = _seg.segment_mosaic_iter(read_block, W, H, run_seg,
+                                               block=block, margin=margin,
+                                               outlines=True)
+                cells = yield from gen
+                return cells
+
+            worker = _job()
+
+            def _on_return(cells):
+                _segstate["done"] = True
+                _finish_ok(cells)
+
+            def _on_error(exc):
+                _segstate["done"] = True
+                import traceback; traceback.print_exc()
+                self._log(f"ERROR during segmentation: {exc}", color="red")
+
+            def _on_finished():
+                dlg.close()
+                if _segstate["cancelled"] and not _segstate["done"]:
+                    self._log("Segmentation cancelled.", color="red")
+
+            def _on_cancel():
+                _segstate["cancelled"] = True
+                worker.quit()
+
+            def _on_yield(dt):
+                if int(dt[0]) < 0:            # sentinel: block, gpu, vram
+                    _blk = int(dt[1])
+                    _gpu = bool(dt[2]) if len(dt) > 2 else False
+                    _vr = float(dt[3]) if len(dt) > 3 else 0.0
+                    vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
+                    self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
+                    dlg.setLabelText(f"Segmenting cells (block {_blk}px)…")
+                    return
+                _upd(int(dt[0]), int(dt[1]))
+
+            worker.yielded.connect(_on_yield)
+            worker.returned.connect(_on_return)
+            worker.errored.connect(_on_error)
+            worker.finished.connect(_on_finished)
+            dlg.canceled.connect(_on_cancel)
+            dlg.show()
+            worker.start()
+            return
+
+        # ---- synchronous fallback (no thread_worker available) ----
+        dlg.setWindowModality(_Qt3.WindowModality.WindowModal)
+        _QApp3.processEvents()
+        try:
+            run_seg, gpu = _seg.make_cellpose_runner(diam)
+        except Exception as exc:
+            dlg.close(); import traceback; traceback.print_exc()
+            self._log(f"ERROR loading Cellpose: {exc}", color="red")
+            return
+        _free_vram = _seg.gpu_free_bytes()
+        _blk = _seg.autotune_block(
+            read_block, run_seg, W, H, gpu,
+            _seg.choose_block_size(W, H, gpu, _free_vram), margin=margin)
+        self._log(f"  auto block size = {_blk}px (GPU={gpu})")
+
+        class _Cancel(Exception):
+            pass
+
+        def _p(done, total):
+            _upd(done, total)
+            _QApp3.processEvents()
+            if dlg.wasCanceled():
+                raise _Cancel()
+
+        try:
+            cells = _seg.segment_mosaic(read_block, W, H, run_seg,
+                                        block=_blk, margin=margin, progress=_p,
+                                        outlines=True)
+        except _Cancel:
+            dlg.close(); self._log("Segmentation cancelled.", color="red")
+            return
+        except Exception as exc:
+            dlg.close(); import traceback; traceback.print_exc()
+            self._log(f"ERROR during segmentation: {exc}", color="red")
+            return
+        dlg.close()
+        _finish_ok(cells)
+
+    def _on_compute_readouts(self):
+        import fl_channels as _flc
+        cells = self._state.get("mosaic_cells") or []
+        stack = self._state["fl"]["stack"]
+        if not cells:
+            self._log("Segment cells first.", color="red")
+            return
+        if stack is None:
+            self._log("Load an FL tiff first.", color="red")
+            return
+        if self._state.get("_readouts_running"):
+            return                                   # ignore re-entrant calls
+        chans = [(ch["index"],
+                  ch["name_w"].text().strip() or f"ch{ch['index']}")
+                 for ch in self._state["fl"]["channels"]
+                 if ch["mode_w"].currentText() == "intensity"]
+        if not chans:
+            self._log("No intensity channels configured.", color="red")
+            return
+        # Computed on the MAIN thread on purpose. A background-threaded version
+        # hard-crashed the app: numpy + matplotlib.path + scipy running on a Qt
+        # worker thread isn't reliably safe and can segfault (no catchable
+        # error). The busy dialog is shown + painted first so there is still a
+        # visible indicator; the window may read "busy" during a long compute.
+        flatfield_on = self._chk_flatfield.isChecked()
+        method = self._ff_method_combo.currentData() or "local"
+        labels = self._state.get("labels")
+        cmask = (labels > 0) if labels is not None else None
+        self._state["_readouts_running"] = True
+        self._show_loading("Computing per-cell readouts …")
+        try:
+            for idx, name in chans:
+                img = stack[idx]
+                readouts = _flc.compute_cell_readouts(cells, img)
+                if flatfield_on:
+                    model = _flc.estimate_flatfield(
+                        img, cell_mask=cmask, method=method)
+                    if model.get("ok"):
+                        readouts = _flc.correct_readouts(
+                            readouts, cells, model, img.shape[:2])
+                        self._log(f"Channel '{name}': flat-field corrected "
+                             "(per image).", color="gray")
+                    else:
+                        self._log(f"Channel '{name}': flat-field skipped — too "
+                             "little background.", color="orange")
+                for c in cells:
+                    # Key per-cell readouts by the STABLE channel id (plane index), not the
+                    # mutable name, so a later rename never orphans them. `name` is kept for
+                    # the log lines / flat-field messages only.
+                    c.setdefault("fl", {})[_flc.cid(idx)] = readouts.get(c.get("id"))
+                vals = [v for v in readouts.values() if v == v]  # drop NaN
+                if vals:
+                    self._log(f"Channel '{name}': readout range "
+                         f"[{min(vals):.1f}, {max(vals):.1f}] over "
+                         f"{len(vals)} cells.")
+        except Exception as _exc:
+            self._log(f"ERROR computing readouts: {_exc}", color="red")
+        finally:
+            self._state["_readouts_running"] = False
+            self._hide_loading()
+        self._refresh_readouts_indicator()
+
+    def _nucleus_cell_footprint(self):
+        """Full-res boolean 'inside any segmented cell' mask (labels>0), or None
+        if there are no cells. Used to hide auto-nuclei outside cell borders."""
+        import numpy as _np
+        labs = self._ensure_blank_labels()
+        if labs is None:
+            return None
+        try:
+            return _np.asarray(labs) > 0
+        except Exception:
+            return None
+
+    def _show_nucleus_overlay(self, mask):
+        """Draw the in-cell nucleus regions as a single filled+outlined vector
+        path — fill and outline share the exact same full-res boundary, so they
+        always coincide at any zoom. Auto-nuclei that fall entirely outside any
+        cell border (aiSEGcell debris false-positives) are hidden; the raw mask
+        in _state['nucleus_mask'] is untouched (analysis only tests in-cell
+        points, so it is unaffected)."""
+        import numpy as _np
+        from qtpy.QtGui import QPainterPath as _QPP
+        _m = _np.asarray(mask, dtype=bool)
+        _foot = self._nucleus_cell_footprint()
+        if _foot is not None and _foot.shape == _m.shape:
+            _m = _m & _foot
+        self._state["nucleus_mask_disp"] = _m
+        _path = _QPP()
+        try:
+            from skimage import measure as _skm
+            for _c in _skm.find_contours(_m.astype(float), 0.5):
+                # _c is (row, col) = (y, x) in full-res pixel coords
+                _path.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                for _k in range(1, len(_c)):
+                    _path.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                _path.closeSubpath()
+        except Exception as _ce:
+            _logger.debug(f"[nucleus] contour path skipped: {_ce}")
+        self._nucleus_outline_item.setPath(_path)
+        self._nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
+        # Manual (hand-drawn) nuclei -> cyan outline on top of the magenta path.
+        _mm = self._state.get("nucleus_manual_mask")
+        _mpath = _QPP()
+        try:
+            if _mm is not None:
+                _mmb = _np.asarray(_mm, dtype=bool)
+                if _foot is not None and _foot.shape == _mmb.shape:
+                    _mmb = _mmb & _foot
+                if _mmb.any():
+                    from skimage import measure as _skm2
+                    for _c in _skm2.find_contours(_mmb.astype(float), 0.5):
+                        _mpath.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                        for _k in range(1, len(_c)):
+                            _mpath.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                        _mpath.closeSubpath()
+        except Exception as _mce:
+            _logger.debug(f"[nucleus] manual contour skipped: {_mce}")
+        self._nucleus_manual_item.setPath(_mpath)
+
+    def _on_segment_nuclei(self):
+        import nucleus_seg as _nuc
+        from qtpy.QtCore import Qt
+        import threading
+        bf = self._state.get("bf_img")
+        if bf is None:
+            self._log("Load a Bright Field image first.", color="orange")
+            return
+        if self._state.get("_nuc_seg_running"):
+            self._log("Nucleus segmentation already running — please wait.",
+                 color="orange")
+            return
+        if not _nuc.aisegcell_available():
+            self._log("aiSEGcell is not installed. Run: pip install aisegcell",
+                 color="red")
+            return
+
+        ckpt = _nuc.default_checkpoint_path()
+        need_download = not ckpt.exists()
+        if need_download:
+            from qtpy.QtWidgets import QMessageBox as _QMB
+            ans = _QMB.question(
+                self._central, "Download nucleus model?",
+                "The aiSEGcell nucleus model (~158 MB) is not downloaded "
+                "yet. Download it now? (one-time)")
+            if ans != _QMB.StandardButton.Yes:
+                return
+            self._log("Downloading aiSEGcell nucleus model (~158 MB)…")
+
+        from qtpy.QtWidgets import QProgressDialog as _QPDnuc
+        self._state["_nuc_seg_running"] = True
+        self._nuc_status.setText("Segmenting nuclei…")
+        dlg = _QPDnuc("Segmenting nuclei…", None, 0, 100, self._central)
+        dlg.setWindowTitle("Nucleus segmentation")
+        dlg.setCancelButton(None)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        dlg.setValue(0)
+        import napari_explorer as _ne_cap
+        _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+
+        sig = self._NucSegSignals()
+        self._state["_nuc_seg_sig"] = sig     # keep a ref so it isn't GC'd
+
+        def _on_prog(frac):
+            dlg.setValue(max(0, min(100, int(frac * 100))))
+
+        def _on_done(res):
+            self._state["_nuc_seg_running"] = False
+            try:
+                dlg.reset(); dlg.close(); dlg.deleteLater()
+            except Exception:
+                _logger.debug("nucleus segmentation progress dialog cleanup failed", exc_info=True)
+            if isinstance(res, Exception):
+                self._nuc_status.setText("Nucleus segmentation failed (see log).")
+                import traceback
+                traceback.print_exception(type(res), res, res.__traceback__)
+                self._log(f"ERROR during nucleus segmentation: {res}", color="red")
+                return
+            # `res` is the full-res probability map. Two-pass: threshold 0.5,
+            # then recover missed cells at a relaxed 0.3 within their footprint.
+            _prob = res
+            _labels = self._ensure_blank_labels()
+            _cells = self._state.get("mosaic_cells") or []
+            _cids = [int(c["id"]) for c in _cells if c.get("id") is not None]
+            if _labels is not None and _cids:
+                _mask, _cstat = _nuc.coverage_two_pass(_prob, _labels, _cids,
+                                                       hi=0.5, lo=0.3)
+            else:
+                _mask = _prob >= 0.5
+                _cstat = {}
+            self._state["nucleus_mask"] = _mask
+            self._state["nucleus_cell_status"] = _cstat
+            # Re-segmentation may have given a nucleus to a cell previously excluded for "no_nucleus"
+            # — reconcile the gates so it re-enters acquisition + analysis (and gets an audit row) now,
+            # instead of lingering excluded until some later unrelated recompute frees it silently.
+            self._recompute_spatial_gates()
+            self._state["acquired_points_disp"] = None   # relabel points vs new nuclei
+            self._show_nucleus_overlay(_mask)
+            self._show_mosaic_cells()        # a freed cell must reappear in the mosaic overlay
+            self._apply_layer_display()
+            _n_auto = sum(1 for v in _cstat.values() if v == "auto")
+            _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
+            _n_none = sum(1 for v in _cstat.values() if v == "none")
+            _frac_nuc = 100.0 * float(_mask.sum()) / float(max(1, _mask.size))
+            if _cstat:
+                _n_have = _n_auto + _n_relax
+                self._nuc_status.setText(
+                    f"{_n_have} of {len(_cstat)} cells have a nucleus "
+                    f"({_n_relax} via relaxed retry); {_n_none} have none.")
+                self._log(f"✓ Nuclei: {_n_have}/{len(_cstat)} cells found "
+                     f"({_n_relax} relaxed, {_n_none} none). "
+                     f"{_frac_nuc:.1f}% of the BF is nuclear.")
+                self._btn_excl_nonuc.setEnabled(_n_none > 0)
+            else:
+                self._nuc_status.setText(
+                    f"Done — {_frac_nuc:.1f}% of the image is nuclear.")
+                self._log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
+                     f"Bright Field is nuclear.")
+
+        try:
+            sig.progress.connect(_on_prog, Qt.QueuedConnection)
+            sig.done.connect(_on_done, Qt.QueuedConnection)
+        except Exception:
+            sig.progress.connect(_on_prog)
+            sig.done.connect(_on_done)
+
+        def _work():
+            try:
+                if need_download:
+                    _nuc.download_checkpoint(ckpt)
+                prob = _nuc.segment_nuclei_prob(
+                    bf, ckpt,
+                    progress=lambda f: sig.progress.emit(float(f)))
+                r = prob
+            except Exception as e:
+                r = e
+            sig.done.emit(r)
+
+        dlg.show()
+        threading.Thread(target=_work, daemon=True,
+                         name="nucleus-seg").start()
+
+    def _render_cell_fills(self, measured, target, present):
+        """Fill each cell's stored outline polygon by coverage status, as one
+        vector QGraphicsPathItem per status colour. Crisp at any zoom (hugs the
+        outline exactly), unlike the legacy strided-down RGBA overlay. Manual-
+        excluded (purple, status 4) is always built; its visibility follows the
+        'Excluded cells' toggle in _apply_layer_display."""
+        import cell_fill as _cfill
+        from qtpy.QtGui import QPainterPath as _QPP_cf, QPolygonF as _QPoly_cf
+        from qtpy.QtCore import QPointF as _QPt_cf
+        _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        _ms = set(int(v) for v in (measured or ()))
+        _tg = set(int(v) for v in (target or ()))
+        _pr = set(int(v) for v in (present or ()))
+        _paths = {_s: _QPP_cf() for _s in _cfill.STATUS_COLORS}
+        for _c in (self._state.get("mosaic_cells") or []):
+            _poly = _c.get("outline")
+            if not _poly or len(_poly) < 3:
+                continue
+            _s = _cfill.cell_status(int(_c.get("id", 0)),
+                                    bool(_c.get("excluded")),
+                                    _c.get("excl_reason"), _ms, _tg, _pr)
+            if _s == 0:
+                continue
+            _qp = _QPoly_cf([_QPt_cf(float(x) / _fac, float(y) / _fac)
+                             for x, y in _poly])
+            _paths[_s].addPolygon(_qp)   # addPolygon auto-closes for the fill
+        for _s, _it in self._cell_fill_items.items():
+            _it.setPath(_paths[_s])
+
+    def _refresh_cov_counts(self):
+        """Recompute the section-5 'Measured / Remaining / …' tally from the cached
+        coverage args, subtracting currently-excluded cells so the numbers stay
+        consistent with the (filtered) analysis after a post-acquisition exclusion.
+        No-op until a scan/coverage has populated _cov_args."""
+        _a = self._state.get("_cov_args")
+        if not _a:
+            return
+        _labels, _measured, _target, _present = _a
+        _excl = {int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
+                 if c.get("excluded") and c.get("id") is not None}
+        measured = set(int(v) for v in _measured) - _excl
+        target = set(int(v) for v in _target) - _excl
+        present = set(int(v) for v in _present) - _excl
+        n_target = len(target)
+        n_done = len(measured & target)
+        n_remaining = n_target - n_done
+        n_not_targeted = len(present - target)
+        n_extra = len(measured - target)
+        pct = (100.0 * n_done / n_target) if n_target else 0.0
+        _msg = (f"Measured: {n_done} / {n_target} targets ({pct:.0f}%)\n"
+                f"Remaining: {n_remaining}\n"
+                f"Segmented, not targeted: {n_not_targeted}")
+        if n_extra:
+            _msg += f"\n(+{n_extra} measured not in target list)"
+        self._lbl_cov_counts.setText(_msg)
+        self._lbl_cov_counts.setStyleSheet("color: black;")
+        self._btn_export_remaining.setEnabled(n_remaining > 0)
+
+    def _show_coverage_image(self, labels, measured, target, present):
+        """Render the section-5 coverage status fills. Cached args let the
+        'Excluded cells' toggle rebuild without recomputing the id sets. Kept the
+        name + (labels, measured, target, present) signature so every call site is
+        unchanged; `labels` is retained only for the cached-arg contract."""
+        self._state["_cov_args"] = (labels, measured, target, present)
+        self._render_cell_fills(measured, target, present)
+        self._coverage_item.setVisible(False)   # legacy raster overlay stays hidden
+
+    def _rerender_coverage(self):
+        """Rebuild the coverage fills from the last args — used when the
+        'Excluded cells' toggle changes which excluded cells are filled."""
+        _a = self._state.get("_cov_args")
+        if _a:
+            self._show_coverage_image(*_a)
+
+    def _draw_cell_selection(self):
+        _sel = self._state.get("cell_edit_selected")
+        _tgt = next((c for c in (self._state.get("mosaic_cells") or [])
+                     if int(c.get("id", -1)) == _sel), None)
+        _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        if _tgt and _tgt.get("outline"):
+            _p = _tgt["outline"]
+            self._cell_sel_item.setData(
+                [q[0] / _fac for q in _p] + [_p[0][0] / _fac],
+                [q[1] / _fac for q in _p] + [_p[0][1] / _fac])
+        else:
+            self._cell_sel_item.setData([], [])
+
+    def _resync_after_cell_edit(self):
+        try:
+            from fl_channels import outlines_to_labels as _o2l
+            if self._state.get("bf_img") is not None:
+                self._state["labels"] = _o2l(self._state.get("mosaic_cells") or [],
+                                        self._state["bf_img"].shape[:2])
+        except Exception as _re:
+            _logger.warning(f"[cell-edit] labels rebuild skipped: {_re}")
+        try:
+            self._invalidate_sample_pts_cache()
+        except Exception:
+            _logger.warning("sample points cache invalidation after cell edit skipped", exc_info=True)
+        self._state["acquired_points_disp"] = None
+        self._recompute_spatial_gates()
+        self._show_mosaic_cells()
+        self._draw_cell_selection()
+        self._apply_layer_display()
+        try:
+            self._rerender_coverage()
+        except Exception:
+            _logger.debug("coverage overlay rerender after cell edit skipped", exc_info=True)
+
+    def _commit_cell_draw(self, dx=None, dy=None):
+        import cell_edit as _ce
+        _verts = list(self._region_inprog["verts"])
+        if dx is not None and _verts:
+            _lx, _ly = _verts[-1]
+            if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                _verts = _verts[:-1]      # drop the double-click's extra vertex
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._state["cell_draw_active"] = False
+        if len(_verts) < 3:
+            self._log("A cell outline needs at least 3 points "
+                 "(double-click to close).")
+            return
+        _cells = self._state.setdefault("mosaic_cells", [])
+        if self._state.get("cell_draw_purpose") == "redraw":
+            _sel = self._state.get("cell_edit_selected")
+            _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
+            if _tgt is None:
+                self._log("No selected cell to redraw."); return
+            _tgt["outline"] = [[float(x), float(y)] for x, y in _verts]
+            _tgt["x"], _tgt["y"] = _ce.polygon_centroid(_verts)
+            _tgt["area_px"] = _ce.polygon_area(_verts)
+            _tgt["provenance"] = "manual"
+            self._log(f"Redrew cell {_sel} (now manual).")
+        else:
+            _nc = _ce.make_manual_cell(_verts, _ce.next_cell_id(_cells))
+            _cells.append(_nc)
+            self._state["cell_edit_selected"] = _nc["id"]
+            self._log(f"Added manual cell {_nc['id']} "
+                 f"({len(_cells)} cells total).")
+        self._resync_after_cell_edit()
+
+    def _nuc_mask_shape(self):
+        """(H, W) for nucleus masks: the existing nucleus_mask, else the BF."""
+        import numpy as _np
+        _nm = self._state.get("nucleus_mask")
+        if _nm is not None:
+            return _np.asarray(_nm).shape[:2]
+        _bf = self._state.get("bf_img")
+        if _bf is not None:
+            return _bf.shape[:2]
+        return None
+
+    def _draw_nuc_selection(self):
+        """White outline of the currently selected nucleus component (or clear)."""
+        import numpy as _np
+        from qtpy.QtGui import QPainterPath as _QPP2
+        _sel = self._state.get("nucleus_sel_mask")
+        _has_sel = _sel is not None and _np.asarray(_sel, dtype=bool).any()
+        _sp = _QPP2()
+        try:
+            if _has_sel:
+                _selb = _np.asarray(_sel, dtype=bool)
+                from skimage import measure as _skm3
+                for _c in _skm3.find_contours(_selb.astype(float), 0.5):
+                    _sp.moveTo(float(_c[0, 1]), float(_c[0, 0]))
+                    for _k in range(1, len(_c)):
+                        _sp.lineTo(float(_c[_k, 1]), float(_c[_k, 0]))
+                    _sp.closeSubpath()
+        except Exception as _se:
+            _logger.debug(f"[nuc-edit] selection contour skipped: {_se}")
+        self._nuc_sel_item.setPath(_sp)
+        self._nuc_sel_item.setVisible(bool(_has_sel))
+
+    def _nuc_manual_store(self):
+        """The (H, W) bool hand-drawn-nucleus mask, lazily created to match the
+        nucleus/BF shape. None if there is no image yet."""
+        import numpy as _np
+        _shp = self._nuc_mask_shape()
+        if _shp is None:
+            return None
+        _mm = self._state.get("nucleus_manual_mask")
+        if _mm is None or tuple(_np.asarray(_mm).shape[:2]) != tuple(_shp):
+            _mm = _np.zeros(_shp, dtype=bool)
+            self._state["nucleus_manual_mask"] = _mm
+        return _mm
+
+    def _resync_after_nuc_edit(self):
+        """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
+        points against the edited mask, redraw the selection, and re-derive the
+        spatial gates. Re-deriving matters: a hand-drawn nucleus VOIDS a prior
+        "no_nucleus" exclusion, so the annotated cell must re-enter the acquisition
+        point list + all analysis (the reverse-order twin of the annotate->exclude
+        fix; without it the exclude->annotate order silently dropped the cell)."""
+        self._state["acquired_points_disp"] = None
+        self._state["nucleus_point_disp"] = None
+        _nm = self._state.get("nucleus_mask")
+        if _nm is not None:
+            # Keep the per-cell nucleus status in sync with the EDITED mask, from the mask
+            # itself (the probability map that seeded coverage_two_pass is gone by now). Without
+            # this, a cell the segmentation called "none" that the user then hand-draws a nucleus
+            # into would stay "none" and still be dropped by "Exclude cells with no nucleus".
+            _labels = self._ensure_blank_labels()
+            _cids = [int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
+                     if c.get("id") is not None]
+            if _labels is not None and _cids:
+                import nucleus_seg as _nucseg
+                self._state["nucleus_cell_status"] = _nucseg.status_from_mask(
+                    _nm, _labels, _cids, self._state.get("nucleus_cell_status"))
+            self._show_nucleus_overlay(_nm)
+        # A nucleus edit can void a "no_nucleus" exclusion (a cell that just gained a nucleus) —
+        # re-derive the gates so it re-enters acquisition + analysis (the recompute audits each freed
+        # cell itself), then mirror the manual exclude-toggle propagation so the point caches /
+        # mosaic overlay / coverage / counts all stay consistent with the new exclusion state.
+        try:
+            self._invalidate_sample_pts_cache()
+        except Exception:
+            _logger.warning("sample points cache not invalidated after nucleus edit", exc_info=True)
+        self._recompute_spatial_gates()
+        self._show_mosaic_cells()        # rebuild the mosaic overlay so a re-included cell reappears
+        self._refresh_nucleus_points()
+        self._rerender_coverage()
+        self._refresh_cov_counts()
+        self._apply_layer_display()      # also calls _refresh_nucleus_points()
+        self._draw_nuc_selection()
+
+    def _commit_nuc_draw(self, dx=None, dy=None):
+        import numpy as _np
+        import nucleus_edit as _nue
+        _verts = list(self._region_inprog["verts"])
+        if dx is not None and _verts:
+            _lx, _ly = _verts[-1]
+            if abs(_lx - dx) < 1e-6 and abs(_ly - dy) < 1e-6:
+                _verts = _verts[:-1]      # drop the double-click's extra vertex
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._state["nuc_draw_active"] = False
+        if len(_verts) < 3:
+            self._log("A nucleus outline needs at least 3 points "
+                 "(double-click to close).")
+            return
+        _shp = self._nuc_mask_shape()
+        if _shp is None:
+            self._log("Load a BF image first."); return
+        _poly = _nue.rasterize_polygon(_verts, _shp)
+        if not _poly.any():
+            self._log("Drawn nucleus was empty (outside image?)."); return
+        _redraw = self._state.get("nuc_draw_purpose") == "redraw"
+        if _redraw:      # remove the selected component first
+            _sel = self._state.get("nucleus_sel_mask")
+            if _sel is not None:
+                _selb = _np.asarray(_sel, dtype=bool)
+                _nm0 = self._state.get("nucleus_mask")
+                if _nm0 is not None:
+                    _nm0 = _np.asarray(_nm0, dtype=bool).copy()
+                    _nm0[_selb] = False
+                    self._state["nucleus_mask"] = _nm0
+                _mm0 = self._nuc_manual_store()
+                if _mm0 is not None:
+                    _mm0[_selb] = False
+            self._state["nucleus_sel_mask"] = None
+        _nm = self._state.get("nucleus_mask")
+        _nm = (_np.zeros(_shp, dtype=bool) if _nm is None
+               else _np.asarray(_nm, dtype=bool).copy())
+        _nm[_poly] = True
+        self._state["nucleus_mask"] = _nm
+        _mm = self._nuc_manual_store()
+        _mm[_poly] = True
+        self._log("Redrew the selected nucleus (now manual)." if _redraw
+             else "Added a manual nucleus.")
+        self._resync_after_nuc_edit()
+
+    def _select_nucleus_at(self, x, y):
+        import nucleus_edit as _nue
+        _nm = self._state.get("nucleus_mask")
+        if _nm is None:
+            self._state["nucleus_sel_mask"] = None
+            self._draw_nuc_selection()
+            self._log("No nuclei yet — segment or Draw new first.")
+            return
+        _comp = _nue.component_at(_nm, x, y)
+        if _comp.any():
+            self._state["nucleus_sel_mask"] = _comp
+            self._draw_nuc_selection()
+            self._log("Selected a nucleus. Redraw or Delete it "
+                 "(a single click never deletes).")
+        else:
+            self._state["nucleus_sel_mask"] = None
+            self._draw_nuc_selection()
+            self._log("No nucleus there — click on a nucleus to select it.")
+
+    def _on_delete_nucleus(self):
+        import numpy as _np
+        _sel = self._state.get("nucleus_sel_mask")
+        if _sel is None or not _np.asarray(_sel, dtype=bool).any():
+            self._log("Select a nucleus first (click it in edit mode), then Delete.")
+            return
+        _selb = _np.asarray(_sel, dtype=bool)
+        _nm = self._state.get("nucleus_mask")
+        if _nm is not None:
+            _nm = _np.asarray(_nm, dtype=bool).copy()
+            _nm[_selb] = False
+            self._state["nucleus_mask"] = _nm
+        _mm = self._nuc_manual_store()
+        if _mm is not None:
+            _mm[_selb] = False
+        self._state["nucleus_sel_mask"] = None
+        self._resync_after_nuc_edit()
+        self._log("Deleted the selected nucleus.")
+
+    def _on_delete_cell(self):
+        _sel = self._state.get("cell_edit_selected")
+        _cells = self._state.get("mosaic_cells") or []
+        _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
+        if _tgt is None:
+            self._log("Select a cell first (click it in edit mode), then Delete.")
+            return
+        _cells.remove(_tgt)
+        self._state["cell_edit_selected"] = None
+        self._resync_after_cell_edit()
+        self._log(f"Deleted cell {_sel}.")
+
+    def _select_cell_at(self, x, y):
+        _c = self._pick_cell(x, y)
+        self._state["cell_edit_selected"] = (int(_c["id"]) if _c else None)
+        self._draw_cell_selection()
+        if _c:
+            self._log(f"Selected cell {_c['id']} "
+                 f"({_c.get('provenance', 'auto')}). Redraw or Delete it.")
+        else:
+            self._log("No cell there — click inside a cell to select it.")
+
+    def _click_cell_edit(self, event):
+        _vpc = self._plot.plotItem.vb.mapSceneToView(event.scenePos())
+        _cxe, _cye = float(_vpc.x()), float(_vpc.y())
+        if self._state.get("cell_draw_active"):
+            if event.double():
+                self._commit_cell_draw(_cxe, _cye)
+            else:
+                self._region_inprog["verts"].append([_cxe, _cye])
+                self._redraw_region_inprog()
+        else:
+            self._select_cell_at(_cxe, _cye)
+
+    def _start_nuc_draw(self, purpose):
+        if purpose == "redraw" and self._state.get("nucleus_sel_mask") is None:
+            self._log("Select a nucleus first, then Redraw."); return
+        if self._nuc_mask_shape() is None:
+            self._log("Load a BF image first."); return
+        self._state["nucleus_edit_mode"] = True
+        self._chk_nuc_edit.setChecked(True)
+        self._state["nuc_draw_active"] = True
+        self._state["nuc_draw_purpose"] = purpose
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._log("Click to add nucleus outline points; double-click to close.")
+
+    def _start_cell_draw(self, purpose):
+        if purpose == "redraw" and self._state.get("cell_edit_selected") is None:
+            self._log("Select a cell first, then Redraw."); return
+        self._state["cell_edit_mode"] = True
+        self._chk_cell_edit.setChecked(True)
+        self._state["cell_draw_active"] = True
+        self._state["cell_draw_purpose"] = purpose
+        self._region_inprog["verts"] = []
+        self._redraw_region_inprog()
+        self._log("Click to add outline points; double-click to close.")
+
+    def _click_nucleus_edit(self, event):
+        _vpn = self._plot.plotItem.vb.mapSceneToView(event.scenePos())
+        _nxe, _nye = float(_vpn.x()), float(_vpn.y())
+        if self._state.get("nuc_draw_active"):
+            if event.double():
+                self._commit_nuc_draw(_nxe, _nye)
+            else:
+                self._region_inprog["verts"].append([_nxe, _nye])
+                self._redraw_region_inprog()
+        else:
+            self._select_nucleus_at(_nxe, _nye)
+
+    def _toggle_nuc_edit(self, on):
+        self._state["nucleus_edit_mode"] = bool(on)
+        if on:
+            for _m in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,
+                       self._chk_blank_mode, self._chk_cell_edit):
+                try:
+                    _m.setChecked(False)
+                except Exception:
+                    _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
+        else:
+            self._state["nuc_draw_active"] = False
+            self._state["nucleus_sel_mask"] = None
+            self._region_inprog["verts"] = []
+            self._redraw_region_inprog()
+            self._draw_nuc_selection()
+
+    def _toggle_cell_edit(self, on):
+        self._state["cell_edit_mode"] = bool(on)
+        if on:
+            for _m in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,
+                       self._chk_blank_mode, self._chk_nuc_edit):
+                try:
+                    _m.setChecked(False)
+                except Exception:
+                    _logger.debug("unchecking other edit-mode checkboxes failed", exc_info=True)
+        else:
+            self._state["cell_draw_active"] = False
+            self._state["cell_edit_selected"] = None
+            self._region_inprog["verts"] = []
+            self._redraw_region_inprog()
+            self._draw_cell_selection()

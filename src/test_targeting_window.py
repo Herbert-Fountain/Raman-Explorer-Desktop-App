@@ -258,10 +258,11 @@ def _region_log_rows(tmp_path, monkeypatch, action, verts):
     import csv
     from unittest.mock import MagicMock
     import targeting_window as _tw
-    log = tmp_path / "exclusions_log.csv"
-    monkeypatch.setattr(_tw, "_exclusions_log_path", lambda: str(log))
-    monkeypatch.setattr(_tw, "_exclusion_log_now", lambda: "T0")
-    monkeypatch.setattr(_tw, "_exclusion_log_user", lambda: "tester")
+    import targeting_gating as _gating   # _append_region_log lives here (E14); it looks the log helpers
+    log = tmp_path / "exclusions_log.csv"  # up in ITS module namespace, so patch there, not targeting_window
+    monkeypatch.setattr(_gating, "_exclusions_log_path", lambda: str(log))
+    monkeypatch.setattr(_gating, "_exclusion_log_now", lambda: "T0")
+    monkeypatch.setattr(_gating, "_exclusion_log_user", lambda: "tester")
     _tw.TargetingWindow._append_region_log(MagicMock(), action, verts)
     if not log.exists():
         return []
@@ -898,8 +899,8 @@ class _AnalysisState(dict):
 
 def _export_remaining_self(band_indices, collected, exported, monkeypatch):
     from unittest.mock import MagicMock
-    import targeting_window as _tw
-    monkeypatch.setattr(_tw, "_reveal_folder", lambda _p: None)   # don't open a file explorer in tests
+    import targeting_acquisition as _acq   # _on_export_remaining lives here (E14) -> patch its namespace
+    monkeypatch.setattr(_acq, "_reveal_folder", lambda _p: None)   # don't open a file explorer in tests
     st = _AnalysisState({
         "band_plan": {"plan": type("_Plan", (), {
             "bands": [type("_B", (), {"index": i})() for i in band_indices]})()},
@@ -922,8 +923,8 @@ def test_on_export_remaining_writes_only_uncollected_unexported_bands(_app, monk
 
 def test_on_export_remaining_requires_a_band_plan(_app, monkeypatch):
     from unittest.mock import MagicMock
-    import targeting_window as _tw
-    monkeypatch.setattr(_tw, "_reveal_folder", lambda _p: None)
+    import targeting_acquisition as _acq
+    monkeypatch.setattr(_acq, "_reveal_folder", lambda _p: None)
     ns = MagicMock(); ns._state = _AnalysisState({})   # no band_plan
     targeting_window.TargetingWindow._on_export_remaining(ns)
     assert not ns._export_one_band.called, "with no band plan, nothing is exported"

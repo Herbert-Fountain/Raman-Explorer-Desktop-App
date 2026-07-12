@@ -32,6 +32,20 @@ _SRC = os.path.dirname(os.path.abspath(__file__))
 # Imported by the app, never run as a script. Bare print() is a defect.
 GUI_PATH = (
     "targeting_window.py",
+    # TargetingWindow subsystem mixins + shared preamble (E14 god-class split) — all GUI-path.
+    "targeting_common.py",
+    "targeting_segmentation.py",
+    "targeting_acquisition.py",
+    "targeting_registration.py",
+    "targeting_gating.py",
+    "targeting_display.py",
+    "targeting_session.py",
+    # analysis panel modules extracted from napari_explorer.main() (E13-B) — also GUI-path.
+    "ask_panel.py",
+    "group_stats_panel.py",
+    "heatmap_panel.py",
+    "help_panel.py",
+    "clustering_panel.py",
     "napari_explorer.py",
     "explore_window.py",
     "embedding_cache.py",
@@ -104,10 +118,19 @@ def test_dual_use_library_prints_do_not_grow(module):
 
 
 def test_the_gui_path_modules_all_have_a_module_logger():
-    """The replacement has to exist before the print can go away."""
+    """The replacement has to exist before the print can go away. A module may DEFINE its own logger
+    (`_logger = _get_logger(...)`) or IMPORT the shared one (the E14 targeting mixins pull `_logger` from
+    targeting_common) — both make `_logger.<level>(...)` a valid alternative to `print`."""
     for module in GUI_PATH:
         src = open(os.path.join(_SRC, module), encoding="utf-8").read()
-        assert "_logger = _get_logger(" in src, f"{module} has no module-level logger"
+        tree = ast.parse(src)
+        has_logger = any(
+            (isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == "_logger" for t in n.targets))
+            or (isinstance(n, ast.ImportFrom)
+                and any((a.asname or a.name) == "_logger" for a in n.names))
+            for n in tree.body)
+        assert has_logger, f"{module} has no module-level logger (defined or imported)"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -123,18 +146,26 @@ def test_the_gui_path_modules_all_have_a_module_logger():
 # ---------------------------------------------------------------------------------------------
 LOUD = "warning", "error", "exception", "critical"
 
+# The TargetingWindow controller is split across targeting_window.py + subsystem mixins (E14), so these
+# diagnostics now live in whichever mixin owns their code path (session/segmentation/gating/...). Search
+# the whole targeting_* family for each needle rather than pinning a single file.
+def _targeting_family():
+    import glob
+    return sorted(glob.glob(os.path.join(_SRC, "targeting_*.py")))
+
+
 MUST_BE_LOUD = [
-    ("targeting_window.py", "[session] landmark restore skipped"),      # wrong stage coords -> wrong acquisition
-    ("targeting_window.py", "[session] scan apply skipped"),            # loses which cells were measured
-    ("targeting_window.py", "[session] gate recompute skipped"),        # excluded cells leak into analysis
-    ("targeting_window.py", "[session] focal-band restore skipped"),    # loses acquisition band bookkeeping
-    ("targeting_window.py", "[session] display restore skipped"),       # guards subtract_background (see above)
-    ("targeting_window.py", "[session] results snapshot skipped"),      # session saved without its Results
-    ("targeting_window.py", "[cell-edit] labels rebuild skipped"),      # stale labels -> wrong per-cell Raman
-    ("targeting_window.py", "[exclusions] header migrate skipped"),     # corrupts the exclusion audit trail
-    ("targeting_window.py", "[blanks] mask reconstruction failed"),     # drops nucleus footprint clipping
-    ("targeting_window.py", "band-results rehydrate skipped"),          # session silently loses its Raman
-    ("targeting_window.py", "[session] FL image apply skipped"),        # session opens missing an FL channel
+    "[session] landmark restore skipped",      # wrong stage coords -> wrong acquisition
+    "[session] scan apply skipped",            # loses which cells were measured
+    "[session] gate recompute skipped",        # excluded cells leak into analysis
+    "[session] focal-band restore skipped",    # loses acquisition band bookkeeping
+    "[session] display restore skipped",       # guards subtract_background (see above)
+    "[session] results snapshot skipped",      # session saved without its Results
+    "[cell-edit] labels rebuild skipped",      # stale labels -> wrong per-cell Raman
+    "[exclusions] header migrate skipped",     # corrupts the exclusion audit trail
+    "[blanks] mask reconstruction failed",     # drops nucleus footprint clipping
+    "band-results rehydrate skipped",          # session silently loses its Raman
+    "[session] FL image apply skipped",        # session opens missing an FL channel
 ]
 
 
@@ -151,11 +182,11 @@ def _logger_calls(path):
     return out
 
 
-@pytest.mark.parametrize("module,needle", MUST_BE_LOUD)
-def test_data_losing_diagnostics_are_not_downgraded_to_debug(module, needle):
-    calls = _logger_calls(os.path.join(_SRC, module))
+@pytest.mark.parametrize("needle", MUST_BE_LOUD)
+def test_data_losing_diagnostics_are_not_downgraded_to_debug(needle):
+    calls = [c for path in _targeting_family() for c in _logger_calls(path)]
     matches = [(lvl, seg) for lvl, seg in calls if needle in seg]
-    assert matches, f"{module}: no logger call carrying {needle!r} — was the message reworded?"
+    assert matches, f"targeting_*: no logger call carrying {needle!r} — was the message reworded?"
     for lvl, _seg in matches:
         assert lvl in LOUD, (
             f"{module}: {needle!r} logs at {lvl!r}. At the default root level (INFO) `debug` emits "

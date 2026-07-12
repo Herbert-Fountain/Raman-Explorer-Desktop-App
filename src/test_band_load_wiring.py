@@ -16,18 +16,24 @@ bookkeeping. It is honest about being structural, not behavioural — see the mo
 `RESEARCH_NOTEBOOK.md` about the fixture-backed follow-up.
 """
 import ast
+import glob
 import os
 
 _SRC = os.path.dirname(os.path.abspath(__file__))
-_PATH = os.path.join(_SRC, "targeting_window.py")
+# The TargetingWindow controller is split across targeting_window.py + its subsystem mixins
+# (targeting_acquisition.py holds the band-load/merge methods, E14). Search the whole family so this
+# guard follows a method wherever it lives.
+_FAMILY = sorted(glob.glob(os.path.join(_SRC, "targeting_*.py")))
 
 
 def _method(name):
-    src = open(_PATH, encoding="utf-8").read()
-    fn = next((n for n in ast.walk(ast.parse(src))
-               if isinstance(n, ast.FunctionDef) and n.name == name), None)
-    assert fn is not None, f"{name} not found in targeting_window.py"
-    return src, fn
+    for path in _FAMILY:
+        src = open(path, encoding="utf-8").read()
+        fn = next((n for n in ast.walk(ast.parse(src))
+                   if isinstance(n, ast.FunctionDef) and n.name == name), None)
+        if fn is not None:
+            return src, fn
+    raise AssertionError(f"{name} not found in the targeting_* module family")
 
 
 def _merge_call(fn):

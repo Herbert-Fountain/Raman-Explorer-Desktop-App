@@ -60,12 +60,13 @@ def _defines_attrs_dynamically(cls):
     return False
 
 
-def _audit_class(cls):
-    """-> {attr: first_lineno} for attributes read off `self` but never defined on the class."""
+def _class_defs_and_reads(cls):
+    """-> (defined attrs, {attr: (module, first_lineno)} read off `self`). Split out so a class assembled
+    from LOCAL mixin bases (e.g. TargetingWindow(SegmentationMixin, ...)) can be checked against the
+    COMBINED defines of its whole family — a `self._x` set in one mixin / __init__ and read in another is
+    correct, and auditing each class in isolation would false-positive on it."""
     spans = _nested_class_spans(cls)
     defined, read = set(), {}
-
-    # Names the class body itself binds: methods, class-level assignments, dataclass fields.
     for stmt in cls.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defined.add(stmt.name)
@@ -73,10 +74,6 @@ def _audit_class(cls):
             defined.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             defined.add(stmt.target.id)
-
-    # Every `self.<attr>` in the class's own scope, split by load vs store. Walking Attribute nodes
-    # (rather than assignment targets) picks up tuple unpacking, AnnAssign, `for self.x in ...` and
-    # `with ... as self.x` for free.
     for n in ast.walk(cls):
         if not (isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                 and n.value.id == "self"):
@@ -87,7 +84,18 @@ def _audit_class(cls):
             defined.add(n.attr)
         else:
             read.setdefault(n.attr, n.lineno)
+    return defined, read
 
+
+def _base_names(cls):
+    return [b.id for b in cls.bases if isinstance(b, ast.Name)]
+
+
+def _audit_class(cls):
+    """Single-class audit (no cross-module family): {attr: lineno} for attrs read off `self` but never
+    defined ON THIS class. Used by the scoping-rule unit tests below; the top-level guard uses the
+    family-aware pass so a mixin can rely on attrs its concrete class (via a sibling/__init__) defines."""
+    defined, read = _class_defs_and_reads(cls)
     private_only = bool(cls.bases)          # a subclass may inherit public attrs we cannot see
     return {a: ln for a, ln in read.items()
             if a not in defined and (a.startswith("_") or not private_only)}
@@ -99,14 +107,57 @@ def _classes(path):
 
 
 def test_no_self_attribute_is_read_without_ever_being_defined():
-    problems = []
+    # Pass 1: gather every class across src/ (a class may be assembled from bases in OTHER modules —
+    # TargetingWindow composes six mixin modules — so the family can't be resolved file-by-file).
+    reg = {}   # name -> {mod, defined, read, bases, dynamic}
     for path in _src_modules():
         mod = os.path.basename(path)
         for cls in _classes(path):
-            if cls.name in _DYNAMIC_ATTR_CLASSES or _defines_attrs_dynamically(cls):
+            dyn = cls.name in _DYNAMIC_ATTR_CLASSES or _defines_attrs_dynamically(cls)
+            d, r = _class_defs_and_reads(cls)
+            # `bases` = plain-name bases (used to link LOCAL families); `n_bases` = ALL bases incl.
+            # attribute form (`pg.ROI`) so a foreign base is never miscounted as "baseless".
+            reg[cls.name] = {"mod": mod, "defined": d, "read": r, "bases": _base_names(cls),
+                             "n_bases": len(cls.bases), "dynamic": dyn}
+
+    def ancestors(name, seen=None):
+        """`name` + its LOCAL base classes, transitively (a leaf's full inheritance closure)."""
+        seen = seen or set()
+        if name in seen or name not in reg:
+            return set()
+        seen.add(name)
+        acc = {name}
+        for b in reg[name]["bases"]:
+            acc |= ancestors(b, seen)
+        return acc
+
+    # A LEAF is a class not used as a base by any local class — i.e. one actually instantiated. Its
+    # `self` is that concrete type, so a method anywhere in its inheritance closure (incl. a mixin base)
+    # sees the union of the whole family's attributes. That is exactly why a mixin reading `self._x` set
+    # in __init__ or a sibling mixin is correct.
+    used_as_base = {b for info in reg.values() for b in info["bases"] if b in reg}
+    leaves = [c for c in reg if c not in used_as_base]
+    def _has_foreign_base(m):
+        # any base that is NOT a local class: an attribute base (pg.ROI), or a name base not in reg (QWidget).
+        return reg[m]["n_bases"] > sum(1 for b in reg[m]["bases"] if b in reg)
+
+    fam_members = {d: ancestors(d) for d in leaves}
+    fam_defined = {d: set().union(*(reg[m]["defined"] for m in fam_members[d])) for d in leaves}
+    fam_foreign = {d: any(_has_foreign_base(m) for m in fam_members[d]) for d in leaves}
+
+    problems = []
+    for name, info in reg.items():
+        if info["dynamic"]:
+            continue
+        fams = [d for d in leaves if name in fam_members[d]] or [name]
+        valid = set().union(*(fam_defined.get(d, info["defined"]) for d in fams))
+        # A family with a base we can't see (QWidget, pg.ROI, ...) may supply public attrs -> private-only.
+        private_only = any(fam_foreign.get(d, bool(info["bases"])) for d in fams)
+        for attr, lineno in sorted(info["read"].items()):
+            if attr in valid:
                 continue
-            for attr, lineno in sorted(_audit_class(cls).items()):
-                problems.append(f"{mod}:{lineno}  {cls.name}.self.{attr}")
+            if attr.startswith("_") or not private_only:
+                problems.append(f"{info['mod']}:{lineno}  {name}.self.{attr}")
 
     assert not problems, (
         "These attributes are read off `self` but never assigned or defined on the class — an "

@@ -3,6 +3,10 @@
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QLabel, QScrollArea
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("help")  # GUI-path module logger (this panel is print-free; logger kept for consistency)
+
 
 def build_help_widget():
     """App help window content (opened from the Help menu). Covers the

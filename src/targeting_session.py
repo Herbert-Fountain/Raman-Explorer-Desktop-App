@@ -1,0 +1,871 @@
+"""targeting_session.py — TargetingWindow.SessionMixin: Session persistence: save/load the session .zip (dir, write/read, restore).
+
+Extracted from the TargetingWindow god-class (E14). Methods moved VERBATIM; mixed into
+TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve via the MRO.
+Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
+from __future__ import annotations
+
+from targeting_common import (
+    _logger,
+    _SESSION_SCHEMA_VERSION,
+    _exclusions_log_path,
+)
+
+
+class SessionMixin:
+    def _sessions_dir(self):
+        """Dedicated folder where session bundles are saved / opened from.
+        Created on demand. Lives under the project's data/targeting tree."""
+        import os as _os
+        d = _os.path.join(str(self._root), "data", "targeting", "sessions")
+        _os.makedirs(d, exist_ok=True)
+        return d
+
+    def _write_session_zip(self, data):
+        """Thin delegator to session_io.write_session_zip (roadmap E6)."""
+        import session_io as _sio
+        return _sio.write_session_zip(data)
+
+    def _save_session(self):
+        from qtpy.QtWidgets import QFileDialog
+        import json as _json, os as _os, io as _io, datetime as _dt
+
+        if self._state["bf_img"] is None or not self._state.get("bf_path"):
+            self._log("ERROR: load a Bright Field image before saving a session.",
+                 color="red")
+            return
+        bf_path = self._state["bf_path"]
+        if not _os.path.exists(bf_path):
+            self._log(f"ERROR: BF source file no longer exists: {bf_path}",
+                 color="red")
+            return
+        if self._state.get("_saving"):
+            self._log("A session save is already in progress — please wait.",
+                 color="orange")
+            return
+
+        # Default the save dialog into the dedicated sessions folder, with a
+        # suggested filename based on the BF image.
+        _stem = _os.path.splitext(
+            self._state.get("bf_orig_name") or _os.path.basename(bf_path))[0]
+        _default = _os.path.join(self._sessions_dir(), f"{_stem or 'session'}.zip")
+        path, _ = QFileDialog.getSaveFileName(
+            self._central, "Save session", _default,
+            "Session bundle (*.zip)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+
+        # ---- Gather everything on the MAIN thread (widgets + state) -------
+        # The big original-file reads + zip compression run on a worker, so
+        # the SHA-256s (which require reading the ~1 GB originals) are filled
+        # in there; we leave them None here.
+        # (landmark stage coords are saved in the manifest 'landmarks' below)
+        bf_ext = _os.path.splitext(bf_path)[1].lower() or ".png"
+        bf_stored = "bright_field" + bf_ext
+
+        _fl_path = (self._state.get("fl") or {}).get("path")
+        import app_state as _app_state
+        # The persisted FL concern (rot / channel_names / orig_name / gates) round-trips
+        # through the typed FLState — one place for the rot % 4 + gate-shape normalization.
+        # Built unconditionally so the gates key below is typed even when no FL image path
+        # exists (gates persist independently of the image).
+        _fl_typed = _app_state.FLState(
+            rot=int((self._state.get("fl") or {}).get("rot", 0)),
+            channel_names=[ch["name_w"].text().strip()
+                           for ch in (self._state.get("fl") or {}).get("channels", [])],
+            orig_name=(_os.path.basename(_fl_path) if _fl_path else None),
+            gates=(self._state.get("fl") or {}).get("gates"),
+        ).to_dict()
+        fl_stored = None; fl_manifest = None
+        if _fl_path and _os.path.exists(_fl_path):
+            _fl_ext = _os.path.splitext(_fl_path)[1].lower() or ".tif"
+            fl_stored = "fluorescence" + _fl_ext
+            _fl_stack = self._state["fl"].get("stack")
+            fl_manifest = {
+                "filename": _os.path.basename(_fl_path),
+                "stored_as": fl_stored,
+                "sha256": None,                 # filled by the worker
+                "rot": _fl_typed["rot"],
+                "channel_names": _fl_typed["channel_names"],
+                "shape": (list(_fl_stack.shape)
+                          if _fl_stack is not None else None),
+            }
+        else:
+            _fl_path = None
+
+        import sample_pts_cache as _spc_s
+        _sample_pts_blob = _spc_s.serialize(          # current-N layer + sig
+            self._state.get("sample_pts_cache") or {},
+            int(self._pts_per_cell_spin.value()), self._state.get("mosaic_cells"))
+        import app_state as _app_state
+        # The display orientation + bg-subtract flags round-trip through the typed
+        # DisplayState (one place for the view_rot % 360 + bool normalization).
+        _disp_state = _app_state.DisplayState.from_dict(self._state)
+        display_manifest = {
+            "bf_visible": bool(self._tgl_bf.isChecked()),
+            "fl_visible": bool(self._tgl_fl.isChecked()),
+            "fl_color": self._fl_color_combo.currentText(),
+            "fl_opacity": int(self._sld_fl_opacity.value()),
+            "bc": {"bf": list(self._bc_vals["bf"]), "fl": list(self._bc_vals["fl"])},
+            "flatfield": bool(self._chk_flatfield.isChecked()),
+            "flatfield_method": self._ff_method_combo.currentData() or "local",
+            "view_flip_h": _disp_state.view_flip_h,
+            "view_flip_v": _disp_state.view_flip_v,
+            "view_rot": _disp_state.view_rot,
+            # Blank-based background subtraction toggle — the mean blank itself is
+            # recomputed from the restored band results, so only the flag is saved.
+            "subtract_background": _disp_state.subtract_background,
+            # Focal Z-banding: save the tolerance, whether bands were computed,
+            # and the show-bands toggle so a reopened session brings the bands
+            # back (recomputed on load — deterministic) without a manual click.
+            "focal_band_tolerance_um": float(self._band_tol_spin.value()),
+            "focal_bands_computed": self._state.get("band_plan") is not None,
+            "show_bands": bool(self._chk_show_bands.isChecked()),
+            # Banded analysis source: reference the merged npz so a reopened
+            # session rehydrates the Explore/Results Raman analysis (the npz
+            # lives in the output dir, not the bundle; None if it moved away).
+            "band_results_npz": (
+                self._state.get("band_results_npz")
+                if (self._state.get("band_results_npz")
+                    and _os.path.exists(self._state["band_results_npz"])) else None),
+            # Saved Group-Stats result (per-wavenumber delta + p + significance
+            # + params + provenance stamp) so a statistical result is traceable
+            # and reproducible from the session. JSON-friendly (lists/scalars).
+            "group_stats_result": self._state.get("group_stats_result"),
+            # Saved Ask-tab Compare results (list of provenance-stamped, JSON-
+            # friendly per-wavenumber records) so plain-language comparisons are
+            # traceable and reproducible from the session.
+            "ask_results": list(self._state.get("ask_results") or []),
+            # Sample-point preview cache (current-N layer only, signature-tagged)
+            # so a reopened session shows the preview without recomputing it.
+            "sample_pts_cache": _sample_pts_blob,
+            # band lifecycle + acquisition timeline (for tracking assembly time)
+            "bands_exported": sorted(
+                int(i) for i in (self._state.get("bands_exported") or set())),
+            "bands_collected": sorted(
+                int(i) for i in (self._state.get("bands_collected") or set())),
+            # per-band points/cell (operator may vary it band-to-band)
+            "band_npts": {str(k): int(v) for k, v in
+                          (self._state.get("band_npts") or {}).items()},
+            "band_timestamps": {
+                str(k): v for k, v in
+                (self._state.get("band_timestamps") or {}).items()},
+            # Audit trail: each time a band recompute renumbered the bands and
+            # cleared the export/collection/points-per-cell tracking, one record
+            # of exactly what was lost (timestamped) is appended here so a
+            # mid-acquisition reset is always reconstructable.
+            "band_audit": list(self._state.get("band_audit") or []),
+            "measured_ids": sorted(
+                int(i) for i in (self._state.get("measured_ids") or set())),
+        }
+
+        manifest = {
+            "schema_version": _SESSION_SCHEMA_VERSION,
+            "app": "raman_cell_explorer.targeting_setup",
+            "created": _dt.datetime.now().isoformat(timespec="seconds"),
+            "bright_field": {
+                "filename": self._state.get("bf_orig_name") or _os.path.basename(bf_path),
+                "stored_as": bf_stored,
+                "sha256": None,                 # filled by the worker
+                "shape": list(self._state["bf_img"].shape),
+            },
+            "landmarks": [
+                {"label": lm.get("label"),
+                 "pixel": (list(lm["pixel"]) if lm.get("pixel") else None),
+                 "stage": (list(lm["stage"]) if lm.get("stage") else None),
+                 "z": lm.get("z")}     # focus Z round-trips (restore coerces it)
+                for lm in self._state["landmarks"]],
+            "pixel_size_um": float(self._pxsz_spin.value()),
+            "blanks": int(self._blank_spin.value()),
+            "points_per_cell": int(self._pts_per_cell_spin.value()),
+            # Acquisition provenance + time-estimate inputs (Target Setup
+            # "Acquisition & time estimate" section).
+            "laser_power_mw": float(self._laser_power_spin.value()),
+            "acq_objective": self._acq_obj_combo.currentText(),
+            "acq_integration_s": float(self._integration_spin.value()),
+            "acq_accumulations": int(self._accum_spin.value()),
+            "focal_tile_um": int(self._focal_tile_spin.value()),
+            "output_csv": self._out_csv_edit.text().strip()
+                          or self._out_csv_edit.placeholderText().strip(),
+            "avg_cell_diam_px": self._state.get("avg_cell_diam_px"),
+            "roi_source": str(self._cfg.get("targeting", {}).get("roi_source", "polygon")),
+            "scan": (
+                {"filename": _os.path.basename(self._state["scan_path"]),
+                 "stored_as": "scan.csv"}
+                if (self._state.get("scan_path") and _os.path.exists(self._state["scan_path"]))
+                else None
+            ),
+            "fluorescence": fl_manifest,
+            "display": display_manifest,
+        }
+
+        # Per-cell table → CSV string (fast, pure data; done on main thread).
+        mosaic_cells_csv = None
+        _mc = self._state.get("mosaic_cells")
+        if _mc:
+            import csv as _csv_mc, json as _json_mc
+            _mcb = _io.StringIO()
+            _wm = _csv_mc.writer(_mcb)
+            _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
+                          "excluded", "excl_reason", "fl", "provenance"])
+            for _c in _mc:
+                _ol = _c.get("outline")
+                _ol_s = _json_mc.dumps(
+                    [[round(float(px), 2), round(float(py), 2)]
+                     for px, py in _ol]) if _ol else ""
+                _fl_s = _json_mc.dumps(_c.get("fl")) if _c.get("fl") else ""
+                _wm.writerow([_c.get("id"), f"{_c['x']:.1f}",
+                              f"{_c['y']:.1f}", _c.get("area_px", ""),
+                              _ol_s,
+                              "true" if _c.get("excluded") else "false",
+                              _c.get("excl_reason", ""),
+                              _fl_s,
+                              _c.get("provenance", "auto")])
+            mosaic_cells_csv = _mcb.getvalue()
+
+        # Results snapshot (small arrays; computed on the main thread).
+        results_snapshot = None; results_csv = None
+        try:
+            results_snapshot = self._compute_results_snapshot()
+            if results_snapshot:
+                results_csv = self._results_snapshot_csv(results_snapshot)
+        except Exception as _re:
+            _logger.warning(f"[session] results snapshot skipped: {_re}")
+            results_snapshot = None
+        try:
+            _rc = self._results_embcache_path()
+            results_emb_path = str(_rc) if _rc.exists() else None
+        except Exception:
+            results_emb_path = None
+
+        _plp = self._state.get("point_list_path")
+        _sp = self._state.get("scan_path")
+        _bpx = self._state.get("blank_px")
+        data = {
+            "zip_path": path,
+            "manifest": manifest,
+            "bf_path": bf_path, "bf_stored": bf_stored,
+            "fl_path": _fl_path, "fl_stored": fl_stored,
+            "labels": self._state.get("labels"),
+            "nucleus_mask": self._state.get("nucleus_mask"),
+            "nucleus_manual_mask": self._state.get("nucleus_manual_mask"),
+            "point_list_path": (_plp if (_plp and _os.path.exists(_plp)) else None),
+            "scan_path": (_sp if (_sp and _os.path.exists(_sp)) else None),
+            "exclusions_log_path": (_exclusions_log_path()
+                if _os.path.exists(_exclusions_log_path()) else None),
+            "stitch_plan": (self._state.get("stitch")
+                            if (self._state.get("stitch")
+                                and self._state["stitch"].get("plan")) else None),
+            "mosaic_cells_csv": mosaic_cells_csv,
+            "gates": _fl_typed["gates"] or None,
+            "region_polys": self._state.get("region_polys") or None,
+            "include_polys": self._state.get("include_polys") or None,
+            "blank_px": ([[float(x), float(y)] for x, y in _bpx] if _bpx else None),
+            # Stable blank ids + monotonic counter, so blank_NNN names stay fixed per
+            # physical blank across a save/restore (see blank_ids.py).
+            "blank_ids": (list(self._state.get("blank_ids")) if self._state.get("blank_ids")
+                          else None),
+            "blank_seq": (int(self._state.get("blank_seq", 0)) or None),
+            "layer_display": self._state.get("layer_display") or None,
+            "nucleus_cell_status": ({str(k): v for k, v in
+                                    self._state["nucleus_cell_status"].items()}
+                                    if self._state.get("nucleus_cell_status")
+                                    else None),
+            "scale_bar": self._state.get("scale_bar") or None,
+            "results_emb_path": results_emb_path,
+            "results_snapshot": results_snapshot,
+            "results_csv": results_csv,
+            # Acquired banded Raman data (per-cell means + per-point spectra),
+            # passed as the in-memory MergedResult so _write_session_zip can
+            # bundle it INTO the zip (self-contained) — even if the external
+            # merged_per_cell_spectra.npz was moved/deleted. Was previously only
+            # referenced by external path, which silently lost the data.
+            "band_results": self._state.get("band_results"),
+        }
+
+        # ---- Write the zip on a worker thread behind the busy dialog ------
+        self._state["_saving"] = True
+        self._show_loading(f"Saving {_os.path.basename(path)} …")
+        def _on_done(res):
+            self._state["_saving"] = False
+            self._hide_loading()
+            if isinstance(res, Exception):
+                self._log(f"ERROR saving session: {res}", color="red")
+                return
+            _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
+            self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
+
+        import qt_worker as _qw
+        self._state["_save_sig"] = _qw.run_in_thread(     # write the zip off-thread, notify on the main one
+            lambda: self._write_session_zip(data), _on_done, name="session-save")
+
+    def _restore_display_settings(self, disp):
+        """Re-apply a session's saved display settings — and, first and separately, the one saved value
+        in that block which is not a display setting at all.
+
+        `subtract_background` decides whether the mean blank spectrum is subtracted from EVERY cell's
+        Raman spectrum. `explore_window` folds it into the analysis build signature, and the Explore
+        autobuild runs shortly after this method returns. It used to be assigned in the middle of the
+        `try` below, beneath roughly thirty-five widget calls that can raise — a bad combo index, an
+        out-of-range slider value, a toggle on a not-yet-enabled layer. Any one of them threw, the
+        handler logged "display restore skipped", and the session then rebuilt its analysis with the
+        WRONG preprocessing. A cosmetic failure silently changed a scientific result.
+
+        So the flag is restored before the `try` is entered, and nothing that can fail runs above it.
+        The GUI golden could never have caught this: it pins `subtract_background: false`, which is
+        also the default, so a skipped restore looks identical to a successful one.
+
+        If the saved display block is corrupt enough that it cannot even be parsed, the flag is left
+        exactly as it was and the failure is logged loudly, rather than being quietly defaulted.
+        """
+        import app_state as _app_state
+        _disp_state = None
+        try:
+            _disp_state = _app_state.DisplayState.from_dict(disp)
+        except Exception as _dse:
+            _logger.warning(
+                f"[session] display block unparseable; subtract_background NOT restored and the "
+                f"analysis may use the wrong background-subtraction state: {_dse}")
+        if _disp_state is not None:
+            self._state["subtract_background"] = _disp_state.subtract_background
+
+        try:
+            _bcv = disp.get("bc") or {}
+            self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
+            self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
+            _cix = self._fl_color_combo.findText(disp.get("fl_color", "blue"))
+            if _cix >= 0:
+                self._fl_color_combo.setCurrentIndex(_cix)
+            self._sld_fl_opacity.setValue(int(disp.get("fl_opacity", 70)))
+            self._tgl_bf.setChecked(bool(disp.get("bf_visible", True)))
+            if self._tgl_fl.isEnabled():
+                self._tgl_fl.setChecked(bool(disp.get("fl_visible", True)))
+            # Flat-field setting — block signals so restoring it doesn't
+            # kick off a recompute (the readouts already came back from
+            # mosaic_cells.csv).
+            _ffi = self._ff_method_combo.findData(
+                disp.get("flatfield_method", "local"))
+            self._ff_method_combo.blockSignals(True)
+            if _ffi >= 0:
+                self._ff_method_combo.setCurrentIndex(_ffi)
+            self._ff_method_combo.blockSignals(False)
+            self._chk_flatfield.blockSignals(True)
+            self._chk_flatfield.setChecked(bool(disp.get("flatfield", False)))
+            self._chk_flatfield.blockSignals(False)
+            # View mirroring — genuinely display-only: both end at `vb.invertX` / a canvas rotation.
+            _fh = _disp_state.view_flip_h
+            _fv = _disp_state.view_flip_v
+            self._state["view_flip_h"] = _fh
+            self._state["view_flip_v"] = _fv
+            for _b, _v in ((self._btn_flip_h, _fh), (self._btn_flip_v, _fv)):
+                _b.blockSignals(True); _b.setChecked(_v)
+                _b.blockSignals(False)
+            self._apply_view_flip()
+            self._state["view_rot"] = _disp_state.view_rot
+            self._apply_view_rot()
+            self._on_bc_target_changed()
+            self._apply_bc()
+            self._on_toggle_layers()
+        except Exception as _de:
+            _logger.warning(f"[session] display restore skipped: {_de}")
+
+    def _restore_display(self, bundle, manifest, names, path):
+        import numpy as _np
+        import os as _os
+        # 15. Display settings
+        _disp = manifest.get("display") or {}
+        # Rehydrate the banded analysis source from its merged npz (if it still
+        # exists on disk), so reopening a session restores the Raman analysis
+        # instead of silently falling back to the empty cell/FL dot plot. The
+        # actual art build happens on Explore entry (labels are restored by then).
+        _gsr = _disp.get("group_stats_result")
+        if _gsr:                              # restore the saved statistical result
+            self._state["group_stats_result"] = _gsr
+        _ar = _disp.get("ask_results")
+        if _ar:                               # restore saved Ask-tab Compare records
+            self._state["ask_results"] = list(_ar)
+        # Absence of band results must read as absence: clear any carryover from
+        # a previously-open session BEFORE rehydrating this one, so opening a
+        # session without Raman never leaves a prior session's spectra in _state.
+        self._state["band_results"] = None
+        self._state["band_results_npz"] = None
+        self._state["band_results_token"] = None
+        # Prefer the copy BUNDLED in the session zip (self-contained); fall back
+        # to the external npz path only for OLD sessions saved before bundling.
+        # The token must be SESSION-unique (like the live-load token, which uses
+        # paths+mtimes): a bare "restored:{n_cells}" token would collide across
+        # two sessions with the same cell count, so _maybe_autobuild would skip
+        # the Explore rebuild and show the previous session's stale spectra.
+        _res_r = None; _br_tok = None
+        _brb = bundle.get("band_results_npz_path")
+        if _brb and _os.path.exists(_brb):
+            try:
+                import pointlist_results as _plr_r
+                _res_r = _plr_r.read_merged_npz(_brb)
+                _eh = (manifest.get("entry_hashes") or {}).get(
+                    "band_results.npz", "")
+                _br_tok = (f"bandresults:bundle:{bundle.get('path')}:"
+                           f"{_eh}:{_res_r.spectra.shape[0]}")
+            except Exception as _bre:
+                _logger.warning(f"[session] bundled band-results rehydrate skipped: "
+                      f"{_bre}")
+        if _res_r is None:
+            _brn = _disp.get("band_results_npz")
+            if _brn and _os.path.exists(_brn):
+                try:
+                    import pointlist_results as _plr_r
+                    _res_r = _plr_r.read_merged_npz(_brn)
+                    self._state["band_results_npz"] = _brn
+                    try:
+                        _mt = _os.path.getmtime(_brn)
+                    except Exception:
+                        _mt = 0
+                    _br_tok = (f"bandresults:external:{_brn}:{_mt:.0f}:"
+                               f"{_res_r.spectra.shape[0]}")
+                except Exception as _bre:
+                    _logger.warning(f"[session] external band-results rehydrate skipped: "
+                          f"{_bre}")
+        if _res_r is not None:
+            self._state["band_results"] = _res_r
+            self._state["band_results_token"] = _br_tok
+            self._state["acquired_points_disp"] = None   # restored points → recompute
+            try:
+                self._refresh_nucleus_points()
+            except Exception:
+                _logger.debug("refreshing nucleus point overlay after band-results restore failed", exc_info=True)
+        # Sample-point preview cache: repopulate ONLY if the persisted geometry
+        # still matches the loaded segmentation (deserialize guards by signature
+        # and returns {} on absence / mismatch / malformed data → lazy recompute,
+        # never wrong points). mosaic_cells was set + the cache cleared in step 10.
+        try:
+            import sample_pts_cache as _spc_r
+            self._state["sample_pts_cache"] = _spc_r.deserialize(
+                _disp.get("sample_pts_cache"), self._state.get("mosaic_cells"))
+        except Exception as _spce:
+            _logger.debug(f"[session] sample-pts cache restore skipped: {_spce}")
+        if _disp:
+            self._restore_display_settings(_disp)
+
+        # Focal Z-banding: bring the bands + overlay back automatically (no
+        # manual "Compute bands"). The plan holds a fitted surface that can't be
+        # serialised, but it is deterministic from the restored landmark Z +
+        # cells + tolerance, so we recompute it (fast) and restore the toggle.
+        try:
+            _tol = _disp.get("focal_band_tolerance_um")
+            if _tol is not None:
+                self._band_tol_spin.blockSignals(True)
+                self._band_tol_spin.setValue(float(_tol))
+                self._band_tol_spin.blockSignals(False)
+            # lifecycle + acquisition timeline. Set before the recompute below;
+            # that recompute's layout-change clear is disabled (sig=None) so it
+            # preserves exactly this restored state.
+            self._state["bands_exported"] = set(
+                int(i) for i in _disp.get("bands_exported", []))
+            self._state["bands_collected"] = set(
+                int(i) for i in _disp.get("bands_collected", []))
+            self._state["band_npts"] = {
+                int(k): int(v) for k, v in
+                (_disp.get("band_npts") or {}).items()}
+            self._state["band_timestamps"] = {
+                int(k): v for k, v in
+                (_disp.get("band_timestamps") or {}).items()}
+            # Audit trail of prior band-tracking resets (see save side).
+            self._state["band_audit"] = list(_disp.get("band_audit") or [])
+            _mids = set(int(i) for i in _disp.get("measured_ids", []))
+            if _mids:
+                self._state["measured_ids"] = (
+                    set(self._state.get("measured_ids") or set()) | _mids)
+            if _disp.get("focal_bands_computed"):
+                # None → the layout-change clear inside _compute_band_plan is
+                # skipped, so it can't wipe the lifecycle state restored above.
+                self._state["_band_plan_sig"] = None
+                _ok_b, _note_b = self._compute_band_plan()
+                self._lbl_fb_status.setText(_note_b if _ok_b else ("⚠ " + _note_b))
+            self._chk_show_bands.blockSignals(True)
+            self._chk_show_bands.setChecked(bool(_disp.get("show_bands")))
+            self._chk_show_bands.blockSignals(False)
+            self._refresh_band_list()
+            self._refresh_band_overlay()
+        except Exception as _fbe:
+            _logger.warning(f"[session] focal-band restore skipped: {_fbe}")
+
+        # Re-render the GREEN coverage fill for measured cells. measured_ids is
+        # restored above, but the coverage overlay is only drawn live by
+        # _load_band_result / _apply_scan_from_path — neither runs on reopen — so
+        # without this the acquired (measured) cells come back NON-green even
+        # though the data (measured_ids + the bundled band_results) is fully
+        # intact. Mirrors the live coverage draw in _load_band_result.
+        try:
+            _labels_cov = self._state.get("labels")
+            _meas_cov = self._state.get("measured_ids") or set()
+            if _labels_cov is not None and _meas_cov:
+                _bp_cov = self._state.get("band_plan")
+                _present_cov = {int(v) for v in _np.unique(_labels_cov)
+                                if v != 0}
+                _target_cov = (set(int(k) for k in _bp_cov["cell_band"].keys())
+                               if _bp_cov else set())
+                self._show_coverage_image(_labels_cov, _meas_cov, _target_cov,
+                                     _present_cov)
+                self._apply_layer_display()   # show the vector fills per the toggle
+        except Exception as _cove:
+            _logger.debug(f"[session] coverage redraw skipped: {_cove}")
+
+        self._refresh_readouts_indicator()
+        try:
+            self._refresh_fit_accuracy()   # coords set via setText (no signal)
+        except Exception:
+            _logger.debug("refreshing registration fit-accuracy readout failed", exc_info=True)
+        # Refresh the Explore panel to the just-loaded session NOW (if it was
+        # already built — e.g. it's the active view, or was opened earlier this
+        # run). Otherwise a session loaded while sitting in Explore would show
+        # stale data until you left and came back, and the spectral viewer would
+        # not auto-open. autobuild only rebuilds when the token changed (cheap
+        # no-op otherwise); it's absent until Explore is first built, in which
+        # case entering Explore builds it fresh anyway.
+        try:
+            self._explore_source.autobuild()
+        except Exception as _abre:
+            _logger.warning(f"[session] Explore refresh after load skipped: {_abre}")
+        _res_note = " (incl. Results)" if "results.npz" in names else ""
+        self._log(f"✓ Loaded session{_res_note} ← {_os.path.basename(path)}")
+
+    def _restore_cells(self, bundle, manifest, names, path):
+        # 10. Segmentation cells
+        if bundle.get("cells") is not None:
+            self._state["mosaic_cells"] = bundle["cells"]
+            # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
+            # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
+            # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
+            # later recompute can't leave a stale name-keyed value that resolve_gates reads.
+            import fl_channels as _flc_mig
+            _fl_names_mig = bundle.get("fl_channel_names") or []
+            _all_fl_keys = set()
+            for _c in self._state["mosaic_cells"]:
+                if _c.get("fl"):
+                    _all_fl_keys |= set(_c["fl"].keys())
+            if _all_fl_keys:
+                _, _unmapped = _flc_mig.migrate_fl_identity(
+                    {k: None for k in _all_fl_keys}, _fl_names_mig, report=True)
+                if _unmapped:
+                    self._log(f"⚠ {len(_unmapped)} FL readout channel(s) could not be mapped to "
+                         f"a channel id and were dropped: {_unmapped}", color="orange")
+                for _c in self._state["mosaic_cells"]:
+                    if _c.get("fl"):
+                        _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
+            # UNCONDITIONAL: clear the in-memory preview cache the instant the
+            # cell list is replaced, independent of whether a display manifest
+            # exists — otherwise a session with no "display" block would reuse
+            # the previous session's points against these (id-reused) cells.
+            self._invalidate_sample_pts_cache()
+            try:
+                self._show_mosaic_cells()
+            except Exception:
+                _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
+            self._log(f"  restored {len(bundle['cells'])} segmented cells")
+
+    def _restore_gates_and_overlays(self, bundle, manifest, names, path):
+        # 11/12/13. Gates / region polys / blanks
+        if bundle.get("gates") is not None:
+            import app_state as _app_state
+            import fl_channels as _flc_mig2
+            self._state.setdefault("fl", _app_state.FLState.new_state_dict())
+            # Normalize shape, then migrate name-keys -> cid (name-keyed pre-Phase-2 sessions;
+            # a no-op for already-cid-keyed new sessions) so gates match the id-keyed readouts.
+            _gm = _app_state.sanitize_gates(bundle["gates"])
+            self._state["fl"]["gates"] = _flc_mig2.migrate_fl_identity(
+                _gm, bundle.get("fl_channel_names") or [])
+            self._log(f"  restored {len(bundle['gates'])} FL gate(s)")
+        if bundle.get("region_polys") is not None:
+            self._state["region_polys"] = bundle["region_polys"]
+            self._redraw_region_polys()
+            self._log(f"  restored {len(bundle['region_polys'])} "
+                 f"exclude polygon(s)")
+        if bundle.get("include_polys") is not None:
+            self._state["include_polys"] = bundle["include_polys"]
+            self._redraw_include_polys()
+            self._log(f"  restored {len(bundle['include_polys'])} "
+                 f"include polygon(s)")
+        # Re-derive exclusions from the restored polygons (manual excludes come
+        # back via the per-cell excl_reason in mosaic_cells.csv and are kept).
+        try:
+            self._recompute_spatial_gates()
+            self._show_mosaic_cells()
+        except Exception as _rge:
+            _logger.warning(f"[session] gate recompute skipped: {_rge}")
+        # Restore the monotonic blank-id counter INDEPENDENTLY of blank_px (kept
+        # monotonic via max), so a session saved with the blanks CLEARED — which
+        # persists blank_seq but no blank_px — still advances it. Otherwise a blank
+        # placed after such a restore restarts at id 1 and could, across a
+        # clear→save→restart→re-export boundary, collide with an already-exported id.
+        if bundle.get("blank_seq") is not None:
+            self._state["blank_seq"] = max(int(self._state.get("blank_seq", 0)),
+                                      int(bundle["blank_seq"]))
+        if bundle.get("blank_px") is not None:
+            self._state["blank_px"] = bundle["blank_px"]
+            # Restore the stable blank ids (+ monotonic counter) so blank_NNN names
+            # stay fixed across the save/restore. Old sessions without them synth ids
+            # 1..N in the restored order (backward compatible).
+            import blank_ids as _bid_r
+            _rids = bundle.get("blank_ids"); _rseq = bundle.get("blank_seq")
+            if _rids and len(_rids) == len(bundle["blank_px"]):
+                self._state["blank_ids"] = [int(v) for v in _rids]
+                self._state["blank_seq"] = int(_rseq) if _rseq else max(_rids)
+            else:
+                _ids0, _seq0 = _bid_r.synced([], len(bundle["blank_px"]), 0)
+                self._state["blank_ids"] = _ids0; self._state["blank_seq"] = _seq0
+            self._refresh_blank_overlay()
+            self._log(f"  restored {len(bundle['blank_px'])} blank spot(s)")
+
+        if bundle.get("layer_display") is not None:
+            import layer_display as _lds_a
+            self._state["layer_display"] = _lds_a.sanitize(bundle["layer_display"])
+            try:
+                self._resync_layer_panel()
+                self._apply_layer_display()
+            except Exception as _lae:
+                _logger.debug(f"[session] layer_display apply skipped: {_lae}")
+        if bundle.get("nucleus_cell_status") is not None:
+            self._state["nucleus_cell_status"] = dict(bundle["nucleus_cell_status"])
+            try:
+                self._btn_excl_nonuc.setEnabled(
+                    any(v == "none"
+                        for v in self._state["nucleus_cell_status"].values()))
+            except Exception:
+                _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
+        if bundle.get("scale_bar") is not None:
+            import scale_bar as _sb_a
+            self._state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
+            try:
+                self._chk_scalebar.blockSignals(True)
+                self._chk_scalebar.setChecked(bool(self._state["scale_bar"]["visible"]))
+                self._chk_scalebar.blockSignals(False)
+                self._sb_um.blockSignals(True)
+                self._sb_um.setValue(float(self._state["scale_bar"]["length_um"]))
+                self._sb_um.blockSignals(False)
+                self._sb_font.blockSignals(True)
+                self._sb_font.setValue(int(self._state["scale_bar"].get("font_size", 12)))
+                self._sb_font.blockSignals(False)
+                self._sb_thick.blockSignals(True)
+                self._sb_thick.setValue(int(self._state["scale_bar"].get("thickness", 6)))
+                self._sb_thick.blockSignals(False)
+                self._refresh_scale_bar()
+            except Exception as _sbre:
+                _logger.debug(f"[session] scale_bar apply skipped: {_sbre}")
+
+    def _restore_labels(self, bundle, manifest, names, path):
+        # 5. Labels
+        if bundle.get("labels") is not None:
+            self._state["labels"] = bundle["labels"]
+
+        # 5b. Nucleus mask (optional) — restore + redraw overlay. Restore the
+        # hand-drawn (manual) mask first so the cyan overlay rebuilds with it.
+        self._state["nucleus_manual_mask"] = bundle.get("nucleus_manual_mask")
+        if bundle.get("nucleus_mask") is not None:
+            self._state["nucleus_mask"] = bundle["nucleus_mask"]
+            try:
+                self._show_nucleus_overlay(self._state["nucleus_mask"])
+                self._apply_layer_display()
+            except Exception as _nre:
+                _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
+
+    def _restore_landmarks(self, bundle, manifest, names, path):
+        # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the
+        #    legacy corner_pixel_pts + stage_coords_um for old sessions.
+        #    Guarded: a malformed landmark record must NEVER abort the rest of
+        #    the restore (cells, gates, flat-field all come later) — mirrors
+        #    the try/except every other step already has.
+        import landmarks as _lmk
+        try:
+            if manifest.get("landmarks"):
+                self._state["landmarks"] = _lmk.sanitize_landmarks(
+                    manifest["landmarks"])
+            else:
+                self._state["landmarks"] = _lmk.corners_to_landmarks(
+                    manifest.get("corner_pixel_pts"),
+                    manifest.get("stage_coords_um"))
+            self._state["active_landmark"] = None
+            self._rebuild_landmark_table()
+            self._redraw_corners()
+            self._update_corner_ui()
+            self._refresh_fit_accuracy()
+        except Exception as _lme:
+            import traceback as _tb_lm
+            _tb_lm.print_exc()
+            _logger.warning(f"[session] landmark restore skipped: {_lme}")
+
+    def _restore_params(self, bundle, manifest, names, path):
+        # 4. Params
+        if manifest.get("pixel_size_um") is not None:
+            self._pxsz_spin.setValue(float(manifest["pixel_size_um"]))
+        if manifest.get("blanks") is not None:
+            self._blank_spin.setValue(int(manifest["blanks"]))
+        if manifest.get("points_per_cell") is not None:
+            self._pts_per_cell_spin.setValue(int(manifest["points_per_cell"]))
+        # Acquisition provenance + time-estimate inputs (setters' valueChanged
+        # refresh the estimate; the objective combo does not, so refresh once).
+        if manifest.get("laser_power_mw") is not None:
+            self._laser_power_spin.setValue(float(manifest["laser_power_mw"]))
+        if manifest.get("acq_objective"):
+            self._acq_obj_combo.setCurrentText(str(manifest["acq_objective"]))
+        if manifest.get("acq_integration_s") is not None:
+            self._integration_spin.setValue(float(manifest["acq_integration_s"]))
+        if manifest.get("acq_accumulations") is not None:
+            self._accum_spin.setValue(int(manifest["acq_accumulations"]))
+        _acb = self._state.get("_update_acq_estimate")
+        if _acb:
+            _acb()
+        if manifest.get("focal_tile_um") is not None:
+            self._focal_tile_spin.setValue(int(manifest["focal_tile_um"]))
+        if manifest.get("output_csv"):
+            self._out_csv_edit.setText(manifest["output_csv"])
+        if manifest.get("avg_cell_diam_px"):
+            self._state["avg_cell_diam_px"] = float(manifest["avg_cell_diam_px"])
+
+    def _restore_fl(self, bundle, manifest, names, path):
+        # 14. FL image (after cells so restored readouts survive).
+        if bundle.get("fl") is not None:
+            try:
+                import app_state as _app_state
+                _fl_r = _app_state.FLState.from_dict({
+                    "rot": bundle.get("fl_rot", 0),
+                    "channel_names": bundle.get("fl_channel_names") or [],
+                    "orig_name": bundle.get("fl_orig_name"),
+                })
+                self._state.setdefault("fl", _app_state.FLState.new_state_dict())
+                self._state["fl"]["rot"] = _fl_r.rot
+                if self._apply_fl_loaded(bundle["fl"], announce=False,
+                                    clear_readouts=False):
+                    for _ch, _nm in zip(
+                            self._state["fl"].get("channels", []),
+                            _fl_r.channel_names):
+                        _ch["name_w"].setText(_nm)
+                    self._state["fl"]["orig_name"] = _fl_r.orig_name
+                    self._refresh_fl_status()
+                    self._log("  restored fluorescence image")
+            except Exception as _fe:
+                _logger.warning(f"[session] FL image apply skipped: {_fe}")
+
+    def _read_session(self, path):
+        """Thin delegator to session_io.read_session (roadmap E6)."""
+        import session_io as _sio
+        return _sio.read_session(
+            path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
+            exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path)
+
+    def _restore_scan(self, bundle, manifest, names, path):
+        # 7. Raman scan (re-applies the coverage overlay).
+        if bundle.get("scan_path"):
+            try:
+                self._apply_scan_from_path(bundle["scan_path"])
+            except Exception as _sce:
+                _logger.warning(f"[session] scan apply skipped: {_sce}")
+
+    def _restore_point_list(self, bundle, manifest, names, path):
+        # 6. Point list (path only; no stale overlay — gate workflow draws its own)
+        if bundle.get("point_list_path"):
+            self._state["point_list_path"] = bundle["point_list_path"]
+        self._cells_item.setData([], [])
+        self._blanks_item.setData([], [])
+        self._update_dot_sizes()
+
+    def _restore_stitch(self, bundle, manifest, names, path):
+        # 9. Stitched montage → re-enable level-of-detail.
+        if bundle.get("stitch"):
+            self._state["stitch"] = bundle["stitch"]
+            try:
+                self._lod_update()
+            except Exception:
+                _logger.debug("level-of-detail zoom refresh for restored stitched mosaic failed", exc_info=True)
+            self._log(f"  restored stitched mosaic ({bundle.get('stitch_ntiles', 0)} "
+                 f"tiles) → full-detail zoom enabled")
+
+    def _restore_bf(self, bundle, manifest, names, path):
+        # 1. BF (resets corners + view + invalidates FL, like a fresh load).
+        self._apply_bf_loaded(bundle["bf"])
+        _bf_stored = manifest["bright_field"]["stored_as"]
+        _orig = manifest["bright_field"].get("filename", _bf_stored)
+        self._state["bf_orig_name"] = _orig
+        self._lbl_bf_filename.setText(_orig)
+        self._lbl_bf_filename.setStyleSheet("color: black;")
+
+    def _apply_session(self, bundle):
+        """Main-thread half of a session open: push the decoded bundle into
+        the viewer + widgets + state, mirroring the original restore order.
+        MUST run on the GUI thread."""
+        import session_io as _sio
+        manifest = bundle["manifest"]; names = bundle["names"]
+        path = bundle["path"]
+
+        # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
+        # schema version, or an optional dataset that failed to decode) rather than failing silently,
+        # so the user knows the session loaded but something may be incomplete.
+        for _w in bundle.get("warnings", []):
+            self._log(_w, color="orange")
+        _skipped = bundle.get("skipped", [])
+        if _skipped:
+            self._log("Session loaded, but these could not be restored: "
+                 + ", ".join(_skipped), color="orange")
+
+
+        # Restore each sub-dataset in the original order (see the _restore_* methods).
+        # Each is guarded; a bad one never aborts the rest.
+        self._restore_bf(bundle, manifest, names, path)
+        self._restore_landmarks(bundle, manifest, names, path)
+        self._restore_params(bundle, manifest, names, path)
+        self._restore_labels(bundle, manifest, names, path)
+        self._restore_point_list(bundle, manifest, names, path)
+        self._restore_scan(bundle, manifest, names, path)
+        self._restore_stitch(bundle, manifest, names, path)
+        self._restore_cells(bundle, manifest, names, path)
+        self._restore_gates_and_overlays(bundle, manifest, names, path)
+        self._restore_fl(bundle, manifest, names, path)
+        self._restore_display(bundle, manifest, names, path)
+
+        # This bundle IS the open session now, so the previous one's extracted images are
+        # unreachable and can go. Committing HERE, not at the end of the worker-thread read,
+        # is what keeps a failed load from deleting the still-displayed session's files.
+        _sio.commit_session_scratch()
+
+    def _load_session(self):
+        """Interactive session open: read + decode on a worker thread behind
+        the busy dialog, then apply on the main thread when ready."""
+        from qtpy.QtWidgets import QFileDialog
+        import os as _os
+        path, _ = QFileDialog.getOpenFileName(
+            self._central, "Open session", self._sessions_dir(),
+            "Session bundle (*.zip);;All files (*)"
+        )
+        if not path:
+            return
+        if self._state.get("_restoring"):
+            self._log("A session is already loading — please wait.", color="orange")
+            return
+        self._state["_restoring"] = True
+        self._show_loading(f"Opening {_os.path.basename(path)} …")
+        def _on_done(res):
+            self._state["_restoring"] = False
+            self._hide_loading()
+            if isinstance(res, Exception):
+                self._log(f"ERROR loading session: {res}", color="red")
+                return
+            try:
+                self._apply_session(res)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                self._log(f"ERROR applying session: {exc}", color="red")
+
+        import qt_worker as _qw
+        self._state["_restore_sig"] = _qw.run_in_thread(
+            lambda: self._read_session(path), _on_done, name="session-load")
+
+    def _load_session_path(self, path):
+        """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it
+        on the calling thread. For scripting / the headless GUI-capture harness. Returns the decoded
+        bundle. Uses the SAME _read_session + _apply_session as the interactive load."""
+        bundle = self._read_session(path)
+        self._apply_session(bundle)
+        return bundle

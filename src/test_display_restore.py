@@ -98,11 +98,17 @@ def test_an_unparseable_display_block_leaves_the_flag_alone_and_says_so(raman_lo
 # ---------------------------------------------------------------------------------------------
 
 def _method_source(name):
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "targeting_window.py"),
-               encoding="utf-8").read()
-    tree = ast.parse(src)
-    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-    return src, fn
+    # TargetingWindow is split across targeting_window.py + subsystem mixins (E14); the session-restore
+    # methods live in targeting_session.py. Search the family so the guard follows the method.
+    import glob
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in sorted(glob.glob(os.path.join(here, "targeting_*.py"))):
+        src = open(path, encoding="utf-8").read()
+        fn = next((n for n in ast.walk(ast.parse(src))
+                   if isinstance(n, ast.FunctionDef) and n.name == name), None)
+        if fn is not None:
+            return src, fn
+    raise AssertionError(f"{name} not found in the targeting_* module family")
 
 
 def test_the_flag_is_not_assigned_inside_the_display_try():
