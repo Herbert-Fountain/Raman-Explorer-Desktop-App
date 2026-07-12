@@ -13,7 +13,14 @@ cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091
 [ -f .venv/bin/activate ] && source .venv/bin/activate
 
-SELECT="${SELECT:-fingerprint}"        # -k expression: the OS-independent scenarios
+# -k expression: the OS-independent fingerprint scenarios, EXCLUDING two whose fingerprints carry
+# cross-OS-sensitive fields (see CLOUD_SETUP.md "cross-OS caveats"): save_session pins per-cell cell-area
+# (float64 hashed by raw bytes; ~1e-15 BLAS drift in the landmark-fit um_per_px flips the sha) and zoom_lod
+# pins view_range (napari canvas geometry — the y-extent depends on the widget height, which differs
+# Windows-vs-Linux). Those 2 stay WINDOWS-PINNED for now; the other 9 fingerprints match byte-for-byte
+# cross-OS. TODO(cloud): round-hash float ARRAY fingerprints (like the scalar path already does) so
+# save_session's area becomes cross-OS-robust and can rejoin the cloud set; view_range is genuine layout.
+SELECT="${SELECT:-fingerprint and not save_session and not zoom_lod}"
 PARALLEL="${PARALLEL:-1}"
 XDIST=()
 if [ "${PARALLEL}" != "0" ]; then

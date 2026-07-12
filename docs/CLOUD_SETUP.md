@@ -26,6 +26,16 @@ pasted into a chat session.
   run_pipeline, export_bands, save_session, zoom_lod, compute_readouts, …). They hash **numeric/array
   content** with volatile paths+timestamps stripped, so they are **OS-independent** — and they're the
   ones that guard acquisition + analysis correctness. **These go to the cloud.**
+
+  **Cross-OS caveat (measured 2026-07-11, first Linux run): 9 of the 11 match byte-for-byte;** two carry a
+  field that is *not* OS-stable and are **excluded from the cloud `-k` (they stay Windows-pinned for now):**
+  - `save_session` — pins per-cell **cell-area** as a float64 array hashed by *raw bytes*; area ∝ `um_per_px²`
+    and `um_per_px` comes from a least-squares landmark fit, so ~1e-15 cross-machine BLAS drift flips the sha.
+    *Fix later:* round-hash float **array** fingerprints (the scalar path already rounds to 12 dp) → then it's
+    cross-OS-robust and rejoins the cloud set. This is real science worth reclaiming.
+  - `zoom_lod` — pins `view_range` (napari canvas geometry): the rendered LOD image sha and the x-range match
+    exactly cross-OS, but the y-extent depends on the widget *height*, which differs Windows-vs-Linux. This is
+    genuine layout, not science — it belongs with the appearance goldens, so it stays Windows-only.
 - **Appearance goldens** (`test_image_golden`, `test_text_golden`): PNG pixels + widget-geometry trees,
   compared at tight tolerance. They're pinned to **Windows font rendering** and would fail on Linux
   fonts. **These stay on the Windows machine** (they check UI looks, not science).
