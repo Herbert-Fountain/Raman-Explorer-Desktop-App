@@ -135,6 +135,30 @@ class ExploreWindow:
                 return _pg.colormap.get('viridis')
 
 
+    def _current_fl_channel(self):
+        """The current FL channel's DISPLAY NAME (art['fl'] is name-keyed)."""
+        return self._fl_combo.currentText().strip() if self._fl_combo.count() else None
+
+
+    def _current_fl_cid(self):
+        """The current FL channel's STABLE id (cid) from the combo itemData — the key for
+        _state['fl']['gates']. id-exact (survives renames; unambiguous for duplicate names)."""
+        if not self._fl_combo.count():
+            return None
+        _d = self._fl_combo.currentData()
+        return str(_d) if _d is not None else None
+
+
+    def _ex_hide_busy(self):
+        try:
+            dlg = self._build_busy.get("dlg")
+            if dlg is not None:
+                self._build_busy["dlg"] = None
+                dlg.reset(); dlg.close(); dlg.deleteLater()
+        except Exception:
+            _logger.debug("hiding/closing the busy progress dialog", exc_info=True)
+
+
     def open(self):
         """Explore mode (standalone full-window panel): browse the targeted
         Raman data collected for the loaded session. Mirrors Setup's analysis
@@ -510,6 +534,7 @@ class ExploreWindow:
         fl_box = QGroupBox("Fluorescence gate")
         fl_box_l = QVBoxLayout(fl_box)
         fl_combo = QComboBox()
+        self._fl_combo = fl_combo        # Phase-B: FL channel picker; read by _current_fl_channel/_cid
         fl_box_l.addWidget(_row(QLabel("Channel:"), fl_combo))
         from qtpy.QtGui import QIntValidator as _QIntVal
 
@@ -812,7 +837,7 @@ class ExploreWindow:
                 return (art.get("area_label", "Cell Area"), art.get("area"))
             if key == "fluor":
                 fl = art.get("fl") or {}
-                ch = _current_fl_channel()
+                ch = self._current_fl_channel()
                 if ch and ch in fl:
                     return (f"Fluorescence: {ch}", fl[ch])
                 return ("Fluorescence Intensity", None)
@@ -1192,24 +1217,12 @@ class ExploreWindow:
                 fl_combo.addItem(n, _fc.get(n))     # itemData = stable channel id (cid)
             fl_combo.blockSignals(False)
 
-        def _current_fl_channel():
-            """The current FL channel's DISPLAY NAME (art['fl'] is name-keyed)."""
-            return fl_combo.currentText().strip() if fl_combo.count() else None
-
-        def _current_fl_cid():
-            """The current FL channel's STABLE id (cid) from the combo itemData — the key for
-            _state['fl']['gates']. id-exact (survives renames; unambiguous for duplicate names)."""
-            if not fl_combo.count():
-                return None
-            _d = fl_combo.currentData()
-            return str(_d) if _d is not None else None
-
         def _saved_stain_threshold(ch):
             """The Live/Dead stain threshold the user set on the FL gate for the current channel
             (persisted in _state['fl']['gates'] keyed by cid), or None if none set. Used only for
             the exploratory '% stained' readout in _group_fl_summary."""
             try:
-                _cid = _current_fl_cid()
+                _cid = self._current_fl_cid()
                 _g = (((_targeting_bridge.state or {}).get("fl") or {})
                       .get("gates") or {}).get(_cid) or {}
                 _t = _g.get("thresholds")
@@ -1223,7 +1236,7 @@ class ExploreWindow:
             or no groups yet. Exploratory only; the rigorous comparison is Group Stats."""
             import group_fl as _gfl
             _fl = art.get("fl") or {}
-            _ch = _current_fl_channel()
+            _ch = self._current_fl_channel()
             _ids = art.get("ids")
             if not _fl or not _ch or _ch not in _fl or _ids is None or not _groups:
                 return ""
@@ -1239,7 +1252,7 @@ class ExploreWindow:
             reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
             if _axis_state["y"] != "fluor":
                 return
-            _cid = _current_fl_cid()
+            _cid = self._current_fl_cid()
             if not _cid:
                 return
             if t is None:
@@ -1319,7 +1332,7 @@ class ExploreWindow:
             widgets for the current channel from the saved gate config, so a user's
             gate is remembered across rebuilds / tab switches / session reloads.
             Returns the saved threshold, or None if there is no saved gate."""
-            _cid = _current_fl_cid()
+            _cid = self._current_fl_cid()
             if not _cid:
                 return None
             st = _targeting_bridge.state or {}
@@ -1661,6 +1674,7 @@ class ExploreWindow:
         # This lets a sync caller supersede an in-flight async build and rebuild inline instead
         # of pumping a nested event loop until it delivers.
         _build_busy = {"on": False, "pending": False, "dlg": None, "sig": None, "gen": 0}
+        self._build_busy = _build_busy   # Phase-B: busy-dialog state (mutate-in-place); read by _ex_hide_busy
 
         def _ex_show_busy(msg):
             """Small app-modal busy dialog parented to the MAIN window (stable
@@ -1689,15 +1703,6 @@ class ExploreWindow:
                 _QApp.processEvents()         # paint it before the worker starts
             except Exception:
                 _logger.debug("showing the busy/working progress dialog", exc_info=True)
-
-        def _ex_hide_busy():
-            try:
-                dlg = _build_busy.get("dlg")
-                if dlg is not None:
-                    _build_busy["dlg"] = None
-                    dlg.reset(); dlg.close(); dlg.deleteLater()
-            except Exception:
-                _logger.debug("hiding/closing the busy progress dialog", exc_info=True)
 
         def _build_from_band_results(sync=False):
             """Build `art` from the loaded banded multi-point results — the ACTIVE
@@ -1761,7 +1766,7 @@ class ExploreWindow:
                     # selection/gate, so do nothing (the newer build owns the busy state).
                     return
                 _build_busy["on"] = False
-                _ex_hide_busy()
+                self._ex_hide_busy()
                 if isinstance(payload, Exception):
                     lbl_status.setText(f"Band-results ingest error: {payload}")
                     lbl_status.setStyleSheet("color: #b00;")
