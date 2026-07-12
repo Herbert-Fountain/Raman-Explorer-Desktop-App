@@ -173,6 +173,58 @@ def _silhouette_indicator_html(score):
     return f"<span style='color: {color}; font-weight: bold;'>● {word}</span>"
 
 
+def _embedding_cache_path(ctx=None):
+    # Results supplies its own cache path via ctx.cache_path() — which may return
+    # None to disable on-disk caching for session-scoped targeted scans.
+    return ctx.cache_path() if ctx is not None else None
+
+def _gs_sig_mask(res, corr):
+    """Significant-wavenumber bool for a group_stats.PermResult under `corr`
+    ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
+    return ((res.p_raw < res.alpha) if corr == "raw"
+            else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
+
+def _draw_diff_on(plot, wn, delta, sig, fwer_threshold=None, Qt=None):
+    """Draw one difference/correlation curve (`delta` vs `wn`). Every tested
+    wavenumber gets a dot colored by DIRECTION × significance:
+      GREEN = significant increase (delta > 0), RED = significant decrease
+      (delta < 0), BLUE = not significant either way. `sig` is the significance
+      mask from the selected correction. Optional ±threshold guide lines. `plot`
+      is a pyqtgraph PlotWidget; `Qt` is qtpy.QtCore.Qt (passed so this stays
+      scope-independent)."""
+    import numpy as _np
+    import pyqtgraph as _pg
+    from diff_display import (sig_point_classes as _spc,
+                              COLOR_UP as _CU, COLOR_DOWN as _CD, COLOR_NS as _CN)
+    plot.clear()
+    _dash = Qt.PenStyle.DashLine if Qt is not None else None
+    plot.addLine(y=0, pen=_pg.mkPen((150, 150, 150), style=_dash))
+    _wn = _np.asarray(wn); _dv = _np.asarray(delta)
+    plot.plot(_wn, _dv, pen=_pg.mkPen((30, 30, 30), width=1))
+    if fwer_threshold is not None:
+        _dot = Qt.PenStyle.DotLine if Qt is not None else None
+        for _y in (fwer_threshold, -fwer_threshold):
+            plot.addLine(y=_y, pen=_pg.mkPen((180, 120, 30), style=_dot))
+    _cls = _spc(_dv, sig)
+    # Non-significant dots first (smaller + semi-transparent) so the significant
+    # green/red dots sit on top and stay legible even across the ~600-point window.
+    if _cls["ns"].any():
+        plot.plot(_wn[_cls["ns"]], _dv[_cls["ns"]], pen=None, symbol="o",
+                  symbolSize=4, symbolBrush=_CN + (80,), symbolPen=None)
+    for _m, _c in ((_cls["up"], _CU), (_cls["down"], _CD)):
+        if _m.any():
+            plot.plot(_wn[_m], _dv[_m], pen=None, symbol="o", symbolSize=6,
+                      symbolBrush=_c, symbolPen=None)
+
+def _prewarm_analysis_imports():
+    try:
+        import sklearn.decomposition  # noqa: F401
+        import sklearn.cluster        # noqa: F401
+        import sklearn.metrics        # noqa: F401
+    except Exception:
+        _logger.debug("sklearn analysis import pre-warm", exc_info=True)
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -712,11 +764,6 @@ def main():
     import threading as _emb_threading
     import embedding_cache as _ec
     _embed_cache_lock = _emb_threading.Lock()   # single writer for the shared npz
-
-    def _embedding_cache_path(ctx=None):
-        # Results supplies its own cache path via ctx.cache_path() — which may return
-        # None to disable on-disk caching for session-scoped targeted scans.
-        return ctx.cache_path() if ctx is not None else None
 
     _data_fingerprint = _ec.data_fingerprint   # extracted -> embedding_cache (E3)
 
@@ -2735,44 +2782,6 @@ def main():
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         return scroll
 
-    def _gs_sig_mask(res, corr):
-        """Significant-wavenumber bool for a group_stats.PermResult under `corr`
-        ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
-        return ((res.p_raw < res.alpha) if corr == "raw"
-                else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
-
-    def _draw_diff_on(plot, wn, delta, sig, fwer_threshold=None, Qt=None):
-        """Draw one difference/correlation curve (`delta` vs `wn`). Every tested
-        wavenumber gets a dot colored by DIRECTION × significance:
-          GREEN = significant increase (delta > 0), RED = significant decrease
-          (delta < 0), BLUE = not significant either way. `sig` is the significance
-          mask from the selected correction. Optional ±threshold guide lines. `plot`
-          is a pyqtgraph PlotWidget; `Qt` is qtpy.QtCore.Qt (passed so this stays
-          scope-independent)."""
-        import numpy as _np
-        import pyqtgraph as _pg
-        from diff_display import (sig_point_classes as _spc,
-                                  COLOR_UP as _CU, COLOR_DOWN as _CD, COLOR_NS as _CN)
-        plot.clear()
-        _dash = Qt.PenStyle.DashLine if Qt is not None else None
-        plot.addLine(y=0, pen=_pg.mkPen((150, 150, 150), style=_dash))
-        _wn = _np.asarray(wn); _dv = _np.asarray(delta)
-        plot.plot(_wn, _dv, pen=_pg.mkPen((30, 30, 30), width=1))
-        if fwer_threshold is not None:
-            _dot = Qt.PenStyle.DotLine if Qt is not None else None
-            for _y in (fwer_threshold, -fwer_threshold):
-                plot.addLine(y=_y, pen=_pg.mkPen((180, 120, 30), style=_dot))
-        _cls = _spc(_dv, sig)
-        # Non-significant dots first (smaller + semi-transparent) so the significant
-        # green/red dots sit on top and stay legible even across the ~600-point window.
-        if _cls["ns"].any():
-            plot.plot(_wn[_cls["ns"]], _dv[_cls["ns"]], pen=None, symbol="o",
-                      symbolSize=4, symbolBrush=_CN + (80,), symbolPen=None)
-        for _m, _c in ((_cls["up"], _CU), (_cls["down"], _CD)):
-            if _m.any():
-                plot.plot(_wn[_m], _dv[_m], pen=None, symbol="o", symbolSize=6,
-                          symbolBrush=_c, symbolPen=None)
-
     # Remembers the last-open Results tab (top-level index) and Clustering sub-tab
     # index across panel rebuilds (every Explore->Results switch rebuilds the panel),
     # so the user returns to where they left off. Session-run scope only.
@@ -2887,13 +2896,6 @@ def main():
     # still import lazily as a fallback).
     import threading as _threading
 
-    def _prewarm_analysis_imports():
-        try:
-            import sklearn.decomposition  # noqa: F401
-            import sklearn.cluster        # noqa: F401
-            import sklearn.metrics        # noqa: F401
-        except Exception:
-            _logger.debug("sklearn analysis import pre-warm", exc_info=True)
     try:
         _threading.Thread(target=_prewarm_analysis_imports, daemon=True).start()
     except Exception as _exc:
