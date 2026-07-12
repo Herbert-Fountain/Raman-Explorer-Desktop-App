@@ -14,11 +14,11 @@
       "n_duplicates": 0,
       "point_spectra": {
         "n": 2051,
-        "sha256": "a02000621c5572634c7ddb16fc703cb7"
+        "sha256": "5e564586385a0b78fe1766f7351f6622"
       },
       "spectra": {
         "dtype": "float64",
-        "sha256": "6abb75baae716dca40c2efb3196f4cb0",
+        "sha256": "934823bddc749d05a700e23ccc90ee55",
         "shape": [
           2051,
           1024
@@ -26,7 +26,7 @@
       },
       "wavenumbers": {
         "dtype": "float64",
-        "sha256": "e616ebb62ad5994b6fe8bc444afc1251",
+        "sha256": "651cc7de9364e26fb4738091918f0c57",
         "shape": [
           1024
         ]
@@ -611,7 +611,7 @@
   "results_snapshot_stable": {
     "area": {
       "dtype": "float64",
-      "sha256": "0274b1db3d9521c1aa82c22a0adc51d3",
+      "sha256": "cc7bea045330679efe4fdc8b289d5abb",
       "shape": [
         2044
       ]
@@ -619,14 +619,14 @@
     "area_label": "Cell Area (\u00b5m\u00b2)",
     "band_a": {
       "dtype": "float64",
-      "sha256": "d960b00024f4ae317a4343d6cf1619a8",
+      "sha256": "b5ab365656d5c727b469bc0002876da6",
       "shape": [
         2044
       ]
     },
     "band_b": {
       "dtype": "float64",
-      "sha256": "ec648acaf9f2af42b0d3c8e20beb53a7",
+      "sha256": "0d267a81380118507ed6392dc0fd7420",
       "shape": [
         2044
       ]

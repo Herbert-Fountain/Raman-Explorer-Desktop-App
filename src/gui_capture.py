@@ -331,6 +331,16 @@ def _save_session_fingerprint(data):
                 return {"dtype": str(a.dtype), "shape": list(a.shape),
                         "sha256": _h(_json.dumps(a.tolist(), default=str,
                                                  separators=(",", ":")).encode())}
+            if a.dtype.kind == "f":
+                # FLOAT arrays: hashing raw bytes is NOT reproducible across MACHINES — cross-machine
+                # BLAS gives ~1e-15 relative last-bit differences (e.g. cell `area` ∝ um_per_px², and
+                # um_per_px comes from a least-squares landmark fit), which flip the byte hash between
+                # Windows and a Linux cloud runner. Round to 6 dp — far below any real signal but many
+                # orders above the drift — then hash the ROUNDED values (like the scalar path's
+                # round(v, 12)). Cross-OS stable AND still catches real numeric regressions (> 1e-6).
+                return {"dtype": str(a.dtype), "shape": list(a.shape),
+                        "sha256": _h(_json.dumps(_np.round(a, 6).tolist(), default=str,
+                                                 separators=(",", ":")).encode())}
             return {"dtype": str(a.dtype), "shape": list(a.shape), "sha256": _h(memoryview(a).cast("B"))}
         if isinstance(v, (bytes, bytearray)):
             return {"len": len(v), "sha256": _h(bytes(v))}
