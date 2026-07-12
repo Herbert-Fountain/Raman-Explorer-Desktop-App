@@ -1,0 +1,566 @@
+"""clustering_panel.py — the Results/Analysis "Clustering" tab (PCA/UMAP/t-SNE embeddings + K-means/HDBSCAN overlay + scree/loadings), extracted from napari_explorer.main() (roadmap E13 stage B). The entry build_clustering_widget nests its 10 cluster-exclusive helper closures (_build_pca/umap/tsne, _embedding_widget, _add_clustering_overlay, _make_scree/loadings_widget, _analysis_plot_polish, _apply_selection_to_scatter, _placeholder) so they keep sharing state via closure; the external deps (the two shared embedding-cache closures, the cluster palette, the CSS helper, the persisted tab-state dict, the embed precompute/refresh + fit/params helpers, the tick font) are injected as keyword-only params with their original names, so every body moved verbatim. main() keeps a thin _build_clustering_widget delegator so the AnalysisPanel injection is unchanged."""
+
+from qtpy.QtCore import Qt, QSize, QTimer
+from qtpy.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTabWidget,
+                            QVBoxLayout, QWidget)
+import pyqtgraph as pg
+import numpy as np
+
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("clustering")
+
+
+def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):
+    def _add_clustering_overlay(entry, coords, container_layout, ctx=None):
+        """Add a method dropdown + per-method param spin + silhouette label
+        below an embedding scatter. Selecting K-means / HDBSCAN clusters
+        ON THE 2-D EMBEDDING COORDS and re-colors the dots; selecting None
+        restores the group/selection palette."""
+        from qtpy.QtWidgets import QComboBox
+
+        sil_label = QLabel("")
+        sil_label.setStyleSheet("color: gray; padding: 2px;")
+        sil_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        method_combo = QComboBox()
+        method_combo.addItems(["None", "K-means", "HDBSCAN"])
+        method_combo.wheelEvent = lambda e: e.ignore()
+
+        k_lbl  = QLabel("K:")
+        k_spin = QSpinBox()
+        k_spin.setRange(2, 8); k_spin.setValue(3)
+        k_spin.setKeyboardTracking(False)
+        k_spin.wheelEvent = lambda e: e.ignore()
+
+        msize_lbl  = QLabel("Min size:")
+        msize_spin = QSpinBox()
+        msize_spin.setRange(2, 50); msize_spin.setValue(5)
+        msize_spin.setKeyboardTracking(False)
+        msize_spin.wheelEvent = lambda e: e.ignore()
+
+        # Select-cluster mode toggle. When checked, clicking any dot in this
+        # plot selects every cell sharing that dot's cluster label (instead of
+        # toggling just the clicked cell). Disabled until a clustering method
+        # has actually computed labels — there's no cluster to pick from when
+        # the overlay is "None". Auto-resets on method/param change because
+        # the cluster IDs change too — a stale "cluster 2" no longer means the
+        # same thing after re-running.
+        sel_btn = QPushButton("Select cluster")
+        sel_btn.setCheckable(True)
+        sel_btn.setEnabled(False)
+        sel_btn.setToolTip(
+            "When ON, clicking a dot selects every cell in that dot's cluster "
+            "(toggles the whole group on/off)."
+        )
+        entry["_select_cluster_btn"] = sel_btn
+
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("Cluster overlay:"))
+        controls.addWidget(method_combo)
+        controls.addWidget(k_lbl)
+        controls.addWidget(k_spin)
+        controls.addWidget(msize_lbl)
+        controls.addWidget(msize_spin)
+        controls.addStretch(1)
+        controls.addWidget(sel_btn)
+
+        def _set_visibility(method):
+            k_lbl.setVisible(method == "K-means")
+            k_spin.setVisible(method == "K-means")
+            msize_lbl.setVisible(method == "HDBSCAN")
+            msize_spin.setVisible(method == "HDBSCAN")
+
+        def _apply():
+            method = method_combo.currentText()
+            _set_visibility(method)
+            # Reset select-cluster button on every re-cluster — labels are
+            # about to change, so prior "cluster N selected" semantics no
+            # longer apply. Defaults: unchecked + disabled + no labels. The
+            # K-means / HDBSCAN branches re-enable on success.
+            sel_btn.setChecked(False)
+            sel_btn.setEnabled(False)
+            entry["_cluster_labels"] = None
+            if method == "None":
+                # Restore base group/selection colors (recompute fresh so
+                # any new group memberships are reflected).
+                for i, base in enumerate(entry["base_spots"]):
+                    cid = int(entry["ids"][i])
+                    base["brush"] = pg.mkBrush(_color_for_cid(cid, ctx))
+                sil_label.setText("")
+            elif method == "K-means":
+                try:
+                    from sklearn.cluster import KMeans
+                    from sklearn.metrics import silhouette_score
+                except ImportError:
+                    sil_label.setText("scikit-learn not installed")
+                    return
+                K = k_spin.value()
+                from analysis_seed import ANALYSIS_SEED as _seed
+                km = KMeans(n_clusters=K, random_state=_seed, n_init=10)
+                labels = km.fit_predict(coords)
+                try:
+                    sil = silhouette_score(coords, labels)
+                except Exception:
+                    sil = float("nan")
+                for i, base in enumerate(entry["base_spots"]):
+                    base["brush"] = pg.mkBrush(
+                        _cluster_palette[labels[i] % len(_cluster_palette)]
+                    )
+                sil_label.setText(
+                    f"K-means K={K}  •  silhouette = {sil:.3f}  "
+                    f"{_silhouette_indicator_html(sil)}"
+                )
+                entry["_cluster_labels"] = labels
+                sel_btn.setEnabled(True)
+            elif method == "HDBSCAN":
+                try:
+                    import hdbscan
+                    from sklearn.metrics import silhouette_score
+                except ImportError:
+                    sil_label.setText("HDBSCAN not installed — pip install hdbscan")
+                    return
+                min_size = msize_spin.value()
+                clusterer = hdbscan.HDBSCAN(min_cluster_size=min_size)
+                labels = clusterer.fit_predict(coords)
+                for i, base in enumerate(entry["base_spots"]):
+                    lab = int(labels[i])
+                    if lab == -1:
+                        base["brush"] = pg.mkBrush((128, 128, 128, 120))  # noise
+                    else:
+                        base["brush"] = pg.mkBrush(
+                            _cluster_palette[lab % len(_cluster_palette)]
+                        )
+                mask = labels != -1
+                n_clust = int(len(set(labels)) - (1 if -1 in labels else 0))
+                n_noise = int((labels == -1).sum())
+                try:
+                    sil = (silhouette_score(coords[mask], labels[mask])
+                           if mask.sum() > 1 and n_clust > 1 else float("nan"))
+                except Exception:
+                    sil = float("nan")
+                sil_label.setText(
+                    f"HDBSCAN: {n_clust} clusters, {n_noise} noise (grey)"
+                    f"  •  silhouette = {sil:.3f}  "
+                    f"{_silhouette_indicator_html(sil)}"
+                )
+                entry["_cluster_labels"] = labels
+                sel_btn.setEnabled(True)
+            _apply_selection_to_scatter(entry, ctx)
+
+        # Add the controls to the parented layout FIRST. This parents k_lbl /
+        # k_spin / msize_lbl / msize_spin to the container widget *before*
+        # _set_visibility runs. Otherwise setCurrentText below fires _apply →
+        # _set_visibility → k_spin.setVisible(True) while the spinbox is still
+        # parentless, and Qt shows a parentless widget made visible as a brief
+        # floating top-level window (the stray flash on first Results/Analysis).
+        container_layout.addLayout(controls)
+        container_layout.addWidget(sil_label)
+
+        method_combo.currentTextChanged.connect(_apply)
+        k_spin.valueChanged.connect(_apply)
+        msize_spin.valueChanged.connect(_apply)
+        # Default to K-means so the user sees cluster coloring + a ready
+        # Select-cluster button immediately on opening the tab — no extra
+        # click needed to start exploring. setCurrentText fires _apply via
+        # the currentTextChanged signal connected just above, which both
+        # runs K-means AND updates spin-box visibility, so we don't need
+        # the separate _set_visibility call any more.
+        method_combo.setCurrentText("K-means")
+
+    def _analysis_plot_polish(plot):
+        """Shared polish for every Analysis-tab plot: disable autoSIPrefix
+        (the '(x0.001)' annotation that widens labels off the white area),
+        apply the standard tick font, and defer a centering pass so labels
+        sit centered on the ViewBox rather than the AxisItem extent."""
+        plot.getAxis("left").enableAutoSIPrefix(False)
+        plot.getAxis("bottom").enableAutoSIPrefix(False)
+        plot.getAxis("left").setStyle(tickFont=_tick_font)
+        plot.getAxis("bottom").setStyle(tickFont=_tick_font)
+
+        def _recenter():
+            try:
+                vb = plot.plotItem.vb
+                vb_rect = vb.sceneBoundingRect()
+                bot = plot.getAxis("bottom").label
+                b_rect = bot.sceneBoundingRect()
+                bot.setPos(
+                    bot.pos().x() + (vb_rect.center().x() - b_rect.center().x()),
+                    bot.pos().y(),
+                )
+                lft = plot.getAxis("left").label
+                l_rect = lft.sceneBoundingRect()
+                lft.setPos(
+                    lft.pos().x(),
+                    lft.pos().y() + (vb_rect.center().y() - l_rect.center().y()),
+                )
+            except Exception:
+                _logger.debug("axis label recentering skipped", exc_info=True)
+        QTimer.singleShot(0, _recenter)
+
+    def _build_pca(ctx=None):
+        """PCA scatter + cluster overlay dropdown (None / K-means / HDBSCAN)
+        + scree + loadings. Clustering runs on the full n-component PCA
+        representation, not just the 2D scatter coords — more info for the
+        clustering algorithm than what's visible. The 2D scatter is for
+        visualization only."""
+        get_data = ctx.get_data
+        wavenumbers = ctx.wavenumbers
+        reg = ctx.scatters
+        try:
+            from sklearn.decomposition import PCA
+        except ImportError:
+            return _placeholder("PCA needs scikit-learn — pip install scikit-learn")
+        spec, ids = get_data()
+        if spec is None or len(spec) < 2:
+            return _placeholder("Need ≥ 2 in-Raman cells with valid spectra")
+        # Compute up to 10 PCs (or fewer if dataset is small) for the
+        # scree plot, loadings, and (when overlay is on) for the clustering
+        # input. The scatter shows just PC1 + PC2.
+        n_comp = int(min(10, spec.shape[0] - 1, spec.shape[1]))
+        # Seeded for the same reason as `results_snapshot`: at these shapes sklearn's
+        # `svd_solver='auto'` selects the randomized solver, which draws from the global RNG unless
+        # given a `random_state`. The cluster overlay below feeds on `coords_all`.
+        from analysis_seed import ANALYSIS_SEED as _seed
+        pca = PCA(n_components=n_comp, random_state=_seed)
+        coords_all = pca.fit_transform(spec)
+        var = pca.explained_variance_ratio_ * 100
+        scatter = _embedding_widget(
+            coords_all[:, :2], ids,
+            f"PC1 ({var[0]:.1f}%)", f"PC2 ({var[1]:.1f}%)",
+            ctx=ctx,
+        )
+        entry = reg[-1]
+        scree = _make_scree_widget(var)
+        loadings = _make_loadings_widget(pca.components_, wavenumbers)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
+        _add_clustering_overlay(entry, coords_all, layout, ctx)
+        layout.addWidget(scree)
+        layout.addWidget(loadings)
+        layout.addStretch(1)
+        return container
+
+    def _build_tsne(ctx=None):
+        get_data = ctx.get_data
+        reg = ctx.scatters
+        spec, ids = get_data()
+        if spec is None or len(spec) < 4:
+            return _placeholder("Need ≥ 4 in-Raman cells with valid spectra")
+        # Perplexity must be < n_samples; cap at 30 for typical datasets.
+        perplexity = int(min(30, max(2, len(spec) - 1)))
+        params_str = _embedding_params_str("tsne", len(spec))
+        coords = _cache_load_embedding("tsne", params_str, spec, ctx)
+        if coords is None:
+            try:
+                coords = _embedding_fit("tsne", spec)
+            except ImportError:
+                return _placeholder("t-SNE needs scikit-learn")
+            _cache_save_embedding("tsne", params_str, spec, coords, ctx)
+        scatter = _embedding_widget(coords, ids, "t-SNE 1", "t-SNE 2", ctx=ctx)
+        entry = reg[-1]
+        info = QLabel(f"Perplexity: {perplexity}")
+        info.setStyleSheet("color: gray;")
+        info.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(info)
+        _add_clustering_overlay(entry, coords, layout, ctx)
+        layout.addStretch(1)
+        return container
+
+    def _build_umap(ctx=None):
+        get_data = ctx.get_data
+        reg = ctx.scatters
+        spec, ids = get_data()
+        if spec is None or len(spec) < 4:
+            return _placeholder("Need ≥ 4 in-Raman cells with valid spectra")
+        # Try cache first (saves the ~5-30 sec UMAP fit on subsequent runs
+        # with the same data + params, incl. the background precompute). Cache
+        # invalidates automatically when spectra change (fingerprint differs).
+        params_str = _embedding_params_str("umap", len(spec))
+        coords = _cache_load_embedding("umap", params_str, spec, ctx)
+        if coords is None:
+            try:
+                coords = _embedding_fit("umap", spec)
+            except ImportError:
+                return _placeholder(
+                    "UMAP needs umap-learn — pip install umap-learn"
+                )
+            _cache_save_embedding("umap", params_str, spec, coords, ctx)
+        scatter = _embedding_widget(coords, ids, "UMAP 1", "UMAP 2", ctx=ctx)
+        entry = reg[-1]
+
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
+        _add_clustering_overlay(entry, coords, layout, ctx)
+        layout.addStretch(1)
+        return container
+
+    def _embedding_widget(coords, ids, x_label, y_label, color_overrides=None,
+                          ctx=None):
+        """Generic 2-D embedding scatter — used by all four methods.
+        color_overrides (per-cell) supersedes the group/selection palette
+        (used by PCA + K-means to color by cluster ID). Dots are clickable
+        and selection-aware: clicking toggles the cell in the context selection,
+        the cyan outline appears on the image, AND the dot itself gets a
+        cyan pen + larger size (matching the cell-side outline)."""
+        plot = pg.PlotWidget()
+        plot.setLabel("bottom", x_label, **_label_css)
+        plot.setLabel("left",   y_label, **_label_css)
+        plot.showGrid(x=True, y=True, alpha=0.3)
+        plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
+        # Constrain to square-ish bounds so all embedding scatters share
+        # the same visual footprint. Range is 420-560 px so the plot
+        # adapts to dock width but stays close to square.
+        plot.setMinimumSize(QSize(420, 420))
+        plot.setMaximumSize(QSize(560, 560))
+        _analysis_plot_polish(plot)
+        # Selection plumbing — read the context's own sets (Results). `sel`/`colors`
+        # are the SAME objects the rest of that context mutates, so set operations
+        # below stay in sync. `do_refresh` repaints the owning view (the Explore BF);
+        # `reg` is the per-context scatter registry.
+        sel        = ctx.selected
+        colors     = ctx.selected_colors
+        do_refresh = ctx.refresh
+        reg        = ctx.scatters
+        diag       = getattr(ctx, "print_diag", None)
+        # Build base spots (position + base color). Pen + size get added
+        # in _apply_selection_to_scatter based on current selection.
+        base_spots = []
+        for i, cid in enumerate(ids):
+            cid_i = int(cid)
+            col = color_overrides[i] if color_overrides else _color_for_cid(cid_i, ctx)
+            base_spots.append({"pos": (float(coords[i, 0]), float(coords[i, 1])),
+                               "data": cid_i, "brush": pg.mkBrush(col)})
+        dots = pg.ScatterPlotItem(
+            hoverable=True,
+            hoverPen=pg.mkPen("cyan", width=2), hoverBrush=pg.mkBrush("white"),
+        )
+
+        # Build the entry first so the click handler can read cluster-mode
+        # state via closure. _add_clustering_overlay later writes into
+        # entry["_cluster_labels"] and entry["_select_cluster_btn"] when the
+        # user picks a clustering method — the click handler then auto-switches
+        # to "toggle whole cluster" mode without any rewiring.
+        entry = {"dots": dots, "base_spots": base_spots, "ids": ids,
+                 "_cluster_labels": None, "_select_cluster_btn": None}
+
+        def _on_dot_clicked(plot_item, points):
+            if not len(points):
+                return
+            btn = entry.get("_select_cluster_btn")
+            labels = entry.get("_cluster_labels")
+            in_cluster_mode = (btn is not None and btn.isChecked()
+                               and labels is not None)
+            if in_cluster_mode:
+                # Use the first clicked dot to identify the target cluster,
+                # then toggle every cell with that same cluster label.
+                cid_clicked = int(points[0].data())
+                try:
+                    idx = list(entry["ids"]).index(cid_clicked)
+                except ValueError:
+                    return
+                target = int(labels[idx])
+                cluster_cids = {
+                    int(c) for i, c in enumerate(entry["ids"])
+                    if int(labels[i]) == target
+                }
+                # Match the cluster's palette color so the image-canvas
+                # outline matches the dot color the user clicked. -1 is the
+                # HDBSCAN noise bucket (grey in the embedding plot).
+                if target == -1:
+                    cluster_rgba_01 = (128/255, 128/255, 128/255, 1.0)
+                else:
+                    pal = _cluster_palette[target % len(_cluster_palette)]
+                    cluster_rgba_01 = (pal[0]/255, pal[1]/255, pal[2]/255, 1.0)
+                # Whole-cluster toggle: if any member is currently selected,
+                # remove them all; otherwise add them all.
+                if cluster_cids & sel:
+                    sel.difference_update(cluster_cids)
+                    # Color cleanup happens in _selection_overlay_image_only.
+                    _logger.debug(f"[cluster-deselect] cluster {target}: "
+                          f"removed {len(cluster_cids)} cells")
+                else:
+                    sel.update(cluster_cids)
+                    for cid in cluster_cids:
+                        colors[cid] = cluster_rgba_01
+                    _logger.debug(f"[cluster-select] cluster {target}: "
+                          f"added {len(cluster_cids)} cells "
+                          f"(outline RGB={tuple(int(c*255) for c in cluster_rgba_01[:3])})")
+            else:
+                for p in points:
+                    cid = int(p.data())
+                    _logger.debug(f"[clustering-click] cell {cid}")
+                    if diag is not None:
+                        diag(cid)
+                    if cid in sel:
+                        sel.discard(cid)
+                    else:
+                        sel.add(cid)
+            do_refresh()
+        dots.sigClicked.connect(_on_dot_clicked)
+        plot.addItem(dots)
+
+        # Register this scatter so selection refreshes can re-style its dots.
+        reg.append(entry)
+        _apply_selection_to_scatter(entry, ctx)  # initial paint reflects current selection
+        return plot
+
+    def _make_loadings_widget(components, wavenumbers):
+        """Stacked PC1 + PC2 loadings vs wavenumber. Each PC is a linear
+        combination of wavenumber intensities — the loading curve directly
+        tells you which spectral regions drive that PC (interpretation).
+        Legend is rendered as an external QLabel above the plot so it
+        never occludes a data line."""
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+
+        legend = QLabel(
+            "<span style='color: #1f77b4; font-weight: bold;'>● PC1</span>"
+            "    "
+            "<span style='color: #ff7f0e; font-weight: bold;'>● PC2</span>"
+        )
+        legend.setAlignment(Qt.AlignmentFlag.AlignRight)
+        legend.setStyleSheet("padding-right: 12px;")
+        layout.addWidget(legend)
+
+        plot = pg.PlotWidget()
+        plot.setMinimumHeight(140)
+        plot.setMaximumHeight(170)
+        plot.setLabel("bottom", "Wavenumber (cm⁻¹)", **_label_css)
+        plot.setLabel("left",   "Loading", **_label_css)
+        plot.getPlotItem().layout.setContentsMargins(10, 5, 15, 5)
+        _analysis_plot_polish(plot)
+        plot.showGrid(x=True, y=True, alpha=0.3)
+        # Zero reference line — loadings above 0 contribute positively,
+        # below 0 negatively. Crossings tell you "neutral" wavenumbers.
+        zero = pg.InfiniteLine(
+            pos=0, angle=0,
+            pen=pg.mkPen((150, 150, 150, 150), style=Qt.PenStyle.DashLine),
+        )
+        plot.addItem(zero)
+        # No pg.addLegend() — the colored QLabel above serves as the legend,
+        # always outside the plot area and never covering data lines.
+        plot.plot(wavenumbers, components[0],
+                  pen=pg.mkPen((31, 119, 180), width=1.5))
+        plot.plot(wavenumbers, components[1],
+                  pen=pg.mkPen((255, 127, 14), width=1.5))
+        layout.addWidget(plot)
+        return container
+
+    def _make_scree_widget(var_pct):
+        """Compact bar plot of variance explained per PC. Goes below the
+        scatter in PCA-based tabs as a quantitative diagnostic."""
+        plot = pg.PlotWidget()
+        plot.setMinimumHeight(140)
+        plot.setMaximumHeight(170)
+        plot.setLabel("bottom", "PC #", **_label_css)
+        plot.setLabel("left",   "Variance (%)", **_label_css)
+        plot.getPlotItem().layout.setContentsMargins(10, 5, 15, 5)
+        _analysis_plot_polish(plot)
+        bars = pg.BarGraphItem(
+            x=np.arange(1, len(var_pct) + 1, dtype=float),
+            height=var_pct.astype(float),
+            width=0.7,
+            brush=pg.mkBrush(80, 80, 80, 180),
+            pen=pg.mkPen(None),
+        )
+        plot.addItem(bars)
+        return plot
+
+    def _placeholder(msg):
+        lbl = QLabel(msg)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return lbl
+
+    """Inner-tabbed widget with PCA / UMAP / t-SNE. Each tab is lazy-built on
+        first activation. UMAP + t-SNE are ALSO precomputed in the background as soon
+        as band data loads (see _precompute_embeddings): if the coords are cached the
+        tab opens instantly; if the background fit is still running the tab shows
+        'Computing…' and swaps in the scatter when it lands — it never kicks off a
+        blocking main-thread fit."""
+    inner_tabs = QTabWidget()
+    methods = [
+        ("PCA",   None,   lambda: _build_pca(ctx)),
+        ("UMAP",  "umap", lambda: _build_umap(ctx)),
+        ("t-SNE", "tsne", lambda: _build_tsne(ctx)),
+    ]
+    for name, key, build_fn in methods:
+        ph = QWidget()
+        ph_layout = QVBoxLayout(ph)
+        ph_layout.addWidget(_placeholder(f"Click to load {name}…"))
+        ph._build_fn = build_fn
+        ph._built = False
+        ph._method = key
+        ph._layout = ph_layout
+        inner_tabs.addTab(ph, name)
+
+    def _swap(w, real):
+        while w._layout.count():
+            item = w._layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        w._layout.addWidget(real)
+
+    def _build_now(w):
+        w._built = True
+        # processEvents lets a placeholder paint before a (possibly slow) compute
+        # — but ONLY once on screen; pumping while unparented (the eager first
+        # build) flashes the half-built widget as a stray top-level window.
+        if inner_tabs.isVisible():
+            QApplication.processEvents()
+        _swap(w, w._build_fn())
+
+    def _maybe_build(idx):
+        w = inner_tabs.widget(idx)
+        if getattr(w, "_built", True):
+            return
+        _method = getattr(w, "_method", None)
+        _st = _embed_precompute.get("status", {}).get(_method)
+        if _method and _embed_precompute.get("in_flight") and _st == "pending":
+            # Background fit still running — show progress, don't block. It is
+            # rebuilt by _on_embed_done when the coords land (or lazily on the
+            # next open, by then a cache hit).
+            _swap(w, _placeholder(
+                f"Computing {inner_tabs.tabText(idx)} in the background…"))
+            return
+        _build_now(w)
+
+    def _on_embed_done(method):
+        # A background embedding landed — but only rebuild when the CURRENT run
+        # actually marked it ready (a stale/old-token worker also emits `done`;
+        # rebuilding then could cache-miss and trigger a blocking main-thread
+        # fit). status is token-scoped, so "ready" guarantees a cache hit → instant.
+        if _embed_precompute.get("status", {}).get(method) != "ready":
+            return
+        for i in range(inner_tabs.count()):
+            wtab = inner_tabs.widget(i)
+            if (getattr(wtab, "_method", None) == method
+                    and not getattr(wtab, "_built", True)
+                    and inner_tabs.currentIndex() == i):
+                _build_now(wtab)
+    _embed_refresh["cb"] = _on_embed_done   # only the newest widget stays active
+
+    def _on_inner_changed(idx):
+        _results_tab_state["clustering"] = int(idx)   # remember for next open
+        _maybe_build(idx)
+    inner_tabs.currentChanged.connect(_on_inner_changed)
+    _want = _results_tab_state.get("clustering", 0)
+    _want = _want if 0 <= _want < inner_tabs.count() else 0
+    inner_tabs.setCurrentIndex(_want)  # fires _on_inner_changed when _want != 0
+    _maybe_build(_want)                # ensure the shown tab is built (covers 0)
+    return inner_tabs

@@ -17,7 +17,11 @@ import pytest
 _SRC = os.path.dirname(os.path.abspath(__file__))
 
 # Modules that construct stochastic estimators, and how each aliases the shared seed when it imports it.
-SEED_MODULES = ("results_snapshot.py", "embedding_cache.py", "napari_explorer.py")
+# clustering_panel.py hosts the Results "Clustering" tab (PCA + KMeans, seeded with ANALYSIS_SEED as _seed),
+# extracted from napari_explorer.main() in E13-B; the PCA/KMeans that produce the exported cluster_kmeans3
+# label live here now, so it MUST be guarded. napari_explorer.py itself no longer constructs a seeded
+# estimator (its import-check skips), but stays listed so a re-introduced literal there is still caught.
+SEED_MODULES = ("results_snapshot.py", "embedding_cache.py", "napari_explorer.py", "clustering_panel.py")
 
 # Names that resolve to analysis_seed.ANALYSIS_SEED (module-level aliases or local re-imports).
 SEED_ALIASES = {"ANALYSIS_SEED", "_SEED", "_seed"}
