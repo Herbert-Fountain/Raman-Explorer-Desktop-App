@@ -33,6 +33,8 @@ pyarrow==23.0.1          # pandas parquet engine for raman_io.save/load_interim 
                          # an IMPLICIT dep (pandas imports it, not the app) the direct-import
                          # scan missed — a fresh clean-room env fails without it.
 PyYAML==6.0.3
+zarr==3.2.1              # session-format migration (docs/ZARR_MIGRATION.md); src/session_zarr.py.
+numcodecs==0.16.5        # zarr compression codecs (zstd/blosc).
 
 # ---- Imaging / segmentation ----
 scikit-image==0.26.0

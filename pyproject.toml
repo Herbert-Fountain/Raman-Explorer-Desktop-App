@@ -49,6 +49,8 @@ dependencies = [
     "pandas==2.3.3",
     "pyarrow==23.0.1",
     "PyYAML==6.0.3",
+    "zarr==3.2.1",         # session-format migration (src/session_zarr.py)
+    "numcodecs==0.16.5",   # zarr compression codecs
     # imaging / segmentation
     "scikit-image==0.26.0",
     "Pillow==12.2.0",
@@ -92,9 +94,9 @@ package-dir = { "" = "src" }
 py-modules = [
     "acquire_cli", "acquisition_time", "analysis_ingest", "analysis_panel", "analysis_seed",
     "app_logging", "app_shell", "app_state", "ask_panel", "ask_summary", "background", "bands",
-    "blank_ids", "bridges", "canvas_click", "cell_data", "cell_edit", "cell_extraction", "cell_fill",
+    "blank_ids", "bridges", "canvas_click", "cell_edit", "cell_extraction", "cell_fill",
     "cell_geometry", "cell_sampling", "cells", "central_swapper", "clustering_panel", "correlation",
-    "crash_logging", "cut_out_roi", "diff_display", "embed_precompute", "embedding_cache",
+    "crash_logging", "cut_out_roi", "diff_display", "embed_precompute", "embedding_cache", "session_zarr",
     "exclusion_log", "explore_window", "fl_channels", "focal_bands", "focus_surface", "gating",
     "group_fl", "group_stats", "group_stats_panel", "gui_capture", "gui_probe", "heatmap_panel",
     "heatmap_sort", "help_panel", "landmark_fit", "landmarks", "layer_display", "napari_explorer",

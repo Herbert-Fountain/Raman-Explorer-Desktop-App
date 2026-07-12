@@ -1,8 +1,19 @@
 # Session format migration: `.zip` → zarr
 
-Status: **design** (implementation staged behind a feature flag; the `.zip` reader/writer stay until the
-zarr path is proven on real sessions). The zarr decision itself is settled (not HDF5) — see the project
-notes. This document is the concrete plan.
+Status: **Phase 1 implemented** — `src/session_zarr.py` round-trips the analysis `RamanDataset` to/from a
+single-file zarr v3 zip store, proven bit-for-bit by `src/test_session_zarr.py`. It is a standalone module
+and does **not** touch the live `.zip` save/load path yet. Remaining phases (out-of-core reads, chunk-level
+incremental save, wiring into `session_io`, and the state-partition prerequisite) are below. The zarr
+decision itself is settled (not HDF5) — see the project notes.
+
+**Implemented in Phase 1** (`session_zarr.write_dataset_zarr` / `read_dataset_zarr`):
+- single-file `zarr.storage.ZipStore` (v3); `X`, `wn`, `obs/{ids,xs,ys,area}`, one `fl/<name>` array per FL
+  channel (with `fl_cid` in attrs), CSR-flattened `point_spectra` (`values` + `cell_ids` + `subs`), and
+  `gate_group` as an AnnData-style **categorical** (int `codes` + a `categories` attr — not a fixed-length
+  unicode array, which zarr v3 has no stable spec for);
+- dtype preserved (float64) so the values feeding the permutation stats are bit-identical — the float32
+  downcast is deferred to its own equivalence-verified step;
+- default zstd compression (real smooth spectra compress far better than the random-data size check).
 
 ## Why
 
@@ -108,9 +119,33 @@ explicit Save/close. A hybrid — directory store as the live working copy, zip 
 - No new heavyweight dependency beyond `zarr` (and its `numcodecs`); it must install cleanly alongside the
   pinned numpy.
 
-## Data-model prerequisites
+## Data-model prerequisites (from the dual-expert review — `docs/REVIEW_FINDINGS.md`)
 
-(To be finalized against the dual-expert review's data-model findings — e.g. whether `fl` should be
-re-keyed by cid and row-alignment enforced *before* the store is designed around it. `RamanDataset` is
-explicitly Phase-1 "behaviour-preserving"; any deferred behaviour-change that affects on-disk layout
-should land before the format is frozen.)
+These are the review's distilled requirements; land them BEFORE the format is frozen as the default, since
+they change the on-disk shape. The Phase-1 core above is deliberately behaviour-preserving so it can be
+built and tested now, but the full migration is the moment to fix them:
+
+1. **Partition `_state` by lifetime.** Only a typed, fully-enumerated PERSISTED tree is serialized. Runtime
+   arrays/caches (`bf_img`, `labels`, `nucleus_mask`), transient UI flags (`_bf_loading`, `_save_sig`,
+   `_restoring`), and live Qt refs (`fl['channels']`) must be structurally excluded so the writer can never
+   persist a Qt ref or drop a load-bearing scalar — the `subtract_background`-in-a-display-`try` failure
+   must be impossible *by type*, not by convention. (`app_state.py` `_extra` is the ~70-key bag to drain.)
+2. **id-keyed `obs` as the single source of truth.** FL values, cluster labels, exclusion flags, and
+   `gate_group` all keyed by cell id (not row position). Enforce id uniqueness + integer + finite (now in
+   `RamanDataset.validate()`). Kills the positional BF+FL join a same-length reordering could corrupt, and
+   the two-independent-sites exclusion definition (route both through one `is_excluded` helper).
+3. **One validated `Cell`/obs record** with a single parse/construct choke-point, replacing the
+   stringly-typed `mosaic_cells` list-of-dicts (`session_io._row_to_cell` / `cell_edit.make_manual_cell`).
+4. **Store measured per-point xy in a point-level `obsm`** so nuclear/cytoplasm geometry is never recomputed
+   by the lossy n-dependent sampler; carry per-cell requested-vs-measured counts + a `provenance_complete`
+   flag; recompute only as an explicit legacy fallback.
+5. **One canonical provenance/staleness signature** both build paths share (hash every input that changes X
+   or FL), persisted as `uns` — replacing today's two incompatible `built_from` schemes.
+6. **Persist computed cluster labels + PCA coords** (don't recompute-on-reload) so the exported results CSV
+   is byte-stable regardless of host BLAS thread count.
+7. **Preserve bit/round-trip equivalence** of the per-cell-mean and per-point values that feed the
+   permutation tests, and the atomic verify-before-commit write semantics, through the migration. Replace
+   whole-file BF/FL reads-into-RAM-to-hash with a streaming chunked hash.
+
+Also open (decide with Herb, not auto): whether `fl` is re-keyed by cid, and the canonical per-cell spectrum
+(`preprocess(mean(points))` vs `mean(preprocess(points))`) — both affect layout + published numbers.

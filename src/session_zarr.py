@@ -1,0 +1,173 @@
+"""session_zarr.py — the analysis RamanDataset <-> a single-file zarr store (session-format migration).
+
+Phase 1 of the migration planned in docs/ZARR_MIGRATION.md: a pure, Qt-free, unit-testable reader/writer
+for the analysis payload (the AnnData-shaped `RamanDataset` in raman_dataset.py — X, wn, obs, the FL
+readouts, the point-level spectra layer, the gate groups). It writes a **zarr v3 zip store** so a session
+stays a single-file "document", with the ragged `point_spectra` layer flattened CSR-style (a contiguous
+values matrix + parallel index columns) so it is chunked, compressed, and by-cell sliceable rather than a
+Python dict-of-tiny-arrays held whole in RAM.
+
+This module deliberately does NOT touch the live `.zip` save/load path (session_io.py). It is the proven
+core that the staged rollout wires in later, behind a flag, once it round-trips a real session bit-for-bit
+(see test_session_zarr.py). Dtype is preserved (float64) in Phase 1 so the values that feed the
+crown-jewel permutation stats are bit-identical; a float32 downcast is a later, separately-verified step.
+
+Layout (group `/`):
+    root.attrs           schema_version, area_label, built_from, fl_cid, fl_names, has_* flags
+    X                    (n_obs, n_var) float  — preprocessed per-cell spectra
+    wn                   (n_var,)              — wavenumber (var) axis
+    obs/{ids,xs,ys,area} (n_obs,)              — per-cell columns (only those present)
+    fl/<name>            (n_obs,)              — one array per FL channel; fl_cid carried in root.attrs
+    point_spectra/values (n_points, n_var)     — CSR-flattened point spectra
+    point_spectra/cell_ids, /subs  (n_points,) — parallel index columns
+    gate_group/cell_ids, /labels               — per-cell gate label map
+"""
+from __future__ import annotations
+
+import warnings
+
+import numpy as np
+
+SCHEMA_VERSION = 1
+
+# obs columns that are simple per-cell numeric vectors (stored under obs/).
+_OBS_COLS = ("ids", "xs", "ys", "area")
+
+
+def _open_write(path):
+    import zarr
+    from zarr.storage import ZipStore
+    store = ZipStore(str(path), mode="w")
+    return store, zarr.open_group(store=store, mode="w")
+
+
+def _new_array(group, name, data):
+    """Create + fill a zarr array from `data`, chunked along axis 0. Returns nothing."""
+    a = np.asarray(data)
+    chunks = None
+    if a.ndim >= 1 and a.shape[0] > 0:
+        # chunk ~a few thousand rows so a large X / point matrix streams by blocks, not whole.
+        row = int(min(a.shape[0], max(1, 4096)))
+        chunks = (row,) + a.shape[1:]
+    arr = group.create_array(name=name, shape=a.shape, dtype=a.dtype, chunks=chunks or a.shape)
+    if a.size:
+        arr[...] = a
+
+
+def write_dataset_zarr(ds, path) -> None:
+    """Write a RamanDataset (or an art dict) to a single-file zarr zip store at `path`.
+
+    Lossless for every field the RamanDataset carries. `ds` may be a RamanDataset or a plain art dict
+    (wrapped via RamanDataset.from_art). None fields are simply omitted and reconstructed as None."""
+    import raman_dataset as _rd
+    if not isinstance(ds, _rd.RamanDataset):
+        ds = _rd.RamanDataset.from_art(ds)
+
+    with warnings.catch_warnings():
+        # zarr's ZipStore emits a benign "Duplicate name: zarr.json" UserWarning as it writes group +
+        # array metadata into the archive; it does not affect correctness of the round-trip.
+        warnings.simplefilter("ignore", UserWarning)
+        store, root = _open_write(path)
+        try:
+            root.attrs["schema_version"] = SCHEMA_VERSION
+            root.attrs["area_label"] = ds.area_label
+            root.attrs["built_from"] = ds.built_from if ds.built_from is not None else ""
+            root.attrs["has_built_from"] = ds.built_from is not None
+            root.attrs["fl_cid"] = {str(k): int(v) for k, v in (ds.fl_cid or {}).items()}
+            root.attrs["fl_names"] = list((ds.fl or {}).keys())
+
+            if ds.X is not None:
+                _new_array(root, "X", np.asarray(ds.X))
+            if ds.wn is not None:
+                _new_array(root, "wn", np.asarray(ds.wn))
+
+            obs = root.create_group("obs")
+            for col in _OBS_COLS:
+                v = getattr(ds, col)
+                if v is not None:
+                    _new_array(obs, col, np.asarray(v))
+
+            if ds.fl:
+                flg = root.create_group("fl")
+                for name, v in ds.fl.items():
+                    if v is not None:
+                        _new_array(flg, str(name), np.asarray(v))
+
+            # point_spectra {cid: {sub: (n_var,)}} -> CSR (values, cell_ids, subs), sorted for determinism.
+            if ds.point_spectra:
+                rows, cids, subs = [], [], []
+                for cid in sorted(ds.point_spectra, key=lambda c: int(c)):
+                    for sub in sorted(ds.point_spectra[cid], key=lambda s: int(s)):
+                        rows.append(np.asarray(ds.point_spectra[cid][sub]))
+                        cids.append(int(cid)); subs.append(int(sub))
+                psg = root.create_group("point_spectra")
+                _new_array(psg, "values", np.stack(rows) if rows else np.zeros((0, ds.n_var)))
+                _new_array(psg, "cell_ids", np.asarray(cids, dtype="int64"))
+                _new_array(psg, "subs", np.asarray(subs, dtype="int64"))
+
+            if ds.gate_group:
+                # Categorical encoding (the AnnData obs pattern): int codes + a small categories list in
+                # attrs, NOT a fixed-length unicode ARRAY — zarr v3 has no stable spec for the latter
+                # (UnstableSpecificationWarning; may be unreadable by other zarr libs). Compact + portable.
+                gg = root.create_group("gate_group")
+                keys = sorted(ds.gate_group, key=lambda c: int(c))
+                cats = sorted({str(ds.gate_group[c]) for c in keys})
+                code = {c: i for i, c in enumerate(cats)}
+                _new_array(gg, "cell_ids", np.asarray([int(c) for c in keys], dtype="int64"))
+                _new_array(gg, "codes", np.asarray([code[str(ds.gate_group[c])] for c in keys], dtype="int64"))
+                gg.attrs["categories"] = cats
+        finally:
+            store.close()
+
+
+def read_dataset_zarr(path):
+    """Inverse of :func:`write_dataset_zarr` -> a RamanDataset. Bit-lossless for arrays."""
+    import zarr
+    from zarr.storage import ZipStore
+    import raman_dataset as _rd
+
+    store = ZipStore(str(path), mode="r")
+    try:
+        root = zarr.open_group(store=store, mode="r")
+        attrs = dict(root.attrs)
+
+        def _get(name):
+            try:
+                return root[name][...]
+            except KeyError:
+                return None
+
+        kw = dict(
+            X=_get("X"), wn=_get("wn"),
+            ids=_get("obs/ids"), xs=_get("obs/xs"), ys=_get("obs/ys"), area=_get("obs/area"),
+            area_label=attrs.get("area_label", "Cell Area"),
+            built_from=(attrs.get("built_from") if attrs.get("has_built_from") else None),
+        )
+
+        fl, fl_cid = {}, {}
+        for name in attrs.get("fl_names", []):
+            v = _get(f"fl/{name}")
+            if v is not None:
+                fl[name] = v
+        fl_cid = {k: int(v) for k, v in (attrs.get("fl_cid") or {}).items()}
+
+        point_spectra = None
+        ps_vals = _get("point_spectra/values")
+        if ps_vals is not None:
+            cids = _get("point_spectra/cell_ids")
+            subs = _get("point_spectra/subs")
+            point_spectra = {}
+            for i in range(ps_vals.shape[0]):
+                point_spectra.setdefault(int(cids[i]), {})[int(subs[i])] = ps_vals[i]
+
+        gate_group = None
+        gg_ids = _get("gate_group/cell_ids")
+        if gg_ids is not None:
+            codes = _get("gate_group/codes")
+            cats = list(root["gate_group"].attrs.get("categories", []))
+            gate_group = {int(gg_ids[i]): str(cats[int(codes[i])]) for i in range(len(gg_ids))}
+
+        return _rd.RamanDataset(point_spectra=point_spectra, gate_group=gate_group,
+                                fl=fl, fl_cid=fl_cid, **kw)
+    finally:
+        store.close()
