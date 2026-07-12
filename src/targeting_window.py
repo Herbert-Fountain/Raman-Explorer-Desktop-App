@@ -160,10 +160,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
     def open(self):
         # --- capture-binding preamble: rebind the 12 symtable-verified main()-captures as locals so the
-        # body below (now 206 nested closures + 3 nested classes) resolves them exactly as the original
-        # _open_targeting_setup_window did. All 12 are read-only here, never shadowed. Phase-B
-        # decomposition has begun: 7 provably self-contained leaf helpers were lifted to module scope
-        # (they read nothing from this scope), so the body is no longer byte-for-byte the original. ---
+        # UI-build body below resolves them exactly as the original _open_targeting_setup_window did. All
+        # 12 are read-only here, never shadowed. The Phase-B/E14 decomposition is complete: the former
+        # ~200 nested closures are now methods spread across the six subsystem mixins (this class inherits
+        # them) and open() is the ~1.6k-line UI builder that wires the widgets and calls self.<method>(). ---
         cfg = self._cfg
         root = self._root
         viewer = self._viewer

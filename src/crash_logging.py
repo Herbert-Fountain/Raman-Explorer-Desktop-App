@@ -19,6 +19,26 @@ from pathlib import Path
 _CRASH_FH = None   # module-global: keep the log handle alive for the process
 
 
+def _rotate_if_large(path, max_bytes=5_000_000, backups=3):
+    """Size-cap crash.log so it can't grow unbounded across launches. faulthandler needs a REAL appended
+    file (fileno), so a logging.RotatingFileHandler can't be used directly; instead, on install, if the
+    log exceeds max_bytes, roll ``crash.log -> crash.log.1 -> ... -> crash.log.{backups}`` (dropping the
+    oldest) and start fresh. Best-effort — a rotation failure must never block startup."""
+    try:
+        if not path.exists() or path.stat().st_size < max_bytes:
+            return
+        oldest = path.with_name(path.name + f".{backups}")
+        if oldest.exists():
+            oldest.unlink()
+        for i in range(backups - 1, 0, -1):
+            src = path.with_name(path.name + f".{i}")
+            if src.exists():
+                src.rename(path.with_name(path.name + f".{i + 1}"))
+        path.rename(path.with_name(path.name + ".1"))
+    except Exception:
+        pass
+
+
 def crash_log_write(prefix, exc_type, exc, tb):
     fh = _CRASH_FH
     if fh is None:
@@ -65,6 +85,7 @@ def install_crash_logging():
     except Exception:
         log_dir = Path(_tf.gettempdir())
     crash_path = log_dir / "crash.log"
+    _rotate_if_large(crash_path)
     _fh = open(crash_path, "a", buffering=1, encoding="utf-8")
     _CRASH_FH = _fh
     _fh.write(f"\n===== session start {_dt.datetime.now().isoformat()} "

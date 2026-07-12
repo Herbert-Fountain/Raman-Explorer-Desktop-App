@@ -1,29 +1,11 @@
-"""targeting_window.py — the Targeting Setup mode (full-window) as a controller class (E13, stage D).
+"""targeting_common.py — shared preamble for the TargetingWindow subsystem modules.
 
-`TargetingWindow` is the extracted `napari_explorer.main()._open_targeting_setup_window` — at ~7800
-lines and 200+ nested functions + 2 nested classes (`_ScaleBarROI`, `_NucSegSignals`),
-by far the largest builder. It owns the Targeting Setup panel: bright-field load + display, cell/nucleus
-segmentation and manual mask editing, FL channel gating, focal Z-banding, and the WITec point-list
-export.
-
-Extracted with the same size-safe, mechanically-provable transform as `ExploreWindow` (stage C): the
-body is moved **verbatim** (every nested closure + class stays nested inside ``open()``, closing over
-``open()``'s locals exactly as before), and only the capture surface changes. `symtable.get_frees()`
-proved that surface is exactly 12 free vars, all read-only in scope:
-
-    cfg, root, viewer, QTimer, _DropWidget, _explore_source, _targeting_session_ops,
-    _targeting_setup_windows, _targeting_shared, _compute_results_snapshot,
-    _results_embcache_path, _results_snapshot_csv
-
-``open()`` opens with a capture-binding preamble rebinding all 12 from ``self`` to their original local
-names, so the ~7800 lines below are byte-for-byte identical to the original. ``_targeting_setup_windows``
-(the singleton registry) and ``_targeting_session_ops`` / ``_targeting_shared`` are injected BY
-REFERENCE and mutated in place; the last three captures are the Results-mode helpers ``main()`` defines
-after this function, injected as callables.
-
-``main()`` constructs the instance after those Results helpers exist and keeps a thin
-``_open_targeting_setup_window`` delegator (up where the function was) that closes over the instance —
-so all call sites are unchanged.
+Holds the module-level imports, the small pure helper functions, and the colour/threshold constants that
+`targeting_window.py` (the `TargetingWindow` core) and every targeting mixin
+(`targeting_{segmentation,acquisition,registration,gating,display,session}.py`) draw on. Split out from
+`targeting_window.py` in the E14 god-class decomposition so the mixins import from here rather than from
+`targeting_window` (which imports THEM for its bases), keeping the dependency graph acyclic:
+`targeting_common <- mixins <- targeting_window`.
 """
 from __future__ import annotations
 

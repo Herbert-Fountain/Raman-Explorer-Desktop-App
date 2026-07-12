@@ -79,6 +79,18 @@ def spearman_perm(spectra, x, direction="either", n_perm: int = 10000,
     Sr = _rankdata_cols(spectra)
     obs = _corr_cols(xr, Sr)
 
+    # Permutation loop precompute: only the x-rank vector is permuted, so the centered rank columns Sc AND
+    # the full denominator are permutation-invariant — sum(Sc**2, 0) is fixed and sum(xc**2) is preserved
+    # by any permutation of xr. Each permutation is then a single matmul, bit-identical to _corr_cols(xp, Sr).
+    _xc = xr - xr.mean()
+    _Sc = Sr - Sr.mean(0)
+    _den = np.sqrt((_Sc ** 2).sum(0) * (_xc ** 2).sum())
+
+    def _corr_perm(xc_perm):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = (_Sc.T @ xc_perm) / _den
+        return np.where(np.isfinite(out), out, 0.0)
+
     if direction == "increase":
         def stat(r): return r
         obs_stat = obs
@@ -95,8 +107,7 @@ def spearman_perm(spectra, x, direction="either", n_perm: int = 10000,
     null_max = np.empty(int(n_perm))
     null_exceed = np.zeros(thr.size)
     for i in range(int(n_perm)):
-        xp = xr[rng.permutation(n)]
-        st = stat(_corr_cols(xp, Sr))
+        st = stat(_corr_perm(_xc[rng.permutation(n)]))
         count_ge += st >= obs_stat
         null_max[i] = st.max()
         ss = np.sort(st)

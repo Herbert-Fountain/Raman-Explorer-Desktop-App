@@ -130,17 +130,6 @@ cells:
   coverage_full_pct: 90.0           # ≥ this means "fully scanned"
   coverage_partial_pct: 10.0        # ≥ this AND < full means "partial"
 
-# Stage 4b — interactive cell explorer (run via `python src/cell_explorer.py`).
-cell_explorer:
-  default_band_center: 2900.0       # CH-stretch — strongest cellular band
-  default_band_hw: 80.0
-  default_cmap: "magma"
-  default_fl_channel: "bf"
-  scatter_default_band_b_center: 1440.0    # lipid CH2 bend
-  scatter_default_band_b_hw: 15.0
-  pca_default_k: 3
-  histogram_n_bins: 40
-
 # Stage 5 — Targeted Raman acquisition (driven by BF segmentation).
 # All parameters live here. See docs/superpowers/specs/2026-05-27-targeted-raman-acquisition-design.md
 targeting:
