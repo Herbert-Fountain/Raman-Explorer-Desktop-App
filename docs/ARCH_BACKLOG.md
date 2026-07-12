@@ -49,8 +49,10 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         `band_results_npz`) + `sample_pts_cache` are ROUTED but NOT in to_dict — file-based /
         mosaic_cells-context-dependent persistence stays in the ad-hoc save (**A6 must reconcile these**).
         No pop/del; cross-window explore reads (point_list_path/scan_path) stay transparent. Round-trip guard.
-- [ ] A4c — Reconcile bf_overview_ds/stitch (plain-dict absence tests) into ImageState + fl_base_levels into
-      FLState.
+- [x] A4c-i — Routed `bf_overview_ds` (default 1) + `stitch` (default None) → ImageState (runtime, no
+      to_dict). The "stitch not in _state" test uses a plain-dict stand-in, so routing doesn't touch it.
+- [ ] A4c-ii — Route `fl_base_levels` (runtime (lo,hi) tuple; dynamic-key write at targeting_display:414) →
+      FLState as a RUNTIME field (must be excluded from FLState.to_dict). Verify the dynamic-key read path.
 - [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
       bridge; it drives the Raman build signature). Needs a proposal + careful cross-window verification.
 - [ ] A6 🔒 — Persistence-boundary capstone: add `AppState.to_persisted()`/`from_persisted()` + `PERSISTED_KEYS`
@@ -109,6 +111,13 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4c-i` — routed `bf_overview_ds` (default 1) + `stitch` (default None) → ImageState (runtime,
+  no to_dict; stitch persists via the ad-hoc save's `.get`). Counted **substantive** — stitch is a persisted
+  key and this closes the persisted-state partition, so the next iteration critiques the finished routing
+  subsystem at its natural boundary (iters_since_critique 5→6). Route-safe (all `.get`, no del/pop; the "stitch
+  not in _state" test uses a plain-dict stand-in → no repointing). Routing test mutation-proven RED→GREEN. Fast
+  suite 1025 passed / 11 skipped. Golden deferred (reached golden_every=10, but all 10 increments were
+  transparent non-GUI routing → nothing GUI/save to regress; A6 is the first non-deferrable golden).
 - `[RETRO]` (after 8 increments A1–A4b-3) — Loop is efficient + correct; no re-granulation, no CONFIG change.
   **Increment size**: good — the A4b split into 1/2/3 (by member kind) beat one 14-member save-path commit;
   A2a (1 line) was a genuine prereq (routed keys can't be popped), not churn. **Golden ratio**: 0 goldens / 8

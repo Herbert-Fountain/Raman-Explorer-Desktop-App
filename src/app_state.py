@@ -195,6 +195,8 @@ class ImageState:
     bf_orig_name: object = None      # original filename for display
     bf_base_levels: object = None    # (lo, hi) contrast levels computed at load
     um_per_px: object = None         # microns per pixel (from the scan / calibration)
+    bf_overview_ds: object = 1       # A4c-i: overview downsample factor; read as .get(..., 1) -> 1 default
+    stitch: object = None            # A4c-i: stitch-montage config (overview_factor/plan/tiles); .get-read
 
 
 @dataclass
@@ -430,7 +432,12 @@ class AppState(MutableMapping):
             "band_field", "band_fill_rgba", "selected_band", "band_results_token",
             "group_stats_result", "ask_results", "band_results", "background_spectrum")},
         **{k: "image" for k in (
-            "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px")},
+            "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px",
+            # A4c-i: bf_overview_ds (default 1) + stitch (default None). Runtime BF-derived — ImageState has no
+            # to_dict, so stitch persists via the ad-hoc save's `.get` read, not here. Route-safe: reads are
+            # `.get(k[, 1])`/`.get(k) or {}`, writes are `_state[k]=`, no del/pop; the "stitch not in _state"
+            # test uses a plain-dict `_state` stand-in, so routing does not touch it.
+            "bf_overview_ds", "stitch")},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
             "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},

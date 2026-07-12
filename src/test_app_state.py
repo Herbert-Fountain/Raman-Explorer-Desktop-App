@@ -307,6 +307,21 @@ def test_appstate_routes_layer_display_and_scale_bar_to_display_and_round_trips(
     assert reloaded["scale_bar"]["visible"] is True
 
 
+def test_appstate_routes_bf_overview_ds_and_stitch_to_image():
+    # A4c-i: bf_overview_ds (default 1) + stitch (default None) route to ImageState (runtime, no to_dict —
+    # not persisted here; stitch persists via the ad-hoc save's .get read). Verify both directions + defaults.
+    s = app_state.AppState()
+    assert s["bf_overview_ds"] == 1                       # non-None default (read across the app as .get(..., 1))
+    assert s.get("stitch") is None
+    s["bf_overview_ds"] = 3                               # dict-write -> typed field
+    s["stitch"] = {"overview_factor": 2, "plan": {"a": 1}}
+    assert s.image.bf_overview_ds == 3
+    assert s.image.stitch == {"overview_factor": 2, "plan": {"a": 1}}
+    assert "bf_overview_ds" not in s._extra and "stitch" not in s._extra   # routed, not the _extra bag
+    s.image.stitch = None                                # typed-write -> dict-read
+    assert s["stitch"] is None and (s.get("stitch") or {}) == {}
+
+
 def test_appstate_mosaic_cells_in_place_mutation_persists():
     # mosaic_cells is mutated in place across the app (cells appended/edited) — routing must preserve
     # object identity so an in-place append lands on the same list the typed field holds.
