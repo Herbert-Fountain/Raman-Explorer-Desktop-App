@@ -250,6 +250,13 @@ class AppState(MutableMapping):
             "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px")},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status")},
+        # E11 display scalars (2026-07-12): the DisplayState fields already existed with to_dict/from_dict,
+        # but the runtime `_state["view_*"]` accesses went to _extra — a duplicate source of truth. Route
+        # them so DisplayState is the single source. Verified route-safe: read only via _state.get(...),
+        # written via _state[...]=, never del/pop; save/restore go through DisplayState.from_dict/to_dict
+        # which honour the routing. (scale_bar/layer_display dicts + the cross-window subtract_background
+        # follow after the adversarial routing-safety check.)
+        **{k: "display" for k in ("view_rot", "view_flip_h", "view_flip_v")},
     }
 
     @classmethod
