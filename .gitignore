@@ -56,3 +56,6 @@ dist/
 # Ralph loop transient state (per-machine; the hook no-ops without it)
 .claude/ralph-loop.local.md
 .claude/faketranscript.jsonl
+
+# Captured UI-probe output (generated, not source)
+deploy/uiprobe32_out.txt
