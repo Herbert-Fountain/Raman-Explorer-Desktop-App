@@ -105,6 +105,36 @@ class ExploreWindow:
             return None
 
 
+    def _fl_cid_to_name_expl(self):
+        """``{cid: current display name}`` for FL channels, read from the bridged targeting
+        state (widgets if present, else the persisted channel_names). Used on the MAIN thread
+        to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
+        import fl_channels as _flc_e
+        _fl = (self._targeting_bridge.state or {}).get("fl") or {}
+        out = {}
+        _chs = _fl.get("channels") or []
+        if _chs:
+            for _ch in _chs:
+                _nm = (_ch["name_w"].text().strip()
+                       if _ch.get("name_w") else "") or f"ch{_ch['index']}"
+                out[_flc_e.cid(_ch["index"])] = _nm
+        else:
+            for _i, _nm in enumerate(_fl.get("channel_names") or []):
+                out[_flc_e.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+        return out
+
+
+    def _get_pg_cmap(self, name):
+        import pyqtgraph as _pg
+        try:
+            return _pg.colormap.get(name, source='matplotlib')
+        except Exception:
+            try:
+                return _pg.colormap.getFromMatplotlib(name)
+            except Exception:
+                return _pg.colormap.get('viridis')
+
+
     def open(self):
         """Explore mode (standalone full-window panel): browse the targeted
         Raman data collected for the loaded session. Mirrors Setup's analysis
@@ -133,15 +163,6 @@ class ExploreWindow:
         )
         import pyqtgraph as _pg
         import numpy as _np
-
-        def _get_pg_cmap(name):
-            try:
-                return _pg.colormap.get(name, source='matplotlib')
-            except Exception:
-                try:
-                    return _pg.colormap.getFromMatplotlib(name)
-                except Exception:
-                    return _pg.colormap.get('viridis')
 
         def _row(*widgets):
             w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0)
@@ -238,12 +259,12 @@ class ExploreWindow:
         _cbar_label = "Mean Intensity in Band A (a.u.)"
         try:
             _cbar = _pg.ColorBarItem(
-                values=(0.0, 1.0), colorMap=_get_pg_cmap("magma"),
+                values=(0.0, 1.0), colorMap=self._get_pg_cmap("magma"),
                 label=_cbar_label, interactive=False, width=22)
         except TypeError:
             # Older pyqtgraph uses `cmap=` instead of `colorMap=`.
             _cbar = _pg.ColorBarItem(
-                values=(0.0, 1.0), cmap=_get_pg_cmap("magma"),
+                values=(0.0, 1.0), cmap=self._get_pg_cmap("magma"),
                 label=_cbar_label, interactive=False, width=22)
         cbar_widget.addItem(_cbar)
         # Wrap with vertical spacers so the (capped-height) colorbar sits
@@ -655,7 +676,7 @@ class ExploreWindow:
 
         def _update_colorbar():
             """Update the ColorBarItem's colormap + value range."""
-            cm = _get_pg_cmap(_heat["name"])
+            cm = self._get_pg_cmap(_heat["name"])
             try:
                 _cbar.setColorMap(cm)
             except Exception:
@@ -1163,24 +1184,6 @@ class ExploreWindow:
             _groups.clear(); _redraw_bf_fills(); _recompute_scatter()
 
         # ---- FL threshold gating (cell mode: BF + FL, no Raman) ------------
-        def _fl_cid_to_name_expl():
-            """``{cid: current display name}`` for FL channels, read from the bridged targeting
-            state (widgets if present, else the persisted channel_names). Used on the MAIN thread
-            to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
-            import fl_channels as _flc_e
-            _fl = (_targeting_bridge.state or {}).get("fl") or {}
-            out = {}
-            _chs = _fl.get("channels") or []
-            if _chs:
-                for _ch in _chs:
-                    _nm = (_ch["name_w"].text().strip()
-                           if _ch.get("name_w") else "") or f"ch{_ch['index']}"
-                    out[_flc_e.cid(_ch["index"])] = _nm
-            else:
-                for _i, _nm in enumerate(_fl.get("channel_names") or []):
-                    out[_flc_e.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
-            return out
-
         def _sync_fl_combo(names):
             fl_combo.blockSignals(True)
             fl_combo.clear()
@@ -1458,7 +1461,7 @@ class ExploreWindow:
                 art["area_label"] = "Cell Area (px²)"
             # c["fl"] is keyed by the stable channel id (cid); translate to a NAME-keyed
             # art["fl"] for display and keep art["fl_cid"] = {name: cid} for id-exact gating.
-            _c2n = _fl_cid_to_name_expl()
+            _c2n = self._fl_cid_to_name_expl()
             _cids = sorted({k for c in cells for k in (c.get("fl") or {})})
             import fl_channels as _flc_u
             _uniq = _flc_u.unique_channel_names(_cids, _c2n)   # unique display keys: no channel dropped
@@ -1789,7 +1792,7 @@ class ExploreWindow:
                 st["background_spectrum"] = payload.get("background")
                 # payload["fl"] is keyed by cid (computed off-thread); translate to a NAME-keyed
                 # art["fl"] here on the MAIN thread (widget reads) + keep the fl_cid map.
-                _c2n = _fl_cid_to_name_expl()
+                _c2n = self._fl_cid_to_name_expl()
                 import fl_channels as _flc_u
                 _uniq = _flc_u.unique_channel_names(list(payload["ch_fl"] or []), _c2n)
                 art["fl"], art["fl_cid"] = {}, {}
