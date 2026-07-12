@@ -33,12 +33,15 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       runtime `_fit_worst_px` (no to_dict). Distinct-value save→load round-trip guard added + mutation-proven.
 - [x] A3 — New `GatingState` (persisted): routed `region_polys` + `include_polys` (setdefault-append lists →
       default_factory; the Qt overlay items are separate self attrs, not in `_state`).
-- [ ] A4 — New `AcquisitionState` — sub-phase: A4a route the runtime members (band_plan, band_results_gen,
-      _band_plan_sig, _blank_diag, acquired_points_disp, _cov_args; no to_dict); A4b route the persisted
-      members (blank_ids/seq/px, bands_exported/collected, band_npts/timestamps/audit, band_results_npz,
-      measured_ids, scan_path, point_list_path, avg_cell_diam_px, sample_pts_cache — reset via set-None not
-      pop); A4c reconcile bf_overview_ds/stitch (plain-dict absence tests) into ImageState + fl_base_levels
-      into FLState.
+- [x] A4a — New `AcquisitionState`: routed the 6 RUNTIME members (band_plan, band_results_gen, _band_plan_sig,
+      _blank_diag, acquired_points_disp, _cov_args). NO to_dict → structurally unpersistable. `band_results_gen`
+      defaults to 0 (read as `.get(..., 0)`); the rest default None.
+- [ ] A4b — Route the PERSISTED `AcquisitionState` members (blank_ids/seq/px, bands_exported/collected,
+      band_npts/timestamps/audit, band_results_npz, measured_ids, scan_path, point_list_path, avg_cell_diam_px,
+      sample_pts_cache — reset via set-None not pop) + add a `to_dict` listing ONLY these. Distinct-value
+      save→load round-trip guard per persisted key; check each site for pop/del (convert to set-None first).
+- [ ] A4c — Reconcile bf_overview_ds/stitch (plain-dict absence tests) into ImageState + fl_base_levels into
+      FLState.
 - [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
       bridge; it drives the Raman build signature). Needs a proposal + careful cross-window verification.
 - [ ] A6 🔒 — Persistence-boundary capstone: add `AppState.to_persisted()`/`from_persisted()` + `PERSISTED_KEYS`
@@ -92,6 +95,11 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4a` — new `AcquisitionState` slice; routed the 6 RUNTIME members (band_plan,
+  band_results_gen, _band_plan_sig, _blank_diag, acquired_points_disp, _cov_args). **Non-substantive** (runtime
+  routing, no to_dict). band_results_gen field default 0 (matches `.get(..., 0)`); rest None. Route-safe (all
+  reads `.get`, no del/pop; targeting tests use plain-dict stand-ins → no repointing). Routing test
+  mutation-proven RED→GREEN. Fast suite 1019 passed / 11 skipped. Golden deferred (transparent runtime routing).
 - `[INCREMENT] A3` — new `GatingState` slice; routed `region_polys` + `include_polys` (persisted polygon
   gates). **Substantive** (new persisted to_dict surface). Route-safe (setdefault-append / whole-list-set, no
   key-level del/pop; the `"..._polys" not in _state` targeting_window tests use plain-dict stand-ins, so

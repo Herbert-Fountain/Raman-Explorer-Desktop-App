@@ -315,6 +315,24 @@ class GatingState:
 
 
 @dataclass
+class AcquisitionState:
+    """Band/blank acquisition bookkeeping. Built in two steps: A4a adds the RUNTIME members below
+    (recomputable caches + in-flight signatures — this slice has NO ``to_dict`` yet, so they are
+    structurally unpersistable); A4b adds the PERSISTED members and a ``to_dict`` that lists ONLY those.
+
+    ``band_results_gen`` is a monotonically-increasing cache-generation counter, read across the app as
+    ``_state.get("band_results_gen", 0)`` — hence its ``0`` default (not ``None``), so a fresh state reads
+    ``0`` exactly as the absent key used to. The other runtime members default to ``None``.
+    """
+    band_plan: object = None
+    band_results_gen: int = 0
+    _band_plan_sig: object = None
+    _blank_diag: object = None
+    acquired_points_disp: object = None
+    _cov_args: object = None
+
+
+@dataclass
 class AppState(MutableMapping):
     """Aggregate typed application state, exposed as a **mutable mapping** — the roadmap-E11
     dict-view shim.
@@ -342,6 +360,7 @@ class AppState(MutableMapping):
     flags: RuntimeFlags = field(default_factory=RuntimeFlags)
     registration: RegistrationState = field(default_factory=RegistrationState)
     gating: GatingState = field(default_factory=GatingState)
+    acquisition: AcquisitionState = field(default_factory=AcquisitionState)
     _extra: dict = field(default_factory=dict)
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
@@ -393,6 +412,13 @@ class AppState(MutableMapping):
         # a live AppState (the targeting_window unit tests use plain-dict `_state` stand-ins). The targeting
         # save/restore read+write both through the mapping, so routing is transparent to persistence.
         **{k: "gating" for k in ("region_polys", "include_polys")},
+        # E11 AcquisitionState — A4a RUNTIME members (2026-07-12): recomputable band/blank caches + in-flight
+        # signatures. Route-safe: every read is _state.get(k[, 0]) (band_results_gen uses a non-None 0 default,
+        # matched by the field), every write is _state[k]=, never del/pop. This slice has NO to_dict yet, so
+        # these are structurally unpersistable; A4b adds the persisted members + a to_dict listing only those.
+        **{k: "acquisition" for k in (
+            "band_plan", "band_results_gen", "_band_plan_sig", "_blank_diag",
+            "acquired_points_disp", "_cov_args")},
     }
 
     @classmethod

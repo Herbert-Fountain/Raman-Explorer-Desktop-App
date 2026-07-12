@@ -400,3 +400,36 @@ def test_appstate_routes_region_and_include_polys_to_gating_and_round_trips():
     reloaded.gating = app_state.GatingState.from_dict(s.gating.to_dict())
     assert reloaded["region_polys"] == [[[0, 0], [10, 0], [10, 10]]]
     assert reloaded["include_polys"] == [[[2, 2], [3, 2], [3, 3]]]
+
+
+# --- Slice: AcquisitionState — A4a runtime members (no to_dict yet) ----------
+
+def test_acquisition_runtime_defaults():
+    a = app_state.AcquisitionState()
+    assert a.band_plan is None
+    assert a.band_results_gen == 0          # non-None default: read across the app as .get(..., 0)
+    assert a._band_plan_sig is None and a._blank_diag is None
+    assert a.acquired_points_disp is None and a._cov_args is None
+
+
+def test_appstate_has_acquisition():
+    s = app_state.AppState()
+    assert isinstance(s.acquisition, app_state.AcquisitionState)
+
+
+def test_appstate_routes_acquisition_runtime_members_both_ways():
+    # A4a: the 6 runtime acquisition members route to AcquisitionState (a runtime-only slice, no to_dict).
+    # Verify both directions and that band_results_gen honors its non-None (0) default before any write.
+    s = app_state.AppState()
+    assert s["band_results_gen"] == 0                    # H7: non-None default honored for an absent-but-routed key
+    s["band_plan"] = {"bands": [1, 2]}                   # dict-write -> typed field
+    s["_cov_args"] = ("labels", "measured")
+    s["acquired_points_disp"] = ["p"]
+    assert s.acquisition.band_plan == {"bands": [1, 2]}
+    assert s.acquisition._cov_args == ("labels", "measured")
+    assert s.acquisition.acquired_points_disp == ["p"]
+    for k in ("band_plan", "band_results_gen", "_band_plan_sig", "_blank_diag",
+              "acquired_points_disp", "_cov_args"):
+        assert k not in s._extra                         # routed, not the untyped _extra bag
+    s.acquisition._blank_diag = "3 blanks"               # typed-write -> dict-read
+    assert s["_blank_diag"] == "3 blanks" and s.get("_blank_diag") == "3 blanks"
