@@ -134,15 +134,43 @@ class RamanDataset(MutableMapping):
                 problems.append(f"{name} length {len(v)} != n_obs {n}")
         if self.X is not None and getattr(self.X, "shape", (0,))[0] != n:
             problems.append(f"X rows {getattr(self.X, 'shape', ('?',))[0]} != n_obs {n}")
+        # var-axis alignment: X's wavenumber columns must match the wn axis length. This is the exact
+        # alignment the choke-point advertises (a truncated/extra wn column silently mislabels every
+        # significant wavenumber); the row check above never caught it.
+        if self.X is not None and self.wn is not None:
+            xshape = getattr(self.X, "shape", ())
+            ncol = xshape[1] if len(xshape) > 1 else 0
+            if ncol != self.n_var:
+                problems.append(f"X has {ncol} wavenumber column(s) != len(wn) {self.n_var}")
+        # obs_names (ids) are used as dict keys for the point/gate/fl_cid joins; a duplicate silently
+        # collapses two cells, a non-integer/non-finite id corrupts the key. Require unique+integer+finite.
+        if self.ids is not None and n:
+            ids_arr = np.asarray(self.ids)
+            if ids_arr.dtype.kind == "f" and not np.all(np.isfinite(ids_arr)):
+                problems.append("ids contains non-finite value(s)")
+            else:
+                try:
+                    ids_int = ids_arr.astype("int64")
+                    if not np.array_equal(ids_int, ids_arr) and ids_arr.dtype.kind in "fiu":
+                        problems.append("ids are not integer-valued")
+                    if len(np.unique(ids_int)) != len(ids_int):
+                        dups = len(ids_int) - len(np.unique(ids_int))
+                        problems.append(f"ids are not unique ({dups} duplicate(s))")
+                except (ValueError, TypeError):
+                    problems.append("ids are not integer-coercible")
         for name, v in self.fl.items():
             if v is not None and len(v) != n:
                 problems.append(f"fl[{name!r}] length {len(v)} != n_obs {n}")
         if set(self.fl) != set(self.fl_cid):
             problems.append(f"fl keys {set(self.fl)} != fl_cid keys {set(self.fl_cid)}")
-        # Point-level layers must reference only cells that exist in `ids` (obs).
-        obs = set(int(c) for c in self.ids) if self.ids is not None else set()
+        # Point-level layers must reference only cells that exist in `ids` (obs). Guard the int() coercion:
+        # non-finite / non-integer ids are already flagged above, and int(NaN) would raise here.
+        try:
+            obs = set(int(c) for c in self.ids) if self.ids is not None else set()
+        except (ValueError, TypeError):
+            obs = None
         for name, d in (("point_spectra", self.point_spectra), ("gate_group", self.gate_group)):
-            if d:
+            if d and obs is not None:
                 stray = set(int(k) for k in d) - obs
                 if stray:
                     problems.append(f"{name} references {len(stray)} cell id(s) not in ids")

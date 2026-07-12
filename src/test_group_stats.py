@@ -34,6 +34,32 @@ def test_delta_is_mean_b_minus_mean_a():
     assert r.delta[3] > 3.0           # B is higher at the planted band
 
 
+def test_a_nan_cell_is_dropped_not_turned_into_a_false_positive_band():
+    """A single cell with a non-finite spectrum value must be filtered out, not left to poison the test.
+    Without the finite-row filter a NaN in the observed delta makes ``count_ge`` never increment at that
+    wavenumber (``NaN >= x`` is False), manufacturing a false-positive p ~ 1/(n_perm+1) band, and it also
+    NaNs the max-stat FWER null. With the filter the cell is dropped and a genuinely-null wavenumber stays
+    null while the planted signal is still detected."""
+    spec, mask_b = _planted(shift=8.0)
+    spec = spec.copy()
+    spec[0, 15] = np.nan              # cell 0, at a NULL wavenumber (no planted difference there)
+    r = gs.permutation_test(spec, mask_b, n_perm=2000, alpha=0.05, seed=0)
+    assert np.all(np.isfinite(r.delta)), "a NaN cell leaked into the observed delta"
+    assert np.all(np.isfinite(r.p_raw)), "a NaN cell leaked into p_raw"
+    assert not r.fwer_sig[15], "a null wavenumber with a dropped-NaN cell must not be significant"
+    assert r.p_raw[15] > 0.05, f"false-positive band manufactured at a NaN wavenumber (p={r.p_raw[15]})"
+    assert r.fwer_sig[6], "dropping the NaN cell must not lose the genuinely-planted signal"
+
+
+def test_paired_test_drops_a_nan_cell():
+    rng = np.random.default_rng(2)
+    deltas = rng.normal(0.6, 0.2, size=(30, 10))     # a real positive paired shift everywhere
+    deltas = deltas.copy()
+    deltas[0, 4] = np.nan
+    r = gs.paired_permutation_test(deltas, n_perm=1000, seed=0)
+    assert np.all(np.isfinite(r.delta)) and np.all(np.isfinite(r.p_raw))
+
+
 def test_two_tailed_detects_negative_difference():
     # plant a NEGATIVE shift (B lower than A) → still significant (two-tailed).
     rng = np.random.default_rng(3)

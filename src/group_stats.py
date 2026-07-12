@@ -84,6 +84,15 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
     mask_b = np.asarray(mask_b, dtype=bool).reshape(-1)
     if spectra.ndim != 2 or spectra.shape[0] != mask_b.shape[0]:
         raise ValueError("spectra must be (n_cells, n_wn) aligned with mask_b")
+    # Drop cells whose spectrum has ANY non-finite value BEFORE grouping. A single NaN otherwise makes the
+    # observed delta NaN at that wavenumber, where `count_ge += d >= abs_obs` never increments (NaN
+    # comparisons are False) — manufacturing a false-positive p ~ 1/(n_perm+1) band — and NaN also poisons
+    # the max-stat FWER null (d.max() -> NaN). Mirrors correlation.spearman_perm / results_snapshot's
+    # finite-row filter, so the co-primary RAW and preprocessed paths agree on which cells enter the test.
+    finite = np.isfinite(spectra).all(axis=1)
+    if not finite.all():
+        spectra = spectra[finite]
+        mask_b = mask_b[finite]
     n_b = int(mask_b.sum())
     n_a = int((~mask_b).sum())
     if n_a < 1 or n_b < 1:
@@ -164,6 +173,11 @@ def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
     deltas = np.asarray(deltas, dtype=float)
     if deltas.ndim != 2:
         raise ValueError("deltas must be (n_cells, n_wn)")
+    # Drop cells with any non-finite delta before the sign-flip test — same false-positive / poisoned-null
+    # hazard as permutation_test (a NaN cell would zero-out count_ge at that wn and NaN the FWER max).
+    _finite = np.isfinite(deltas).all(axis=1)
+    if not _finite.all():
+        deltas = deltas[_finite]
     n_cells, n_wn = deltas.shape
     if n_cells < 2:
         raise ValueError("need at least 2 paired cells")

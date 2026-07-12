@@ -193,3 +193,24 @@ def test_validate_or_raise_enforces_and_point_layer_subset():
     assert ok is False and any("point_spectra" in p for p in problems)
     with pytest.raises(rd.DataModelError):
         bad.validate_or_raise("analysis_ingest")
+
+
+def test_validate_flags_wavenumber_column_mismatch():
+    import pytest
+    # X's wavenumber columns must equal len(wn) — the var-axis alignment the choke-point advertises.
+    bad = rd.RamanDataset(ids=np.array([1, 2]), wn=np.arange(5.0), X=np.zeros((2, 4)))  # 4 cols != 5 wn
+    ok, problems = bad.validate()
+    assert ok is False and any("wavenumber column" in p for p in problems)
+    with pytest.raises(rd.DataModelError):
+        bad.validate_or_raise("ingest")
+    # matching columns pass
+    assert rd.RamanDataset(ids=np.array([1, 2]), wn=np.arange(5.0), X=np.zeros((2, 5))).validate()[0]
+
+
+def test_validate_flags_duplicate_and_nonfinite_ids():
+    dup = rd.RamanDataset(ids=np.array([1, 2, 2]))
+    ok, problems = dup.validate()
+    assert ok is False and any("unique" in p for p in problems)
+    nonfin = rd.RamanDataset(ids=np.array([1.0, np.nan]))
+    ok2, problems2 = nonfin.validate()
+    assert ok2 is False and any("non-finite" in p for p in problems2)

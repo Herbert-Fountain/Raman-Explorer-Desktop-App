@@ -267,7 +267,9 @@ def write_merged_npz(res: MergedResult, path) -> None:
         kw["point_sub"] = np.asarray(psub, dtype=int)
         kw["point_kinds"] = np.asarray([str(k) for k in pkind])   # 'cell' | 'blank'
         kw["point_spectra"] = np.stack(prows)
-    np.savez(path, **kw)
+    # Compressed: the per-point spectra array is the dominant, fastest-growing session payload (it drives
+    # the ~1.6 GB session size). DEFLATE is a large win on float spectra and the read path is unchanged.
+    np.savez_compressed(path, **kw)
 
 
 def read_merged_npz(path) -> MergedResult:
@@ -279,10 +281,18 @@ def read_merged_npz(path) -> MergedResult:
     d = np.load(path, allow_pickle=False)
     # Invariant: exactly one mean spectrum per cell id. A partial/corrupt write that breaks this would
     # mis-align every downstream id<->spectrum lookup, so fail loudly rather than silently trust it.
-    _n_sp, _n_id = np.asarray(d["spectra"]).shape[0], np.asarray(d["cell_ids"]).shape[0]
+    _sp = np.asarray(d["spectra"])
+    _n_sp, _n_id = _sp.shape[0], np.asarray(d["cell_ids"]).shape[0]
     if _n_sp != _n_id:
         raise ValueError(f"corrupt merged npz {path}: {_n_sp} spectra rows vs {_n_id} cell_ids "
                          f"(partial write?) — id<->spectrum alignment cannot be trusted")
+    # Var-axis alignment: one spectral column per wavenumber. A truncated/extra column silently shifts
+    # every wavenumber label downstream (the alignment the analysis choke-point advertises), so fail loud.
+    _n_wn = np.asarray(d["wavenumbers"]).shape[0]
+    _n_col = _sp.shape[1] if _sp.ndim > 1 else 0
+    if _n_col != _n_wn:
+        raise ValueError(f"corrupt merged npz {path}: spectra have {_n_col} wavenumber column(s) vs "
+                         f"{_n_wn} wavenumbers — the wavenumber axis is misaligned")
     groups = {}
     if "group_cell_ids" in d and "group_labels" in d:
         groups = {int(c): str(l)

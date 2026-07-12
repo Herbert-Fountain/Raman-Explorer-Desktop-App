@@ -13,6 +13,51 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-12 — Data-integrity hardening from a dual expert review: NaN handling in the permutation tests + stronger `validate()` invariants
+
+**Motivation.** An independent two-perspective code review (a professional-developer lens and a big-data
+data-scientist lens, run as a 13-agent workflow; findings in `docs/REVIEW_FINDINGS.md`) flagged two
+concrete silent-wrong-answer paths in the analysis. Both only change behaviour on *already-broken* input,
+so they are correctness fixes, not methodology changes.
+
+**What was implemented.**
+
+1. **Finite-row filter in the permutation tests** (`group_stats.permutation_test` and
+   `paired_permutation_test`). Both now drop any cell whose spectrum/delta vector contains a non-finite
+   value *before* grouping, mirroring the filter their sibling functions already apply
+   (`correlation.spearman_perm`, `results_snapshot.compute_snapshot`). **Why it mattered
+   quantitatively:** a single `NaN` in the per-cell spectra made the observed group difference `NaN` at
+   that wavenumber, where the null-count update `count_ge += d >= abs_obs` never increments (`NaN >= x`
+   is `False`) — so that wavenumber received `p_raw ≈ 1/(n_perm+1)` and appeared **highly significant**
+   (a manufactured false-positive band), while the same `NaN` also poisoned the max-stat FWER null
+   (`d.max() → NaN`). After the fix the offending cell is excluded and a genuinely-null wavenumber stays
+   null. This can change which significant wavenumbers are reported *only* for datasets that contained a
+   non-finite spectrum value; a clean dataset is unaffected (the filter is a no-op).
+
+2. **Stronger `RamanDataset.validate()` invariants** (the analysis-ingest / session-load choke-point).
+   Added: (a) `X`'s wavenumber-column count must equal `len(wn)` — the var-axis alignment the choke-point
+   advertises, which the previous row-only check never caught; (b) `ids` must be unique, integer-valued,
+   and finite (they key the point/gate/FL joins, so a duplicate silently collapses two cells). The same
+   spectra-columns-vs-wavenumbers guard was added to `pointlist_results.read_merged_npz`. `from_art`
+   stays deliberately permissive (Phase-1 contract); only the two explicit `validate_or_raise`
+   choke-points enforce.
+
+3. **Housekeeping** (non-scientific): `write_merged_npz` now uses `np.savez_compressed` (the per-point
+   spectra array is the dominant, fastest-growing session payload); the read path is unchanged.
+
+**Methodological decisions.** The finite-row filter is a *drop*, matching the existing sibling functions,
+so the co-primary RAW and preprocessed passes agree on which cells enter the test. Deferred to explicit
+human sign-off (they would shift *every* reported number, not just broken-input cases, and need their own
+notebook entry): FDR step-up monotonicity, Phipson–Smyth `(count+1)/(N+1)` consistency in `_finalize`,
+the L2 near-zero-norm floor, and the small-n exact-p-resolution cap. Also deferred: the choice of a single
+canonical per-cell spectrum (`preprocess(mean(points))` vs `mean(preprocess(points))`).
+
+**Verification.** New unit tests: `test_a_nan_cell_is_dropped_not_turned_into_a_false_positive_band` and
+`test_paired_test_drops_a_nan_cell` (`test_group_stats.py`); `test_validate_flags_wavenumber_column_mismatch`
+and `test_validate_flags_duplicate_and_nonfinite_ids` (`test_raman_dataset.py`). The permutation-filter test
+was **mutation-proven**: with the filter removed it reddens (the NaN wavenumber's `p_raw` drops below 0.05,
+a false positive), and it passes with the filter restored.
+
 ## 2026-07-11 — Clearing landmarks now drops the stale fit calibration + error-circle (task_48230369)
 
 **Motivation.** A dual review flagged that after the operator clears the landmark registration (e.g. the
