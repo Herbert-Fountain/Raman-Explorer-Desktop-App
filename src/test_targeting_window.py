@@ -750,6 +750,34 @@ def test_nucleus_edit_then_exclude_keeps_the_annotated_cell(_app):
         "the cell that genuinely has no nucleus is still excluded (the gate still works)")
 
 
+def test_exclude_no_nucleus_then_draw_re_includes_the_annotated_cell(_app):
+    # REVERSE order (exclude-no-nucleus FIRST, then hand-draw a nucleus) — the twin of
+    # test_nucleus_edit_then_exclude_keeps_the_annotated_cell. This is the natural operator order
+    # (bulk-clean the batch, then rescue the stragglers). Before the fix the drawn cell stayed
+    # excluded=no_nucleus and was SILENTLY dropped from acquisition + all analysis. The fix: a
+    # nucleus edit re-derives the spatial gates, and a "no_nucleus" exclusion is voided once the
+    # cell has positive nucleus evidence. Wires the REAL _recompute_spatial_gates through the mock.
+    import numpy as np
+    labels = np.zeros((6, 10), dtype=int)
+    labels[:, 0:5] = 1      # cell 1 (left) — will get a hand-drawn nucleus
+    labels[:, 5:10] = 2     # cell 2 (right) — genuinely has none
+    nm = np.zeros((6, 10), dtype=bool); nm[2:4, 1:3] = True   # nucleus only inside cell 1
+    ns = _nuc_status_self(labels, nm, [{"id": 1}, {"id": 2}], {1: "none", 2: "none"})
+    ns._recompute_spatial_gates = lambda: targeting_window.TargetingWindow._recompute_spatial_gates(ns)
+    # 1) exclude-no-nucleus FIRST (status is still all "none") -> BOTH cells excluded
+    targeting_window.TargetingWindow._on_exclude_no_nucleus(ns)
+    by = {c["id"]: c for c in ns._state["mosaic_cells"]}
+    assert by[1].get("excluded") and by[2].get("excluded"), "both nucleus-less cells are excluded first"
+    # 2) THEN hand-draw a nucleus into cell 1 and resync
+    targeting_window.TargetingWindow._resync_after_nuc_edit(ns)
+    assert not by[1].get("excluded"), (
+        "drawing a nucleus must RE-INCLUDE the previously no_nucleus-excluded cell (reverse order)")
+    assert by[1].get("excl_reason") is None, "the freed cell's no_nucleus reason must be cleared"
+    assert by[2].get("excluded") and by[2].get("excl_reason") == "no_nucleus", (
+        "the cell that still has no nucleus stays excluded (the gate still works the other way)")
+    ns._append_exclusion_log.assert_any_call(by[1], "restored_no_nucleus")   # the re-inclusion is audited
+
+
 # --- _click_landmark: place a landmark pixel (B2.67) --------------------------------------------------
 #
 # Landmarks are the image<->stage registration points: the pixel placed here is paired with a stage

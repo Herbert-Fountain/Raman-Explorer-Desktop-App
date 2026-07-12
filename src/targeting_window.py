@@ -399,10 +399,14 @@ class TargetingWindow:
     def _recompute_spatial_gates(self):
         """Re-derive each cell's exclusion from the saved gate sources so they
         COMPOSE correctly and are auditable. Precedence: a manual click-exclude
-        is preserved; otherwise a cell is excluded if it is inside any EXCLUDE
-        polygon, or (when any INCLUDE polygon exists) it is outside all of them.
-        Idempotent — clearing one gate never wrongly re-includes a cell that is
-        still gated out by another. Called after every gate change / re-segment."""
+        is preserved; a "no_nucleus" exclusion persists ONLY while the cell still
+        has no nucleus (positive nucleus evidence — e.g. a hand-drawn nucleus
+        flipping its status off "none" — voids it, so an annotated cell re-enters
+        acquisition/analysis); otherwise a cell is excluded if it is inside any
+        EXCLUDE polygon, or (when any INCLUDE polygon exists) it is outside all of
+        them. Idempotent — clearing one gate never wrongly re-includes a cell that
+        is still gated out by another. Called after every gate change / re-segment
+        AND after a nucleus edit (see _resync_after_nuc_edit)."""
         cells = self._state.get("mosaic_cells") or []
         if not cells:
             return
@@ -417,9 +421,20 @@ class TargetingWindow:
             include_ids = set()
             for p in include_polys:
                 include_ids |= _flcg.cells_in_polygon(cells, p)
+        _nuc_status = self._state.get("nucleus_cell_status") or {}
+        # Cells with POSITIVE nucleus evidence (any status other than "none"). int-keyed to
+        # match _on_exclude_no_nucleus, because nucleus_cell_status keys may be JSON strings
+        # after a session reload while the cell ids are ints.
+        _has_nucleus = {int(k) for k, v in _nuc_status.items() if v != "none"}
         for c in cells:
-            if c.get("excl_reason") in ("manual", "no_nucleus"):
-                continue          # manual + no-nucleus excludes win + persist
+            reason = c.get("excl_reason")
+            if reason == "manual":
+                continue          # a manual click-exclude always wins + persists
+            if reason == "no_nucleus" and int(c.get("id", -1)) not in _has_nucleus:
+                continue          # still no nucleus -> the no-nucleus gate stays sticky
+            # reason is region/outside_include/None, OR a no_nucleus cell that NOW has a nucleus
+            # (e.g. hand-drawn) -> re-derive so the annotation is honored and the cell re-enters
+            # acquisition + analysis, UNLESS a region/include gate still excludes it.
             cid = c.get("id")
             if cid in region_ids:
                 c["excluded"] = True; c["excl_reason"] = "region"
@@ -4845,8 +4860,13 @@ class TargetingWindow:
 
     def _resync_after_nuc_edit(self):
         """Rebuild the nucleus overlay (auto + cyan manual), relabel the Raman
-        points against the edited mask, and redraw the selection."""
+        points against the edited mask, redraw the selection, and re-derive the
+        spatial gates. Re-deriving matters: a hand-drawn nucleus VOIDS a prior
+        "no_nucleus" exclusion, so the annotated cell must re-enter the acquisition
+        point list + all analysis (the reverse-order twin of the annotate->exclude
+        fix; without it the exclude->annotate order silently dropped the cell)."""
         self._state["acquired_points_disp"] = None
+        self._state["nucleus_point_disp"] = None
         _nm = self._state.get("nucleus_mask")
         if _nm is not None:
             # Keep the per-cell nucleus status in sync with the EDITED mask, from the mask
@@ -4861,6 +4881,24 @@ class TargetingWindow:
                 self._state["nucleus_cell_status"] = _nucseg.status_from_mask(
                     _nm, _labels, _cids, self._state.get("nucleus_cell_status"))
             self._show_nucleus_overlay(_nm)
+        # A nucleus edit can void a "no_nucleus" exclusion (a cell that just gained a nucleus) —
+        # re-derive the gates so it re-enters acquisition + analysis, then mirror the manual
+        # exclude-toggle propagation so the point caches / coverage / counts stay consistent.
+        # Snapshot the pre-recompute reasons to audit exactly which cells the edit freed.
+        _was_no_nuc = {int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
+                       if c.get("id") is not None and c.get("excl_reason") == "no_nucleus"}
+        try:
+            self._invalidate_sample_pts_cache()
+        except Exception:
+            _logger.warning("sample points cache not invalidated after nucleus edit", exc_info=True)
+        self._recompute_spatial_gates()
+        for c in (self._state.get("mosaic_cells") or []):
+            if (c.get("id") is not None and int(c["id"]) in _was_no_nuc
+                    and not c.get("excluded")):
+                self._append_exclusion_log(c, "restored_no_nucleus")
+        self._refresh_nucleus_points()
+        self._rerender_coverage()
+        self._refresh_cov_counts()
         self._apply_layer_display()      # also calls _refresh_nucleus_points()
         self._draw_nuc_selection()
 

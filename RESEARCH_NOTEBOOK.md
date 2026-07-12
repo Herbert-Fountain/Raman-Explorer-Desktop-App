@@ -13,6 +13,59 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-11 — A hand-drawn nucleus now re-includes a cell excluded for "no nucleus" (data-integrity fix)
+
+**Motivation.** A dual code review (senior-dev + data-scientist lenses) surfaced a silent data-loss bug that is
+the REVERSE-ORDER twin of an earlier fix (commit `d88582f`, which closed the *annotate → then exclude* order).
+The remaining, and more natural, operator order was still broken: (1) segment the brightfield; (2) click "Exclude
+cells with no nucleus" to clean up the batch (this stamps every status-"none" cell `{excluded: True,
+excl_reason: "no_nucleus"}`); (3) notice a real cell whose nucleus the segmenter missed and hand-draw it. The
+hand-drawn nucleus correctly flipped the cell's `nucleus_cell_status` to "manual", **but the cell stayed
+excluded** — and was therefore dropped from the WITec acquisition point list *and* from every analysis output via
+the `analysis_ingest` excluded-ids choke-point. Nothing in the UI signalled this (the log only said "Added a
+manual nucleus"). Because the "bulk-clean, then rescue stragglers by hand" order is the natural one, this
+silently biased the dataset *against* exactly the ambiguous cells the operator deliberately rescued.
+
+**What was implemented.** Two changes in `src/targeting_window.py`, both blessed by the PI as the intended
+semantics before implementing (this changes acquisition scope, so it was flagged, not auto-fixed):
+1. `_recompute_spatial_gates` — the `no_nucleus` exclusion is now **conditional**: it persists only while the
+   cell's live `nucleus_cell_status` is still "none". Positive nucleus evidence (any status other than "none" —
+   auto/relaxed/manual) *voids* it, and the cell falls through to the normal region/include re-derivation.
+2. `_resync_after_nuc_edit` (the single choke-point every nucleus add/delete flows through) now calls
+   `_recompute_spatial_gates()` after recomputing the status, and mirrors the manual exclude-toggle propagation
+   (invalidate the sample-points cache, null both point-display caches, rerender coverage + counts, apply layer
+   display) so the freed cell re-enters the point list and the coverage tally in one pass. Each re-included cell
+   gets an audit row (`restored_no_nucleus`) in `exclusions_log.csv`.
+
+**Methodological decisions (these DO affect the scientific dataset — read carefully).**
+- **Semantics chosen: auto-re-include (option A).** Drawing a nucleus into a cell that was excluded *by the
+  no-nucleus gate* now automatically clears that exclusion, so its Raman re-enters acquisition and all downstream
+  statistics/plots/ML. This makes the "no_nucleus" exclusion behave as what it conceptually is — a *derived*
+  consequence of nucleus status — so the two operator orders (annotate→exclude and exclude→annotate) now agree.
+- **Scope is deliberately narrow.** Only exclusions with `excl_reason == "no_nucleus"` are voided, and only once
+  the cell has positive nucleus evidence. A **manual click-exclude** (`excl_reason == "manual"`) is never
+  touched. Re-inclusion is routed through `_recompute_spatial_gates`, not a blind `excluded = False`, so a cell
+  that is *also* inside an exclude polygon or outside an include polygon correctly **stays excluded** for that
+  independent, still-valid reason (`region` / `outside_include`).
+- **No auto-*exclusion*.** Deleting a nucleus (status back to "none") does NOT auto-exclude the cell — the
+  no-nucleus gate remains an explicit one-shot operator action (the "Exclude cells with no nucleus" button).
+  The change only ever *re-includes*; it never silently removes a cell.
+- **Retroactive caveat.** Sessions saved on the affected branch where a cell was excluded-for-no-nucleus and
+  *then* hand-annotated may have wrongly dropped that cell from the point list / analysis. Such sessions should
+  be re-opened and re-checked; re-running "Exclude cells with no nucleus" after this fix will no longer catch the
+  now-nucleated cell.
+
+**Verification.** Added a reverse-order behavioural test
+(`test_exclude_no_nucleus_then_draw_re_includes_the_annotated_cell`) that runs the real exclusion, then the real
+`_resync_after_nuc_edit` with the real `_recompute_spatial_gates` wired through the mock, and asserts the
+annotated cell is re-included (reason cleared) while a genuinely nucleus-less sibling stays excluded, and that the
+re-inclusion is audited. Both halves of the fix were mutation-proved to be load-bearing: reverting the
+conditional stickiness OR removing the resync gate-recompute each reddens the new test. The pre-existing
+forward-order test (`test_nucleus_edit_then_exclude_keeps_the_annotated_cell`) still passes, and the 21 related
+nucleus/exclusion/gate tests are green. Full unit suite + the full GUI golden (which boots the real app) gate the
+change. Because this is an intentional behaviour change (not a byte-identical refactor), correctness rests on the
+mutation-proved reverse-order test + the unchanged forward-order test, not on an output-identity diff.
+
 ## 2026-07-11 — The acquisition-time estimate updater became a method (B2.87)
 
 **Motivation / what.** Continuing the `open()` decomposition, the acquisition-time estimate updater,

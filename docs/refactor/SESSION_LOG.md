@@ -4948,3 +4948,17 @@ golden 31.
   `_embedding_cache_path`, `_results_embcache_path`, `_results_token` and other small zero-capture helpers. The
   ENTANGLED panel-builders (`_build_ask_widget`, `_build_group_stats_widget`, `_build_pca`, `_build_clustering_widget`,
   …) need the class-wrap-vs-helper-module design decision FIRST. Unreviewed: B4.1 — review with the next B4 increment.
+
+## 2026-07-11 — DATA-INTEGRITY FIX (out-of-band, PI-approved): sticky-exclusion reverse-order (task_68617e91)
+
+Not a refactor increment — the fix of the silent data-loss finding the B2.64–B2.70 dual review flagged (and that
+the check-in review re-confirmed). exclude-no-nucleus → then hand-draw a nucleus left the cell excluded and dropped
+from acquisition + all analysis. Fix: `_recompute_spatial_gates` makes the `no_nucleus` exclusion conditional on
+live `nucleus_cell_status` (positive nucleus evidence voids it; manual excludes untouched; re-inclusion routed
+through the gate recompute so region/include still apply), and `_resync_after_nuc_edit` re-derives gates + mirrors
+the manual-exclude propagation + audits each freed cell (`restored_no_nucleus`). Reverse-order regression test;
+BOTH halves mutation-proved; forward-order test still green. Full record + methodological decisions (auto-re-include
+semantics, no auto-exclusion, retroactive caveat) in **RESEARCH_NOTEBOOK.md**. Subscript ceiling raised 420→421 ON
+PURPOSE (one deliberate point-cache null, per the guard's own contract). Full suite + full golden. Ships alongside
+the new GitHub Actions fast-suite CI (commit a7d0f02, green: 972 passed on Linux). task_68617e91 CLOSED; the
+landmark stale-fit finding (task_48230369) is the remaining approved fix, next.

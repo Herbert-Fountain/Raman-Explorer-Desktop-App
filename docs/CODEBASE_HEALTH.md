@@ -341,6 +341,16 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **FIX (data-integrity, PI-approved): sticky-exclusion reverse-order — task_68617e91 CLOSED.** The
+  dual-review-found silent data-loss bug (exclude-no-nucleus → then hand-draw a nucleus left the cell excluded and
+  dropped from acquisition + all analysis) is fixed. `_recompute_spatial_gates` now makes the `no_nucleus`
+  exclusion CONDITIONAL on the live `nucleus_cell_status` (positive nucleus evidence voids it; manual click-excludes
+  untouched; re-inclusion routed through the gate recompute so region/include gates still apply), and
+  `_resync_after_nuc_edit` re-derives the gates + mirrors the manual-exclude propagation + audits each freed cell
+  (`restored_no_nucleus`). Reverse-order regression test added; BOTH halves mutation-proved load-bearing; forward-
+  order test still green. Full record + methodological decisions in RESEARCH_NOTEBOOK.md (scientific-behavior
+  change). CI (new GitHub Actions fast-suite, commit a7d0f02) is green. Full suite + golden.
+
 - 2026-07-11 — **B4.1: `napari_explorer.main()` decomposition BEGUN — lifted `_color_for_cid` +
   `_silhouette_indicator_html` to module scope + 12 tests. FIRST time `MAX_FN_LINES` falls since B2.46.** New
   series (B4) for the largest remaining god-method, `main()` (3,292 lines). Unlike `targeting_window.open()` /
