@@ -340,6 +340,17 @@ class AcquisitionState:
     band_npts: dict = field(default_factory=dict)
     band_timestamps: dict = field(default_factory=dict)
     band_audit: list = field(default_factory=list)
+    # A4b-3: measured_ids + avg_cell_diam_px are pure-data persisted (serialized in to_dict). The path members
+    # (scan_path / point_list_path / band_results_npz) and sample_pts_cache are ROUTED but NOT in to_dict —
+    # their persistence is FILE-based / mosaic_cells-context-dependent (the ad-hoc save copies the files into
+    # the zip and serializes the cache with mosaic_cells; A6 reconciles). measured_ids is None|set (a reset
+    # writes None); every read uses `... or set()`.
+    measured_ids: object = None
+    avg_cell_diam_px: object = None
+    scan_path: object = None
+    point_list_path: object = None
+    band_results_npz: object = None
+    sample_pts_cache: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         # PERSISTED members only — the runtime members above are recomputable and never serialized. Grown
@@ -355,6 +366,10 @@ class AcquisitionState:
             "band_npts": {str(k): int(v) for k, v in self.band_npts.items()},
             "band_timestamps": {str(k): v for k, v in self.band_timestamps.items()},
             "band_audit": list(self.band_audit),
+            # A4b-3 pure-data persisted members. The path members + sample_pts_cache are deliberately absent —
+            # they persist via files / a context-dependent blob in the ad-hoc save (A6 reconciles).
+            "measured_ids": sorted(int(i) for i in (self.measured_ids or set())),
+            "avg_cell_diam_px": self.avg_cell_diam_px,
         }
 
     @classmethod
@@ -369,6 +384,8 @@ class AcquisitionState:
             band_npts={int(k): int(v) for k, v in (d.get("band_npts") or {}).items()},
             band_timestamps={int(k): v for k, v in (d.get("band_timestamps") or {}).items()},
             band_audit=list(d.get("band_audit") or []),
+            measured_ids=set(int(i) for i in (d.get("measured_ids") or [])),
+            avg_cell_diam_px=(float(d["avg_cell_diam_px"]) if d.get("avg_cell_diam_px") is not None else None),
         )
 
 
@@ -466,7 +483,14 @@ class AppState(MutableMapping):
             # A4b-2 PERSISTED band lifecycle (sets/dicts/list). Route-safe: reads are _state.get(k) or set()/
             # {}/[]; writes are _state[k]= or setdefault-add/append (object identity preserved); no del/pop.
             # The one bare .get("band_npts") (acquisition_time.estimate) treats None and {} identically.
-            "bands_exported", "bands_collected", "band_npts", "band_timestamps", "band_audit")},
+            "bands_exported", "bands_collected", "band_npts", "band_timestamps", "band_audit",
+            # A4b-3 results/scan/caches. Route-safe: reads are _state.get(k)[ or set()/{}], writes are
+            # _state[k]= (incl. reset-to-None for measured_ids/scan_path) or setdefault-mutate; no del/pop.
+            # measured_ids + avg_cell_diam_px are in to_dict; the path members + sample_pts_cache are routed
+            # but NOT in to_dict (file-based / context-dependent persistence stays in the ad-hoc save; A6
+            # reconciles). point_list_path / scan_path are read cross-window by explore via the shared bridge.
+            "band_results_npz", "measured_ids", "scan_path", "point_list_path",
+            "avg_cell_diam_px", "sample_pts_cache")},
     }
 
     @classmethod

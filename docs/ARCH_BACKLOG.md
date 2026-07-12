@@ -44,9 +44,11 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
   - [x] A4b-2 — band lifecycle: `bands_exported`, `bands_collected` (sets), `band_npts`, `band_timestamps`
         (int-keyed dicts), `band_audit` (list). No pop/del. to_dict mirrors the ad-hoc save (sets→sorted lists,
         dicts→str-keyed). Verified the one bare `.get("band_npts")` (estimate) treats None≡{}. Round-trip guard.
-  - [ ] A4b-3 — results/scan/caches: `band_results_npz`, `measured_ids`, `scan_path`, `point_list_path`,
-        `avg_cell_diam_px`, `sample_pts_cache` (measured_ids is a set → serialize as sorted list; verify the
-        cross-window explore reads; extend to_dict; round-trip guard).
+  - [x] A4b-3 — results/scan/caches: routed all six. `measured_ids` (None|set) + `avg_cell_diam_px` are
+        pure-data → in to_dict (measured_ids → sorted list). The path members (`scan_path`, `point_list_path`,
+        `band_results_npz`) + `sample_pts_cache` are ROUTED but NOT in to_dict — file-based /
+        mosaic_cells-context-dependent persistence stays in the ad-hoc save (**A6 must reconcile these**).
+        No pop/del; cross-window explore reads (point_list_path/scan_path) stay transparent. Round-trip guard.
 - [ ] A4c — Reconcile bf_overview_ds/stitch (plain-dict absence tests) into ImageState + fl_base_levels into
       FLState.
 - [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
@@ -102,6 +104,12 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4b-3` — routed results/scan/caches (band_results_npz, measured_ids, scan_path,
+  point_list_path, avg_cell_diam_px, sample_pts_cache) to AcquisitionState. **Substantive**. measured_ids
+  (None|set) + avg_cell_diam_px → to_dict; the 3 path members + sample_pts_cache are routed but EXCLUDED from
+  to_dict (file / mosaic_cells-context persistence stays in the ad-hoc save — **A6 must reconcile**). No
+  del/pop; cross-window explore reads stay transparent. Round-trip guard mutation-proven RED→GREEN. Fast suite
+  1024 passed / 11 skipped. Golden deferred. A4b (1/2/3) fully done; A4c (image/FL reconcile) remains.
 - `[INCREMENT] A4b-2` — routed the persisted band-lifecycle bookkeeping (bands_exported/collected sets,
   band_npts/band_timestamps int-keyed dicts, band_audit list) to AcquisitionState; extended to_dict/from_dict
   (sets→sorted int lists, dicts→str-keyed, matching the ad-hoc save). **Substantive**. Route-safe (reads

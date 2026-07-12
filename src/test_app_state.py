@@ -494,3 +494,39 @@ def test_appstate_routes_band_lifecycle_to_acquisition_and_round_trips():
     assert reloaded["band_npts"] == {2: 40}               # str keys -> int keys restored
     assert reloaded["band_timestamps"] == {2: 1234.5}
     assert reloaded["band_audit"] == [{"lost": [1]}]
+
+
+def test_acquisition_results_scan_defaults():
+    a = app_state.AcquisitionState()
+    assert a.measured_ids is None and a.avg_cell_diam_px is None
+    assert a.scan_path is None and a.point_list_path is None and a.band_results_npz is None
+    assert a.sample_pts_cache == {}
+
+
+def test_appstate_routes_results_scan_caches_to_acquisition():
+    # A4b-3: measured_ids + avg_cell_diam_px are pure-data persisted (round-trip via to_dict); the path members
+    # + sample_pts_cache are routed but NOT in to_dict (they persist via files / context-dependent blobs in the
+    # ad-hoc save — A6 reconciles). Verify routing both ways for all six.
+    s = app_state.AppState()
+    s["measured_ids"] = {2, 5}
+    s["avg_cell_diam_px"] = 12.5
+    s["scan_path"] = "/scans/band9.csv"
+    s["point_list_path"] = "/pl/points.csv"
+    s["band_results_npz"] = "/br/results.npz"
+    s.setdefault("sample_pts_cache", {})[1] = ["pt"]     # setdefault-mutate via the mapping
+    assert s.acquisition.measured_ids == {2, 5} and s.acquisition.avg_cell_diam_px == 12.5
+    assert s.acquisition.scan_path == "/scans/band9.csv" and s.acquisition.point_list_path == "/pl/points.csv"
+    assert s.acquisition.band_results_npz == "/br/results.npz"
+    assert s.acquisition.sample_pts_cache == {1: ["pt"]}
+    for k in ("measured_ids", "avg_cell_diam_px", "scan_path", "point_list_path",
+              "band_results_npz", "sample_pts_cache"):
+        assert k not in s._extra                          # all six routed, none in the _extra bag
+    assert s["sample_pts_cache"] is s.acquisition.sample_pts_cache   # object identity -> in-place mutate persists
+    # the two pure-data members round-trip through to_dict; the path/cache members are excluded from it
+    d = s.acquisition.to_dict()
+    assert d["measured_ids"] == [2, 5] and d["avg_cell_diam_px"] == 12.5   # set -> sorted list
+    assert not (set(d) & {"scan_path", "point_list_path", "band_results_npz", "sample_pts_cache"})
+    reloaded = app_state.AppState()
+    reloaded.acquisition = app_state.AcquisitionState.from_dict(d)
+    assert reloaded["measured_ids"] == {2, 5}            # sorted list -> set restored
+    assert reloaded["avg_cell_diam_px"] == 12.5
