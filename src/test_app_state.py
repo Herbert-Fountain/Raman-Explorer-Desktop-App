@@ -558,3 +558,36 @@ def test_appstate_routes_results_scan_caches_to_acquisition():
     reloaded.acquisition = app_state.AcquisitionState.from_dict(d)
     assert reloaded["measured_ids"] == {2, 5}            # sorted list -> set restored
     assert reloaded["avg_cell_diam_px"] == 12.5
+
+
+def test_persisted_slice_to_dict_shapes_match_targeting_session_serialization():
+    # A4d drift-guard (CRITIQUE(1) finding): the persisted-slice to_dict methods DUPLICATE the hand-rolled
+    # serialization still live in targeting_session.py's save assembly, and the two must produce the SAME shape
+    # until A6 swaps the ad-hoc save over to the typed to_dict. The save method is not unit-callable (it reads
+    # ~20 TargetingWindow widgets), so the full two-path comparison belongs to A6's save->restore integration
+    # test; THIS test pins each slice's to_dict OUTPUT shape (with the targeting_session.py lines it must equal
+    # cited inline) so a change here goes RED and prompts the matching edit on the ad-hoc side. DisplayState is
+    # already unified — targeting_session.py:106 builds DisplayState.from_dict(_state) — so it is drift-free.
+
+    # RegistrationState.landmarks  <->  targeting_session.py:175-180  ("landmarks": [{label,pixel,stage,z}, ...])
+    reg = app_state.RegistrationState(
+        landmarks=[{"label": "TL", "pixel": [1, 2], "stage": [3, 4], "z": 5.0}])
+    assert reg.to_dict() == {
+        "landmarks": [{"label": "TL", "pixel": [1.0, 2.0], "stage": [3.0, 4.0], "z": 5.0}]}
+
+    # GatingState  <->  targeting_session.py:264-265  (region_polys / include_polys — raw vertex lists)
+    gat = app_state.GatingState(region_polys=[[[0, 0], [1, 1]]], include_polys=[[[2, 2]]])
+    assert gat.to_dict() == {"region_polys": [[[0, 0], [1, 1]]], "include_polys": [[[2, 2]]]}
+
+    # AcquisitionState persisted members  <->  targeting_session.py:146-162 + 266-271 (blank_* JSON-friendly,
+    # bands_* sets -> sorted lists, npts/timestamps -> str-keyed dicts, measured_ids -> sorted list)
+    acq = app_state.AcquisitionState(
+        blank_ids=[7], blank_seq=9, blank_px=[(1.0, 2.0)],
+        bands_exported={3}, bands_collected={5}, band_npts={2: 40}, band_timestamps={2: 1.5},
+        band_audit=[{"lost": [1]}], measured_ids={2, 5}, avg_cell_diam_px=12.5)
+    assert acq.to_dict() == {
+        "blank_ids": [7], "blank_seq": 9, "blank_px": [[1.0, 2.0]],
+        "bands_exported": [3], "bands_collected": [5],
+        "band_npts": {"2": 40}, "band_timestamps": {"2": 1.5}, "band_audit": [{"lost": [1]}],
+        "measured_ids": [2, 5], "avg_cell_diam_px": 12.5,
+    }

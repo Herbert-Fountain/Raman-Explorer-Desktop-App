@@ -53,13 +53,12 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       to_dict). The "stitch not in _state" test uses a plain-dict stand-in, so routing doesn't touch it.
 - [x] A4c-ii — Routed `fl_base_levels` → FLState as a RUNTIME field (excluded from to_dict; analog of
       ImageState.bf_base_levels). Dynamic-key read (`_levels_for`) is a `.get` (default None); no del/pop.
-- [ ] A4d — Drift-guard test (CRITIQUE(1) finding, SAFE): the new slice `to_dict` methods (Acquisition/Gating/
-      Registration/Display) DUPLICATE the hand-rolled serialization still live in `targeting_session.py`
-      (blank_*, bands_*/measured_ids, region/include_polys, landmarks) — dormant today (the real save uses the
-      ad-hoc path) but they must stay in sync until A6 swaps the save over to the typed to_dict. Add a unit test
-      asserting the ad-hoc save bundle's per-key shape EQUALS the corresponding `slice.to_dict()` output for a
-      populated state, so the two codepaths cannot silently drift before A6. Adds a test only — no save/load
-      change.
+- [x] A4d — Drift-guard test (CRITIQUE(1) finding, SAFE). Pins each persisted slice's to_dict OUTPUT shape
+      (Registration/Gating/Acquisition) with inline `targeting_session.py` line cross-refs, so a to_dict shape
+      change goes RED and prompts the matching edit on the ad-hoc side; mutation-proven (int-keyed band_npts →
+      RED). DisplayState is already unified (targeting_session:106 builds DisplayState.from_dict). NOTE: the
+      save method is not unit-callable (reads ~20 widgets), so the FULL two-path comparison is deferred to A6's
+      save→restore integration test (see A6).
 - [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
       bridge; it drives the Raman build signature). Needs a proposal + careful cross-window verification.
 - [ ] A6 🔒 — Persistence-boundary capstone: add `AppState.to_persisted()`/`from_persisted()` + `PERSISTED_KEYS`
@@ -118,6 +117,12 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4d` — drift-guard test (CRITIQUE(1) finding): pins each persisted slice's to_dict shape
+  (Registration/Gating/Acquisition) with inline `targeting_session.py` line cross-refs so a to_dict change goes
+  RED and prompts the matching ad-hoc-side edit. Mutation-proven (int-keyed band_npts → RED, reverted).
+  DisplayState already unified (save builds DisplayState.from_dict). Full two-path comparison deferred to A6
+  (save method isn't unit-callable). Non-substantive (test-only). Fast suite 1027 passed / 11 skipped. Golden
+  deferred. **Track A now has only the 🔒 A5/A6 capstones left → loop moves to Track B (god-methods).**
 - `[INCREMENT] A4c-ii` — routed `fl_base_levels` → FLState as a runtime field (excluded from to_dict; analog
   of bf_base_levels). Non-substantive (runtime routing). Route-safe (dynamic-key `.get` read in `_levels_for`,
   `_state[k]=` write, no del/pop). Routing test mutation-proven RED→GREEN (write went to _extra, slice stayed
