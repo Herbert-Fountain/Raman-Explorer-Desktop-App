@@ -53,6 +53,13 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       to_dict). The "stitch not in _state" test uses a plain-dict stand-in, so routing doesn't touch it.
 - [ ] A4c-ii — Route `fl_base_levels` (runtime (lo,hi) tuple; dynamic-key write at targeting_display:414) →
       FLState as a RUNTIME field (must be excluded from FLState.to_dict). Verify the dynamic-key read path.
+- [ ] A4d — Drift-guard test (CRITIQUE(1) finding, SAFE): the new slice `to_dict` methods (Acquisition/Gating/
+      Registration/Display) DUPLICATE the hand-rolled serialization still live in `targeting_session.py`
+      (blank_*, bands_*/measured_ids, region/include_polys, landmarks) — dormant today (the real save uses the
+      ad-hoc path) but they must stay in sync until A6 swaps the save over to the typed to_dict. Add a unit test
+      asserting the ad-hoc save bundle's per-key shape EQUALS the corresponding `slice.to_dict()` output for a
+      populated state, so the two codepaths cannot silently drift before A6. Adds a test only — no save/load
+      change.
 - [ ] A5 🔒 — Route `subtract_background` to DisplayState (cross-window: explore reads it via the targeting
       bridge; it drives the Raman build signature). Needs a proposal + careful cross-window verification.
 - [ ] A6 🔒 — Persistence-boundary capstone: add `AppState.to_persisted()`/`from_persisted()` + `PERSISTED_KEYS`
@@ -111,6 +118,16 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[CRITIQUE]` (dual-lens review of A1–A4c-i, the persisted-routing effort, over `a587bde..HEAD`) — 5 verifying
+  lenses (3 dev: route-safety / defaults / to_dict-guards + 2 data-scientist: save-load corruption /
+  cross-window-build) + independent synthesis. **VERDICT: SAFE — ZERO confirmed corruption findings.** Verified:
+  the live save/load still reads+writes every routed key through the mapping (the new slice to_dict/from_dict
+  are dormant A6 prep, exercised only by unit tests → persisted semantics unchanged by construction); no
+  `key in _state` / `.pop` / key-`del` on any routed key (only del is the identity-preserving landmarks-element
+  del); non-None defaults (bf_overview_ds=1 / blank_seq=0 / band_results_gen=0) match their `.get(k, d)` sites;
+  the `_fit_worst_px` pop→set-None is correct (readers treat present-None ≡ absent). 4 speculative findings
+  raised + rejected with reasons; 1 SAFE maintainability task folded in (A4d drift-guard); no awaiting-human
+  items. (~637k review tokens; 6 agents.)
 - `[INCREMENT] A4c-i` — routed `bf_overview_ds` (default 1) + `stitch` (default None) → ImageState (runtime,
   no to_dict; stitch persists via the ad-hoc save's `.get`). Counted **substantive** — stitch is a persisted
   key and this closes the persisted-state partition, so the next iteration critiques the finished routing
