@@ -307,13 +307,16 @@ class AppState(MutableMapping):
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
             "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},
-        # E11 display scalars (2026-07-12): the DisplayState fields already existed with to_dict/from_dict,
-        # but the runtime `_state["view_*"]` accesses went to _extra — a duplicate source of truth. Route
-        # them so DisplayState is the single source. Verified route-safe: read only via _state.get(...),
-        # written via _state[...]=, never del/pop; save/restore go through DisplayState.from_dict/to_dict
-        # which honour the routing. (scale_bar/layer_display dicts + the cross-window subtract_background
-        # follow after the adversarial routing-safety check.)
-        **{k: "display" for k in ("view_rot", "view_flip_h", "view_flip_v")},
+        # E11 display slice (view_* scalars 2026-07-12; layer_display/scale_bar dicts 2026-07-12, A1): the
+        # DisplayState fields already existed with to_dict/from_dict, but the runtime accesses went to _extra
+        # — a duplicate source of truth. Route them so DisplayState is the single source. Verified route-safe:
+        # every read is _state.get(...)/subscript/setdefault, every write is _state[...]= (routed to the
+        # field) or an in-place nested mutation (object identity preserved), never del/pop (grepped across
+        # src/); the targeting save reads them through the mapping (.get) so routing is transparent to save.
+        # The two dicts delegate validation to _ld.sanitize/_sb.sanitize in to_dict/from_dict. Only the
+        # cross-window subtract_background (A5, drives the Raman build) still follows after its own gate.
+        **{k: "display" for k in (
+            "view_rot", "view_flip_h", "view_flip_v", "layer_display", "scale_bar")},
         # E11 transient interaction modes (2026-07-12): the mutually-exclusive edit/draw mode flags +
         # in-progress selection. All .get-read (default None), no del/pop → route-safe; InteractionState
         # has NO to_dict so these can never be persisted.

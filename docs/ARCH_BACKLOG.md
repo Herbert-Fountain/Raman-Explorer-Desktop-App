@@ -23,7 +23,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > the drained non-persisted keys, EVERY item here touches the session save/load path: a wrong move can silently
 > **corrupt a saved research session**. Route each key transparently first (safe + testable); `subtract_background`
 > (A5) and the boundary wiring (A6) are 🔒 because they cross windows / replace the save assembly.
-- [ ] A1 — Route `scale_bar` + `layer_display` to DisplayState (fields already exist with to_dict/from_dict;
+- [x] A1 — Route `scale_bar` + `layer_display` to DisplayState (fields already exist with to_dict/from_dict;
       verify route-safe: `.get`-read, no del/pop, dict-mutated-via-setdefault → default_factory). Medium: they
       have ~15 sites each and feed the save manifest, so confirm `_save_session` reads them through the mapping.
 - [ ] A2 — New `RegistrationState` (persisted): route `landmarks` (36 sites, seeded, `sanitize_landmarks`
@@ -90,4 +90,7 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
-_(empty — the loop appends here each iteration)_
+- `[INCREMENT] A1` — routed `layer_display` + `scale_bar` to DisplayState (`_ROUTED → "display"`); fields
+  already had to_dict/from_dict. Route-safety verified (no del/pop, save reads via `.get`). Round-trip guard
+  mutation-proven RED→GREEN on the real AppState. Fast suite 1008 passed / 11 skipped. Golden deferred
+  (transparent non-GUI routing, fully fast-suite-covered).

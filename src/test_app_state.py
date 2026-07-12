@@ -289,6 +289,24 @@ def test_appstate_routes_image_and_segmentation_keys_both_ways():
     assert "mosaic_cells" in s and "nucleus_mask" in s
 
 
+def test_appstate_routes_layer_display_and_scale_bar_to_display_and_round_trips():
+    # A1: the two nested display dicts are routed to DisplayState (the persisted slice), not the untyped
+    # _extra bag. A value written THROUGH the mapping must land on the slice, keep object identity (the app
+    # mutates these dicts in place), survive DisplayState.to_dict/from_dict, and read back through the mapping.
+    s = app_state.AppState()
+    s["layer_display"]["cell_outlines"]["thickness"] = 7.0    # in-place nested mutation via the mapping
+    s["scale_bar"]["visible"] = True                          # distinct from the default (False)
+    assert s.display.layer_display["cell_outlines"]["thickness"] == 7.0   # reached the typed slice...
+    assert s.display.scale_bar["visible"] is True
+    assert "layer_display" not in s._extra and "scale_bar" not in s._extra  # ...not the _extra bag
+    assert s["layer_display"] is s.display.layer_display      # same object -> in-place edits persist
+    # round-trips through the display persistence surface into a FRESH state, still readable via the mapping
+    reloaded = app_state.AppState()
+    reloaded.display = app_state.DisplayState.from_dict(s.display.to_dict())
+    assert reloaded["layer_display"]["cell_outlines"]["thickness"] == 7.0
+    assert reloaded["scale_bar"]["visible"] is True
+
+
 def test_appstate_mosaic_cells_in_place_mutation_persists():
     # mosaic_cells is mutated in place across the app (cells appended/edited) — routing must preserve
     # object identity so an in-place append lands on the same list the typed field holds.
