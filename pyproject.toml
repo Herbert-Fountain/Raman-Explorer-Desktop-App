@@ -1,0 +1,129 @@
+# pyproject.toml — project metadata, dependencies, and tool configuration for the
+# Raman Cell Explorer desktop application.
+#
+# Layout note: the application is currently a set of ~88 FLAT modules under src/ that import each other
+# by top-level name (e.g. `import targeting_common`), relying on src/ being on sys.path (the launcher
+# runs `python src/napari_explorer.py`; the test suite adds src/ in conftest). That is why the modules
+# are enumerated explicitly under [tool.setuptools] py-modules below rather than discovered as a package.
+# Converting to a proper src-layout package (src/raman_explorer/ + `from raman_explorer import ...`) is a
+# planned, separately-verified refactor — see docs/PACKAGING.md — not done here because it touches every
+# import (incl. a dynamic `importlib.import_module("preprocess")`) and must not be left half-applied.
+#
+# requirements.txt remains the canonical INSTALL record: it documents the exact reproducibility pins plus
+# the special cases this file cannot express (the CUDA torch wheel is not on PyPI; the uv setup script).
+# The runtime pins below mirror it.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raman-cell-explorer"
+version = "0.1.0"
+description = "Desktop app for exploring single-cell WITEC Raman area scans alongside fluorescence images (napari-based)."
+readme = "README.md"
+requires-python = ">=3.12"          # developed and CI-tested on 3.14; 3.12 is the intended supported floor
+license = { text = "Proprietary" }  # research code; no OSS license granted (update if that changes)
+authors = [{ name = "Herbert Fountain", email = "hdf25@cornell.edu" }]
+keywords = ["raman", "microscopy", "fluorescence", "single-cell", "napari", "spectroscopy"]
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Environment :: X11 Applications :: Qt",
+]
+
+# Runtime dependencies — pinned for reproducibility (mirrors requirements.txt). GPU users must install the
+# matching CUDA torch wheel from pytorch.org; the plain `torch==2.11.0` here resolves to the CPU wheel.
+dependencies = [
+    # GUI / plotting
+    "napari==0.7.0",
+    "PySide6==6.11.0",
+    "QtPy==2.4.3",
+    "pyqtgraph==0.14.0",
+    "matplotlib==3.10.8",
+    # numerics / data
+    "numpy==2.4.4",
+    "scipy==1.17.1",
+    "pandas==2.3.3",
+    "pyarrow==23.0.1",
+    "PyYAML==6.0.3",
+    # imaging / segmentation
+    "scikit-image==0.26.0",
+    "Pillow==12.2.0",
+    "tifffile==2026.5.15",
+    "cellpose==4.1.1",
+    "torch==2.11.0",
+    # spectral preprocessing / analysis / clustering
+    "pybaselines==1.2.1",
+    "scikit-learn==1.8.0",
+    "umap-learn==0.5.12",
+    "hdbscan==0.8.43",
+    "joblib==1.5.3",
+]
+
+[project.optional-dependencies]
+# Development + CI.
+dev = [
+    "pytest==9.0.3",
+    "pytest-xdist",      # -n parallel test runs
+    "pytest-cov",        # coverage (opt-in; see [tool.pytest.ini_options])
+    "ruff",              # linter/formatter (config below)
+]
+# Driving the WITEC instrument (analysis env does NOT need these). WITecSDK is a vendor package that ships
+# with the instrument software and is not on PyPI — install it from the instrument PC.
+acquisition = ["pywinauto"]
+# Mosaic-stitch refinement (lazily imported by stitch_montage.py; the app runs without it).
+stitch = ["constitch @ git+https://github.com/FowlerLab/constitch@3be872991a061486294a36a68018834c596f3fa4"]
+
+[project.scripts]
+raman-explorer = "napari_explorer:main"
+
+[project.urls]
+Repository = "https://github.com/Herbert-Fountain/Raman-Explorer-Desktop-App"
+
+[tool.setuptools]
+# Flat module layout (see the header note). Enumerated explicitly because setuptools' auto-discovery
+# refuses a directory with many top-level modules and no package. Keep in sync when adding an app module
+# (regenerate: `python -c "import glob,os; print([os.path.basename(p)[:-3] for p in glob.glob('src/*.py')])"`).
+package-dir = { "" = "src" }
+py-modules = [
+    "acquire_cli", "acquisition_time", "analysis_ingest", "analysis_panel", "analysis_seed",
+    "app_logging", "app_shell", "app_state", "ask_panel", "ask_summary", "background", "bands",
+    "blank_ids", "bridges", "canvas_click", "cell_data", "cell_edit", "cell_extraction", "cell_fill",
+    "cell_geometry", "cell_sampling", "cells", "central_swapper", "clustering_panel", "correlation",
+    "crash_logging", "cut_out_roi", "diff_display", "embed_precompute", "embedding_cache",
+    "exclusion_log", "explore_window", "fl_channels", "focal_bands", "focus_surface", "gating",
+    "group_fl", "group_stats", "group_stats_panel", "gui_capture", "gui_probe", "heatmap_panel",
+    "heatmap_sort", "help_panel", "landmark_fit", "landmarks", "layer_display", "napari_explorer",
+    "nucleus_edit", "nucleus_points", "nucleus_seg", "point_provenance", "pointlist_export",
+    "pointlist_results", "preprocess", "provenance", "qt_worker", "raman_dataset", "raman_io",
+    "register_landmarks", "registration", "results_snapshot", "results_window", "sample_pts_cache",
+    "scale_bar", "segment_mosaic", "segmentation", "session_incremental", "session_io", "stitch_montage",
+    "targeted_acquisition", "targeting", "targeting_acquisition", "targeting_common", "targeting_display",
+    "targeting_gating", "targeting_geometry", "targeting_registration", "targeting_segmentation",
+    "targeting_session", "targeting_window", "witec_driver", "witec_ui_driver",
+]
+
+[tool.pytest.ini_options]
+# Migrated from pytest.ini. Tests and app modules both live under src/ (see src/conftest.py for the
+# shared sys.path + headless-Qt setup). Coverage stays opt-in so `pytest` runs without pytest-cov:
+#   pytest --cov=src --cov-report=term-missing src
+testpaths = ["src"]
+
+[tool.ruff]
+# Advisory config (a starting point — not yet wired into CI). The GUI code favours long, descriptive
+# lines; line-length is generous and E501 is not enforced.
+line-length = 120
+target-version = "py312"
+extend-exclude = ["experiments"]
+
+[tool.ruff.lint]
+# Conservative: pyflakes (real bugs — undefined names, unused imports) + a few pycodestyle warnings.
+# Import-sorting (I) and the full pycodestyle set are intentionally left off until a dedicated cleanup.
+select = ["F", "W605"]
+ignore = ["F401"]        # many modules re-export or import lazily; unused-import is noisy here for now
+
+[tool.ruff.lint.per-file-ignores]
+"src/test_*.py" = ["F811", "F841"]   # test fixtures/redefinitions + intentional unused locals
