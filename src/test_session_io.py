@@ -104,6 +104,31 @@ def test_write_then_read_round_trips_bf_and_labels(tmp_path):
     assert bundle["manifest"]["bright_field"]["sha256"]        # write stamped the BF hash
 
 
+def test_save_survives_a_point_list_path_that_was_never_written(tmp_path):
+    """Regression: a focal-tiled / multi-gate export sets state['point_list_path'] to a base name it never
+    writes (only per-tile / per-group files exist). The unconditional _file_bytes(open) there raised
+    FileNotFoundError and aborted the whole Save. Save must now succeed and simply OMIT the missing
+    point-list (it is regenerable), like the results caches."""
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF")
+    out = tmp_path / "session.zip"
+    data = {
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 1]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out),
+        "point_list_path": str(tmp_path / "never_written.csv"),      # does NOT exist
+    }
+    session_io.write_session_zip(data)                              # must NOT raise
+    assert out.exists()
+    with zipfile.ZipFile(out) as z:
+        assert "point_list.csv" not in z.namelist()                # missing file omitted, not fatal
+
+    # positive control: an EXISTING point list IS bundled byte-exact.
+    pl = tmp_path / "written.csv"; pl.write_bytes(b"x_um,y_um\n1,2\n")
+    data["point_list_path"] = str(pl)
+    session_io.write_session_zip(data)
+    with zipfile.ZipFile(out) as z:
+        assert z.read("point_list.csv") == b"x_um,y_um\n1,2\n"
+
+
 def test_read_session_records_current_schema_without_warning(tmp_path):
     zp = tmp_path / "s.zip"
     _minimal_session_zip(zp)

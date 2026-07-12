@@ -492,16 +492,31 @@ class WitecUIDriver:
 
 # --- module-level small helpers ---------------------------------------------
 def _parse_float(txt):
-    """Parse a locale-ish numeric string ('0.000', '1,234') to float, or None."""
+    """Parse a WITec Video-Control coordinate string ('0.000', '66,09', '-636,1') to float, or None.
+
+    These values are physical stage/scan coordinates (small µm/step values), NEVER thousands-grouped, and
+    the WITec software is a German vendor: on a comma-decimal Windows locale the UI renders '66,09' µm. So
+    a lone comma is a DECIMAL separator, not a thousands separator. The previous blanket ``replace(',','')``
+    turned '66,09' into 6609.0 — a 1000x error that poisons z_start / the Z safety window / the focus
+    surface. When BOTH separators appear, the rightmost is the decimal and the other groups thousands.
+    """
     if txt is None:
         return None
-    s = str(txt).strip().replace(",", "")
+    s = str(txt).strip()
     if not s:
         return None
+    has_dot, has_comma = "." in s, "," in s
+    if has_dot and has_comma:
+        if s.rfind(",") > s.rfind("."):        # '1.234,56' → European: comma is the decimal
+            s = s.replace(".", "").replace(",", ".")
+        else:                                  # '1,234.56' → comma groups thousands
+            s = s.replace(",", "")
+    elif has_comma:
+        s = s.replace(",", ".") if s.count(",") == 1 else s.replace(",", "")
     try:
         return float(s)
     except ValueError:
-        m = re.search(r"[-+]?\d*\.?\d+", s)
+        m = re.search(r"[-+]?\d*[.]?\d+", s)
         return float(m.group()) if m else None
 
 

@@ -268,13 +268,16 @@ def write_session_zip(data):
             return _mb.getvalue()
         _add("nucleus_manual_mask.npz", _produce_nuc_manual, _mm_h,
              stored=True, copyforward=True)
-    # Text/CSV → always fresh (cheap; DEFLATE compresses text well).
-    if data.get("point_list_path"):
+    # Text/CSV → always fresh (cheap; DEFLATE compresses text well). Guard on EXISTENCE, not just a
+    # truthy path: a focal-tiled / multi-gate export sets point_list_path to a base name it never writes
+    # (only per-tile / per-group files), so an unconditional _file_bytes(open) there raised FileNotFoundError
+    # and aborted the whole Save. A missing file is now simply omitted (regenerable), like the results caches.
+    if data.get("point_list_path") and _os.path.exists(data["point_list_path"]):
         _add("point_list.csv",
              (lambda _p=data["point_list_path"]: _file_bytes(_p)))
-    if data.get("scan_path"):
+    if data.get("scan_path") and _os.path.exists(data["scan_path"]):
         _add("scan.csv", (lambda _p=data["scan_path"]: _file_bytes(_p)))
-    if data.get("exclusions_log_path"):
+    if data.get("exclusions_log_path") and _os.path.exists(data["exclusions_log_path"]):
         _add("exclusions_log.csv",
              (lambda _p=data["exclusions_log_path"]: _file_bytes(_p)))
     # Stitched-montage provenance (legacy tile path): raw tiles + manifest.

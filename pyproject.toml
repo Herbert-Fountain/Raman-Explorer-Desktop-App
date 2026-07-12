@@ -69,6 +69,7 @@ dev = [
     "pytest==9.0.3",
     "pytest-xdist",      # -n parallel test runs
     "pytest-cov",        # coverage (opt-in; see [tool.pytest.ini_options])
+    "pytest-timeout",    # per-test timeout so a hung offscreen-Qt callback fails fast in CI
     "ruff",              # linter/formatter (config below)
 ]
 # Driving the WITEC instrument (analysis env does NOT need these). WITecSDK is a vendor package that ships

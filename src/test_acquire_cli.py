@@ -60,6 +60,7 @@ def test_dry_run_acquires_nothing(tmp_path):
     assert d.acquired == []
     assert d.saved is None
     assert res.n_acquired == 0
+    assert d.released is True          # planning-only path must not leave the instrument locked
 
 
 def test_z_safety_clamps(tmp_path):
@@ -79,6 +80,26 @@ def test_reliability_gate_aborts(tmp_path):
                         log_path=str(tmp_path / "log.csv"))
     with pytest.raises(AcquisitionAbort):
         run_acquisition(TARGETS, d, cfg)
+    assert d.released is True          # an RMS-too-high abort must release, not leave the WITec UI locked
+
+
+def test_too_few_focus_points_abort_releases_the_instrument(tmp_path):
+    # every autofocus lands far outside the Z-safety window -> all grid points dropped -> too-few-points
+    # abort. Before the fix this raise skipped driver.release(), leaving the instrument locked.
+    d = FakeDriver(lambda x, y: 1.0e6)
+    cfg = AcquireConfig(first_point_check=False, z_margin_um=10.0, log_path=str(tmp_path / "log.csv"))
+    with pytest.raises(AcquisitionAbort):
+        run_acquisition(TARGETS, d, cfg)
+    assert d.released is True
+
+
+def test_an_exception_during_the_focus_grid_releases_the_instrument(tmp_path):
+    d = FakeDriver(PLANE)
+    d.autofocus = lambda: (_ for _ in ()).throw(RuntimeError("autofocus hardware fault"))
+    cfg = AcquireConfig(first_point_check=False, log_path=str(tmp_path / "log.csv"))
+    with pytest.raises(RuntimeError):
+        run_acquisition(TARGETS, d, cfg)
+    assert d.released is True          # a driver fault mid-grid must still release write access
 
 
 def test_first_point_rejection_aborts(tmp_path):

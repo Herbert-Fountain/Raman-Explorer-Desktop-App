@@ -64,37 +64,49 @@ def run_acquisition(targets, driver, cfg: AcquireConfig, *, logger=print,
            f"[{z_lo:.2f}, {z_hi:.2f}] um")
 
     # --- Build the focus surface from a grid ---------------------------------
-    grid = make_focus_grid([(x, y) for _, x, y in targets], cfg.n_grid, cfg.margin_frac)
-    samples, n_grid_dropped = [], 0
-    for gx, gy in grid:
-        driver.move_xy(float(gx), float(gy))
-        z = driver.autofocus()
-        if z_lo <= z <= z_hi:
-            samples.append((float(gx), float(gy), float(z)))
-        else:
-            n_grid_dropped += 1
-            logger(f"[acquire] drop grid ({gx:.1f},{gy:.1f}): "
-                   f"autofocus Z {z:.2f} outside window")
-    if samples:
-        zv = [s[2] for s in samples]
-        logger(f"[acquire] grid autofocus Z span: {min(zv):.2f} .. {max(zv):.2f} um "
-               f"({max(zv) - min(zv):.2f} um across {len(samples)} pts; "
-               f"{n_grid_dropped} dropped outside +/-{cfg.z_margin_um:.0f} window)")
-    if len(samples) < cfg.min_grid_points:
-        raise AcquisitionAbort(
-            f"only {len(samples)} valid autofocus points (need "
-            f">= {cfg.min_grid_points}); focus map cannot be built. If many were "
-            f"dropped, the sample's focus spread exceeds the Z-safety window -- "
-            f"raise --z-margin-um.")
+    # RELEASE THE INSTRUMENT ON ANY FAILURE while write access is held. A noisy autofocus / sample tilt
+    # beyond the Z window is the common case, and every early exit here (too-few-points, RMS-too-high, or
+    # an exception from move_xy/autofocus/fit) previously skipped driver.release(), leaving the operator's
+    # WITec Control UI locked until they killed the Python process. release() is idempotent (the acquire
+    # finally / first-point path may release again), so the catch-all is safe.
+    try:
+        grid = make_focus_grid([(x, y) for _, x, y in targets], cfg.n_grid, cfg.margin_frac)
+        samples, n_grid_dropped = [], 0
+        for gx, gy in grid:
+            driver.move_xy(float(gx), float(gy))
+            z = driver.autofocus()
+            if z_lo <= z <= z_hi:
+                samples.append((float(gx), float(gy), float(z)))
+            else:
+                n_grid_dropped += 1
+                logger(f"[acquire] drop grid ({gx:.1f},{gy:.1f}): "
+                       f"autofocus Z {z:.2f} outside window")
+        if samples:
+            zv = [s[2] for s in samples]
+            logger(f"[acquire] grid autofocus Z span: {min(zv):.2f} .. {max(zv):.2f} um "
+                   f"({max(zv) - min(zv):.2f} um across {len(samples)} pts; "
+                   f"{n_grid_dropped} dropped outside +/-{cfg.z_margin_um:.0f} window)")
+        if len(samples) < cfg.min_grid_points:
+            raise AcquisitionAbort(
+                f"only {len(samples)} valid autofocus points (need "
+                f">= {cfg.min_grid_points}); focus map cannot be built. If many were "
+                f"dropped, the sample's focus spread exceeds the Z-safety window -- "
+                f"raise --z-margin-um.")
 
-    surface = fit_focus_surface(samples, smoothing=cfg.smoothing,
-                                outlier_k=cfg.outlier_k, min_points=cfg.min_grid_points)
-    logger(f"[acquire] surface: {surface.n_used} used, {surface.n_dropped} outliers, "
-           f"RMS = {surface.rms_residual_um:.3f} um")
-    if surface.rms_residual_um > cfg.max_rms_um:
-        raise AcquisitionAbort(
-            f"surface RMS {surface.rms_residual_um:.3f} um exceeds "
-            f"max_rms_um {cfg.max_rms_um} um -- focus map is unreliable.")
+        surface = fit_focus_surface(samples, smoothing=cfg.smoothing,
+                                    outlier_k=cfg.outlier_k, min_points=cfg.min_grid_points)
+        logger(f"[acquire] surface: {surface.n_used} used, {surface.n_dropped} outliers, "
+               f"RMS = {surface.rms_residual_um:.3f} um")
+        if surface.rms_residual_um > cfg.max_rms_um:
+            raise AcquisitionAbort(
+                f"surface RMS {surface.rms_residual_um:.3f} um exceeds "
+                f"max_rms_um {cfg.max_rms_um} um -- focus map is unreliable.")
+    except BaseException:
+        try:
+            driver.release()
+        except Exception:
+            pass
+        raise
 
     # --- Plan each target's Z ------------------------------------------------
     plan, n_clamped, n_extrapolated = [], 0, 0
@@ -112,6 +124,7 @@ def run_acquisition(targets, driver, cfg: AcquireConfig, *, logger=print,
     if cfg.dry_run:
         _write_log(cfg.log_path, plan, acquired=False)
         logger(f"[acquire] DRY RUN: planned {len(plan)} targets, nothing acquired.")
+        driver.release()   # planning-only path still holds write access — release before returning
         return AcquisitionResult(len(targets), 0, surface.n_used, n_grid_dropped,
                                  n_clamped, n_extrapolated, surface.rms_residual_um,
                                  aborted=False)
