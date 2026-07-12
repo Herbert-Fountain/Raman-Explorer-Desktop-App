@@ -13,12 +13,17 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 3206        # LONGEST function anywhere in src/. As of 2026-07-10 (B2.46) this is now
+MAX_FN_LINES = 1854        # LONGEST function anywhere in src/. As of 2026-07-10 (B2.46) this is now
                            # napari_explorer.main() (was 3,294 by this guard's count), NOT targeting_window.open().
                            # This ceiling tracks whichever function is longest; it only falls when THAT one shrinks.
                            # 2026-07-11 (B4.1): main() decomposition BEGUN — lifted _color_for_cid +
                            # _silhouette_indicator_html to module scope → this guard's main() count 3,294→3,256, so
                            # the ceiling FALLS to 3256 (first drop since main() overtook open(); ratchet moving again).
+                           # 2026-07-12 (E13-B): extracted the 3 independent panel builders —
+                           # _build_heatmap_widget (196 L)→heatmap_panel.py, _build_group_stats_widget (385 L)→
+                           # group_stats_panel.py, _build_ask_widget (780 L)→ask_panel.py — as body-preserving
+                           # module-lifts (deps injected as same-named params). main() 3,204→1,852. Ceiling FALLS
+                           # to 1,852 (main() still longest; targeting_window.open() 1,631 is 2nd).
                            # ⚠ CORRECTION (2026-07-10, B2.13): this VALUE was inadvertently left at 6946
                            # from B2.5 through B2.12 — only the ratchet HISTORY comment below was updated,
                            # not the number. The test stayed green (open() was always < 6946) but the guard
