@@ -426,6 +426,11 @@ class TargetingWindow:
         # match _on_exclude_no_nucleus, because nucleus_cell_status keys may be JSON strings
         # after a session reload while the cell ids are ints.
         _has_nucleus = {int(k) for k, v in _nuc_status.items() if v != "none"}
+        # Snapshot the cells currently excluded for "no_nucleus" so we can AUDIT the ones this
+        # recompute frees (a nucleus gained via edit OR re-segmentation). Auditing HERE — the single
+        # choke-point that actually frees them — keeps the provenance trail complete no matter which
+        # caller triggered the recompute (nucleus edit, re-seg, or a later gate change).
+        _was_no_nuc = [c for c in cells if c.get("excl_reason") == "no_nucleus"]
         for c in cells:
             reason = c.get("excl_reason")
             if reason == "manual":
@@ -442,6 +447,9 @@ class TargetingWindow:
                 c["excluded"] = True; c["excl_reason"] = "outside_include"
             else:
                 c["excluded"] = False; c.pop("excl_reason", None)
+        for c in _was_no_nuc:
+            if not c.get("excluded"):
+                self._append_exclusion_log(c, "restored_no_nucleus")   # provenance for the re-inclusion
 
     def _ensure_blank_labels(self):
         """Return the label mask, reconstructing it from the cell outlines (and
@@ -2934,8 +2942,13 @@ class TargetingWindow:
                 _cstat = {}
             self._state["nucleus_mask"] = _mask
             self._state["nucleus_cell_status"] = _cstat
+            # Re-segmentation may have given a nucleus to a cell previously excluded for "no_nucleus"
+            # — reconcile the gates so it re-enters acquisition + analysis (and gets an audit row) now,
+            # instead of lingering excluded until some later unrelated recompute frees it silently.
+            self._recompute_spatial_gates()
             self._state["acquired_points_disp"] = None   # relabel points vs new nuclei
             self._show_nucleus_overlay(_mask)
+            self._show_mosaic_cells()        # a freed cell must reappear in the mosaic overlay
             self._apply_layer_display()
             _n_auto = sum(1 for v in _cstat.values() if v == "auto")
             _n_relax = sum(1 for v in _cstat.values() if v == "relaxed")
@@ -4882,20 +4895,15 @@ class TargetingWindow:
                     _nm, _labels, _cids, self._state.get("nucleus_cell_status"))
             self._show_nucleus_overlay(_nm)
         # A nucleus edit can void a "no_nucleus" exclusion (a cell that just gained a nucleus) —
-        # re-derive the gates so it re-enters acquisition + analysis, then mirror the manual
-        # exclude-toggle propagation so the point caches / coverage / counts stay consistent.
-        # Snapshot the pre-recompute reasons to audit exactly which cells the edit freed.
-        _was_no_nuc = {int(c["id"]) for c in (self._state.get("mosaic_cells") or [])
-                       if c.get("id") is not None and c.get("excl_reason") == "no_nucleus"}
+        # re-derive the gates so it re-enters acquisition + analysis (the recompute audits each freed
+        # cell itself), then mirror the manual exclude-toggle propagation so the point caches /
+        # mosaic overlay / coverage / counts all stay consistent with the new exclusion state.
         try:
             self._invalidate_sample_pts_cache()
         except Exception:
             _logger.warning("sample points cache not invalidated after nucleus edit", exc_info=True)
         self._recompute_spatial_gates()
-        for c in (self._state.get("mosaic_cells") or []):
-            if (c.get("id") is not None and int(c["id"]) in _was_no_nuc
-                    and not c.get("excluded")):
-                self._append_exclusion_log(c, "restored_no_nucleus")
+        self._show_mosaic_cells()        # rebuild the mosaic overlay so a re-included cell reappears
         self._refresh_nucleus_points()
         self._rerender_coverage()
         self._refresh_cov_counts()

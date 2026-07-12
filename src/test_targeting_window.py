@@ -778,6 +778,29 @@ def test_exclude_no_nucleus_then_draw_re_includes_the_annotated_cell(_app):
     ns._append_exclusion_log.assert_any_call(by[1], "restored_no_nucleus")   # the re-inclusion is audited
 
 
+def test_re_annotated_cell_still_inside_exclude_region_stays_excluded(_app, monkeypatch):
+    # Composition guarantee (the fix must NOT over-correct): a no_nucleus cell that gains a nucleus but
+    # is ALSO inside an exclude-region must STAY excluded — its reason flips no_nucleus -> region, it is
+    # NOT freed, and it is NOT audited as restored_no_nucleus. Pins the data-integrity-critical branch
+    # (which decides whether a region-gated cell's Raman is kept OUT of acquisition + analysis).
+    import numpy as np
+    import fl_channels
+    from unittest.mock import call
+    labels = np.zeros((6, 10), dtype=int); labels[:, 0:5] = 1; labels[:, 5:10] = 2
+    nm = np.zeros((6, 10), dtype=bool); nm[2:4, 1:3] = True   # nucleus inside cell 1
+    ns = _nuc_status_self(labels, nm, [{"id": 1}, {"id": 2}], {1: "none", 2: "none"})
+    ns._state["region_polys"] = [[[0, 0], [5, 0], [5, 6], [0, 6]]]   # an exclude-region over cell 1
+    ns._recompute_spatial_gates = lambda: targeting_window.TargetingWindow._recompute_spatial_gates(ns)
+    monkeypatch.setattr(fl_channels, "cells_in_polygon", lambda cells, p: {1})   # cell 1 is inside it
+    targeting_window.TargetingWindow._on_exclude_no_nucleus(ns)      # both excluded no_nucleus first
+    targeting_window.TargetingWindow._resync_after_nuc_edit(ns)      # draw nucleus into cell 1 + resync
+    by = {c["id"]: c for c in ns._state["mosaic_cells"]}
+    assert by[1].get("excluded"), "a re-annotated cell still inside an exclude-region must STAY excluded"
+    assert by[1].get("excl_reason") == "region", "its reason flips to region, not freed and not no_nucleus"
+    assert call(by[1], "restored_no_nucleus") not in ns._append_exclusion_log.call_args_list, (
+        "a cell that stays excluded (region) must NOT be audited as restored_no_nucleus")
+
+
 # --- _click_landmark: place a landmark pixel (B2.67) --------------------------------------------------
 #
 # Landmarks are the image<->stage registration points: the pixel placed here is paired with a stage

@@ -66,6 +66,18 @@ nucleus/exclusion/gate tests are green. Full unit suite + the full GUI golden (w
 change. Because this is an intentional behaviour change (not a byte-identical refactor), correctness rests on the
 mutation-proved reverse-order test + the unchanged forward-order test, not on an output-identity diff.
 
+**Follow-up (same-day dual review).** A senior-dev + data-scientist review of the fix confirmed no data-integrity
+hole (no path drops a cell that should be kept or keeps one that should be dropped) but surfaced three refinements,
+all now applied: (1) the `restored_no_nucleus` **audit was moved into `_recompute_spatial_gates`** — the single
+choke-point that actually frees a cell — so the provenance trail is complete no matter which caller triggers the
+recompute (nucleus edit, re-segmentation, or a later gate change), closing a gap where re-segmentation could free a
+cell with no audit row; (2) the nucleus **re-segmentation handler now calls `_recompute_spatial_gates()`**, so a
+cell that gains a nucleus via re-seg re-enters acquisition immediately (and is audited) instead of lingering
+excluded until an unrelated recompute; (3) `_resync_after_nuc_edit` now also calls `_show_mosaic_cells()` so a
+re-included cell reappears in the mosaic overlay (previously a visual-only staleness). A new composition test pins
+the data-integrity-critical guarantee that a re-annotated cell **still inside an exclude-region stays excluded**
+(reason flips to `region`, not freed, not audited as restored) — mutation-proved by disabling the region branch.
+
 ## 2026-07-11 — The acquisition-time estimate updater became a method (B2.87)
 
 **Motivation / what.** Continuing the `open()` decomposition, the acquisition-time estimate updater,

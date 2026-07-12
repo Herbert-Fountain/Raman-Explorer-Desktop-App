@@ -341,6 +341,14 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-11 — **Sticky-exclusion fix — dual-review follow-up (2 confirmed MINORs + 1 test NIT, all fixed).** The
+  review confirmed NO data-integrity hole; the three refinements: (1) moved the `restored_no_nucleus` audit INTO
+  `_recompute_spatial_gates` (uniform provenance across all ~9 freeing call sites, closing the re-seg audit gap);
+  (2) the nucleus re-segmentation handler now calls `_recompute_spatial_gates()` (a re-nucleated cell re-enters +
+  is audited immediately); (3) `_resync_after_nuc_edit` now calls `_show_mosaic_cells()` (re-included cell reappears
+  in the overlay). New composition test pins that a re-annotated cell STILL inside an exclude-region stays excluded
+  (region), mutation-proved. Subscripts flat (421). Full suite + golden.
+
 - 2026-07-11 — **FIX (data-integrity, PI-approved): sticky-exclusion reverse-order — task_68617e91 CLOSED.** The
   dual-review-found silent data-loss bug (exclude-no-nucleus → then hand-draw a nucleus left the cell excluded and
   dropped from acquisition + all analysis) is fixed. `_recompute_spatial_gates` now makes the `no_nucleus`
