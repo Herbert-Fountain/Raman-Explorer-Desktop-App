@@ -98,10 +98,15 @@ source of truth):
 #!/usr/bin/env bash
 set -euo pipefail
 sudo apt-get update
-# Headless GL (Mesa llvmpipe) + Xvfb + the Qt/PySide6 runtime libs the golden needs:
+# Headless GL (Mesa llvmpipe) + Xvfb + the Qt/PySide6 runtime libs the golden needs.
+# The golden runs the app on the NATIVE (xcb/X11) platform under Xvfb — not the offscreen
+# platform CI uses — so it needs the full Qt6-xcb set (esp. libxcb-cursor0, or Qt 6.5+ aborts
+# with "could not load the Qt platform plugin xcb"):
 sudo apt-get install -y --no-install-recommends \
   xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libgl1 libglib2.0-0 libdbus-1-3 \
   libxkbcommon0 libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1 \
+  libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+  libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 \
   git python3.14 python3.14-venv python3-pip
 git clone https://github.com/Herbert-Fountain/Raman-Explorer-Desktop-App.git ~/raman
 cd ~/raman

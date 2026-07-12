@@ -15,7 +15,12 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libgl1 libglib2.0-0 libdbus-1-3 \
   libxkbcommon0 libfontconfig1 libfreetype6 libx11-6 libxext6 libxrender1 \
+  libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+  libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xkb1 libxkbcommon-x11-0 \
   git awscli python3.14 python3.14-venv python3-pip
+# NOTE: the golden runs the app on the NATIVE (xcb/X11) platform under Xvfb, NOT the offscreen
+# platform the fast suite/CI use — so it needs the full Qt6-xcb runtime set above. Qt 6.5+ in
+# particular requires libxcb-cursor0 or the xcb platform plugin aborts (SIGABRT) at startup.
 
 echo ">> clone / update the repo"
 if [ -d "${REPO_DIR}/.git" ]; then
