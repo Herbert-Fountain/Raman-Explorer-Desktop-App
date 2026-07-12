@@ -26,9 +26,12 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 - [x] A1 — Route `scale_bar` + `layer_display` to DisplayState (fields already exist with to_dict/from_dict;
       verify route-safe: `.get`-read, no del/pop, dict-mutated-via-setdefault → default_factory). Medium: they
       have ~15 sites each and feed the save manifest, so confirm `_save_session` reads them through the mapping.
-- [ ] A2 — New `RegistrationState` (persisted): route `landmarks` (36 sites, seeded, `sanitize_landmarks`
-      to_dict) + the runtime `_fit_worst_px`. **First change `_state.pop("_fit_worst_px", None)` to set-None**
-      (routed keys can't be popped) as its own tiny committed step, then route.
+- [x] A2a — Change `_state.pop("_fit_worst_px", None)` → `_state["_fit_worst_px"] = None` in the landmark-fit
+      reset path (`targeting_registration`). Prereq for A2b: `.pop` on a routed key calls `__delitem__` and
+      raises. Behavior-preserving — both readers use `.get(...)` + `not r`, so present-None ≡ absent.
+- [ ] A2b — New `RegistrationState` (persisted): route `landmarks` (36 sites, seeded, `sanitize_landmarks`
+      to_dict) + the runtime `_fit_worst_px` (now set-None-cleared, so route-safe). Add the distinct-value
+      save→load round-trip guard for `landmarks`; `_fit_worst_px` gets no to_dict (runtime-only).
 - [ ] A3 — New `GatingState` (persisted): route `region_polys` + `include_polys` (setdefault-append lists →
       default_factory; the Qt overlay items are separate self attrs, not in `_state`).
 - [ ] A4 — New `AcquisitionState` — sub-phase: A4a route the runtime members (band_plan, band_results_gen,
@@ -90,6 +93,10 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A2a` — `_fit_worst_px` reset changed from `.pop` to set-None (prereq for routing it in A2b;
+  `.pop` on a routed key raises). Behavior-preserving (both readers use `.get` + `not r`); covered by the
+  existing `test_targeting_window` reset test (asserts `.get(...) is None`). Fast suite 1008 passed / 11
+  skipped. Golden deferred (non-GUI, behavior-preserving).
 - `[INCREMENT] A1` — routed `layer_display` + `scale_bar` to DisplayState (`_ROUTED → "display"`); fields
   already had to_dict/from_dict. Route-safety verified (no del/pop, save reads via `.get`). Round-trip guard
   mutation-proven RED→GREEN on the real AppState. Fast suite 1008 passed / 11 skipped. Golden deferred

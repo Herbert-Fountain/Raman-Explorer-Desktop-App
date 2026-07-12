@@ -141,9 +141,12 @@ class RegistrationMixin:
             # then fires), and _laser_spot_radius_px + the Explore Cell-Area axis reuse um_per_px.
             # Otherwise "Clear all" landmarks leaves the error-circle drawable at the DELETED fit's
             # precision while the text correctly says "need >=3" (task_48230369).
-            self._state.pop("_fit_worst_px", None)   # transient plain key -> drop it
-            self._state["um_per_px"] = None           # routed AppState field (default None): SET it;
-            #                                           a routed key can't be popped/deleted
+            # Clear both fit-derived values by SETTING them to None (not popping): both readers use
+            # _state.get(...) + `not r`, so present-None ≡ absent here, and set-None is the form a routed
+            # key requires (a routed key can't be popped/deleted). This makes _fit_worst_px ready to route
+            # into RegistrationState (backlog A2) alongside um_per_px, which is already routed.
+            self._state["_fit_worst_px"] = None       # error-circle radius: no fit -> no radius
+            self._state["um_per_px"] = None           # routed AppState field (default None)
             self._lbl_fit_accuracy.setText(
                 f"Fit accuracy: need ≥3 complete landmarks "
                 f"(have {len(comp)}) + a BF image.")
