@@ -307,6 +307,19 @@ def test_appstate_routes_layer_display_and_scale_bar_to_display_and_round_trips(
     assert reloaded["scale_bar"]["visible"] is True
 
 
+def test_appstate_routes_fl_base_levels_to_fl_runtime():
+    # A4c-ii: fl_base_levels (runtime FL contrast (lo,hi)) routes to FLState but is NOT persisted (excluded
+    # from to_dict — the analog of ImageState.bf_base_levels). Read via the dynamic key in _levels_for.
+    s = app_state.AppState()
+    assert s.get("fl_base_levels") is None                # runtime, default None
+    s["fl_base_levels"] = (10.0, 250.0)                   # dict-write -> typed field
+    assert s.fl.fl_base_levels == (10.0, 250.0)
+    assert "fl_base_levels" not in s._extra               # routed, not the _extra bag
+    assert "fl_base_levels" not in s.fl.to_dict()         # runtime-only: never serialized
+    s.fl.fl_base_levels = None                            # typed-write -> dict-read
+    assert s.get("fl_base_levels") is None
+
+
 def test_appstate_routes_bf_overview_ds_and_stitch_to_image():
     # A4c-i: bf_overview_ds (default 1) + stitch (default None) route to ImageState (runtime, no to_dict —
     # not persisted here; stitch persists via the ad-hoc save's .get read). Verify both directions + defaults.

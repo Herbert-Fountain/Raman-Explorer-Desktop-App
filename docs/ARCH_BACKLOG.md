@@ -51,8 +51,8 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         No pop/del; cross-window explore reads (point_list_path/scan_path) stay transparent. Round-trip guard.
 - [x] A4c-i — Routed `bf_overview_ds` (default 1) + `stitch` (default None) → ImageState (runtime, no
       to_dict). The "stitch not in _state" test uses a plain-dict stand-in, so routing doesn't touch it.
-- [ ] A4c-ii — Route `fl_base_levels` (runtime (lo,hi) tuple; dynamic-key write at targeting_display:414) →
-      FLState as a RUNTIME field (must be excluded from FLState.to_dict). Verify the dynamic-key read path.
+- [x] A4c-ii — Routed `fl_base_levels` → FLState as a RUNTIME field (excluded from to_dict; analog of
+      ImageState.bf_base_levels). Dynamic-key read (`_levels_for`) is a `.get` (default None); no del/pop.
 - [ ] A4d — Drift-guard test (CRITIQUE(1) finding, SAFE): the new slice `to_dict` methods (Acquisition/Gating/
       Registration/Display) DUPLICATE the hand-rolled serialization still live in `targeting_session.py`
       (blank_*, bands_*/measured_ids, region/include_polys, landmarks) — dormant today (the real save uses the
@@ -118,6 +118,11 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A4c-ii` — routed `fl_base_levels` → FLState as a runtime field (excluded from to_dict; analog
+  of bf_base_levels). Non-substantive (runtime routing). Route-safe (dynamic-key `.get` read in `_levels_for`,
+  `_state[k]=` write, no del/pop). Routing test mutation-proven RED→GREEN (write went to _extra, slice stayed
+  None). Fast suite 1026 passed / 11 skipped. Golden deferred. **A4 routing fully done** (A4a+A4b+A4c); Track A
+  now has only A4d (drift-guard, SAFE) + A5/A6 (🔒) left.
 - `[CRITIQUE]` (dual-lens review of A1–A4c-i, the persisted-routing effort, over `a587bde..HEAD`) — 5 verifying
   lenses (3 dev: route-safety / defaults / to_dict-guards + 2 data-scientist: save-load corruption /
   cross-window-build) + independent synthesis. **VERDICT: SAFE — ZERO confirmed corruption findings.** Verified:

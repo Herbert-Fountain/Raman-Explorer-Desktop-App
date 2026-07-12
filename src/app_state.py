@@ -103,6 +103,10 @@ class FLState:
     channel_names: list = field(default_factory=list)
     orig_name: str | None = None
     gates: dict = field(default_factory=dict)
+    # A4c-ii runtime-only: FL display contrast levels (lo, hi), recomputed from the FL stack on load — the
+    # analog of ImageState.bf_base_levels. Deliberately absent from to_dict (never persisted); read via
+    # _state.get("fl_base_levels") (default None) through the dynamic key in targeting_display._levels_for.
+    fl_base_levels: object = None
 
     def to_dict(self) -> dict:
         return {
@@ -438,6 +442,10 @@ class AppState(MutableMapping):
             # `.get(k[, 1])`/`.get(k) or {}`, writes are `_state[k]=`, no del/pop; the "stitch not in _state"
             # test uses a plain-dict `_state` stand-in, so routing does not touch it.
             "bf_overview_ds", "stitch")},
+        # A4c-ii: fl_base_levels (runtime FL contrast levels) -> the FLState slice. Route-safe: read via
+        # _state.get("fl_base_levels") (default None, through the dynamic key in _levels_for), written via
+        # _state["fl_base_levels"]=; no del/pop. Runtime-only -> excluded from FLState.to_dict (never persisted).
+        **{k: "fl" for k in ("fl_base_levels",)},
         **{k: "segmentation" for k in (
             "labels", "mosaic_cells", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status",
             "nucleus_sel_mask", "nucleus_point_disp", "nucleus_mask_disp")},
