@@ -288,6 +288,33 @@ class RegistrationState:
 
 
 @dataclass
+class GatingState:
+    """Persisted polygon gates drawn on the targeting mosaic: ``region_polys`` (exclude regions) and
+    ``include_polys`` (include regions). Each is a list of polygons, a polygon being a list of ``[x, y]``
+    vertices. The Qt overlay curve items (``_region_polys_item`` / ``_include_polys_item``) are separate
+    ``TargetingWindow`` attributes, NOT part of ``_state`` — only the vertex data is persisted here.
+    """
+    region_polys: list = field(default_factory=list)
+    include_polys: list = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        # Copy the outer list so the persisted dict never aliases the live field; polygons are plain
+        # JSON-ready [x, y]-vertex lists (matches the ad-hoc save, which stored the list directly).
+        return {
+            "region_polys": list(self.region_polys),
+            "include_polys": list(self.include_polys),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "GatingState":
+        d = d or {}
+        return cls(
+            region_polys=list(d.get("region_polys") or []),
+            include_polys=list(d.get("include_polys") or []),
+        )
+
+
+@dataclass
 class AppState(MutableMapping):
     """Aggregate typed application state, exposed as a **mutable mapping** — the roadmap-E11
     dict-view shim.
@@ -314,6 +341,7 @@ class AppState(MutableMapping):
     interaction: InteractionState = field(default_factory=InteractionState)
     flags: RuntimeFlags = field(default_factory=RuntimeFlags)
     registration: RegistrationState = field(default_factory=RegistrationState)
+    gating: GatingState = field(default_factory=GatingState)
     _extra: dict = field(default_factory=dict)
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
@@ -359,6 +387,12 @@ class AppState(MutableMapping):
         # element); `_fit_worst_px` is now set-None-cleared (A2a). The targeting save reads landmarks through
         # the mapping (subscript) and restore writes through it, so routing is transparent to persistence.
         **{k: "registration" for k in ("landmarks", "_fit_worst_px")},
+        # E11 GatingState (2026-07-12, A3): region_polys + include_polys, the PERSISTED polygon gates (each a
+        # list of [x,y]-vertex polygons). Route-safe: read via `_state.get(k) or []`; written via a setdefault-
+        # append (object identity preserved) or a whole-list-set; never key-level del/pop, and no `in`-check on
+        # a live AppState (the targeting_window unit tests use plain-dict `_state` stand-ins). The targeting
+        # save/restore read+write both through the mapping, so routing is transparent to persistence.
+        **{k: "gating" for k in ("region_polys", "include_polys")},
     }
 
     @classmethod

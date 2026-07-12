@@ -360,3 +360,43 @@ def test_appstate_routes_landmarks_and_fit_worst_px_to_registration_and_round_tr
     reloaded.registration = app_state.RegistrationState.from_dict(s.registration.to_dict())
     assert reloaded["landmarks"] == [{"label": "TL", "pixel": [10.0, 20.0], "stage": [1.0, 2.0], "z": None}]
     assert "_fit_worst_px" not in s.registration.to_dict()   # runtime-only: never persisted
+
+
+# --- Slice: GatingState (A3) ------------------------------------------------
+
+def test_gating_defaults():
+    g = app_state.GatingState()
+    assert g.region_polys == [] and g.include_polys == []
+
+
+def test_gating_to_from_dict_roundtrip():
+    g = app_state.GatingState(region_polys=[[[0, 0], [1, 1], [0, 1]]],
+                              include_polys=[[[2, 2], [3, 3], [2, 3]]])
+    d = g.to_dict()
+    assert set(d) == {"region_polys", "include_polys"}
+    back = app_state.GatingState.from_dict(d)
+    assert back.region_polys == [[[0, 0], [1, 1], [0, 1]]]
+    assert back.include_polys == [[[2, 2], [3, 3], [2, 3]]]
+    assert app_state.GatingState.from_dict(None).region_polys == []
+
+
+def test_appstate_has_gating():
+    s = app_state.AppState()
+    assert isinstance(s.gating, app_state.GatingState)
+
+
+def test_appstate_routes_region_and_include_polys_to_gating_and_round_trips():
+    # A3: the two persisted polygon-gate lists route to GatingState. A setdefault-append via the mapping must
+    # land on the slice (not the _extra bag), keep object identity (the app appends polygons in place), and
+    # survive to_dict/from_dict into a FRESH state, readable via the mapping.
+    s = app_state.AppState()
+    s.setdefault("region_polys", []).append([[0, 0], [10, 0], [10, 10]])   # setdefault-append via the mapping
+    s["include_polys"] = [[[2, 2], [3, 2], [3, 3]]]                         # whole-list-set via the mapping
+    assert s.gating.region_polys == [[[0, 0], [10, 0], [10, 10]]]          # reached the typed slice...
+    assert s.gating.include_polys == [[[2, 2], [3, 2], [3, 3]]]
+    assert "region_polys" not in s._extra and "include_polys" not in s._extra   # ...not the _extra bag
+    assert s["region_polys"] is s.gating.region_polys                     # same object -> append persists
+    reloaded = app_state.AppState()
+    reloaded.gating = app_state.GatingState.from_dict(s.gating.to_dict())
+    assert reloaded["region_polys"] == [[[0, 0], [10, 0], [10, 10]]]
+    assert reloaded["include_polys"] == [[[2, 2], [3, 2], [3, 3]]]

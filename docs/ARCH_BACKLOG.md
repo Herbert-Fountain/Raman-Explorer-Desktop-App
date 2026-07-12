@@ -31,7 +31,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       raises. Behavior-preserving — both readers use `.get(...)` + `not r`, so present-None ≡ absent.
 - [x] A2b — New `RegistrationState` (persisted): route `landmarks` (`sanitize_landmarks` to_dict) + the
       runtime `_fit_worst_px` (no to_dict). Distinct-value save→load round-trip guard added + mutation-proven.
-- [ ] A3 — New `GatingState` (persisted): route `region_polys` + `include_polys` (setdefault-append lists →
+- [x] A3 — New `GatingState` (persisted): routed `region_polys` + `include_polys` (setdefault-append lists →
       default_factory; the Qt overlay items are separate self attrs, not in `_state`).
 - [ ] A4 — New `AcquisitionState` — sub-phase: A4a route the runtime members (band_plan, band_results_gen,
       _band_plan_sig, _blank_diag, acquired_points_disp, _cov_args; no to_dict); A4b route the persisted
@@ -92,6 +92,11 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] A3` — new `GatingState` slice; routed `region_polys` + `include_polys` (persisted polygon
+  gates). **Substantive** (new persisted to_dict surface). Route-safe (setdefault-append / whole-list-set, no
+  key-level del/pop; the `"..._polys" not in _state` targeting_window tests use plain-dict stand-ins, so
+  routing doesn't touch them → no test repointing). Round-trip guard mutation-proven RED→GREEN (value went to
+  _extra, slice stayed empty). Fast suite 1016 passed / 11 skipped. Golden deferred (transparent routing).
 - `[INCREMENT] A2b` — new `RegistrationState` slice; routed `landmarks` (persisted, sanitize_landmarks
   to_dict) + `_fit_worst_px` (runtime, no to_dict). **Substantive** (introduces a new persisted serialization
   surface — counts toward the critique cadence). Route-safety verified across 30+ sites (no key-level del/pop;
