@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 
+import landmarks as _lmk
 import layer_display as _ld
 import scale_bar as _sb
 
@@ -266,6 +267,27 @@ class RuntimeFlags:
 
 
 @dataclass
+class RegistrationState:
+    """Landmark registration: the PERSISTED landmark list + the runtime fit-error radius.
+
+    ``landmarks`` is the list of ``{label, pixel|None, stage|None, z|None}`` fiducials, serialised via
+    ``landmarks.sanitize_landmarks`` (same helper the session restore uses). ``_fit_worst_px`` is the
+    worst-case fit residual in pixels (the error-circle radius), recomputed on every landmark fit — it is
+    runtime-only, so it is deliberately absent from ``to_dict`` and can never be persisted.
+    """
+    landmarks: list = field(default_factory=list)
+    _fit_worst_px: object = None      # runtime: error-circle radius, recomputed per fit (never persisted)
+
+    def to_dict(self) -> dict:
+        return {"landmarks": _lmk.sanitize_landmarks(self.landmarks)}
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> "RegistrationState":
+        d = d or {}
+        return cls(landmarks=_lmk.sanitize_landmarks(d.get("landmarks")))
+
+
+@dataclass
 class AppState(MutableMapping):
     """Aggregate typed application state, exposed as a **mutable mapping** — the roadmap-E11
     dict-view shim.
@@ -291,6 +313,7 @@ class AppState(MutableMapping):
     segmentation: SegmentationState = field(default_factory=SegmentationState)
     interaction: InteractionState = field(default_factory=InteractionState)
     flags: RuntimeFlags = field(default_factory=RuntimeFlags)
+    registration: RegistrationState = field(default_factory=RegistrationState)
     _extra: dict = field(default_factory=dict)
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
@@ -330,6 +353,12 @@ class AppState(MutableMapping):
             "_bf_loading", "_bf_load_sig", "_fl_loading", "_fl_load_sig", "_fl_rotating", "_fl_rot_sig",
             "_nuc_seg_running", "_nuc_seg_sig", "_readouts_running", "_saving", "_save_sig", "_restoring",
             "_restore_sig", "_load_dlg", "_update_acq_estimate", "band_click_mode")},
+        # E11 RegistrationState (2026-07-12, A2b): `landmarks` (PERSISTED — sanitize_landmarks to_dict) + the
+        # runtime `_fit_worst_px` (no to_dict). Route-safe: landmarks is subscript-read / appended / element-
+        # mutated / whole-list-set, never key-level del/pop (the only del is `del _state["landmarks"][i]`, an
+        # element); `_fit_worst_px` is now set-None-cleared (A2a). The targeting save reads landmarks through
+        # the mapping (subscript) and restore writes through it, so routing is transparent to persistence.
+        **{k: "registration" for k in ("landmarks", "_fit_worst_px")},
     }
 
     @classmethod

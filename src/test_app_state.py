@@ -197,11 +197,11 @@ def test_appstate_is_a_mutable_mapping_and_truthy():
 
 def test_appstate_extra_key_roundtrip_and_get_default():
     s = app_state.AppState()
-    s["landmarks"] = "LM"                           # a genuine glue/extra key (not routed)
-    assert s["landmarks"] == "LM" and s.get("landmarks") == "LM"
+    s["glue_note"] = "LM"                           # a genuine glue/extra key (not routed)
+    assert s["glue_note"] == "LM" and s.get("glue_note") == "LM"
     assert s.get("missing") is None
     assert s.get("view_rot", 0) == 0               # H7: non-None default honored for an absent key
-    assert "landmarks" in s and "missing" not in s
+    assert "glue_note" in s and "missing" not in s
 
 
 def test_appstate_routes_analysis_keys_to_the_typed_field_both_ways():
@@ -229,9 +229,9 @@ def test_appstate_invalidate_visible_through_the_mapping():
 def test_appstate_setdefault_returns_the_live_object():
     s = app_state.AppState()
     # H4/H5: extra-key mutable default — chained append must persist to the same object
-    lst = s.setdefault("landmarks", [])
+    lst = s.setdefault("glue_note", [])
     lst.append({"label": "x"})
-    assert s["landmarks"] == [{"label": "x"}]
+    assert s["glue_note"] == [{"label": "x"}]
     # routed list (ask_results) — setdefault returns the SAME list; appends land on analysis
     got = s.setdefault("ask_results", [])
     got.append({"q": 1})
@@ -264,9 +264,9 @@ def test_appstate_is_usable_by_displaystate_from_dict():
 
 def test_appstate_routed_key_cannot_be_deleted_but_extra_can():
     s = app_state.AppState()
-    s["landmarks"] = "LM"                # a genuine extra key -> deletable
-    del s["landmarks"]
-    assert "landmarks" not in s
+    s["glue_note"] = "LM"                # a genuine extra key -> deletable
+    del s["glue_note"]
+    assert "glue_note" not in s
     try:
         del s["band_field"]              # routed key delete is a programmer error (no such site)
     except KeyError:
@@ -315,3 +315,48 @@ def test_appstate_mosaic_cells_in_place_mutation_persists():
     cells.append({"id": 1})
     assert s["mosaic_cells"] == [{"id": 1}]
     assert s["mosaic_cells"] is s.segmentation.mosaic_cells   # same object, both views
+
+
+# --- Slice: RegistrationState (A2b) -----------------------------------------
+
+def test_registration_defaults():
+    r = app_state.RegistrationState()
+    assert r.landmarks == []
+    assert r._fit_worst_px is None
+
+
+def test_registration_to_from_dict_persists_only_landmarks():
+    r = app_state.RegistrationState(
+        landmarks=[{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.5}])
+    r._fit_worst_px = 9.9                                 # runtime — must not be serialized
+    d = r.to_dict()
+    assert set(d) == {"landmarks"}                        # _fit_worst_px never in the persisted dict
+    assert d["landmarks"] == [{"label": "A", "pixel": [1.0, 2.0], "stage": [10.0, 20.0], "z": 5.5}]
+    back = app_state.RegistrationState.from_dict(d)
+    assert back.landmarks == d["landmarks"]
+    assert back._fit_worst_px is None                     # runtime field is not restored
+    assert app_state.RegistrationState.from_dict(None).landmarks == []
+
+
+def test_appstate_has_registration():
+    s = app_state.AppState()
+    assert isinstance(s.registration, app_state.RegistrationState)
+
+
+def test_appstate_routes_landmarks_and_fit_worst_px_to_registration_and_round_trips():
+    # A2b: landmarks (PERSISTED) + _fit_worst_px (runtime) route to RegistrationState. A value written
+    # through the mapping must land on the slice (not the _extra bag), keep object identity (landmarks is
+    # appended in place across the app), and — for landmarks — survive to_dict/from_dict into a fresh state.
+    # The runtime _fit_worst_px must NEVER appear in the persisted dict.
+    s = app_state.AppState()
+    s["landmarks"].append({"label": "TL", "pixel": [10, 20], "stage": [1, 2], "z": None})  # in-place append
+    s["_fit_worst_px"] = 3.5                              # runtime, distinct from the None default
+    assert s.registration.landmarks[0]["label"] == "TL"  # reached the typed slice...
+    assert s.registration._fit_worst_px == 3.5
+    assert "landmarks" not in s._extra and "_fit_worst_px" not in s._extra   # ...not the _extra bag
+    assert s["landmarks"] is s.registration.landmarks     # same object -> the in-place append persists
+    # persisted slice round-trips into a FRESH state; landmarks survives (sanitized), readable via the mapping
+    reloaded = app_state.AppState()
+    reloaded.registration = app_state.RegistrationState.from_dict(s.registration.to_dict())
+    assert reloaded["landmarks"] == [{"label": "TL", "pixel": [10.0, 20.0], "stage": [1.0, 2.0], "z": None}]
+    assert "_fit_worst_px" not in s.registration.to_dict()   # runtime-only: never persisted
