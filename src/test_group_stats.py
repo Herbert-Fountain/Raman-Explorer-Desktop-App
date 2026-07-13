@@ -190,6 +190,54 @@ def test_effect_size_is_nan_where_pooled_sd_is_zero():
     assert np.isfinite(r.effect_size[1])       # real dispersion → finite Cohen's d
 
 
+# ---- bootstrap 95% CI on delta (D3c) ----
+
+def test_bootstrap_ci_excludes_zero_when_separated_spans_zero_when_null():
+    rng = np.random.default_rng(3)
+    spec = rng.normal(0, 1.0, size=(120, 3))
+    spec[60:, 1] += 3.0                                    # band 1 truly shifted; 0 and 2 null
+    mask_b = np.array([False] * 60 + [True] * 60)
+    r = gs.permutation_test(spec, mask_b, n_perm=200, seed=0, n_boot=2000)
+    assert r.n_boot == 2000 and r.ci_lo.shape == (3,) and r.ci_hi.shape == (3,)
+    assert r.ci_lo[1] > 0.0                                # separated band: CI excludes 0
+    assert r.ci_lo[0] < 0.0 < r.ci_hi[0]                   # null band: CI spans 0
+    assert r.ci_lo[1] <= r.delta[1] <= r.ci_hi[1]          # the point estimate lies inside its CI
+    assert np.all(r.ci_lo <= r.ci_hi)
+
+
+def test_bootstrap_ci_is_seeded_reproducible():
+    spec, mask_b = _planted(shift=6.0)
+    a = gs.permutation_test(spec, mask_b, n_perm=200, seed=7, n_boot=1000)
+    b = gs.permutation_test(spec, mask_b, n_perm=200, seed=7, n_boot=1000)
+    assert np.array_equal(a.ci_lo, b.ci_lo) and np.array_equal(a.ci_hi, b.ci_hi)
+
+
+def test_bootstrap_ci_is_opt_in_and_does_not_perturb_the_permutation_output():
+    # n_boot defaults to 0 -> no CI computed. And turning the CI ON must not change ANY of the
+    # permutation outputs (the bootstrap uses an independent generator), only add ci_lo/ci_hi.
+    spec, mask_b = _planted(shift=8.0)
+    off = gs.permutation_test(spec, mask_b, n_perm=1500, seed=0)              # default n_boot=0
+    on = gs.permutation_test(spec, mask_b, n_perm=1500, seed=0, n_boot=1000)
+    assert off.ci_lo is None and off.ci_hi is None and off.n_boot == 0
+    assert on.ci_lo is not None and on.n_boot == 1000
+    for f in ("delta", "p_raw", "fwer_threshold", "fwer_sig", "fdr_sig", "effect_size"):
+        a, b = getattr(off, f), getattr(on, f)
+        assert (a == b) if np.isscalar(a) else np.array_equal(a, b), f
+
+
+def test_paired_bootstrap_ci():
+    rng = np.random.default_rng(8)
+    deltas = rng.normal(0.0, 1.0, size=(40, 3))
+    deltas[:, 2] += 1.5                                    # band 2 truly positive
+    r = gs.paired_permutation_test(deltas, n_perm=200, seed=0, n_boot=2000)
+    assert r.n_boot == 2000 and r.ci_lo.shape == (3,)
+    assert r.ci_lo[2] > 0.0                                # separated band excludes 0
+    assert r.ci_lo[0] < 0.0 < r.ci_hi[0]                   # null band spans 0
+    # opt-in for the paired test too
+    r0 = gs.paired_permutation_test(deltas, n_perm=200, seed=0)
+    assert r0.ci_lo is None and r0.n_boot == 0
+
+
 # ---- paired_permutation_test (nuclear vs cytoplasm, Phase 2) ----
 def test_paired_permutation_detects_planted_signal():
     rng = np.random.default_rng(0)

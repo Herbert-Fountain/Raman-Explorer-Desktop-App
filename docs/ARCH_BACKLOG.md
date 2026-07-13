@@ -357,9 +357,15 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         two-group path unaffected. 5 tests (helper vs scipy; ±1/0/all-zero directions; matches an
         independent formula; additivity+determinism) — replaced the now-obsolete D3a "paired stays None"
         guard. Dated RESEARCH_NOTEBOOK entry. Golden deferred (non-GUI compute). Suite green.
-  - [ ] D3c — bootstrap CI on the effect size (or on delta) from the same resampling, SEEDED (reproducible;
-        seed at the call site per the PCA-reproducibility convention). New PermResult fields (e.g. ci_lo/ci_hi),
-        additive. Test: well-separated groups → CI excludes 0; identical groups → CI spans 0.
+  - [x] D3c — bootstrap 95% CI on `delta` (the review's literal ask), OPT-IN via a new `n_boot` arg on both
+        tests (default 0 = skip → existing panel callers unaffected, byte-identical + no added cost). New
+        PermResult fields `ci_lo`/`ci_hi` (n_wn) + `n_boot`, defaulted None/0. Two-group = STRATIFIED resample
+        (within-group, sizes preserved); paired = row resample; percentile [2.5, 97.5]. CRITICAL: the bootstrap
+        uses its OWN `default_rng(seed)` (separate object) so the permutation `rng` stream is byte-unchanged →
+        MUTATION-PROVEN that with n_boot=2000 ALL pre-existing fields (delta/p_raw/fwer_threshold/fwer_sig/
+        fdr_sig/effect_size) are byte-identical vs HEAD, both tests. 4 tests (separated→CI excludes 0 /
+        null→spans 0; seeded-reproducible; opt-in off-by-default + on doesn't perturb the permutation output;
+        paired CI). Dated RESEARCH_NOTEBOOK entry. Golden deferred (non-GUI compute). Suite green.
   - [ ] D3d — SURFACE effect size + CI in the panels' saved provenance dicts (group_stats_panel / ask_panel
         build these field-by-field → ADD keys = additive) + the headline. **CAUTION: re-ranking "largest
         change" by standardized effect (vs raw |delta|) CHANGES the displayed/saved highlight selection → that
@@ -396,6 +402,21 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D3c` — added an OPT-IN bootstrap 95% CI on `delta` to both `group_stats` tests (the review's
+  literal "bootstrap 95% CI on delta"). New `n_boot` arg (default 0 → CI skipped, so the panels' existing
+  calls are byte-identical AND pay zero extra cost); when n_boot>0 the result carries `ci_lo`/`ci_hi` (n_wn)
+  + `n_boot` (new defaulted PermResult fields). Two-group = STRATIFIED bootstrap (each group resampled with
+  replacement, sizes preserved, recompute mean_B-mean_A); paired = resample cells (rows); bounds = the 2.5/
+  97.5 percentiles per wavenumber. **CRITICAL additivity design:** the bootstrap draws from its OWN
+  `np.random.default_rng(seed)` — a separate generator object from the permutation `rng` — so it consumes NO
+  draws from the permutation stream; MUTATION-PROVEN that with n_boot=2000 EVERY pre-existing field
+  (delta/p_raw/fwer_threshold/fwer_sig/fdr_sig/effect_size) is byte-identical vs HEAD for BOTH tests → NOT
+  gated (no published number / provenance hash changes; the panels serialize field-by-field). 4 new tests
+  (separated band → CI excludes 0 / null → spans 0; seeded-reproducible; opt-in off by default + turning it
+  on does not perturb the permutation output; paired CI). Dated RESEARCH_NOTEBOOK entry (2026-07-13). Full
+  suite 1062 passed / 11 skipped (+4). Golden deferred (non-GUI compute). **SUBSTANTIVE** (stats-layer
+  addition, additivity-verified) → iters_since_critique now 5, iters_since_retro now 8. Next mode is RETRO
+  (iters_since_retro hit 8); then D3d (surface) → after which the DS-lens CRITIQUE fires (counter hits 6).
 - `[INCREMENT] D3b` — added the PAIRED effect size: matched-pairs rank-biserial correlation per wavenumber
   for `group_stats.paired_permutation_test` (nuclear-vs-cytoplasm). Two pure-numpy helpers keep group_stats
   scipy-free: `_avg_rank` (average ranks, ties→mean — verified EQUAL to `scipy.stats.rankdata('average')`)

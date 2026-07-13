@@ -13,6 +13,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-13 — Bootstrap 95% confidence interval on the group difference (delta), both tests
+
+**Motivation.** Completes the effect-size work (previous two entries) with the interval the review explicitly
+asked for: "a bootstrap 95% CI on delta from the same resampling." The point estimate `delta` and a p-value
+say a band differs and by how much on average, but not how precisely that average is pinned down; a CI turns
+each band's difference into an interval a reader can judge. Tracked as D3c.
+
+**What was implemented.** Both `group_stats.permutation_test` and `paired_permutation_test` gained an
+**opt-in** `n_boot` argument. When `n_boot > 0`, a percentile bootstrap CI on `delta` is attached to the
+result as `ci_lo` / `ci_hi` (each shape `(n_wn,)`), with `n_boot` recorded; when `n_boot == 0` (the default)
+nothing is computed and the fields stay `None`. The two-group CI is a **stratified** bootstrap — each group
+is resampled with replacement independently, preserving n_a and n_b — recomputing `mean_B − mean_A` per
+resample; the paired CI resamples the cells (rows) with replacement and recomputes the mean difference. The
+CI bounds are the 2.5th and 97.5th percentiles of the resampled statistic per wavenumber.
+
+**Methodological decisions (quantitative).**
+- **The CI is on `delta`, not the standardized effect size.** This matches the review's wording, keeps a
+  single consistent quantity across both tests, and avoids the boundary behaviour a bootstrap of a bounded
+  statistic (rank-biserial) or a ratio (Cohen's d) can show. The standardized magnitudes remain available in
+  `effect_size` from the earlier steps.
+- **Opt-in (`n_boot = 0` default) — no silent cost or change to existing callers.** The panels call the
+  tests without `n_boot`, so they are completely unaffected: byte-identical output and no added computation.
+  Only a caller that explicitly asks for the CI pays for it. This also keeps the (separately-noted)
+  GUI-thread-responsiveness question out of scope for this step — surfacing the CI in the panels is D3d.
+- **Independent RNG — the permutation null is untouched.** The bootstrap draws from its own
+  `numpy.random.default_rng(seed)` generator, a separate object from the one driving the permutation
+  relabelling. Seeding it with the same `seed` makes the CI reproducible without consuming any draws from
+  the permutation generator, so `delta`, `p_raw`, the FWER threshold and masks, the FDR mask, and the
+  effect size are all bit-for-bit unchanged when the CI is enabled (verified — see below). Permutation and
+  bootstrap are genuinely different resampling schemes (relabel-without-replacement vs resample-with-
+  replacement), so they are computed independently rather than sharing draws.
+- **Percentile method, B configurable.** A basic percentile interval (not BCa) is used, matching the
+  bootstrap CIs already reported by the ML experiments; `n_boot` (suggested 2000) is the caller's knob.
+
+**Verification.** New unit tests in `src/test_group_stats.py`: a well-separated band yields a CI that
+excludes 0 while a null band's CI spans 0 (both tests); the point estimate lies within its CI and
+`ci_lo <= ci_hi`; the CI is seeded-reproducible (same seed → identical bounds); and turning the CI on does
+not change any permutation output (`delta` / `p_raw` / FWER / FDR / `effect_size` identical between
+`n_boot=0` and `n_boot>0` at the same seed). Additionally the working functions were compared field-by-field
+against the pre-change code with the bootstrap enabled — every pre-existing field was byte-identical for
+both tests, confirming the independent-generator design. Full fast suite green.
+
+---
+
 ## 2026-07-13 — Paired effect size: matched-pairs rank-biserial correlation for the nuclear-vs-cytoplasm test
 
 **Motivation.** The companion to the two-group Cohen's d (previous entry) for the *paired* within-cell test

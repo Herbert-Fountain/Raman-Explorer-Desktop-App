@@ -45,10 +45,14 @@ class PermResult:
     effect_size: np.ndarray | None = None   # (n_wn,) standardized per-wn effect size — ADDITIVE reporting,
                                              # NOT used for significance. None until computed.
     effect_kind: str = ""                    # "cohens_d" (two-group) | "rank_biserial" (paired) | ""
+    ci_lo: np.ndarray | None = None          # (n_wn,) lower bound of the bootstrap 95% CI on delta (None if
+    ci_hi: np.ndarray | None = None          # not computed — the CI is opt-in via n_boot>0)
+    n_boot: int = 0                          # bootstrap resamples used for the CI (0 = CI not computed)
 
 
 def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
-              n_a, n_b, *, effect_size=None, effect_kind="") -> PermResult:
+              n_a, n_b, *, effect_size=None, effect_kind="",
+              ci_lo=None, ci_hi=None, n_boot=0) -> PermResult:
     """Assemble a PermResult from the accumulated permutation statistics.
 
     obs : (n_wn,) signed observed statistic. count_ge : per-wn #{|perm| >= |obs|}.
@@ -57,8 +61,10 @@ def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
     permutation_test and paired_permutation_test.
 
     ``effect_size`` / ``effect_kind`` are a pass-through of the standardized
-    per-wavenumber effect size (computed by the caller, where the group data is in
-    scope); they are ADDITIVE reporting and do not enter any correction."""
+    per-wavenumber effect size, and ``ci_lo`` / ``ci_hi`` / ``n_boot`` a pass-through
+    of the optional bootstrap CI on ``delta`` (both computed by the caller, where the
+    group data is in scope); all are ADDITIVE reporting and do not enter any
+    correction."""
     n_wn = int(obs.size)
     abs_obs = np.abs(obs)
     p_raw = (count_ge + 1.0) / (n_perm + 1.0)
@@ -80,11 +86,46 @@ def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
                       alpha=float(alpha),
                       effect_size=(None if effect_size is None
                                    else np.asarray(effect_size, dtype=float)),
-                      effect_kind=str(effect_kind))
+                      effect_kind=str(effect_kind),
+                      ci_lo=(None if ci_lo is None else np.asarray(ci_lo, dtype=float)),
+                      ci_hi=(None if ci_hi is None else np.asarray(ci_hi, dtype=float)),
+                      n_boot=int(n_boot))
+
+
+def _percentile_ci(boot, level=0.95):
+    """Two-sided percentile CI bounds (per column) at coverage ``level`` from a
+    ``(n_boot, n_wn)`` bootstrap-statistic array."""
+    lo_pct = (1.0 - level) / 2.0 * 100.0
+    hi_pct = (1.0 + level) / 2.0 * 100.0
+    return np.percentile(boot, lo_pct, axis=0), np.percentile(boot, hi_pct, axis=0)
+
+
+def _bootstrap_delta_ci(spectra, mask_b, n_boot, rng, level=0.95):
+    """Percentile bootstrap CI for the two-group ``delta = mean_B - mean_A`` per wavenumber. STRATIFIED:
+    each group is resampled WITH replacement independently, so the group sizes n_a / n_b are preserved.
+    ``rng`` is an INDEPENDENT generator (separate object from the permutation rng), so the permutation
+    null is byte-unchanged."""
+    a = spectra[~mask_b]
+    b = spectra[mask_b]
+    na, nb, n_wn = a.shape[0], b.shape[0], spectra.shape[1]
+    boot = np.empty((int(n_boot), n_wn))
+    for i in range(int(n_boot)):
+        boot[i] = b[rng.integers(0, nb, size=nb)].mean(0) - a[rng.integers(0, na, size=na)].mean(0)
+    return _percentile_ci(boot, level)
+
+
+def _bootstrap_paired_ci(deltas, n_boot, rng, level=0.95):
+    """Percentile bootstrap CI for the paired mean difference per wavenumber — resample the cells (rows)
+    WITH replacement. ``rng`` is independent of the permutation rng (byte-unchanged null)."""
+    n_cells, n_wn = deltas.shape
+    boot = np.empty((int(n_boot), n_wn))
+    for i in range(int(n_boot)):
+        boot[i] = deltas[rng.integers(0, n_cells, size=n_cells)].mean(0)
+    return _percentile_ci(boot, level)
 
 
 def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
-                     seed: int = 0) -> PermResult:
+                     seed: int = 0, n_boot: int = 0) -> PermResult:
     """Two-tailed permutation test per wavenumber.
 
     ``spectra`` is ``(n_cells, n_wn)`` PREPROCESSED per-cell spectra; ``mask_b`` is a
@@ -94,7 +135,11 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
     The result also carries a standardized per-wavenumber effect size
     (``effect_kind="cohens_d"``, ``effect_size = delta / pooled within-group SD``) so
     a significant band can be read for MAGNITUDE, not just detectability. It is purely
-    additive — not used in any correction, so the p-values are unchanged by it."""
+    additive — not used in any correction, so the p-values are unchanged by it.
+
+    Pass ``n_boot > 0`` (e.g. 2000) to also attach a bootstrap 95% CI on ``delta``
+    (``ci_lo`` / ``ci_hi``), stratified-resampled with an INDEPENDENT generator so the
+    permutation null is unchanged; ``n_boot = 0`` (default) skips it entirely."""
     spectra = np.asarray(spectra, dtype=float)
     mask_b = np.asarray(mask_b, dtype=bool).reshape(-1)
     if spectra.ndim != 2 or spectra.shape[0] != mask_b.shape[0]:
@@ -143,9 +188,18 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
         ds = np.sort(d)
         null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
 
+    # Optional bootstrap 95% CI on delta (opt-in: n_boot=0 skips it, so existing callers pay no cost and get
+    # byte-identical output). Uses its OWN generator — an independent object seeded with the same `seed`, so
+    # it is reproducible AND does not consume from the permutation `rng` above (the null stays byte-identical).
+    ci_lo = ci_hi = None
+    if n_boot and n_boot > 0:
+        ci_lo, ci_hi = _bootstrap_delta_ci(spectra, mask_b, n_boot,
+                                           np.random.default_rng(seed))
+
     return _finalize(obs, count_ge, null_max, null_exceed, thr,
                      n_perm, alpha, n_a, n_b,
-                     effect_size=effect_size, effect_kind="cohens_d")
+                     effect_size=effect_size, effect_kind="cohens_d",
+                     ci_lo=ci_lo, ci_hi=ci_hi, n_boot=(n_boot or 0))
 
 
 def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
@@ -230,7 +284,7 @@ def _rank_biserial(deltas):
 
 
 def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
-                            seed: int = 0) -> PermResult:
+                            seed: int = 0, n_boot: int = 0) -> PermResult:
     """Within-cell paired (one-sample) sign-flip permutation test per wavenumber.
 
     ``deltas`` is ``(n_cells, n_wn)`` per-cell (nuclear − cytoplasm) mean-spectra
@@ -245,7 +299,11 @@ def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
     (``effect_kind="rank_biserial"``) — the matched-pairs rank-biserial correlation,
     a bounded [-1, +1] nonparametric magnitude matching this sign-flip test. It is
     purely additive: computed from ``deltas`` alone, not used in any correction, so
-    the p-values are unchanged by it."""
+    the p-values are unchanged by it.
+
+    Pass ``n_boot > 0`` to also attach a bootstrap 95% CI on the paired mean
+    difference (``ci_lo`` / ``ci_hi``), resampled with an INDEPENDENT generator;
+    ``n_boot = 0`` (default) skips it."""
     deltas = np.asarray(deltas, dtype=float)
     if deltas.ndim != 2:
         raise ValueError("deltas must be (n_cells, n_wn)")
@@ -281,6 +339,13 @@ def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
         ds = np.sort(d)
         null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
 
+    # Optional bootstrap 95% CI on the paired mean difference (opt-in; independent generator — see
+    # permutation_test). n_boot=0 skips it, keeping existing callers byte-identical and cost-free.
+    ci_lo = ci_hi = None
+    if n_boot and n_boot > 0:
+        ci_lo, ci_hi = _bootstrap_paired_ci(deltas, n_boot, np.random.default_rng(seed))
+
     return _finalize(obs, count_ge, null_max, null_exceed, thr,
                      n_perm, alpha, n_a=n_cells, n_b=n_cells,
-                     effect_size=effect_size, effect_kind="rank_biserial")
+                     effect_size=effect_size, effect_kind="rank_biserial",
+                     ci_lo=ci_lo, ci_hi=ci_hi, n_boot=(n_boot or 0))
