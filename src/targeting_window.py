@@ -804,123 +804,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         left_layout.addWidget(grp1)
 
-        # ---- Display: brightness / contrast (non-destructive view controls) --
-        from qtpy.QtWidgets import QSlider as _QSlider, QComboBox as _QCombo
-        from qtpy.QtCore import Qt as _QtBC
-
-        # Colorized fluorescence LUTs: dark → transparent (BF shows through),
-        # bright → the chosen colour. Default blue (Hoechst is usually blue).
-        # (_FL_COLORS lifted to module scope — a pure constant.)
-
-        grp_bc = QGroupBox("Display")
-        grp_bc_layout = QVBoxLayout(grp_bc)
-
-        # Layer visibility toggles: Bright Field / Fluorescence (both on = overlay).
-        tgl_bf = QPushButton("Bright Field"); tgl_bf.setCheckable(True)
-        self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method
-        tgl_bf.setChecked(True)
-        tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
-        self._tgl_fl = tgl_fl   # Phase-B: read by the _save_session method
-        tgl_fl.setEnabled(False)
-        grp_bc_layout.addWidget(self._hrow(tgl_bf, tgl_fl))
-
-        # View mirroring — orientation aid ONLY. The Keyence images the slide from
-        # below (inverted objective) while the Raman images it from above, so the
-        # BF/FL view is mirrored vs what you see driving the Raman stage. These
-        # buttons flip the pyqtgraph VIEW axes (not the pixel data), mirroring the
-        # BF + FL + every overlay (cells, landmarks, hull, laser) together. Clicks
-        # still map to the true image pixel, so recorded landmarks and exported
-        # stage coordinates are unchanged. (The plot's baseline is invertY=True so
-        # the image origin sits top-left; a vertical flip toggles that.)
-        btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
-        self._btn_flip_h = btn_flip_h   # Phase-B: read by the _restore_display method
-        btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
-                              "objective. Display only — does not change recorded "
-                              "coordinates.")
-        btn_flip_v = QPushButton("⇅ Flip V"); btn_flip_v.setCheckable(True)
-        self._btn_flip_v = btn_flip_v   # Phase-B: read by the _restore_display method
-        btn_flip_v.setToolTip("Flip the view top–bottom to match the Raman "
-                              "objective. Display only — does not change recorded "
-                              "coordinates.")
-
-        btn_flip_h.toggled.connect(self._on_flip_h)
-        btn_flip_v.toggled.connect(self._on_flip_v)
-        grp_bc_layout.addWidget(self._hrow(btn_flip_h, btn_flip_v))
-
-        # Rotate the view in 90° steps (also display-only). Unlike the flips (which
-        # are ViewBox axis inversions), this rotates the pyqtgraph VIEWPORT, which
-        # pyqtgraph resets on every resize — so the current rotation is re-applied
-        # one event-loop turn after each resize. mapSceneToView is unaffected by
-        # the viewport rotation, so clicks still resolve to the true image pixel.
-        from qtpy.QtWidgets import QGraphicsView as _QGV
-        try:
-            plot.setTransformationAnchor(_QGV.ViewportAnchor.AnchorViewCenter)
-        except Exception:
-            _logger.debug("setting viewport rotation anchor failed", exc_info=True)
-
-        btn_rotate = QPushButton("⟳ Rotate 90°")
-        btn_rotate.setToolTip("Rotate the view 90° to match the Raman camera. "
-                              "Display only — does not change recorded coordinates.")
-        btn_rotate.clicked.connect(self._on_rotate)
-        grp_bc_layout.addWidget(btn_rotate)
-        # pyqtgraph resets the viewport transform on resize → re-apply after.
-        plot.getViewBox().sigResized.connect(
-            lambda *a: QTimer.singleShot(0, self._apply_view_rot))
-        # Re-apply the WHOLE view orientation (flips + rotation) when the Targeting
-        # Setup panel is re-shown (e.g. returning from Explore). The central-widget
-        # swap resets the viewport rotation and sigResized doesn't reliably re-fire,
-        # so the BF would otherwise come back mis-rotated. The switch handler calls
-        # this (deferred) after re-adding the panel.
-        _targeting_shared["reapply_orient"] = lambda: (self._apply_view_flip(),
-                                                       self._apply_view_rot())
-
-        # FL colour + overlay opacity (meaningful once an FL image is loaded).
-        fl_color_combo = _QCombo()
-        self._fl_color_combo = fl_color_combo   # Phase-B: read by the _save_session method
-        for _cn in _FL_COLORS:
-            fl_color_combo.addItem(_cn)
-        sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
-        self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
-        sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
-        grp_bc_layout.addWidget(self._hrow(QLabel("FL colour"), fl_color_combo))
-        grp_bc_layout.addWidget(QLabel("FL opacity"))
-        grp_bc_layout.addWidget(sld_fl_opacity)
-
-        # Brightness / contrast, applied to whichever image is selected here. Each
-        # image keeps its own values (stored in _bc_vals, persisted per session).
-        bc_target_combo = _QCombo()
-        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
-        bc_target_combo.addItem("Bright Field", "bf")
-        bc_target_combo.addItem("Fluorescence", "fl")
-        grp_bc_layout.addWidget(self._hrow(QLabel("Adjusting"), bc_target_combo))
-        sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
-        self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
-        sld_bright.setRange(-100, 100); sld_bright.setValue(0)
-        sld_contrast = _QSlider(_QtBC.Orientation.Horizontal)
-        self._sld_contrast = sld_contrast   # Phase-B: read by the display-restore methods
-        sld_contrast.setRange(-100, 100); sld_contrast.setValue(0)
-        grp_bc_layout.addWidget(QLabel("Brightness"))
-        grp_bc_layout.addWidget(sld_bright)
-        grp_bc_layout.addWidget(QLabel("Contrast"))
-        grp_bc_layout.addWidget(sld_contrast)
-        _btn_bc_reset = QPushButton("Reset")
-        grp_bc_layout.addWidget(_btn_bc_reset)
-        left_layout.addWidget(grp_bc)
-
-        # Per-image brightness/contrast slider values (persisted per session).
-        _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
-        self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
-
-        sld_bright.valueChanged.connect(self._on_bc_slider)
-        sld_contrast.valueChanged.connect(self._on_bc_slider)
-        bc_target_combo.currentIndexChanged.connect(self._on_bc_target_changed)
-        _btn_bc_reset.clicked.connect(self._reset_bc)
-        tgl_bf.toggled.connect(self._on_toggle_layers)
-        tgl_fl.toggled.connect(self._on_toggle_layers)
-        fl_color_combo.currentTextChanged.connect(self._on_fl_color)
-        sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
-        _fl_item.setLookupTable(self._fl_lut("blue"))
-        _fl_item.setOpacity(0.70)
+        self._build_display_brightness_contrast(_targeting_shared, _fl_item, left_layout, plot)
 
         # ---- Section 2: Calibration landmarks ------------------------------
         # A landmark table (pixel ↔ WITec stage µm). Every complete landmark
@@ -1638,6 +1522,130 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+    def _build_display_brightness_contrast(self, _targeting_shared, _fl_item, left_layout, plot):
+        """Build the Display brightness/contrast view controls (per-layer BC sliders, FL colour/opacity,
+        flatfield). Extracted VERBATIM from open() (Track B / B1.3); shared open()-locals are threaded as
+        SAME-NAMED params and open()'s main()-capture Qt classes are imported in-method."""
+        from qtpy.QtCore import QTimer
+        from qtpy.QtWidgets import QGroupBox, QLabel, QPushButton, QVBoxLayout
+        # ---- Display: brightness / contrast (non-destructive view controls) --
+        from qtpy.QtWidgets import QSlider as _QSlider, QComboBox as _QCombo
+        from qtpy.QtCore import Qt as _QtBC
+
+        # Colorized fluorescence LUTs: dark → transparent (BF shows through),
+        # bright → the chosen colour. Default blue (Hoechst is usually blue).
+        # (_FL_COLORS lifted to module scope — a pure constant.)
+
+        grp_bc = QGroupBox("Display")
+        grp_bc_layout = QVBoxLayout(grp_bc)
+
+        # Layer visibility toggles: Bright Field / Fluorescence (both on = overlay).
+        tgl_bf = QPushButton("Bright Field"); tgl_bf.setCheckable(True)
+        self._tgl_bf = tgl_bf   # Phase-B: read by the _save_session method
+        tgl_bf.setChecked(True)
+        tgl_fl = QPushButton("Fluorescence 1"); tgl_fl.setCheckable(True)
+        self._tgl_fl = tgl_fl   # Phase-B: read by the _save_session method
+        tgl_fl.setEnabled(False)
+        grp_bc_layout.addWidget(self._hrow(tgl_bf, tgl_fl))
+
+        # View mirroring — orientation aid ONLY. The Keyence images the slide from
+        # below (inverted objective) while the Raman images it from above, so the
+        # BF/FL view is mirrored vs what you see driving the Raman stage. These
+        # buttons flip the pyqtgraph VIEW axes (not the pixel data), mirroring the
+        # BF + FL + every overlay (cells, landmarks, hull, laser) together. Clicks
+        # still map to the true image pixel, so recorded landmarks and exported
+        # stage coordinates are unchanged. (The plot's baseline is invertY=True so
+        # the image origin sits top-left; a vertical flip toggles that.)
+        btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
+        self._btn_flip_h = btn_flip_h   # Phase-B: read by the _restore_display method
+        btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
+                              "objective. Display only — does not change recorded "
+                              "coordinates.")
+        btn_flip_v = QPushButton("⇅ Flip V"); btn_flip_v.setCheckable(True)
+        self._btn_flip_v = btn_flip_v   # Phase-B: read by the _restore_display method
+        btn_flip_v.setToolTip("Flip the view top–bottom to match the Raman "
+                              "objective. Display only — does not change recorded "
+                              "coordinates.")
+
+        btn_flip_h.toggled.connect(self._on_flip_h)
+        btn_flip_v.toggled.connect(self._on_flip_v)
+        grp_bc_layout.addWidget(self._hrow(btn_flip_h, btn_flip_v))
+
+        # Rotate the view in 90° steps (also display-only). Unlike the flips (which
+        # are ViewBox axis inversions), this rotates the pyqtgraph VIEWPORT, which
+        # pyqtgraph resets on every resize — so the current rotation is re-applied
+        # one event-loop turn after each resize. mapSceneToView is unaffected by
+        # the viewport rotation, so clicks still resolve to the true image pixel.
+        from qtpy.QtWidgets import QGraphicsView as _QGV
+        try:
+            plot.setTransformationAnchor(_QGV.ViewportAnchor.AnchorViewCenter)
+        except Exception:
+            _logger.debug("setting viewport rotation anchor failed", exc_info=True)
+
+        btn_rotate = QPushButton("⟳ Rotate 90°")
+        btn_rotate.setToolTip("Rotate the view 90° to match the Raman camera. "
+                              "Display only — does not change recorded coordinates.")
+        btn_rotate.clicked.connect(self._on_rotate)
+        grp_bc_layout.addWidget(btn_rotate)
+        # pyqtgraph resets the viewport transform on resize → re-apply after.
+        plot.getViewBox().sigResized.connect(
+            lambda *a: QTimer.singleShot(0, self._apply_view_rot))
+        # Re-apply the WHOLE view orientation (flips + rotation) when the Targeting
+        # Setup panel is re-shown (e.g. returning from Explore). The central-widget
+        # swap resets the viewport rotation and sigResized doesn't reliably re-fire,
+        # so the BF would otherwise come back mis-rotated. The switch handler calls
+        # this (deferred) after re-adding the panel.
+        _targeting_shared["reapply_orient"] = lambda: (self._apply_view_flip(),
+                                                       self._apply_view_rot())
+
+        # FL colour + overlay opacity (meaningful once an FL image is loaded).
+        fl_color_combo = _QCombo()
+        self._fl_color_combo = fl_color_combo   # Phase-B: read by the _save_session method
+        for _cn in _FL_COLORS:
+            fl_color_combo.addItem(_cn)
+        sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
+        sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
+        grp_bc_layout.addWidget(self._hrow(QLabel("FL colour"), fl_color_combo))
+        grp_bc_layout.addWidget(QLabel("FL opacity"))
+        grp_bc_layout.addWidget(sld_fl_opacity)
+
+        # Brightness / contrast, applied to whichever image is selected here. Each
+        # image keeps its own values (stored in _bc_vals, persisted per session).
+        bc_target_combo = _QCombo()
+        self._bc_target_combo = bc_target_combo   # Phase-B: read by the display-restore methods
+        bc_target_combo.addItem("Bright Field", "bf")
+        bc_target_combo.addItem("Fluorescence", "fl")
+        grp_bc_layout.addWidget(self._hrow(QLabel("Adjusting"), bc_target_combo))
+        sld_bright = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_bright = sld_bright   # Phase-B: read by the display-restore methods
+        sld_bright.setRange(-100, 100); sld_bright.setValue(0)
+        sld_contrast = _QSlider(_QtBC.Orientation.Horizontal)
+        self._sld_contrast = sld_contrast   # Phase-B: read by the display-restore methods
+        sld_contrast.setRange(-100, 100); sld_contrast.setValue(0)
+        grp_bc_layout.addWidget(QLabel("Brightness"))
+        grp_bc_layout.addWidget(sld_bright)
+        grp_bc_layout.addWidget(QLabel("Contrast"))
+        grp_bc_layout.addWidget(sld_contrast)
+        _btn_bc_reset = QPushButton("Reset")
+        grp_bc_layout.addWidget(_btn_bc_reset)
+        left_layout.addWidget(grp_bc)
+
+        # Per-image brightness/contrast slider values (persisted per session).
+        _bc_vals = {"bf": [0, 0], "fl": [0, 0]}
+        self._bc_vals = _bc_vals   # Phase-B: the SAME dict the slider callbacks mutate in place (never rebound), so the seam holds
+
+        sld_bright.valueChanged.connect(self._on_bc_slider)
+        sld_contrast.valueChanged.connect(self._on_bc_slider)
+        bc_target_combo.currentIndexChanged.connect(self._on_bc_target_changed)
+        _btn_bc_reset.clicked.connect(self._reset_bc)
+        tgl_bf.toggled.connect(self._on_toggle_layers)
+        tgl_fl.toggled.connect(self._on_toggle_layers)
+        fl_color_combo.currentTextChanged.connect(self._on_fl_color)
+        sld_fl_opacity.valueChanged.connect(self._on_fl_opacity)
+        _fl_item.setLookupTable(self._fl_lut("blue"))
+        _fl_item.setOpacity(0.70)
 
 
     def _build_fl_channels_panel(self, _state, grp1, left_layout):

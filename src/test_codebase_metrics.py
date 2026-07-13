@@ -13,7 +13,9 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1482        # 1564→1482 (B1.2: extracted _build_fl_channels_panel from targeting_window.open();
+MAX_FN_LINES = 1365        # 1482→1365 (B1.3: extracted _build_display_brightness_contrast from open();
+                           #   open() 1480→1365, still #1; main() 1143 is the next ceiling once open drops below).
+                           # 1564→1482 (B1.2: extracted _build_fl_channels_panel from targeting_window.open();
                            #   open() 1563→1480, still #1).
                            # 1633→1564 (B1.1: extracted _build_laser_spot_controls from targeting_window.open(),
                            #   the first Track-B builder-section extraction; open() 1631→1563, still #1).

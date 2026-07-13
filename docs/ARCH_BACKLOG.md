@@ -74,7 +74,8 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1480). Closures are already
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1365; main() 1143 is the next
+      ceiling once open drops below it, ~3 sections away). Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -84,11 +85,13 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
   - [x] B1.1 — `_build_laser_spot_controls` (laser footprint + Airy-disk circle wiring, ~68 L). Golden PASSED.
   - [x] B1.2 — `_build_fl_channels_panel` (Fluorescence-channels panel, ~84 L). 0 forward-used locals; params
         `_state/grp1/left_layout`; in-method QtWidgets + app_state imports. Golden deferred (proven pattern).
-  - [ ] B1.3+ — remaining sections (Section-4 pipeline params, acquisition controls, nucleus seg, display-layers,
-        scale-bar, …). NOTE from free-var analysis: several sections define locals USED LATER (e.g. Section 4 →
-        blank_spin/browse_btn/pts_per_cell_spin/pxsz_spin; FullMosaicSeg → grp_seg/chk_*; NucleusSeg → chk_*),
-        so those need the outputs promoted to self at their creation site FIRST (a separate tiny step) before a
-        clean verbatim extraction. Pick 0-forward-local sections first; golden only if a section deviates.
+  - [x] B1.3 — `_build_display_brightness_contrast` (Display BC view controls, ~116 L). 0 forward-used locals;
+        params `_targeting_shared/_fl_item/left_layout/plot`; in-method QTimer + QtWidgets imports. Golden deferred.
+  - [ ] B1.4+ — remaining 0-forward-local sections (Focal Z-banding ~84 L, Section-3 fit-accuracy ~29 L,
+        whole-slide LOD ~26 L, session save/load ~21 L, dynamic dot-sizing ~13 L). Then the COUPLED sections
+        (Section-4 pipeline, full-mosaic-seg, nucleus-seg, scale-bar) need a promote-outputs-to-self prep step
+        FIRST (their locals — blank_spin/pxsz_spin/grp_seg/chk_* — are used by later sections). Golden only if a
+        section deviates from the proven verbatim-move pattern (batch-golden ~every 10 to re-confirm).
 - [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
       `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
@@ -128,6 +131,13 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.3` — extracted `_build_display_brightness_contrast` VERBATIM from open() (Display
+  brightness/contrast view controls, ~116 L — the largest clean section, found via a full-open() free-var
+  sweep). 0 forward-used locals; shared locals `_targeting_shared/_fl_item/left_layout/plot` threaded as
+  same-named params; the block's own aliased qtpy imports (_QSlider/_QCombo/_QGV/_QtBC) move with it, bare Qt
+  classes (QGroupBox/QLabel/QPushButton/QVBoxLayout/QTimer) added in-method; _FL_COLORS/_logger are
+  module-level (guard-confirmed). body-identity ASSERTED byte-identical. open() 1480→1365; MAX_FN_LINES
+  1482→1365. Fast suite 1027 passed / 11 skipped. Golden deferred (proven verbatim pattern).
 - `[INCREMENT] B1.2` — extracted `_build_fl_channels_panel` VERBATIM from targeting_window.open() (the
   Fluorescence-channels panel, ~84 L). Free-var analysis picked it as the clean candidate (0 forward-used
   locals); shared locals `_state/grp1/left_layout` threaded as same-named params; in-method QtWidgets +
