@@ -6,6 +6,7 @@ above the current ceiling, so neither can silently regrow.
 
 **Ratchet the baselines DOWN as work lands; never raise them without a deliberate reason.**
 """
+import ast
 import re
 import glob
 import os
@@ -13,7 +14,12 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 929         # 926→929 (+3, DELIBERATE: a store-float32 correctness fix — _precompute_embeddings
+MAX_FN_LINES = 927         # 929→927 (guard switched from a regex/indent heuristic to AST span measurement —
+                           #   see _longest_fn. AST counts main() at 927 vs the heuristic's 929 (off-by-a-couple
+                           #   at the def/dedent boundary); the heuristic ALSO under-measured methods whose
+                           #   multi-line strings dedent to the def column (e.g. ask_panel._build, true 207).
+                           #   main() is the AST global longest at 927; the ratchet is now accurate + un-foolable.
+                           #   Earlier: 926→929 (+3, DELIBERATE: a store-float32 correctness fix — _precompute_embeddings
                            #   widens to float64 so the embedding cache can't key-diverge into a main-thread
                            #   refit freeze — plus its 2-line invariant comment; main() is still down from 1090).
                            #   Earlier: 1007→926 (extracted the wake/expose repaint-handler install block out of main()
@@ -189,24 +195,25 @@ def _src_modules():
 
 
 def _longest_fn(path):
-    """(span_in_lines, 'file:name') of the longest function — a ``def`` to the first following
-    non-blank, non-comment line indented at or below the ``def``."""
-    lines = open(path, encoding="utf-8").read().split("\n")
+    """(span_in_lines, 'file:name') of the longest function — AST-measured as
+    ``end_lineno - lineno + 1`` for every ``def`` / ``async def`` (nested ones included).
+
+    AST-based, NOT a regex/indent heuristic: the previous version walked from a ``def`` to
+    the first following line dedented to the def's column, which a multi-line string or
+    comment whose interior lines sit at that column silently truncates. That fooled it into
+    under-measuring methods like ``ask_panel._build`` (a docstring line at column 4 cut its
+    true 207-line span down to ~10), so a genuinely huge method could slip under the ceiling.
+    The AST span cannot be fooled by string/comment content."""
     best = (0, None)
-    for i, l in enumerate(lines):
-        m = re.match(r"^(\s*)def (\w+)", l)
-        if not m:
-            continue
-        indent = len(m.group(1))
-        j = i + 1
-        while j < len(lines):
-            s = lines[j]
-            if s.strip() and not s.strip().startswith("#") and \
-               len(re.match(r"^(\s*)", s).group(1)) <= indent:
-                break
-            j += 1
-        if j - i > best[0]:
-            best = (j - i, os.path.basename(path) + ":" + m.group(2))
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read())
+    except SyntaxError:
+        return best
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            span = node.end_lineno - node.lineno + 1
+            if span > best[0]:
+                best = (span, os.path.basename(path) + ":" + node.name)
     return best
 
 
