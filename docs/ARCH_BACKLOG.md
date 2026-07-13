@@ -367,9 +367,14 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         null→spans 0; seeded-reproducible; opt-in off-by-default + on doesn't perturb the permutation output;
         paired CI). Dated RESEARCH_NOTEBOOK entry. Golden deferred (non-GUI compute). Suite green.
   - [ ] D3d — SURFACE effect size + CI in the panels' saved provenance dicts (group_stats_panel / ask_panel
-        build these field-by-field → ADD keys = additive) + the headline. **CAUTION: re-ranking "largest
-        change" by standardized effect (vs raw |delta|) CHANGES the displayed/saved highlight selection → that
-        part is NOT additive; verify or treat as gated. A panel DISPLAY change → reconsider the golden.**
+        build these field-by-field → ADD `effect_size`/`effect_kind`/`ci_lo`/`ci_hi`/`n_boot` keys = additive)
+        + optionally an extra display column/label. **RETRO DECISION: ADDITIVE PARTS ONLY.** Verify field-by-
+        field that existing saved keys are byte-unchanged AND that no whole-payload hash / `built_from`-style
+        staleness token is perturbed by adding keys (if one is → gated). A real panel DISPLAY change →
+        RECONSIDER THE GOLDEN (likely the one D3 unit that needs it). **The "re-rank largest-change by
+        standardized effect vs raw |delta|" sub-part is ROUTED TO AWAITING-HUMAN (not additive — changes the
+        highlight selection); do NOT do it in the loop.** Dated RESEARCH_NOTEBOOK entry IF it changes what a
+        saved result reports (adding provenance keys does).
 - [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
       recomputed by the lossy sampler (touches acquisition + provenance; larger).
 
@@ -384,6 +389,18 @@ Save/load persistence path • published statistical numbers • data deletion /
 external/outward side effects • hardware-acceptance-dependent driver changes.
 
 ## Awaiting human
+- **Rank "largest change" bands by standardized effect size vs raw |delta| (D3d re-rank sub-part).** The
+  Group-Stats / Ask panels currently pick the "largest change" highlight bands by raw `|delta|`
+  (`compare_highlights` over `res.delta`). Now that a standardized effect size exists (Cohen's d two-group /
+  rank-biserial paired, plus a bootstrap CI on delta — all additive, landed in D3a–D3c), the headline COULD
+  instead rank by the standardized effect (the review's suggestion: "rank 'largest change' by standardized
+  effect rather than raw |delta|"). The loop is NOT doing this automatically because it changes the SELECTION
+  of highlighted bands in BOTH the on-screen display and the saved result payload — an existing-value /
+  semantics change, not an additive one — and which metric should headline a single-cell Raman result is a
+  scientific call. Proposed: Herb decides raw-|delta| vs standardized-effect (or "show both, rank by effect");
+  if changed, it needs a dated RESEARCH_NOTEBOOK entry and a GUI golden refresh. D3d itself (the additive
+  part — adding the effect-size + CI values as new provenance keys / an extra display column) proceeds
+  without this.
 - **MainController / AppController redesign (the remaining `napari_explorer.main()` decomposition).** After B2.1–B2.4
   main() is 1091 L and its clean mechanical runway is spent: what's left is the deliberate E13 GLUE — ~28 nested
   closures that capture main() state (cfg/root/_explore_source/_results_state/_mode_router/…) and/or are injected
@@ -402,6 +419,37 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[RETRO]` (after 8 increments since the last RETRO: D2a,D2b,D2c,D2d,D2e,D3a,D3b,D3c) — loop healthy; no
+  re-granulation, no CONFIG change. **(a) Increment size** — right-sized. The D2 logging units were small
+  and clean (one module each); D3 SPLIT one estimator per unit (D3a Cohen's d / D3b rank-biserial / D3c
+  bootstrap CI) and that granularity PAID OFF rather than over-splitting: each estimator had genuinely
+  distinct machinery + risk (pooled-SD & NaN convention; a signed-rank helper needing a scipy oracle; an
+  independent-RNG opt-in bootstrap) and its OWN additivity proof + notebook methods paragraph — combining
+  them would have muddied both. **(b) Verification proportion** — appropriate. Each D3 unit = 1 fast-suite
+  run + a HEAD field-by-field byte-equality mutation-check + targeted correctness tests; 0 goldens (all
+  non-GUI compute). The HEAD byte-equality check is a STRONGER additivity guarantee than a golden here (it
+  proves the published numbers are unchanged, which a pixel/tree golden can't isolate), so deferring the
+  golden was correct every time. **D3d is the FIRST D3 unit that touches GUI panels + saved provenance, so
+  its verification DIFFERS:** a save-dict change → verify field-by-field that existing keys are byte-unchanged
+  AND that no whole-payload hash/staleness token (e.g. an `art['built_from']`-style signature) is perturbed
+  by adding keys; a real panel DISPLAY/highlight change → RECONSIDER THE GOLDEN (likely the one D3 unit that
+  needs it). **(c) Guard quality** — strong. The additivity mutation-checks np.array_equal every pre-existing
+  field (delta/p_raw/fwer_threshold/fwer_sig/fdr_sig/effect_size) on identical input vs HEAD; the estimator
+  tests use real oracles (scipy.rankdata for `_avg_rank`, an independent per-column reimplementation for
+  rank-biserial, a known 3-SD-shift Cohen's d, CI excludes/spans-0 + point-inside-CI), not tautologies. Minor
+  gap (NON-blocking): the cross-version HEAD byte-equality is a one-off loop check, not a standing test — but
+  the in-suite invariants (determinism, opt-in-doesn't-perturb, `delta==mean_B-mean_A`) plus the pre-D3
+  planted/p-bound tests would catch a perturbation, so coverage is adequate; an optional future hardening is
+  a fixed-seed golden-VALUES test pinning p_raw/fwer_threshold. **(d) Ordering / DECISION on D3d's re-rank
+  sub-part:** the loop will do ONLY the ADDITIVE parts of D3d — add `effect_size`/`effect_kind`/`ci_lo`/
+  `ci_hi`/`n_boot` as NEW keys to the panels' save dicts + (optionally) show the effect size as an extra
+  display column/label. **Re-ranking "largest change" by standardized effect (vs raw |delta|) is ROUTED TO
+  AWAITING-HUMAN** — it changes the SELECTION of highlighted bands in both the display and the saved payload
+  (an existing-value/semantics change, not additive), and "should the headline rank by raw delta or
+  standardized effect" is a scientific call for Herb. Recorded in "Awaiting human". CONFIRMED: after D3d +
+  the DS-lens CRITIQUE (fires next, iters_since_critique reaches 6), only human-gated work remains → the loop
+  STOPS with a handoff. CONFIG unchanged (retro_every=8 fired correctly; critique_every=6 will fire on
+  schedule; golden_every=10 with the "defer unless non-statically-proven GUI change" rule is working).
 - `[INCREMENT] D3c` — added an OPT-IN bootstrap 95% CI on `delta` to both `group_stats` tests (the review's
   literal "bootstrap 95% CI on delta"). New `n_boot` arg (default 0 → CI skipped, so the panels' existing
   calls are byte-identical AND pay zero extra cost); when n_boot>0 the result carries `ci_lo`/`ci_hi` (n_wn)
