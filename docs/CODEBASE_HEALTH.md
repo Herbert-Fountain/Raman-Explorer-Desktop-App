@@ -341,6 +341,25 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-13 — **Panel CLASS-WRAP: the two last closure-heavy panel builders → controller classes (the "design
+  call" from the 2026-07-11 note below, now MADE = controller-class wrap).** `build_clustering_widget` (553 L,
+  9 closures) → `_ClusteringPanel` (commit 856d7ac); `build_ask_widget` (790 L, 10 closures) → `_AskPanel`
+  (commit edda112). Behavior-preserving: each closure → `def _X(self, …)` with a BYTE-FOR-BYTE original body
+  preceded by a capture-binding preamble (`X = self.X` per free var); deps stored on self in `__init__`; ask's
+  ~24 captured assembly-locals (widgets + local imports `_gsx`/`QApplication` + the shared `_last` dict) stored
+  on self at their creation site inside `_build`; each `build_X` is now a thin factory `return _Class(ctx,
+  **deps).root` so the caller / main() delegator / AnalysisPanel injection are byte-unchanged. New tool
+  `tools/refactor/classwrap.py` (3rd refactor tool; capture-binding-preamble strategy for module-fn→class,
+  complementing convert_closure's rewrite-in-body for the god-methods) with a `--verify` that proves method
+  bodies byte-identical + the `_build` +4 reindent structurally exact. `MAX_FN_LINES` unchanged at 929 (main()
+  is still the global longest fn; clustering 553→~160 and ask 790→~176 are both below it). No science path
+  touched (compute already lives in the pure `group_stats`/`correlation` modules) → no RESEARCH_NOTEBOOK entry.
+  Verified: byte-identity (19 methods); dangling + metrics guards; offscreen end-to-end build of both panels
+  (proves self-store ORDERING, a gap byte-identity + the dangling guard cannot cover); fast suite 1071×2; a
+  5-lens adversarial workflow (0 findings — it independently validated `_last` object identity, injected-dep
+  reference-sharing, init ordering, and the factory-returns-`.root` INSTANCE-LIFETIME anchoring that keeps the
+  controller's bound-method signal handlers alive). GUI golden run as the real-data gate.
+
 - 2026-07-11 — **FIX (state/UX-integrity, PI-approved): stale fit after a landmark reset — task_48230369 CLOSED.**
   `_refresh_fit_accuracy` now `pop`s `_fit_worst_px` + `um_per_px` in its <3-complete-landmarks early return, so
   after "Clear all" landmarks the registration error-circle can't draw from the DELETED fit (the existing
@@ -388,6 +407,8 @@ new edits.
   ENTANGLED panel-builders (`_build_ask_widget` 816 L, `_build_group_stats_widget` 421 L, …) capture the viewer +
   many locals + each other; those need either a controller-class wrap (tooling-supported, consistent with the other
   2 god-methods) or extraction into helper modules — a design call to make before tackling them.
+  *(RESOLVED 2026-07-13: first extracted to modules [E13-B], then the two closure-heavy ones class-wrapped —
+  controller-class wrap chosen. See the 2026-07-13 top entry.)*
 
 - 2026-07-11 — **B2.136: `_on_laser_obj_changed` (objective picker → NA field + laser-spot refresh) → method +
   2 tests.** Selecting an objective copies its preset NA (`self._laser_obj_combo.currentData()`) into the `na_edit`
