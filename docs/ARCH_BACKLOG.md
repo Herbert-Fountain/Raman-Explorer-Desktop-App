@@ -164,7 +164,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
         → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
         clean/defer-golden; forward-used = coupled/prep+golden), NOT the section name, to classify each.
-- [ ] B2 — `napari_explorer.main()` (1141→1122 after B2.2) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
+- [ ] B2 — `napari_explorer.main()` (1141→1106 after B2.3) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
       open()-vs-B2 pivot resolved here: open() is well-decomposed (959, −41%, plot-item region done) and no longer
       moves the MAX_FN_LINES ceiling; main() IS the ceiling (now 1125) → highest-value target.** main() is a
       module-level, CLOSURE-HEAVY function: 145 top-level stmts, 30+ nested defs that capture main() locals, + 2
@@ -188,13 +188,30 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         identical, name kept exact). Verified `_EmbedPrecomputeSignals` is absent from EVERY tree golden (grep) →
         golden DEFERRED (non-widget QObject, fast-suite-covered). The now-unused `_EmbQObject`/`_EmbSignal` import
         moved with the class. main() 1125→1122; MAX_FN_LINES 1125→1122.
-  - [ ] B2.3+ — the nested-def builders + inline sections. HARDER: each nested def (e.g. `_precompute_embeddings`
-        58 L, `_switch_to_results` 50 L, `_populate_results_panel` 31 L) captures main() locals + cross-references
-        other closures. Use a main()-oriented free-var analysis (adapt `block_sections.py` / the existing
-        `freevars.py` scratchpad tool which already targets main()'s closures) to find pieces with FEW captured
-        locals; thread those as params to a module-level helper (or a small controller object). One per increment;
-        golden when the pattern deviates. Many of these were already partially extracted in E13 (the panel builders
-        live in ask/group_stats/heatmap/help/clustering_panel.py; main() keeps 3 L delegating wrappers).
+  - [x] B2.3 — moved `_apply_selection_to_scatter` (17 L nested closure: re-renders an embedding scatter with a
+        cyan highlight on selected cells) to new `src/scatter_selection.py`; main() imports it back as
+        `_apply_selection_to_scatter` (local name kept → the 2 by-reference injection sites are byte-unchanged).
+        IDEAL nested-def candidate: captured ONLY `pg` (pyqtgraph), an importable module — so the body is
+        byte-identical (module imports pyqtgraph), NO param-threading, and it is never called directly (only
+        injected). AST-IDENTICAL modulo docstring-ws-dedent. main() 1122→1106; MAX_FN_LINES ratcheted. Golden
+        DEFERRED (function, absent from every a11y golden; byte-identical + references unchanged → behaviour-
+        identical by construction; iters_since_golden=1).
+  - **B2 STRUCTURAL FINDING (from the B2.3 free-var sweep — `main_nested_defs.py`, scratchpad):** main()'s 31
+        nested defs are the DELIBERATE E13 glue web — most capture main() STATE (cfg/root/_explore_source/
+        _results_state/_mode_router/…) AND are injected by reference as fixed-arg callables into the already-
+        extracted controllers (TargetingWindow / ResultsWindow / build_clustering_widget) or are thin 3 L
+        delegators. Naive per-def module extraction would fight that architecture (needs functools.partial at
+        injection sites, or breaks contracts). So the CLEANLY module-movable ones are ONLY the closures whose free
+        vars are ALL importable modules / builtins (0 main()-state captures) — same shape as B2.3.
+  - [ ] B2.4+ — remaining CLEAN (0-main-state-capture) nested-def candidates (re-run `main_nested_defs.py`):
+        `_wrap_analysis_panel` (14 L; free vars QVBoxLayout/QWidget/Qt — all Qt classes → module imports them);
+        `_build_help_widget` (3 L; 0 free vars → trivial, but part of the `_build_*_widget` E13 wrapper group —
+        consider moving the group together). After those, the BIG remaining main() body (mode-switch closures
+        `_switch_to_*`, `_precompute_embeddings` 58 L, `_populate_results_panel` 31 L, the registries/ops dicts)
+        needs a **MainController/AppController redesign** (hold the shared glue state + these closures as methods,
+        like ExploreWindow/TargetingWindow) — that is a BIGGER architectural change, NOT a mechanical verbatim
+        move → route to a CRITIQUE or to "Awaiting human" when the clean candidates are exhausted. Do NOT
+        force-extract injected/state-capturing closures into module functions.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
       constructor-injected collaborators (a bigger design — likely a CRITIQUE output, may be 🔒).
 
@@ -232,6 +249,17 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B2.3` — moved `_apply_selection_to_scatter` (17 L nested closure — cyan-highlights selected cells
+  on the live embedding scatters) from napari_explorer.main() to new `src/scatter_selection.py`; imported back as
+  `_apply_selection_to_scatter` so the 2 by-reference injection sites (build_clustering_widget + ResultsWindow)
+  are byte-unchanged. FIRST nested-def→module extraction: chosen because it captured ONLY `pg` (pyqtgraph, an
+  importable module) with 0 main()-STATE captures and is never called directly — so the body is byte-identical
+  (module imports pyqtgraph) and no param-threading is needed. AST-IDENTICAL modulo docstring-ws dedent. main()
+  1122→1106; MAX_FN_LINES 1122→1106. Fast suite 1027 passed / 11 skipped. Golden DEFERRED (function → not in any
+  a11y golden; byte-identical + refs unchanged → behaviour-identical by construction). **Recorded a B2 STRUCTURAL
+  FINDING (see B2 task): main()'s nested defs are the E13 injection glue web; only 0-main-state-capture closures
+  are clean module-moves (B2.4 = `_wrap_analysis_panel`/`_build_help_widget`), the rest need a MainController
+  redesign → CRITIQUE/human, do NOT force-extract.**
 - `[INCREMENT] B2.2` — moved `_EmbedPrecomputeSignals` (2 L QObject signals class) + its QObject/Signal imports
   from napari_explorer.main() to a new `src/embed_signals.py`; main() imports `from embed_signals import
   _EmbedPrecomputeSignals`. Deliberately NOT co-located in embed_precompute.py (that module is Qt-free by design

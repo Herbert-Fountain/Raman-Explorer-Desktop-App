@@ -13,7 +13,11 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1122        # 1125→1122 (B2.2: moved the _EmbedPrecomputeSignals main-local QObject signals class
+MAX_FN_LINES = 1106        # 1122→1106 (B2.3: moved the _apply_selection_to_scatter nested closure — captured only
+                           #   pg=pyqtgraph — to src/scatter_selection.py; main() 1122→1106, still the worst fn.
+                           #   First nested-def→module extraction; injected by reference so the 2 injection sites
+                           #   are byte-unchanged).
+                           # 1125→1122 (B2.2: moved the _EmbedPrecomputeSignals main-local QObject signals class
                            #   to src/embed_signals.py; main() 1125→1122, still the worst fn).
                            # 1143→1125 (B2.1: moved the _DropWidget main-local class to src/drop_widget.py;
                            #   main() 1143→1125, still the worst fn — Track B2 pivot has begun, main() now

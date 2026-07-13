@@ -534,23 +534,7 @@ def main():
 
     # All live embedding scatters — list of dicts {"dots", "base_spots", "ids"}.
 
-    def _apply_selection_to_scatter(entry, ctx=None):
-        """Re-render one embedding scatter with cyan pen + larger size on
-        currently-selected cells. Called per-entry from the selection-refresh
-        cascade so all open embeddings stay in sync with image selection."""
-        sel = ctx.selected
-        new_spots = []
-        for i, base in enumerate(entry["base_spots"]):
-            cid = int(entry["ids"][i])
-            spot = dict(base)
-            if cid in sel:
-                spot["pen"] = pg.mkPen("cyan", width=2)
-                spot["size"] = 14
-            else:
-                spot["pen"] = pg.mkPen(None)
-                spot["size"] = 10
-            new_spots.append(spot)
-        entry["dots"].setData(new_spots)
+    from scatter_selection import apply_selection_to_scatter as _apply_selection_to_scatter   # Track B/B2.3
 
 
 
