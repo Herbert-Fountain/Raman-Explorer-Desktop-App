@@ -324,36 +324,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             _cfi.setVisible(False)
             plot.addItem(_cfi)
             _cell_fill_items[_s] = _cfi
-        # Focal-band overlay: iso-Z bands from the fitted focus surface (toggle).
-        # autoDownsample=False for the same reason — the band fill is an overview-
-        # resolution RGBA mapped via setRect in _refresh_band_overlay.
-        _band_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
-                                                 autoDownsample=False)
-        _band_overlay_item.setZValue(4)
-        _band_overlay_item.setVisible(False)
-        plot.addItem(_band_overlay_item)
-        self._band_overlay_item = _band_overlay_item   # Phase-B: read by _refresh_band_overlay method
-        self._build_nucleus_overlay_items(_pg_setup, plot)
-        # Selected-band outline: a smooth, thick vector line drawn over the fill
-        # (fast to update per click; antialiased, so it reads as a clean edge).
-        _band_sel_edge_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((255, 235, 0), width=4))
-        _band_sel_edge_item.setZValue(8)
-        plot.addItem(_band_sel_edge_item)
-        self._band_sel_edge_item = _band_sel_edge_item   # Phase-B: read by _update_band_sel_edge method
-        _corners_item = _pg_setup.ScatterPlotItem(
-            pen=_pg_setup.mkPen('white', width=2),
-            brush=_pg_setup.mkBrush('red'),
-            size=18, symbol='o', pxMode=True,
-        )
-        self._corners_item = _corners_item   # Phase-B: read by the _redraw_corners method
-        plot.addItem(_corners_item)
-        # Above _bf_detail (z=1) so placed landmark markers stay visible when
-        # zoomed in — the high-res detail crop would otherwise paint over them.
-        _corners_item.setZValue(10)
-        self._build_mosaic_status_overlay_items(_pg_setup, plot)
-        self._build_gate_polygon_items(_pg_setup, plot)
-        self._build_target_dot_and_error_items(_pg_setup, plot)
+        self._build_plot_overlay_items(_pg_setup, plot)
         # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
         # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
         # line via the pen, pad the boundingRect + fatten shape() so it's easy to drag,
@@ -1173,6 +1144,43 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
 
 
+
+
+    def _build_plot_overlay_items(self, _pg_setup, plot):
+        """Build the remaining base plot overlay items (focal-band overlay fill, selected-band edge,
+        landmark corners scatter) and delegate to the per-group item sub-builders (nucleus overlays, mosaic-
+        status overlays, gate polygons, target-dot + error). Extracted VERBATIM from open() (Track B /
+        B1.12); _pg_setup/plot threaded as same-named params (no in-method imports)."""
+        # Focal-band overlay: iso-Z bands from the fitted focus surface (toggle).
+        # autoDownsample=False for the same reason — the band fill is an overview-
+        # resolution RGBA mapped via setRect in _refresh_band_overlay.
+        _band_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
+                                                 autoDownsample=False)
+        _band_overlay_item.setZValue(4)
+        _band_overlay_item.setVisible(False)
+        plot.addItem(_band_overlay_item)
+        self._band_overlay_item = _band_overlay_item   # Phase-B: read by _refresh_band_overlay method
+        self._build_nucleus_overlay_items(_pg_setup, plot)
+        # Selected-band outline: a smooth, thick vector line drawn over the fill
+        # (fast to update per click; antialiased, so it reads as a clean edge).
+        _band_sel_edge_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 235, 0), width=4))
+        _band_sel_edge_item.setZValue(8)
+        plot.addItem(_band_sel_edge_item)
+        self._band_sel_edge_item = _band_sel_edge_item   # Phase-B: read by _update_band_sel_edge method
+        _corners_item = _pg_setup.ScatterPlotItem(
+            pen=_pg_setup.mkPen('white', width=2),
+            brush=_pg_setup.mkBrush('red'),
+            size=18, symbol='o', pxMode=True,
+        )
+        self._corners_item = _corners_item   # Phase-B: read by the _redraw_corners method
+        plot.addItem(_corners_item)
+        # Above _bf_detail (z=1) so placed landmark markers stay visible when
+        # zoomed in — the high-res detail crop would otherwise paint over them.
+        _corners_item.setZValue(10)
+        self._build_mosaic_status_overlay_items(_pg_setup, plot)
+        self._build_gate_polygon_items(_pg_setup, plot)
+        self._build_target_dot_and_error_items(_pg_setup, plot)
 
     def _build_gate_polygon_items(self, _pg_setup, plot):
         """Build the gate-polygon overlay items: the committed FL-debris exclusion (red) + include (green)
