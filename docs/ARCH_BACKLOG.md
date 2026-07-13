@@ -146,8 +146,11 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         it; ~31 L incl. comments, 12 stmts). Analyzer-proven CLEAN verbatim move (0 forward-used); params
         `_pg_setup/plot`; block's own in-block imports (cell_fill + Qt) move with it. Golden deferred (proven
         pattern). open() 988→959. All base plot items are now extracted — the plot-item area of open() is empty.
-  - [ ] B1.14+ — remaining clean open() sections (re-run `block_sections.py` each time; line #s shift). The
-        plot-item region is FULLY DONE; what remains is right/left PANEL-builder sections with varied params:
+  - [ ] B1.14+ — **DEFERRED (RETRO(3) pivoted to B2).** Remaining clean open() sections are LOW-PRIORITY mop-up:
+        open() is 959 (−41%), the plot-item region is done, and these are small panel-wiring with diminishing
+        returns that no longer move the MAX_FN_LINES ceiling (main() is the ceiling). Available for later if B2
+        stalls; otherwise revisit once main() is decomposed. Re-run `block_sections.py` each time (line #s shift).
+        Candidates: right/left PANEL-builder sections with varied params:
         scale-bar TextItem/laser-circle (~22 L, 2 params — sits next to the forward-used `_ScaleBarROI` class, so
         extract ONLY the 0-forward text/laser sub-block, not the class); acq-estimate label rows (~31 L, params
         QLabel/grp_acq_l); seg-controls (~20 L, QCheckBox/grp_seg_layout); laser-power form rows (~11 L); smaller
@@ -161,8 +164,29 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
         → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
         clean/defer-golden; forward-used = coupled/prep+golden), NOT the section name, to classify each.
-- [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
-      `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
+- [ ] B2 — `napari_explorer.main()` (~1,141 L) decomposition. **ACTIVE FOCUS as of RETRO(3) — the open()-vs-B2
+      pivot resolved here: open() is well-decomposed (959, −41%, plot-item region done) and no longer moves the
+      MAX_FN_LINES ceiling; main() IS the ceiling (1143) and untouched → highest-value target.** main() is a
+      module-level, CLOSURE-HEAVY function: 145 top-level stmts, 30+ nested defs that capture main() locals, + 2
+      local classes. The open() method-extraction pattern does NOT directly transfer (main is a function, no
+      `self` to promote to → captured locals become PARAMS, or the piece moves to a module). So B2's FIRST
+      extraction validates a NEW pattern and MUST golden (like B1.1). Do the SAFEST self-contained pieces first:
+  - [ ] B2.1 — move `_DropWidget` (napari_explorer.py:932-950, a 19 L QWidget subclass that accepts image-file
+        drops) to its own module (e.g. `src/drop_widget.py`). IDEAL first candidate: it captures **0 main()
+        locals** — its only dependency `on_drop` is injected via `__init__`, and its base `QWidget` is a module-
+        level import. Pattern to validate: local class → module + `from drop_widget import DropWidget` in main();
+        body byte-identical; dangling-globals guard; **RUN the golden** (new pattern; the golden's `_DropWidget`
+        construction path exercises the Targeting Setup dock). Ratchet MAX_FN_LINES (main shrinks ~19 L → 1124).
+  - [ ] B2.2 — move `_EmbedPrecomputeSignals` (napari_explorer.py:590-591, a 2 L QObject+Signal subclass) to a
+        module (or co-locate with the embedding-precompute helpers). Captures only QObject/Signal (imported right
+        above it). Trivial; defer-golden if B2.1's pattern proved (same class→module move).
+  - [ ] B2.3+ — the nested-def builders + inline sections. HARDER: each nested def (e.g. `_precompute_embeddings`
+        58 L, `_switch_to_results` 50 L, `_populate_results_panel` 31 L) captures main() locals + cross-references
+        other closures. Use a main()-oriented free-var analysis (adapt `block_sections.py` / the existing
+        `freevars.py` scratchpad tool which already targets main()'s closures) to find pieces with FEW captured
+        locals; thread those as params to a module-level helper (or a small controller object). One per increment;
+        golden when the pattern deviates. Many of these were already partially extracted in E13 (the panel builders
+        live in ask/group_stats/heatmap/help/clustering_panel.py; main() keeps 3 L delegating wrappers).
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
       constructor-injected collaborators (a bigger design — likely a CRITIQUE output, may be 🔒).
 
@@ -200,6 +224,21 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[RETRO]` (after 8 increments B1.6–B1.13) — Loop efficient + correct; **the headline is the open()-vs-B2
+  PIVOT decision (resolved: pivot to B2).** (1) **Increment size** good — B1.6–B1.13 were 12–79 stmts (~22–79 L),
+  within the proven 28–116 band; the free-var "largest clean 0-forward section" heuristic keeps them cohesive.
+  No re-granulation. (2) **Verification proportion** healthy — 1 golden / 8 increments (B1.11), well-timed at
+  golden_every=10: it EMPIRICALLY confirmed the whole B1.2–B1.11 verbatim batch is GUI-byte-identical (31
+  window-level fingerprints), validating the body-identity discipline — not green-theatre. Cheap gate = a single
+  `pytest src -x` per increment (early double-run habit fixed). No per-increment adversarial workflows (correctly
+  batched to CRITIQUE). No CONFIG change. (3) **Guards** real (byte-identity + dangling-globals + self-attrs +
+  monotonic MAX_FN_LINES ratchet + the batch golden). (4) **RE-PRIORITIZE → PIVOT TO B2:** open() is 959 (−41%,
+  1631→959), plot-item region fully decomposed, remaining sections are small panel-wiring (diminishing returns)
+  that no longer move the ceiling; main() (1143) is the untouched metric ceiling. **ACTIONS:** marked B1.14+
+  DEFERRED (low-priority mop-up); made B2 the ACTIVE focus; seeded it with concrete safe-first sub-tasks (B2.1 =
+  `_DropWidget` class→module, captures 0 main()-locals, MUST golden as the new-pattern validation; B2.2 =
+  `_EmbedPrecomputeSignals`; B2.3+ = the closure-capturing nested defs via main()-oriented free-var analysis).
+  Noted B2 is a genuinely harder pattern (module-level, closure-heavy) than open()'s method extraction.
 - `[INCREMENT] B1.13` — extracted `_build_coverage_and_status_fill_items` VERBATIM from open() (legacy
   collection-coverage raster overlay [permanently hidden] + the vector status-fill items that supersede it — one
   filled QGraphicsPathItem per status colour; ~31 L, 12 stmts). Analyzer-proven CLEAN — 0 forward-used; params
