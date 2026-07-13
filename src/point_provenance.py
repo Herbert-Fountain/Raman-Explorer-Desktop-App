@@ -18,6 +18,9 @@ from __future__ import annotations
 import numpy as np
 
 import cell_geometry as _cg
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("provenance")
 
 
 def _cell_centroid_xy(cell_mask):
@@ -147,7 +150,12 @@ def provenance_from_cells(point_spectra, mosaic_cells, labels,
     for c in (mosaic_cells or []):
         try:
             by_id[int(c.get("id"))] = c
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
+            # Narrowed: `int(c.get("id"))` on a record dict can only fail with AttributeError (c not a
+            # mapping), TypeError (id is None) or ValueError (id is a non-numeric string) — the exact surface.
+            # A cell whose id can't be parsed is skipped exactly as before; log at DEBUG (routine per-cell
+            # data-cleanliness skip, not a systematic failure — graded so it doesn't spam at default level).
+            _logger.debug("skipping a mosaic cell whose id could not be parsed to int", exc_info=True)
             continue
     sample_points = {}
     for cid, subs in (point_spectra or {}).items():
@@ -157,6 +165,11 @@ def provenance_from_cells(point_spectra, mosaic_cells, labels,
         try:
             pts = _cs.points_for_outline(c.get("outline"), (c.get("x"), c.get("y")), len(subs))
         except Exception:
+            # Kept broad: points_for_outline already handles its own internal failures (it returns the
+            # centroid), so an exception escaping it here is UNEXPECTED and its type surface is not knowable
+            # from here — warn. Behaviour unchanged: this cell's provenance gets no recomputed xy (pts=[]).
+            _logger.warning("point-position recompute failed for cell %s; its provenance will carry no xy",
+                            cid, exc_info=True)
             pts = []
         sample_points[int(cid)] = {k: (float(px), float(py)) for k, (px, py) in enumerate(pts)}
     return build_point_provenance(point_spectra, sample_points or None, labels,

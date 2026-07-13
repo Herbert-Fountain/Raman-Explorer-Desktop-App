@@ -91,3 +91,58 @@ def test_provenance_from_cells_recomputes_positions():
     p0 = _pt(prov, 7, 0)                    # centre point = interior-most ≈ nucleus centre
     assert p0["xy"] is not None
     assert p0["region"] == "nucleus" and p0["r_ella"] < 0.35
+
+
+# ---- D2b: the provenance_from_cells fallback excepts now LOG (and the id parse is narrowed) -----------
+import logging as _logging   # noqa: E402
+
+
+@pytest.fixture
+def raman_logs():
+    """`app_logging` sets propagate=False on the `raman` logger, so caplog can't see it — collect directly."""
+    records = []
+
+    class _Collect(_logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    lg = _logging.getLogger("raman")
+    h = _Collect(level=_logging.DEBUG)
+    lg.addHandler(h)
+    prev = lg.level
+    lg.setLevel(_logging.DEBUG)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(prev)
+
+
+def test_bad_cell_id_is_skipped_and_logged(raman_logs):
+    """A cell whose id can't be int()'d hits the NARROWED (AttributeError, TypeError, ValueError) block: it is
+    skipped exactly as before, logged at DEBUG, and the good cell still processes (mutation-proves the narrowed
+    except catches the real int('not-an-int') ValueError — the call does not propagate)."""
+    H, W = 40, 40
+    labels = np.zeros((H, W), dtype=int)
+    labels[10:20, 10:20] = 3
+    good = {"id": 3, "x": 15.0, "y": 15.0, "outline": [(10, 10), (20, 10), (20, 20), (10, 20)]}
+    bad = {"id": "not-an-int", "x": 5.0, "y": 5.0, "outline": None}
+    prov = pp.provenance_from_cells({3: {0: np.ones(8)}}, [good, bad], labels, None)  # must not raise
+    assert 3 in prov["n_points"]                                    # the good cell still processed
+    assert any("could not be parsed to int" in m for m in raman_logs)
+
+
+def test_point_recompute_failure_falls_back_and_warns(raman_logs, monkeypatch):
+    """If points_for_outline unexpectedly raises, the cell's xy recompute falls back to [] (unchanged) + a WARN."""
+    import cell_sampling as _cs
+
+    def _boom(*a, **k):
+        raise RuntimeError("recompute exploded")
+    monkeypatch.setattr(_cs, "points_for_outline", _boom)
+    H, W = 40, 40
+    labels = np.zeros((H, W), dtype=int)
+    labels[10:20, 10:20] = 3
+    cell = {"id": 3, "x": 15.0, "y": 15.0, "outline": [(10, 10), (20, 10), (20, 20), (10, 20)]}
+    prov = pp.provenance_from_cells({3: {0: np.ones(8), 1: np.ones(8)}}, [cell], labels, None)  # must not raise
+    assert 3 in prov["n_points"]
+    assert any("point-position recompute failed" in m for m in raman_logs)

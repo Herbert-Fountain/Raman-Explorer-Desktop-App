@@ -288,9 +288,18 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         warning. Behaviour UNCHANGED (same centroid fallback), only now logged. 3 tests via a `raman_logs`
         collector (propagate=False on `raman`): each fallback path logs; the block-2 test MUTATION-PROVES the
         narrowed except catches the real reshape ValueError (returns the centroid, doesn't propagate). Suite green.
-  - [ ] D2b+ — the remaining modules (one per increment): `point_provenance.py` (~150/159), `provenance.py`
-        (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). Same discipline (log always; narrow
-        only where provably safe). **Original scan for reference:**
+  - [x] D2b — `point_provenance.py` (2 blocks in `provenance_from_cells`). Added `_get_logger("provenance")`.
+        Block 1 (`int(c.get("id"))` per-cell parse) NARROWED to `except (AttributeError, TypeError, ValueError)`
+        — the exact surface — + a DEBUG log (routine per-cell data-cleanliness skip, graded so it doesn't spam).
+        Block 2 (`points_for_outline` call — already robust after D2a, so an escaping error is unexpected + its
+        type surface unknowable here) KEPT `except Exception` + a WARNING log. Behaviour unchanged (same skip / []
+        fallbacks; NO change to which cells get provenance or any hash/value → not gated). 2 tests via `raman_logs`:
+        bad-id skip logs (mutation-proves the narrowed except catches `int('not-an-int')`) + recompute-failure
+        warns. Suite green. SUBSTANTIVE (provenance-layer type-narrow, verified behaviour-preserving).
+  - [ ] D2c+ — remaining modules (one per increment): `provenance.py` (~41/46 — CAUTION: the staleness/hash
+        signature; only LOG, do not change any provenance VALUE, else it's gated), `sample_pts_cache.py` (~123),
+        `pointlist_results.py` (3). Same discipline (log always; narrow only where provably safe). **Original scan
+        for reference:**
       **TARGETS (from the RETRO(4) scan):** `cell_sampling.py` (3 blocks: ~98/165/190), `point_provenance.py`
       (~150/159), `provenance.py` (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). SPLIT one
       module per increment (D2a = cell_sampling, etc.). **BEHAVIOUR-PRESERVATION CAVEAT (critical): read each
@@ -334,6 +343,15 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D2b` — logged the 2 silent fallback `except` blocks in `point_provenance.provenance_from_cells`
+  (Track D2, module 2/5). Added `_get_logger("provenance")`. NARROWED block 1 (`int(c.get("id"))` per-cell parse)
+  to `except (AttributeError, TypeError, ValueError)` — the exact surface of int(dict.get) — + a DEBUG log
+  (routine per-cell skip, graded so it doesn't spam at default level). KEPT block 2 broad (`points_for_outline`
+  is robust post-D2a, so an escaping error is unexpected + unknowable here) + a WARNING log. Behaviour UNCHANGED
+  — same skip / [] fallbacks, NO change to which cells get provenance or any hash/value (so NOT gated). 2 tests
+  via `raman_logs`: the bad-id case logs + mutation-proves the narrowed except catches `int('not-an-int')`; the
+  recompute-failure case warns. Full suite 1047 passed / 11 skipped (+2). Golden deferred (non-GUI). SUBSTANTIVE
+  (provenance-layer type-narrow, verified behaviour-preserving) → iters_since_critique=2. D2c+ next.
 - `[INCREMENT] D2a` — replaced the 3 silent broad-`except` swallows in `cell_sampling.py` with logged
   fallbacks (Track D2, module 1/5). Added a `_get_logger("sampling")` module logger. Kept `except Exception`
   (+ `exc_info=True` warning + why-broad comment) on the two blocks that genuinely catch varied types —
