@@ -249,3 +249,50 @@ def read_rasters_zarr(path):
         return out
     finally:
         store.close()
+
+
+# ---- Session config blobs (small JSON state) --------------------------------------------------------
+# C1 (docs/ZARR_MIGRATION.md, the `config/` group). The small JSON-serializable session state that the .zip
+# manifest carries today: the FL gate config, the gating polygons, the blank bookkeeping, the display/scale-bar
+# settings, the per-cell nucleus status map, and the stitch descriptor. These are exactly the PERSISTED _state
+# slices already routed + given JSON-friendly to_dict shapes in Track A (sets->sorted lists, int-keyed dicts->
+# str-keyed) — so they round-trip through zarr's JSON attrs losslessly. Stored as attrs on a `config/` group,
+# one attr per blob. Standalone — NOT wired to the live save/load path (that is C2, 🔒).
+
+# The config blobs the migration doc lists under config/ (for reference/tests; write is key-agnostic).
+_CONFIG_KEYS = ("fl_gates", "region_polys", "include_polys", "blank_px", "blank_ids", "blank_seq",
+                "layer_display", "nucleus_cell_status", "scale_bar", "stitch")
+
+
+def write_config_zarr(config, path) -> None:
+    """Write the small session config blobs to a single-file zarr zip store at `path`, one JSON attr per
+    blob on a `config/` group. `config` is a dict of JSON-serializable values (the Track-A slice to_dict
+    outputs); None-valued (or absent) blobs are simply omitted and reconstructed as absent by
+    :func:`read_config_zarr`. Values are stored via zarr's JSON attrs, so the contract is JSON equivalence
+    (tuples become lists, dict keys become strings) — which is already the to_dict canonical shape."""
+    c = dict(config or {})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)   # benign ZipStore "Duplicate name: zarr.json"
+        store, root = _open_write(path)
+        try:
+            root.attrs["schema_version"] = SCHEMA_VERSION
+            cfg = root.create_group("config")
+            for k, v in c.items():
+                if v is not None:
+                    cfg.attrs[str(k)] = v
+        finally:
+            store.close()
+
+
+def read_config_zarr(path):
+    """Inverse of :func:`write_config_zarr` -> the config dict (only the blobs that were present), each value
+    JSON-round-tripped. The `config/` group holds ONLY config attrs, so this returns all of them."""
+    import zarr
+    from zarr.storage import ZipStore
+
+    store = ZipStore(str(path), mode="r")
+    try:
+        root = zarr.open_group(store=store, mode="r")
+        return dict(root["config"].attrs)
+    finally:
+        store.close()

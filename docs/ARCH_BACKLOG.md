@@ -234,18 +234,21 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       constructor-injected collaborators (a bigger design — likely a CRITIQUE output, may be 🔒).
 
 ### C. Zarr migration (docs/ZARR_MIGRATION.md). Phase-1 core is DONE.
-- [ ] C1 — Extend `session_zarr` with the image/label/config groups (bf/fl/labels/masks + the JSON configs)
-      behind the flag; round-trip test each. (Standalone module — not wired to the live path → safe.) SPLIT:
+- [x] C1 — Extend `session_zarr` with the image/label/config groups (bf/fl/labels/masks + the JSON configs)
+      behind the flag; round-trip test each. (Standalone module — not wired to the live path → safe.) DONE via
+      C1a (rasters) + C1b (config). SPLIT:
   - [x] C1a — session RASTER artifacts. Added `write_rasters_zarr` / `read_rasters_zarr` to session_zarr.py:
         the `images/bf` + `images/fl/<channel>` image arrays and the `cells/{labels,nucleus_mask,
         nucleus_manual_mask}` int masks (the migration doc's images/ + cells/ groups). Dtype-preserving
         (uint8/uint16/int32) + None-tolerant, reusing `_new_array`. 4 round-trip tests (bit-for-bit + dtype;
         None-tolerance; empty bundle; single-file). Standalone — NOT wired to the live path (that's C2, 🔒).
-  - [ ] C1b — session CONFIG group. Add `write_config_zarr` / `read_config_zarr` (or fold into the raster
-        writer) for the small JSON config blobs the migration doc lists under `config/` as group attrs:
-        fl_gates, region_polys, include_polys, blank_px/ids/seq, layer_display, nucleus_cell_status, scale_bar,
-        stitch. JSON-round-trip test each (these are the persisted _state slices already routed in Track A —
-        reuse their to_dict/from_dict shapes). Still standalone; the live wiring is C2 (🔒).
+  - [x] C1b — session CONFIG group. Added `write_config_zarr` / `read_config_zarr` — the small JSON config
+        blobs (fl_gates, region_polys, include_polys, blank_px/ids/seq, layer_display, nucleus_cell_status,
+        scale_bar, stitch) stored one-per-attr on a `config/` group (zarr attrs are JSON, which is exactly the
+        Track-A to_dict canonical shape). None/absent blobs omitted. 3 tests: JSON-equivalent round-trip (asserts
+        `== json.loads(json.dumps(cfg))`), None/absent-omitted, empty. Standalone; live wiring is C2 (🔒).
+        **C1 is now COMPLETE.** Next non-gated: D1 (config.yaml validation) → D2 (broad-except logging) → D3
+        (additive effect size). After those, only human-gated work remains → the loop STOPS with a status handoff.
 - [ ] C2 🔒 — Wire the zarr reader/writer into the live save/load behind a flag; out-of-core reads;
       chunk-level incremental save. Touches persistence → gated. Depends on A6.
 
@@ -288,6 +291,14 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] C1b` — extended `session_zarr.py` with the session CONFIG group: `write_config_zarr` /
+  `read_config_zarr` store the small JSON config blobs (fl_gates, region_polys, include_polys, blank_px/ids/seq,
+  layer_display, nucleus_cell_status, scale_bar, stitch) one-per-attr on a `config/` group. zarr attrs are JSON —
+  exactly the Track-A slice to_dict canonical shape — so the contract is JSON equivalence; None/absent blobs are
+  omitted. 3 tests (JSON-equivalent round-trip via `== json.loads(json.dumps(cfg))`, None/absent-omitted, empty).
+  Targeted 11/11, full suite 1034 passed / 11 skipped (+3). STANDALONE — not wired to the live path (C2, 🔒); no
+  mid-flight drift. Golden deferred (non-GUI). Non-substantive (standalone module, <150 L). **C1 COMPLETE (C1a
+  rasters + C1b config). Next: D1 → D2 → D3, then only human-gated work remains (loop STOPS with a handoff).**
 - `[INCREMENT] C1a` — first Track C work (the loop pivoted here after A+B finished). Extended `session_zarr.py`
   with the session RASTER artifacts: `write_rasters_zarr` / `read_rasters_zarr` for the migration doc's
   `images/bf` + `images/fl/<channel>` image arrays and the `cells/{labels,nucleus_mask,nucleus_manual_mask}`

@@ -5,6 +5,8 @@ data model carries must survive write -> read BIT-for-BIT, because these exact p
 values feed the crown-jewel permutation statistics. When the store is later wired into the live save/load
 path, this test is what proves the migration lossless.
 """
+import json
+
 import numpy as np
 import pytest
 
@@ -153,3 +155,51 @@ def test_rasters_store_is_single_file(tmp_path):
     p = tmp_path / "one_rasters.rmz"
     sz.write_rasters_zarr(_rasters(), p)
     assert p.is_file()
+
+
+# ---- C1b: session config blobs (small JSON state) ----------------------------------------------------
+def _config():
+    """Representative config, shaped like the Track-A slice to_dict outputs (JSON-canonical: lists, str keys,
+    primitives) — the exact blobs the migration doc lists under config/."""
+    return {
+        "fl_gates": {"threshold": 1234.5, "mode": "above"},
+        "region_polys": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]],
+        "include_polys": [],
+        "blank_px": [[10.0, 20.0], [30.0, 40.0]],
+        "blank_ids": [1, 2, 3],
+        "blank_seq": 7,
+        "layer_display": {"bf": {"opacity": 0.8}, "fl": {"GFP": {"opacity": 0.5}}},
+        "nucleus_cell_status": {"5": "measured", "6": "remaining"},
+        "scale_bar": {"length_um": 50, "thickness": 3, "font": 12},
+        "stitch": {"cols": 4, "rows": 3},
+    }
+
+
+def test_config_round_trip_json_equivalent(tmp_path):
+    """Every config blob survives write -> read equal after JSON normalization (zarr attrs are JSON, which is
+    exactly the persisted to_dict contract)."""
+    cfg = _config()
+    p = tmp_path / "config.rmz"
+    sz.write_config_zarr(cfg, p)
+    got = sz.read_config_zarr(p)
+    assert got == json.loads(json.dumps(cfg))
+    # spot-check a couple of representative blobs literally
+    assert got["blank_seq"] == 7
+    assert got["region_polys"] == [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]]
+    assert got["nucleus_cell_status"] == {"5": "measured", "6": "remaining"}
+
+
+def test_config_none_and_absent_omitted(tmp_path):
+    """None-valued and absent blobs are dropped, not stored as null — read returns only the present keys."""
+    p = tmp_path / "partial.rmz"
+    sz.write_config_zarr({"blank_seq": 3, "fl_gates": None}, p)   # fl_gates None; the other 8 absent
+    got = sz.read_config_zarr(p)
+    assert got == {"blank_seq": 3}
+
+
+def test_config_empty(tmp_path):
+    """An empty config still writes a valid single-file store with an empty config group."""
+    p = tmp_path / "empty_cfg.rmz"
+    sz.write_config_zarr({}, p)
+    assert p.is_file()
+    assert sz.read_config_zarr(p) == {}
