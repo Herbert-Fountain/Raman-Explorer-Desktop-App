@@ -142,6 +142,7 @@ def run_acquisition(targets, driver, cfg: AcquireConfig, *, logger=print,
     # --- Acquire -------------------------------------------------------------
     acquired = 0
     aborted = False
+    save_error = None
     try:
         for name, x, y, zc, _ in plan:
             driver.move_xy(x, y)
@@ -152,9 +153,20 @@ def run_acquisition(targets, driver, cfg: AcquireConfig, *, logger=print,
         aborted = True
         logger(f"[acquire] interrupted after {acquired} targets; saving partial.")
     finally:
-        driver.save_project(cfg.project_name, cfg.project_dir)
-        _write_log(cfg.log_path, plan[:acquired], acquired=True)
+        # driver.release() MUST run even if the save or log-write raises, or the WITec
+        # write-lock leaks and the instrument UI stays locked out. Guard each independently.
+        try:
+            driver.save_project(cfg.project_name, cfg.project_dir)
+        except Exception as exc:
+            save_error = exc
+            logger(f"[acquire] ERROR: SaveProject failed — data may be unsaved: {exc}")
+        try:
+            _write_log(cfg.log_path, plan[:acquired], acquired=True)
+        except Exception as exc:
+            logger(f"[acquire] WARNING: writing the acquisition log failed: {exc}")
         driver.release()
+    if save_error is not None:
+        raise save_error          # surface the save failure — never report success on unsaved data
 
     logger(f"[acquire] done: {acquired}/{len(targets)} acquired"
            f"{' (aborted)' if aborted else ''}.")
