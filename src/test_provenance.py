@@ -81,3 +81,14 @@ def test_variant_preprocessing_tolerates_bad_factories_call(raman_logs):
 
 def test_raw_arm_note_is_nonempty_string():
     assert isinstance(provenance.RAW_ARM_NOTE, str) and provenance.RAW_ARM_NOTE.strip()
+
+
+def test_jsonsafe_list_maps_nonfinite_to_none():
+    import json
+    import numpy as np
+    assert provenance.jsonsafe_list(None) is None
+    assert provenance.jsonsafe_list(np.array([1.5, -2.0, 0.0])) == [1.5, -2.0, 0.0]
+    # NaN (undefined Cohen's d) and inf become None, so the persisted result is valid strict JSON
+    out = provenance.jsonsafe_list(np.array([1.0, np.nan, np.inf, 3.0]))
+    assert out == [1.0, None, None, 3.0]
+    json.dumps(out, allow_nan=False)          # must not raise — no NaN token leaks into the session

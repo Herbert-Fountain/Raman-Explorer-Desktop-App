@@ -681,6 +681,10 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
                 "p_raw": np.asarray(res.p_raw).tolist(),
                 "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
                 "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                # Standardized per-wavenumber effect size (rank-biserial for the paired test) — additive.
+                # jsonsafe_list maps any undefined (NaN) band to None so the persisted result is valid JSON.
+                "effect_size": _prov.jsonsafe_list(res.effect_size),
+                "effect_kind": res.effect_kind,
                 "params": {"preprocessing": _prov.preprocessing_params(cfg),
                            "correction": pay["corr"], "n_perm": pay["n_perm"],
                            "alpha": pay["alpha"],
@@ -712,6 +716,10 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
             "p_raw": np.asarray(res.p_raw).tolist(),
             "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
             "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+            # Standardized per-wavenumber effect size (Cohen's d) — additive; magnitude alongside the p-value.
+            # jsonsafe_list maps any undefined (NaN) band to None so the persisted result is valid JSON.
+            "effect_size": _prov.jsonsafe_list(res.effect_size),
+            "effect_kind": res.effect_kind,
             "params": {"preprocessing": _prov.preprocessing_params(cfg),
                        "correction": pay["corr"], "n_perm": pay["n_perm"],
                        "alpha": pay["alpha"], "n_a": res.n_a, "n_b": res.n_b,
@@ -732,6 +740,8 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
                 "p_raw": np.asarray(_res_raw.p_raw).tolist(),
                 "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
                 "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                "effect_size": _prov.jsonsafe_list(_res_raw.effect_size),
+                "effect_kind": _res_raw.effect_kind,
                 "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
                 "fwer_threshold": float(_res_raw.fwer_threshold),
             }

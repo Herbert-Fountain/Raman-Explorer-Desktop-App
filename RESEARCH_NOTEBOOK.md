@@ -13,6 +13,50 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-13 — Surface the standardized effect size in the saved Group-Stats / Ask provenance
+
+**Motivation.** The three preceding entries added a per-wavenumber effect size (Cohen's d for the two-group
+test, rank-biserial for the paired test) and an opt-in bootstrap CI to the `group_stats` compute layer, but
+those values were only computed, not recorded: a *saved* Group-Stats or Ask result still stamped only the
+signed `delta`, the p-values, and the significance masks. This step writes the effect size into the saved
+provenance so a reader of a stored result (which feeds the paper methods) can see each significant band's
+standardized magnitude, not just its detectability.
+
+**What was implemented.** The save-payload builders in `group_stats_panel.py` and `ask_panel.py` — which
+already assemble the provenance dict field-by-field — now also record `effect_size` (a per-wavenumber list)
+and `effect_kind` (`"cohens_d"` or `"rank_biserial"`) alongside `delta` / `p_raw`. This covers all five
+payloads that come from a permutation test: the Group-Stats preprocessed and raw (co-primary) blocks, and the
+Ask tab's Compare (preprocessed + raw) and Nuclear-vs-Cytoplasm blocks. The Ask **Correlate** payload is a
+Spearman-ρ result with no effect-size field and is deliberately left untouched. The effect size is written
+through a small `provenance.jsonsafe_list` helper that maps any non-finite entry to `None`.
+
+**Methodological decisions.**
+- **Additive only — no existing recorded value changes.** Only new keys are added to the payload dicts; every
+  pre-existing key's value is byte-unchanged (verified: the change is insertions-only, and no hash or
+  signature is computed over the payload). The p-values, thresholds, and masks a saved result reports are
+  identical to before.
+- **Effect size persisted as JSON-safe.** An undefined Cohen's d (pooled SD = 0 at a constant band) is `NaN`,
+  which is not valid JSON; `jsonsafe_list` records it as `None` so the persisted session stays spec-valid
+  JSON rather than carrying a non-standard `NaN` token. On real preprocessed spectra this case does not
+  arise (there is always within-group variance); the guard is for degenerate inputs. The paired rank-biserial
+  is already finite by construction.
+- **The bootstrap CI is NOT surfaced here.** Surfacing `ci_lo` / `ci_hi` would require the panels to pass
+  `n_boot > 0`, which makes the bootstrap run — and the panels compute the statistics *synchronously on the
+  GUI thread* (the run-button handler disables the button, shows a status line, and calls the test directly).
+  Adding a 2000-resample bootstrap there would block the UI, so wiring the CI into the panels is deferred to a
+  follow-up (D3e) that must first move the computation off the GUI thread or bound `n_boot`. The CI machinery
+  itself already exists and is opt-in; only its panel wiring waits.
+- **No re-ranking.** "Largest change" bands are still selected by raw `|delta|`; switching that to the
+  standardized effect would change which bands are highlighted in both the display and the saved payload — a
+  scientific call, routed to human sign-off rather than done automatically.
+
+**Verification.** The panel edits are insertions-only (no existing line changed). `provenance.jsonsafe_list`
+has a unit test (None → None, finite passthrough, NaN/inf → None, and the result serializes under
+`json.dumps(..., allow_nan=False)`). The effect-size values themselves are the ones already unit-tested in
+the compute layer (previous three entries). Full fast suite green.
+
+---
+
 ## 2026-07-13 — Bootstrap 95% confidence interval on the group difference (delta), both tests
 
 **Motivation.** Completes the effect-size work (previous two entries) with the interval the review explicitly

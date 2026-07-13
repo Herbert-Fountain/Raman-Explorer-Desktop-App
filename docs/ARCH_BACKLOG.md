@@ -366,15 +366,24 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         fdr_sig/effect_size) are byte-identical vs HEAD, both tests. 4 tests (separated→CI excludes 0 /
         null→spans 0; seeded-reproducible; opt-in off-by-default + on doesn't perturb the permutation output;
         paired CI). Dated RESEARCH_NOTEBOOK entry. Golden deferred (non-GUI compute). Suite green.
-  - [ ] D3d — SURFACE effect size + CI in the panels' saved provenance dicts (group_stats_panel / ask_panel
-        build these field-by-field → ADD `effect_size`/`effect_kind`/`ci_lo`/`ci_hi`/`n_boot` keys = additive)
-        + optionally an extra display column/label. **RETRO DECISION: ADDITIVE PARTS ONLY.** Verify field-by-
-        field that existing saved keys are byte-unchanged AND that no whole-payload hash / `built_from`-style
-        staleness token is perturbed by adding keys (if one is → gated). A real panel DISPLAY change →
-        RECONSIDER THE GOLDEN (likely the one D3 unit that needs it). **The "re-rank largest-change by
-        standardized effect vs raw |delta|" sub-part is ROUTED TO AWAITING-HUMAN (not additive — changes the
-        highlight selection); do NOT do it in the loop.** Dated RESEARCH_NOTEBOOK entry IF it changes what a
-        saved result reports (adding provenance keys does).
+  - [x] D3d — SURFACED `effect_size` + `effect_kind` in the panels' saved provenance dicts. Added the two keys
+        (next to delta/p_raw) to all 5 payloads that carry a PermResult: group_stats_panel preprocessed + raw,
+        ask_panel Compare preprocessed + raw, ask_panel Nuc-vs-Cyt. The ask Correlate payload (Spearman ρ, no
+        effect_size) is correctly SKIPPED. Effect size written via a new `provenance.jsonsafe_list` (maps NaN/
+        inf → None so the persisted `ask_results` stays valid strict JSON — an undefined Cohen's d would else
+        persist a non-standard NaN token). PURELY ADDITIVE — the diff is insertions-only (0 deletions, no
+        existing save-dict value changed) and no hash is computed over the payload (verified) → NOT gated.
+        1 test for jsonsafe_list; effect values already unit-tested in the compute layer. Golden deferred (a
+        save-dict key addition is NOT a rendered change; no display column added). Dated RESEARCH_NOTEBOOK entry.
+        **The CI (`ci_lo`/`ci_hi`/`n_boot`) is NOT surfaced — see D3e (routed to human): the panels compute
+        stats SYNCHRONOUSLY on the GUI thread, so enabling a 2000× bootstrap there would jank the UI.**
+  - [ ] D3e 🔒 — Wire the bootstrap CI into the panels (pass `n_boot>0`, add `ci_lo`/`ci_hi`/`n_boot` to the
+        save dicts + optional display). BLOCKED on a GUI-threading decision (routed to Awaiting-human): the
+        panel run-button handlers call `permutation_test`/`paired_permutation_test` synchronously on the GUI
+        thread (setEnabled(False) → processEvents → blocking call), so a 2000× bootstrap would freeze the UI.
+        Needs either moving the stats compute off the GUI thread (a real refactor + a golden) or a bounded/
+        opt-in `n_boot` — a responsiveness trade-off that is Herb's call. The compute-layer CI already exists
+        (opt-in, D3c); only its panel wiring waits.
 - [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
       recomputed by the lossy sampler (touches acquisition + provenance; larger).
 
@@ -389,6 +398,16 @@ Save/load persistence path • published statistical numbers • data deletion /
 external/outward side effects • hardware-acceptance-dependent driver changes.
 
 ## Awaiting human
+- **Surface the bootstrap CI in the Group-Stats / Ask panels (D3e) — needs a GUI-threading decision.** The
+  bootstrap 95% CI on delta exists in the compute layer (opt-in `n_boot`, landed D3c), but wiring it into the
+  panels requires them to pass `n_boot>0`, which runs the bootstrap. The panels currently compute the
+  permutation test SYNCHRONOUSLY on the GUI thread (the run-button handler does setEnabled(False) →
+  `QApplication.processEvents()` → a blocking `permutation_test(...)` call), so adding a ~2000-resample
+  bootstrap would freeze the UI for its duration — on top of a concern the review already raised about
+  GUI-thread responsiveness. Options for Herb: (a) move the panels' stats computation onto a worker thread
+  (a real refactor; would also want a GUI golden), (b) enable a bounded `n_boot` on the GUI thread accepting
+  the added latency, or (c) a user opt-in "compute CI" checkbox. The effect-size values ARE already surfaced
+  to the saved provenance (D3d); only the CI wiring waits on this choice.
 - **Rank "largest change" bands by standardized effect size vs raw |delta| (D3d re-rank sub-part).** The
   Group-Stats / Ask panels currently pick the "largest change" highlight bands by raw `|delta|`
   (`compare_highlights` over `res.delta`). Now that a standardized effect size exists (Cohen's d two-group /
@@ -419,6 +438,22 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D3d` — SURFACED the standardized effect size in the SAVED provenance of the Group-Stats / Ask
+  panels (the last additive D3 unit). Added `effect_size` + `effect_kind` (next to delta/p_raw) to the 5 save
+  payloads that carry a PermResult: group_stats_panel preprocessed + raw, ask_panel Compare preprocessed +
+  raw, ask_panel Nuc-vs-Cyt — the ask Correlate payload (Spearman ρ, no effect_size) is correctly SKIPPED.
+  Effect size written via a new `provenance.jsonsafe_list` helper (maps NaN/inf → None so an undefined Cohen's
+  d does not persist a non-standard `NaN` token into `ask_results`; keeps the session valid strict JSON).
+  PURELY ADDITIVE — the panel diff is insertions-only (0 deletions, no existing save-dict value changed) and
+  NO hash is computed over the payload (verified by grep) → NOT gated. Golden deferred: adding keys to a SAVE
+  dict is not a rendered/display change (no widget/label added). 1 test for jsonsafe_list (None/finite/NaN/
+  inf + json.dumps(allow_nan=False) succeeds); the effect values are already unit-tested in the compute layer.
+  Dated RESEARCH_NOTEBOOK entry (2026-07-13). Full suite 1063 passed / 11 skipped (+1). **The CI is NOT
+  surfaced — D3e (panel wiring) is ROUTED TO AWAITING-HUMAN: the panels compute stats synchronously on the GUI
+  thread, so a 2000× bootstrap there would jank the UI (needs an off-thread move or a bounded n_boot — Herb's
+  call).** SUBSTANTIVE (persistence/provenance surface) → iters_since_critique now 6 → **the DS-lens CRITIQUE
+  fires NEXT**, over the whole D2-narrow + D3 stats batch; after it, only human-gated work remains → the loop
+  STOPS with a handoff.
 - `[RETRO]` (after 8 increments since the last RETRO: D2a,D2b,D2c,D2d,D2e,D3a,D3b,D3c) — loop healthy; no
   re-granulation, no CONFIG change. **(a) Increment size** — right-sized. The D2 logging units were small
   and clean (one module each); D3 SPLIT one estimator per unit (D3a Cohen's d / D3b rank-biserial / D3c

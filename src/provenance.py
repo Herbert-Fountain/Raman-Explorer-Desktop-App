@@ -18,11 +18,23 @@ analysis* across variants in Group-Stats, so full provenance means recording all
 """
 from __future__ import annotations
 
+import numpy as np
+
 from app_logging import get_logger as _get_logger
 
 _logger = _get_logger("provenance")
 
 RAW_ARM_NOTE = "none (raw intensities - no baseline, denoise, or normalization)"
+
+
+def jsonsafe_list(arr):
+    """A JSON-spec-safe Python list from a numeric array (or ``None``). Non-finite entries — e.g. an
+    undefined per-wavenumber Cohen's d where the pooled SD is 0 — become ``None`` rather than ``NaN``,
+    which is not valid JSON and would otherwise be persisted into the session as a non-standard token.
+    ``None`` in → ``None`` out. Used when stamping the effect size into a saved result."""
+    if arr is None:
+        return None
+    return [float(v) if np.isfinite(v) else None for v in np.asarray(arr, dtype=float)]
 
 
 def preprocessing_params(cfg):
