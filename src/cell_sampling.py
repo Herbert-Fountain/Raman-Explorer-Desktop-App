@@ -26,6 +26,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("sampling")
+
 
 def _elongation_and_axis(coords):
     """(elongation, principal-axis unit vector (drow, dcol)) from mask pixel
@@ -96,6 +100,10 @@ def _axial_points(center, safe, mask, axis, n):
         from skimage.morphology import skeletonize
         skel = skeletonize(safe if safe.any() else mask)
     except Exception:
+        # Broad on purpose: this catches BOTH a missing scikit-image (ImportError) AND a skeletonize
+        # runtime failure on a degenerate mask — different types, same intended fallback (straight transect).
+        _logger.warning("skeleton-based axial sampling unavailable; falling back to a straight "
+                        "principal-axis transect", exc_info=True)
         skel = None
     if skel is None or skel.sum() < max(3, n):
         # straight transect along the principal axis, clipped to `safe`
@@ -162,7 +170,12 @@ def points_for_outline(outline, centroid, n, edge_margin_frac=0.07,
         return [(cx, cy)]
     try:
         poly = np.asarray(outline, dtype=float).reshape(-1, 2)
-    except Exception:
+    except (ValueError, TypeError):
+        # Narrowed: a pure numpy convert+reshape can only fail with ValueError (non-numeric / size not a
+        # multiple of 2) or TypeError (incompatible object) — the exact swallowed surface. A non-parseable
+        # outline falls back to the single centroid point.
+        _logger.warning("cell outline was not a parseable (N, 2) float array; sampling the centroid only",
+                        exc_info=True)
         return [(cx, cy)]
     if poly.shape[0] < 3:
         return [(cx, cy)]
@@ -188,6 +201,11 @@ def points_for_outline(outline, centroid, n, edge_margin_frac=0.07,
             return [(cx, cy)]
         return [(float(p[1] + x0), float(p[0] + y0)) for p in pts]
     except Exception:
+        # Broad on purpose: wraps the whole outline->mask rasterization (skimage.draw import + polygon fill)
+        # and the sample_cell_points(...) pipeline, whose failure surface is wide; on any error fall back to
+        # the single centroid point (same behaviour as before — only now it is logged).
+        _logger.warning("per-cell point sampling from the outline failed; sampling the centroid only",
+                        exc_info=True)
         return [(cx, cy)]
 
 

@@ -279,6 +279,18 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         the loop STOPS (only human-gated work remains).**
 - [ ] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
       `_logger.warning(..., exc_info=True)` + narrow the caught type; add a test asserting the log on fallback.
+      SPLIT one module per increment:
+  - [x] D2a — `cell_sampling.py` (3 blocks). Added a `_get_logger("sampling")` module logger. Block 1
+        (`_axial_points` skeletonize) + block 3 (`points_for_outline` full rasterize+sample pipeline) KEPT
+        `except Exception` (each genuinely catches varied types — ImportError + runtime) with an `exc_info=True`
+        warning + a why-broad comment. Block 2 (`points_for_outline` outline parse) NARROWED to
+        `except (ValueError, TypeError)` — the exact surface of a pure `np.asarray(...).reshape(-1,2)` — + a
+        warning. Behaviour UNCHANGED (same centroid fallback), only now logged. 3 tests via a `raman_logs`
+        collector (propagate=False on `raman`): each fallback path logs; the block-2 test MUTATION-PROVES the
+        narrowed except catches the real reshape ValueError (returns the centroid, doesn't propagate). Suite green.
+  - [ ] D2b+ — the remaining modules (one per increment): `point_provenance.py` (~150/159), `provenance.py`
+        (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). Same discipline (log always; narrow
+        only where provably safe). **Original scan for reference:**
       **TARGETS (from the RETRO(4) scan):** `cell_sampling.py` (3 blocks: ~98/165/190), `point_provenance.py`
       (~150/159), `provenance.py` (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). SPLIT one
       module per increment (D2a = cell_sampling, etc.). **BEHAVIOUR-PRESERVATION CAVEAT (critical): read each
@@ -322,6 +334,19 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D2a` — replaced the 3 silent broad-`except` swallows in `cell_sampling.py` with logged
+  fallbacks (Track D2, module 1/5). Added a `_get_logger("sampling")` module logger. Kept `except Exception`
+  (+ `exc_info=True` warning + why-broad comment) on the two blocks that genuinely catch varied types —
+  `_axial_points` (skeletonize: ImportError OR runtime) and `points_for_outline`'s full rasterize+sample
+  pipeline. NARROWED the one pure-numpy block (`np.asarray(outline).reshape(-1,2)`) to
+  `except (ValueError, TypeError)` — the exact swallowed surface — + a warning. Behaviour UNCHANGED (same
+  centroid fallback everywhere), only now visible in the log. 3 tests via a `raman_logs` collector fixture
+  (needed because `app_logging` sets propagate=False, so caplog can't see the `raman` logger): each fallback
+  logs; the block-2 test MUTATION-PROVES the narrowed except catches the real reshape ValueError (returns the
+  centroid instead of propagating). Full suite 1045 passed / 11 skipped (+3). Golden deferred (non-GUI).
+  **SUBSTANTIVE** (a real type-narrowing in the sampling layer — verified behaviour-preserving) → advances the
+  critique counter. D2 SPLIT: D2a done; D2b+ (point_provenance / provenance / sample_pts_cache /
+  pointlist_results) next, then D3, then STOP.
 - `[RETRO]` (after 8 increments since RETRO(3): B2.1–B2.4, C1a, C1b, D1a, D1b) — loop efficient + correct; no
   re-granulation, no CONFIG change. **(a) Increment size** good — the batch spanned tiny class moves (B2.2, 2 L)
   through small features (C1a/C1b/D1a ~50–80 L each) to a 5-file mechanical migration (D1b); each a clean single
