@@ -434,8 +434,10 @@ class ExploreWindow:
         wn, sp = self._art["wn"], self._art["spectra"]
         mA = (wn >= self._sA_c.value() - self._sA_w.value()) & (wn <= self._sA_c.value() + self._sA_w.value())
         mB = (wn >= self._sB_c.value() - self._sB_w.value()) & (wn <= self._sB_c.value() + self._sB_w.value())
-        a = sp[:, mA].mean(axis=1) if mA.any() else _np.zeros(sp.shape[0])
-        b = sp[:, mB].mean(axis=1) if mB.any() else _np.zeros(sp.shape[0])
+        # float64 accumulator over the float32-stored spectra (store-float32/compute-float64):
+        # keeps the band-mean scatter + the exported Results band_a/band_b columns double-precision.
+        a = sp[:, mA].mean(axis=1, dtype=_np.float64) if mA.any() else _np.zeros(sp.shape[0])
+        b = sp[:, mB].mean(axis=1, dtype=_np.float64) if mB.any() else _np.zeros(sp.shape[0])
         return a, b
 
 

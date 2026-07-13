@@ -13,6 +13,111 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-13 — Store the analysis spectra as float32 (store-float32 / compute-float64)
+
+**Motivation.** The analysis engine's largest in-RAM arrays are the preprocessed spectra — the per-cell
+mean matrix `art["spectra"]` (== `RamanDataset.X`) plus every per-point sub-spectrum in
+`art["point_spectra"]` — and they were held eagerly as float64 for the app's lifetime. As the single-cell
+dataset scales (more cells × more measured points per cell, toward the ML dataset), that doubles the memory
+footprint of the data that matters most for interactivity. float32 halves it. The scientific question was
+whether narrowing the *stored* precision to ~7 significant figures perturbs any downstream conclusion.
+
+**What was implemented.** A single storage-dtype policy constant, `analysis_ingest._STORE_DTYPE = np.float32`,
+applied at the three points where `build_art_from_merged` fixes the stored dtype: the per-cell mean matrix
+(the `fit_transform` output), the per-point sub-spectra (the `transform` output), and the empty-dataset
+branch. The preprocessing **math is unchanged and still runs in float64** — `preprocess.RamanPreprocessor`
+computes despike → crop → arpls baseline → Savitzky-Golay → L2-normalize in float64 and only the final
+*stored* array is narrowed. Every compute consumer already re-promotes to float64 at its own boundary
+(`group_stats.permutation_test` / `paired_permutation_test` / `sensitivity` via `np.asarray(..., dtype=float)`;
+`correlation.spearman_perm`; `results_snapshot`'s PCA/KMeans). The one consumer that did *not* re-promote —
+the interactive PCA/UMAP/t-SNE in the Results clustering tab, fed by the `results_window` serving lambda — now
+receives the spectra widened to float64 at that serving boundary, so PCA keeps double-precision compute. To
+keep the **embedding cache** consistent, the *background* UMAP/t-SNE precompute (`_precompute_embeddings`) was
+widened to float64 too: the cache fingerprint keys on dtype+bytes, so if the precompute fitted/cached on
+float32 while the tab loaded float64 the keys would never match and every embedding open would cache-miss into
+a blocking main-thread refit — the invariant is now "the embedding cache always operates on float64 spectra."
+The Explore band-mean reduction (`_band_means`, feeding the scatter and the exported Results `band_a/band_b`
+columns) uses a float64 accumulator over the float32 store. The `session_zarr` writer already preserves each
+array's own dtype, so a saved session now carries float32 spectra faithfully with no format change; the live
+`.zip` path stores the raw (un-preprocessed) `band_results` and rebuilds `art` on load, so it is unaffected.
+
+**Methodological decisions — this touches the quantitative data, so the precision claim was proven, not
+assumed.**
+- **store-float32 / compute-float64.** Storage is narrowed; all statistics, effect sizes, correlations, and
+  embeddings are computed in float64 (the widening back to float64 is lossless, and the transient widened copy
+  is freed after each compute, so persistent RAM stays float32).
+- **Scientific equivalence proven on REAL data, not synthetic.** `tools/prove_float32_storage.py` takes real
+  Huh7 single-cell spectra (`data/processed/huh7_singlecell_5_26_26/per_cell_spectra.npz`), runs the actual
+  `RamanPreprocessor` to produce a genuine float64 preprocessed matrix `M` (exactly what the app stored
+  before this change), and compares the full analysis on `M` (float64 store) vs `M` narrowed to float32:
+  - the permutation test's **significance decisions are identical** — `fwer_sig` and `fdr_sig` are equal —
+    tested in BOTH a null-ish split (0 significant bands) and a real-difference split (10 FWER-significant / 14
+    FDR-significant bands). On this data `p_raw` is even bit-for-bit identical, because away from ties the
+    float32 rounding shifts every per-wavenumber statistic by the same ~1e-7 relative amount, preserving the
+    permutation *ordering* and thus every count-based p-value. That bit-identity is a property of tie-free
+    data, not a general guarantee (a flat/near-constant band or integer-valued raw counts can introduce ties
+    that nudge `p_raw`); the always-true claim is that the **decisions** are unchanged;
+  - the **KMeans partition of the PCA embedding is identical** (adjusted Rand index = 1.000000), and PCA
+    explained-variance / coordinates agree to ~5e-8;
+  - the continuous outputs (`delta`, Cohen's d, bootstrap CI) differ only at **float32 epsilon** — max relative
+    drift ≈ 5e-6 to 9e-6, far inside the ~7 significant figures deemed sufficient.
+  The only value that changes at all is the `fwer_threshold` scalar (a raw max-stat null quantile), by ≈7e-10;
+  the *decision* it drives is identical.
+- **Rank-based methods (Spearman correlate) get a separate, honest treatment.** The Ask-tab correlation ranks
+  the spectra, and ranks are *discontinuous* — float32 rounding can flip a near-tie, so its `rho` moves more
+  than the value-based epsilon (relative ≈1e-4, not ≈1e-6). This was flagged by the adversarial review (below),
+  not by the suite or golden. On the real dispersed spectra only **1 of 668** bands acquired a float32 tie and
+  **no significance decision changed**: `fwer_sig` (373 bands) and `fdr_sig` (528 bands) are identical and
+  `p_raw` is bit-identical. So the honest claim for the correlation path is "decisions identical," not the
+  stronger "epsilon everywhere" that holds only for the value-based statistics; the proof script and a CI guard
+  cover this rank path explicitly.
+- **The paired nuclear-vs-cytoplasm test — the numerically weakest regime — is covered and stable.** Its
+  per-cell `delta = mean(nuclear) − mean(cytoplasm)` is a difference of near-equal means, so where a delta is
+  ≈0 the *relative* float32 error is large (up to ~12%); but those near-zero deltas are non-significant, and
+  `paired_cell_deltas` widens each sub-spectrum to float64 before the mean, so on realistic per-cell points the
+  decisions (`fwer_sig`/`fdr_sig`) are identical (absolute delta error ≈1e-8). Covered by the proof script and
+  a CI guard.
+- **Near-threshold flips are possible in principle, not observed.** A band whose test statistic sits within the
+  float32 perturbation of its (also-perturbed) decision threshold could in theory flip. The proof checks
+  decision-equality on whatever bands the real data yields — no flip across the permutation, correlation, and
+  paired regimes — rather than claiming impossibility; and such a band's significance is inherently borderline
+  regardless of storage precision.
+
+**Verification.**
+- `tools/prove_float32_storage.py` — the real-data equivalence proof above; exits 0 iff every discrete output
+  is identical and every continuous output is within a float32-epsilon tolerance (kept as reproducible
+  evidence for the methods write-up).
+- Fast, data-free CI guards covering all four compute regimes + the serving boundary: in
+  `src/test_analysis_ingest.py`, `test_stored_spectra_and_point_spectra_are_float32` (the stored per-cell
+  matrix, every per-point sub-spectrum, and the empty-dataset matrix are float32),
+  `test_float32_storage_does_not_change_stats_decisions` (permutation test), `…_correlation_decisions` (the
+  rank-based Spearman path), and `…_paired_decisions` (the nuclear-vs-cytoplasm paired path, built through the
+  real `paired_cell_deltas`); and in `src/test_results_window.py`, `test_ctx_wiring` now asserts the Results
+  serving lambda widens the float32 store to float64 (the one out-of-module promotion — the interactive PCA
+  consumes it with no further astype).
+- Two guards were **mutation-checked**: reverting `_STORE_DTYPE` to `np.float64` turns the dtype guard RED, and
+  deleting the float64 widen from the serving lambda turns `test_ctx_wiring` RED — so both are bound to the
+  change, not vacuously green.
+- **A 3-lens adversarial review** (a background workflow: a missed-consumer sweep, a proof-soundness critique,
+  and a persistence/round-trip check) was run in addition to the suite/golden, then **re-run after the fixes**.
+  It earned its place: on the first pass it caught a real regression BOTH the suite and golden missed — the
+  background embedding precompute fingerprinted on float32 while the Results serving path fingerprinted on
+  float64, so the cache keys diverged and every UMAP/t-SNE open would have cache-missed into a blocking
+  main-thread refit (fixed by widening the precompute to float64; the re-run's consumer-sweep and persistence
+  lenses then came back clean). It also drove the correctness of the claims here: the rank-based correlation
+  and paired regimes were added to the proof + guards, the serving promotion got its own guard, and the
+  "`p_raw` bit-identical" wording was corrected to "decisions identical" (bit-identity holds only on tie-free
+  data).
+- The GUI golden's `save_session_fingerprint` pins the Results snapshot (band means to 6 dp, KMeans labels
+  exactly, area/ids). It needed **no re-bless**: with float32 storage the KMeans labels stay bit-identical
+  (the ~1e-8 PCA perturbation moves no cell across a cluster boundary) and the float64 band-mean accumulator
+  keeps the band means within the golden's 6-dp tolerance. An intermediate version that used a *float32*
+  accumulator for the band means DID trip the golden (a wide band drifted past 1e-6) — which is what surfaced
+  the accumulator as worth widening; with the float64 accumulator the snapshot is bit-stable and the golden
+  passes unchanged.
+- Full fast suite + the GUI golden (boots the real app on Save_Session_21, exercising the Results/Ask/Group-
+  Stats analysis paths that consume the now-float32 art).
+
 ## 2026-07-13 — Surface the standardized effect size in the saved Group-Stats / Ask provenance
 
 **Motivation.** The three preceding entries added a per-wavenumber effect size (Cohen's d for the two-group

@@ -9,8 +9,11 @@ Python dict-of-tiny-arrays held whole in RAM.
 
 This module deliberately does NOT touch the live `.zip` save/load path (session_io.py). It is the proven
 core that the staged rollout wires in later, behind a flag, once it round-trips a real session bit-for-bit
-(see test_session_zarr.py). Dtype is preserved (float64) in Phase 1 so the values that feed the
-crown-jewel permutation stats are bit-identical; a float32 downcast is a later, separately-verified step.
+(see test_session_zarr.py). Dtype is preserved per-array: the writer follows each array's own dtype, so a
+session round-trips bit-for-bit whatever the dtype. The live analysis spectra are now stored float32
+(store-float32/compute-float64; see analysis_ingest._STORE_DTYPE), which this store carries through
+faithfully; the compute path re-promotes to float64 at every boundary, so the crown-jewel permutation
+stats stay double-precision.
 
 Layout (group `/`):
     root.attrs           schema_version, area_label, built_from, fl_cid, fl_names, has_* flags

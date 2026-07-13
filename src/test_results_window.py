@@ -109,6 +109,10 @@ def test_ctx_wiring(_app):
     rw.open(rebuild=True)
     sp, ids = rw._ctx.get_data()
     assert sp is not None and list(ids) == [1, 2]
+    # The serving lambda MUST widen the float32-stored spectra to float64 (store-float32/compute-float64):
+    # the interactive PCA in clustering_panel consumes this array directly with no further promotion, so
+    # dropping the widen here silently drops PCA to single precision. Fixture spectra are float32 (_mk_window).
+    assert sp.dtype == np.float64, f"get_data must serve float64 for interactive PCA, got {sp.dtype}"
     assert list(rw._ctx.wavenumbers) == [0, 1, 2, 3, 4]
     assert rw._ctx.gate_group == "live"
     # Group A/B seeded from the Explore gating.

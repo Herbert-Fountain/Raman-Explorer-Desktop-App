@@ -238,3 +238,99 @@ def test_build_art_feeds_group_stats_end_to_end():
     res2 = gs.permutation_test(art["spectra"], mask_b, n_perm=200, seed=0)
     np.testing.assert_array_equal(res.delta, res2.delta)
     np.testing.assert_array_equal(res.p_raw, res2.p_raw)
+
+
+# ---- store-float32 / compute-float64 (2026-07-13) --------------------------------------
+
+def test_stored_spectra_and_point_spectra_are_float32():
+    """The preprocessed spectra are STORED float32 to halve the in-RAM footprint (analysis_ingest
+    ._STORE_DTYPE). Guards the storage dtype for BOTH the per-cell matrix and every per-point sub-spectrum.
+    Mutation-checked: setting _STORE_DTYPE back to np.float64 turns this RED."""
+    ids, wn, spectra, ps, groups = _merged()
+    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+                                   um_per_px=None, preprocessor=_StubPre())
+    assert art["spectra"].dtype == np.float32
+    # every retained per-point sub-spectrum is float32 too (the larger array in the real app)
+    pt_dtypes = {sub.dtype for cell in art["point_spectra"].values() for sub in cell.values()}
+    assert pt_dtypes == {np.dtype(np.float32)}, pt_dtypes
+    # empty-dataset branch also returns a float32 matrix (no dtype surprise on the no-match path)
+    empty = ai.build_art_from_merged(np.array([999]), wn, spectra[:1], {}, {}, _labels(),
+                                     um_per_px=None, preprocessor=_StubPre())
+    assert empty["ids"].size == 0 and empty["spectra"].dtype == np.float32
+
+
+def test_float32_storage_does_not_change_stats_decisions():
+    """Storing the spectra as float32 (the actual change) must not flip any permutation-test significance
+    decision, and must move continuous outputs only at float32 epsilon. This guards the OUTCOME (storage
+    rounding is harmless) — NOT the promotion mechanism: on benign, well-separated data float32-vs-float64
+    arithmetic agrees anyway, so this alone cannot detect a removed float64 promotion. It is a fast, data-free
+    companion to the real-data proof in tools/prove_float32_storage.py (which also covers PCA/KMeans + the
+    rank-based Spearman path)."""
+    import group_stats as gs
+    rng = np.random.default_rng(0)
+    m64 = rng.normal(0.0, 1.0, size=(80, 30)).astype(np.float64)
+    m64[40:, (5, 6, 7)] += 1.2                      # a real, detectable group-B bump at three bands
+    m32 = m64.astype(np.float32)                    # what the store narrows to (widened back inside the test)
+    mask_b = np.r_[np.zeros(40, bool), np.ones(40, bool)]
+    a = gs.permutation_test(m64, mask_b, n_perm=3000, alpha=0.05, seed=0)
+    b = gs.permutation_test(m32, mask_b, n_perm=3000, alpha=0.05, seed=0)
+    # DISCRETE conclusions are bit-identical
+    np.testing.assert_array_equal(a.fwer_sig, b.fwer_sig)
+    np.testing.assert_array_equal(a.fdr_sig, b.fdr_sig)
+    # p_raw is bit-identical HERE because this synthetic data is tie-free (smooth Gaussian): the float32
+    # rounding shifts every stat by a uniform ~1e-7, preserving the permutation ordering and thus the counts.
+    # This bit-identity is NOT a general guarantee (near-tie / integer-count bands can shift p_raw); the
+    # general, always-true property is that the DECISIONS above are unchanged.
+    np.testing.assert_array_equal(a.p_raw, b.p_raw)
+    assert a.fwer_sig.sum() >= 1                     # the planted signal really is detected (guard is meaningful)
+    # CONTINUOUS outputs drift only at float32 epsilon
+    assert np.nanmax(np.abs(a.delta - b.delta) / (np.abs(a.delta) + 1e-30)) < 1e-4
+    assert np.nanmax(np.abs(a.effect_size - b.effect_size) / (np.abs(a.effect_size) + 1e-30)) < 1e-4
+
+
+def test_float32_storage_does_not_change_correlation_decisions():
+    """Spearman correlate (Ask tab) is RANK-based, so unlike the value-based permutation test it can move
+    more than float32 epsilon: rounding can flip a near-tie and shift rho. On dispersed spectra the
+    SIGNIFICANCE decisions must still be identical (on real Huh7 data ties occur in ~1/668 bands and change
+    no decision — tools/prove_float32_storage.py)."""
+    import correlation as corr
+    rng = np.random.default_rng(1)
+    x = rng.normal(0.0, 1.0, size=60)
+    m64 = rng.normal(0.0, 1.0, size=(60, 20)).astype(np.float64)
+    m64[:, 3] += 2.5 * x                             # band 3 strongly correlates with x (rho ~ 0.85)
+    m32 = m64.astype(np.float32)
+    a = corr.spearman_perm(m64, x, n_perm=3000, seed=0)
+    b = corr.spearman_perm(m32, x, n_perm=3000, seed=0)
+    np.testing.assert_array_equal(a.fwer_sig, b.fwer_sig)
+    np.testing.assert_array_equal(a.fdr_sig, b.fdr_sig)
+    assert a.fwer_sig[3]                             # the planted correlation is detected (guard is meaningful)
+
+
+def test_float32_storage_does_not_change_paired_decisions():
+    """The paired nuclear-vs-cytoplasm test is the numerically weakest regime: its delta = mean(nuclear) −
+    mean(cytoplasm) is a difference of near-equal means, so float32 rounding is amplified (the RELATIVE error
+    on a near-zero delta can be large). But paired_cell_deltas widens each sub-spectrum to float64 before the
+    mean, and the near-zero deltas carrying that error are non-significant anyway, so the DECISIONS hold. Guards
+    the point_spectra storage path (float32) end-to-end. (Real-data version in tools/prove_float32_storage.py.)"""
+    import nucleus_points as npts
+    import group_stats as gs
+    rng = np.random.default_rng(2)
+    n, nwn = 40, 12
+    bump = np.zeros(nwn); bump[5] = 0.4                      # a real nuclear > cytoplasm difference at band 5
+    ps64, labels = {}, {}
+    for cid in range(n):
+        base = rng.normal(0.0, 1.0, size=nwn)
+        ps64[cid] = {0: base + bump + rng.normal(0, 0.02, nwn),
+                     1: base + bump + rng.normal(0, 0.02, nwn),
+                     2: base + rng.normal(0, 0.02, nwn),
+                     3: base + rng.normal(0, 0.02, nwn)}
+        labels[(cid, 0)] = labels[(cid, 1)] = "nuclear"
+        labels[(cid, 2)] = labels[(cid, 3)] = "cytoplasm"
+    ps32 = {c: {s: v.astype(np.float32) for s, v in subs.items()} for c, subs in ps64.items()}
+    d64, _, _ = npts.paired_cell_deltas(ps64, labels)
+    d32, _, _ = npts.paired_cell_deltas(ps32, labels)
+    a = gs.paired_permutation_test(d64, n_perm=3000, seed=0)
+    b = gs.paired_permutation_test(d32, n_perm=3000, seed=0)
+    np.testing.assert_array_equal(a.fwer_sig, b.fwer_sig)
+    np.testing.assert_array_equal(a.fdr_sig, b.fdr_sig)
+    assert a.fwer_sig[5]                                     # planted nuclear signal detected (guard is meaningful)

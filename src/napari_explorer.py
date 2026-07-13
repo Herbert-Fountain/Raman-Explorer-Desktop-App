@@ -644,7 +644,10 @@ def main():
         import types as _t_emb, threading as _t_thr
         if spec is None:
             return
-        spec = np.asarray(spec)
+        # Widen to float64 so the precompute fingerprints/fits the SAME dtype the Results serving
+        # lambda loads (spectra are stored float32); else the embedding cache keys diverge → every
+        # UMAP/t-SNE open cache-MISSES into a blocking main-thread refit. See RESEARCH_NOTEBOOK 2026-07-13.
+        spec = np.asarray(spec, dtype=np.float64)
         if spec.ndim != 2 or spec.shape[0] < 4:
             return
         token = _data_fingerprint(spec)

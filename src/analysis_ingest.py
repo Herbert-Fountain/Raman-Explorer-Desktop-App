@@ -20,6 +20,20 @@ from __future__ import annotations
 
 import numpy as np
 
+# Store-float32 / compute-float64. The preprocessed spectra are the analysis
+# engine's largest in-RAM arrays (per-cell means + every per-point sub-spectrum),
+# held eagerly for the app's lifetime; float32 halves that footprint. Precision is
+# not lost where it matters: the preprocessing MATH runs in float64
+# (preprocess.RamanPreprocessor returns float64), and every compute consumer
+# re-promotes to float64 at its boundary — group_stats/correlation
+# (np.asarray(..., dtype=float)), results_snapshot's PCA/KMeans, and the interactive
+# embeddings via the Results serving lambda. Verified on real Huh7 data: narrowing
+# the stored matrix to float32 leaves the permutation test's significance decisions
+# (fwer_sig/fdr_sig) and KMeans partition BIT-IDENTICAL, with delta/effect_size/PCA
+# differing only at float32 epsilon (~1e-6 relative) — see RESEARCH_NOTEBOOK.md
+# (2026-07-13) and tools/prove_float32_storage.py. Change this one constant to revert.
+_STORE_DTYPE = np.float32
+
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                           labels, um_per_px, preprocessor, background=None,
@@ -79,7 +93,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     if ids.size == 0:                      # nothing matched this segmentation
         wn0 = np.asarray(wavenumbers, dtype=float)
-        return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size)),
+        return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size), dtype=_STORE_DTYPE),
                 "xs": np.zeros(0), "ys": np.zeros(0), "area": np.zeros(0),
                 "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
                 "point_spectra": {}, "gate_group": {}, "n_unmatched": n_unmatched,
@@ -87,7 +101,8 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
-    proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=float)
+    # fit_transform computes in float64; only the STORED array is narrowed to float32.
+    proc = np.asarray(preprocessor.fit_transform(means_raw, wavenumbers), dtype=_STORE_DTYPE)
     wn = np.asarray(preprocessor.wavenumbers_, dtype=float)
 
     # Centroids + area from the label mask, aligned to `ids`.
@@ -121,7 +136,8 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         stack = np.asarray([np.asarray(subs[s], dtype=float) for s in order],
                            dtype=float)
         stack = _bg.subtract_background(stack, background)   # same raw background
-        proc_pts = np.asarray(preprocessor.transform(stack), dtype=float)
+        # transform computes in float64 (stack stays float64); STORED per-point narrowed.
+        proc_pts = np.asarray(preprocessor.transform(stack), dtype=_STORE_DTYPE)
         pspec[int(cid)] = {int(s): proc_pts[j] for j, s in enumerate(order)}
 
     gate_group = {int(k): v for k, v in (groups or {}).items() if int(k) in kept_ids}

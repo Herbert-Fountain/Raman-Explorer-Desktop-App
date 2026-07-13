@@ -170,7 +170,13 @@ class ResultsWindow:
             (self._grp_a if _g == "A" else self._grp_b).add(int(_cid))
 
         self._ctx = types.SimpleNamespace(
-            get_data=(lambda: (art["spectra"], art["ids"])
+            # Serve the stored spectra widened to float64. art["spectra"] is float32
+            # (store-float32; analysis_ingest._STORE_DTYPE), and the interactive PCA in
+            # clustering_panel is the ONE consumer that does not re-promote at its own
+            # boundary — PCA needs the double-precision compute. group_stats / correlation /
+            # results_snapshot already promote themselves. The widened copy is transient
+            # (freed after each embedding), so persistent RAM stays float32.
+            get_data=(lambda: (np.asarray(art["spectra"], dtype=np.float64), art["ids"])
                       if (art and art.get("ids") is not None
                           and art.get("spectra") is not None
                           and len(art["ids"]) > 0)
