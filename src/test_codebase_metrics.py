@@ -13,7 +13,9 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1633        # LONGEST function anywhere in src/. As of 2026-07-10 (B2.46) this is now
+MAX_FN_LINES = 1564        # 1633→1564 (B1: extracted _build_laser_spot_controls from targeting_window.open(),
+                           #   the first Track-B builder-section extraction; open() 1631→1563, still #1).
+                           # LONGEST function anywhere in src/. As of 2026-07-10 (B2.46) this is now
                            # napari_explorer.main() (was 3,294 by this guard's count), NOT targeting_window.open().
                            # This ceiling tracks whichever function is longest; it only falls when THAT one shrinks.
                            # 2026-07-11 (B4.1): main() decomposition BEGUN — lifted _color_for_cid +

@@ -991,75 +991,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             "error (px). Drag it over a cell to compare the wobble to the cell.")
         grp3_layout.addRow(btn_err_circle)
 
-        # --- Laser-spot footprint (diffraction-limited Airy disk = 1.22·λ/NA) -
-        from qtpy.QtWidgets import QComboBox as _QComboLS, QLineEdit as _QLineLS
-        from qtpy.QtGui import QDoubleValidator as _QDVLS
-        _laser_nm = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
-        self._laser_nm = _laser_nm   # Phase-B: excitation wavelength from config (always 532 nm in practice); read by the laser-spot methods
-        laser_obj_combo = _QComboLS()
-        self._laser_obj_combo = laser_obj_combo   # Phase-B: objective picker; read by _on_laser_obj_changed
-        laser_obj_combo.setToolTip(f"Raman laser: {_laser_nm:.0f} nm")
-        # (label, NA). Add objectives here as their NA is characterised; the spot
-        # math + circle work unchanged. Working distances are informational only
-        # (not used in the 1.22·λ/NA spot calc):
-        #   20×: NA 0.50.
-        #   50×: Zeiss LD EC Epiplan-Neofluar DIC, 50×/0.55, WD 9.1 mm.
-        # Labels are just the magnification — the NA shows in its own box beside
-        # the combo, so repeating "(NA 0.50)" here only widened the dropdown.
-        for _oname, _ona in [("20×", 0.50),
-                             ("50×", 0.55)]:
-            laser_obj_combo.addItem(_oname, _ona)
-        # Keep the combo narrow so it does NOT force the right panel wider than
-        # its scroll area (which clipped the stage-coordinate fields), and so the
-        # NA box sits right next to it instead of being pushed off the edge.
-        laser_obj_combo.setSizeAdjustPolicy(
-            _QComboLS.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        laser_obj_combo.setMinimumContentsLength(4)
-        laser_obj_combo.setMaximumWidth(64)
-        na_edit = _QLineLS("0.50")
-        self._na_edit = na_edit   # Phase-B: objective NA field; read by the laser-spot methods
-        na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
-        na_edit.setMaximumWidth(64)
-        na_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
-        na_edit.setToolTip("Objective numerical aperture. Spot Ø = 1.22 × λ / NA.")
-        # Objective + NA on ONE spanning row (single-arg addRow): a two-arg
-        # addRow would put a long label in the form's shared label column and
-        # widen every row (including the stage coords), overflowing the panel.
-        _laser_row = QWidget()
-        _laser_row_l = QHBoxLayout(_laser_row)
-        _laser_row_l.setContentsMargins(0, 0, 0, 0)
-        _laser_row_l.setSpacing(4)
-        _laser_row_l.addWidget(QLabel("Obj:"))
-        _laser_row_l.addWidget(laser_obj_combo)      # no stretch → stays narrow
-        _laser_row_l.addWidget(QLabel("NA:"))
-        _laser_row_l.addWidget(na_edit)
-        _laser_row_l.addStretch(1)                   # slack collects right of NA
-        grp3_layout.addRow(_laser_row)
-        lbl_laser_spot = QLabel("Spot: enter NA")
-        self._lbl_laser_spot = lbl_laser_spot   # Phase-B: read by the landmark/laser-circle methods
-        lbl_laser_spot.setWordWrap(True)
-        lbl_laser_spot.setStyleSheet("color: gray;")
-        grp3_layout.addRow(lbl_laser_spot)
-        btn_laser_spot = QPushButton("Show laser spot")
-        self._btn_laser_spot = btn_laser_spot   # Phase-B: read by _toggle_laser_circle method
-        btn_laser_spot.setCheckable(True)
-        btn_laser_spot.setToolTip(
-            "Draw a draggable green circle the size of the diffraction-limited "
-            "laser spot (1.22·λ/NA). Drag it over a cell to compare the Raman "
-            "footprint to the cell.")
-        grp3_layout.addRow(btn_laser_spot)
-
-        btn_err_circle.toggled.connect(self._toggle_err_circle)
-
-        # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
-        laser_obj_combo.currentIndexChanged.connect(
-            lambda *_: self._on_laser_obj_changed())
-        na_edit.editingFinished.connect(
-            lambda: (self._refresh_laser_label(), self._update_laser_circle()))
-        btn_laser_spot.toggled.connect(self._toggle_laser_circle)
-        self._refresh_laser_label()
-
-        cov_layout.insertWidget(1, grp3)
+        self._build_laser_spot_controls(cfg, grp3, grp3_layout, cov_layout, btn_err_circle)
 
         # ---- Section 4: Pipeline parameters --------------------------------
         grp4 = QGroupBox("4. Pipeline parameters")
@@ -1789,3 +1721,81 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+    def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):
+        """Build the laser-spot footprint controls (objective/NA picker, spot-Ø label, show-spot
+        toggle) + the Airy-disk laser-circle wiring, and insert the coverage group. Extracted VERBATIM
+        from open() (Track B / B1); the five shared locals are threaded as SAME-NAMED params so the
+        body is byte-identical to the original inline block, plus the qtpy imports below — open() supplies
+        Qt/QWidget/QHBoxLayout/QLabel/QPushButton as main()-capture locals, but they are not module-level here."""
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+        # --- Laser-spot footprint (diffraction-limited Airy disk = 1.22·λ/NA) -
+        from qtpy.QtWidgets import QComboBox as _QComboLS, QLineEdit as _QLineLS
+        from qtpy.QtGui import QDoubleValidator as _QDVLS
+        _laser_nm = float((cfg.get("maps") or [{}])[0].get("laser_nm", 532))
+        self._laser_nm = _laser_nm   # Phase-B: excitation wavelength from config (always 532 nm in practice); read by the laser-spot methods
+        laser_obj_combo = _QComboLS()
+        self._laser_obj_combo = laser_obj_combo   # Phase-B: objective picker; read by _on_laser_obj_changed
+        laser_obj_combo.setToolTip(f"Raman laser: {_laser_nm:.0f} nm")
+        # (label, NA). Add objectives here as their NA is characterised; the spot
+        # math + circle work unchanged. Working distances are informational only
+        # (not used in the 1.22·λ/NA spot calc):
+        #   20×: NA 0.50.
+        #   50×: Zeiss LD EC Epiplan-Neofluar DIC, 50×/0.55, WD 9.1 mm.
+        # Labels are just the magnification — the NA shows in its own box beside
+        # the combo, so repeating "(NA 0.50)" here only widened the dropdown.
+        for _oname, _ona in [("20×", 0.50),
+                             ("50×", 0.55)]:
+            laser_obj_combo.addItem(_oname, _ona)
+        # Keep the combo narrow so it does NOT force the right panel wider than
+        # its scroll area (which clipped the stage-coordinate fields), and so the
+        # NA box sits right next to it instead of being pushed off the edge.
+        laser_obj_combo.setSizeAdjustPolicy(
+            _QComboLS.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        laser_obj_combo.setMinimumContentsLength(4)
+        laser_obj_combo.setMaximumWidth(64)
+        na_edit = _QLineLS("0.50")
+        self._na_edit = na_edit   # Phase-B: objective NA field; read by the laser-spot methods
+        na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
+        na_edit.setMaximumWidth(64)
+        na_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+        na_edit.setToolTip("Objective numerical aperture. Spot Ø = 1.22 × λ / NA.")
+        # Objective + NA on ONE spanning row (single-arg addRow): a two-arg
+        # addRow would put a long label in the form's shared label column and
+        # widen every row (including the stage coords), overflowing the panel.
+        _laser_row = QWidget()
+        _laser_row_l = QHBoxLayout(_laser_row)
+        _laser_row_l.setContentsMargins(0, 0, 0, 0)
+        _laser_row_l.setSpacing(4)
+        _laser_row_l.addWidget(QLabel("Obj:"))
+        _laser_row_l.addWidget(laser_obj_combo)      # no stretch → stays narrow
+        _laser_row_l.addWidget(QLabel("NA:"))
+        _laser_row_l.addWidget(na_edit)
+        _laser_row_l.addStretch(1)                   # slack collects right of NA
+        grp3_layout.addRow(_laser_row)
+        lbl_laser_spot = QLabel("Spot: enter NA")
+        self._lbl_laser_spot = lbl_laser_spot   # Phase-B: read by the landmark/laser-circle methods
+        lbl_laser_spot.setWordWrap(True)
+        lbl_laser_spot.setStyleSheet("color: gray;")
+        grp3_layout.addRow(lbl_laser_spot)
+        btn_laser_spot = QPushButton("Show laser spot")
+        self._btn_laser_spot = btn_laser_spot   # Phase-B: read by _toggle_laser_circle method
+        btn_laser_spot.setCheckable(True)
+        btn_laser_spot.setToolTip(
+            "Draw a draggable green circle the size of the diffraction-limited "
+            "laser spot (1.22·λ/NA). Drag it over a cell to compare the Raman "
+            "footprint to the cell.")
+        grp3_layout.addRow(btn_laser_spot)
+
+        btn_err_circle.toggled.connect(self._toggle_err_circle)
+
+        # ---- Laser-spot circle: Airy-disk diameter = 1.22·λ/NA --------------
+        laser_obj_combo.currentIndexChanged.connect(
+            lambda *_: self._on_laser_obj_changed())
+        na_edit.editingFinished.connect(
+            lambda: (self._refresh_laser_label(), self._update_laser_circle()))
+        btn_laser_spot.toggled.connect(self._toggle_laser_circle)
+        self._refresh_laser_label()
+
+        cov_layout.insertWidget(1, grp3)
