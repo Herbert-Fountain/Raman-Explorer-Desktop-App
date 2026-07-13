@@ -279,6 +279,15 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         the loop STOPS (only human-gated work remains).**
 - [ ] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
       `_logger.warning(..., exc_info=True)` + narrow the caught type; add a test asserting the log on fallback.
+      **TARGETS (from the RETRO(4) scan):** `cell_sampling.py` (3 blocks: ~98/165/190), `point_provenance.py`
+      (~150/159), `provenance.py` (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). SPLIT one
+      module per increment (D2a = cell_sampling, etc.). **BEHAVIOUR-PRESERVATION CAVEAT (critical): read each
+      block first — narrow `except Exception` to the EXACT type(s) actually thrown on that path, so no
+      previously-swallowed error newly propagates (that would change sampling output = it becomes SUBSTANTIVE →
+      the next critique needs the DS lens). If a block genuinely catches varied errors and can't be safely
+      narrowed, keep `except Exception` but ADD the `exc_info=True` log (logging is purely additive) and note
+      why. The log message + level is the additive part; the type-narrowing is the risky part — do it only where
+      provably safe.** Test: use `caplog` to assert the warning fires on the fallback path.
 - [ ] D3 — Add a standardized per-wavenumber effect size (delta / pooled SD; rank-biserial for paired) +
       bootstrap CI to the stats output + saved provenance (ADDITIVE reporting; not a p-value change).
 - [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
@@ -313,6 +322,23 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[RETRO]` (after 8 increments since RETRO(3): B2.1–B2.4, C1a, C1b, D1a, D1b) — loop efficient + correct; no
+  re-granulation, no CONFIG change. **(a) Increment size** good — the batch spanned tiny class moves (B2.2, 2 L)
+  through small features (C1a/C1b/D1a ~50–80 L each) to a 5-file mechanical migration (D1b); each a clean single
+  unit, no churn. **(b) Verification proportion** healthy — 1 golden (B2.1) + 1 critique-workflow (B2.5) / 8
+  increments, and BOTH earned their keep (the B2.1 golden caught the a11y-tree rename regression; the B2.5
+  critique surfaced dead imports — which my own AST re-verify then EXTENDED, finding the whole QtWidgets block
+  dead bar QLabel). Feature/health work (C1a–D1b) correctly deferred the golden (non-GUI, fast-suite-covered);
+  cheap gate = one suite run per increment. golden_every=10 / critique_every=6 are working — no tuning. **(c)
+  Guards** real: D1a mutation-proven (no-op validate → RED, naming the key); C1a/C1b assert bit/JSON round-trip
+  equality; D1b behaviour-preserving + suite-covered. **(d) Ordering / re-prioritize:** confirmed — after D2/D3
+  the loop STOPS (only 🔒 A5/A6/C2/D4/E1–E4 + the MainController redesign remain, all human-gated). **ACTIONS:**
+  (1) pre-scanned + folded D2's concrete targets into its task (cell_sampling/point_provenance/provenance/
+  sample_pts_cache/pointlist_results) with a strong BEHAVIOUR-PRESERVATION caveat — narrowing `except Exception`
+  is the risky part (a newly-propagating error changes sampling output → SUBSTANTIVE/DS-lens); the `exc_info`
+  log is the safe additive part. Split D2 one-module-per-increment. (2) Flagged D3 as the most judgment-heavy
+  remaining task (additive, but touches the stats output + provenance + needs a RESEARCH_NOTEBOOK entry) — its
+  critique MUST use the DS lens, and if it would change any existing published number it STOPS to Awaiting-human.
 - `[INCREMENT] D1b` — migrated all 5 config-loading entry points (napari_explorer, cells, preprocess,
   register_landmarks, _smoke_register) from bare `yaml.safe_load(open(...))` to `app_config.load_config(cfg_path)`
   — UTF-8 read + fail-fast validation everywhere (`_smoke_register` also gains the encoding fix — it alone lacked
