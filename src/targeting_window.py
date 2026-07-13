@@ -494,52 +494,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                   f"create ({_exc}). Will proceed without it.")
             _polygon_item = None
         self._polygon_item = _polygon_item   # Phase-B: bound in BOTH try/except branches (item or None), so always defined
-        # pxMode=False → `size` is in DATA units (image pixels). This is just
-        # the initial size; the _update_dot_sizes() method recomputes it on
-        # every zoom/resize — roughly constant on-screen when zoomed in, capped
-        # at a fraction of the average cell when zoomed out. (Corner markers
-        # above stay pxMode=True so they remain easy click targets at any zoom.)
-        _TARGET_DOT_PX = 6
-        _cells_item = _pg_setup.ScatterPlotItem(
-            pen=_pg_setup.mkPen('black', width=1),
-            brush=_pg_setup.mkBrush('yellow'),
-            size=_TARGET_DOT_PX, symbol='o', pxMode=False,
-        )
-        plot.addItem(_cells_item)
-        _cells_item.setZValue(6)     # above _bf_detail (z=1) when zoomed in
-        self._cells_item = _cells_item   # Phase-B: read by _update_dot_sizes / _on_run methods
-        _blanks_item = _pg_setup.ScatterPlotItem(
-            pen=_pg_setup.mkPen('black', width=1),
-            brush=_pg_setup.mkBrush(255, 140, 0),  # orange
-            size=_TARGET_DOT_PX, symbol='s', pxMode=False,   # square = blank
-        )
-        plot.addItem(_blanks_item)
-        _blanks_item.setZValue(6)    # above _bf_detail (z=1) when zoomed in
-        self._blanks_item = _blanks_item   # Phase-B: read by _update_dot_sizes / _on_run methods
-        # Blank/background spots from the mosaic export — orange squares in SCREEN
-        # pixels (pxMode) so they are always visible (unlike _blanks_item, whose
-        # size scales with zoom). Mirrors the Explore _ex_blanks item.
-        _ts_blanks = _pg_setup.ScatterPlotItem(
-            pen=_pg_setup.mkPen('black', width=1),
-            brush=_pg_setup.mkBrush(255, 140, 0), size=11, symbol='s', pxMode=True)
-        self._ts_blanks = _ts_blanks   # Phase-B: read by the gates/overlay-restore methods
-        _ts_blanks.setZValue(7)
-        plot.addItem(_ts_blanks)
-        # Draggable error circle (radius = worst-case targeting error in px),
-        # hidden until 'Show error circle'. Drag it over a cell to compare the
-        # positioning wobble to the cell size.
-        _err_circle = _pg_setup.CircleROI(
-            [0, 0], [10, 10], movable=True,
-            pen=_pg_setup.mkPen((255, 70, 70), width=2))
-        self._err_circle = _err_circle   # Phase-B: read by the landmark/laser-circle methods
-        try:
-            while _err_circle.handles:           # make it move-only (no resize)
-                _err_circle.removeHandle(0)
-        except Exception:
-            _logger.debug("removing resize handles from error circle failed", exc_info=True)
-        _err_circle.setZValue(9)
-        _err_circle.setVisible(False)
-        plot.addItem(_err_circle)
+        self._build_target_dot_and_error_items(_pg_setup, plot)
         # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
         # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
         # line via the pen, pad the boundingRect + fatten shape() so it's easy to drag,
@@ -1355,6 +1310,59 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+
+    def _build_target_dot_and_error_items(self, _pg_setup, plot):
+        """Build the acquisition target/blank scatter overlays (yellow zoom-scaled cell dots + orange
+        zoom-scaled blank squares + the screen-px timeseries-blank squares) and the draggable targeting-
+        error circle, then add them to the plot. Extracted VERBATIM from open() (Track B / B1.8); _pg_setup
+        /plot threaded as same-named params (no in-method imports — uses _pg_setup + module-level _logger)."""
+        # pxMode=False → `size` is in DATA units (image pixels). This is just
+        # the initial size; the _update_dot_sizes() method recomputes it on
+        # every zoom/resize — roughly constant on-screen when zoomed in, capped
+        # at a fraction of the average cell when zoomed out. (Corner markers
+        # above stay pxMode=True so they remain easy click targets at any zoom.)
+        _TARGET_DOT_PX = 6
+        _cells_item = _pg_setup.ScatterPlotItem(
+            pen=_pg_setup.mkPen('black', width=1),
+            brush=_pg_setup.mkBrush('yellow'),
+            size=_TARGET_DOT_PX, symbol='o', pxMode=False,
+        )
+        plot.addItem(_cells_item)
+        _cells_item.setZValue(6)     # above _bf_detail (z=1) when zoomed in
+        self._cells_item = _cells_item   # Phase-B: read by _update_dot_sizes / _on_run methods
+        _blanks_item = _pg_setup.ScatterPlotItem(
+            pen=_pg_setup.mkPen('black', width=1),
+            brush=_pg_setup.mkBrush(255, 140, 0),  # orange
+            size=_TARGET_DOT_PX, symbol='s', pxMode=False,   # square = blank
+        )
+        plot.addItem(_blanks_item)
+        _blanks_item.setZValue(6)    # above _bf_detail (z=1) when zoomed in
+        self._blanks_item = _blanks_item   # Phase-B: read by _update_dot_sizes / _on_run methods
+        # Blank/background spots from the mosaic export — orange squares in SCREEN
+        # pixels (pxMode) so they are always visible (unlike _blanks_item, whose
+        # size scales with zoom). Mirrors the Explore _ex_blanks item.
+        _ts_blanks = _pg_setup.ScatterPlotItem(
+            pen=_pg_setup.mkPen('black', width=1),
+            brush=_pg_setup.mkBrush(255, 140, 0), size=11, symbol='s', pxMode=True)
+        self._ts_blanks = _ts_blanks   # Phase-B: read by the gates/overlay-restore methods
+        _ts_blanks.setZValue(7)
+        plot.addItem(_ts_blanks)
+        # Draggable error circle (radius = worst-case targeting error in px),
+        # hidden until 'Show error circle'. Drag it over a cell to compare the
+        # positioning wobble to the cell size.
+        _err_circle = _pg_setup.CircleROI(
+            [0, 0], [10, 10], movable=True,
+            pen=_pg_setup.mkPen((255, 70, 70), width=2))
+        self._err_circle = _err_circle   # Phase-B: read by the landmark/laser-circle methods
+        try:
+            while _err_circle.handles:           # make it move-only (no resize)
+                _err_circle.removeHandle(0)
+        except Exception:
+            _logger.debug("removing resize handles from error circle failed", exc_info=True)
+        _err_circle.setZValue(9)
+        _err_circle.setVisible(False)
+        plot.addItem(_err_circle)
 
     def _build_nucleus_overlay_items(self, _pg_setup, plot):
         """Build the nucleus-related pyqtgraph overlay items (aiSEGcell segmentation ImageItem + the three

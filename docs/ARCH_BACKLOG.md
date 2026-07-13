@@ -74,8 +74,8 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1198; main() 1143 is the next
-      ceiling once open drops below it, ~55 L away). Closures are already
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1154; main() 1143 is the next
+      ceiling once open drops below it, ~11 L away — the NEXT clean extraction crosses it). Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -102,17 +102,23 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         region — it self-promotes each item to `self._*_item` with 0 forward-used bare locals — so it does NOT
         need the promote-to-self prep. RETRO(2)'s "nucleus-seg needs prep" refers to the nucleus SEGMENTATION
         pipeline (grp_seg/chk_* handlers), a different section.**
-  - [ ] B1.8+ — remaining clean sections. A `block_sections.py` free-var sweep (scratchpad) ranks them by
-        param count. Highest-value clean target: the **plot-overlay-item creation region** (~291–549, mostly
-        2 params `_pg_setup`+`plot`, item blocks each 0-forward-used → verbatim-safe; e.g. 408–549 is 142 L / 2
-        params) — a large defer-golden-eligible win that would cross open() below main() in 1–2 increments.
-        Smaller: session-ops wiring (`_targeting_session_ops` dict, ~6 code L), dynamic dot-sizing (2 `.connect`
-        L). **RETRO(2) still holds for the genuinely COUPLED sections** — Section-4 pipeline / full-mosaic-seg /
-        nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later
-        sections → need a promote-outputs-to-self PREP step that DEVIATES from verbatim → MUST run the golden.
-        Once open() drops below main() (1143) the metric ceiling ratchets to main(); re-decide then between
-        finishing open()'s coupled sections vs starting B2 (main). Use the analyzer to tell clean (0-forward) from
-        coupled (forward-used) rather than assuming by section name.
+  - [x] B1.8 — `_build_target_dot_and_error_items` (acquisition target/blank scatter overlays — yellow zoom-
+        scaled cell dots + orange zoom-scaled blank squares + screen-px timeseries-blank squares — plus the
+        draggable targeting-error CircleROI; ~46 L incl. comments, 19 stmts). Analyzer-proven CLEAN verbatim move:
+        0 forward-used stores; params `_pg_setup/plot`; no in-method imports (uses `_pg_setup` + module-level
+        `_logger`). Golden deferred (proven verbatim pattern). open() 1198→1154.
+  - [ ] B1.9+ — **open() (1154) is now only 11 L above main() (1143); the NEXT clean extraction makes main() the
+        metric ceiling → re-decide then: keep decomposing open()'s remaining sections vs pivot to B2 (main).**
+        Remaining clean open() targets (post-B1.8 `block_sections.py` sweep; verify fresh — line #s shift each
+        extraction): the plot-item region still has the 146 L / 2-param run at (was) 351–496 (band_overlay +
+        mosaic status overlays + region/include polygons + polygon-outline) — split into cohesive sub-blocks
+        (mosaic-status overlays; gate-polygon items) rather than one 146 L move; the scale-bar TextItem/laser-
+        circle block (~22 L, 2 params); the bf_item/bf_detail/lod block (~17 L, 2 params). Smaller non-item:
+        session-ops wiring, dynamic dot-sizing. **RETRO(2) still holds for the genuinely COUPLED sections** —
+        Section-4 pipeline / full-mosaic-seg / nucleus-SEGMENTATION controls, whose locals
+        (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections → need a promote-outputs-to-self PREP step
+        that DEVIATES from verbatim → MUST run the golden. Use the analyzer (0-forward = clean/defer-golden;
+        forward-used = coupled/prep+golden), NOT the section name, to classify each.
 - [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
       `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
@@ -152,6 +158,15 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.8` — extracted `_build_target_dot_and_error_items` VERBATIM from open() (acquisition
+  target/blank scatter overlays + the draggable targeting-error CircleROI; ~46 L, 19 stmts). Picked via a fresh
+  `block_sections.py` sweep (line #s had shifted after B1.7). Analyzer-proven CLEAN — 0 forward-used stores,
+  params `_pg_setup/plot`, no in-method imports (uses `_pg_setup` + module-level `_logger`). body-identity
+  ASSERTED byte-identical vs HEAD (binary extraction preserves CRLF under autocrlf). Call at the same spot
+  (preceded by the polygon-item block, followed by the scale-bar section) → extraction-only, no reordering.
+  open() 1198→1154; MAX_FN_LINES 1198→1154. **open() is now only ~11 L above main() (1143) — the next clean
+  extraction makes main() the ceiling.** Fast suite 1027 passed / 11 skipped (single run). Golden deferred
+  (proven verbatim pattern; iters_since_golden=7).
 - `[INCREMENT] B1.7` — extracted `_build_nucleus_overlay_items` VERBATIM from open() (nucleus aiSEGcell
   segmentation ImageItem + 3 vector `QGraphicsPathItem` overlays; ~32 L). Picked via a `block_sections.py`
   free-var sweep (scratchpad) that ranks clean runs by param count; this block is analyzer-proven CLEAN — 0
