@@ -121,16 +121,47 @@ def _reindent_plus4(src_block):
     return out
 
 
-def _assembly_block(lines, entry, method_names):
-    """Source lines of the entry body minus the promoted defs (the small nested closures stay)."""
-    keep = [s for s in entry.body if getattr(s, "name", None) not in method_names]
-    start = min(s.lineno for s in keep)
-    end = max(s.end_lineno for s in keep)
-    # contiguity guard: no promoted def may fall inside [start, end]
-    for s in entry.body:
-        if getattr(s, "name", None) in method_names and start <= s.lineno <= end:
-            raise SystemExit(f"promoted def {s.name} interleaves the assembly block; not supported")
-    return lines[start - 1:end]
+def _kept_line_numbers(entry, method_names):
+    """1-based file line numbers of the entry body MINUS every promoted def's span. Handles
+    promoted defs interleaved anywhere among the assembly statements (ask_panel), not just a
+    contiguous prefix (clustering)."""
+    spans = [(s.lineno, s.end_lineno) for s in entry.body
+             if isinstance(s, ast.FunctionDef) and s.name in method_names]
+    body_start = entry.body[0].lineno
+    body_end = entry.end_lineno
+    return [ln for ln in range(body_start, body_end + 1)
+            if not any(s <= ln <= e for s, e in spans)]
+
+
+def _binding_sites(entry, names):
+    """{name: (lineno, end_lineno)} of the FIRST top-level statement in the entry body that binds
+    each name (Assign/AnnAssign/AugAssign/Import/For target). Raises if any name is unbound at the
+    entry's own scope (i.e. created only inside a loop/conditional — would need per-site handling)."""
+    want = set(names)
+    out = {}
+
+    def targets(stmt):
+        names_ = []
+        if isinstance(stmt, ast.Assign):
+            for t in stmt.targets:
+                names_ += [n.id for n in ast.walk(t)
+                           if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)) and isinstance(stmt.target, ast.Name):
+            names_.append(stmt.target.id)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            names_ += [(a.asname or a.name).split(".")[0] for a in stmt.names]
+        elif isinstance(stmt, ast.For):
+            names_ += [n.id for n in ast.walk(stmt.target) if isinstance(n, ast.Name)]
+        return names_
+
+    for stmt in entry.body:
+        for nm in targets(stmt):
+            if nm in want and nm not in out:
+                out[nm] = (stmt.lineno, stmt.end_lineno)
+    missing = want - set(out)
+    if missing:
+        raise SystemExit(f"self-promote names with no top-level binding site: {sorted(missing)}")
+    return out
 
 
 def _names_loaded(nodes):
@@ -142,24 +173,34 @@ def _names_loaded(nodes):
     return loaded
 
 
-def _make_build(lines, entry, method_names, param_names):
+def _make_build(lines, entry, method_names, param_names, self_promote, binding_sites):
     keep = [s for s in entry.body if getattr(s, "name", None) not in method_names]
-    block = _assembly_block(lines, entry, method_names)
+    kept = _kept_line_numbers(entry, method_names)
+    orig2block = {ln: i for i, ln in enumerate(kept)}
+    asm = [lines[ln - 1] for ln in kept]
     # rebind set: (params ∪ methods) actually loaded in the assembly. None are assigned there,
     # so the simple intersection is exact (see module docstring).
     loaded = _names_loaded(keep)
     rebind = [n for n in sorted(set(param_names) | set(method_names)) if n in loaded]
-    reind = _reindent_plus4("\n".join(block))
+    reind = _reindent_plus4("\n".join(asm))   # col 4 -> method-body col 8; same length as asm
     # `return X` (the assembly's final statement) -> `self.root = X`
     ret = next((s for s in keep if isinstance(s, ast.Return)), None)
     if ret is not None:
-        idx = ret.lineno - min(s.lineno for s in keep)
-        stripped = reind[idx].lstrip()
-        assert stripped.startswith("return "), reind[idx]
-        reind[idx] = " " * (len(reind[idx]) - len(stripped)) + "self.root = " + stripped[len("return "):]
+        bi = orig2block[ret.lineno]
+        stripped = reind[bi].lstrip()
+        assert stripped.startswith("return "), reind[bi]
+        reind[bi] = " " * (len(reind[bi]) - len(stripped)) + "self.root = " + stripped[len("return "):]
+    # self-promote captured assembly-locals: `self.X = X` right AFTER each one's binding site, so
+    # the local X is still there for the assembly's own verbatim references. Insert back-to-front.
+    stores = {}
+    for name in self_promote:
+        bi = orig2block[binding_sites[name][1]]         # block index of the binding's end line
+        stores.setdefault(bi, []).append(f"        self.{name} = {name}")
+    for bi in sorted(stores, reverse=True):
+        reind[bi + 1:bi + 1] = sorted(stores[bi])
     out = ["    def _build(self):"]
     out += [f"        {n} = self.{n}" for n in rebind]
-    out += reind                       # _reindent_plus4 already moved assembly col 4 -> method body col 8
+    out += reind
     return out
 
 
@@ -196,6 +237,15 @@ def build(path, entry_name, class_name, method_names, out_path=None, dry=False, 
         got = [s.name for s in method_nodes]
         raise SystemExit(f"methods not all found as direct nested defs: got {got}")
 
+    # captured assembly-locals (widgets + local imports + shared dicts) = every method's free vars
+    # minus params minus sibling-method names. These get stored on self at their binding site and
+    # re-bound in each capturing method's preamble (same uniform `X = self.X` shape).
+    union_frees = set()
+    for m in method_nodes:
+        union_frees |= set(_free_vars(src, entry_name, m.name))
+    self_promote = sorted(union_frees - set(all_params) - set(method_names))
+    binding_sites = _binding_sites(entry, self_promote)
+
     # --- assemble the class ---
     cls = [f"class {class_name}:", f"    def __init__(self, {sig}):"]
     for p in all_params:
@@ -206,7 +256,7 @@ def build(path, entry_name, class_name, method_names, out_path=None, dry=False, 
     for node in method_nodes:
         cls += _make_method(lines, node, src, entry_name)
         cls.append("")
-    cls += _make_build(lines, entry, method_names, all_params)
+    cls += _make_build(lines, entry, method_names, all_params, self_promote, binding_sites)
     cls.append("")
     cls.append("")
     # --- factory ---
@@ -272,16 +322,19 @@ def _verify(before_src, after_src, entry_name, class_name, method_names, param_n
     # normalization would collapse — masking exactly the reindent corruption we must catch.
     build = methods["_build"]
     keep = [s for s in entry.body if getattr(s, "name", None) not in method_names]
-    asm_start = min(s.lineno for s in keep)
-    asm_end = max(s.end_lineno for s in keep)
-    asm = b_lines[asm_start - 1:asm_end]
+    kept = _kept_line_numbers(entry, method_names)              # interleaved-safe line set
+    orig2block = {ln: i for i, ln in enumerate(kept)}
+    asm = [b_lines[ln - 1] for ln in kept]
     protected = _string_interior_lines("\n".join(asm))          # 1-based, block-relative
-    ret_rel = next((s.lineno - asm_start for s in keep if isinstance(s, ast.Return)), None)
+    ret_rel = next((orig2block[s.lineno] for s in keep if isinstance(s, ast.Return)), None)
     build_body = a_lines[build.body[0].lineno - 1:build.end_lineno]
+    # drop the preamble (comment + `X = self.X`) AND the inserted self-stores (`self.X = X`)
     build_body = [l for l in build_body
-                  if not l.lstrip().startswith("# capture-binding preamble") and not _is_rebind(l)]
+                  if not l.lstrip().startswith("# capture-binding preamble")
+                  and not _is_rebind(l) and not _is_store(l)]
     if len(build_body) != len(asm):
-        raise AssertionError(f"_build: line count {len(build_body)} != assembly {len(asm)}")
+        raise AssertionError(f"_build: line count {len(build_body)} != assembly {len(asm)} "
+                             "(after stripping preamble + self-stores)")
     for i, (o, g) in enumerate(zip(asm, build_body), start=1):
         if ret_rel is not None and i == ret_rel + 1:
             continue                                            # the return->self.root line, checked below
@@ -307,7 +360,15 @@ def _is_rebind(line):
     if " = self." not in s:
         return False
     lhs, rhs = s.split(" = self.", 1)
-    return lhs.isidentifier() and rhs == lhs        # `X = self.X`
+    return lhs.isidentifier() and rhs == lhs        # `X = self.X` (preamble)
+
+
+def _is_store(line):
+    s = line.strip()
+    if not s.startswith("self.") or " = " not in s:
+        return False
+    lhs, rhs = s.split(" = ", 1)
+    return lhs == "self." + rhs and rhs.isidentifier()   # `self.X = X` (inserted self-promote)
 
 
 if __name__ == "__main__":

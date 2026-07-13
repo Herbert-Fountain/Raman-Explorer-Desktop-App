@@ -1,4 +1,4 @@
-"""ask_panel.py — the Results/Analysis "Ask" tab (plain-language Compare/Correlate/Nuc-vs-Cyt front-end), extracted verbatim from napari_explorer.main()'s _build_ask_widget (roadmap E13 stage B — the single largest builder, ~780 lines + 10 nested closures). main()-local deps (_explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css) and the two module-level stats helpers (_draw_diff_on, _gs_sig_mask) are injected as keyword-only params with their original names, so the whole builder body + its nested closures moved unchanged. main() keeps a thin delegator so the AnalysisPanel injection is unchanged."""
+"""ask_panel.py — the Results/Analysis "Ask" tab (plain-language Compare/Correlate/Nuc-vs-Cyt front-end), extracted from napari_explorer.main()'s _build_ask_widget (roadmap E13 stage B — the single largest builder), then class-wrapped into the _AskPanel controller (panel class-wrap refactor). Each of the 10 nested closures (_group_counts, _on_template, _gs_corr_sig, _ask_variable_values, _ask_run_compare/correlate/nuc_cyt, _run, _ask_save, _ask_refresh) is a method whose body is byte-for-byte the original closure, preceded by a capture-binding preamble that re-binds its free vars as same-named locals from self (X = self.X) — so no body moved. Injected deps + ctx (_explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask) are stored on self in __init__; the ~24 captured assembly-locals (the plot/combo/spin/button/label widgets, the local imports group_stats as _gsx + QApplication, and the shared _last payload dict) are stored on self at their creation site inside _build, so methods and assembly share the SAME objects (critical for _last, which _ask_run_* writes and _ask_save reads). build_ask_widget is now a thin factory (returns _AskPanel(...).root) so main()'s _build_ask_widget delegator and the AnalysisPanel injection are unchanged."""
 
 from qtpy.QtCore import Qt
 import pyqtgraph as pg
@@ -9,169 +9,41 @@ from app_logging import get_logger as _get_logger
 _logger = _get_logger("ask")
 
 
-def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
-    """Results tab: a plain-language "Ask" front-end that picks the right test
-    and runs it. This task implements the **Compare** template only (Correlate
-    is a disabled placeholder built in a later task). Compare reuses the SAME
-    co-primary permutation test as the Group Stats tab — preprocessed spectra
-    vs. truly-raw band_results spectra, restricted to the identical wavenumber
-    window — so its result is directly comparable and identically corrected.
-    Groups come from the named-group map (gate + name cells in Explore)."""
-    import group_stats as _gsx
-    from qtpy.QtWidgets import (
-        QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QSpinBox,
-        QDoubleSpinBox, QCheckBox, QPushButton, QApplication)
-    w = QWidget(); lay = QVBoxLayout(w)
+class _AskPanel:
+    def __init__(self, ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
+        self.ctx = ctx
+        self._explore_source = _explore_source
+        self._targeting_bridge = _targeting_bridge
+        self._targeting_shared = _targeting_shared
+        self.cfg = cfg
+        self._label_css = _label_css
+        self._draw_diff_on = _draw_diff_on
+        self._gs_sig_mask = _gs_sig_mask
+        self.root = None
+        self._build()
 
-    # Snapshot of data + groups at build time. Groups are re-read fresh on each
-    # run (see _ask_run_compare) so the latest gating is always used; the build-
-    # time copy only seeds the combos + the "Your groups" summary label.
-    try:
-        spec, ids = ctx.get_data() if ctx is not None else (None, None)
-    except Exception:
-        spec, ids = None, None
-    wn = None if ctx is None else getattr(ctx, "wavenumbers", None)
-    groups = _explore_source.get_groups() or {}
-
-    def _group_counts(grp):
+    def _group_counts(self, grp):
         """{name: n_cells} for the distinct named groups, sorted by name."""
         out = {}
         for _c, _L in (grp or {}).items():
             out[str(_L)] = out.get(str(_L), 0) + 1
         return out
 
-    counts = _group_counts(groups)
-    groups_lbl = QLabel(); groups_lbl.setWordWrap(True)
-    groups_lbl.setStyleSheet("color:#333;")
-    if counts:
-        groups_lbl.setText("Groups: " + " · ".join(
-            f"{_n} ({_k})" for _n, _k in sorted(counts.items())))
-    else:
-        groups_lbl.setText("No named groups yet — gate + name some cells in "
-                           "Explore.")
-    lay.addWidget(groups_lbl)
-
-    # Template selector. "compare" is implemented; "correlate" is present but
-    # its controls are a disabled placeholder for the next task.
-    trow = QWidget(); tr = QHBoxLayout(trow); tr.setContentsMargins(0, 0, 0, 0)
-    tmpl_combo = QComboBox()
-    tmpl_combo.addItem("Compare two groups", "compare")
-    tmpl_combo.addItem("Correlate with a variable", "correlate")
-    tmpl_combo.addItem("Nuclear vs cytoplasm", "nuc_cyt")
-    tr.addWidget(QLabel("Ask:")); tr.addWidget(tmpl_combo)
-    tr.addStretch(1); lay.addWidget(trow)
-
-    # --- Compare row ---------------------------------------------------------
-    crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
-    groupA_combo = QComboBox(); groupB_combo = QComboBox()
-    _names = sorted(counts.keys())
-    for _n in _names:
-        groupA_combo.addItem(_n, _n); groupB_combo.addItem(_n, _n)
-    if groupB_combo.count() > 1:
-        groupB_combo.setCurrentIndex(1)   # default B to a different name
-    # Compare-ONLY controls (this row is HIDDEN in Correlate mode). The shared
-    # N / α / correction / Run / Save live in `srow` below so switching template
-    # never hides the Run button (it used to live here → Correlate had no Run).
-    for _wd in (QLabel("A:"), groupA_combo, QLabel("B:"), groupB_combo):
-        cr.addWidget(_wd)
-    cr.addStretch(1); lay.addWidget(crow)
-
-    # --- Correlate row -------------------------------------------------------
-    # Correlate the Raman spectrum, per wavenumber, against ONE continuous
-    # per-cell variable (fluorescence channel / area / band mean) via Spearman
-    # ρ with permutation inference (correlation.spearman_perm). The N=/α=/
-    # correction/Run/Save/status controls are SHARED with Compare (built above);
-    # this row only adds the variable + direction pickers.
-    korow = QWidget(); ko = QHBoxLayout(korow); ko.setContentsMargins(0, 0, 0, 0)
-    var_combo = QComboBox()
-    _art0 = (_explore_source.get_art() or {})
-    for _ch in ((_art0.get("fl") or {}).keys()):
-        var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
-    for _vn in ("Cell Area", "Band A mean", "Band B mean"):
-        var_combo.addItem(_vn, _vn)
-    dir_combo = QComboBox()
-    for _dn in ("increases", "decreases", "changes either way"):
-        dir_combo.addItem(_dn, _dn)
-    ko.addWidget(QLabel("As")); ko.addWidget(var_combo)
-    ko.addWidget(dir_combo); ko.addWidget(QLabel(", the Raman signal…"))
-    ko.addStretch(1); korow.setVisible(False); lay.addWidget(korow)
-
-    # --- Shared controls (ALWAYS visible, both templates) --------------------
-    # N / α / correction / Run / Save. These MUST be outside crow/korow — the
-    # template toggle hides one of those rows, and the Run button used to sit in
-    # crow, so Correlate showed no Run button.
-    srow = QWidget(); sr = QHBoxLayout(srow); sr.setContentsMargins(0, 0, 0, 0)
-    nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
-    nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000)
-    nperm_spin.setPrefix("N=")
-    alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
-    alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01)
-    alpha_spin.setValue(0.05); alpha_spin.setPrefix("α=")
-    corr_combo = QComboBox()
-    for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
-                     ("Raw p", "raw")):
-        corr_combo.addItem(_cn, _cd)
-    run_btn = QPushButton("Run")
-    save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
-    for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
-        sr.addWidget(_wd)
-    sr.addStretch(1); lay.addWidget(srow)
-
-    # Plain-language result header (auto-filled on Run) above the terse status.
-    header = QLabel("")
-    header.setWordWrap(True)
-    header.setStyleSheet("color:#111; font-size:13px; font-weight:600;"
-                         " padding:2px 0;")
-    header.setToolTip("A between-group difference of the mean spectra (a permutation "
-                      "test), not an observed time course.")
-    lay.addWidget(header)
-    status = QLabel("Pick two groups and press Run.")
-    status.setWordWrap(True); status.setStyleSheet("color:#555;")
-    lay.addWidget(status)
-
-    mean_plot = pg.PlotWidget()
-    mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    mean_plot.setLabel("left", "Group mean ± std", **_label_css)
-    mean_plot.addLegend()
-    diff_plot = pg.PlotWidget()
-    diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
-    diff_plot.setXLink(mean_plot)
-    raw_diff_plot = pg.PlotWidget()
-    raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-    raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
-    raw_diff_plot.setXLink(mean_plot)
-    lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
-    lay.addWidget(raw_diff_plot, 1)
-    import diff_display as _dd_ask
-    _diff_legend = QLabel(_dd_ask.legend_html())
-    _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
-    lay.addWidget(_diff_legend)
-
-    # Explains the analysed wavenumber window (answers "why ~600, not all?").
-    wn_note = QLabel("")
-    wn_note.setWordWrap(True); wn_note.setStyleSheet("color:#777; font-size:11px;")
-    lay.addWidget(wn_note)
-
-    # Collapsible plain-language interpretation (filled on Run).
-    from qtpy.QtWidgets import QGroupBox as _QGB_ask
-    means_box = _QGB_ask("What this means")
-    means_box.setCheckable(True); means_box.setChecked(True)
-    _mb_l = QVBoxLayout(means_box); _mb_l.setContentsMargins(8, 4, 8, 6)
-    means_lbl = QLabel(""); means_lbl.setWordWrap(True)
-    means_lbl.setStyleSheet("color:#222; font-size:12px;")
-    _mb_l.addWidget(means_lbl)
-    means_box.toggled.connect(means_lbl.setVisible)   # uncheck → collapse content
-    means_box.setVisible(False)                       # shown once there's a result
-    lay.addWidget(means_box)
-    try:
-        lay.setSpacing(6)              # a little breathing room between rows/plots
-    except Exception:
-        _logger.debug("ask-tab layout spacing tweak", exc_info=True)
-
-    _last = {"payload": None}
-
-    def _on_template(*_a):
+    def _on_template(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _label_css = self._label_css
+        crow = self.crow
+        diff_plot = self.diff_plot
+        header = self.header
+        korow = self.korow
+        mean_plot = self.mean_plot
+        means_box = self.means_box
+        means_lbl = self.means_lbl
+        raw_diff_plot = self.raw_diff_plot
+        save_btn = self.save_btn
+        status = self.status
+        tmpl_combo = self.tmpl_combo
+        wn_note = self.wn_note
         _mode = tmpl_combo.currentData()
         is_cmp = _mode == "compare"
         is_nuc = _mode == "nuc_cyt"
@@ -199,17 +71,18 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
             raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
             status.setText("Pick a variable + direction and press Run.")
         save_btn.setEnabled(False)
-    tmpl_combo.currentIndexChanged.connect(_on_template)
 
-    def _gs_corr_sig(res, corr):
+    def _gs_corr_sig(self, res, corr):
         """Significant-wavenumber bool for a correlation.CorrResult under `corr`
         ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
         return ((res.p_raw < res.alpha) if corr == "raw"
                 else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
 
-    def _ask_variable_values(label):
+    def _ask_variable_values(self, label):
         """Per-cell values for the chosen continuous variable, aligned to
         art['ids'] (== the Ask tab's `ids` from ctx.get_data())."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _explore_source = self._explore_source
         import raman_dataset as _rds
         rd = _rds.RamanDataset.from_art(_explore_source.get_art())
         if label == "Cell Area":
@@ -223,13 +96,38 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
             return np.asarray(rd.fl.get(ch), dtype=float)
         return None
 
-    def _ask_run_compare(*_a):
+    def _ask_run_compare(self, *_a):
         # Re-fetch spectra/ids/wavenumbers FRESH each run — the dataset can be
         # replaced after this panel is built (session reload, re-segmentation,
         # or newly loaded band results reassign art['ids']/art['spectra']).
         # Using the build-time snapshot could silently pair current groups
         # against stale spectra by cell-id coincidence. (Mirrors
         # _ask_run_correlate + Group Stats' _spec_ids_wn.)
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        QApplication = self.QApplication
+        _draw_diff_on = self._draw_diff_on
+        _explore_source = self._explore_source
+        _gs_sig_mask = self._gs_sig_mask
+        _gsx = self._gsx
+        _label_css = self._label_css
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        corr_combo = self.corr_combo
+        ctx = self.ctx
+        diff_plot = self.diff_plot
+        groupA_combo = self.groupA_combo
+        groupB_combo = self.groupB_combo
+        header = self.header
+        mean_plot = self.mean_plot
+        means_box = self.means_box
+        means_lbl = self.means_lbl
+        nperm_spin = self.nperm_spin
+        raw_diff_plot = self.raw_diff_plot
+        run_btn = self.run_btn
+        save_btn = self.save_btn
+        status = self.status
+        wn_note = self.wn_note
         try:
             spec_now, ids_now = ctx.get_data() if ctx is not None else (None, None)
         except Exception:
@@ -400,7 +298,31 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
         means_lbl.setText("  ".join(_parts))
         means_box.setVisible(True)
 
-    def _ask_run_correlate(*_a):
+    def _ask_run_correlate(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        QApplication = self.QApplication
+        _ask_variable_values = self._ask_variable_values
+        _draw_diff_on = self._draw_diff_on
+        _gs_corr_sig = self._gs_corr_sig
+        _label_css = self._label_css
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        corr_combo = self.corr_combo
+        ctx = self.ctx
+        diff_plot = self.diff_plot
+        dir_combo = self.dir_combo
+        header = self.header
+        mean_plot = self.mean_plot
+        means_box = self.means_box
+        means_lbl = self.means_lbl
+        nperm_spin = self.nperm_spin
+        raw_diff_plot = self.raw_diff_plot
+        run_btn = self.run_btn
+        save_btn = self.save_btn
+        status = self.status
+        var_combo = self.var_combo
+        wn_note = self.wn_note
         import correlation as _corr
         spec, ids = ctx.get_data() if ctx is not None else (None, None)
         wn_a = np.asarray(ctx.wavenumbers) if (
@@ -543,7 +465,22 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
         means_lbl.setText("  ".join(_cparts))
         means_box.setVisible(True)
 
-    def _ask_run_nuc_cyt(*_a):
+    def _ask_run_nuc_cyt(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _draw_diff_on = self._draw_diff_on
+        _explore_source = self._explore_source
+        _gs_sig_mask = self._gs_sig_mask
+        _gsx = self._gsx
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        corr_combo = self.corr_combo
+        diff_plot = self.diff_plot
+        header = self.header
+        mean_plot = self.mean_plot
+        nperm_spin = self.nperm_spin
+        save_btn = self.save_btn
+        status = self.status
         import nucleus_points as _ncp
         st = _targeting_bridge.state or {}
         mask = st.get("nucleus_mask")
@@ -601,7 +538,12 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
                             "cell_ids": list(cell_ids)}
         save_btn.setEnabled(True)
 
-    def _run(*_a):
+    def _run(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _ask_run_compare = self._ask_run_compare
+        _ask_run_correlate = self._ask_run_correlate
+        _ask_run_nuc_cyt = self._ask_run_nuc_cyt
+        tmpl_combo = self.tmpl_combo
         _m = tmpl_combo.currentData()
         if _m == "correlate":
             _ask_run_correlate()
@@ -609,14 +551,19 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
             _ask_run_nuc_cyt()
         else:
             _ask_run_compare()
-    run_btn.clicked.connect(_run)
 
-    def _ask_save(*_a):
+    def _ask_save(self, *_a):
         """Persist the last Ask result as a provenance-stamped, JSON-friendly
         record appended to _state['ask_results'] (bundled into the next session
         save). Mirrors _build_group_stats_widget._save — same git-commit stamp,
         same co-primary preprocessed + raw payload structure. Handles both the
         Compare (delta / mean_B-mean_A) and Correlate (Spearman ρ) templates."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        _targeting_shared = self._targeting_shared
+        cfg = self.cfg
+        status = self.status
         import datetime as _dt, os as _os_ask
         import provenance as _prov
         pay = _last["payload"]
@@ -751,14 +698,20 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
         _st.setdefault("ask_results", []).append(payload)
         status.setText(status.text() +
                        f"  ✓ saved to session (commit {_commit}).")
-    save_btn.clicked.connect(_ask_save)
 
-    def _ask_refresh(*_a):
+    def _ask_refresh(self, *_a):
         """Repopulate the group + variable pickers from the LIVE named groups /
         art, so groups gated or renamed (and FL channels loaded) AFTER this
         panel was first built appear as selectable options. Wired to fire when
         the Ask tab becomes visible; preserves the current selections when they
         are still valid so switching tabs never silently changes a run."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _explore_source = self._explore_source
+        _group_counts = self._group_counts
+        groupA_combo = self.groupA_combo
+        groupB_combo = self.groupB_combo
+        groups_lbl = self.groups_lbl
+        var_combo = self.var_combo
         grp_live = _explore_source.get_groups() or {}
         cnt = _group_counts(grp_live)
         if cnt:
@@ -791,11 +744,217 @@ def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting
         if _vi >= 0:
             var_combo.setCurrentIndex(_vi)
         var_combo.blockSignals(False)
-    w._ask_refresh = _ask_refresh
 
-    if spec is None:
-        run_btn.setEnabled(False)
-        status.setText("Load band results, then set groups in Explore.")
+    def _build(self):
+        _ask_refresh = self._ask_refresh
+        _ask_save = self._ask_save
+        _explore_source = self._explore_source
+        _group_counts = self._group_counts
+        _label_css = self._label_css
+        _on_template = self._on_template
+        _run = self._run
+        ctx = self.ctx
+        """Results tab: a plain-language "Ask" front-end that picks the right test
+    and runs it. This task implements the **Compare** template only (Correlate
+    is a disabled placeholder built in a later task). Compare reuses the SAME
+    co-primary permutation test as the Group Stats tab — preprocessed spectra
+    vs. truly-raw band_results spectra, restricted to the identical wavenumber
+    window — so its result is directly comparable and identically corrected.
+    Groups come from the named-group map (gate + name cells in Explore)."""
+        import group_stats as _gsx
+        self._gsx = _gsx
+        from qtpy.QtWidgets import (
+            QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QSpinBox,
+            QDoubleSpinBox, QCheckBox, QPushButton, QApplication)
+        self.QApplication = QApplication
+        w = QWidget(); lay = QVBoxLayout(w)
 
-    _on_template()
-    return w
+        # Snapshot of data + groups at build time. Groups are re-read fresh on each
+        # run (see _ask_run_compare) so the latest gating is always used; the build-
+        # time copy only seeds the combos + the "Your groups" summary label.
+        try:
+            spec, ids = ctx.get_data() if ctx is not None else (None, None)
+        except Exception:
+            spec, ids = None, None
+        wn = None if ctx is None else getattr(ctx, "wavenumbers", None)
+        groups = _explore_source.get_groups() or {}
+
+
+        counts = _group_counts(groups)
+        groups_lbl = QLabel(); groups_lbl.setWordWrap(True)
+        self.groups_lbl = groups_lbl
+        groups_lbl.setStyleSheet("color:#333;")
+        if counts:
+            groups_lbl.setText("Groups: " + " · ".join(
+                f"{_n} ({_k})" for _n, _k in sorted(counts.items())))
+        else:
+            groups_lbl.setText("No named groups yet — gate + name some cells in "
+                               "Explore.")
+        lay.addWidget(groups_lbl)
+
+        # Template selector. "compare" is implemented; "correlate" is present but
+        # its controls are a disabled placeholder for the next task.
+        trow = QWidget(); tr = QHBoxLayout(trow); tr.setContentsMargins(0, 0, 0, 0)
+        tmpl_combo = QComboBox()
+        self.tmpl_combo = tmpl_combo
+        tmpl_combo.addItem("Compare two groups", "compare")
+        tmpl_combo.addItem("Correlate with a variable", "correlate")
+        tmpl_combo.addItem("Nuclear vs cytoplasm", "nuc_cyt")
+        tr.addWidget(QLabel("Ask:")); tr.addWidget(tmpl_combo)
+        tr.addStretch(1); lay.addWidget(trow)
+
+        # --- Compare row ---------------------------------------------------------
+        crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
+        self.crow = crow
+        groupA_combo = QComboBox(); groupB_combo = QComboBox()
+        self.groupA_combo = groupA_combo
+        self.groupB_combo = groupB_combo
+        _names = sorted(counts.keys())
+        for _n in _names:
+            groupA_combo.addItem(_n, _n); groupB_combo.addItem(_n, _n)
+        if groupB_combo.count() > 1:
+            groupB_combo.setCurrentIndex(1)   # default B to a different name
+        # Compare-ONLY controls (this row is HIDDEN in Correlate mode). The shared
+        # N / α / correction / Run / Save live in `srow` below so switching template
+        # never hides the Run button (it used to live here → Correlate had no Run).
+        for _wd in (QLabel("A:"), groupA_combo, QLabel("B:"), groupB_combo):
+            cr.addWidget(_wd)
+        cr.addStretch(1); lay.addWidget(crow)
+
+        # --- Correlate row -------------------------------------------------------
+        # Correlate the Raman spectrum, per wavenumber, against ONE continuous
+        # per-cell variable (fluorescence channel / area / band mean) via Spearman
+        # ρ with permutation inference (correlation.spearman_perm). The N=/α=/
+        # correction/Run/Save/status controls are SHARED with Compare (built above);
+        # this row only adds the variable + direction pickers.
+        korow = QWidget(); ko = QHBoxLayout(korow); ko.setContentsMargins(0, 0, 0, 0)
+        self.korow = korow
+        var_combo = QComboBox()
+        self.var_combo = var_combo
+        _art0 = (_explore_source.get_art() or {})
+        for _ch in ((_art0.get("fl") or {}).keys()):
+            var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
+        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+            var_combo.addItem(_vn, _vn)
+        dir_combo = QComboBox()
+        self.dir_combo = dir_combo
+        for _dn in ("increases", "decreases", "changes either way"):
+            dir_combo.addItem(_dn, _dn)
+        ko.addWidget(QLabel("As")); ko.addWidget(var_combo)
+        ko.addWidget(dir_combo); ko.addWidget(QLabel(", the Raman signal…"))
+        ko.addStretch(1); korow.setVisible(False); lay.addWidget(korow)
+
+        # --- Shared controls (ALWAYS visible, both templates) --------------------
+        # N / α / correction / Run / Save. These MUST be outside crow/korow — the
+        # template toggle hides one of those rows, and the Run button used to sit in
+        # crow, so Correlate showed no Run button.
+        srow = QWidget(); sr = QHBoxLayout(srow); sr.setContentsMargins(0, 0, 0, 0)
+        nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
+        self.nperm_spin = nperm_spin
+        nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000)
+        nperm_spin.setPrefix("N=")
+        alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
+        self.alpha_spin = alpha_spin
+        alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01)
+        alpha_spin.setValue(0.05); alpha_spin.setPrefix("α=")
+        corr_combo = QComboBox()
+        self.corr_combo = corr_combo
+        for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
+                         ("Raw p", "raw")):
+            corr_combo.addItem(_cn, _cd)
+        run_btn = QPushButton("Run")
+        self.run_btn = run_btn
+        save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
+        self.save_btn = save_btn
+        for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+            sr.addWidget(_wd)
+        sr.addStretch(1); lay.addWidget(srow)
+
+        # Plain-language result header (auto-filled on Run) above the terse status.
+        header = QLabel("")
+        self.header = header
+        header.setWordWrap(True)
+        header.setStyleSheet("color:#111; font-size:13px; font-weight:600;"
+                             " padding:2px 0;")
+        header.setToolTip("A between-group difference of the mean spectra (a permutation "
+                          "test), not an observed time course.")
+        lay.addWidget(header)
+        status = QLabel("Pick two groups and press Run.")
+        self.status = status
+        status.setWordWrap(True); status.setStyleSheet("color:#555;")
+        lay.addWidget(status)
+
+        mean_plot = pg.PlotWidget()
+        self.mean_plot = mean_plot
+        mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+        mean_plot.addLegend()
+        diff_plot = pg.PlotWidget()
+        self.diff_plot = diff_plot
+        diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+        diff_plot.setXLink(mean_plot)
+        raw_diff_plot = pg.PlotWidget()
+        self.raw_diff_plot = raw_diff_plot
+        raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+        raw_diff_plot.setXLink(mean_plot)
+        lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+        lay.addWidget(raw_diff_plot, 1)
+        import diff_display as _dd_ask
+        _diff_legend = QLabel(_dd_ask.legend_html())
+        _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
+        lay.addWidget(_diff_legend)
+
+        # Explains the analysed wavenumber window (answers "why ~600, not all?").
+        wn_note = QLabel("")
+        self.wn_note = wn_note
+        wn_note.setWordWrap(True); wn_note.setStyleSheet("color:#777; font-size:11px;")
+        lay.addWidget(wn_note)
+
+        # Collapsible plain-language interpretation (filled on Run).
+        from qtpy.QtWidgets import QGroupBox as _QGB_ask
+        means_box = _QGB_ask("What this means")
+        self.means_box = means_box
+        means_box.setCheckable(True); means_box.setChecked(True)
+        _mb_l = QVBoxLayout(means_box); _mb_l.setContentsMargins(8, 4, 8, 6)
+        means_lbl = QLabel(""); means_lbl.setWordWrap(True)
+        self.means_lbl = means_lbl
+        means_lbl.setStyleSheet("color:#222; font-size:12px;")
+        _mb_l.addWidget(means_lbl)
+        means_box.toggled.connect(means_lbl.setVisible)   # uncheck → collapse content
+        means_box.setVisible(False)                       # shown once there's a result
+        lay.addWidget(means_box)
+        try:
+            lay.setSpacing(6)              # a little breathing room between rows/plots
+        except Exception:
+            _logger.debug("ask-tab layout spacing tweak", exc_info=True)
+
+        _last = {"payload": None}
+        self._last = _last
+
+        tmpl_combo.currentIndexChanged.connect(_on_template)
+
+
+
+
+
+
+        run_btn.clicked.connect(_run)
+
+        save_btn.clicked.connect(_ask_save)
+
+        w._ask_refresh = _ask_refresh
+
+        if spec is None:
+            run_btn.setEnabled(False)
+            status.setText("Load band results, then set groups in Explore.")
+
+        _on_template()
+        self.root = w
+
+
+def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
+    """Thin factory (roadmap: panel class-wrap). Builds the controller class and returns
+    its assembled root widget, so the caller (the AnalysisPanel injection) is unchanged."""
+    return _AskPanel(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask).root
