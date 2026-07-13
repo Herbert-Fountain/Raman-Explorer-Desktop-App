@@ -13,6 +13,27 @@ Prints, for chosen targets, the transitive set of closures that must become meth
 non-closure locals (widgets/modules) it reads. Edit the target list at the bottom.
 Pick the highest line-yield closure whose transitive closure-dep set is small.
 
+## `classwrap.py` — wrap a MODULE-LEVEL builder into a controller class
+```
+python tools/refactor/classwrap.py --file=src/clustering_panel.py \
+    --entry=build_clustering_widget --class=_ClusteringPanel \
+    --methods=_add_clustering_overlay,_analysis_plot_polish,... [--dry] [--out=PATH]
+```
+Complements `convert_closure.py`. That tool moves closures OUT of an existing
+`class.open(self)` (closures at 8 spaces, *rewrite-in-body*). This one turns a
+module-level builder function (closures at 4 spaces) INTO a new class using the
+*capture-binding preamble* strategy: each promoted `def _X(...)` -> `def _X(self, ...)`
+whose body is BYTE-FOR-BYTE the original (module-fn body and class-method body share
+8-space indent → no reindent), preceded by a preamble that re-binds each free var as a
+same-named local (`X = self.X`). The assembly (entry body minus the promoted defs, incl.
+small closures that stay nested) becomes `_build(self)`, reindented +4 (tokenize-safe so
+multi-line string interiors are never touched), `return X` -> `self.root = X`; `__init__`
+stores ctx + every dep on self then calls `_build`; the original `build_X` becomes a thin
+factory `return _Class(ctx, **deps).root`. `--verify` (default, non-dry) PROVES in-process
+that every method body is byte-identical to its closure and that `_build`'s reindent is
+structurally exact — so the only residual failure mode is a missed self-binding, which
+`test_no_dangling_globals.py` catches. Set `PYTHONUTF8=1` on Windows (source has ≥1 `→`).
+
 ## `convert_closure.py` — convert one closure, leaf-first
 ```python
 import sys; sys.path.insert(0, "tools/refactor")

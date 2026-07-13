@@ -1,4 +1,4 @@
-"""clustering_panel.py — the Results/Analysis "Clustering" tab (PCA/UMAP/t-SNE embeddings + K-means/HDBSCAN overlay + scree/loadings), extracted from napari_explorer.main() (roadmap E13 stage B). The entry build_clustering_widget nests its 10 cluster-exclusive helper closures (_build_pca/umap/tsne, _embedding_widget, _add_clustering_overlay, _make_scree/loadings_widget, _analysis_plot_polish, _apply_selection_to_scatter, _placeholder) so they keep sharing state via closure; the external deps (the two shared embedding-cache closures, the cluster palette, the CSS helper, the persisted tab-state dict, the embed precompute/refresh + fit/params helpers, the tick font) are injected as keyword-only params with their original names, so every body moved verbatim. main() keeps a thin _build_clustering_widget delegator so the AnalysisPanel injection is unchanged."""
+"""clustering_panel.py — the Results/Analysis "Clustering" tab (PCA/UMAP/t-SNE embeddings + K-means/HDBSCAN overlay + scree/loadings), extracted from napari_explorer.main() (roadmap E13 stage B), then class-wrapped into the _ClusteringPanel controller (panel class-wrap refactor). Each cluster-exclusive helper (_build_pca/umap/tsne, _embedding_widget, _add_clustering_overlay, _make_scree/loadings_widget, _analysis_plot_polish, _placeholder) is a method whose body is byte-for-byte the original closure, preceded by a capture-binding preamble that re-binds its free vars as same-named locals from self (_dep = self._dep) — so no body moved. The external deps (the two shared embedding-cache closures, the cluster palette, the CSS helper, the persisted tab-state dict, the embed precompute/refresh + fit/params helpers, the tick font, _color_for_cid/_silhouette_indicator_html/_apply_selection_to_scatter) are injected as keyword-only params with their original names and stored on self; the small tab-swap closures (_swap/_build_now/_maybe_build/_on_embed_done/_on_inner_changed) stay nested in _build. build_clustering_widget is now a thin factory (returns _ClusteringPanel(...).root) so main()'s _build_clustering_widget delegator and the AnalysisPanel injection are unchanged."""
 
 from qtpy.QtCore import Qt, QSize, QTimer
 from qtpy.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTabWidget,
@@ -11,12 +11,35 @@ from app_logging import get_logger as _get_logger
 _logger = _get_logger("clustering")
 
 
-def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):
-    def _add_clustering_overlay(entry, coords, container_layout, ctx=None):
+class _ClusteringPanel:
+    def __init__(self, ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):
+        self.ctx = ctx
+        self._cache_load_embedding = _cache_load_embedding
+        self._cache_save_embedding = _cache_save_embedding
+        self._cluster_palette = _cluster_palette
+        self._embed_precompute = _embed_precompute
+        self._embed_refresh = _embed_refresh
+        self._embedding_fit = _embedding_fit
+        self._embedding_params_str = _embedding_params_str
+        self._label_css = _label_css
+        self._results_tab_state = _results_tab_state
+        self._tick_font = _tick_font
+        self._color_for_cid = _color_for_cid
+        self._silhouette_indicator_html = _silhouette_indicator_html
+        self._apply_selection_to_scatter = _apply_selection_to_scatter
+        self.root = None
+        self._build()
+
+    def _add_clustering_overlay(self, entry, coords, container_layout, ctx=None):
         """Add a method dropdown + per-method param spin + silhouette label
         below an embedding scatter. Selecting K-means / HDBSCAN clusters
         ON THE 2-D EMBEDDING COORDS and re-colors the dots; selecting None
         restores the group/selection palette."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _apply_selection_to_scatter = self._apply_selection_to_scatter
+        _cluster_palette = self._cluster_palette
+        _color_for_cid = self._color_for_cid
+        _silhouette_indicator_html = self._silhouette_indicator_html
         from qtpy.QtWidgets import QComboBox
 
         sil_label = QLabel("")
@@ -168,11 +191,13 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         # the separate _set_visibility call any more.
         method_combo.setCurrentText("K-means")
 
-    def _analysis_plot_polish(plot):
+    def _analysis_plot_polish(self, plot):
         """Shared polish for every Analysis-tab plot: disable autoSIPrefix
         (the '(x0.001)' annotation that widens labels off the white area),
         apply the standard tick font, and defer a centering pass so labels
         sit centered on the ViewBox rather than the AxisItem extent."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _tick_font = self._tick_font
         plot.getAxis("left").enableAutoSIPrefix(False)
         plot.getAxis("bottom").enableAutoSIPrefix(False)
         plot.getAxis("left").setStyle(tickFont=_tick_font)
@@ -198,12 +223,18 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
                 _logger.debug("axis label recentering skipped", exc_info=True)
         QTimer.singleShot(0, _recenter)
 
-    def _build_pca(ctx=None):
+    def _build_pca(self, ctx=None):
         """PCA scatter + cluster overlay dropdown (None / K-means / HDBSCAN)
         + scree + loadings. Clustering runs on the full n-component PCA
         representation, not just the 2D scatter coords — more info for the
         clustering algorithm than what's visible. The 2D scatter is for
         visualization only."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _add_clustering_overlay = self._add_clustering_overlay
+        _embedding_widget = self._embedding_widget
+        _make_loadings_widget = self._make_loadings_widget
+        _make_scree_widget = self._make_scree_widget
+        _placeholder = self._placeholder
         get_data = ctx.get_data
         wavenumbers = ctx.wavenumbers
         reg = ctx.scatters
@@ -245,7 +276,15 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         layout.addStretch(1)
         return container
 
-    def _build_tsne(ctx=None):
+    def _build_tsne(self, ctx=None):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _add_clustering_overlay = self._add_clustering_overlay
+        _cache_load_embedding = self._cache_load_embedding
+        _cache_save_embedding = self._cache_save_embedding
+        _embedding_fit = self._embedding_fit
+        _embedding_params_str = self._embedding_params_str
+        _embedding_widget = self._embedding_widget
+        _placeholder = self._placeholder
         get_data = ctx.get_data
         reg = ctx.scatters
         spec, ids = get_data()
@@ -277,7 +316,15 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         layout.addStretch(1)
         return container
 
-    def _build_umap(ctx=None):
+    def _build_umap(self, ctx=None):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _add_clustering_overlay = self._add_clustering_overlay
+        _cache_load_embedding = self._cache_load_embedding
+        _cache_save_embedding = self._cache_save_embedding
+        _embedding_fit = self._embedding_fit
+        _embedding_params_str = self._embedding_params_str
+        _embedding_widget = self._embedding_widget
+        _placeholder = self._placeholder
         get_data = ctx.get_data
         reg = ctx.scatters
         spec, ids = get_data()
@@ -308,7 +355,7 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         layout.addStretch(1)
         return container
 
-    def _embedding_widget(coords, ids, x_label, y_label, color_overrides=None,
+    def _embedding_widget(self, coords, ids, x_label, y_label, color_overrides=None,
                           ctx=None):
         """Generic 2-D embedding scatter — used by all four methods.
         color_overrides (per-cell) supersedes the group/selection palette
@@ -316,6 +363,12 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         and selection-aware: clicking toggles the cell in the context selection,
         the cyan outline appears on the image, AND the dot itself gets a
         cyan pen + larger size (matching the cell-side outline)."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _analysis_plot_polish = self._analysis_plot_polish
+        _apply_selection_to_scatter = self._apply_selection_to_scatter
+        _cluster_palette = self._cluster_palette
+        _color_for_cid = self._color_for_cid
+        _label_css = self._label_css
         plot = pg.PlotWidget()
         plot.setLabel("bottom", x_label, **_label_css)
         plot.setLabel("left",   y_label, **_label_css)
@@ -418,12 +471,15 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         _apply_selection_to_scatter(entry, ctx)  # initial paint reflects current selection
         return plot
 
-    def _make_loadings_widget(components, wavenumbers):
+    def _make_loadings_widget(self, components, wavenumbers):
         """Stacked PC1 + PC2 loadings vs wavenumber. Each PC is a linear
         combination of wavenumber intensities — the loading curve directly
         tells you which spectral regions drive that PC (interpretation).
         Legend is rendered as an external QLabel above the plot so it
         never occludes a data line."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _analysis_plot_polish = self._analysis_plot_polish
+        _label_css = self._label_css
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -462,9 +518,12 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         layout.addWidget(plot)
         return container
 
-    def _make_scree_widget(var_pct):
+    def _make_scree_widget(self, var_pct):
         """Compact bar plot of variance explained per PC. Goes below the
         scatter in PCA-based tabs as a quantitative diagnostic."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _analysis_plot_polish = self._analysis_plot_polish
+        _label_css = self._label_css
         plot = pg.PlotWidget()
         plot.setMinimumHeight(140)
         plot.setMaximumHeight(170)
@@ -482,85 +541,100 @@ def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embe
         plot.addItem(bars)
         return plot
 
-    def _placeholder(msg):
+    def _placeholder(self, msg):
         lbl = QLabel(msg)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         return lbl
 
-    """Inner-tabbed widget with PCA / UMAP / t-SNE. Each tab is lazy-built on
+    def _build(self):
+        _build_pca = self._build_pca
+        _build_tsne = self._build_tsne
+        _build_umap = self._build_umap
+        _embed_precompute = self._embed_precompute
+        _embed_refresh = self._embed_refresh
+        _placeholder = self._placeholder
+        _results_tab_state = self._results_tab_state
+        ctx = self.ctx
+        """Inner-tabbed widget with PCA / UMAP / t-SNE. Each tab is lazy-built on
         first activation. UMAP + t-SNE are ALSO precomputed in the background as soon
         as band data loads (see _precompute_embeddings): if the coords are cached the
         tab opens instantly; if the background fit is still running the tab shows
         'Computing…' and swaps in the scatter when it lands — it never kicks off a
         blocking main-thread fit."""
-    inner_tabs = QTabWidget()
-    methods = [
-        ("PCA",   None,   lambda: _build_pca(ctx)),
-        ("UMAP",  "umap", lambda: _build_umap(ctx)),
-        ("t-SNE", "tsne", lambda: _build_tsne(ctx)),
-    ]
-    for name, key, build_fn in methods:
-        ph = QWidget()
-        ph_layout = QVBoxLayout(ph)
-        ph_layout.addWidget(_placeholder(f"Click to load {name}…"))
-        ph._build_fn = build_fn
-        ph._built = False
-        ph._method = key
-        ph._layout = ph_layout
-        inner_tabs.addTab(ph, name)
+        inner_tabs = QTabWidget()
+        methods = [
+            ("PCA",   None,   lambda: _build_pca(ctx)),
+            ("UMAP",  "umap", lambda: _build_umap(ctx)),
+            ("t-SNE", "tsne", lambda: _build_tsne(ctx)),
+        ]
+        for name, key, build_fn in methods:
+            ph = QWidget()
+            ph_layout = QVBoxLayout(ph)
+            ph_layout.addWidget(_placeholder(f"Click to load {name}…"))
+            ph._build_fn = build_fn
+            ph._built = False
+            ph._method = key
+            ph._layout = ph_layout
+            inner_tabs.addTab(ph, name)
 
-    def _swap(w, real):
-        while w._layout.count():
-            item = w._layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        w._layout.addWidget(real)
+        def _swap(w, real):
+            while w._layout.count():
+                item = w._layout.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            w._layout.addWidget(real)
 
-    def _build_now(w):
-        w._built = True
-        # processEvents lets a placeholder paint before a (possibly slow) compute
-        # — but ONLY once on screen; pumping while unparented (the eager first
-        # build) flashes the half-built widget as a stray top-level window.
-        if inner_tabs.isVisible():
-            QApplication.processEvents()
-        _swap(w, w._build_fn())
+        def _build_now(w):
+            w._built = True
+            # processEvents lets a placeholder paint before a (possibly slow) compute
+            # — but ONLY once on screen; pumping while unparented (the eager first
+            # build) flashes the half-built widget as a stray top-level window.
+            if inner_tabs.isVisible():
+                QApplication.processEvents()
+            _swap(w, w._build_fn())
 
-    def _maybe_build(idx):
-        w = inner_tabs.widget(idx)
-        if getattr(w, "_built", True):
-            return
-        _method = getattr(w, "_method", None)
-        _st = _embed_precompute.get("status", {}).get(_method)
-        if _method and _embed_precompute.get("in_flight") and _st == "pending":
-            # Background fit still running — show progress, don't block. It is
-            # rebuilt by _on_embed_done when the coords land (or lazily on the
-            # next open, by then a cache hit).
-            _swap(w, _placeholder(
-                f"Computing {inner_tabs.tabText(idx)} in the background…"))
-            return
-        _build_now(w)
+        def _maybe_build(idx):
+            w = inner_tabs.widget(idx)
+            if getattr(w, "_built", True):
+                return
+            _method = getattr(w, "_method", None)
+            _st = _embed_precompute.get("status", {}).get(_method)
+            if _method and _embed_precompute.get("in_flight") and _st == "pending":
+                # Background fit still running — show progress, don't block. It is
+                # rebuilt by _on_embed_done when the coords land (or lazily on the
+                # next open, by then a cache hit).
+                _swap(w, _placeholder(
+                    f"Computing {inner_tabs.tabText(idx)} in the background…"))
+                return
+            _build_now(w)
 
-    def _on_embed_done(method):
-        # A background embedding landed — but only rebuild when the CURRENT run
-        # actually marked it ready (a stale/old-token worker also emits `done`;
-        # rebuilding then could cache-miss and trigger a blocking main-thread
-        # fit). status is token-scoped, so "ready" guarantees a cache hit → instant.
-        if _embed_precompute.get("status", {}).get(method) != "ready":
-            return
-        for i in range(inner_tabs.count()):
-            wtab = inner_tabs.widget(i)
-            if (getattr(wtab, "_method", None) == method
-                    and not getattr(wtab, "_built", True)
-                    and inner_tabs.currentIndex() == i):
-                _build_now(wtab)
-    _embed_refresh["cb"] = _on_embed_done   # only the newest widget stays active
+        def _on_embed_done(method):
+            # A background embedding landed — but only rebuild when the CURRENT run
+            # actually marked it ready (a stale/old-token worker also emits `done`;
+            # rebuilding then could cache-miss and trigger a blocking main-thread
+            # fit). status is token-scoped, so "ready" guarantees a cache hit → instant.
+            if _embed_precompute.get("status", {}).get(method) != "ready":
+                return
+            for i in range(inner_tabs.count()):
+                wtab = inner_tabs.widget(i)
+                if (getattr(wtab, "_method", None) == method
+                        and not getattr(wtab, "_built", True)
+                        and inner_tabs.currentIndex() == i):
+                    _build_now(wtab)
+        _embed_refresh["cb"] = _on_embed_done   # only the newest widget stays active
 
-    def _on_inner_changed(idx):
-        _results_tab_state["clustering"] = int(idx)   # remember for next open
-        _maybe_build(idx)
-    inner_tabs.currentChanged.connect(_on_inner_changed)
-    _want = _results_tab_state.get("clustering", 0)
-    _want = _want if 0 <= _want < inner_tabs.count() else 0
-    inner_tabs.setCurrentIndex(_want)  # fires _on_inner_changed when _want != 0
-    _maybe_build(_want)                # ensure the shown tab is built (covers 0)
-    return inner_tabs
+        def _on_inner_changed(idx):
+            _results_tab_state["clustering"] = int(idx)   # remember for next open
+            _maybe_build(idx)
+        inner_tabs.currentChanged.connect(_on_inner_changed)
+        _want = _results_tab_state.get("clustering", 0)
+        _want = _want if 0 <= _want < inner_tabs.count() else 0
+        inner_tabs.setCurrentIndex(_want)  # fires _on_inner_changed when _want != 0
+        _maybe_build(_want)                # ensure the shown tab is built (covers 0)
+        self.root = inner_tabs
+
+
+def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):
+    """Thin factory (roadmap: panel class-wrap). Builds the controller class and returns
+    its assembled root widget, so the caller (the AnalysisPanel injection) is unchanged."""
+    return _ClusteringPanel(ctx, _cache_load_embedding=_cache_load_embedding, _cache_save_embedding=_cache_save_embedding, _cluster_palette=_cluster_palette, _embed_precompute=_embed_precompute, _embed_refresh=_embed_refresh, _embedding_fit=_embedding_fit, _embedding_params_str=_embedding_params_str, _label_css=_label_css, _results_tab_state=_results_tab_state, _tick_font=_tick_font, _color_for_cid=_color_for_cid, _silhouette_indicator_html=_silhouette_indicator_html, _apply_selection_to_scatter=_apply_selection_to_scatter).root
