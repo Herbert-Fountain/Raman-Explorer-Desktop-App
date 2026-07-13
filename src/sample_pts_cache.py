@@ -26,6 +26,10 @@ from __future__ import annotations
 import hashlib
 import json
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("sampling")
+
 
 def seg_signature(cells) -> str:
     """Stable identity of a mosaic-cells list. Captures, per cell: id, centroid
@@ -121,4 +125,12 @@ def deserialize(blob, cells):
             }
         return out
     except Exception:
+        # Kept broad: this deserializes an UNTRUSTED persisted blob (int/float coercion over external
+        # JSON + seg_signature over cells), so a corrupt session can raise ValueError/TypeError/
+        # AttributeError/KeyError/IndexError — the surface isn't narrowable. Behaviour unchanged: an
+        # empty cache means lazy recompute of the SAME deterministic points (the persisted blob on
+        # disk is untouched, nothing dropped) — previously silent, now WARNed because a corrupt cache
+        # blob is unexpected and points at a persistence/serialization problem worth seeing.
+        _logger.warning("could not deserialize the persisted sample-point cache (malformed/corrupt "
+                        "blob); falling back to lazy recompute", exc_info=True)
         return {}

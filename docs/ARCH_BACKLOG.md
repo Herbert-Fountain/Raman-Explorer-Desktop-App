@@ -304,9 +304,17 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         variant means that arm isn't reproducible from the stamp — worth surfacing; the variant list is small, no
         spam). LOGGING-ONLY → non-substantive. Extended the 2 existing fallback tests to also assert the warning
         fires (behaviour/value assertions kept). Suite green.
-  - [ ] D2d+ — remaining modules (one per increment): `sample_pts_cache.py` (~123), `pointlist_results.py` (3
-        blocks). Same discipline (log always, graded; narrow only where provably safe). **Original scan for
-        reference:**
+  - [x] D2d — `sample_pts_cache.py` (1 block in `deserialize`). The single broad `except` deserializes an
+        UNTRUSTED persisted blob (int/float coercion over external JSON + `seg_signature` over cells), so a
+        corrupt session can raise ValueError/TypeError/AttributeError/KeyError/IndexError — the surface is NOT
+        narrowable → KEPT `except Exception` + a why-broad comment. Added `_get_logger("sampling")` + a WARNING.
+        **CACHE caution CLEARED:** `deserialize` is a READ path; the `{}` fallback = empty in-memory cache =
+        lazy recompute of the SAME deterministic points — the persisted blob on disk is untouched, nothing
+        dropped/corrupted → LOGGING-ONLY, not gated. MUTATION-PROVEN the WARNING fires ONLY on the corrupt path
+        (matching-sig + non-numeric point → the except), NOT on the routine stale-sig early return or a valid
+        blob (both log 0). 1 test via `raman_logs`. Suite green.
+  - [ ] D2e — `pointlist_results.py` (3 blocks). Same discipline (log always, graded; narrow only where
+        provably safe). **Original scan for reference:**
       **TARGETS (from the RETRO(4) scan):** `cell_sampling.py` (3 blocks: ~98/165/190), `point_provenance.py`
       (~150/159), `provenance.py` (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). SPLIT one
       module per increment (D2a = cell_sampling, etc.). **BEHAVIOUR-PRESERVATION CAVEAT (critical): read each
@@ -350,6 +358,18 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D2d` — logged the single silent broad `except` in `sample_pts_cache.deserialize` (Track D2,
+  module 4/5). It deserializes an UNTRUSTED persisted cache blob (int/float coercion over external JSON +
+  `seg_signature` over cells) → a corrupt session can raise ValueError/TypeError/AttributeError/KeyError/
+  IndexError → the surface isn't narrowable → KEPT `except Exception` + a why-broad comment + a WARNING.
+  **CACHE caution CLEARED by reading the block:** `deserialize` is a READ path — the `{}` fallback is an EMPTY
+  in-memory cache = lazy recompute of the SAME deterministic points; the persisted blob on disk is untouched,
+  nothing dropped/corrupted → LOGGING-ONLY, no cache/persisted value or hash changes → NOT gated. Added
+  `_get_logger("sampling")`. 1 test via a `raman_logs` collector; MUTATION-PROVEN that the WARNING fires ONLY
+  on the corrupt path (matching-sig blob with a non-numeric point → the except) and NOT on the routine
+  stale-sig early return or a valid blob (both log 0 — the WARNING is corruption-specific, not reopen noise).
+  Full suite 1048 passed / 11 skipped (+1). Golden deferred (non-GUI). LOGGING-ONLY → non-substantive
+  (iters_since_critique stays 2). D2e (`pointlist_results`, 3 blocks) next, then D3, then STOP.
 - `[INCREMENT] D2c` — logged the 2 silent fallback `except` blocks in `provenance.variant_preprocessing`
   (Track D2, module 3/5). **CAUTION (provenance = staleness/hash module) CLEARED by reading the code:** both
   fallbacks are best-effort (record no variants / record a variant as None) and the recorded provenance VALUE is

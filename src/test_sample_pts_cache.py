@@ -1,4 +1,29 @@
+import logging as _logging
+
+import pytest
+
 import sample_pts_cache as spc
+
+
+@pytest.fixture
+def raman_logs():
+    """`app_logging` sets propagate=False on the `raman` logger, so caplog can't see it — collect directly."""
+    records = []
+
+    class _Collect(_logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    lg = _logging.getLogger("raman")
+    h = _Collect(level=_logging.DEBUG)
+    lg.addHandler(h)
+    prev = lg.level
+    lg.setLevel(_logging.DEBUG)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(prev)
 
 
 def _cell(cid, x=10.0, y=20.0, area=100.0, excluded=False, outline=None):
@@ -170,3 +195,13 @@ def test_deserialize_handles_missing_or_bad_blob():
     assert spc.deserialize(None, [_cell(1)]) == {}
     assert spc.deserialize({}, [_cell(1)]) == {}
     assert spc.deserialize({"sig": "x", "n_values": None}, [_cell(1)]) == {}
+
+
+def test_deserialize_logs_and_recomputes_on_corrupt_blob(raman_logs):
+    # A blob whose SIGNATURE matches (so it passes the stale-cache early return) but whose stored
+    # points are corrupt (non-numeric) — this reaches the broad except, not the sig-mismatch branch.
+    cells = [_cell(1)]
+    corrupt = {"sig": spc.seg_signature(cells),
+               "n_values": {"1": {"1": [["not-a-number", 0.0]]}}}
+    assert spc.deserialize(corrupt, cells) == {}          # VALUE unchanged: empty cache → lazy recompute
+    assert any("could not deserialize the persisted sample-point cache" in m for m in raman_logs)
