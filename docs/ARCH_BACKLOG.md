@@ -164,7 +164,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
         → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
         clean/defer-golden; forward-used = coupled/prep+golden), NOT the section name, to classify each.
-- [ ] B2 — `napari_explorer.main()` (1141→1125 after B2.1) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
+- [ ] B2 — `napari_explorer.main()` (1141→1122 after B2.2) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
       open()-vs-B2 pivot resolved here: open() is well-decomposed (959, −41%, plot-item region done) and no longer
       moves the MAX_FN_LINES ceiling; main() IS the ceiling (now 1125) → highest-value target.** main() is a
       module-level, CLOSURE-HEAVY function: 145 top-level stmts, 30+ nested defs that capture main() locals, + 2
@@ -181,11 +181,13 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         underscore now load-bearing). Golden then 31 passed.** GOTCHAS for B2.2+: (a) napari_explorer.py is stored
         LF (git autocrlf → CRLF on checkout); the extraction script must DETECT per-file line endings (targeting_
         window.py is CRLF) — don't assume. (b) preserve the moved widget/QObject class `__name__` byte-identical.
-  - [ ] B2.2 — move `_EmbedPrecomputeSignals` (napari_explorer.py ~590-591, a 2 L QObject+Signal subclass) to a
-        module (or co-locate with the embedding-precompute helpers). Captures only QObject/Signal (imported right
-        above it). Keep the class name EXACT (B2.1 gotcha) — though a QObject signals holder is not a rendered
-        widget, so it likely isn't in the a11y tree; still verify. Defer-golden ONLY if it's confirmed absent from
-        every tree golden (grep the goldens for `_EmbedPrecomputeSignals`); otherwise golden.
+  - [x] B2.2 — moved `_EmbedPrecomputeSignals` (2 L QObject+Signal subclass) + its QObject/Signal imports from
+        napari_explorer.main() to a new `src/embed_signals.py`; main() imports `from embed_signals import
+        _EmbedPrecomputeSignals`. **NOT co-located in embed_precompute.py — that module is deliberately Qt-free
+        (its docstring says so); embed_signals.py is the thin Qt boundary.** AST-IDENTICAL (no docstring → fully
+        identical, name kept exact). Verified `_EmbedPrecomputeSignals` is absent from EVERY tree golden (grep) →
+        golden DEFERRED (non-widget QObject, fast-suite-covered). The now-unused `_EmbQObject`/`_EmbSignal` import
+        moved with the class. main() 1125→1122; MAX_FN_LINES 1125→1122.
   - [ ] B2.3+ — the nested-def builders + inline sections. HARDER: each nested def (e.g. `_precompute_embeddings`
         58 L, `_switch_to_results` 50 L, `_populate_results_panel` 31 L) captures main() locals + cross-references
         other closures. Use a main()-oriented free-var analysis (adapt `block_sections.py` / the existing
@@ -230,6 +232,14 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B2.2` — moved `_EmbedPrecomputeSignals` (2 L QObject signals class) + its QObject/Signal imports
+  from napari_explorer.main() to a new `src/embed_signals.py`; main() imports `from embed_signals import
+  _EmbedPrecomputeSignals`. Deliberately NOT co-located in embed_precompute.py (that module is Qt-free by design
+  — its docstring); embed_signals.py is the thin Qt boundary. AST-IDENTICAL to HEAD's class (no docstring → fully
+  identical; name kept byte-identical per B2.1). Detected per-file line endings (napari CRLF here). main()
+  1125→1122; MAX_FN_LINES 1125→1122. Fast suite 1027 passed / 11 skipped. **Golden DEFERRED — verified
+  `_EmbedPrecomputeSignals` is absent from every `gui_golden/*` file (non-widget QObject, not in any a11y tree),
+  so a golden would exercise nothing this touched (iters_since_golden=1).**
 - `[GOLDEN] B2.1` — FIRST Track B2 (main) extraction: moved the `_DropWidget` main-local QWidget subclass to a
   new `src/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
   (`on_drop` injected via `__init__`, base `QWidget` is module-global). Proof: AST-IDENTICAL to HEAD's class

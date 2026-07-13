@@ -585,10 +585,7 @@ def main():
     # sub-tabs open instantly instead of waiting for a click. A persistent signal
     # lets any open "Computing…" sub-tab refresh when a method lands — emitted from
     # the worker, delivered on the main thread (the worker never touches Qt).
-    from qtpy.QtCore import QObject as _EmbQObject, Signal as _EmbSignal
-
-    class _EmbedPrecomputeSignals(_EmbQObject):
-        done = _EmbSignal(str)          # method name just written to the cache
+    from embed_signals import _EmbedPrecomputeSignals   # Track B/B2.2: was a main-local QObject class
 
     _embed_signals = _EmbedPrecomputeSignals()
     _embed_precompute = {"token": None, "in_flight": False, "status": {}}

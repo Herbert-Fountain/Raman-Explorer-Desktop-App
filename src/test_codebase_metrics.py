@@ -13,7 +13,9 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1125        # 1143→1125 (B2.1: moved the _DropWidget main-local class to src/drop_widget.py;
+MAX_FN_LINES = 1122        # 1125→1122 (B2.2: moved the _EmbedPrecomputeSignals main-local QObject signals class
+                           #   to src/embed_signals.py; main() 1125→1122, still the worst fn).
+                           # 1143→1125 (B2.1: moved the _DropWidget main-local class to src/drop_widget.py;
                            #   main() 1143→1125, still the worst fn — Track B2 pivot has begun, main() now
                            #   ratchets as it shrinks).
                            # 1154→1143 (B1.9: extracted _build_bf_display_items from open(); open() 1154→1134,
