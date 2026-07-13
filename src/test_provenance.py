@@ -1,6 +1,31 @@
 """Unit tests for provenance.py — the preprocessing provenance stamps (roadmap §3.3 fix)."""
+import logging as _logging
+
+import pytest
+
 import provenance
 from preprocess import RamanPreprocessor
+
+
+@pytest.fixture
+def raman_logs():
+    """`app_logging` sets propagate=False on the `raman` logger, so caplog can't see it — collect directly."""
+    records = []
+
+    class _Collect(_logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    lg = _logging.getLogger("raman")
+    h = _Collect(level=_logging.DEBUG)
+    lg.addHandler(h)
+    prev = lg.level
+    lg.setLevel(_logging.DEBUG)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(prev)
 
 
 def test_preprocessing_params_reflects_cfg():
@@ -36,20 +61,22 @@ def test_variant_preprocessing_records_each_variant():
     assert out[1]["preprocessing"]["baseline_method"] == "modpoly"
 
 
-def test_variant_preprocessing_tolerates_a_bad_factory():
+def test_variant_preprocessing_tolerates_a_bad_factory(raman_logs):
     def _boom():
         raise RuntimeError("cannot build")
     def factories():
         return [("ok", lambda: RamanPreprocessor()), ("bad", _boom)]
     out = provenance.variant_preprocessing(factories)
     assert out[0]["preprocessing"] is not None
-    assert out[1]["preprocessing"] is None                # best-effort, never raises
+    assert out[1]["preprocessing"] is None                # best-effort, never raises (VALUE unchanged)
+    assert any("variant 'bad' failed to build" in m for m in raman_logs)   # ...now the failure is logged
 
 
-def test_variant_preprocessing_tolerates_bad_factories_call():
+def test_variant_preprocessing_tolerates_bad_factories_call(raman_logs):
     def factories():
         raise RuntimeError("no variants")
-    assert provenance.variant_preprocessing(factories) == []
+    assert provenance.variant_preprocessing(factories) == []               # VALUE unchanged (empty)
+    assert any("could not build the preprocessing-variant list" in m for m in raman_logs)
 
 
 def test_raw_arm_note_is_nonempty_string():

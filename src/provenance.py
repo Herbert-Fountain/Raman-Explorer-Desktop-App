@@ -18,6 +18,10 @@ analysis* across variants in Group-Stats, so full provenance means recording all
 """
 from __future__ import annotations
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("provenance")
+
 RAW_ARM_NOTE = "none (raw intensities - no baseline, denoise, or normalization)"
 
 
@@ -39,10 +43,19 @@ def variant_preprocessing(variant_factories):
     try:
         variants = variant_factories()
     except Exception:
+        # Kept broad: variant_factories is an arbitrary caller-supplied callable. Behaviour unchanged
+        # (best-effort: the stamp records NO variants); previously this failure was silent — now it is
+        # WARNed because it means the sensitivity-analysis provenance is entirely missing from the stamp.
+        _logger.warning("could not build the preprocessing-variant list for the provenance stamp; "
+                        "recording no variants", exc_info=True)
         return out
     for name, factory in variants:
         try:
             out.append({"name": name, "preprocessing": factory().get_params()})
         except Exception:
+            # Kept broad: `factory().get_params()` is arbitrary. Behaviour unchanged (this variant is recorded
+            # as None, i.e. not reproducible from the stamp) — now WARNed so the incompleteness is visible.
+            _logger.warning("preprocessing variant %r failed to build; its provenance is recorded as None",
+                            name, exc_info=True)
             out.append({"name": name, "preprocessing": None})
     return out

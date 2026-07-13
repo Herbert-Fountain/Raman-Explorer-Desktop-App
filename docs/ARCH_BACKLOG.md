@@ -296,10 +296,17 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         fallbacks; NO change to which cells get provenance or any hash/value → not gated). 2 tests via `raman_logs`:
         bad-id skip logs (mutation-proves the narrowed except catches `int('not-an-int')`) + recompute-failure
         warns. Suite green. SUBSTANTIVE (provenance-layer type-narrow, verified behaviour-preserving).
-  - [ ] D2c+ — remaining modules (one per increment): `provenance.py` (~41/46 — CAUTION: the staleness/hash
-        signature; only LOG, do not change any provenance VALUE, else it's gated), `sample_pts_cache.py` (~123),
-        `pointlist_results.py` (3). Same discipline (log always; narrow only where provably safe). **Original scan
-        for reference:**
+  - [x] D2c — `provenance.py` (2 blocks in `variant_preprocessing`). CAUTION cleared: read both blocks — each
+        wraps an arbitrary caller-supplied callable (`variant_factories()` / `factory().get_params()`) and its
+        fallback is best-effort (record no variants / record the variant as None). The recorded provenance VALUE
+        is UNCHANGED by the edit — only visibility is added — so NOT gated. Added `_get_logger("provenance")`.
+        Both blocks KEPT `except Exception` (arbitrary callables → not narrowable) + a WARNING log (a failed
+        variant means that arm isn't reproducible from the stamp — worth surfacing; the variant list is small, no
+        spam). LOGGING-ONLY → non-substantive. Extended the 2 existing fallback tests to also assert the warning
+        fires (behaviour/value assertions kept). Suite green.
+  - [ ] D2d+ — remaining modules (one per increment): `sample_pts_cache.py` (~123), `pointlist_results.py` (3
+        blocks). Same discipline (log always, graded; narrow only where provably safe). **Original scan for
+        reference:**
       **TARGETS (from the RETRO(4) scan):** `cell_sampling.py` (3 blocks: ~98/165/190), `point_provenance.py`
       (~150/159), `provenance.py` (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). SPLIT one
       module per increment (D2a = cell_sampling, etc.). **BEHAVIOUR-PRESERVATION CAVEAT (critical): read each
@@ -343,6 +350,16 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D2c` — logged the 2 silent fallback `except` blocks in `provenance.variant_preprocessing`
+  (Track D2, module 3/5). **CAUTION (provenance = staleness/hash module) CLEARED by reading the code:** both
+  fallbacks are best-effort (record no variants / record a variant as None) and the recorded provenance VALUE is
+  UNCHANGED — the edit adds visibility only, not a hash/value change — so NOT gated. Added
+  `_get_logger("provenance")`; KEPT both `except Exception` (each wraps an arbitrary caller-supplied callable →
+  not narrowable) + a WARNING (a failed preprocessing variant isn't reproducible from the stamp — worth
+  surfacing; the variant list is small, no spam). LOGGING-ONLY → non-substantive (iters_since_critique stays 2).
+  Extended the 2 existing fallback tests (which already assert the best-effort VALUE) to also assert the warning
+  fires. Full suite 1047 passed / 11 skipped. Golden deferred (non-GUI). D2d+ (sample_pts_cache, pointlist_results)
+  next, then D3, then STOP.
 - `[INCREMENT] D2b` — logged the 2 silent fallback `except` blocks in `point_provenance.provenance_from_cells`
   (Track D2, module 2/5). Added `_get_logger("provenance")`. NARROWED block 1 (`int(c.get("id"))` per-cell parse)
   to `except (AttributeError, TypeError, ValueError)` — the exact surface of int(dict.get) — + a DEBUG log
