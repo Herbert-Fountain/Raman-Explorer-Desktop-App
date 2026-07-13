@@ -352,7 +352,7 @@ new edits.
   `tools/refactor/classwrap.py` (3rd refactor tool; capture-binding-preamble strategy for module-fn→class,
   complementing convert_closure's rewrite-in-body for the god-methods) with a `--verify` that proves method
   bodies byte-identical + the `_build` +4 reindent structurally exact. `MAX_FN_LINES` unchanged at 929 (main()
-  is still the global longest fn; clustering 553→~160 and ask 790→~176 are both below it). No science path
+  is still the global longest fn; clustering 553→~160 and ask 790→~207 (longest method now `_build`) are both below it). No science path
   touched (compute already lives in the pure `group_stats`/`correlation` modules) → no RESEARCH_NOTEBOOK entry.
   Verified: byte-identity (19 methods); dangling + metrics guards; offscreen end-to-end build of both panels
   (proves self-store ORDERING, a gap byte-identity + the dangling guard cannot cover); fast suite 1071×2; a
