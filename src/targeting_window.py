@@ -352,49 +352,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # zoomed in — the high-res detail crop would otherwise paint over them.
         _corners_item.setZValue(10)
         self._build_mosaic_status_overlay_items(_pg_setup, plot)
-        # FL-debris exclusion polygons: committed ones stay visible (red); the
-        # in-progress one being drawn (orange) with its vertex dots.
-        _region_polys_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((220, 50, 50), width=2), connect='finite')
-        self._region_polys_item = _region_polys_item   # Phase-B: read by the gates/overlay-restore methods
-        _region_polys_item.setZValue(7)
-        plot.addItem(_region_polys_item)
-        # Include ("keep only these areas") polygons — committed ones stay green.
-        # Shares the in-progress draw items (_region_draw_*) with the exclude
-        # tool since only one draw mode is active at a time.
-        _include_polys_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((40, 180, 60), width=2), connect='finite')
-        self._include_polys_item = _include_polys_item   # Phase-B: read by the gates/overlay-restore methods
-        _include_polys_item.setZValue(7)
-        plot.addItem(_include_polys_item)
-        _region_draw_line = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((255, 140, 0), width=2))
-        _region_draw_line.setZValue(8)
-        plot.addItem(_region_draw_line)
-        self._region_draw_line = _region_draw_line   # Phase-B: read by _redraw_region_inprog method
-        _region_draw_dots = _pg_setup.ScatterPlotItem(
-            pen=None, brush=_pg_setup.mkBrush(255, 140, 0), size=8, pxMode=True)
-        _region_draw_dots.setZValue(8)
-        plot.addItem(_region_draw_dots)
-        self._region_draw_dots = _region_draw_dots   # Phase-B: read by _redraw_region_inprog method
-        _region_inprog = {"verts": []}
-        self._region_inprog = _region_inprog   # Phase-B: shared in-progress polygon buffer (mutate-in-place)
-        # Polygon outline — connects the 4 corners (TL → TR → BR → BL → TL)
-        # so the ROI boundary is visually unambiguous. Empty until 4 corners
-        # are clicked. Wrapped in try/except so a pyqtgraph version quirk
-        # creating the curve item doesn't break the whole window — we'd just
-        # lose the dashed boundary line, the rest still works.
-        try:
-            _polygon_item = _pg_setup.PlotCurveItem(
-                pen=_pg_setup.mkPen('red', width=2),
-            )
-            plot.addItem(_polygon_item)
-            _polygon_item.setZValue(8)   # above _bf_detail (z=1) when zoomed in
-        except Exception as _exc:
-            _logger.debug(f"[Targeting Setup] WARNING: polygon-outline item failed to "
-                  f"create ({_exc}). Will proceed without it.")
-            _polygon_item = None
-        self._polygon_item = _polygon_item   # Phase-B: bound in BOTH try/except branches (item or None), so always defined
+        self._build_gate_polygon_items(_pg_setup, plot)
         self._build_target_dot_and_error_items(_pg_setup, plot)
         # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
         # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
@@ -1214,6 +1172,56 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
 
 
+
+
+    def _build_gate_polygon_items(self, _pg_setup, plot):
+        """Build the gate-polygon overlay items: the committed FL-debris exclusion (red) + include (green)
+        polygon curves, the shared in-progress draw line/dots + vertex buffer, and the 4-corner ROI
+        polygon-outline (guarded by try/except so a pyqtgraph quirk can't break the window). Extracted
+        VERBATIM from open() (Track B / B1.11); _pg_setup/plot threaded as same-named params (no in-method imports)."""
+        # FL-debris exclusion polygons: committed ones stay visible (red); the
+        # in-progress one being drawn (orange) with its vertex dots.
+        _region_polys_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((220, 50, 50), width=2), connect='finite')
+        self._region_polys_item = _region_polys_item   # Phase-B: read by the gates/overlay-restore methods
+        _region_polys_item.setZValue(7)
+        plot.addItem(_region_polys_item)
+        # Include ("keep only these areas") polygons — committed ones stay green.
+        # Shares the in-progress draw items (_region_draw_*) with the exclude
+        # tool since only one draw mode is active at a time.
+        _include_polys_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((40, 180, 60), width=2), connect='finite')
+        self._include_polys_item = _include_polys_item   # Phase-B: read by the gates/overlay-restore methods
+        _include_polys_item.setZValue(7)
+        plot.addItem(_include_polys_item)
+        _region_draw_line = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 140, 0), width=2))
+        _region_draw_line.setZValue(8)
+        plot.addItem(_region_draw_line)
+        self._region_draw_line = _region_draw_line   # Phase-B: read by _redraw_region_inprog method
+        _region_draw_dots = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(255, 140, 0), size=8, pxMode=True)
+        _region_draw_dots.setZValue(8)
+        plot.addItem(_region_draw_dots)
+        self._region_draw_dots = _region_draw_dots   # Phase-B: read by _redraw_region_inprog method
+        _region_inprog = {"verts": []}
+        self._region_inprog = _region_inprog   # Phase-B: shared in-progress polygon buffer (mutate-in-place)
+        # Polygon outline — connects the 4 corners (TL → TR → BR → BL → TL)
+        # so the ROI boundary is visually unambiguous. Empty until 4 corners
+        # are clicked. Wrapped in try/except so a pyqtgraph version quirk
+        # creating the curve item doesn't break the whole window — we'd just
+        # lose the dashed boundary line, the rest still works.
+        try:
+            _polygon_item = _pg_setup.PlotCurveItem(
+                pen=_pg_setup.mkPen('red', width=2),
+            )
+            plot.addItem(_polygon_item)
+            _polygon_item.setZValue(8)   # above _bf_detail (z=1) when zoomed in
+        except Exception as _exc:
+            _logger.debug(f"[Targeting Setup] WARNING: polygon-outline item failed to "
+                  f"create ({_exc}). Will proceed without it.")
+            _polygon_item = None
+        self._polygon_item = _polygon_item   # Phase-B: bound in BOTH try/except branches (item or None), so always defined
 
     def _build_mosaic_status_overlay_items(self, _pg_setup, plot):
         """Build the segmented-cell mosaic status overlays (centroid dots, per-cell sample-point preview,

@@ -74,9 +74,9 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1057; **BELOW main() (1143)** —
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1016; **BELOW main() (1143)** —
       main() is the metric ceiling as of B1.9, so open()-only extractions no longer ratchet MAX_FN_LINES).
-      Closures are already
+      **B1.11 GOLDEN (31 passed) confirmed the whole B1.2–B1.11 batch is GUI-byte-identical.** Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -129,19 +129,22 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         ~79 L, 41 stmts). Analyzer-proven CLEAN verbatim move (the batch promote block is INSIDE the range, so 0
         forward-used stores); params `_pg_setup/plot`; no in-method imports. Golden deferred (proven pattern).
         open() 1134→1057. No MAX_FN_LINES ratchet (main() 1143 is the ceiling now).
-  - [ ] B1.11+ — remaining clean open() sections (re-run `block_sections.py` each time; line #s shift). Current
-        sweep candidates: the **gate-polygon items** block (region_polys + include_polys + region_draw_line/dots +
-        region_inprog + the try/except polygon-outline; ~43 L, 2 params, all inline-promoted → 0-forward, clean —
-        the natural next split of the old plot-item run); the band_overlay+band_sel_edge+corners block (~24 L);
-        scale-bar TextItem/laser-circle (~22 L, 2 params — sits next to the forward-used `_ScaleBarROI` class, so
-        extract ONLY the 0-forward text/laser sub-block, not the class); cell_fill status-color coverage setup
-        (~15 L, 1 param); smaller non-item: session-ops wiring, dynamic dot-sizing. **SWITCH TRIGGER reminder
-        (from B1 RE-DECISION): after open()'s clean sections are exhausted (~B1.13), pivot to B2 (main) with a
-        first-of-pattern golden.** **RETRO(2) still holds for the genuinely COUPLED sections** — Section-4
-        pipeline / full-mosaic-seg / nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/
-        chk_*) ARE used by later sections → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden.
-        Use the analyzer (0-forward = clean/defer-golden; forward-used = coupled/prep+golden), NOT the section
-        name, to classify each.
+  - [x] B1.11 — `_build_gate_polygon_items` (committed FL-debris exclusion [red] + include [green] polygon
+        curves + the shared in-progress draw line/dots + vertex buffer + the try/except 4-corner ROI polygon-
+        outline; ~43 L, 20 stmts). Analyzer-proven CLEAN verbatim move (all inline-promoted → 0 forward-used);
+        params `_pg_setup/plot`; no in-method imports. open() 1057→1016. **GOLDEN RAN + PASSED (31)** — closed the
+        cumulative confirmation of the B1.2–B1.11 open() extractions (GUI byte-identical at the window level).
+  - [ ] B1.12+ — remaining clean open() sections (re-run `block_sections.py` each time; line #s shift). Current
+        sweep candidates: the band_overlay+band_sel_edge+corners block (~24 L, 2 params); scale-bar TextItem/
+        laser-circle (~22 L, 2 params — sits next to the forward-used `_ScaleBarROI` class, so extract ONLY the
+        0-forward text/laser sub-block, not the class); cell_fill status-color coverage setup (~15 L, 1 param);
+        smaller non-item: session-ops wiring (~14 L), landmark-table/drop-patch (~11 L), dynamic dot-sizing.
+        **SWITCH TRIGGER (from B1 RE-DECISION): after open()'s clean sections are exhausted (~B1.13), pivot to B2
+        (main).** Since B1.11's golden just re-confirmed the batch, B1.12+ can defer-golden again (proven pattern).
+        **RETRO(2) still holds for the genuinely COUPLED sections** — Section-4 pipeline / full-mosaic-seg /
+        nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
+        → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
+        clean/defer-golden; forward-used = coupled/prep+golden), NOT the section name, to classify each.
 - [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
       `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
@@ -181,6 +184,15 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[GOLDEN] B1.11` — extracted `_build_gate_polygon_items` VERBATIM from open() (committed FL-debris exclusion
+  + include polygon curves + shared in-progress draw line/dots + vertex buffer + the try/except 4-corner ROI
+  polygon-outline; ~43 L, 20 stmts). Analyzer-proven CLEAN — all inline-promoted → 0 forward-used stores; params
+  `_pg_setup/plot`; no in-method imports. body-identity ASSERTED byte-identical vs HEAD. Call at the same spot
+  (between the mosaic-status and target-dots method calls) → extraction-only. open() 1057→1016. **RAN the GUI
+  golden per the B1.10 directive (iters_since_golden hit golden_every=10): 31 passed in 449s — image/JSON/tree
+  fingerprints all match, so the entire B1.2–B1.11 open()-decomposition batch (10 verbatim extractions) is
+  confirmed GUI-byte-identical at the window level, not just individually AST-identical. Cumulative deferral
+  CLOSED.** Fast suite 1027 passed / 11 skipped. No MAX_FN_LINES ratchet (main() 1143 is the ceiling).
 - `[INCREMENT] B1.10` — extracted `_build_mosaic_status_overlay_items` VERBATIM from open() (segmented-cell
   mosaic status overlays — centroids, sample-point preview, nuclear/cytoplasm labels, auto+manual outlines,
   cell-selection highlight, excluded/region-excluded dots+outlines + batch promote-to-self; ~79 L, 41 stmts).
