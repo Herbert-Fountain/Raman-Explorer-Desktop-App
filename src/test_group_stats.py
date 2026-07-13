@@ -190,16 +190,6 @@ def test_effect_size_is_nan_where_pooled_sd_is_zero():
     assert np.isfinite(r.effect_size[1])       # real dispersion → finite Cohen's d
 
 
-def test_paired_result_has_no_effect_size_yet():
-    # D3a only adds Cohen's d to the two-group test; the paired test's effect size
-    # (rank-biserial) is D3b, so it stays at the default (None) — proving the field is
-    # opt-in and the paired path is untouched.
-    rng = np.random.default_rng(5)
-    deltas = rng.normal(0.4, 0.2, size=(20, 6))
-    res = gs.paired_permutation_test(deltas, n_perm=500, seed=0)
-    assert res.effect_size is None and res.effect_kind == ""
-
-
 # ---- paired_permutation_test (nuclear vs cytoplasm, Phase 2) ----
 def test_paired_permutation_detects_planted_signal():
     rng = np.random.default_rng(0)
@@ -227,3 +217,59 @@ def test_paired_permutation_seed_deterministic():
     assert np.array_equal(r1.p_raw, r2.p_raw)
     assert np.array_equal(r1.fwer_sig, r2.fwer_sig)
     assert np.array_equal(r1.fdr_sig, r2.fdr_sig)
+    assert np.array_equal(r1.effect_size, r2.effect_size)   # effect size deterministic too
+
+
+# ---- rank-biserial effect size for the paired test (D3b) ----
+
+def test_avg_rank_matches_average_convention():
+    # average ranks, ties get the mean of their ordinal ranks (like scipy rankdata 'average').
+    assert np.allclose(gs._avg_rank([3.0, 1.0, 2.0]), [3.0, 1.0, 2.0])
+    assert np.allclose(gs._avg_rank([1.0, 1.0, 3.0]), [1.5, 1.5, 3.0])   # tie at ranks 1,2 -> 1.5
+    assert np.allclose(gs._avg_rank([5.0, 5.0, 5.0]), [2.0, 2.0, 2.0])   # all tie -> mean(1,2,3)=2
+
+
+def test_paired_effect_size_is_directional_rank_biserial():
+    # band 0: every cell positive -> r=+1; band 1: every cell negative -> r=-1;
+    # band 2: symmetric -> r~0; band 3: all-zero differences -> r=0 (real zero, not NaN).
+    deltas = np.array([
+        [ 1.0, -1.0,  2.0, 0.0],
+        [ 3.0, -2.0, -2.0, 0.0],
+        [ 0.5, -4.0,  3.0, 0.0],
+        [ 2.0, -0.5, -3.0, 0.0],
+    ])
+    res = gs.paired_permutation_test(deltas, n_perm=200, seed=0)
+    assert res.effect_kind == "rank_biserial"
+    assert res.effect_size.shape == (4,)
+    assert np.all(res.effect_size >= -1.0) and np.all(res.effect_size <= 1.0)   # bounded
+    assert abs(res.effect_size[0] - 1.0) < 1e-9      # all positive
+    assert abs(res.effect_size[1] + 1.0) < 1e-9      # all negative
+    assert abs(res.effect_size[3]) < 1e-12           # all-zero band -> exactly 0, not NaN
+    assert np.isfinite(res.effect_size).all()
+
+
+def test_paired_effect_size_matches_independent_formula():
+    rng = np.random.default_rng(9)
+    deltas = rng.normal(0.3, 1.0, size=(25, 5))
+    res = gs.paired_permutation_test(deltas, n_perm=200, seed=0)
+    # independent reference: per column, Wilcoxon-drop zeros, average-rank |d|, (W+ - W-)/total
+    exp = np.zeros(5)
+    for w in range(5):
+        col = deltas[:, w]; nz = col[col != 0.0]; m = nz.size
+        ranks = gs._avg_rank(np.abs(nz)); total = m * (m + 1) / 2.0
+        exp[w] = (ranks[nz > 0].sum() - ranks[nz < 0].sum()) / total
+    assert np.allclose(res.effect_size, exp)
+
+
+def test_paired_effect_size_is_purely_additive():
+    # The effect size must not perturb the paired test's existing outputs (it uses no RNG and never
+    # touches count_ge / the null / thresholds). Determinism + delta identity stand in-suite; the
+    # byte-for-byte comparison against the pre-D3b code is done in the loop's mutation check.
+    rng = np.random.default_rng(4)
+    deltas = rng.normal(0.5, 0.3, size=(20, 8))
+    r = gs.paired_permutation_test(deltas, n_perm=1500, seed=0)
+    assert np.array_equal(r.delta, deltas.mean(0))               # delta unchanged by the addition
+    r2 = gs.paired_permutation_test(deltas, n_perm=1500, seed=0)
+    assert np.array_equal(r.p_raw, r2.p_raw)
+    assert r.fwer_threshold == r2.fwer_threshold
+    assert np.array_equal(r.fdr_sig, r2.fdr_sig)

@@ -13,6 +13,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-13 — Paired effect size: matched-pairs rank-biserial correlation for the nuclear-vs-cytoplasm test
+
+**Motivation.** The companion to the two-group Cohen's d (previous entry) for the *paired* within-cell test
+(`group_stats.paired_permutation_test`, the nuclear-vs-cytoplasm comparison). The same review point applies:
+the paired output reported only a signed mean difference and a permutation p-value, so a significant band
+could not be read for magnitude. Because the paired test is a distribution-free sign-flip permutation test,
+the natural standardized magnitude is the nonparametric **matched-pairs rank-biserial correlation**, not a
+Gaussian `d_z` — it matches the test's own assumptions and is bounded in [-1, +1]. (Tracked as D3b.)
+
+**What was implemented.** Per wavenumber, over the n_cells paired differences at that band: drop exact-zero
+differences (the Wilcoxon convention), average-rank the absolute differences (ties get the mean of their
+ordinal ranks), and report `r = (W+ − W−) / (W+ + W−)`, where W+ and W− are the summed ranks of the
+positive and negative differences. `r = +1` means every nonzero cell moved in the positive (e.g. nuclear >
+cytoplasm) direction at that band, `−1` the negative direction, `~0` balanced. The value is carried on the
+same `PermResult.effect_size` field added in the previous entry, with `effect_kind = "rank_biserial"`. Two
+small pure-numpy helpers were added (`_avg_rank`, `_rank_biserial`) so `group_stats.py` stays scipy-free;
+`_avg_rank` was verified to match `scipy.stats.rankdata(method="average")`.
+
+**Methodological decisions (quantitative).**
+- **Purely additive — no published number changes.** As with Cohen's d, the rank-biserial is computed only
+  from the observed per-cell differences; it never enters the null-count accumulation, the max-statistic
+  FWER threshold, or the permutation-FDR. The paired test's `delta`, `p_raw`, `fwer_threshold`, `fwer_sig`,
+  and `fdr_sig` are therefore bit-for-bit identical to before (verified directly against the prior code).
+- **Wilcoxon zero handling (drop), not Pratt.** Exact-zero per-cell differences carry no directional
+  information and are excluded before ranking, matching the sign-flip test's treatment. A band whose
+  differences are *all* exactly zero has both no directional evidence and a genuinely-zero effect, so it is
+  reported as `0.0` — a real zero. (This differs deliberately from Cohen's d, which reports `NaN` when the
+  pooled SD is zero, because there "zero dispersion" does not imply "zero effect".)
+- **Bounded, sign-flip-consistent.** Rank-biserial ∈ [-1, +1] gives an interpretable magnitude on the same
+  footing as the permutation p-value, and being rank-based it is robust to the heavy tails a few cells can
+  introduce in a within-cell difference spectrum.
+
+**Verification.** New unit tests in `src/test_group_stats.py`: `_avg_rank` matches the average-rank
+convention (incl. ties); an all-positive band gives `r = +1`, an all-negative band `r = −1`, a symmetric
+band `~0`, and an all-zero band exactly `0.0` (not NaN); the reported values match an independent
+per-column reimplementation of the formula; and the paired `delta` / p-values / FWER threshold / FDR mask
+are unchanged and deterministic across re-runs. The working `paired_permutation_test` was additionally
+compared field-by-field against the pre-change version on identical input — all pre-existing fields were
+byte-identical — and the two-group path was confirmed unaffected. Full fast suite green.
+
+---
+
 ## 2026-07-13 — Standardized per-wavenumber effect size (Cohen's d) alongside the two-group permutation test
 
 **Motivation.** The dual expert review (`docs/REVIEW_FINDINGS.md`) noted that the Group-Stats / Ask-Compare

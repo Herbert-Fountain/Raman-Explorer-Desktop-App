@@ -348,9 +348,15 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         input (all 5 equal; HEAD lacks effect_size). NOT gated (panels serialize field-by-field → a new
         PermResult field is invisible to existing saves). 4 tests + a dated RESEARCH_NOTEBOOK entry (2026-07-13).
         Golden deferred (non-GUI compute). Suite green.
-  - [ ] D3b — rank-biserial effect size for the PAIRED `paired_permutation_test` (nuclear-vs-cytoplasm).
-        Needs per-wavenumber signed-rank machinery (average ranks + zero-exclusion), populating the same
-        effect_size / effect_kind="rank_biserial" fields. Own increment + tests; additive (same guarantee).
+  - [x] D3b — rank-biserial effect size for the PAIRED `paired_permutation_test` (nuclear-vs-cytoplasm).
+        Added 2 pure-numpy helpers (`_avg_rank` — matches `scipy.stats.rankdata('average')`, verified;
+        `_rank_biserial` — per-wn matched-pairs `(W+-W-)/(W++W-)` over average-ranked |diff|, Wilcoxon
+        zero-drop, all-zero column → 0.0). Populates the same `effect_size` / `effect_kind="rank_biserial"`
+        fields. Bounded [-1,+1]. PURELY ADDITIVE (computed from `deltas` only, no RNG) → paired
+        delta/p_raw/fwer_threshold/fwer_sig/fdr_sig BYTE-IDENTICAL, MUTATION-PROVEN vs HEAD (D3a baseline);
+        two-group path unaffected. 5 tests (helper vs scipy; ±1/0/all-zero directions; matches an
+        independent formula; additivity+determinism) — replaced the now-obsolete D3a "paired stays None"
+        guard. Dated RESEARCH_NOTEBOOK entry. Golden deferred (non-GUI compute). Suite green.
   - [ ] D3c — bootstrap CI on the effect size (or on delta) from the same resampling, SEEDED (reproducible;
         seed at the call site per the PCA-reproducibility convention). New PermResult fields (e.g. ci_lo/ci_hi),
         additive. Test: well-separated groups → CI excludes 0; identical groups → CI spans 0.
@@ -390,6 +396,21 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D3b` — added the PAIRED effect size: matched-pairs rank-biserial correlation per wavenumber
+  for `group_stats.paired_permutation_test` (nuclear-vs-cytoplasm). Two pure-numpy helpers keep group_stats
+  scipy-free: `_avg_rank` (average ranks, ties→mean — verified EQUAL to `scipy.stats.rankdata('average')`)
+  and `_rank_biserial` (per-wn: Wilcoxon-drop exact-zero diffs, average-rank |diff|, `r=(W+-W-)/(W++W-)` ∈
+  [-1,+1]; all-zero column → a real 0.0, contrast Cohen's d's NaN-when-SD-0). Populates the SAME
+  `effect_size`/`effect_kind="rank_biserial"` fields (added defaulted in D3a). PURELY ADDITIVE — computed
+  from `deltas` alone, no RNG, never touches count_ge/null/thresholds → paired delta/p_raw/fwer_threshold/
+  fwer_sig/fdr_sig BYTE-IDENTICAL: MUTATION-PROVEN by comparing the working `paired_permutation_test` vs
+  HEAD's (the D3a baseline) field-by-field (all equal; HEAD paired effect_size=None), AND the two-group path
+  confirmed unaffected (still cohens_d). 5 new tests (helper vs scipy oracle; all-pos→+1 / all-neg→-1 /
+  symmetric→0 / all-zero→0.0 not NaN; matches an independent per-column formula; additivity+determinism);
+  removed the now-obsolete D3a "paired stays None" guard (its premise — paired opt-in pending — is met).
+  Dated RESEARCH_NOTEBOOK entry (2026-07-13). Full suite 1058 passed / 11 skipped (net +3). Golden deferred
+  (non-GUI compute). **SUBSTANTIVE** (stats-layer addition, additivity-verified) → iters_since_critique now 4.
+  Next: D3c (seeded bootstrap CI) → D3d (surface); the DS-lens CRITIQUE fires when the counter hits 6.
 - `[INCREMENT] D3a` — added a standardized per-wavenumber effect size (Cohen's d) to the two-group
   `group_stats.permutation_test` — the FIRST of the D3 effect-size work (now SPLIT D3a–D3d). Computed
   `delta / pooled within-group SD` (classic (n_a-1),(n_b-1) weighting, ddof=1 variances), carried on

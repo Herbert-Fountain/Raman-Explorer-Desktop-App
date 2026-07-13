@@ -188,6 +188,47 @@ def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
     return {"variants": results, "agreement": agreement}
 
 
+def _avg_rank(values):
+    """Average (fractional) ranks of a 1-D array, 1-based, with ties assigned the mean of their ordinal
+    ranks — the ``scipy.stats.rankdata(method="average")`` convention, in pure numpy (this module is
+    numpy-only)."""
+    values = np.asarray(values, dtype=float)
+    n = values.size
+    order = np.argsort(values, kind="mergesort")            # stable
+    sorted_vals = values[order]
+    ordinal = np.arange(1, n + 1, dtype=float)              # 1..n in sorted order
+    _, inv, counts = np.unique(sorted_vals, return_inverse=True, return_counts=True)
+    group_sum = np.zeros(counts.size)
+    np.add.at(group_sum, inv, ordinal)                      # sum of ordinal ranks per tie-group
+    out = np.empty(n, dtype=float)
+    out[order] = (group_sum / counts)[inv]                  # scatter the averaged rank back
+    return out
+
+
+def _rank_biserial(deltas):
+    """Matched-pairs rank-biserial correlation per wavenumber (Kerby 2014, simple-difference form).
+
+    For each wavenumber, rank the |per-cell differences| (Wilcoxon convention: exact-zero differences
+    dropped, average ranks for ties), then ``r = (W+ - W-) / (W+ + W-)`` where W+/W- are the summed
+    ranks of the positive/negative differences. ``r`` lies in [-1, +1]: +1 = every nonzero cell is
+    positive at that band, -1 = all negative, ~0 = balanced. A band whose per-cell differences are ALL
+    exactly zero has no directional evidence and a genuinely-zero effect, so it is reported as 0.0 (a
+    real zero, not a fabricated stand-in for an undefined value — contrast Cohen's d's NaN-when-SD-0)."""
+    deltas = np.asarray(deltas, dtype=float)
+    n_wn = deltas.shape[1]
+    out = np.zeros(n_wn)
+    for w in range(n_wn):
+        col = deltas[:, w]
+        nz = col[col != 0.0]                                # drop exact zeros (Wilcoxon)
+        m = nz.size
+        if m == 0:
+            continue                                        # all-zero column -> r = 0.0
+        ranks = _avg_rank(np.abs(nz))
+        total = m * (m + 1) / 2.0                           # = sum of all ranks (ties preserve the sum)
+        out[w] = (ranks[nz > 0].sum() - ranks[nz < 0].sum()) / total
+    return out
+
+
 def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
                             seed: int = 0) -> PermResult:
     """Within-cell paired (one-sample) sign-flip permutation test per wavenumber.
@@ -198,7 +239,13 @@ def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
     sign independently. Two-tailed via |mean|, with the SAME max-stat FWER and
     permutation-FDR as ``permutation_test``. Deterministic given ``seed``.
     Returns a PermResult with ``delta`` = observed mean paired difference and
-    ``n_a = n_b = n_cells``. Requires >= 2 cells."""
+    ``n_a = n_b = n_cells``. Requires >= 2 cells.
+
+    The result also carries a standardized per-wavenumber effect size
+    (``effect_kind="rank_biserial"``) — the matched-pairs rank-biserial correlation,
+    a bounded [-1, +1] nonparametric magnitude matching this sign-flip test. It is
+    purely additive: computed from ``deltas`` alone, not used in any correction, so
+    the p-values are unchanged by it."""
     deltas = np.asarray(deltas, dtype=float)
     if deltas.ndim != 2:
         raise ValueError("deltas must be (n_cells, n_wn)")
@@ -215,6 +262,12 @@ def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
     abs_obs = np.abs(obs)
     thr = np.unique(abs_obs)
 
+    # Standardized paired effect size — matched-pairs rank-biserial correlation per wavenumber (bounded
+    # [-1, +1], the nonparametric analog matching this sign-flip test). ADDITIVE reporting: computed from
+    # `deltas` only, never from the RNG / null / thresholds, so the p-values and significance masks are
+    # byte-identical with or without it.
+    effect_size = _rank_biserial(deltas)
+
     rng = np.random.default_rng(seed)
     count_ge = np.zeros(n_wn)
     null_max = np.empty(int(n_perm))
@@ -229,4 +282,5 @@ def paired_permutation_test(deltas, n_perm: int = 10000, alpha: float = 0.05,
         null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
 
     return _finalize(obs, count_ge, null_max, null_exceed, thr,
-                     n_perm, alpha, n_a=n_cells, n_b=n_cells)
+                     n_perm, alpha, n_a=n_cells, n_b=n_cells,
+                     effect_size=effect_size, effect_kind="rank_biserial")
