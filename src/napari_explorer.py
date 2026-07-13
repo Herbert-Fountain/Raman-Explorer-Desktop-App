@@ -929,25 +929,7 @@ def main():
 
     _targeting_setup_windows = []
 
-    class _DropWidget(QWidget):
-        """Plain QWidget that accepts image file drops. Used as the central
-        content of the Targeting Setup *dock* (we no longer pop a separate
-        QMainWindow, so the drop handling lives on the docked widget itself)."""
-        def __init__(self, on_drop, *a, **kw):
-            super().__init__(*a, **kw)
-            self.setAcceptDrops(True)
-            self._on_drop = on_drop
-
-        def dragEnterEvent(self, e):
-            if e.mimeData().hasUrls():
-                e.acceptProposedAction()
-
-        def dropEvent(self, e):
-            for url in e.mimeData().urls():
-                p = url.toLocalFile()
-                if p.lower().endswith((".tif", ".tiff", ".png", ".bmp")):
-                    self._on_drop(p)
-                    break
+    from drop_widget import _DropWidget   # Track B/B2.1: was a main-local class (name kept — it's in the a11y-tree golden)
 
     # E13 stage D: thin delegator to the extracted TargetingWindow controller (src/targeting_window.py).
     # The controller is constructed lower in main() (after its Results-helper captures exist); this

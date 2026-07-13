@@ -164,22 +164,28 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
         → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
         clean/defer-golden; forward-used = coupled/prep+golden), NOT the section name, to classify each.
-- [ ] B2 — `napari_explorer.main()` (~1,141 L) decomposition. **ACTIVE FOCUS as of RETRO(3) — the open()-vs-B2
-      pivot resolved here: open() is well-decomposed (959, −41%, plot-item region done) and no longer moves the
-      MAX_FN_LINES ceiling; main() IS the ceiling (1143) and untouched → highest-value target.** main() is a
+- [ ] B2 — `napari_explorer.main()` (1141→1125 after B2.1) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
+      open()-vs-B2 pivot resolved here: open() is well-decomposed (959, −41%, plot-item region done) and no longer
+      moves the MAX_FN_LINES ceiling; main() IS the ceiling (now 1125) → highest-value target.** main() is a
       module-level, CLOSURE-HEAVY function: 145 top-level stmts, 30+ nested defs that capture main() locals, + 2
       local classes. The open() method-extraction pattern does NOT directly transfer (main is a function, no
       `self` to promote to → captured locals become PARAMS, or the piece moves to a module). So B2's FIRST
       extraction validates a NEW pattern and MUST golden (like B1.1). Do the SAFEST self-contained pieces first:
-  - [ ] B2.1 — move `_DropWidget` (napari_explorer.py:932-950, a 19 L QWidget subclass that accepts image-file
-        drops) to its own module (e.g. `src/drop_widget.py`). IDEAL first candidate: it captures **0 main()
-        locals** — its only dependency `on_drop` is injected via `__init__`, and its base `QWidget` is a module-
-        level import. Pattern to validate: local class → module + `from drop_widget import DropWidget` in main();
-        body byte-identical; dangling-globals guard; **RUN the golden** (new pattern; the golden's `_DropWidget`
-        construction path exercises the Targeting Setup dock). Ratchet MAX_FN_LINES (main shrinks ~19 L → 1124).
-  - [ ] B2.2 — move `_EmbedPrecomputeSignals` (napari_explorer.py:590-591, a 2 L QObject+Signal subclass) to a
+  - [x] B2.1 — moved `_DropWidget` (the 19 L QWidget image-drop subclass) from napari_explorer.main() to new
+        `src/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
+        (`on_drop` injected via `__init__`). AST-IDENTICAL modulo docstring-whitespace-dedent (indent-4→0). main()
+        1143→1125; MAX_FN_LINES ratcheted 1143→1125 (main is still the worst). **GOLDEN RAN — validated the new
+        class→module pattern AND caught a real regression the fast suite/AST-identity could NOT: the a11y-tree
+        golden root is the central widget's class `__name__` (`_DropWidget [WxH]`), so my initial rename to
+        `DropWidget` failed 2 targeting-setup text goldens. FIX: keep the exact name `_DropWidget` (leading
+        underscore now load-bearing). Golden then 31 passed.** GOTCHAS for B2.2+: (a) napari_explorer.py is stored
+        LF (git autocrlf → CRLF on checkout); the extraction script must DETECT per-file line endings (targeting_
+        window.py is CRLF) — don't assume. (b) preserve the moved widget/QObject class `__name__` byte-identical.
+  - [ ] B2.2 — move `_EmbedPrecomputeSignals` (napari_explorer.py ~590-591, a 2 L QObject+Signal subclass) to a
         module (or co-locate with the embedding-precompute helpers). Captures only QObject/Signal (imported right
-        above it). Trivial; defer-golden if B2.1's pattern proved (same class→module move).
+        above it). Keep the class name EXACT (B2.1 gotcha) — though a QObject signals holder is not a rendered
+        widget, so it likely isn't in the a11y tree; still verify. Defer-golden ONLY if it's confirmed absent from
+        every tree golden (grep the goldens for `_EmbedPrecomputeSignals`); otherwise golden.
   - [ ] B2.3+ — the nested-def builders + inline sections. HARDER: each nested def (e.g. `_precompute_embeddings`
         58 L, `_switch_to_results` 50 L, `_populate_results_panel` 31 L) captures main() locals + cross-references
         other closures. Use a main()-oriented free-var analysis (adapt `block_sections.py` / the existing
@@ -224,6 +230,18 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[GOLDEN] B2.1` — FIRST Track B2 (main) extraction: moved the `_DropWidget` main-local QWidget subclass to a
+  new `src/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
+  (`on_drop` injected via `__init__`, base `QWidget` is module-global). Proof: AST-IDENTICAL to HEAD's class
+  modulo the indent-4→0 docstring-whitespace dedent (class name now byte-identical too). main() 1143→1125;
+  MAX_FN_LINES 1143→1125 (main still the worst → the pivot now ratchets the ceiling). Fast suite 1027 passed.
+  **GOLDEN RAN + PASSED (31) — but only after catching a REAL regression on the first try (2 failed): the a11y-
+  tree text goldens key on the central widget's class `__name__` (`targeting_setup.tree.txt` root = `_DropWidget
+  [WxH]`), so my initial rename `_DropWidget`→`DropWidget` drifted the tree. AST-identity + the fast suite both
+  passed it — ONLY the golden caught it.** Fixed by keeping the exact name `_DropWidget`; re-golden 31 passed.
+  Saved a memory ([[project_a11y_golden_widget_class_name]]) + backlog gotchas (per-file line endings: napari is
+  LF-stored, targeting is CRLF; preserve widget class `__name__`). This is exactly why B2's first extraction
+  golden'd — the new pattern had a failure mode the open() pattern never did.
 - `[RETRO]` (after 8 increments B1.6–B1.13) — Loop efficient + correct; **the headline is the open()-vs-B2
   PIVOT decision (resolved: pivot to B2).** (1) **Increment size** good — B1.6–B1.13 were 12–79 stmts (~22–79 L),
   within the proven 28–116 band; the free-var "largest clean 0-forward section" heuristic keeps them cohesive.
