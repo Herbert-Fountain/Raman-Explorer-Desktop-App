@@ -13,7 +13,9 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1007        # 1091→1007 (extracted _safe_switch_mode/_square_menu_corners/_full_repaint out of
+MAX_FN_LINES = 926         # 1007→926 (extracted the wake/expose repaint-handler install block out of main()
+                           #   into module-level _install_repaint_handlers, returning a keepalive list).
+                           #   Earlier: 1091→1007 (extracted _safe_switch_mode/_square_menu_corners/_full_repaint out of
                            #   main() to module scope). Earlier: 1106→1091 (B2.4: deleted the dead `_wrap_analysis_panel` nested def from main() — a
                            #   generic layout wrapper with 0 call sites anywhere in the repo (a local closure, so
                            #   not importable/injectable; orphaned after the E13 panel-builder extraction). main()

@@ -285,6 +285,103 @@ def _full_repaint(viewer):
         _logger.debug("full window repaint pass failed", exc_info=True)
 
 
+def _install_repaint_handlers(viewer):
+    """Install the wake/expose repaint handlers that clear stale backing-store pixels — Windows can leave
+    ghosted / doubled panels behind after the monitor sleeps/wakes, minimize→restore, alt-tab activate,
+    session lock/unlock, or a DPI change — plus an F5 manual escape hatch. Returns a KEEPALIVE list of the
+    created Qt objects (two timers, two event filters, the shortcut): installEventFilter and unparented
+    QTimer/QObject do NOT keep a Python reference alive, so if the caller drops this list the handlers are
+    silently garbage-collected and stop firing. Extracted from main() (main()-decomp); the block previously
+    survived only on main()'s stack frame persisting for the app's lifetime."""
+    _keepalive = []
+    try:
+        from qtpy.QtCore import (QObject as _RObject, QEvent as _REvent,
+                                 QTimer as _RTimer)
+        from qtpy.QtWidgets import QApplication as _RApp
+
+        # Coalesce a burst of wake/expose events into ONE synchronous repaint ~60 ms
+        # after the last one, so the window has finished re-exposing / resizing before
+        # we force pixels (repainting mid-resize would just leave a new stale frame).
+        _repaint_timer = _RTimer(); _repaint_timer.setSingleShot(True)
+        _repaint_timer.setInterval(60)
+        # A SECOND, later pass: a monitor wake / DPI change can re-expose the window in
+        # stages, so a single 60 ms repaint can land while it is still settling and leave
+        # the ghost. Repainting again ~300 ms later catches that.
+        _repaint_timer2 = _RTimer(); _repaint_timer2.setSingleShot(True)
+        _repaint_timer2.setInterval(300)
+
+        _repaint_timer.timeout.connect(lambda: _full_repaint(viewer))
+        _repaint_timer2.timeout.connect(lambda: _full_repaint(viewer))
+        _keepalive += [_repaint_timer, _repaint_timer2]
+
+        def _kick_repaint():
+            try:
+                _repaint_timer.start(); _repaint_timer2.start()
+            except Exception:
+                _logger.debug("starting the repaint timers failed", exc_info=True)
+
+        # Window-level triggers: minimize→restore, alt-tab activate, show, AND geometry
+        # changes (resize / move — the case where a monitor wake resizes/moves the window
+        # and leaves the old frame behind, i.e. the doubled panels).
+        class _RepaintOnWake(_RObject):
+            def eventFilter(self, obj, ev):
+                try:
+                    if ev.type() in (_REvent.Type.WindowActivate,
+                                     _REvent.Type.WindowStateChange,
+                                     _REvent.Type.Show, _REvent.Type.Resize,
+                                     _REvent.Type.Move):
+                        _kick_repaint()
+                except Exception:
+                    _logger.debug("repaint-on-wake event filter failed", exc_info=True)
+                return False
+
+        _repaint_on_wake = _RepaintOnWake()
+        viewer.window._qt_window.installEventFilter(_repaint_on_wake)
+        _keepalive.append(_repaint_on_wake)
+
+        # App-level: when the monitor sleeps/wakes or the session locks/unlocks, the
+        # window usually stays active + un-minimized, so NONE of the window events above
+        # fire — that "came back after being away → ghosted/doubled panels" case. Those
+        # do deliver an Expose to the window's QWindow and an ApplicationStateChange when
+        # focus returns; catch both application-wide (cheap — only two types act).
+        class _RepaintOnExpose(_RObject):
+            def eventFilter(self, obj, ev):
+                try:
+                    _t = ev.type()
+                    if _t == _REvent.Type.ApplicationStateChange:
+                        _kick_repaint()
+                    elif _t == _REvent.Type.Expose:
+                        _wh = viewer.window._qt_window.windowHandle()
+                        if _wh is not None and obj is _wh:
+                            _kick_repaint()
+                except Exception:
+                    _logger.debug("repaint kick on expose/app-state-change skipped", exc_info=True)
+                return False
+
+        _repaint_on_expose = _RepaintOnExpose()
+        _RApp.instance().installEventFilter(_repaint_on_expose)
+        _keepalive.append(_repaint_on_expose)
+
+        # GUARANTEED manual escape hatch: F5 forces the full repaint immediately, so if a
+        # ghost/double ever slips past every automatic trigger the user can clear it with
+        # one key. (Also a diagnostic: if F5 clears it, it's a stale-buffer paint issue.)
+        try:
+            from qtpy.QtGui import QKeySequence
+            try:
+                from qtpy.QtGui import QShortcut          # Qt6 / PySide6
+            except Exception:
+                from qtpy.QtWidgets import QShortcut      # older bindings
+            _refresh_shortcut = QShortcut(QKeySequence("F5"),
+                                          viewer.window._qt_window)
+            _refresh_shortcut.activated.connect(lambda: _full_repaint(viewer))
+            _keepalive.append(_refresh_shortcut)
+        except Exception:
+            _logger.debug("f5 full-repaint shortcut not installed", exc_info=True)
+    except Exception as _exc:
+        _logger.debug(f"[repaint] wake filter install failed: {_exc}")
+    return _keepalive
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -445,93 +542,12 @@ def main():
             _logger.debug("raising/refreshing the splash screen failed", exc_info=True)
 
     _t_mark("icon + splash refreshed")
-    # Force a full repaint whenever the window is re-activated or its state
-    # changes (e.g. after the monitor sleeps/wakes, or minimize→restore).
-    # Windows can otherwise leave stale backing-store pixels behind, showing
-    # ghosted / doubled panels until the next interaction. update() on the
-    # central widget cascades the repaint to all its children (BF + plots).
-    try:
-        from qtpy.QtCore import (QObject as _RObject, QEvent as _REvent,
-                                 QTimer as _RTimer)
-        from qtpy.QtWidgets import (QAbstractScrollArea as _RScroll,
-                                    QApplication as _RApp)
-
-        # Coalesce a burst of wake/expose events into ONE synchronous repaint ~60 ms
-        # after the last one, so the window has finished re-exposing / resizing before
-        # we force pixels (repainting mid-resize would just leave a new stale frame).
-        _repaint_timer = _RTimer(); _repaint_timer.setSingleShot(True)
-        _repaint_timer.setInterval(60)
-        # A SECOND, later pass: a monitor wake / DPI change can re-expose the window in
-        # stages, so a single 60 ms repaint can land while it is still settling and leave
-        # the ghost. Repainting again ~300 ms later catches that.
-        _repaint_timer2 = _RTimer(); _repaint_timer2.setSingleShot(True)
-        _repaint_timer2.setInterval(300)
-
-        _repaint_timer.timeout.connect(lambda: _full_repaint(viewer))
-        _repaint_timer2.timeout.connect(lambda: _full_repaint(viewer))
-
-        def _kick_repaint():
-            try:
-                _repaint_timer.start(); _repaint_timer2.start()
-            except Exception:
-                _logger.debug("starting the repaint timers failed", exc_info=True)
-
-        # Window-level triggers: minimize→restore, alt-tab activate, show, AND geometry
-        # changes (resize / move — the case where a monitor wake resizes/moves the window
-        # and leaves the old frame behind, i.e. the doubled panels).
-        class _RepaintOnWake(_RObject):
-            def eventFilter(self, obj, ev):
-                try:
-                    if ev.type() in (_REvent.Type.WindowActivate,
-                                     _REvent.Type.WindowStateChange,
-                                     _REvent.Type.Show, _REvent.Type.Resize,
-                                     _REvent.Type.Move):
-                        _kick_repaint()
-                except Exception:
-                    _logger.debug("repaint-on-wake event filter failed", exc_info=True)
-                return False
-
-        _repaint_on_wake = _RepaintOnWake()
-        viewer.window._qt_window.installEventFilter(_repaint_on_wake)
-
-        # App-level: when the monitor sleeps/wakes or the session locks/unlocks, the
-        # window usually stays active + un-minimized, so NONE of the window events above
-        # fire — that "came back after being away → ghosted/doubled panels" case. Those
-        # do deliver an Expose to the window's QWindow and an ApplicationStateChange when
-        # focus returns; catch both application-wide (cheap — only two types act).
-        class _RepaintOnExpose(_RObject):
-            def eventFilter(self, obj, ev):
-                try:
-                    _t = ev.type()
-                    if _t == _REvent.Type.ApplicationStateChange:
-                        _kick_repaint()
-                    elif _t == _REvent.Type.Expose:
-                        _wh = viewer.window._qt_window.windowHandle()
-                        if _wh is not None and obj is _wh:
-                            _kick_repaint()
-                except Exception:
-                    _logger.debug("repaint kick on expose/app-state-change skipped", exc_info=True)
-                return False
-
-        _repaint_on_expose = _RepaintOnExpose()
-        _RApp.instance().installEventFilter(_repaint_on_expose)
-
-        # GUARANTEED manual escape hatch: F5 forces the full repaint immediately, so if a
-        # ghost/double ever slips past every automatic trigger the user can clear it with
-        # one key. (Also a diagnostic: if F5 clears it, it's a stale-buffer paint issue.)
-        try:
-            from qtpy.QtGui import QKeySequence
-            try:
-                from qtpy.QtGui import QShortcut          # Qt6 / PySide6
-            except Exception:
-                from qtpy.QtWidgets import QShortcut      # older bindings
-            _refresh_shortcut = QShortcut(QKeySequence("F5"),
-                                          viewer.window._qt_window)
-            _refresh_shortcut.activated.connect(lambda: _full_repaint(viewer))
-        except Exception:
-            _logger.debug("f5 full-repaint shortcut not installed", exc_info=True)
-    except Exception as _exc:
-        _logger.debug(f"[repaint] wake filter install failed: {_exc}")
+    # Force a full repaint whenever the window is re-activated or its state changes
+    # (monitor sleep/wake, minimize→restore, session lock/unlock, DPI change) — Windows
+    # can otherwise leave stale backing-store pixels (ghosted / doubled panels). Keep the
+    # returned Qt objects alive for the app's lifetime (unparented timers/filters would
+    # otherwise be garbage-collected and stop firing). See _install_repaint_handlers.
+    _repaint_keepalive = _install_repaint_handlers(viewer)
 
     # ---- Shared Qt / pyqtgraph imports + plot theme (hoisted out of the removed Setup
     # body; consumed by the live Results/Targeting analysis builders below) ----
