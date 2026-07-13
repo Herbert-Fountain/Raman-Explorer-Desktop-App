@@ -384,6 +384,15 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         Needs either moving the stats compute off the GUI thread (a real refactor + a golden) or a bounded/
         opt-in `n_boot` — a responsiveness trade-off that is Herb's call. The compute-layer CI already exists
         (opt-in, D3c); only its panel wiring waits.
+- [ ] D2f — (SAFE, from the DS-lens CRITIQUE) widen the two D2-narrowed `except` tuples to also catch
+      `OverflowError` (or add a comment that ids/coords are finite-by-construction). VERIFIED: `int(float('inf'))`
+      and `np.asarray([10**400], dtype=float)` raise OverflowError, which `point_provenance.py:153`
+      `(AttributeError,TypeError,ValueError)` and `cell_sampling.py:173` `(ValueError,TypeError)` do NOT catch —
+      so an overflow-raising input would now PROPAGATE where the old `except Exception` swallowed it. UNREACHABLE
+      on real data (ids come from `int(next_id)`/`int(r['id'])` → finite ints; outline coords are finite pixels),
+      so NOT a behaviour change and NOT gated — pure defense-in-depth to keep the narrowed set a superset of the
+      try body's real failure surface. Behaviour-preserving; mutation-prove the widened set still catches the
+      realistic cases. Low priority.
 - [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
       recomputed by the lossy sampler (touches acquisition + provenance; larger).
 
@@ -398,6 +407,22 @@ Save/load persistence path • published statistical numbers • data deletion /
 external/outward side effects • hardware-acceptance-dependent driver changes.
 
 ## Awaiting human
+- **Effect-size methodology choices (from the DS-lens CRITIQUE — all reporting-only, none affect any p-value
+  or gate; all would change a PERSISTED `effect_size` value → gated).** The D3 estimators are computed
+  correctly (the critique verified this by execution), but three are DENOMINATOR/convention judgments that are
+  the scientist's call, not the loop's: (1) **Cohen's d uses a pooled equal-variance denominator** — when
+  group A ("the rest") is much larger than the selected gate B and possibly heteroscedastic, the pooled SD is
+  dominated by A; Glass's Δ (reference-group SD) may fit better for very unequal n. (2) **No Hedges
+  small-sample correction** — Cohen's d is upward-biased at small total n, and single-cell gates can be n≈2–3
+  per group, so persisted magnitudes are slightly inflated; consider reporting Hedges' g (or a note). (3) **The
+  opt-in bootstrap CI is a plain percentile interval (not BCa)** — Monte-Carlo coverage is ~0.945 at n=50 but
+  undercovers to ~0.90 at n≈8 (textbook percentile anti-conservatism); fine for dozens of cells, but if CIs are
+  ever published for small groups consider BCa or a "slightly optimistic" note. Also a **presentation caveat**
+  (not gated): the paired **rank-biserial drops exact-zero pairs (Wilcoxon)**, so on a sparse-difference band
+  (e.g. 9 unchanged cells + one +5) it reads r=+1.0 while the mean delta is only 0.5 — any paper/UI text should
+  note it reflects directional consistency among *changed* cells, not the fraction changed (optionally report
+  n_nonzero, or offer Pratt). Herb decides whether to adjust any of these; each persisted-value change needs a
+  dated RESEARCH_NOTEBOOK entry.
 - **Surface the bootstrap CI in the Group-Stats / Ask panels (D3e) — needs a GUI-threading decision.** The
   bootstrap 95% CI on delta exists in the compute layer (opt-in `n_boot`, landed D3c), but wiring it into the
   panels requires them to pass `n_boot>0`, which runs the bootstrap. The panels currently compute the
@@ -438,6 +463,26 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[CRITIQUE]` (DS + developer fan-out over the D2+D3 batch: D2a–D2e + D3a–D3d, `398a192` baseline; 5
+  adversarial verifiers each tasked to REFUTE a claim by INSPECTING + EXECUTING the code, + synthesis; ~400k
+  tokens, 6 agents, 0 errors) — **VERDICT: SOUND.** All 5 dimensions CLEAN; I re-verified the one actionable
+  finding against the code myself before folding it. **Additivity** independently confirmed: over 3312 unpaired
+  + 1696 paired trials (seeds ×4, tie/NaN/tiny-group data, n_boot 0 vs 2000), delta/p_raw/fwer_threshold/
+  fwer_sig/fdr_sig are BYTE-IDENTICAL to the pre-D3 baseline — structural proof in code: effect_size is
+  computed BEFORE the permutation `rng` is created and each bootstrap uses a SEPARATE `default_rng(seed)`, so
+  the null stream is untouched. **Cohen's d** = classic pooled ddof=1, sign correct, NaN exactly where pooled
+  SD==0, never in significance (hand-checked). **rank-biserial / _avg_rank** = 0 mismatches vs scipy over 5000
+  arrays/matrices, bounded [-1,+1], all-zero→0.0. **bootstrap CI** = independent RNG (7 seeds), stratified
+  within-group, [2.5,97.5], opt-in; CI-on-delta feeds the finite-filtered data. **D3d provenance** =
+  insertions-only (10/0,7/0,12/0), no payload hash, Correlate/Spearman correctly omits effect_size,
+  jsonsafe_list JSON-safe. **NO bugs.** Findings folded: (1) SAFE → new backlog task **D2f** — the two D2
+  narrowings omit `OverflowError` (VERIFIED: `int(float('inf'))` / `np.asarray([10**400],float)` raise it,
+  uncaught) → would propagate, but UNREACHABLE on real data (finite ids/coords) so not a behaviour change;
+  defense-in-depth only. (2) GATED (reporting-only, would change a persisted effect_size/CI value) → **Awaiting
+  human**: Cohen's-d pooled-vs-Glass denominator, no Hedges small-n correction, percentile-vs-BCa CI small-n
+  undercoverage (~0.90 at n≈8), + a rank-biserial Wilcoxon-zero-drop presentation caveat. None affect any
+  p-value or gate. **Lesson upheld:** I independently re-ran the OverflowError check rather than trusting the
+  synthesis. This is the loop's FINAL iteration — after it, only human-gated work remains → STOP.
 - `[INCREMENT] D3d` — SURFACED the standardized effect size in the SAVED provenance of the Group-Stats / Ask
   panels (the last additive D3 unit). Added `effect_size` + `effect_kind` (next to delta/p_raw) to the 5 save
   payloads that carry a PermResult: group_stats_panel preprocessed + raw, ask_panel Compare preprocessed +
