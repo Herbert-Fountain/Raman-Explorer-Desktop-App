@@ -435,7 +435,7 @@ def _process_one(map_cfg: dict, cfg: dict, root: Path, make_figs: bool) -> dict:
 
 
 def main():
-    import yaml
+    import app_config
     ap = argparse.ArgumentParser(description="Stage 3 Raman preprocessing")
     ap.add_argument("--config", default="configs/config.yaml")
     ap.add_argument("--map-id", default=None)
@@ -444,8 +444,7 @@ def main():
 
     cfg_path = Path(args.config).resolve()
     root = cfg_path.parent.parent
-    with cfg_path.open(encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
+    cfg = app_config.load_config(cfg_path)   # D1b: UTF-8 read + fail-fast validation (was yaml.safe_load)
 
     maps = cfg["maps"]
     if args.map_id:

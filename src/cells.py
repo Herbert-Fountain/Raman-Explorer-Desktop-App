@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
+import app_config
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -106,8 +108,7 @@ def main():
 
     cfg_path = Path(args.config).resolve()
     root = cfg_path.parent.parent
-    with cfg_path.open(encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
+    cfg = app_config.load_config(cfg_path)   # D1b: UTF-8 read + fail-fast validation (was yaml.safe_load)
     paths = resolve_paths(cfg, root)
     map_id = args.map_id or paths["map_id"]
     interim_dir = root / cfg["paths"]["interim_dir"] / map_id

@@ -90,7 +90,7 @@ def _force_utf8_stdio():
 _force_utf8_stdio()
 
 import numpy as np
-import yaml
+import app_config
 
 sys.path.insert(0, str(Path(__file__).parent))
 from register_landmarks import resolve_paths
@@ -238,8 +238,7 @@ def main():
 
     cfg_path = Path(args.config).resolve()
     root = cfg_path.parent.parent
-    with cfg_path.open(encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
+    cfg = app_config.load_config(cfg_path)   # D1b: UTF-8 read + fail-fast validation (was yaml.safe_load)
     paths = resolve_paths(cfg, root)
 
     # ---- App identity (BEFORE the first window) ------------------------------

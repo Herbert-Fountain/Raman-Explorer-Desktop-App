@@ -253,8 +253,9 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       chunk-level incremental save. Touches persistence → gated. Depends on A6.
 
 ### D. Remaining review findings (docs/REVIEW_FINDINGS.md) — safe subset
-- [ ] D1 — Validate `configs/config.yaml` at load into a typed structure (clear "missing/unknown key" error),
-      replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config. SPLIT:
+- [x] D1 — Validate `configs/config.yaml` at load into a typed structure (clear "missing/unknown key" error),
+      replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config. DONE (D1a
+      validator + D1b entry-point migration). SPLIT:
   - [x] D1a — the validator. New `src/app_config.py`: `load_config(path)` reads UTF-8 (fixing a latent Windows
         cp1252 bug — the file has a µ) + `validate_config(cfg)` checks the required `paths` keys (raw_dir/
         interim_dir/processed_dir/reports_dir), rejects UNKNOWN path keys (catches typos like `procesed_dir`),
@@ -263,10 +264,19 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         call sites still work. 8 tests (real config passes; each malformed shape raises + names the key);
         mutation-proven (no-op validate → missing-key uncaught → RED). Narrow by design (optional sections pass
         through). Full suite green.
-  - [ ] D1b — migrate the entry points (napari_explorer.py:242, cells.py:110, preprocess.py:448,
-        register_landmarks.py:336, _smoke_register.py) from bare `yaml.safe_load(open(...))` to
-        `app_config.load_config(...)` so they get the UTF-8 read + fail-fast validation. Mechanical; verify each
-        still builds cfg identically (load_config returns the same dict) + the encoding fix doesn't regress.
+  - [x] D1b — migrated all 5 entry points (napari_explorer, cells, preprocess, register_landmarks,
+        _smoke_register) from `with cfg_path.open(...) as f: cfg = yaml.safe_load(f)` to
+        `cfg = app_config.load_config(cfg_path)` — so they now get the UTF-8 read + fail-fast validation.
+        (The main 4 already opened UTF-8; `_smoke_register` did NOT, so it also gains the encoding fix.) Import
+        hygiene per the B2.4 lesson: `import yaml` → `import app_config` where yaml became dead (napari /
+        register_landmarks / _smoke_register); ADDED `import app_config` and KEPT `import yaml` where it's still
+        used for `safe_dump` (cells, preprocess). Verified: syntax OK all 5, no dangling `yaml.` code (the only
+        remaining `yaml.` is the doc comment "was yaml.safe_load"). Behaviour-preserving — load_config returns the
+        same dict for the real config (proven by D1a's real-config test). Full suite 1042 passed. GOLDEN DEFERRED:
+        the startup path (napari main → load_config) is exercised by gui_capture, but D1a already proved
+        load_config(real config) returns a valid dict, so the startup cfg is identical → nothing new to regress
+        (iters_since_golden=7). **D1 COMPLETE. Next: D2 (broad-except logging) → D3 (additive effect size), then
+        the loop STOPS (only human-gated work remains).**
 - [ ] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
       `_logger.warning(..., exc_info=True)` + narrow the caught type; add a test asserting the log on fallback.
 - [ ] D3 — Add a standardized per-wavenumber effect size (delta / pooled SD; rank-biserial for paired) +
@@ -303,6 +313,15 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D1b` — migrated all 5 config-loading entry points (napari_explorer, cells, preprocess,
+  register_landmarks, _smoke_register) from bare `yaml.safe_load(open(...))` to `app_config.load_config(cfg_path)`
+  — UTF-8 read + fail-fast validation everywhere (`_smoke_register` also gains the encoding fix — it alone lacked
+  encoding="utf-8"). Import hygiene (B2.4 lesson): `import yaml` → `import app_config` where yaml went dead
+  (napari/register/smoke); added app_config + kept yaml where still used for safe_dump (cells/preprocess); no
+  dangling `yaml.` code (verified — the only leftover is the doc comment). Behaviour-preserving (load_config
+  returns the same dict for the real config, proven by D1a). Full suite 1042 passed / 11 skipped. Golden deferred
+  (startup cfg identical; D1a already validated the real config). Non-substantive (mechanical import/call swap).
+  **D1 COMPLETE (D1a + D1b). Next: D2 → D3, then the loop STOPS.**
 - `[INCREMENT] D1a` — new `src/app_config.py`: `load_config` (UTF-8 read — fixes a latent Windows cp1252
   decode bug, the file has a µ) + `validate_config` — validates the required `paths` keys (raw_dir/interim_dir/
   processed_dir/reports_dir), REJECTS unknown path keys (catches typos like `procesed_dir`), and requires a

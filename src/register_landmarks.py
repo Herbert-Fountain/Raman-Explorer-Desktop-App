@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-import yaml
+import app_config
 from PIL import Image
 
 import matplotlib
@@ -332,8 +332,7 @@ def main():
 
     cfg_path = Path(args.config).resolve()
     root = cfg_path.parent.parent
-    with cfg_path.open(encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
+    cfg = app_config.load_config(cfg_path)   # D1b: UTF-8 read + fail-fast validation (was yaml.safe_load)
     paths = resolve_paths(cfg, root)
 
     rmap, _ = load_interim(root / cfg["paths"]["interim_dir"], paths["map_id"])

@@ -9,7 +9,7 @@ from pathlib import Path
 import sys, os, json
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
-import yaml
+import app_config
 
 import matplotlib
 matplotlib.use("Agg")
@@ -19,8 +19,7 @@ from bands import band_image
 from register_landmarks import resolve_paths, load_image, do_fit_and_save
 
 cfg_path = Path(r"C:\Code\Single Cell Area Scan Raman & Fluorescence Overlay Project\configs\config.yaml")
-with cfg_path.open() as f:
-    cfg = yaml.safe_load(f)
+cfg = app_config.load_config(cfg_path)   # D1b: UTF-8 read + fail-fast validation (was yaml.safe_load)
 root = cfg_path.parent.parent
 paths = resolve_paths(cfg, root)
 
