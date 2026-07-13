@@ -92,7 +92,11 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
   - [x] B1.5 — `_build_fit_accuracy_section` (Section-3 fit-accuracy + laser-spot sub-call, ~28 L). Params
         cfg/cov_layout; in-method QtWidgets imports. Golden deferred.
   - [ ] B1.6+ — remaining 0-forward-local sections (whole-slide LOD ~26 L, session save/load ~21 L, dynamic
-        dot-sizing ~13 L). Then the COUPLED sections
+        dot-sizing ~13 L) — verbatim pattern, golden deferrable. **RETRO(2): the COUPLED sections (Scale bar,
+        Section 4, full-mosaic-seg, nucleus-seg) need a promote-outputs-to-self PREP step first, which DEVIATES
+        from the pure verbatim move — those extractions MUST run the golden, not defer.** Also: once open() drops
+        below main() (1143, ~2-3 clean sections out) the metric ceiling ratchets to main(), so re-decide then
+        between finishing open()'s coupled sections vs starting B2 (main). Then the COUPLED sections
         (Section-4 pipeline, full-mosaic-seg, nucleus-seg, scale-bar) need a promote-outputs-to-self prep step
         FIRST (their locals — blank_spin/pxsz_spin/grp_seg/chk_* — are used by later sections). Golden only if a
         section deviates from the proven verbatim-move pattern (batch-golden ~every 10 to re-confirm).
@@ -135,6 +139,14 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[RETRO]` (after 8 increments: A4c/A4d + B1.1–B1.5) — Loop efficient + correct; no re-granulation, no CONFIG
+  change. **Increment size** good (free-var "largest 0-forward-local section" heuristic → 28–116 L cohesive
+  extractions). **Golden ratio** 1/8 (B1.1 validated the pattern; B1.2–B1.5 deferred — efficiency design
+  working); cheap gate a single suite run; suite stable (1027, no flakes). **Guards** real: body-identity
+  byte-for-byte assertion + dangling-globals CAUGHT B1.1's missing Qt imports (live catcher) + MAX_FN_LINES
+  monotonic ratchet. **Actions**: (1) flagged that the upcoming COUPLED open() sections need a promote-to-self
+  prep step that DEVIATES from the verbatim pattern → they MUST golden, not defer; (2) noted the open→main
+  ceiling handoff (~111 L out) as a re-decide point (finish open's coupled sections vs start B2/main).
 - `[INCREMENT] B1.5` — extracted `_build_fit_accuracy_section` VERBATIM from open() (Section-3 fit-accuracy
   controls: residual label, error-circle toggle, + the laser-spot sub-call; ~28 L). Params cfg/cov_layout;
   in-method QtWidgets imports. body-identity ASSERTED byte-identical. open() 1282→1254; MAX_FN_LINES 1282→1254.
