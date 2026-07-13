@@ -74,8 +74,8 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1229; main() 1143 is the next
-      ceiling once open drops below it, ~86 L away). Closures are already
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1198; main() 1143 is the next
+      ceiling once open drops below it, ~55 L away). Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -93,15 +93,26 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         cfg/cov_layout; in-method QtWidgets imports. Golden deferred.
   - [x] B1.6 — `_wire_lod_and_click_dispatch` (whole-slide LOD timer + canvas-click dispatcher, ~25 L).
         Params _state/plot; in-block imports (QTimer/QRectF/canvas_click) move with it. Golden deferred.
-  - [ ] B1.7+ — remaining small clean sections (session save/load ~21 L [5 params], dynamic dot-sizing ~13 L
-        [1 param]). Then Scale bar (~106 L, 15 input params — clean/0-forward but many params → GOLDEN it). **RETRO(2): the COUPLED sections (Scale bar,
-        Section 4, full-mosaic-seg, nucleus-seg) need a promote-outputs-to-self PREP step first, which DEVIATES
-        from the pure verbatim move — those extractions MUST run the golden, not defer.** Also: once open() drops
-        below main() (1143, ~2-3 clean sections out) the metric ceiling ratchets to main(), so re-decide then
-        between finishing open()'s coupled sections vs starting B2 (main). Then the COUPLED sections
-        (Section-4 pipeline, full-mosaic-seg, nucleus-seg, scale-bar) need a promote-outputs-to-self prep step
-        FIRST (their locals — blank_spin/pxsz_spin/grp_seg/chk_* — are used by later sections). Golden only if a
-        section deviates from the proven verbatim-move pattern (batch-golden ~every 10 to re-confirm).
+  - [x] B1.7 — `_build_nucleus_overlay_items` (nucleus aiSEGcell segmentation ImageItem + the 3 vector
+        `QGraphicsPathItem` overlays: all-nuclei outline, manual outline, selection highlight; ~32 L). Analyzer-
+        proven CLEAN verbatim move: 0 forward-used stores (all locals promoted to `self._*_item` in-block);
+        params `_pg_setup/plot`; the block's own in-block `QGraphicsPathItem as _QGPath` import moves with it →
+        no in-method imports needed. Golden deferred (proven verbatim pattern). **Correction to RETRO(2): the
+        overlay-ITEM creation (nucleus/band/mosaic ScatterPlotItem/ImageItem/QGPath setup) is a CLEAN verbatim
+        region — it self-promotes each item to `self._*_item` with 0 forward-used bare locals — so it does NOT
+        need the promote-to-self prep. RETRO(2)'s "nucleus-seg needs prep" refers to the nucleus SEGMENTATION
+        pipeline (grp_seg/chk_* handlers), a different section.**
+  - [ ] B1.8+ — remaining clean sections. A `block_sections.py` free-var sweep (scratchpad) ranks them by
+        param count. Highest-value clean target: the **plot-overlay-item creation region** (~291–549, mostly
+        2 params `_pg_setup`+`plot`, item blocks each 0-forward-used → verbatim-safe; e.g. 408–549 is 142 L / 2
+        params) — a large defer-golden-eligible win that would cross open() below main() in 1–2 increments.
+        Smaller: session-ops wiring (`_targeting_session_ops` dict, ~6 code L), dynamic dot-sizing (2 `.connect`
+        L). **RETRO(2) still holds for the genuinely COUPLED sections** — Section-4 pipeline / full-mosaic-seg /
+        nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later
+        sections → need a promote-outputs-to-self PREP step that DEVIATES from verbatim → MUST run the golden.
+        Once open() drops below main() (1143) the metric ceiling ratchets to main(); re-decide then between
+        finishing open()'s coupled sections vs starting B2 (main). Use the analyzer to tell clean (0-forward) from
+        coupled (forward-used) rather than assuming by section name.
 - [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
       `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
@@ -141,6 +152,16 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.7` — extracted `_build_nucleus_overlay_items` VERBATIM from open() (nucleus aiSEGcell
+  segmentation ImageItem + 3 vector `QGraphicsPathItem` overlays; ~32 L). Picked via a `block_sections.py`
+  free-var sweep (scratchpad) that ranks clean runs by param count; this block is analyzer-proven CLEAN — 0
+  forward-used stores (every local self-promoted to `self._*_item` in-block), params `_pg_setup/plot`, the
+  block's in-block `QGraphicsPathItem as _QGPath` import moves with it (no in-method imports). body-identity
+  ASSERTED byte-identical vs HEAD (accounting for git `autocrlf` LF-normalization; working tree is CRLF, so the
+  extraction was done in binary to preserve line endings). open() 1229→1198; MAX_FN_LINES 1229→1198 (main()
+  1143 now ~55 L away). Fast suite 1027 passed / 11 skipped (verified on the finalized files). Golden deferred
+  (proven verbatim pattern; iters_since_golden=6). Recorded a correction to RETRO(2): overlay-ITEM creation is
+  clean/verbatim-safe; only the nucleus-SEGMENTATION pipeline needs the promote-to-self prep.
 - `[INCREMENT] B1.6` — extracted `_wire_lod_and_click_dispatch` VERBATIM from open() (whole-slide LOD refresh
   timer + canvas-click dispatcher; ~25 L). 2 params (_state, plot); the block's in-block imports (QTimer/QRectF/
   canvas_click) move with it; `_QRectF_lod` confirmed a dead import (safe to move). body-identity ASSERTED

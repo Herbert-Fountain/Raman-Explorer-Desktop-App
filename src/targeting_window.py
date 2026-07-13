@@ -354,38 +354,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _band_overlay_item.setVisible(False)
         plot.addItem(_band_overlay_item)
         self._band_overlay_item = _band_overlay_item   # Phase-B: read by _refresh_band_overlay method
-        # Nucleus-segmentation overlay (aiSEGcell). Same overview-RGBA + setRect
-        # mechanism as _coverage_item/_band_overlay_item so pan/zoom never
-        # re-downsamples a gigapixel RGBA. Above coverage (z=5) so nuclei read
-        # on top of cell-status tints. Hidden until a mask is computed.
-        _nucleus_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
-                                                    autoDownsample=False)
-        self._nucleus_overlay_item = _nucleus_overlay_item   # Phase-B: read by the nucleus-overlay methods
-        _nucleus_overlay_item.setZValue(6)
-        _nucleus_overlay_item.setVisible(False)
-        plot.addItem(_nucleus_overlay_item)
-        # Nucleus fill + outline as ONE vector path (fill and outline share the exact
-        # same full-res contour, so they always coincide at any zoom — unlike a
-        # downsampled ImageItem fill). Pen/brush/opacity come from Display-layers.
-        from qtpy.QtWidgets import QGraphicsPathItem as _QGPath
-        _nucleus_outline_item = _QGPath()
-        self._nucleus_outline_item = _nucleus_outline_item   # Phase-B: read by the nucleus-overlay methods
-        _nucleus_outline_item.setZValue(7)
-        _nucleus_outline_item.setVisible(False)
-        plot.addItem(_nucleus_outline_item)
-        # Manual (hand-drawn) nuclei: a cyan outline drawn on top of the magenta
-        # all-nuclei path so hand-edited nuclei read distinctly (provenance).
-        _nucleus_manual_item = _QGPath()
-        self._nucleus_manual_item = _nucleus_manual_item   # Phase-B: read by the nucleus-overlay methods
-        _nucleus_manual_item.setZValue(9)
-        _nucleus_manual_item.setVisible(False)
-        plot.addItem(_nucleus_manual_item)
-        # Selected-nucleus highlight (bright white) shown while Edit-nuclei is on.
-        _nuc_sel_item = _QGPath()
-        self._nuc_sel_item = _nuc_sel_item   # Phase-B: read by _apply_layer_display + _draw_nuc_selection
-        _nuc_sel_item.setZValue(10)
-        _nuc_sel_item.setVisible(False)
-        plot.addItem(_nuc_sel_item)
+        self._build_nucleus_overlay_items(_pg_setup, plot)
         # Selected-band outline: a smooth, thick vector line drawn over the fill
         # (fast to update per click; antialiased, so it reads as a clean edge).
         _band_sel_edge_item = _pg_setup.PlotCurveItem(
@@ -1386,6 +1355,44 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+    def _build_nucleus_overlay_items(self, _pg_setup, plot):
+        """Build the nucleus-related pyqtgraph overlay items (aiSEGcell segmentation ImageItem + the three
+        vector QGraphicsPathItem overlays: all-nuclei outline, manual/hand-drawn outline, selection
+        highlight) and add them to the plot. Extracted VERBATIM from open() (Track B / B1.7); _pg_setup/plot
+        threaded as same-named params; the block's own in-block import (QGraphicsPathItem as _QGPath) moves with it."""
+        # Nucleus-segmentation overlay (aiSEGcell). Same overview-RGBA + setRect
+        # mechanism as _coverage_item/_band_overlay_item so pan/zoom never
+        # re-downsamples a gigapixel RGBA. Above coverage (z=5) so nuclei read
+        # on top of cell-status tints. Hidden until a mask is computed.
+        _nucleus_overlay_item = _pg_setup.ImageItem(axisOrder='row-major',
+                                                    autoDownsample=False)
+        self._nucleus_overlay_item = _nucleus_overlay_item   # Phase-B: read by the nucleus-overlay methods
+        _nucleus_overlay_item.setZValue(6)
+        _nucleus_overlay_item.setVisible(False)
+        plot.addItem(_nucleus_overlay_item)
+        # Nucleus fill + outline as ONE vector path (fill and outline share the exact
+        # same full-res contour, so they always coincide at any zoom — unlike a
+        # downsampled ImageItem fill). Pen/brush/opacity come from Display-layers.
+        from qtpy.QtWidgets import QGraphicsPathItem as _QGPath
+        _nucleus_outline_item = _QGPath()
+        self._nucleus_outline_item = _nucleus_outline_item   # Phase-B: read by the nucleus-overlay methods
+        _nucleus_outline_item.setZValue(7)
+        _nucleus_outline_item.setVisible(False)
+        plot.addItem(_nucleus_outline_item)
+        # Manual (hand-drawn) nuclei: a cyan outline drawn on top of the magenta
+        # all-nuclei path so hand-edited nuclei read distinctly (provenance).
+        _nucleus_manual_item = _QGPath()
+        self._nucleus_manual_item = _nucleus_manual_item   # Phase-B: read by the nucleus-overlay methods
+        _nucleus_manual_item.setZValue(9)
+        _nucleus_manual_item.setVisible(False)
+        plot.addItem(_nucleus_manual_item)
+        # Selected-nucleus highlight (bright white) shown while Edit-nuclei is on.
+        _nuc_sel_item = _QGPath()
+        self._nuc_sel_item = _nuc_sel_item   # Phase-B: read by _apply_layer_display + _draw_nuc_selection
+        _nuc_sel_item.setZValue(10)
+        _nuc_sel_item.setVisible(False)
+        plot.addItem(_nuc_sel_item)
 
     def _wire_lod_and_click_dispatch(self, _state, plot):
         """Wire the whole-slide level-of-detail refresh timer + the canvas-click dispatcher (routes each
