@@ -254,7 +254,19 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 
 ### D. Remaining review findings (docs/REVIEW_FINDINGS.md) — safe subset
 - [ ] D1 — Validate `configs/config.yaml` at load into a typed structure (clear "missing/unknown key" error),
-      replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config.
+      replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config. SPLIT:
+  - [x] D1a — the validator. New `src/app_config.py`: `load_config(path)` reads UTF-8 (fixing a latent Windows
+        cp1252 bug — the file has a µ) + `validate_config(cfg)` checks the required `paths` keys (raw_dir/
+        interim_dir/processed_dir/reports_dir), rejects UNKNOWN path keys (catches typos like `procesed_dir`),
+        and requires a non-empty `maps` list of {id, relpath} — each failure raises `ConfigError` NAMING the
+        offending key (vs a cryptic KeyError three stages later). Returns the plain dict so existing subscript
+        call sites still work. 8 tests (real config passes; each malformed shape raises + names the key);
+        mutation-proven (no-op validate → missing-key uncaught → RED). Narrow by design (optional sections pass
+        through). Full suite green.
+  - [ ] D1b — migrate the entry points (napari_explorer.py:242, cells.py:110, preprocess.py:448,
+        register_landmarks.py:336, _smoke_register.py) from bare `yaml.safe_load(open(...))` to
+        `app_config.load_config(...)` so they get the UTF-8 read + fail-fast validation. Mechanical; verify each
+        still builds cfg identically (load_config returns the same dict) + the encoding fix doesn't regress.
 - [ ] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
       `_logger.warning(..., exc_info=True)` + narrow the caught type; add a test asserting the log on fallback.
 - [ ] D3 — Add a standardized per-wavenumber effect size (delta / pooled SD; rank-biserial for paired) +
@@ -291,6 +303,15 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D1a` — new `src/app_config.py`: `load_config` (UTF-8 read — fixes a latent Windows cp1252
+  decode bug, the file has a µ) + `validate_config` — validates the required `paths` keys (raw_dir/interim_dir/
+  processed_dir/reports_dir), REJECTS unknown path keys (catches typos like `procesed_dir`), and requires a
+  non-empty `maps` list of {id, relpath}. Each failure raises `ConfigError` NAMING the offending key, replacing
+  the cryptic downstream KeyError. Returns the plain dict (subscript call sites unaffected). 8 tests: the real
+  shipped config passes (proving the UTF-8 read + no false-reject) + each malformed shape raises + names the key;
+  MUTATION-PROVEN (no-op validate → missing-key uncaught → RED, real → GREEN naming `reports_dir`). Narrow by
+  design (optional sections pass through). Targeted 8/8, full suite 1042 passed / 11 skipped (+8). Golden deferred
+  (non-GUI). Non-substantive (config-health, <150 L). D1 SPLIT: D1a done, D1b (migrate entry points) next.
 - `[INCREMENT] C1b` — extended `session_zarr.py` with the session CONFIG group: `write_config_zarr` /
   `read_config_zarr` store the small JSON config blobs (fl_gates, region_polys, include_polys, blank_px/ids/seq,
   layer_display, nucleus_cell_status, scale_bar, stitch) one-per-attr on a `config/` group. zarr attrs are JSON —
