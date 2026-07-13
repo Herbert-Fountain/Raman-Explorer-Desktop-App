@@ -351,85 +351,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Above _bf_detail (z=1) so placed landmark markers stay visible when
         # zoomed in — the high-res detail crop would otherwise paint over them.
         _corners_item.setZValue(10)
-        # Segmented-cell centroids from the full-mosaic segmentation (shown in
-        # overview coordinates). Small green dots above the BF.
-        _mosaic_cells_item = _pg_setup.ScatterPlotItem(
-            pen=None, brush=_pg_setup.mkBrush(0, 220, 0, 180),
-            size=6, symbol='o', pxMode=True,
-        )
-        _mosaic_cells_item.setZValue(6)
-        plot.addItem(_mosaic_cells_item)
-        # Preview of the per-cell SAMPLE points (Points/cell > 1): cyan, small,
-        # above the green centroids. Only populated when "Preview sample points"
-        # is ticked; shows exactly where the export would place each cell's points.
-        _sample_pts_item = _pg_setup.ScatterPlotItem(
-            pen=None, brush=_pg_setup.mkBrush(0, 200, 255, 220),
-            size=4, symbol='o', pxMode=True)
-        _sample_pts_item.setZValue(7)
-        plot.addItem(_sample_pts_item)
-        # Nuclear/cytoplasm point-label overlay (Phase 2). Populated when the Ask
-        # "Nuclear vs cytoplasm" template runs; magenta = nuclear, cyan = cytoplasm.
-        _nucleus_points_item = _pg_setup.ScatterPlotItem(
-            pen=None, size=5, symbol='o', pxMode=True)
-        self._nucleus_points_item = _nucleus_points_item   # Phase-B: read by the nucleus-overlay methods
-        _nucleus_points_item.setZValue(8)
-        _nucleus_points_item.setVisible(False)
-        plot.addItem(_nucleus_points_item)
-        # Yellow cell outlines (Cellpose boundaries), drawn BELOW the green dots
-        # so the centroids stay visible. One curve holds every cell polygon,
-        # NaN-separated (connect='finite' skips the gaps) for a single fast draw.
-        _mosaic_outlines_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen('y', width=1), connect='finite',
-        )
-        _mosaic_outlines_item.setZValue(5)
-        plot.addItem(_mosaic_outlines_item)
-        # Hand-edited (manual-provenance) cell outlines render CYAN so they stand
-        # out from the yellow auto (Cellpose) outlines.
-        _mosaic_manual_outlines_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((0, 220, 220), width=1), connect='finite')
-        _mosaic_manual_outlines_item.setZValue(5)
-        plot.addItem(_mosaic_manual_outlines_item)
-        # Selected-cell highlight (white, thick) for the Edit-cells mode.
-        _cell_sel_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen((255, 255, 255), width=3))
-        _cell_sel_item.setZValue(9)
-        plot.addItem(_cell_sel_item)
-        self._cell_sel_item = _cell_sel_item   # Phase-B: read by _draw_cell_selection method
-        # Excluded cells (artifacts the user clicked to remove) render PURPLE —
-        # dot + outline — so they're clearly marked and reversible; they are
-        # omitted from the WITec point list. Same z-levels as the included items.
-        _mosaic_excl_dots_item = _pg_setup.ScatterPlotItem(
-            pen=None, brush=_pg_setup.mkBrush(*_EXCL_PURPLE, 210),
-            size=6, symbol='o', pxMode=True,
-        )
-        _mosaic_excl_dots_item.setZValue(6)
-        plot.addItem(_mosaic_excl_dots_item)
-        _mosaic_excl_outlines_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen(_EXCL_PURPLE, width=1), connect='finite',
-        )
-        _mosaic_excl_outlines_item.setZValue(5)
-        plot.addItem(_mosaic_excl_outlines_item)
-        # Region-excluded cells (under a hand-drawn FL-debris polygon) render GREY
-        # — distinct from the purple manual artifact-clicks — at the same z-levels.
-        _mosaic_region_dots_item = _pg_setup.ScatterPlotItem(
-            pen=None, brush=_pg_setup.mkBrush(*_REGION_GREY, 220),
-            size=6, symbol='o', pxMode=True)
-        _mosaic_region_dots_item.setZValue(6)
-        plot.addItem(_mosaic_region_dots_item)
-        _mosaic_region_outlines_item = _pg_setup.PlotCurveItem(
-            pen=_pg_setup.mkPen(_REGION_GREY, width=1), connect='finite')
-        _mosaic_region_outlines_item.setZValue(5)
-        plot.addItem(_mosaic_region_outlines_item)
-        # Phase-B: expose the mosaic overlay items so the _show_mosaic_cells / _on_segment_mosaic
-        # methods can reach them (locals kept for the many closures still using them).
-        self._mosaic_cells_item = _mosaic_cells_item
-        self._sample_pts_item = _sample_pts_item
-        self._mosaic_outlines_item = _mosaic_outlines_item
-        self._mosaic_manual_outlines_item = _mosaic_manual_outlines_item
-        self._mosaic_excl_dots_item = _mosaic_excl_dots_item
-        self._mosaic_excl_outlines_item = _mosaic_excl_outlines_item
-        self._mosaic_region_dots_item = _mosaic_region_dots_item
-        self._mosaic_region_outlines_item = _mosaic_region_outlines_item
+        self._build_mosaic_status_overlay_items(_pg_setup, plot)
         # FL-debris exclusion polygons: committed ones stay visible (red); the
         # in-progress one being drawn (orange) with its vertex dots.
         _region_polys_item = _pg_setup.PlotCurveItem(
@@ -1291,6 +1213,93 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         return central
 
 
+
+
+    def _build_mosaic_status_overlay_items(self, _pg_setup, plot):
+        """Build the segmented-cell mosaic status overlays (centroid dots, per-cell sample-point preview,
+        nuclear/cytoplasm point labels, auto + manual cell outlines, selected-cell highlight, and the
+        excluded [purple] / region-excluded [grey] dot+outline items), add them to the plot, and expose them
+        on self for the _show_mosaic_cells / _on_segment_mosaic methods. Extracted VERBATIM from open()
+        (Track B / B1.10); _pg_setup/plot threaded as same-named params (no in-method imports)."""
+        # Segmented-cell centroids from the full-mosaic segmentation (shown in
+        # overview coordinates). Small green dots above the BF.
+        _mosaic_cells_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(0, 220, 0, 180),
+            size=6, symbol='o', pxMode=True,
+        )
+        _mosaic_cells_item.setZValue(6)
+        plot.addItem(_mosaic_cells_item)
+        # Preview of the per-cell SAMPLE points (Points/cell > 1): cyan, small,
+        # above the green centroids. Only populated when "Preview sample points"
+        # is ticked; shows exactly where the export would place each cell's points.
+        _sample_pts_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(0, 200, 255, 220),
+            size=4, symbol='o', pxMode=True)
+        _sample_pts_item.setZValue(7)
+        plot.addItem(_sample_pts_item)
+        # Nuclear/cytoplasm point-label overlay (Phase 2). Populated when the Ask
+        # "Nuclear vs cytoplasm" template runs; magenta = nuclear, cyan = cytoplasm.
+        _nucleus_points_item = _pg_setup.ScatterPlotItem(
+            pen=None, size=5, symbol='o', pxMode=True)
+        self._nucleus_points_item = _nucleus_points_item   # Phase-B: read by the nucleus-overlay methods
+        _nucleus_points_item.setZValue(8)
+        _nucleus_points_item.setVisible(False)
+        plot.addItem(_nucleus_points_item)
+        # Yellow cell outlines (Cellpose boundaries), drawn BELOW the green dots
+        # so the centroids stay visible. One curve holds every cell polygon,
+        # NaN-separated (connect='finite' skips the gaps) for a single fast draw.
+        _mosaic_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen('y', width=1), connect='finite',
+        )
+        _mosaic_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_outlines_item)
+        # Hand-edited (manual-provenance) cell outlines render CYAN so they stand
+        # out from the yellow auto (Cellpose) outlines.
+        _mosaic_manual_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((0, 220, 220), width=1), connect='finite')
+        _mosaic_manual_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_manual_outlines_item)
+        # Selected-cell highlight (white, thick) for the Edit-cells mode.
+        _cell_sel_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen((255, 255, 255), width=3))
+        _cell_sel_item.setZValue(9)
+        plot.addItem(_cell_sel_item)
+        self._cell_sel_item = _cell_sel_item   # Phase-B: read by _draw_cell_selection method
+        # Excluded cells (artifacts the user clicked to remove) render PURPLE —
+        # dot + outline — so they're clearly marked and reversible; they are
+        # omitted from the WITec point list. Same z-levels as the included items.
+        _mosaic_excl_dots_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(*_EXCL_PURPLE, 210),
+            size=6, symbol='o', pxMode=True,
+        )
+        _mosaic_excl_dots_item.setZValue(6)
+        plot.addItem(_mosaic_excl_dots_item)
+        _mosaic_excl_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen(_EXCL_PURPLE, width=1), connect='finite',
+        )
+        _mosaic_excl_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_excl_outlines_item)
+        # Region-excluded cells (under a hand-drawn FL-debris polygon) render GREY
+        # — distinct from the purple manual artifact-clicks — at the same z-levels.
+        _mosaic_region_dots_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(*_REGION_GREY, 220),
+            size=6, symbol='o', pxMode=True)
+        _mosaic_region_dots_item.setZValue(6)
+        plot.addItem(_mosaic_region_dots_item)
+        _mosaic_region_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen(_REGION_GREY, width=1), connect='finite')
+        _mosaic_region_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_region_outlines_item)
+        # Phase-B: expose the mosaic overlay items so the _show_mosaic_cells / _on_segment_mosaic
+        # methods can reach them (locals kept for the many closures still using them).
+        self._mosaic_cells_item = _mosaic_cells_item
+        self._sample_pts_item = _sample_pts_item
+        self._mosaic_outlines_item = _mosaic_outlines_item
+        self._mosaic_manual_outlines_item = _mosaic_manual_outlines_item
+        self._mosaic_excl_dots_item = _mosaic_excl_dots_item
+        self._mosaic_excl_outlines_item = _mosaic_excl_outlines_item
+        self._mosaic_region_dots_item = _mosaic_region_dots_item
+        self._mosaic_region_outlines_item = _mosaic_region_outlines_item
 
     def _build_bf_display_items(self, _pg_setup, plot):
         """Build the brightfield display items: the base ImageItem (overview / autoDownsample default), the
