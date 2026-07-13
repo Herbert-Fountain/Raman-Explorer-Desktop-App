@@ -11,6 +11,22 @@ was **not** finished and the order in which to fix it so the project can scale w
 before any feature that touches spectra, gating, segmentation, or ingest.** Effort = S/M/L/XL;
 payoff = low / medium / high / transformative.
 
+> **Update 2026-07-13 — flat-`src/` → `raman/` package migration landed.** The ~87 flat modules that
+> used to sit directly under `src/` are now a namespaced package
+> `src/raman/{core,session,imaging,analysis,targeting,app}/`, imported by qualified name with imports
+> pointing **down** the layer order `app → targeting/analysis → imaging → session → core`. Placement was
+> derived from the actual `ast` import graph (`tools/pkg_map.json`, applied by `tools/pkg_migrate.py`),
+> which surfaced — but did **not** break — the pre-existing coupling: there is no top-level import cycle
+> and no top-level upward edge; the residual upward references (`provenance→preprocess`,
+> `session_io→stitch_montage`, `targeting↔napari_explorer`) are all *lazy*, function-scope imports. This
+> resolves the "flat module layout" smell (see the old `docs/PACKAGING.md` caveat, now rewritten). It is a
+> **tidiness + enforceable-layering + namespacing** change only — **no science or robustness change**, and
+> deliberately mechanical (function bodies byte-identical; only import lines + a handful of `__file__`
+> repo-root depths + entry-point paths changed). Behaviour-preserving, verified: the full fast suite
+> (1071 passed / 11 skipped) and the GUI golden stay green, and `Save_Session_21` still loads through the
+> new module paths — safe because sessions persist only JSON + `npz(allow_pickle=False)`, never a pickled
+> class, so moving `preprocess.RamanPreprocessor` could not affect them. See `docs/PACKAGING.md`.
+
 ---
 
 ## Snapshot (2026-07-09)

@@ -14,7 +14,17 @@ import os
 
 import pytest
 
-_SRC = os.path.dirname(os.path.abspath(__file__))
+import glob as _glob
+
+import raman as _raman
+_RAMAN_ROOT = os.path.dirname(_raman.__file__)
+
+
+def _locate(module):
+    """Absolute path of a source module by basename — now under raman/<pkg>/."""
+    hits = _glob.glob(os.path.join(_RAMAN_ROOT, "**", module), recursive=True)
+    assert len(hits) == 1, f"expected exactly one {module}, found {hits}"
+    return hits[0]
 
 # Modules that construct stochastic estimators, and how each aliases the shared seed when it imports it.
 # clustering_panel.py hosts the Results "Clustering" tab (PCA + KMeans, seeded with ANALYSIS_SEED as _seed),
@@ -28,7 +38,7 @@ SEED_ALIASES = {"ANALYSIS_SEED", "_SEED", "_seed"}
 
 
 def test_the_shared_seed_exists_and_is_42():
-    import analysis_seed
+    from raman.core import analysis_seed
     assert analysis_seed.ANALYSIS_SEED == 42
 
 
@@ -46,7 +56,7 @@ def _random_state_values(path):
 
 @pytest.mark.parametrize("module", SEED_MODULES)
 def test_no_estimator_is_seeded_with_a_bare_literal(module):
-    path = os.path.join(_SRC, module)
+    path = _locate(module)
     offenders = []
     for lineno, value in _random_state_values(path):
         # Acceptable: a Name that resolves to the shared seed (ANALYSIS_SEED / _SEED / _seed).
@@ -62,11 +72,11 @@ def test_no_estimator_is_seeded_with_a_bare_literal(module):
 @pytest.mark.parametrize("module", SEED_MODULES)
 def test_seed_module_imports_the_shared_constant(module):
     """A module that seeds anything must actually import the shared symbol (not define its own 42)."""
-    path = os.path.join(_SRC, module)
+    path = _locate(module)
     src = open(path, encoding="utf-8").read()
     if not _random_state_values(path):
         pytest.skip(f"{module} constructs no seeded estimator")
-    assert "from analysis_seed import ANALYSIS_SEED" in src, (
+    assert "from raman.core.analysis_seed import ANALYSIS_SEED" in src, (
         f"{module} seeds an estimator but does not import analysis_seed.ANALYSIS_SEED"
     )
 
@@ -74,7 +84,7 @@ def test_seed_module_imports_the_shared_constant(module):
 def test_no_analysis_module_redefines_its_own_seed_literal():
     """Catch a regression that reintroduces a module-local `_SEED = 42` / `ANALYSIS_SEED = 42`."""
     for module in SEED_MODULES:
-        tree = ast.parse(open(os.path.join(_SRC, module), encoding="utf-8").read())
+        tree = ast.parse(open(_locate(module), encoding="utf-8").read())
         for n in ast.walk(tree):
             if isinstance(n, ast.Assign):
                 for t in n.targets:

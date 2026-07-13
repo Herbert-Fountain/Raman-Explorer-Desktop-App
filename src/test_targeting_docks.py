@@ -153,7 +153,7 @@ def ctx():
         )
 
     import napari
-    import napari_explorer as ne
+    from raman.app import napari_explorer as ne
 
     # Don't enter the blocking Qt event loop; build, then hand back the viewer.
     orig_run = napari.run

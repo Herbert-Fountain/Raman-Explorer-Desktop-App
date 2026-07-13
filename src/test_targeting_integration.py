@@ -7,9 +7,9 @@ import pytest
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from landmark_fit import fit_pixel_to_stage
-from targeting import build_target_list
-from pointlist_export import write_point_list_csv
+from raman.imaging.landmark_fit import fit_pixel_to_stage
+from raman.targeting.targeting import build_target_list
+from raman.targeting.pointlist_export import write_point_list_csv
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]

@@ -5,7 +5,7 @@ import sys, os, csv
 sys.path.insert(0, r"C:\Code\Raman-Explorer-Desktop-App\src")
 try: sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception: pass
-from witec_ui_driver import WitecUIDriver
+from raman.targeting.witec_ui_driver import WitecUIDriver
 
 LOG = r"C:\WitecRun\focus_log.csv"
 

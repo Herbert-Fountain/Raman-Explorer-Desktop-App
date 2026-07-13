@@ -190,8 +190,13 @@ MAX_SUBSCRIPTS = 422       # `_state[` / `art[` across src non-test modules (437
 
 
 def _src_modules():
-    return [p for p in glob.glob(os.path.join(HERE, "*.py"))
-            if not os.path.basename(p).startswith(("test_", "_smoke", "conftest"))]
+    # Source modules now live under the raman/ package tree (src/raman/**). Locate the package via
+    # import so this guard is independent of where the test file itself sits, and recurse the whole tree.
+    import raman
+    root = os.path.dirname(raman.__file__)
+    return [p for p in glob.glob(os.path.join(root, "**", "*.py"), recursive=True)
+            if not os.path.basename(p).startswith(("test_", "_smoke", "conftest"))
+            and os.path.basename(p) != "__init__.py"]
 
 
 def _longest_fn(path):

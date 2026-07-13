@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-import app_config as ac
+from raman.core import app_config as ac
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _REAL_CONFIG = os.path.join(_REPO, "configs", "config.yaml")

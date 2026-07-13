@@ -56,7 +56,10 @@ def _capture(tmp_path_factory, scenario, expect):
     env = dict(os.environ)
     env.pop("QT_QPA_PLATFORM", None)
     env.pop("QT_OPENGL", None)
-    cmd = [sys.executable, os.path.join(HERE, "gui_capture.py"), "--session", SESSION, "--out", out]
+    # gui_capture is now a package module (raman.app.gui_capture); run it via -m with src/ on
+    # PYTHONPATH so `import raman` resolves in the clean subprocess.
+    env["PYTHONPATH"] = os.path.join(REPO, "src") + os.pathsep + env.get("PYTHONPATH", "")
+    cmd = [sys.executable, "-m", "raman.app.gui_capture", "--session", SESSION, "--out", out]
     if scenario:
         cmd += ["--scenario", scenario]
     r = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=600)

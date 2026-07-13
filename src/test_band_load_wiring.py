@@ -19,7 +19,8 @@ import ast
 import glob
 import os
 
-_SRC = os.path.dirname(os.path.abspath(__file__))
+import raman as _raman
+_SRC = os.path.join(os.path.dirname(_raman.__file__), "targeting")   # targeting_* now live in raman/targeting/
 # The TargetingWindow controller is split across targeting_window.py + its subsystem mixins
 # (targeting_acquisition.py holds the band-load/merge methods, E14). Search the whole family so this
 # guard follows a method wherever it lives.

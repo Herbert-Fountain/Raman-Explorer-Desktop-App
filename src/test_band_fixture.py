@@ -14,8 +14,8 @@ import os
 import numpy as np
 import pytest
 
-pytest.importorskip("pointlist_results")
-import pointlist_results as plr
+pytest.importorskip("raman.session.pointlist_results")
+from raman.session import pointlist_results as plr
 
 _FIX = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "data", "targeting", "fixtures")

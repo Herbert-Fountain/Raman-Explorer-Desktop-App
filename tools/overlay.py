@@ -24,10 +24,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))  # import from ../src
-from raman_io import to_grid
-from bands import band_integral
-from registration import Similarity, warp_image_into_target_frame, make_alpha_overlay
-from register_landmarks import resolve_paths, load_image, _percentile_clip
+from raman.session.raman_io import to_grid
+from raman.session.bands import band_integral
+from raman.imaging.registration import Similarity, warp_image_into_target_frame, make_alpha_overlay
+from raman.imaging.register_landmarks import resolve_paths, load_image, _percentile_clip
 
 
 def _band_image_from_processed(npz_path: Path, center: float, hw: float) -> tuple[np.ndarray, tuple]:
@@ -73,7 +73,7 @@ def main():
         raman_img, _ = _band_image_from_processed(npz, float(band_cfg["center"]),
                                                   float(band_cfg["hw"]))
     else:
-        from raman_io import load_interim
+        from raman.session.raman_io import load_interim
         rmap, _ = load_interim(root / cfg["paths"]["interim_dir"], paths["map_id"])
         v = band_integral(rmap.spectra.astype(np.float64), rmap.wavenumbers,
                           float(band_cfg["center"]), float(band_cfg["hw"]),

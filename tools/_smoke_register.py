@@ -7,16 +7,16 @@ finite-valued, correctly-shaped outputs, the plumbing is correct.
 """
 from pathlib import Path
 import sys, os, json
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))  # repo/src (contains raman/)
 import numpy as np
-import app_config
+from raman.core import app_config
 
 import matplotlib
 matplotlib.use("Agg")
 
-from raman_io import load_interim
-from bands import band_image
-from register_landmarks import resolve_paths, load_image, do_fit_and_save
+from raman.session.raman_io import load_interim
+from raman.session.bands import band_image
+from raman.imaging.register_landmarks import resolve_paths, load_image, do_fit_and_save
 
 cfg_path = Path(r"C:\Code\Single Cell Area Scan Raman & Fluorescence Overlay Project\configs\config.yaml")
 cfg = app_config.load_config(cfg_path)   # D1b: UTF-8 read + fail-fast validation (was yaml.safe_load)

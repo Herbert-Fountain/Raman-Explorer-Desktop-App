@@ -1,0 +1,316 @@
+"""Headless smoke test for explore_window.ExploreWindow (E13 stage C).
+
+The extraction is a *null transform*: the ~2000-line body was moved verbatim (a separate byte-for-byte
+check against git HEAD confirmed this), and symtable proved the 8 injected captures are exactly the
+function's free variables. So this test targets the WIRING the byte-diff can't: that the capture-binding
+preamble binds the instance's `_explore_windows` singleton (the #1 risk), that construction stores all 8
+captures, and that `open()` actually builds the shell offscreen and reuses it as a singleton.
+
+The heavy data build is deferred to the "Build" button (`btn_build.clicked.connect(_build)`), so `open()`
+builds only the Qt/pyqtgraph shell — pure offscreen (conftest sets QT_QPA_PLATFORM=offscreen); the one
+napari touch (a dialog parent) is on the export path, never hit here.
+"""
+import types
+from unittest.mock import MagicMock
+
+import pytest
+
+from qtpy.QtWidgets import QApplication, QWidget
+
+from raman.app import explore_window
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+class _Bridge:
+    def __init__(self, state):
+        self._state = state
+    @property
+    def state(self):
+        return self._state
+    def export_targets(self):
+        return "ok"
+
+
+def _mk(state=None):
+    """Construct an ExploreWindow over minimal mocks; returns (ew, explore_ops, shared)."""
+    explore_ops = {}
+    shared = {}
+    ew = explore_window.ExploreWindow(
+        cfg={},
+        viewer=MagicMock(),
+        cluster_palette=[(0.1, 0.2, 0.3, 1.0), (0.4, 0.5, 0.6, 1.0), (0.7, 0.8, 0.9, 1.0)],
+        explore_ops=explore_ops,
+        precompute_embeddings=MagicMock(),
+        targeting_bridge=_Bridge({} if state is None else state),
+        targeting_shared=shared,
+    )
+    return ew, explore_ops, shared
+
+
+def test_construction_stores_all_captures(_app):
+    ew, explore_ops, shared = _mk()
+    assert ew._cfg == {}
+    assert ew._explore_ops is explore_ops
+    assert ew._targeting_shared is shared
+    assert ew._explore_windows == []          # instance-owned singleton registry
+    assert len(ew._cluster_palette) == 3
+    assert callable(ew._precompute_embeddings)
+
+
+def test_singleton_guard_binds_instance_list(_app):
+    """The preamble must bind `_explore_windows = self._explore_windows`. Pre-seeding the instance list
+    and asserting open() returns the seed WITHOUT building proves that binding + the guard, with no
+    dependence on the heavy shell build."""
+    ew, _, _ = _mk()
+    sentinel = object()
+    ew._explore_windows.append(sentinel)
+    assert ew.open() is sentinel
+
+
+def test_open_builds_shell_and_reuses_singleton(_app):
+    ew, explore_ops, shared = _mk()
+    central = ew.open()
+    assert isinstance(central, QWidget)
+    # open() registered the widget in the instance singleton and wired the explore_ops bridge in place.
+    assert ew._explore_windows == [central]
+    assert "set_selection" in explore_ops       # _explore_ops mutated in place during build
+    assert "get_art" in explore_ops
+    # reapply_explore_orient published for main()'s _switch_to_explore reveal.
+    assert "reapply_explore_orient" in shared
+    again = ew.open()
+    assert again is central                       # singleton reuse (guard hit)
+
+
+# --- P0 integrity choke-points (2026-07-10) -------------------------------------------------------
+#
+# `art` is where a Raman row and a fluorescence value are married. The FL gate thresholds on that
+# value and decides which cells are acquired; the group statistics compare those cells. A misaligned
+# `art` produces confidently-wrong significant wavenumbers with no error and no log — the single
+# highest-consequence silent-correctness path in the audit.
+#
+# `analysis_ingest` already validates the art it builds. explore_window builds art at TWO more sites —
+# the BF+FL cell build and the Raman+FL join — and validated neither. These tests pin the enforcement.
+#
+# What actually guards the science is a chain of THREE facts, and each needs its own check:
+#   1. `RamanDataset.validate()` raises on a truncated / extra / mis-keyed FL column. Pinned by the
+#      unit tests below (`test_validate_catches_a_truncated_fl_channel`, etc.).
+#   2. explore_window CALLS `validate_or_raise` at each build site — and calls it AFTER the FL columns
+#      are populated, not before. A call moved above the population would validate empty art and
+#      silently protect nothing. Pinned structurally by `test_*_validates_AFTER_populating_fl`, which
+#      walks the AST rather than grepping for a string. (A plain `"literal" in source` check pins
+#      presence but not placement, and would pass that regression — an earlier version of these tests
+#      did exactly that.)
+#   3. A misaligned FL genuinely reaches the guard at runtime. This is NOT pinned by a committed test:
+#      the GUI golden drives these sites with the session's real, ALIGNED data, so it proves the call
+#      runs but never exercises the raise. (An earlier manual mutation — dropping one FL row — was
+#      confirmed to make the load fail loudly, but that was a one-off, not a regression test.) Closing
+#      this cleanly needs the FL-marry step extracted to a testable helper; tracked in SESSION_LOG.
+
+def _explore_source():
+    import inspect
+    from raman.app import explore_window
+    return inspect.getsource(explore_window)
+
+
+def _fl_population_and_validate_lines(method_name, label):
+    """Within `method_name`, return (sorted art["fl"][...] population linenos, the validate_or_raise lineno)."""
+    import ast
+    src = _explore_source()
+    tree = ast.parse(src)
+    fn = next((n for n in ast.walk(tree)
+               if isinstance(n, ast.FunctionDef) and n.name == method_name), None)
+    assert fn is not None, f"{method_name}() not found in explore_window"
+
+    def _is_art_ref(node):
+        # the `art` dataset, either as the bare open()-local `art` or, after a Phase-B
+        # closure->method conversion promoted it, as the attribute `self._art`.
+        return ((isinstance(node, ast.Name) and node.id == "art")
+                or (isinstance(node, ast.Attribute) and node.attr == "_art"))
+
+    def _is_fl_population(target):
+        # art["fl"][key] = ...  ->  Subscript(value=Subscript(value=<art ref>, slice='fl'))
+        return (isinstance(target, ast.Subscript) and isinstance(target.value, ast.Subscript)
+                and _is_art_ref(target.value.value)
+                and isinstance(target.value.slice, ast.Constant) and target.value.slice.value == "fl")
+
+    pops = sorted(a.lineno for a in ast.walk(fn) if isinstance(a, ast.Assign)
+                  for t in a.targets if _is_fl_population(t))
+    calls = [c.lineno for c in ast.walk(fn)
+             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+             and c.func.attr == "validate_or_raise" and c.args
+             and isinstance(c.args[0], ast.Constant) and c.args[0].value == label]
+    assert len(calls) == 1, f"{method_name}: expected one validate_or_raise({label!r}), got {len(calls)}"
+    return pops, calls[0]
+
+
+def test_bf_fl_cell_build_validates_AFTER_populating_fl():
+    pops, validate_ln = _fl_population_and_validate_lines("_build_cells", "explore_window: BF+FL cell build")
+    assert pops, "no art['fl'] population found — the test's own anchor moved"
+    assert max(pops) < validate_ln, (
+        "validate_or_raise runs BEFORE art['fl'] is populated: it would validate empty art and protect "
+        "nothing. The guard must come after the FL columns are built."
+    )
+
+
+def test_raman_fl_join_validates_AFTER_populating_fl():
+    pops, validate_ln = _fl_population_and_validate_lines("_apply", "explore_window: Raman + FL join")
+    assert pops, "no art['fl'] population found — the test's own anchor moved"
+    assert max(pops) < validate_ln, (
+        "validate_or_raise runs BEFORE the Raman+FL join populates art['fl']: it would protect nothing"
+    )
+
+
+def test_validate_catches_a_truncated_fl_channel():
+    """What the choke-point actually enforces: FL row count must equal the cell count."""
+    import numpy as np
+    from raman.session import raman_dataset as rds
+    art = rds.RamanDataset()
+    art["ids"] = np.array([1, 2, 3])
+    art["fl"] = {"ch0": np.array([1.0, 2.0])}          # 2 values for 3 cells
+    art["fl_cid"] = {"ch0": 0}
+    with pytest.raises(rds.DataModelError, match=r"fl\['ch0'\] length 2 != n_obs 3"):
+        art.validate_or_raise("probe")
+
+
+def test_validate_catches_an_fl_cid_key_mismatch():
+    import numpy as np
+    from raman.session import raman_dataset as rds
+    art = rds.RamanDataset()
+    art["ids"] = np.array([1, 2])
+    art["fl"] = {"ch0": np.array([1.0, 2.0])}
+    art["fl_cid"] = {"other": 0}                       # display name and cid map disagree
+    with pytest.raises(rds.DataModelError, match="fl keys"):
+        art.validate_or_raise("probe")
+
+
+def test_validate_does_NOT_catch_a_reordered_fl_channel():
+    """The honest boundary, pinned so nobody mistakes the choke-point for more than it is.
+
+    A permutation of an FL column has the right length and the right keys, so `validate()` accepts it.
+    Both build sites are aligned *by construction* — the BF+FL path iterates one `cells` list for both
+    ids and FL, and the Raman path joins by cell id into the spectra row order — so a reordering cannot
+    arise today. Detecting one would require FL stored per cell id rather than per row, which is the
+    AnnData/`obs` migration (P2), not this choke-point.
+    """
+    import numpy as np
+    from raman.session import raman_dataset as rds
+    art = rds.RamanDataset()
+    art["ids"] = np.array([1, 2, 3])
+    art["fl"] = {"ch0": np.array([3.0, 2.0, 1.0])}     # reversed: every value on the wrong cell
+    art["fl_cid"] = {"ch0": 0}
+    ok, problems = art.validate()
+    assert ok and not problems, "if this ever starts failing, the model became id-keyed — update the docs"
+
+
+# --- integrity failures surface as "refuse + explain", not as a traceback (dual-review 2026-07-10) --
+#
+# `DataModelError`'s docstring promises the failure is "surfaced as refuse + explain". The worker-side
+# ingest failure already does that (the `payload is Exception` branch sets a red status label). The two
+# MAIN-THREAD validate sites used to just let the exception escape — in `_apply` it left the
+# QueuedConnection slot as an uncaught traceback (crash log only); in `_build_cells` it propagated to
+# the caller and logged generically, leaving the panel half-updated. These tests pin that each site now
+# catches DataModelError and shows the red status instead. Structural (AST): they prove the routing
+# EXISTS, not that it renders — the FL-marry step is not yet extracted to a runtime-testable helper
+# (tracked in SESSION_LOG).
+
+def _validate_site_handlers(method_name, label):
+    """The ExceptHandlers of the try that lexically encloses the validate_or_raise(label) call."""
+    import ast
+    src = _explore_source()
+    tree = ast.parse(src)
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == method_name)
+
+    parent = {}
+    for node in ast.walk(fn):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
+
+    call = next(c for c in ast.walk(fn)
+                if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                and c.func.attr == "validate_or_raise" and c.args
+                and isinstance(c.args[0], ast.Constant) and c.args[0].value == label)
+
+    # Walk up to the nearest enclosing Try whose *body* (not handler) contains the call.
+    node = call
+    while node in parent:
+        node = parent[node]
+        if isinstance(node, ast.Try):
+            return node.handlers, ast.get_source_segment(src, node)
+    return [], ""
+
+
+def _handles_data_model_error(handlers):
+    import ast
+    for h in handlers:
+        t = h.type
+        names = []
+        if isinstance(t, ast.Name):
+            names = [t.id]
+        elif isinstance(t, ast.Attribute):
+            names = [t.attr]
+        elif isinstance(t, ast.Tuple):
+            names = [getattr(e, "id", getattr(e, "attr", "")) for e in t.elts]
+        if any(n in ("DataModelError", "Exception", "BaseException") for n in names):
+            return h
+    return None
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("method,label", [
+    ("_build_cells", "explore_window: BF+FL cell build"),
+    ("_apply", "explore_window: Raman + FL join"),
+])
+def test_validate_failure_is_caught_and_shown_not_left_to_escape(method, label):
+    handlers, try_src = _validate_site_handlers(method, label)
+    assert handlers, (
+        f"{method}: validate_or_raise({label!r}) is not inside a try/except — a DataModelError would "
+        f"escape instead of being surfaced as a red status"
+    )
+    handler = _handles_data_model_error(handlers)
+    assert handler is not None, f"{method}: the enclosing try does not catch DataModelError"
+    body_src = " ".join(l for l in try_src.splitlines())
+    assert "lbl_status" in body_src and ("setText" in body_src or "setStyleSheet" in body_src), (
+        f"{method}: the integrity-error handler must set the red status label (refuse + explain)"
+    )
+
+
+# --- _maybe_autobuild must be idempotent for scan-loaded sessions (dual-review 2026-07-10) -----------
+#
+# The pilot-scan deletion left `_maybe_autobuild` with a vestigial scan branch that compared the scan
+# FILE PATH against `art["built_from"]` — but `_build_cells` writes a cells CONTENT TOKEN there, never a
+# path, so the guard was always true. Every re-entry into Explore rebuilt the dot plot and wiped the
+# user's in-progress FL gate/groups/selection (the gate decides which cells reach the WITec point list).
+# The fix folds the scan case into the idempotent cells-token path. These guard that:
+
+def test_maybe_autobuild_does_not_key_a_build_on_the_scan_path():
+    """`scan_path` must not drive an Explore build — it only feeds the Targeting coverage overlay. A
+    scan-path-vs-built_from comparison is never idempotent (path != token) → gate-wipe on re-entry."""
+    import ast
+    src = _explore_source()
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == "_maybe_autobuild")
+    scan_consts = [n for n in ast.walk(fn)
+                   if isinstance(n, ast.Constant) and n.value == "scan_path"]
+    assert not scan_consts, (
+        "_maybe_autobuild references 'scan_path' in code — the vestigial scan branch is back. It must not "
+        "drive a build; scan-loaded sessions go through the idempotent cells-token path."
+    )
+
+
+def test_maybe_autobuild_guards_the_cell_build_on_the_content_token():
+    """The non-band build must be guarded by cells_content_token(...) so re-entry with unchanged cells is
+    a no-op (idempotent), preserving in-progress gating."""
+    import ast
+    src = _explore_source()
+    fn = next(n for n in ast.walk(ast.parse(src))
+              if isinstance(n, ast.FunctionDef) and n.name == "_maybe_autobuild")
+    calls = [n for n in ast.walk(fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "cells_content_token"]
+    assert calls, "the non-band autobuild path must guard on cells_content_token(cells), not a raw path"

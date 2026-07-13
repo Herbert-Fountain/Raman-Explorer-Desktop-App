@@ -18,7 +18,7 @@ import os
 
 import pytest
 
-tw = pytest.importorskip("targeting_window", reason="targeting_window (PySide6) not importable")
+tw = pytest.importorskip("raman.targeting.targeting_window", reason="targeting_window (PySide6) not importable")
 
 
 @pytest.fixture
@@ -101,7 +101,8 @@ def _method_source(name):
     # TargetingWindow is split across targeting_window.py + subsystem mixins (E14); the session-restore
     # methods live in targeting_session.py. Search the family so the guard follows the method.
     import glob
-    here = os.path.dirname(os.path.abspath(__file__))
+    import raman
+    here = os.path.join(os.path.dirname(raman.__file__), "targeting")   # targeting_* now live in raman/targeting/
     for path in sorted(glob.glob(os.path.join(here, "targeting_*.py"))):
         src = open(path, encoding="utf-8").read()
         fn = next((n for n in ast.walk(ast.parse(src))

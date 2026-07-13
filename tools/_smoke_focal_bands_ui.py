@@ -10,16 +10,16 @@ import os
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))  # repo/src (contains raman/)
 
 import numpy as np
 
-import landmarks as lmk
-from focus_surface import fit_focus_surface
-import focal_bands as fb
-from pointlist_export import write_band_pointlists
-from targeting import TargetPoint
-import pointlist_results as plr
+from raman.core import landmarks as lmk
+from raman.imaging.focus_surface import fit_focus_surface
+from raman.imaging import focal_bands as fb
+from raman.targeting.pointlist_export import write_band_pointlists
+from raman.targeting.targeting import TargetPoint
+from raman.session import pointlist_results as plr
 
 # --- calibrate: 9 Z-landmarks on a tilted plane (stage µm, z) -----------------
 lms = []

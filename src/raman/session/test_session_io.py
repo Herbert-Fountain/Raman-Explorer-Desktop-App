@@ -1,0 +1,184 @@
+"""Tests for session_io — the extracted Qt-free session produce/decode (roadmap E6).
+
+Covers the module contract + a real read of a minimal session zip (manifest + labels), exercising the
+zip parsing, the injected BF-decode helper, and the bundle assembly. The FULL write→read round-trip over
+a real bright-field bundle is roadmap P0 (needs an image fixture + session_incremental).
+"""
+import io
+import json
+import zipfile
+import inspect
+
+import numpy as np
+import pytest
+
+from raman.session import session_io
+
+
+def test_module_exposes_the_two_io_functions():
+    assert callable(session_io.write_session_zip)
+    assert callable(session_io.read_session)
+
+
+def test_read_session_injects_the_four_helpers_as_kwonly():
+    params = inspect.signature(session_io.read_session).parameters
+    assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays",
+                           "exclusions_log_path", "results_embcache_path"}
+    for k in ("read_bf_arrays", "read_fl_arrays", "exclusions_log_path", "results_embcache_path"):
+        assert params[k].kind == inspect.Parameter.KEYWORD_ONLY
+
+
+def _minimal_session_zip(path, labels=None):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3,
+            "bright_field": {"stored_as": "bf.png", "shape": [2, 3]},
+        }))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")          # decoded by the injected stub reader
+        if labels is not None:
+            buf = io.BytesIO()
+            np.savez_compressed(buf, labels=labels)
+            z.writestr("labels.npz", buf.getvalue())
+
+
+def test_read_session_decodes_manifest_and_labels(tmp_path):
+    labels = np.array([[0, 1, 1], [2, 2, 0]], dtype=np.int32)
+    zp = tmp_path / "s.zip"
+    _minimal_session_zip(zp, labels=labels)
+    bf_calls = []
+
+    bundle = session_io.read_session(
+        str(zp),
+        read_bf_arrays=lambda p: bf_calls.append(p) or {"bf_img": np.zeros((2, 3))},
+        read_fl_arrays=lambda *a, **k: None,
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz",
+    )
+
+    assert bundle["path"] == str(zp)
+    assert bundle["manifest"]["schema_version"] == 3
+    assert np.array_equal(bundle["labels"], labels)     # labels.npz decoded through the real path
+    assert len(bf_calls) == 1                            # the injected BF decoder was invoked once
+    # optional datasets absent → gracefully None, not raised
+    assert bundle["nucleus_mask"] is None
+    assert bundle["point_list_path"] is None
+    assert bundle["band_results_npz_path"] is None
+
+
+def _read_helpers(tmp_path):
+    return dict(
+        read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 2))},
+        read_fl_arrays=lambda *a, **k: None,
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz",
+    )
+
+
+def test_write_then_read_round_trips_bf_and_labels(tmp_path):
+    """P0 session round-trip golden: write_session_zip(data) → read_session(zip) preserves the stored BF
+    bytes, the labels array, and the manifest — the end-to-end save/load integrity E6 must not break."""
+    bf = tmp_path / "bf.png"
+    bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    labels = np.array([[0, 1, 1], [2, 2, 0]], dtype=np.int32)
+    nuc = np.array([[False, True, True], [False, False, False]])
+    out = tmp_path / "session.zip"
+    data = {
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png",
+        "labels": labels, "nucleus_mask": nuc,
+        "zip_path": str(out),
+    }
+
+    session_io.write_session_zip(data)
+    assert out.exists()
+
+    # the BF bytes are stored byte-exact in the zip
+    with zipfile.ZipFile(out) as z:
+        assert z.read("bf.png") == b"FAKE-BF-IMAGE-BYTES"
+
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    assert np.array_equal(bundle["labels"], labels)              # labels survive save→load
+    assert np.array_equal(bundle["nucleus_mask"], nuc)          # nucleus mask too
+    assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"
+    assert bundle["manifest"]["bright_field"]["sha256"]        # write stamped the BF hash
+
+
+def test_save_survives_a_point_list_path_that_was_never_written(tmp_path):
+    """Regression: a focal-tiled / multi-gate export sets state['point_list_path'] to a base name it never
+    writes (only per-tile / per-group files exist). The unconditional _file_bytes(open) there raised
+    FileNotFoundError and aborted the whole Save. Save must now succeed and simply OMIT the missing
+    point-list (it is regenerable), like the results caches."""
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF")
+    out = tmp_path / "session.zip"
+    data = {
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 1]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out),
+        "point_list_path": str(tmp_path / "never_written.csv"),      # does NOT exist
+    }
+    session_io.write_session_zip(data)                              # must NOT raise
+    assert out.exists()
+    with zipfile.ZipFile(out) as z:
+        assert "point_list.csv" not in z.namelist()                # missing file omitted, not fatal
+
+    # positive control: an EXISTING point list IS bundled byte-exact.
+    pl = tmp_path / "written.csv"; pl.write_bytes(b"x_um,y_um\n1,2\n")
+    data["point_list_path"] = str(pl)
+    session_io.write_session_zip(data)
+    with zipfile.ZipFile(out) as z:
+        assert z.read("point_list.csv") == b"x_um,y_um\n1,2\n"
+
+
+def test_read_session_records_current_schema_without_warning(tmp_path):
+    zp = tmp_path / "s.zip"
+    _minimal_session_zip(zp)
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["schema_version"] == 3
+    assert bundle["warnings"] == []
+
+
+def test_read_session_warns_on_newer_schema(tmp_path):
+    zp = tmp_path / "future.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 99,
+            "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"X")
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["schema_version"] == 99
+    assert any("newer than this app" in w for w in bundle["warnings"])   # forward-incompat flagged
+
+
+def test_read_session_records_a_corrupt_optional_field_as_skipped(tmp_path):
+    # A present-but-undecodable optional dataset must be recorded in bundle["skipped"] (surfaced to the
+    # user), not silently dropped.
+    zp = tmp_path / "corrupt.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"X")
+        z.writestr("labels.npz", b"NOT-A-VALID-NPZ")     # np.load will raise → skipped
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["labels"] is None
+    assert any("labels" in s for s in bundle["skipped"])
+
+
+def test_read_session_clean_load_skips_nothing(tmp_path):
+    zp = tmp_path / "clean.zip"
+    _minimal_session_zip(zp, labels=np.array([[0, 1], [1, 0]], dtype=np.int32))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["skipped"] == []
+
+
+def test_read_session_without_labels_is_fine(tmp_path):
+    zp = tmp_path / "s2.zip"
+    _minimal_session_zip(zp, labels=None)
+    bundle = session_io.read_session(
+        str(zp),
+        read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 3))},
+        read_fl_arrays=lambda *a, **k: None,
+        exclusions_log_path=lambda: str(tmp_path / "excl.csv"),
+        results_embcache_path=lambda: tmp_path / "emb.npz",
+    )
+    assert bundle["labels"] is None
+    assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"

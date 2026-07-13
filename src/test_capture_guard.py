@@ -11,7 +11,7 @@ inside ``main()``, which is not run here).
 """
 from unittest import mock
 
-import napari_explorer as ne
+from raman.app import napari_explorer as ne
 
 
 class _FakeWidget:

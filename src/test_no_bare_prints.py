@@ -27,7 +27,18 @@ import os
 
 import pytest
 
-_SRC = os.path.dirname(os.path.abspath(__file__))
+import glob as _glob
+
+import raman as _raman
+_RAMAN_ROOT = os.path.dirname(_raman.__file__)
+
+
+def _locate(module):
+    """Absolute path of a source module by basename — now under raman/<pkg>/."""
+    hits = _glob.glob(os.path.join(_RAMAN_ROOT, "**", module), recursive=True)
+    assert len(hits) == 1, f"expected exactly one {module}, found {hits}"
+    return hits[0]
+
 
 # Imported by the app, never run as a script. Bare print() is a defect.
 GUI_PATH = (
@@ -91,7 +102,7 @@ def _library_prints(path):
 
 @pytest.mark.parametrize("module", GUI_PATH)
 def test_gui_path_module_has_no_bare_print(module):
-    path = os.path.join(_SRC, module)
+    path = _locate(module)
     offenders = _print_calls(ast.parse(open(path, encoding="utf-8").read()))
     lines = [c.lineno for c in offenders]
     assert not offenders, (
@@ -104,7 +115,7 @@ def test_gui_path_module_has_no_bare_print(module):
 @pytest.mark.parametrize("module", sorted(DUAL_USE_CEILING))
 def test_dual_use_library_prints_do_not_grow(module):
     """A ratchet, not a ban: the CLI block keeps its prints, the library half shrinks over time."""
-    path = os.path.join(_SRC, module)
+    path = _locate(module)
     n = len(_library_prints(path))
     ceiling = DUAL_USE_CEILING[module]
     assert n <= ceiling, (
@@ -122,7 +133,7 @@ def test_the_gui_path_modules_all_have_a_module_logger():
     (`_logger = _get_logger(...)`) or IMPORT the shared one (the E14 targeting mixins pull `_logger` from
     targeting_common) — both make `_logger.<level>(...)` a valid alternative to `print`."""
     for module in GUI_PATH:
-        src = open(os.path.join(_SRC, module), encoding="utf-8").read()
+        src = open(_locate(module), encoding="utf-8").read()
         tree = ast.parse(src)
         has_logger = any(
             (isinstance(n, ast.Assign)
@@ -151,7 +162,7 @@ LOUD = "warning", "error", "exception", "critical"
 # the whole targeting_* family for each needle rather than pinning a single file.
 def _targeting_family():
     import glob
-    return sorted(glob.glob(os.path.join(_SRC, "targeting_*.py")))
+    return sorted(glob.glob(os.path.join(_RAMAN_ROOT, "targeting", "targeting_*.py")))
 
 
 MUST_BE_LOUD = [
@@ -197,6 +208,6 @@ def test_data_losing_diagnostics_are_not_downgraded_to_debug(needle):
 def test_the_explore_mask_reconstruction_notice_is_not_debug():
     """`info`, deliberately: it is a success message, not a failure, but it records that a label mask
     was written into session state — so it must still be visible at the default level."""
-    calls = _logger_calls(os.path.join(_SRC, "explore_window.py"))
+    calls = _logger_calls(_locate("explore_window.py"))
     lvl = next(l for l, s in calls if "[Explore] reconstructed cell mask" in s)
     assert lvl == "info"

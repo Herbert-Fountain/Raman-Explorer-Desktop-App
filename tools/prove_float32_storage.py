@@ -24,9 +24,9 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-import preprocess                       # noqa: E402
-import group_stats as gs                # noqa: E402
-from results_snapshot import _SEED      # noqa: E402
+from raman.imaging import preprocess                       # noqa: E402
+from raman.analysis import group_stats as gs                # noqa: E402
+from raman.analysis.results_snapshot import _SEED      # noqa: E402
 
 
 DATA = os.path.join("data", "processed", "huh7_singlecell_5_26_26", "per_cell_spectra.npz")
@@ -82,7 +82,7 @@ def main() -> int:
     # Spearman correlation (Ask "Correlate") — a RANK-based method. Ranks are discontinuous, so
     # float32 rounding can flip a near-tie and move rho ~100x more than the value-based epsilon; this
     # checks that on REAL, well-dispersed spectra the DECISIONS still hold (ties are vanishingly rare).
-    import correlation as corr
+    from raman.analysis import correlation as corr
     xvar = raw.sum(1).astype(np.float64)                       # a real external continuous variable
     ca = corr.spearman_perm(M64, xvar, n_perm=5000, seed=0)
     cb = corr.spearman_perm(M32, xvar, n_perm=5000, seed=0)
@@ -100,7 +100,7 @@ def main() -> int:
     # Paired nuclear-vs-cytoplasm test — the numerically WEAKEST regime: delta = mean(nuclear) - mean(cyto)
     # is a difference of near-equal means, so float32 rounding is amplified where the delta is ~0. Build
     # realistic per-cell nuclear/cytoplasm points from the real spectra and check the decisions still hold.
-    import nucleus_points as npts
+    from raman.imaging import nucleus_points as npts
     rng = np.random.default_rng(0)
     bump = np.zeros(M64.shape[1]); bump[10:13] = 0.02 * np.abs(M64[:, 10:13]).mean()
     noise = lambda: rng.normal(0, 0.005 * np.abs(M64).mean(), size=M64.shape[1])

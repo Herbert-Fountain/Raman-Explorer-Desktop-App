@@ -1,0 +1,2151 @@
+"""explore_window.py — the Explore mode (full-window) as a controller class (roadmap E13, stage C).
+
+`ExploreWindow` is the extracted `napari_explorer.main()._open_explore_window` (~2000 lines): the
+Explore-mode central widget — a bright-field / cell view on the LEFT and the targeted-scan scatter +
+gating controls on the RIGHT, feeding the WITec point-list export and the Results tab.
+
+Unlike the smaller Stage-A/B extractions (which flattened their inner functions into methods), this
+builder keeps its EIGHTY-SIX nested closures + the `_ExBuildSignals` QObject nested INSIDE ``open()``
+verbatim — they keep closing over ``open()``'s locals exactly as they did in ``main()``. Only the eight
+`main()`-captures (symtable-verified: ``cfg``, ``viewer``, ``_cluster_palette``, ``_explore_ops``,
+``_precompute_embeddings``, ``_targeting_bridge``, ``_targeting_shared`` and the ``_explore_windows``
+singleton) need to resolve, so ``open()`` opens with a capture-binding preamble that rebinds them from
+``self`` to locals. All eight are read-only in this scope (symtable classes them as free, i.e. never
+reassigned), so the preamble locals are never shadowed and the body below is byte-for-byte identical to
+the original (function-local imports included) — the safest possible transform for a body this large.
+
+The ``_explore_windows`` singleton registry is owned by the instance (nothing outside the builder ever
+referenced it). ``_explore_ops`` is mutated in place (``_explore_ops["set_selection"] = ...``) — it is
+the SAME dict backing ``main()``'s ``ExploreDataSource`` bridge, so that wiring is preserved.
+
+``main()`` keeps a thin ``_open_explore_window`` delegator so all three call sites are unchanged.
+"""
+from __future__ import annotations
+
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("explore")
+
+
+# The async band-results build (ExploreWindow.open -> _build_from_band_results) hands its payload
+# back to the main thread through this one-signal QObject. Defined at module scope so the QObject
+# subclass and its Qt metaobject are registered once at import, not rebuilt on every open() call.
+from qtpy.QtCore import QObject as _ExQObject, Signal as _ExSignal
+
+
+class _ExBuildSignals(_ExQObject):
+    done = _ExSignal(object)          # carries the payload dict, or an Exception
+
+
+class ExploreWindow:
+    """Builds the Explore-mode central widget. Singleton per instance: the first ``open()`` builds and
+    registers the widget; later calls return the same one (matching the original closure)."""
+
+    def __init__(self, *, cfg, viewer, cluster_palette, explore_ops,
+                 precompute_embeddings, targeting_bridge, targeting_shared):
+        self._cfg = cfg
+        self._viewer = viewer
+        self._cluster_palette = cluster_palette
+        self._explore_ops = explore_ops
+        self._precompute_embeddings = precompute_embeddings
+        self._targeting_bridge = targeting_bridge
+        self._targeting_shared = targeting_shared
+        # Singleton registry — was a main() local; nothing outside the builder referenced it.
+        self._explore_windows = []
+
+    def _get_cmap(self, name):
+        import matplotlib
+        try:
+            return matplotlib.colormaps[name]          # mpl ≥ 3.5
+        except Exception:
+            import matplotlib.cm as _cm
+            return _cm.get_cmap(name)
+
+
+    def _limit_val(self, w):
+        t = w.text().strip()
+        try:
+            return int(t) if t else 0            # empty → 0 → no cap
+        except ValueError:
+            return 0
+
+
+    def _set_limit(self, w, n):
+        try:
+            n = int(n or 0)
+        except (TypeError, ValueError):
+            n = 0
+        w.blockSignals(True)
+        w.setText(str(n) if n > 0 else "")       # 0 → blank
+        w.blockSignals(False)
+
+
+    def _as_float(self, v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return float("nan")
+
+
+    def _reveal_path(self, p):
+        """Open the OS file browser at `p`'s folder, selecting the file if it
+        exists — so the freshly-exported point list is easy to find. Returns
+        the folder that was opened (or None)."""
+        import os as _osr, sys as _sysr, subprocess as _spr
+        try:
+            p = _osr.path.abspath(p)
+            folder = p if _osr.path.isdir(p) else _osr.path.dirname(p)
+            if _sysr.platform.startswith("win"):
+                if _osr.path.isfile(p):
+                    # explorer needs the odd `/select,"<path>"` form with the
+                    # path attached to the comma (no space) — the single-string
+                    # form is the reliable one. explorer returns a non-zero
+                    # exit code even on success, so we don't check it.
+                    _spr.Popen(f'explorer /select,"{_osr.path.normpath(p)}"')
+                else:
+                    _osr.startfile(folder)
+            elif _sysr.platform == "darwin":
+                _spr.Popen(["open", "-R", p] if _osr.path.exists(p)
+                           else ["open", folder])
+            else:
+                _spr.Popen(["xdg-open", folder])
+            return folder
+        except Exception as _e:
+            _logger.debug(f"[reveal] could not open output folder: {_e}")
+            return None
+
+
+    def _fl_cid_to_name_expl(self):
+        """``{cid: current display name}`` for FL channels, read from the bridged targeting
+        state (widgets if present, else the persisted channel_names). Used on the MAIN thread
+        to translate the id-keyed per-cell readouts into a name-keyed art['fl'] for display."""
+        from raman.imaging import fl_channels as _flc_e
+        _fl = (self._targeting_bridge.state or {}).get("fl") or {}
+        out = {}
+        _chs = _fl.get("channels") or []
+        if _chs:
+            for _ch in _chs:
+                _nm = (_ch["name_w"].text().strip()
+                       if _ch.get("name_w") else "") or f"ch{_ch['index']}"
+                out[_flc_e.cid(_ch["index"])] = _nm
+        else:
+            for _i, _nm in enumerate(_fl.get("channel_names") or []):
+                out[_flc_e.cid(_i)] = (str(_nm).strip() or f"ch{_i}")
+        return out
+
+
+    def _get_pg_cmap(self, name):
+        import pyqtgraph as _pg
+        try:
+            return _pg.colormap.get(name, source='matplotlib')
+        except Exception:
+            try:
+                return _pg.colormap.getFromMatplotlib(name)
+            except Exception:
+                return _pg.colormap.get('viridis')
+
+
+    def _current_fl_channel(self):
+        """The current FL channel's DISPLAY NAME (art['fl'] is name-keyed)."""
+        return self._fl_combo.currentText().strip() if self._fl_combo.count() else None
+
+
+    def _current_fl_cid(self):
+        """The current FL channel's STABLE id (cid) from the combo itemData — the key for
+        _state['fl']['gates']. id-exact (survives renames; unambiguous for duplicate names)."""
+        if not self._fl_combo.count():
+            return None
+        _d = self._fl_combo.currentData()
+        return str(_d) if _d is not None else None
+
+
+    def _ex_hide_busy(self):
+        try:
+            dlg = self._build_busy.get("dlg")
+            if dlg is not None:
+                self._build_busy["dlg"] = None
+                dlg.reset(); dlg.close(); dlg.deleteLater()
+        except Exception:
+            _logger.debug("hiding/closing the busy progress dialog", exc_info=True)
+
+
+    def _region_to_spins(self, region, c_spin, w_spin):
+        if self._sync["on"]:
+            return
+        lo, hi = region.getRegion()
+        self._sync["on"] = True
+        c_spin.setValue(round(0.5 * (lo + hi)))
+        w_spin.setValue(round(max(1.0, 0.5 * abs(hi - lo))))
+        self._sync["on"] = False
+        self._band_timer.start()          # debounced light recompute (no BF fills)
+
+
+    def _clear_gate(self):
+        for k in ("roi", "line", "dots"):
+            if self._gate[k] is not None:
+                self._scat_plot.removeItem(self._gate[k]); self._gate[k] = None
+        self._gate["mode"] = "idle"; self._gate["verts"] = []
+
+
+    def _saved_stain_threshold(self, ch):
+        """The Live/Dead stain threshold the user set on the FL gate for the current channel
+        (persisted in _state['fl']['gates'] keyed by cid), or None if none set. Used only for
+        the exploratory '% stained' readout in _group_fl_summary."""
+        try:
+            _cid = self._current_fl_cid()
+            _g = (((self._targeting_bridge.state or {}).get("fl") or {})
+                  .get("gates") or {}).get(_cid) or {}
+            _t = _g.get("thresholds")
+            return float(_t[0]) if _t else None
+        except Exception:
+            return None
+
+
+    def _sync_fl_combo(self, names):
+        self._fl_combo.blockSignals(True)
+        self._fl_combo.clear()
+        _fc = self._art.get("fl_cid") or {}
+        for n in names:
+            self._fl_combo.addItem(n, _fc.get(n))     # itemData = stable channel id (cid)
+        self._fl_combo.blockSignals(False)
+
+
+    def _refresh_export_summary(self):
+        from raman.imaging import fl_channels as _flce
+        st = self._targeting_bridge.state or {}
+        cells = [c for c in (st.get("mosaic_cells") or [])
+                 if not c.get("excluded")]
+        gates = (st.get("fl") or {}).get("gates") or {}
+        if not cells or not gates:
+            self._lbl_export.setText("")
+            return
+        _, targets = _flce.resolve_gates(cells, gates)
+        if targets:
+            capped = _flce.cap_gate_targets(cells, gates, targets)
+            parts = []
+            for lbl, ids in targets.items():
+                name = lbl.split(":")[-1]
+                n_all = len(ids); n_cap = len(capped.get(lbl, ids))
+                if n_cap < n_all:
+                    # "highest N" (above-line gate) vs "lowest N" (below-line
+                    # gate) — spell out the direction the cap actually ranks by.
+                    direction = _flce.gate_rank_direction(gates, lbl)
+                    parts.append(f"{name} ({direction} {n_cap} of {n_all})")
+                else:
+                    parts.append(f"{name} ({n_all})")
+            where = ("one combined file" if self._chk_combine.isChecked()
+                     else "one WITec list per group")
+            self._lbl_export.setText("Will export: " + ", ".join(parts)
+                               + f" — {where}.")
+        else:
+            self._lbl_export.setText("No group marked 'target' — would export all "
+                               f"{len(cells)} gated-in cell(s) to one list.")
+
+
+    def _on_export_targets(self):
+        try:
+            msg = self._targeting_bridge.export_targets()
+        except Exception as exc:                  # incl. file-write failures
+            msg = f"ERROR: export failed — {exc}"
+        if msg is None:            # callback not published — Targeting Setup never opened
+            self._lbl_status.setText("Export unavailable — open Targeting Setup once.")
+            self._lbl_status.setStyleSheet("color: #b00;"); return
+        # On success, open the output folder (file selected) so it's easy to
+        # find, and show the full folder path in the status.
+        if not msg.startswith("ERROR"):
+            _p = (self._targeting_bridge.state or {}).get("point_list_path")
+            if _p:
+                _folder = self._reveal_path(_p)
+                if _folder:
+                    msg = msg + f"\nSaved in {_folder} (opened)."
+        self._lbl_status.setText(msg)
+        self._lbl_status.setStyleSheet("color: #b00;" if msg.startswith("ERROR")
+                                 else "color: black;")
+        # Show the placed blank spots on the Explore BF as orange squares.
+        _bpx = (self._targeting_bridge.state or {}).get("blank_px") or []
+        self._ex_blanks.setData([x for x, y in _bpx], [y for x, y in _bpx])
+
+
+    def _ex_show_busy(self, msg):
+        """Small app-modal busy dialog parented to the MAIN window (stable
+        position regardless of which panel is active). Best-effort."""
+        from qtpy.QtCore import Qt as _QtEx
+        try:
+            from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
+            dlg = self._build_busy.get("dlg")
+            if dlg is None:
+                try:
+                    _parent = self._viewer.window._qt_window
+                except Exception:
+                    _parent = None
+                dlg = QProgressDialog(msg, None, 0, 0, _parent)  # 0,0 = busy
+                dlg.setWindowTitle("Working")
+                dlg.setCancelButton(None)
+                dlg.setMinimumDuration(0)
+                dlg.setAutoClose(False); dlg.setAutoReset(False)
+                try:
+                    dlg.setWindowModality(_QtEx.WindowModality.ApplicationModal)
+                except Exception:
+                    _logger.debug("setting the busy progress dialog modality", exc_info=True)
+                from raman.app import napari_explorer as _ne_cap
+                _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+                self._build_busy["dlg"] = dlg
+            dlg.setLabelText(msg); dlg.show(); dlg.raise_()
+            _QApp.processEvents()         # paint it before the worker starts
+        except Exception:
+            _logger.debug("showing the busy/working progress dialog", exc_info=True)
+
+
+    def _start_gate(self):
+        import pyqtgraph as _pg
+        if self._art["ids"] is None:
+            self._lbl_status.setText("Build the scan first."); return
+        self._clear_gate()
+        self._gate["mode"] = "drawing"; self._gate["verts"] = []
+        self._gate["line"] = _pg.PlotCurveItem(pen=_pg.mkPen('orange', width=2))
+        self._gate["dots"] = _pg.ScatterPlotItem(size=8, brush=_pg.mkBrush('orange'))
+        self._scat_plot.addItem(self._gate["line"]); self._scat_plot.addItem(self._gate["dots"])
+        self._lbl_status.setText("Gate: click to add points, double-click to close.")
+        self._lbl_status.setStyleSheet("color: #aa4400;")
+
+
+    def _group_fl_summary(self):
+        """One-line Live/Dead comparison of the Raman-defined groups — median FL
+        and % above the stain threshold per group — or '' when there's no FL join
+        or no groups yet. Exploratory only; the rigorous comparison is Group Stats."""
+        from raman.analysis import group_fl as _gfl
+        _fl = self._art.get("fl") or {}
+        _ch = self._current_fl_channel()
+        _ids = self._art.get("ids")
+        if not _fl or not _ch or _ch not in _fl or _ids is None or not self._groups:
+            return ""
+        try:
+            _summ = _gfl.group_fl_summary(_ids, _fl[_ch], self._groups,
+                                          self._saved_stain_threshold(_ch))
+            return _gfl.format_group_fl_summary(_ch, _summ)
+        except Exception:
+            return ""
+
+
+    def _on_combine_toggled(self, checked):
+        # Export-time preference (not part of the gate math); stash on the
+        # shared state so the Targeting-side exporter can read it.
+        import collections.abc as _cabc
+        st = self._targeting_bridge.state
+        # _state is now an AppState (a MutableMapping, not a dict) — the check must accept both
+        # (a plain dict too, for the pre-publish defensive-placeholder case). E11 dict-view shim.
+        if isinstance(st, _cabc.MutableMapping):
+            st.setdefault("fl", {})["combine_export"] = bool(checked)
+        self._refresh_export_summary()
+
+    def _row(self, *widgets):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout
+        w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0)
+        for x in widgets:
+            h.addWidget(x)
+        return w
+
+
+    def _apply_explore_orient(self):
+        """Mirror the Explore BF view to match Targeting Setup's Mirror H /
+        Flip V / Rotate (stored in the shared _state) so the BF looks the same
+        across windows. Baseline invertY=True (image origin top-left).
+
+        Always re-applies (resetTransform + rotate) so the rotation is re-anchored
+        on the CURRENT viewport — a genuine resize (e.g. the heatmap colorbar
+        appearing) must re-anchor, or the rotation is left about the old centre and
+        the image looks rotated. The shake from many settle-resize fires is handled
+        NOT by skipping (which broke resize re-anchoring) but by DEBOUNCING the
+        resize trigger below into a single apply."""
+        _st = self._targeting_bridge.state or {}
+        _s = (bool(_st.get("view_flip_h")), bool(_st.get("view_flip_v")),
+              int(_st.get("view_rot") or 0) % 360)
+        try:
+            _vb = self._bf_plot.getViewBox()
+            _vb.invertX(_s[0]); _vb.invertY(not _s[1])
+            self._bf_plot.resetTransform()
+            if _s[2]:
+                self._bf_plot.rotate(_s[2])
+        except Exception:
+            _logger.debug("applying brightfield view orientation failed", exc_info=True)
+
+    def _update_counts(self):
+        """Live 'Cells imaged: N · Cell spectra: M' from the band results (blanks
+        excluded from the spectra count, per the design)."""
+        import numpy as _np
+        st = self._targeting_bridge.state or {}
+        _br = st.get("band_results")
+        if _br is None:
+            self._lbl_counts.setText(""); return
+        _nc = int(_np.asarray(getattr(_br, "cell_ids", [])).size)
+        _ps = getattr(_br, "point_spectra", None) or {}
+        _ns = sum(len(_subs) for (_k, _cid), _subs in _ps.items() if _k == "cell")
+        self._lbl_counts.setText(f"Cells imaged: {_nc} · Cell spectra: {_ns}")
+
+
+    def _clear_pt_overlay(self):
+        """Remove the per-point overlay curves from spec_plot. Called wherever
+        the spectrum is blanked so the faint traces never linger after a rebuild
+        / gate / axis change (they otherwise self-heal only on the next click)."""
+        for _cv in self._pt_curves:
+            self._spec_plot.removeItem(_cv)
+        self._pt_curves.clear()
+
+    def _on_toggle_spec_viewer(self, _checked):
+        # Only meaningful in Raman mode (in cells mode the label/plot and this
+        # checkbox are hidden anyway). Collapse/expand just the spectrum viewer.
+        self._spec_lbl.setVisible(bool(_checked))
+        self._spec_plot.setVisible(bool(_checked))
+
+    def _fl_log_x(self):
+        return self._chk_log_fl.isChecked() and self._axis_state["x"] == "fluor"
+
+
+    def _fl_log_y(self):
+        return self._chk_log_fl.isChecked() and self._axis_state["y"] == "fluor"
+
+
+    def _mk_limit(self, tip):
+        # A QLineEdit (not a spinbox) so it can be genuinely EMPTY by default —
+        # empty = no cap, shown as a faint "all" placeholder. (A QSpinBox can't
+        # render blank; the stage-coordinate boxes use QLineEdit for the same
+        # reason.)
+        from qtpy.QtWidgets import QLineEdit
+        from qtpy.QtGui import QIntValidator as _QIntVal
+        le = QLineEdit(); le.setMaximumWidth(56)
+        le.setValidator(_QIntVal(0, 1000000, le))
+        le.setPlaceholderText("all"); le.setToolTip(tip)
+        return le
+
+
+    def _gate_row(self, lbl, name_w, excl_w, tgt_w, limit_w):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel
+        w = QWidget(); h = QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(QLabel(lbl)); h.addWidget(name_w)
+        h.addWidget(excl_w); h.addWidget(tgt_w)
+        h.addWidget(QLabel("max")); h.addWidget(limit_w)
+        h.addStretch(1)                          # trailing slack: widgets stay
+        return w                                 # left-packed, never clip right
+
+    def _band_means(self):
+        import numpy as _np
+        if self._art["spectra"] is None or self._art["spectra"].size == 0:
+            return None, None
+        wn, sp = self._art["wn"], self._art["spectra"]
+        mA = (wn >= self._sA_c.value() - self._sA_w.value()) & (wn <= self._sA_c.value() + self._sA_w.value())
+        mB = (wn >= self._sB_c.value() - self._sB_w.value()) & (wn <= self._sB_c.value() + self._sB_w.value())
+        # float64 accumulator over the float32-stored spectra (store-float32/compute-float64):
+        # keeps the band-mean scatter + the exported Results band_a/band_b columns double-precision.
+        a = sp[:, mA].mean(axis=1, dtype=_np.float64) if mA.any() else _np.zeros(sp.shape[0])
+        b = sp[:, mB].mean(axis=1, dtype=_np.float64) if mB.any() else _np.zeros(sp.shape[0])
+        return a, b
+
+
+    def _group_color(self, name):
+        """Stable RGB for a group NAME, shared by the scatter points and the
+        BF fills so the two views always agree. Colors are assigned by the
+        name's rank among the currently-defined group names (sorted), cycling
+        through the cluster palette so an unlimited number of named groups
+        each get a distinct color."""
+        names = sorted(set(self._groups.values()))
+        try:
+            idx = names.index(name)
+        except ValueError:
+            idx = len(names)
+        r, g, b, _a = self._cluster_palette[idx % len(self._cluster_palette)]
+        return (int(r), int(g), int(b))
+
+    def _brush(self, rgba):
+        import pyqtgraph as _pg
+        b = self._brush_cache.get(rgba)
+        if b is None:
+            b = _pg.mkBrush(*rgba); self._brush_cache[rgba] = b
+        return b
+
+
+    def _update_colorbar(self):
+        """Update the ColorBarItem's colormap + value range."""
+        cm = self._get_pg_cmap(self._heat["name"])
+        try:
+            self._cbar.setColorMap(cm)
+        except Exception:
+            try:
+                self._cbar.setCmap(cm)        # older pyqtgraph
+            except Exception:
+                _logger.debug("colorbar colormap update failed on older pyqtgraph fallback", exc_info=True)
+        try:
+            self._cbar.setLevels((float(self._heat["vmin"]), float(self._heat["vmax"])))
+        except Exception as _exc:
+            _logger.debug(f"[Explore] colorbar level update failed: {_exc}")
+
+
+    def _set_selection_outline(self, ids):
+        """Trace the membrane (label boundary) of the given cells over the
+        BF; clears the overlay when nothing is selected. Built at OVERVIEW
+        resolution and mapped onto the full-res box (like the fills) so a
+        selection never forces a full-res re-downsample on every zoom."""
+        import numpy as _np
+        labels = (self._targeting_bridge.state or {}).get("labels")
+        if labels is None or not ids:
+            self._ex_sel_cov.clear(); return
+        from scipy import ndimage as _ndi
+        from qtpy.QtCore import QRectF as _QRectF
+        H, W = int(labels.shape[0]), int(labels.shape[1])
+        ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+        lab = labels[::ds, ::ds] if ds > 1 else labels
+        sel = _np.isin(lab, [int(i) for i in ids])
+        if not sel.any():
+            self._ex_sel_cov.clear(); return
+        # Dilate/erode on the SMALL (overview) mask. One overview pixel spans
+        # `ds` full-res px, so a couple of iterations already give a bold
+        # outward halo; the outward bias keeps a thin membrane visible after
+        # striding, without hiding the cell interior.
+        border = (_ndi.binary_dilation(sel, iterations=2)
+                  & ~_ndi.binary_erosion(sel, iterations=1))
+        rgba = _np.zeros(sel.shape + (4,), dtype=_np.uint8)
+        rgba[border] = (255, 0, 0, 255)        # red selection outline
+        self._ex_sel_cov.setImage(rgba)
+        self._ex_sel_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+
+
+    def _apply_spins_to_regions(self):
+        self._sync["on"] = True
+        self._regA.setRegion((self._sA_c.value() - self._sA_w.value(), self._sA_c.value() + self._sA_w.value()))
+        self._regB.setRegion((self._sB_c.value() - self._sB_w.value(), self._sB_c.value() + self._sB_w.value()))
+        self._sync["on"] = False
+
+
+    def _fit_view_to_axes(self):
+        """Refit the scatter view for the current axes (one-shot). A Cell Count
+        histogram scales its COUNT axis tightly to the tallest bar (a little
+        headroom) so e.g. 2.4k cells don't sit at the bottom of a 20k-tall
+        axis; its metric axis is fit to the histogram's data span. A normal
+        scatter (no count axis) uses pyqtgraph's generic autoRange. Explicit
+        ranges are used for the histogram because generic autoRange can be
+        polluted by a leftover threshold line sitting at a large FL value."""
+        # In log-FL mode the metric axis is logarithmic, so the explicit
+        # linear ranges below don't apply — let pyqtgraph fit both axes.
+        if self._chk_log_fl.isChecked() and (
+                self._axis_state["x"] == "fluor" or self._axis_state["y"] == "fluor"):
+            try:
+                self._scat_plot.getViewBox().autoRange()
+            except Exception:
+                _logger.debug("auto-ranging the scatter view in log-fl mode failed", exc_info=True)
+            return
+        try:
+            ca = self._hist_fit.get("count_axis")
+            if ca == "y":
+                self._scat_plot.setXRange(self._hist_fit["m_lo"], self._hist_fit["m_hi"], padding=0.03)
+                self._scat_plot.setYRange(0.0, self._hist_fit["count_hi"], padding=0.0)
+            elif ca == "x":
+                self._scat_plot.setXRange(0.0, self._hist_fit["count_hi"], padding=0.0)
+                self._scat_plot.setYRange(self._hist_fit["m_lo"], self._hist_fit["m_hi"], padding=0.03)
+            else:
+                self._scat_plot.getViewBox().autoRange()
+        except Exception:
+            _logger.debug("fitting scatter/histogram axis ranges failed", exc_info=True)
+
+
+    def _point_brushes(self, scatter):
+        base = (90, 90, 90, 170) if scatter else (0, 180, 0, 170)
+        sel = self._gated if self._gated else (
+            {int(self._sel["cid"])} if self._sel["cid"] is not None else set())
+        out = []
+        for cid in self._art["ids"]:
+            ci = int(cid)
+            if ci in sel:
+                out.append(self._brush((255, 0, 0, 255)))          # selected → red
+            else:
+                g = self._groups.get(ci)
+                if g:
+                    r, gg, bb = self._group_color(g)
+                    out.append(self._brush((int(r), int(gg), int(bb), 220)))
+                else:
+                    out.append(self._brush(base))
+        return out
+
+
+    def _redraw_bf_fills(self):
+        """Fill each measured cell's footprint on the BF. Default: green;
+        each named group gets a distinct color from the cluster palette
+        (shared with the scatter via _group_color). Heatmap mode: color by
+        Band A intensity through the selected colormap, with a colorbar."""
+        import numpy as _np
+        labels = (self._targeting_bridge.state or {}).get("labels")
+        if labels is None or self._art["ids"] is None or self._art["ids"].size == 0:
+            return
+        maxL = int(labels.max())
+        # Draw the fills at OVERVIEW resolution and map onto the full-res box
+        # (same ds the BF overview uses), so zooming never re-downsamples a
+        # gigapixel RGBA. Striding the label mask BEFORE the LUT lookup keeps
+        # every allocation overview-sized instead of full-resolution.
+        from qtpy.QtCore import QRectF as _QRectF
+        H, W = int(labels.shape[0]), int(labels.shape[1])
+        ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+        lab = labels[::ds, ::ds] if ds > 1 else labels
+
+        if self._heat["on"]:
+            a, _ = self._band_means()
+            lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
+            if a is not None and a.size:
+                finite = a[_np.isfinite(a)]
+                # Ground the scale at 0 — negative means (baseline/L2 noise)
+                # aren't meaningful, so they map to the bottom color.
+                vmin = 0.0
+                vmax = float(finite.max()) if finite.size else 1.0
+                if vmax <= vmin:
+                    vmax = vmin + 1.0
+                self._heat["vmin"], self._heat["vmax"] = vmin, vmax
+                cmap = self._get_cmap(self._heat["name"])
+                for cid, v in zip(self._art["ids"], a):
+                    ci = int(cid)
+                    if 0 < ci <= maxL and _np.isfinite(v):
+                        t = (v - vmin) / (vmax - vmin)
+                        r, g, b, _al = cmap(float(_np.clip(t, 0.0, 1.0)))
+                        lut[ci] = (int(r * 255), int(g * 255), int(b * 255), 190)
+            self._ex_cov.setImage(lut[lab])
+            self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+            self._update_colorbar()
+            return
+
+        # Per-cell RGBA LUT: background transparent, measured cells green,
+        # and each named group its own palette color (shared with the scatter
+        # via _group_color) so an unlimited number of groups render distinctly.
+        lut = _np.zeros((maxL + 1, 4), dtype=_np.uint8)
+        for cid in self._art["ids"]:
+            ci = int(cid)
+            if 0 < ci <= maxL:
+                lut[ci] = (0, 110, 0, 150)          # measured — darker green
+        for cid, g in self._groups.items():
+            ci = int(cid)
+            if 0 < ci <= maxL:
+                r, gg, bb = self._group_color(g)
+                lut[ci] = (r, gg, bb, 160)          # named group color
+        # Cell mode (no Raman): color the FL-gate split — positives (gated) red,
+        # the rest stay green — so the BF overlay tracks the threshold line.
+        if self._art.get("spectra") is None:
+            for ci in self._gated:
+                ci = int(ci)
+                if 0 < ci <= maxL:
+                    lut[ci] = (180, 30, 30, 160)    # positive → red
+        lut[0] = (0, 0, 0, 0)                        # background transparent
+        self._ex_cov.setImage(lut[lab])
+        self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+
+
+    def _axis_values(self, key):
+        """(axis_label, per-cell value array) for an axis metric. None
+        values mean 'not a scatter quantity' (Cell Count → histogram;
+        Fluorescence → not implemented yet)."""
+        a, b = self._band_means()
+        if key == "band_a":
+            return (f"Mean Intensity in Band A: {int(self._sA_c.value())} "
+                    f"± {int(self._sA_w.value())} cm⁻¹", a)
+        if key == "band_b":
+            return (f"Mean Intensity in Band B: {int(self._sB_c.value())} "
+                    f"± {int(self._sB_w.value())} cm⁻¹", b)
+        if key == "cell_area":
+            return (self._art.get("area_label", "Cell Area"), self._art.get("area"))
+        if key == "fluor":
+            fl = self._art.get("fl") or {}
+            ch = self._current_fl_channel()
+            if ch and ch in fl:
+                return (f"Fluorescence: {ch}", fl[ch])
+            return ("Fluorescence Intensity", None)
+        if key == "cell_count":
+            return ("Cell Count", None)
+        return (key, None)
+
+
+    def _on_heatmap_toggle(self, _=None):
+        self._heat["on"] = self._btn_heatmap.isChecked()
+        self._cbar_container.setVisible(self._heat["on"])
+        self._redraw_bf_fills()
+
+
+    def _on_cmap_changed(self, _=None):
+        self._heat["name"] = self._cmap_combo.currentText()
+        if self._heat["on"]:
+            self._redraw_bf_fills()
+
+
+    def _recompute_scatter(self):
+        import numpy as _np
+        import pyqtgraph as _pg
+        xk, yk = self._axis_state["x"], self._axis_state["y"]
+        xl, xv = self._axis_values(xk)
+        yl, yv = self._axis_values(yk)
+        x_count = (xk == "cell_count")
+        y_count = (yk == "cell_count")
+        # Log-scale the fluorescence axis when requested (flow-cytometry view).
+        # Also disable the SI prefix on a logged axis — a log axis + autoSIPrefix
+        # renders nonsense like "x1e+27".
+        _lx, _ly = self._fl_log_x(), self._fl_log_y()
+        self._scat_plot.setLogMode(x=_lx, y=_ly)
+        self._scat_plot.getAxis('bottom').enableAutoSIPrefix(not _lx)
+        self._scat_plot.getAxis('left').enableAutoSIPrefix(not _ly)
+
+        if x_count and y_count:                     # degenerate
+            self._scat.setData([], []); self._scat_top.setData([], [])
+            self._hist.setVisible(False); self._hist_h.setVisible(False)
+            self._hist_fit["count_axis"] = None
+            self._scat_plot.setLabel('bottom', "Cell Count")
+            self._scat_plot.setLabel('left', "Cell Count")
+            return
+
+        if x_count or y_count:                      # histogram of the metric
+            metric_label, vals = (yl, yv) if x_count else (xl, xv)
+            self._scat.setData([], []); self._scat_top.setData([], [])
+            v = vals[_np.isfinite(vals)] if vals is not None else _np.array([])
+            metric_is_x = y_count                   # vertical hist → metric on X
+            mlog = self._fl_log_x() if metric_is_x else self._fl_log_y()
+            counts = centers = None
+            m_lo, m_hi, cnt_hi, span = 0.0, 1.0, 1.0, 1.0
+            if v.size:
+                if mlog:            # bin in LOG10 space: the bar item doesn't
+                                    # self-log, so we work in log10 units and let
+                                    # setLogMode just relabel the axis as 10^x.
+                    vp = v[v > 0]
+                    if vp.size:
+                        lo = float(_np.log10(vp.min()))
+                        hi = max(float(_np.log10(vp.max())), lo + 1e-3)
+                        edges = _np.linspace(lo, hi, 21)
+                        counts, edges = _np.histogram(_np.log10(vp), bins=edges)
+                else:
+                    counts, edges = _np.histogram(v, bins=20)
+                if counts is not None and counts.size:
+                    centers = (edges[:-1] + edges[1:]) / 2.0
+                    span = float(edges[1] - edges[0]) * 0.9
+                    m_lo, m_hi = float(edges[0]), float(edges[-1])
+                    cmax = float(counts.max())
+                    cnt_hi = cmax * 1.08 if cmax > 0 else 1.0   # headroom
+            self._brush = _pg.mkBrush(90, 90, 90, 200)
+            if metric_is_x:
+                # VERTICAL bars: metric on X, count on Y (height).
+                if counts is not None:
+                    self._hist.setOpts(x=centers, height=counts.astype(float),
+                                  width=span, brush=self._brush)
+                else:
+                    self._hist.setOpts(x=[], height=[], width=0)
+                self._hist.setVisible(True); self._hist_h.setVisible(False)
+                self._hist_fit.update(count_axis="y", count_hi=cnt_hi,
+                                 m_lo=m_lo, m_hi=m_hi)
+                self._scat_plot.setLabel('bottom', metric_label)
+                self._scat_plot.setLabel('left', "Cell Count")
+            else:
+                # HORIZONTAL bars: metric on Y, count on X. Metric stays on Y so
+                # the horizontal gate line still splits it.
+                if counts is not None:
+                    self._hist_h.setOpts(x0=_np.zeros_like(counts, dtype=float),
+                                    x1=counts.astype(float), y=centers,
+                                    height=span, brush=self._brush)
+                else:
+                    self._hist_h.setOpts(x0=[], x1=[], y=[], height=0)
+                self._hist.setVisible(False); self._hist_h.setVisible(True)
+                self._hist_fit.update(count_axis="x", count_hi=cnt_hi,
+                                 m_lo=m_lo, m_hi=m_hi)
+                self._scat_plot.setLabel('bottom', "Cell Count")
+                self._scat_plot.setLabel('left', metric_label)
+            return
+
+        # normal scatter
+        self._hist.setVisible(False); self._hist_h.setVisible(False)
+        self._hist_fit["count_axis"] = None
+        self._scat_plot.setLabel('bottom', xl)
+        self._scat_plot.setLabel('left', yl)
+        if xv is None or yv is None:
+            self._scat.setData([], []); self._scat_top.setData([], [])
+            return
+        # A ScatterPlotItem does NOT self-log, so on a log axis we log10 the
+        # data ourselves (setLogMode only relabels the axis as 10^x).
+        # Non-positive values → NaN (skipped for BOTH drawing and range) while
+        # keeping length/alignment with ids + brushes.
+        def _axlog(a):
+            arr = _np.asarray(a, dtype=float)
+            out = _np.full(arr.shape, _np.nan)
+            p = arr > 0
+            out[p] = _np.log10(arr[p])
+            return out
+        xs_ = _axlog(xv) if _lx else xv
+        ys_ = _axlog(yv) if _ly else yv
+        self._scat.setData(xs_, ys_, data=list(self._art["ids"]), brush=self._point_brushes(True))
+        # Draw the selected / gated point(s) again on the TOP layer so they
+        # are never hidden behind other dots.
+        sel = self._gated if self._gated else (
+            {int(self._sel["cid"])} if self._sel["cid"] is not None else set())
+        if sel:
+            m = _np.array([int(c) in sel for c in self._art["ids"]])
+            self._scat_top.setData(_np.asarray(xs_)[m], _np.asarray(ys_)[m])
+        else:
+            self._scat_top.setData([], [])
+
+
+    def _on_spin_changed(self, _=None):
+        if self._sync["on"]:
+            return
+        self._apply_spins_to_regions()
+        self._recompute_scatter()
+        if self._heat["on"]:
+            self._redraw_bf_fills()       # Band A changed → recolor the heatmap
+
+
+    def _region_finished(self, *_a):
+        self._band_timer.stop()
+        self._recompute_scatter()
+        if self._heat["on"]:
+            self._redraw_bf_fills()       # heavy gigapixel redraw only on release
+
+
+    def _select_cell(self, cid):
+        import numpy as _np
+        import pyqtgraph as _pg
+        if self._art["ids"] is None:
+            return
+        idx = _np.where(self._art["ids"] == cid)[0]
+        if idx.size == 0:
+            return
+        i = int(idx[0])
+        self._gated.clear()                 # single-click selection overrides a gate
+        self._sel["cid"] = int(cid)
+        self._clear_pt_overlay()            # clear any previous per-point overlay
+        if self._art.get("spectra") is not None:
+            self._spec_curve.setData(self._art["wn"], self._art["spectra"][i])
+            # Overlay this cell's individual point spectra (banded data only):
+            # faint coloured curves behind the bold per-cell mean, so within-cell
+            # heterogeneity is visible at a glance.
+            _ps = (self._art.get("point_spectra") or {}).get(int(cid))
+            if _ps and self._art.get("wn") is not None:
+                _pal = [(31, 119, 180), (255, 127, 14), (44, 160, 44),
+                        (214, 39, 40), (148, 103, 189), (140, 86, 75),
+                        (227, 119, 194), (127, 127, 127), (188, 189, 34),
+                        (23, 190, 207)]
+                for _k, _sub in enumerate(sorted(_ps)):
+                    _cv = self._spec_plot.plot(
+                        self._art["wn"], _ps[_sub],
+                        pen=_pg.mkPen(_pal[_k % len(_pal)] + (110,), width=1))
+                    self._pt_curves.append(_cv)
+        else:
+            self._spec_curve.setData([], []); self._clear_pt_overlay()    # cell mode: no Raman spectrum
+        self._set_selection_outline({int(cid)})
+        self._recompute_scatter()           # recolors the selected dot cyan
+
+
+    def _highlight_gated(self):
+        self._set_selection_outline(self._gated if self._gated else set())
+        self._recompute_scatter()           # gated dots → cyan via brushes
+
+
+    def _clear_selection(self):
+        self._gated.clear(); self._sel["cid"] = None
+        self._set_selection_outline(set())
+        self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._recompute_scatter()           # reset dot colors
+
+
+    def _set_group(self, name):
+        name = (name or "").strip()
+        if not name:
+            self._lbl_status.setText("Type a group name first."); return
+        if not self._gated:
+            self._lbl_status.setText("Gate some cells, then name the group."); return
+        for cid in self._gated:
+            self._groups[int(cid)] = name
+        self._redraw_bf_fills(); self._recompute_scatter()
+        _msg = f"Assigned {len(self._gated)} cells to group '{name}'."
+        _fls = self._group_fl_summary()          # exploratory Live/Dead per group
+        if _fls:
+            _msg += "  " + _fls
+        self._lbl_status.setText(_msg)
+        self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _reset_groups(self):
+        self._groups.clear(); self._redraw_bf_fills(); self._recompute_scatter()
+
+
+    def _write_fl_gate_config(self, t=None):
+        """Persist the slider into the SAME gate config the Run pipeline
+        reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
+        if self._axis_state["y"] != "fluor":
+            return
+        _cid = self._current_fl_cid()
+        if not _cid:
+            return
+        if t is None:
+            t = float(self._thr_line.value())
+        st = self._targeting_bridge.state or {}
+        fl_state = st.get("fl")
+        if not isinstance(fl_state, dict):
+            fl_state = {}
+            st["fl"] = fl_state
+        # Single-stain workflow: keep exactly ONE active FL gate, so merely
+        # browsing the channel dropdown can't leave stale per-channel gates
+        # that the Run pipeline would all apply. (Revisit for multi-channel.)
+        # Keyed by the STABLE channel id (cid) so a rename never orphans it.
+        fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
+            {"name": self._neg_name_w.text().strip() or "negative",
+             "exclude": self._neg_excl_w.isChecked(),
+             "target": self._neg_tgt_w.isChecked(),
+             "limit": self._limit_val(self._neg_limit_w)},    # 0 = export all
+            {"name": self._pos_name_w.text().strip() or "positive",
+             "exclude": self._pos_excl_w.isChecked(),
+             "target": self._pos_tgt_w.isChecked(),
+             "limit": self._limit_val(self._pos_limit_w)},
+        ]}}
+
+
+    def _load_gate_into_ui(self):
+        """Restore the threshold line value + the group name/exclude/target
+        widgets for the current channel from the saved gate config, so a user's
+        gate is remembered across rebuilds / tab switches / session reloads.
+        Returns the saved threshold, or None if there is no saved gate."""
+        _cid = self._current_fl_cid()
+        if not _cid:
+            return None
+        st = self._targeting_bridge.state or {}
+        g = ((st.get("fl") or {}).get("gates") or {}).get(_cid)
+        if not g or not g.get("thresholds"):
+            return None
+        groups = g.get("groups") or []
+        if len(groups) >= 2:
+            for _w, _txt in ((self._neg_name_w, groups[0].get("name", "negative")),
+                             (self._pos_name_w, groups[1].get("name", "positive"))):
+                _w.blockSignals(True); _w.setText(_txt); _w.blockSignals(False)
+            for _w, _v in ((self._neg_excl_w, groups[0].get("exclude")),
+                           (self._neg_tgt_w, groups[0].get("target")),
+                           (self._pos_excl_w, groups[1].get("exclude")),
+                           (self._pos_tgt_w, groups[1].get("target"))):
+                _w.blockSignals(True); _w.setChecked(bool(_v))
+                _w.blockSignals(False)
+            for _w, _lim in ((self._neg_limit_w, groups[0].get("limit")),
+                             (self._pos_limit_w, groups[1].get("limit"))):
+                self._set_limit(_w, _lim)
+        try:
+            return float(g["thresholds"][0])
+        except (TypeError, ValueError, IndexError):
+            return None
+
+
+    def _set_mode_raman(self):
+        # Default to the two-band scatter only when ENTERING Raman mode; on a
+        # refresh that is already in Raman mode (e.g. more spectra just loaded),
+        # keep whatever axis the user chose — including Y = Fluorescence for
+        # live/dead — so new data never resets their view.
+        if self._view_mode.get("mode") != "raman":
+            self._axis_state["x"] = "band_a"; self._axis_state["y"] = "band_b"
+        self._view_mode["mode"] = "raman"
+        self._art["fl"] = {}; self._art["fl_cid"] = {}; self._sync_fl_combo([])  # stale FL must not leak into Raman
+        self._hdr.setText("Explore — targeted Raman")
+        self._scat_lbl.setText("Two-Band Scatter")
+        # Raman data present → the spectral viewer is available. Show its toggle;
+        # the plot itself follows the toggle (default ON → open by default).
+        self._chk_show_spec.setVisible(True)
+        _sv = self._chk_show_spec.isChecked()
+        self._spec_lbl.setVisible(_sv); self._spec_plot.setVisible(_sv)
+        for w in (self._bands_box, self._btn_heatmap, self._cmap_combo,
+                  self._row_gate, self._row_grp, self._row_grp2):
+            w.setVisible(True)
+        self._fl_box.setVisible(False)
+        self._thr_line.setVisible(False)
+
+
+    def _set_mode_cells(self):
+        self._view_mode["mode"] = "cells"
+        self._hdr.setText("Explore — cells (BF + FL, no Raman yet)")
+        self._scat_lbl.setText("Cell dot plot  (area × fluorescence)")
+        self._chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
+        for w in (self._spec_lbl, self._spec_plot, self._bands_box, self._btn_heatmap, self._cmap_combo,
+                  self._row_gate, self._row_grp, self._row_grp2):
+            w.setVisible(False)
+        self._fl_box.setVisible(True)
+
+
+    def _on_bf_click(self, ev):
+        if self._art["ids"] is None:
+            return
+        labels = (self._targeting_bridge.state or {}).get("labels")
+        if labels is None:
+            return
+        p = self._bf_plot.getViewBox().mapSceneToView(ev.scenePos())
+        x = int(round(p.x())); y = int(round(p.y()))
+        H, W = labels.shape[0], labels.shape[1]
+        if 0 <= y < H and 0 <= x < W:
+            cid = int(labels[y, x])
+            if cid > 0 and cid in {int(c) for c in self._art["ids"]}:
+                self._select_cell(cid)
+        ev.accept()
+
+    def _on_pt_clicked(self, _item, pts):
+        if self._gate["mode"] == "drawing":
+            return
+        if len(pts):
+            d = pts[0].data()
+            if d is not None:
+                self._select_cell(int(d))
+
+    def _apply_gate(self):
+        import numpy as _np
+        roi = self._gate["roi"]
+        if roi is None or self._art["ids"] is None or self._art["ids"].size == 0:
+            return
+        # Gate against whatever the axes currently show; no gating over a
+        # histogram (Cell Count) or an unavailable metric.
+        if self._axis_state["x"] == "cell_count" or self._axis_state["y"] == "cell_count":
+            return
+        _, xv = self._axis_values(self._axis_state["x"])
+        _, yv = self._axis_values(self._axis_state["y"])
+        if xv is None or yv is None:
+            return
+        handles = roi.getHandles()
+        if len(handles) < 3:
+            return
+        rp = roi.pos()
+        verts = _np.array([(h.pos().x() + rp.x(), h.pos().y() + rp.y())
+                           for h in handles])
+        from raman.analysis import gating as _gating
+        self._gated.clear()
+        self._gated.update(_gating.select_in_polygon(verts, xv, yv, self._art["ids"]))
+        self._sel["cid"] = None
+        self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._highlight_gated()
+        self._lbl_status.setText(f"Gate: {len(self._gated)} cells selected.")
+        self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _apply_threshold(self, finalize=False):
+        """Split cells by the draggable line: > line = positive (gated red).
+        During a drag only the dots recolor (cheap); the BF membrane outline
+        (an expensive full-image trace) catches up when the drag finishes."""
+        if not self._thr_line.isVisible() or self._art.get("ids") is None:
+            return
+        _, yv = self._axis_values(self._axis_state["y"])
+        if yv is None:
+            return
+        t = float(self._thr_line.value())
+        if self._fl_log_y():                              # line is in log10 units
+            t = 10.0 ** t
+        from raman.analysis import gating as _gating
+        positive_ids, negative_ids, npos, nneg = _gating.threshold_split(yv, self._art["ids"], t)
+        self._gated.clear()
+        self._gated.update(positive_ids)
+        self._sel["cid"] = None
+        self._recompute_scatter()                     # recolor dots (cheap)
+        self._fl_count_lbl.setText(
+            f"{nneg} {self._neg_name_w.text().strip() or 'negative'}  /  "
+            f"{npos} {self._pos_name_w.text().strip() or 'positive'}   "
+            f"(line = {t:.1f})")
+        if finalize:                             # expensive BF recolor
+            # Persist the gate config + refresh the export summary only on RELEASE.
+            # During a drag these ran on EVERY pixel (dict rebuild + widget scans)
+            # for no visible benefit — only the final threshold matters.
+            self._write_fl_gate_config(t)
+            self._refresh_export_summary()
+            self._set_selection_outline(set())        # clear any single-cell outline
+            # Persist the split as named groups so the BF fills / group tools
+            # reflect the neg/pos names the user typed. Only finite-FL cells are
+            # labelled; non-finite FL cells are left ungrouped.
+            _neg = (self._neg_name_w.text().strip() or "negative")
+            _pos = (self._pos_name_w.text().strip() or "positive")
+            self._groups.clear()
+            for c in negative_ids:               # finite FL, at/below the line
+                self._groups[int(c)] = _neg
+            for c in positive_ids:               # above the line
+                self._groups[int(c)] = _pos
+            self._redraw_bf_fills()                   # positives → red fill on BF
+            # The '% stained' in the group summary is computed against this
+            # threshold, so refresh it when the threshold is moved (else it goes
+            # stale). Only when Raman groups exist; _write_fl_gate_config above
+            # already saved the new threshold that _group_fl_summary reads.
+            if self._groups:
+                _fls = self._group_fl_summary()
+                if _fls:
+                    self._lbl_status.setText("Stain threshold → " + _fls)
+                    self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _set_external_selection(self, ids):
+        """Select the given cell ids from another tab (Results). Mirrors a
+        gate selection so the cells show red on the BF outline + the scatter
+        top layer; passing an empty set clears the selection."""
+        self._gated.clear()
+        self._gated.update(int(c) for c in ids)
+        self._sel["cid"] = None
+        self._highlight_gated()
+
+    def _finish_gate(self):
+        import pyqtgraph as _pg
+        verts = list(self._gate["verts"])
+        for k in ("line", "dots"):
+            if self._gate[k] is not None:
+                self._scat_plot.removeItem(self._gate[k]); self._gate[k] = None
+        self._gate["mode"] = "idle"
+        if len(verts) < 3:
+            self._lbl_status.setText("Gate needs at least 3 points."); return
+        roi = _pg.PolyLineROI([list(v) for v in verts], closed=True,
+                              pen=_pg.mkPen('orange', width=2))
+        self._scat_plot.addItem(roi)
+        self._gate["roi"] = roi
+        roi.sigRegionChanged.connect(self._apply_gate)
+        self._apply_gate()
+
+
+    def _position_threshold(self):
+        """Place the line at the user's saved gate threshold if one exists for
+        this channel, else at the median FL value; then apply once (full). This
+        is what makes a set gate persist across rebuilds and tab switches."""
+        import numpy as _np
+        if self._axis_state["y"] != "fluor":
+            self._thr_line.setVisible(False); return
+        _, yv = self._axis_values("fluor")
+        if yv is None:
+            self._thr_line.setVisible(False); return
+        saved = self._load_gate_into_ui()
+        if saved is not None:
+            _tval = float(saved)
+        else:
+            finite = _np.asarray(yv, dtype=float)
+            finite = finite[_np.isfinite(finite)]
+            _tval = float(_np.median(finite)) if finite.size else None
+        if _tval is not None:
+            # The line lives in the axis's coordinates — log10 when the FL
+            # axis is logged, linear otherwise.
+            self._thr_line.setValue(_np.log10(_tval)
+                               if (self._fl_log_y() and _tval > 0) else _tval)
+        self._thr_line.setVisible(True)
+        self._apply_threshold(finalize=True)
+
+
+    def _set_axis(self, which, key):
+        self._axis_state[which] = key
+        # Axis units changed → an existing gate / selection no longer maps.
+        self._clear_gate(); self._gated.clear(); self._sel["cid"] = None
+        self._set_selection_outline(set()); self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._recompute_scatter()
+        # Update the threshold gate FIRST so a leftover line (from the previous
+        # axes, e.g. still sitting at a large FL value) can't pollute the view
+        # fit below. The line only applies when Y is fluorescence.
+        if self._axis_state["y"] == "fluor" and self._art.get("fl"):
+            self._position_threshold()
+        else:
+            self._thr_line.setVisible(False)
+        # Then refit: the metric / orientation changed, so the previous view
+        # range no longer fits (a scatter's large area range vs a histogram's
+        # small count range). One-shot so it won't fight later threshold drags.
+        self._fit_view_to_axes()
+
+
+    def _build_cells(self):
+        """Build the Explore dot plot from segmentation + FL only (no scan):
+        per-cell area + fluorescence, gated by the sliding threshold line."""
+        import numpy as _np
+        from raman.session import raman_dataset as _rds
+        st = self._targeting_bridge.state or {}
+        bf = st.get("bf_img"); labels = st.get("labels")
+        cells = [c for c in (st.get("mosaic_cells") or [])
+                 if not c.get("excluded")]
+        # The dot plot needs only per-cell data (id / area / FL from
+        # mosaic_cells). The label MASK is OPTIONAL here — it is used only to
+        # shade cells on the BF image; _redraw_bf_fills / _set_selection_outline
+        # already no-op without it. A session saved without labels.npz must
+        # still be gateable.
+        if bf is None or not cells:
+            self._lbl_status.setText("Load a brightfield + segment cells in "
+                               "Targeting Setup first.")
+            self._lbl_status.setStyleSheet("color: #b00;")
+            return
+        # Reconstruct a label mask from the cell outlines if the session has
+        # none, so the BF gate overlay works (and a re-save includes it). Done
+        # once; a real segmentation mask always takes precedence.
+        if labels is None:
+            try:
+                from raman.imaging import fl_channels as _flc_e
+                labels = _flc_e.outlines_to_labels(cells, bf.shape[:2])
+                st["labels"] = labels
+                _logger.info("[Explore] reconstructed cell mask from outlines for "
+                      "the BF overlay.")
+            except Exception as _re:
+                _logger.debug(f"[Explore] mask reconstruction skipped: {_re}")
+        from qtpy.QtCore import QRectF as _QRectF
+        H, W = int(bf.shape[0]), int(bf.shape[1])
+        _ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+        _ov = _np.ascontiguousarray(bf[::_ds, ::_ds]) if _ds > 1 else bf
+        _lv = (self._targeting_bridge.state or {}).get("bf_base_levels")
+        if _lv:
+            lo, hi = float(_lv[0]), float(_lv[1])
+        else:
+            lo = float(_np.percentile(_ov, 2)); hi = float(_np.percentile(_ov, 98))
+            if hi <= lo:
+                hi = lo + 1.0
+        self._ex_bf.setOpts(autoDownsample=False)
+        self._ex_bf.setImage(_ov, levels=(lo, hi), autoLevels=False)
+        if _ds > 1:
+            self._ex_bf.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
+        self._bf_plot.getViewBox().setRange(xRange=(0, W), yRange=(0, H), padding=0.02)
+        self._apply_explore_orient()      # match Targeting Setup's flip/rotate
+
+        ids = _np.array([int(c["id"]) for c in cells], dtype=int)
+        xs = _np.array([self._as_float(c.get("x")) for c in cells])
+        ys = _np.array([self._as_float(c.get("y")) for c in cells])
+        area_px = _np.array([self._as_float(c.get("area_px")) for c in cells])
+        umpp = st.get("um_per_px")
+        if umpp:
+            self._art["area"] = area_px * float(umpp) ** 2
+            self._art["area_label"] = "Cell Area (µm²)"
+        else:
+            self._art["area"] = area_px
+            self._art["area_label"] = "Cell Area (px²)"
+        # c["fl"] is keyed by the stable channel id (cid); translate to a NAME-keyed
+        # art["fl"] for display and keep art["fl_cid"] = {name: cid} for id-exact gating.
+        _c2n = self._fl_cid_to_name_expl()
+        _cids = sorted({k for c in cells for k in (c.get("fl") or {})})
+        from raman.imaging import fl_channels as _flc_u
+        _uniq = _flc_u.unique_channel_names(_cids, _c2n)   # unique display keys: no channel dropped
+        self._art["fl"], self._art["fl_cid"] = {}, {}
+        for _cid in _cids:
+            _nm = _uniq[_cid]
+            self._art["fl"][_nm] = _np.array([self._as_float((c.get("fl") or {}).get(_cid))
+                                        for c in cells])
+            self._art["fl_cid"][_nm] = _cid
+        self._art["ids"] = ids; self._art["xs"] = xs; self._art["ys"] = ys
+        self._art["spectra"] = None; self._art["wn"] = None
+        # Content-hash token (each cell's id + FL readouts) so a cell swap / re-exclude /
+        # readout recompute all re-trigger a rebuild; _maybe_autobuild derives the SAME token
+        # from the SAME non-excluded mosaic_cells list.
+        self._art["built_from"] = _flc_u.cells_content_token(cells)
+        self._art["point_spectra"] = None; self._art["gate_group"] = None   # no per-point here
+        # INTEGRITY CHOKE-POINT (roadmap P0). The ids and every FL column above are built by
+        # iterating the SAME `cells` list, so row i describes the same cell in both — by
+        # construction. `validate_or_raise` enforces what it CAN cheaply enforce: that every FL
+        # column has one value per cell (length == n_obs) and that fl / fl_cid share a key set. It
+        # does NOT detect a same-length REORDERING of a column — that has the right length and keys
+        # (see test_validate_does_NOT_catch_a_reordered_fl_channel); catching it would need
+        # id-keyed FL storage, i.e. the AnnData/obs migration. So this raises on a truncated,
+        # extra, or mis-keyed FL column — an edit that filters one list and not the other — not on
+        # a permutation, which cannot arise while both are built from one `cells` list.
+        # As in the Raman+FL join, a failure is surfaced as a red "refuse + explain" status rather
+        # than escaping to _build_cells' callers as an uncaught traceback.
+        try:
+            self._art.validate_or_raise("explore_window: BF+FL cell build")
+        except _rds.DataModelError as _dme:
+            self._lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
+            self._lbl_status.setStyleSheet("color: #b00;")
+            return
+        self._sync_fl_combo(list(self._art["fl"].keys()))
+        self._axis_state["x"] = "cell_area"
+        self._axis_state["y"] = "fluor"
+        self._sel["cid"] = None
+        self._groups.clear(); self._gated.clear(); self._clear_gate()
+        self._set_mode_cells()
+        self._set_selection_outline(set())
+        _exb = (st.get("blank_px") or [])   # show last/restored blank spots
+        self._ex_blanks.setData([x for x, y in _exb], [y for x, y in _exb])
+        self._spec_curve.setData([], []); self._clear_pt_overlay()
+        self._redraw_bf_fills()
+        self._recompute_scatter()
+        if not _cids:                            # no FL channels/readouts on any cell (see above)
+            self._thr_line.setVisible(False)
+            self._lbl_status.setText("No FL readouts yet — in Targeting Setup load "
+                               "an FL tiff and click 'Compute per-cell "
+                               "readouts', then return here.")
+            self._lbl_status.setStyleSheet("color: #b00;")
+        else:
+            self._position_threshold()
+            _note = ("" if labels is not None else "  (cell shading on the "
+                     "image needs the segmentation mask; re-save the session "
+                     "after segmenting to include it)")
+            self._lbl_status.setText(f"{ids.size} cells — drag the orange line to "
+                               "split negative / positive, then Run pipeline "
+                               f"in Targeting Setup to export.{_note}")
+            self._lbl_status.setStyleSheet("color: black;")
+
+
+    def _on_log_fl_toggled(self, _=None):
+        # Redraw (sets log mode + re-bins), reposition the gate line into the
+        # new (log/linear) coordinates, then refit the view.
+        self._recompute_scatter()
+        if self._axis_state["y"] == "fluor" and self._art.get("fl"):
+            self._position_threshold()
+        self._fit_view_to_axes()
+
+    def _show_axis_menu(self, which):
+        from qtpy.QtWidgets import QMenu
+        from qtpy.QtGui import QCursor
+        menu = QMenu()
+        # Force an OPAQUE background; the default themed menu is slightly
+        # translucent, so the rotated axis label behind it bled through the
+        # top items and garbled their text.
+        menu.setStyleSheet(
+            "QMenu { background-color: #3c3c3c; color: #f0f0f0;"
+            " border: 1px solid #6a6a6a; }"
+            "QMenu::item { padding: 4px 22px; }"
+            "QMenu::item:selected { background-color: #5a5a5a; }")
+        for key, label in self._AXIS_MENU:
+            act = menu.addAction(label)
+            act.triggered.connect(
+                lambda _checked=False, k=key, w=which: self._set_axis(w, k))
+        menu.exec_(QCursor.pos())
+
+
+    def _on_scene_click(self, ev):
+        # Right-click an axis title → metric picker for that axis.
+        from qtpy.QtCore import Qt
+        if ev.button() == Qt.MouseButton.RightButton and not ev.double():
+            sp = ev.scenePos()
+            if self._scat_plot.getAxis("bottom").label.sceneBoundingRect().contains(sp):
+                self._show_axis_menu("x"); ev.accept(); return
+            if self._scat_plot.getAxis("left").label.sceneBoundingRect().contains(sp):
+                self._show_axis_menu("y"); ev.accept(); return
+        if self._gate["mode"] != "drawing":
+            return
+        p = self._scat_plot.getViewBox().mapSceneToView(ev.scenePos())
+        if ev.double():
+            self._finish_gate(); ev.accept(); return
+        self._gate["verts"].append((float(p.x()), float(p.y())))
+        vx = [v[0] for v in self._gate["verts"]]; vy = [v[1] for v in self._gate["verts"]]
+        self._gate["dots"].setData(vx, vy)
+        self._gate["line"].setData(vx, vy)
+        ev.accept()
+
+    def _build_from_band_results(self, sync=False):
+        """Build `art` from the loaded banded multi-point results — the ACTIVE
+        analysis source once band results are loaded. Mirrors _build but sources
+        per-cell means + per-point spectra from _state["band_results"] via the
+        pure analysis_ingest helper, and retains per-point in art["point_spectra"].
+        The heavy preprocessing runs on a worker thread (see the async note above);
+        the Qt display update happens on the main thread in _apply.
+
+        `sync=True` runs the compute + apply inline (still behind the busy dialog)
+        so callers that read `art` on the very next line — Results snapshot /
+        Results-mode entry — get a fully-populated `art`. The band-load and
+        Explore-entry paths use the default async build for responsiveness."""
+        from qtpy.QtCore import QRectF as _QRectF
+        from qtpy.QtCore import Qt as _QtEx
+        import numpy as _np
+        from raman.session import raman_dataset as _rds
+        from raman.imaging.preprocess import preprocessor_from_config
+        from raman.analysis import analysis_ingest as _ai
+        import threading as _threading_bb
+        st = self._targeting_bridge.state or {}
+        res = st.get("band_results")
+        bf = st.get("bf_img"); labels = st.get("labels")
+        if res is None or bf is None or labels is None:
+            self._lbl_status.setText("Load a session + band results in Targeting "
+                               "Setup first.")
+            self._lbl_status.setStyleSheet("color: #b00;")
+            return
+        if self._build_busy["on"]:
+            if not sync:
+                # Async: remember that the data changed and rebuild once when the
+                # in-flight build finishes (coalesces rapid successive loads).
+                self._build_busy["pending"] = True
+                return
+            # A caller needs `art` NOW but an async build is mid-flight. Rather than
+            # pump a nested event loop until it delivers (re-entrant, and up to a 20 s
+            # freeze if the worker never emits), SUPERSEDE it: the generation bump below
+            # makes the in-flight build's queued _apply a no-op when it fires, and we
+            # rebuild inline. The stale worker keeps running its Qt-free _compute on its
+            # own captured snapshot and does no harm — only _apply touches `art`, and
+            # only on the main thread, so the two never race. Its coalesce is now moot.
+            self._build_busy["pending"] = False
+        # Claim this build: mark busy and take the next generation. Case A (nothing in
+        # flight) and the sync-supersede fall-through both land here.
+        self._build_busy["on"] = True
+        self._build_busy["gen"] += 1
+        _my_gen = self._build_busy["gen"]
+        # Background subtraction changes the spectra but NOT band_results_token, so
+        # fold it into the build signature — else the Results-reuse / autobuild
+        # caches would serve stale (un-subtracted) data.
+        _bg_on = bool(st.get("subtract_background"))
+        _token = f"{st.get('band_results_token')}|bg={int(_bg_on)}"
+        _umpp = st.get("um_per_px")
+        _mcells = st.get("mosaic_cells") or []
+        _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
+        self._ex_show_busy("Processing Raman spectra…")
+        sig = _ExBuildSignals()
+        self._build_busy["sig"] = sig          # keep a ref so it isn't GC'd mid-run
+
+        def _apply(payload):
+            if _my_gen != self._build_busy["gen"]:
+                # Superseded: a newer (sync) build claimed the generation while this one
+                # was in flight and has already updated `art` + hidden the dialog inline.
+                # Applying this stale payload would clobber it and reset the user's
+                # selection/gate, so do nothing (the newer build owns the busy state).
+                return
+            self._build_busy["on"] = False
+            self._ex_hide_busy()
+            if isinstance(payload, Exception):
+                self._lbl_status.setText(f"Band-results ingest error: {payload}")
+                self._lbl_status.setStyleSheet("color: #b00;")
+                if self._build_busy.get("pending"):
+                    self._build_busy["pending"] = False
+                    self._build_from_band_results()
+                return
+            out = payload["out"]
+            # _set_mode_raman preserves the user's chosen axis on a refresh and
+            # clears art["fl"] (repopulated below from the FL join).
+            self._set_mode_raman()
+            self._ex_bf.setOpts(autoDownsample=False)
+            self._ex_bf.setImage(payload["ov"], levels=(payload["lo"], payload["hi"]),
+                            autoLevels=False)
+            if payload["ds"] > 1:
+                self._ex_bf.setRect(_QRectF(0.0, 0.0, float(payload["W"]),
+                                       float(payload["H"])))
+            self._bf_plot.getViewBox().setRange(
+                xRange=(0, payload["W"]), yRange=(0, payload["H"]), padding=0.02)
+            self._art["ids"] = out["ids"]; self._art["spectra"] = out["spectra"]
+            self._art["wn"] = out["wn"]; self._art["xs"] = out["xs"]; self._art["ys"] = out["ys"]
+            self._art["area"] = out["area"]; self._art["area_label"] = out["area_label"]
+            self._art["point_spectra"] = out["point_spectra"]   # per-point retained
+            self._art["gate_group"] = out["gate_group"]
+            self._art["built_from"] = _token
+            # Stash the mean-blank vector (or None) so the co-primary RAW path in
+            # Group Stats / Ask subtracts the same background when the toggle is on.
+            st["background_spectrum"] = payload.get("background")
+            # payload["fl"] is keyed by cid (computed off-thread); translate to a NAME-keyed
+            # art["fl"] here on the MAIN thread (widget reads) + keep the fl_cid map.
+            _c2n = self._fl_cid_to_name_expl()
+            from raman.imaging import fl_channels as _flc_u
+            _uniq = _flc_u.unique_channel_names(list(payload["ch_fl"] or []), _c2n)
+            self._art["fl"], self._art["fl_cid"] = {}, {}
+            for _cid in (payload["ch_fl"] or []):
+                _nm = _uniq[_cid]
+                self._art["fl"][_nm] = payload["fl"][_cid]
+                self._art["fl_cid"][_nm] = _cid
+            # INTEGRITY CHOKE-POINT (roadmap P0). The worker joined FL onto the Raman cells BY CELL
+            # ID, in the same id order as the spectra rows. This is the one place a Raman row and an
+            # FL value are married, and everything downstream — the FL gate, the group statistics,
+            # the exported point list — trusts that marriage. `validate_or_raise` catches a
+            # truncated, extra, or mis-keyed FL column (length / key-set mismatch), NOT a same-length
+            # reordering (which needs id-keyed storage; see test_validate_does_NOT_catch_a_reordered_fl_channel).
+            # A failure is surfaced as "refuse + explain" (a red status), the same treatment the
+            # worker-side ingest failure gets in the `payload is Exception` branch above — NOT left to
+            # escape this QueuedConnection slot as an uncaught traceback, and NOT drawing a scatter
+            # from data we just declared inconsistent.
+            try:
+                self._art.validate_or_raise("explore_window: Raman + FL join")
+            except _rds.DataModelError as _dme:
+                self._lbl_status.setText(f"Data integrity error — analysis not built: {_dme}")
+                self._lbl_status.setStyleSheet("color: #b00;")
+                if self._build_busy.get("pending"):
+                    self._build_busy["pending"] = False
+                    self._build_from_band_results()
+                return
+            self._sync_fl_combo(list(self._art["fl"].keys()))
+            self._sel["cid"] = None
+            self._groups.clear(); self._gated.clear(); self._clear_gate()
+            self._redraw_bf_fills()
+            self._set_selection_outline(set())
+            self._spec_curve.setData([], []); self._clear_pt_overlay()
+            self._apply_spins_to_regions()
+            self._recompute_scatter()
+            _nu = int(out.get("n_unmatched", 0))
+            self._lbl_status.setText(
+                f"{self._art['ids'].size} cells from band results — click a cell or a "
+                "scatter point to see its spectrum."
+                + (f"  ({_nu} id(s) not in this segmentation — skipped)"
+                   if _nu else ""))
+            self._lbl_status.setStyleSheet("color: black;")
+            self._update_counts()
+            # Spectra are ready → auto-compute UMAP/t-SNE in the background so
+            # the Clustering tab opens without a wait (no-op if already cached
+            # / in flight for this data).
+            try:
+                self._precompute_embeddings(self._art.get("spectra"), self._art.get("ids"))
+            except Exception:
+                _logger.debug("background precompute of umap/t-sne embeddings", exc_info=True)
+            # If more band data arrived mid-build, rebuild once more now.
+            if self._build_busy.get("pending"):
+                self._build_busy["pending"] = False
+                self._build_from_band_results()
+
+        try:
+            sig.done.connect(_apply, _QtEx.QueuedConnection)
+        except Exception:
+            sig.done.connect(_apply)
+
+        def _compute():
+            # Qt-FREE heavy half. Only pure numpy/preprocessing here — never
+            # touch a widget or pyqtgraph item (runs on a worker thread when
+            # async). Returns the payload dict, or the Exception on failure.
+            try:
+                from raman.imaging import background as _bgm
+                _pre = preprocessor_from_config(self._cfg)
+                # Mean blank (raw) subtracted before preprocessing when the toggle
+                # is on; None (no blanks / off) is unchanged behavior.
+                _bg = (_bgm.mean_blank_spectrum(res.point_spectra)
+                       if _bg_on else None)
+                # Drop user-excluded cells (artifacts, bad regions, etc.) at the
+                # single analysis choke-point, so their Raman never reaches ANY
+                # viewer/statistic — even if it was already acquired.
+                _excl_ids = {int(_c["id"]) for _c in _mcells
+                             if _c.get("excluded") and _c.get("id") is not None}
+                out = _ai.build_art_from_merged(
+                    res.cell_ids, res.wavenumbers, res.spectra,
+                    res.point_spectra, res.groups, labels, _umpp, _pre,
+                    background=_bg, excluded_ids=_excl_ids)
+                H, W = int(bf.shape[0]), int(bf.shape[1])
+                ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
+                ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
+                _lv = _base_levels
+                if _lv:
+                    lo, hi = float(_lv[0]), float(_lv[1])
+                else:
+                    lo = float(_np.percentile(ov, 2))
+                    hi = float(_np.percentile(ov, 98))
+                    if hi <= lo:
+                        hi = lo + 1.0
+                # Join per-cell FL readouts (from Targeting Setup) onto the Raman
+                # cells BY CELL ID, aligned to out["ids"], so the Fluorescence
+                # scatter axis works in Raman mode. NaN where a cell has no FL.
+                _fl_by_id = {int(_c["id"]): (_c.get("fl") or {})
+                             for _c in _mcells
+                             if _c.get("id") is not None and _c.get("fl")}
+                _ch_fl = sorted({_k for _fl in _fl_by_id.values() for _k in _fl})
+                if _ch_fl:
+                    fl = {_ch: _np.array(
+                        [self._as_float(_fl_by_id.get(int(_id), {}).get(_ch))
+                         for _id in out["ids"]]) for _ch in _ch_fl}
+                else:
+                    fl = {}
+                return {"out": out, "ov": ov, "lo": lo, "hi": hi, "ds": ds,
+                        "H": H, "W": W, "fl": fl, "ch_fl": _ch_fl,
+                        "background": _bg}
+            except Exception as e:
+                return e
+
+        if sync:
+            # Inline: block (behind the busy dialog) so `art` is ready on return.
+            _apply(_compute())
+            return
+
+        def _work():
+            sig.done.emit(_compute())
+
+        _threading_bb.Thread(target=_work, daemon=True,
+                             name="band-build").start()
+
+
+    def _on_subtract_bg(self, _checked):
+        st = self._targeting_bridge.state or {}
+        if _checked:
+            from raman.imaging import background as _bgm
+            _br = st.get("band_results")
+            _mb = (_bgm.mean_blank_spectrum(getattr(_br, "point_spectra", None))
+                   if _br is not None else None)
+            if _mb is None:                    # nothing to subtract → revert + tell
+                self._chk_subtract_bg.blockSignals(True)
+                self._chk_subtract_bg.setChecked(False)
+                self._chk_subtract_bg.blockSignals(False)
+                self._lbl_status.setText("No blanks collected yet — acquire blank points "
+                                   "to enable background subtraction.")
+                self._lbl_status.setStyleSheet("color:#b00;")
+                return
+        st["subtract_background"] = bool(_checked)
+        self._build_from_band_results()             # rebuild so all analysis reflects it
+
+    def _build(self):
+        # Banded multi-point results are the Raman source for Explore. A session without
+        # them shows the cell/FL dot plot. The pilot whole-region area-scan analysis (which
+        # assumed one spectrum per cell and could not represent the banded multi-point model)
+        # was removed 2026-07-10. `scan_path` is still used by the Targeting coverage overlay
+        # (`_apply_scan_from_path`) — a separate feature that only tallies measured cell ids.
+        st = self._targeting_bridge.state or {}
+        if st.get("band_results") is not None:
+            self._build_from_band_results()
+            return
+        self._build_cells()            # no banded Raman → cell/FL dot plot
+
+
+    def _maybe_autobuild(self, sync=False):
+        """Called when entering Explore: build from the currently loaded
+        session/scan if there's data and it hasn't already been built from
+        that same scan. Leaves the panel empty (with a hint) if no data.
+
+        `sync=True` forces the band-results build to complete before returning
+        (used by callers that read `art` immediately, e.g. Results snapshot /
+        Results-mode entry); the default is the responsive async build."""
+        st = self._targeting_bridge.state or {}
+        # Keep the toggle in sync with restored/loaded state — the Explore window
+        # (and its checkbox) is a singleton built once, so a later session load only
+        # updates _state; re-sync here (the restore block can't reach this widget).
+        try:
+            _want_bg = bool(st.get("subtract_background"))
+            if self._chk_subtract_bg.isChecked() != _want_bg:
+                self._chk_subtract_bg.blockSignals(True)
+                self._chk_subtract_bg.setChecked(_want_bg)
+                self._chk_subtract_bg.blockSignals(False)
+        except Exception:
+            _logger.debug("syncing the background-subtraction checkbox to loaded state", exc_info=True)
+        if st.get("band_results") is not None:     # active source; wins over scan
+            # Composite signature includes the background-subtraction flag so a
+            # toggle (which changes the spectra, not the token) triggers a rebuild.
+            _expect = (f"{st.get('band_results_token')}"
+                       f"|bg={int(bool(st.get('subtract_background')))}")
+            if _expect != self._art.get("built_from"):
+                self._build_from_band_results(sync=sync)
+            self._update_counts()
+            return
+        # No banded Raman → the cell/FL dot plot. `scan_path` no longer drives an Explore build
+        # (the pilot area-scan analysis was removed 2026-07-10); it only feeds the Targeting
+        # coverage overlay. Guard the build on the cells CONTENT TOKEN — the same value
+        # `_build_cells` writes to `built_from` — so re-entry with unchanged cells is a no-op and
+        # the user's in-progress FL gate / groups / selection survive. (Keying on `scan_path`
+        # here compared a path against a token: never equal → rebuild every re-entry → gate-wipe.)
+        cells = [c for c in (st.get("mosaic_cells") or [])
+                 if not c.get("excluded")]
+        from raman.imaging import fl_channels as _flc_t
+        token = _flc_t.cells_content_token(cells)
+        if cells and self._art.get("built_from") != token:
+            self._build_cells()
+
+
+    def open(self):
+        """Explore mode (standalone full-window panel): browse the targeted
+        Raman data collected for the loaded session. Mirrors Setup's analysis
+        features — Selected-Cell Spectra + Two-Band Scatter — but sourced from
+        the Targeting Setup session + scan. Click a measured cell (or a scatter
+        point) to see its preprocessed spectrum. (Gating/grouping: future.)"""
+        # --- capture-binding preamble: rebind the 8 symtable-verified main()-captures as locals so
+        # the verbatim body below (and its 86 nested closures) resolve them exactly as the original
+        # _open_explore_window did. All 8 are read-only here, so these locals are never shadowed. ---
+        cfg = self._cfg
+        viewer = self._viewer
+        _cluster_palette = self._cluster_palette
+        _explore_ops = self._explore_ops
+        _precompute_embeddings = self._precompute_embeddings
+        _targeting_bridge = self._targeting_bridge
+        _targeting_shared = self._targeting_shared
+        _explore_windows = self._explore_windows
+        if _explore_windows:
+            return _explore_windows[0]
+
+        from qtpy.QtCore import Qt, QRectF
+        from qtpy.QtWidgets import (
+            QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+            QSplitter, QSizePolicy, QDoubleSpinBox, QGroupBox, QScrollArea,
+            QComboBox, QLineEdit, QCheckBox,
+        )
+        import pyqtgraph as _pg
+        import numpy as _np
+
+        central = QWidget()
+        outer = QHBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        splitter = QSplitter(Qt.Horizontal)
+        outer.addWidget(splitter)
+
+        # ---- LEFT: BF + measured-cell FILLS (clickable) --------------------
+        bf_plot = _pg.PlotWidget()
+        self._bf_plot = bf_plot   # Phase-B batch promotion
+        bf_plot.setBackground('w')
+        bf_plot.setAspectLocked(True)
+        bf_plot.invertY(True)
+        bf_plot.hideAxis('left'); bf_plot.hideAxis('bottom')
+        bf_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+        from qtpy.QtCore import QTimer as _QT_ex
+
+        try:
+            from qtpy.QtWidgets import QGraphicsView as _QGV_ex
+            bf_plot.setTransformationAnchor(
+                _QGV_ex.ViewportAnchor.AnchorViewCenter)
+        except Exception:
+            _logger.debug("setting brightfield view transformation anchor failed", exc_info=True)
+        # Debounce: re-apply the orientation ONCE ~30 ms after the last resize event,
+        # so a settle burst coalesces into a single apply (no shake) while a real
+        # resize (heatmap colorbar toggled on/off, window resize) still re-anchors the
+        # rotation. Replaces the earlier skip-if-unchanged guard, which left the
+        # rotation stale after a resize (the "rotates when the heatmap is on" bug).
+        _ex_orient_timer = _QT_ex(); _ex_orient_timer.setSingleShot(True)
+        _ex_orient_timer.setInterval(30)
+        _ex_orient_timer.timeout.connect(self._apply_explore_orient)
+        bf_plot.getViewBox().sigResized.connect(lambda *a: _ex_orient_timer.start())
+        _targeting_shared["reapply_explore_orient"] = self._apply_explore_orient
+
+        _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
+        self._ex_bf = _ex_bf   # Phase-B wave promotion
+        bf_plot.addItem(_ex_bf)
+        # Measured cells are shown as FILLED footprints (RGBA built from the
+        # label mask), like the Targeting Setup coverage view — not dots. Fills
+        # scale naturally with zoom (they're an image). autoDownsample MUST stay
+        # False: these overlays are drawn at OVERVIEW resolution and mapped onto
+        # the full-res box via setRect (see _redraw_bf_fills), so pyqtgraph never
+        # re-downsamples a gigapixel RGBA on every zoom frame (which is what made
+        # the overlay sluggish once per-cell readouts populated the fills).
+        _ex_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False)
+        self._ex_cov = _ex_cov   # Phase-B batch promotion
+        _ex_cov.setZValue(5)
+        bf_plot.addItem(_ex_cov)
+        # Cyan MEMBRANE OUTLINE of the currently selected / gated cell(s) —
+        # an RGBA overlay tracing each selected label's boundary (not a ring).
+        # Also overview-resolution + setRect; autoDownsample stays False.
+        _ex_sel_cov = _pg.ImageItem(axisOrder='row-major', autoDownsample=False)
+        self._ex_sel_cov = _ex_sel_cov   # Phase-B batch promotion
+        _ex_sel_cov.setZValue(8)
+        bf_plot.addItem(_ex_sel_cov)
+        # Blank/background target spots (orange squares), shown after an export so
+        # the user can see where the cell-free background points landed.
+        _ex_blanks = _pg.ScatterPlotItem(
+            pen=_pg.mkPen('black', width=1), brush=_pg.mkBrush(255, 140, 0),
+            size=11, symbol='s', pxMode=True)
+        self._ex_blanks = _ex_blanks   # Phase-B batch promotion
+        _ex_blanks.setZValue(9)
+        bf_plot.addItem(_ex_blanks)
+
+        # ---- COLORBAR (pyqtgraph ColorBarItem), shown only in heatmap mode --
+        cbar_widget = _pg.GraphicsLayoutWidget()
+        cbar_widget.setBackground('w')
+        cbar_widget.setMinimumWidth(150); cbar_widget.setMaximumWidth(180)
+        cbar_widget.setMaximumHeight(460)      # don't fill the whole window
+        _cbar_label = "Mean Intensity in Band A (a.u.)"
+        try:
+            _cbar = _pg.ColorBarItem(
+                values=(0.0, 1.0), colorMap=self._get_pg_cmap("magma"),
+                label=_cbar_label, interactive=False, width=22)
+        except TypeError:
+            # Older pyqtgraph uses `cmap=` instead of `colorMap=`.
+            _cbar = _pg.ColorBarItem(
+                values=(0.0, 1.0), cmap=self._get_pg_cmap("magma"),
+                label=_cbar_label, interactive=False, width=22)
+        self._cbar = _cbar   # Phase-B batch promotion
+        cbar_widget.addItem(_cbar)
+        # Wrap with vertical spacers so the (capped-height) colorbar sits
+        # centered rather than stretching the full window height.
+        cbar_container = QWidget()
+        self._cbar_container = cbar_container   # Phase-B batch promotion
+        _cbar_lay = QVBoxLayout(cbar_container)
+        _cbar_lay.setContentsMargins(0, 0, 0, 0)
+        _cbar_lay.addStretch(1)
+        _cbar_lay.addWidget(cbar_widget)
+        _cbar_lay.addStretch(1)
+        cbar_container.setVisible(False)
+
+        # ---- RIGHT: controls + spectra + scatter ---------------------------
+        # The two plots stretch to share the available height (and shrink on a
+        # short window) so the whole column fits without a scroll bar.
+        right = QWidget()
+        right.setMinimumWidth(480); right.setMaximumWidth(900)
+        right_l = QVBoxLayout(right)
+
+        hdr = QLabel("Explore — targeted Raman")
+        self._hdr = hdr   # Phase-B wave promotion
+        hdr.setStyleSheet("font-weight: bold;")
+        right_l.addWidget(hdr)
+        btn_build = QPushButton("Refresh from current scan")
+        right_l.addWidget(btn_build)
+        lbl_status = QLabel("Load a session + Raman scan in Targeting Setup, "
+                            "then click Build.")
+        self._lbl_status = lbl_status   # Phase-B batch promotion
+        lbl_status.setWordWrap(True); lbl_status.setStyleSheet("color: gray;")
+
+        # Heatmap toggle + colormap dropdown (color cells by Band A intensity).
+        btn_heatmap = QPushButton("Heatmap: Band A")
+        self._btn_heatmap = btn_heatmap   # Phase-B batch promotion
+        btn_heatmap.setCheckable(True)
+        btn_heatmap.setToolTip("Color the cells on the BF by their Band A "
+                               "intensity (a heat map), with a colorbar.")
+        cmap_combo = QComboBox()
+        self._cmap_combo = cmap_combo   # Phase-B batch promotion
+        for _cn in ("magma", "inferno", "viridis", "plasma",
+                    "cividis", "turbo", "gray"):
+            cmap_combo.addItem(_cn)
+
+        btn_heatmap.toggled.connect(self._on_heatmap_toggle)
+        cmap_combo.currentTextChanged.connect(self._on_cmap_changed)
+
+        _hdr_row = QWidget()
+        _hdr_row_l = QHBoxLayout(_hdr_row)
+        _hdr_row_l.setContentsMargins(0, 0, 0, 0)
+        _hdr_row_l.addWidget(lbl_status, 1)
+        _hdr_row_l.addWidget(btn_heatmap)
+        _hdr_row_l.addWidget(cmap_combo)
+        right_l.addWidget(_hdr_row)
+
+        # Toggle for the spectral viewer. Default ON — it auto-opens whenever there
+        # is Raman data (see _set_mode_raman); unticking collapses just the spectrum
+        # plot without leaving Raman mode. Defaults open each session (state not
+        # persisted).
+        chk_show_spec = QCheckBox("Show spectral viewer")
+        self._chk_show_spec = chk_show_spec   # Phase-B wave promotion
+        chk_show_spec.setChecked(True)
+        chk_show_spec.setToolTip("Show the selected-cell Raman spectrum plot. "
+                                 "Auto-opens whenever Raman data is loaded.")
+        # Background-subtraction toggle + session counters, on the same row, to the
+        # right of "Show spectral viewer".
+        chk_subtract_bg = QCheckBox("Subtract background (blanks)")
+        self._chk_subtract_bg = chk_subtract_bg   # Phase-B wave promotion
+        chk_subtract_bg.setToolTip(
+            "Subtract the mean of the collected blank spectra from every cell "
+            "(measured-background removal) across the whole analysis.")
+        chk_subtract_bg.blockSignals(True)
+        chk_subtract_bg.setChecked(
+            bool((_targeting_bridge.state or {}).get("subtract_background")))
+        chk_subtract_bg.blockSignals(False)
+        lbl_counts = QLabel(""); lbl_counts.setStyleSheet("color:#555;")
+        self._lbl_counts = lbl_counts   # Phase-B batch promotion
+
+        chk_subtract_bg.toggled.connect(self._on_subtract_bg)
+
+        from qtpy.QtWidgets import QHBoxLayout as _QHB_sv, QWidget as _QW_sv
+        _sv_row = _QW_sv(); _sv_l = _QHB_sv(_sv_row)
+        _sv_l.setContentsMargins(0, 0, 0, 0)
+        _sv_l.addWidget(chk_show_spec); _sv_l.addWidget(chk_subtract_bg)
+        _sv_l.addStretch(1); _sv_l.addWidget(lbl_counts)
+        right_l.addWidget(_sv_row)
+        self._update_counts()
+        spec_lbl = QLabel("Selected-Cell Spectra")
+        self._spec_lbl = spec_lbl   # Phase-B batch promotion
+        right_l.addWidget(spec_lbl)
+        spec_plot = _pg.PlotWidget()
+        self._spec_plot = spec_plot   # Phase-B batch promotion
+        spec_plot.setBackground('w')
+        spec_plot.showGrid(x=True, y=True, alpha=0.3)
+        spec_plot.setLabel('bottom', "Raman Shift (rel. cm⁻¹)")
+        spec_plot.setLabel('left', "Intensity (L2-Norm a.u.)")
+        spec_plot.setMinimumHeight(130)        # can shrink; stretches to fit
+        # Lock the spectrum view: no mouse pan/zoom (the band windows below are
+        # still draggable — they're separate items with their own handling).
+        spec_plot.getViewBox().setMouseEnabled(x=False, y=False)
+        spec_plot.getViewBox().setMenuEnabled(False)
+        _spec_curve = spec_plot.plot([], [], pen=_pg.mkPen((30, 30, 30), width=2))
+        self._spec_curve = _spec_curve   # Phase-B wave promotion
+        _spec_curve.setZValue(10)         # per-cell mean stays on top of the overlay
+        _pt_curves = []                   # per-point overlay pool (banded data only)
+        self._pt_curves = _pt_curves   # Phase-B batch promotion
+
+        _regA = _pg.LinearRegionItem(brush=(255, 165, 0, 45), movable=True)
+        self._regA = _regA   # Phase-B batch promotion
+        _regB = _pg.LinearRegionItem(brush=(90, 150, 255, 45), movable=True)
+        self._regB = _regB   # Phase-B batch promotion
+        _regA.setZValue(-5); _regB.setZValue(-5)
+        spec_plot.addItem(_regA); spec_plot.addItem(_regB)
+        right_l.addWidget(spec_plot, 2)        # stretch: shares height
+
+        chk_show_spec.toggled.connect(self._on_toggle_spec_viewer)
+
+        sA_c = QDoubleSpinBox(); sA_c.setRange(0, 5000); sA_c.setDecimals(0); sA_c.setValue(1440)
+        self._sA_c = sA_c   # Phase-B batch promotion
+        sA_w = QDoubleSpinBox(); sA_w.setRange(1, 1000); sA_w.setDecimals(0); sA_w.setValue(50)
+        self._sA_w = sA_w   # Phase-B batch promotion
+        sB_c = QDoubleSpinBox(); sB_c.setRange(0, 5000); sB_c.setDecimals(0); sB_c.setValue(2900)
+        self._sB_c = sB_c   # Phase-B batch promotion
+        sB_w = QDoubleSpinBox(); sB_w.setRange(1, 1000); sB_w.setDecimals(0); sB_w.setValue(50)
+        self._sB_w = sB_w   # Phase-B batch promotion
+        bands_box = QGroupBox("Bands (cm⁻¹)")
+        self._bands_box = bands_box   # Phase-B wave promotion
+        bands_l = QVBoxLayout(bands_box)
+        bands_l.addWidget(self._row(QLabel("Band A:  center"), sA_c, QLabel("±"), sA_w))
+        bands_l.addWidget(self._row(QLabel("Band B:  center"), sB_c, QLabel("±"), sB_w))
+        right_l.addWidget(bands_box)
+
+        scat_lbl = QLabel("Two-Band Scatter")
+        self._scat_lbl = scat_lbl   # Phase-B wave promotion
+        right_l.addWidget(scat_lbl)
+        scat_plot = _pg.PlotWidget()
+        self._scat_plot = scat_plot   # Phase-B batch promotion
+        scat_plot.setBackground('w')
+        scat_plot.showGrid(x=True, y=True, alpha=0.3)
+        # Disable pyqtgraph's default right-click menu (View All / Export / …) —
+        # it was overlapping our axis-metric menu and garbling its text. Pan/zoom
+        # still works; our axis menu is shown from the scene-click handler.
+        scat_plot.getPlotItem().setMenuEnabled(False)
+        scat_plot.setMinimumHeight(170)        # can shrink; stretches to fit
+        scat_plot.setLabel('bottom', "Mean Intensity in Band A")
+        scat_plot.setLabel('left', "Mean Intensity in Band B")
+        _scat = _pg.ScatterPlotItem(
+            size=8, pxMode=True, pen=_pg.mkPen((60, 60, 60), width=0.5),
+            brush=_pg.mkBrush(90, 90, 90, 170), antialias=False)
+        self._scat = _scat   # Phase-B batch promotion
+        # antialias=False on the ~2000-point cloud: the small dots look the same but
+        # the per-frame paint is cheaper, so pan/zoom stays smooth at 2k cells (line
+        # plots keep the global antialias=True). See _point_brushes for the bigger win.
+        scat_plot.addItem(_scat)
+        _hist = _pg.BarGraphItem(x=[], height=[], width=0)   # vertical: count on Y
+        self._hist = _hist   # Phase-B batch promotion
+        scat_plot.addItem(_hist)
+        # Horizontal bars for x = Cell Count (count on X, metric kept on Y). A
+        # SEPARATE item because BarGraphItem is finicky switching orientation via
+        # setOpts; we just toggle which one is visible (mirrors the napari-canvas
+        # scatter's bars_v / bars_h pair).
+        _hist_h = _pg.BarGraphItem(x0=[], x1=[], y=[], height=0)
+        self._hist_h = _hist_h   # Phase-B batch promotion
+        scat_plot.addItem(_hist_h)
+        _hist.setVisible(False); _hist_h.setVisible(False)
+        # Remembers how to fit the view for the current plot: which axis holds the
+        # cell count and how tall the tallest bar is, so a Cell Count histogram
+        # scales the count axis to the data instead of over-scaling (2.4k cells
+        # shouldn't sit at the bottom of a 20k-tall axis). count_axis None → normal
+        # scatter (generic autoRange). Populated by _recompute_scatter.
+        _hist_fit = {"count_axis": None, "count_hi": 1.0, "m_lo": 0.0, "m_hi": 1.0}
+        self._hist_fit = _hist_fit   # Phase-B batch promotion
+        # Top layer: the selected / gated point(s), drawn above all others so a
+        # selected cell's dot is never hidden behind the cloud.
+        _scat_top = _pg.ScatterPlotItem(
+            size=11, pxMode=True, pen=_pg.mkPen('black', width=0.5),
+            brush=_pg.mkBrush(255, 0, 0, 255))
+        self._scat_top = _scat_top   # Phase-B batch promotion
+        _scat_top.setZValue(20)
+        scat_plot.addItem(_scat_top)
+        # Sliding FL threshold gate (cell mode): a draggable horizontal line that
+        # splits cells into negative (≤ line) / positive (> line) by the Y value.
+        _thr_line = _pg.InfiniteLine(
+            angle=0, movable=True, pen=_pg.mkPen('orange', width=2),
+            hoverPen=_pg.mkPen('red', width=3))
+        self._thr_line = _thr_line   # Phase-B wave promotion
+        _thr_line.setZValue(30)
+        _thr_line.setVisible(False)
+        scat_plot.addItem(_thr_line)
+        right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
+        chk_log_fl = QCheckBox("Log fluorescence axis")
+        self._chk_log_fl = chk_log_fl   # Phase-B batch promotion
+        chk_log_fl.setToolTip(
+            "Show the fluorescence axis on a LOG scale (like flow cytometry), so a "
+            "dim live population with a bright dead tail reads more clearly. "
+            "Display + gate-line only — the underlying values are unchanged.")
+        right_l.addWidget(chk_log_fl)
+
+        # Gating + grouping (NovoCyte-style polygon gate on the scatter).
+        btn_gate = QPushButton("Polygon Gate")
+        btn_clear_gate = QPushButton("Clear Gate")
+        from qtpy.QtWidgets import QLineEdit as _QLineEdit_g
+        grp_name_edit = _QLineEdit_g(); grp_name_edit.setPlaceholderText("group name e.g. live")
+        btn_name_group = QPushButton("Name this group")
+        btn_reset_grp = QPushButton("Reset Groups")
+        btn_clear_sel = QPushButton("Clear Selection")
+        row_gate = self._row(btn_gate, btn_clear_gate)
+        self._row_gate = row_gate   # Phase-B wave promotion
+        row_grp = self._row(grp_name_edit, btn_name_group)
+        self._row_grp = row_grp   # Phase-B wave promotion
+        row_grp2 = self._row(btn_reset_grp, btn_clear_sel)
+        self._row_grp2 = row_grp2   # Phase-B wave promotion
+        right_l.addWidget(row_gate)
+        right_l.addWidget(row_grp)
+        right_l.addWidget(row_grp2)
+
+        # ---- FL gate (cell mode): slide the threshold to split neg / pos -----
+        fl_box = QGroupBox("Fluorescence gate")
+        self._fl_box = fl_box   # Phase-B wave promotion
+        fl_box_l = QVBoxLayout(fl_box)
+        fl_combo = QComboBox()
+        self._fl_combo = fl_combo        # Phase-B: FL channel picker; read by _current_fl_channel/_cid
+        fl_box_l.addWidget(self._row(QLabel("Channel:"), fl_combo))
+        from qtpy.QtGui import QIntValidator as _QIntVal
+
+        neg_name_w = QLineEdit("negative"); neg_name_w.setMaximumWidth(84)
+        self._neg_name_w = neg_name_w   # Phase-B wave promotion
+        neg_excl_w = QCheckBox("exclude"); neg_tgt_w = QCheckBox("target")
+        self._neg_tgt_w = neg_tgt_w   # Phase-B wave promotion
+        self._neg_excl_w = neg_excl_w   # Phase-B wave promotion
+        neg_limit_w = self._mk_limit("Max cells to export from this gate (blank = all). "
+                                "Ranked by fluorescence — this gate keeps its "
+                                "LOWEST-FL cells (the most confident negatives).")
+        self._neg_limit_w = neg_limit_w   # Phase-B wave promotion
+        pos_name_w = QLineEdit("positive"); pos_name_w.setMaximumWidth(84)
+        self._pos_name_w = pos_name_w   # Phase-B wave promotion
+        pos_excl_w = QCheckBox("exclude"); pos_tgt_w = QCheckBox("target")
+        self._pos_tgt_w = pos_tgt_w   # Phase-B wave promotion
+        self._pos_excl_w = pos_excl_w   # Phase-B wave promotion
+        pos_tgt_w.setChecked(True)
+        pos_limit_w = self._mk_limit("Max cells to export from this gate (blank = all). "
+                                "Ranked by fluorescence — this gate keeps its "
+                                "HIGHEST-FL cells (the strongest positives).")
+        self._pos_limit_w = pos_limit_w   # Phase-B wave promotion
+        fl_box_l.addWidget(self._gate_row("≤ line:", neg_name_w, neg_excl_w,
+                                     neg_tgt_w, neg_limit_w))
+        fl_box_l.addWidget(self._gate_row("> line:", pos_name_w, pos_excl_w,
+                                     pos_tgt_w, pos_limit_w))
+        chk_combine = QCheckBox("Combine gates into one file (labeled)")
+        self._chk_combine = chk_combine   # Phase-B batch promotion
+        chk_combine.setToolTip(
+            "Write BOTH targeted gates into a SINGLE WITec point list — each point "
+            "name-prefixed by its group (e.g. ch0_positive_cell42) so you can "
+            "capture and label both populations in one run. Off = one file per "
+            "group.")
+        chk_combine.setChecked(True)   # default: one combined, labeled file
+        fl_box_l.addWidget(chk_combine)
+        fl_count_lbl = QLabel("—")
+        self._fl_count_lbl = fl_count_lbl   # Phase-B wave promotion
+        fl_box_l.addWidget(fl_count_lbl)
+        lbl_export = QLabel("")
+        self._lbl_export = lbl_export   # Phase-B batch promotion
+        lbl_export.setWordWrap(True)
+        lbl_export.setStyleSheet("color: #555;")
+        fl_box_l.addWidget(lbl_export)
+        btn_export = QPushButton("Export WITec targets…")
+        btn_export.setToolTip(
+            "Write a WITec point list for the group(s) marked 'target', using the "
+            "corner + stage calibration from Targeting Setup. Set a per-gate 'max' "
+            "to export only the top-N by fluorescence; tick 'Combine' to put both "
+            "gates in one labeled file.")
+        fl_box_l.addWidget(btn_export)
+        fl_box.setVisible(False)
+        right_l.addWidget(fl_box)
+
+        splitter.addWidget(bf_plot)
+        splitter.addWidget(cbar_container)
+        splitter.addWidget(right)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([1300, 120, 820])
+
+        # Click a filled cell on the BF to select it — hit-test the label mask
+        # under the cursor (there are no dots to click anymore).
+        bf_plot.scene().sigMouseClicked.connect(self._on_bf_click)
+
+        # ---- data + interactions -------------------------------------------
+        # The live analysis state (roadmap E17 Phase 4): a RamanDataset that behaves like the legacy
+        # `art` dict for every art[...] / .get / truthiness access, but routes the 12 keys onto typed
+        # fields. Created ONCE and published by identity (get_art + the Results ctx capture this same
+        # object), so it is never reassigned. Its fresh state reads exactly like the old 9-key
+        # skeleton for consumers (skeleton keys None; area_label/fl/fl_cid default via .get).
+        from raman.session import raman_dataset as _rds
+        art = _rds.RamanDataset()
+        self._art = art   # Phase-B batch promotion
+
+        # Two-way sync between the spin boxes and the DRAGGABLE spectral band
+        # windows; the re-entrancy guard prevents feedback loops.
+        _sync = {"on": False}
+        self._sync = _sync   # Phase-B batch promotion
+        _sel = {"cid": None}
+        self._sel = _sel   # Phase-B batch promotion
+        _groups = {}                 # cid -> user-typed group name (e.g. "live")
+        self._groups = _groups   # Phase-B batch promotion
+        _gated = set()               # cids currently inside the polygon gate
+        self._gated = _gated   # Phase-B batch promotion
+        _gate = {"mode": "idle", "roi": None, "verts": [], "line": None, "dots": None}
+        self._gate = _gate   # Phase-B batch promotion
+
+        _axis_state = {"x": "band_a", "y": "band_b"}
+        self._axis_state = _axis_state   # Phase-B batch promotion
+        # Which Explore view we're in ("raman" / "cells" / None). A Raman *refresh*
+        # (more spectra loaded) must keep the user's chosen scatter axis instead of
+        # snapping back to the two-band default — only a fresh entry INTO Raman mode
+        # (from cells / first load) applies that default. See _set_mode_raman.
+        _view_mode = {"mode": None}
+        self._view_mode = _view_mode   # Phase-B wave promotion
+        _heat = {"on": False, "name": "magma", "vmin": 0.0, "vmax": 1.0}
+        self._heat = _heat   # Phase-B batch promotion
+
+        # Reuse ONE QBrush object per distinct color across refreshes. Building a fresh
+        # mkBrush for each of ~2000 cells cost ~6.7 ms of pure Python PER refresh (measured)
+        # — dwarfing the ~3.5 ms repaint — so every threshold-line drag / gate / selection
+        # rebuilt 2000 brushes each pixel and felt laggy. Cached lookup is ~0.08 ms, and
+        # pyqtgraph's symbol atlas dedupes on the few shared brushes. Colors are stable
+        # (base grey/green, per-group colors, red = selected), so the cache stays tiny.
+        _brush_cache = {}
+        self._brush_cache = _brush_cache   # Phase-B batch promotion
+        # ---- selectable scatter axes ---------------------------------------
+        _AXIS_MENU = [
+            ("band_a", "Raman Band A"),
+            ("band_b", "Raman Band B"),
+            ("cell_area", "Cell Area"),
+            ("cell_count", "Cell Count"),
+            ("fluor", "Fluorescence Intensity"),
+        ]
+        self._AXIS_MENU = _AXIS_MENU   # Phase-B wave promotion
+
+        # Coalesce band-region drags. A scatter setData on EVERY drag pixel — plus the
+        # gigapixel BF-fill redraw when the heatmap is on — combined with a GC pass
+        # segfaulted pyqtgraph's ScatterPlotItem (access violation → app abort; see
+        # logs/crash.log 2026-07-05). So the drag only updates the spins live +
+        # debounces a light scatter recompute; the heavy recompute + BF fills run once
+        # on release (sigRegionChangeFinished). Mirrors the scatter-gate throttle.
+        from qtpy.QtCore import QTimer as _QT_band
+        _band_timer = _QT_band(); _band_timer.setSingleShot(True)
+        self._band_timer = _band_timer   # Phase-B batch promotion
+        _band_timer.setInterval(40)
+        _band_timer.timeout.connect(self._recompute_scatter)
+
+        _regA.sigRegionChanged.connect(lambda: self._region_to_spins(_regA, sA_c, sA_w))
+        _regB.sigRegionChanged.connect(lambda: self._region_to_spins(_regB, sB_c, sB_w))
+        _regA.sigRegionChangeFinished.connect(self._region_finished)
+        _regB.sigRegionChangeFinished.connect(self._region_finished)
+
+        _scat.sigClicked.connect(self._on_pt_clicked)   # BF clicks handled by _on_bf_click
+
+        # ---- Polygon gating + groups ---------------------------------------
+        scat_plot.scene().sigMouseClicked.connect(self._on_scene_click)
+
+        # ---- FL threshold gating (cell mode: BF + FL, no Raman) ------------
+        btn_gate.clicked.connect(self._start_gate)
+        btn_clear_gate.clicked.connect(lambda: (self._clear_gate(), self._clear_selection()))
+        btn_name_group.clicked.connect(lambda: self._set_group(grp_name_edit.text()))
+        btn_reset_grp.clicked.connect(self._reset_groups)
+        btn_clear_sel.clicked.connect(self._clear_selection)
+
+        # FL threshold gate wiring (cell mode). Live recolor on drag; the heavy
+        # BF outline + a final config write happen when the drag finishes.
+        # Throttle the live recolor to ~60 fps while dragging the threshold line: coalesce
+        # the rapid sigPositionChanged bursts so the scatter recolor can't pile up behind
+        # the cursor on a big cell set (the line itself follows the cursor natively). The
+        # full split (BF recolor, gate config, groups) is applied once on release.
+        from qtpy.QtCore import QTimer as _QT_thr
+        _thr_throttle = _QT_thr(); _thr_throttle.setSingleShot(True)
+        _thr_throttle.setInterval(16)
+        _thr_throttle.timeout.connect(lambda: self._apply_threshold(False))
+        _thr_line.sigPositionChanged.connect(
+            lambda: None if _thr_throttle.isActive() else _thr_throttle.start())
+        _thr_line.sigPositionChangeFinished.connect(
+            lambda: (_thr_throttle.stop(), self._apply_threshold(True)))
+        fl_combo.currentTextChanged.connect(
+            lambda _=None: (self._recompute_scatter(), self._position_threshold()))
+
+        chk_log_fl.toggled.connect(self._on_log_fl_toggled)
+        for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
+            _w.toggled.connect(
+                lambda _=None: (self._write_fl_gate_config(), self._refresh_export_summary()))
+        for _w in (neg_limit_w, pos_limit_w):
+            _w.editingFinished.connect(
+                lambda: (self._write_fl_gate_config(), self._refresh_export_summary()))
+
+        chk_combine.toggled.connect(self._on_combine_toggled)
+        for _w in (neg_name_w, pos_name_w):
+            _w.editingFinished.connect(lambda: self._apply_threshold(True))
+        btn_export.clicked.connect(self._on_export_targets)
+
+        # --- Async band-results build -----------------------------------------
+        # The per-cell preprocessing (analysis_ingest.build_art_from_merged) is the
+        # heavy part and runs on EVERY band load (_set_band_results -> autobuild) as
+        # well as on Explore entry — it froze the window for seconds. Run it on a
+        # worker thread behind a small busy dialog so the window stays responsive;
+        # ALL Qt work happens back on the main thread in _apply. Self-contained
+        # because the Explore scope has no access to the Targeting _show_loading.
+        # _ExBuildSignals is now defined at module scope (registered once, not per open() call);
+        # _build_from_band_results is now a method (imports Qt/QRectF locally).
+
+        # "gen" is a monotonic build generation (roadmap E18): each build claims the next
+        # generation; only the newest is current. A build whose _apply fires after a newer
+        # build claimed the generation is superseded and applies nothing (see _apply's guard).
+        # This lets a sync caller supersede an in-flight async build and rebuild inline instead
+        # of pumping a nested event loop until it delivers.
+        _build_busy = {"on": False, "pending": False, "dlg": None, "sig": None, "gen": 0}
+        self._build_busy = _build_busy   # Phase-B: busy-dialog state (mutate-in-place); read by _ex_hide_busy
+
+        _explore_ops["autobuild"] = self._maybe_autobuild
+        # Expose the live `art` dict (ids / preprocessed spectra / wn / area …)
+        # so the Results tab can run the shared clustering/heatmap builders on
+        # the SAME targeted-scan data the Explore tab is showing.
+        _explore_ops["get_art"] = lambda: art
+        # Expose the current Group A/B assignments (cid -> "A"/"B") so Results
+        # can color its embedding dots + BF fills by group, mirroring how the
+        # Analysis tab reflects the global group sets.
+        _explore_ops["get_groups"] = lambda: dict(_groups)
+        # Expose the per-cell Band A/B means (current band windows) so a saved
+        # session can record them in the Results snapshot.
+        _explore_ops["band_means"] = self._band_means
+        # Per-point (banded multi-point) spectra {cell_id: {sub_idx: spectrum}} or
+        # None — for the future Cell-Map / Group-Stats / ML consumers.
+        _explore_ops["get_point_spectra"] = lambda: art.get("point_spectra")
+        # Acquisition FL-gate label per cell {cell_id: label} (or None) — the group
+        # variable for the Group Stats tab (live/dead).
+        _explore_ops["get_gate_group"] = lambda: art.get("gate_group")
+
+        _explore_ops["set_selection"] = self._set_external_selection
+
+        btn_build.clicked.connect(self._build)
+        for _s in (sA_c, sA_w, sB_c, sB_w):
+            _s.valueChanged.connect(self._on_spin_changed)
+
+        _explore_windows.append(central)
+        return central

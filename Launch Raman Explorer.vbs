@@ -5,6 +5,8 @@
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh  = CreateObject("WScript.Shell")
 ' Work from this script's own folder (the project root), so it's portable.
-sh.CurrentDirectory = fso.GetParentFolderName(WScript.ScriptFullName)
-' window style 0 = hidden; False = don't wait. Output redirected to a log file.
-sh.Run "cmd /c python src\napari_explorer.py --config configs\config.yaml > app_log.txt 2>&1", 0, False
+proj = fso.GetParentFolderName(WScript.ScriptFullName)
+sh.CurrentDirectory = proj
+' napari_explorer is now the package module raman.app.napari_explorer; put src\ on PYTHONPATH so
+' `import raman` resolves, then run via -m. window style 0 = hidden; False = don't wait.
+sh.Run "cmd /c set ""PYTHONPATH=" & proj & "\src"" && python -m raman.app.napari_explorer --config configs\config.yaml > app_log.txt 2>&1", 0, False

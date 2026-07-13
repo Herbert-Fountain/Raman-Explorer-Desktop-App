@@ -1,0 +1,960 @@
+"""ask_panel.py — the Results/Analysis "Ask" tab (plain-language Compare/Correlate/Nuc-vs-Cyt front-end), extracted from napari_explorer.main()'s _build_ask_widget (roadmap E13 stage B — the single largest builder), then class-wrapped into the _AskPanel controller (panel class-wrap refactor). Each of the 10 nested closures (_group_counts, _on_template, _gs_corr_sig, _ask_variable_values, _ask_run_compare/correlate/nuc_cyt, _run, _ask_save, _ask_refresh) is a method whose body is byte-for-byte the original closure, preceded by a capture-binding preamble that re-binds its free vars as same-named locals from self (X = self.X) — so no body moved. Injected deps + ctx (_explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask) are stored on self in __init__; the ~24 captured assembly-locals (the plot/combo/spin/button/label widgets, the local imports group_stats as _gsx + QApplication, and the shared _last payload dict) are stored on self at their creation site inside _build, so methods and assembly share the SAME objects (critical for _last, which _ask_run_* writes and _ask_save reads). build_ask_widget is now a thin factory (returns _AskPanel(...).root) so main()'s _build_ask_widget delegator and the AnalysisPanel injection are unchanged."""
+
+from qtpy.QtCore import Qt
+import pyqtgraph as pg
+import numpy as np
+
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("ask")
+
+
+class _AskPanel:
+    def __init__(self, ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
+        self.ctx = ctx
+        self._explore_source = _explore_source
+        self._targeting_bridge = _targeting_bridge
+        self._targeting_shared = _targeting_shared
+        self.cfg = cfg
+        self._label_css = _label_css
+        self._draw_diff_on = _draw_diff_on
+        self._gs_sig_mask = _gs_sig_mask
+        self.root = None
+        self._build()
+
+    def _group_counts(self, grp):
+        """{name: n_cells} for the distinct named groups, sorted by name."""
+        out = {}
+        for _c, _L in (grp or {}).items():
+            out[str(_L)] = out.get(str(_L), 0) + 1
+        return out
+
+    def _on_template(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _label_css = self._label_css
+        crow = self.crow
+        diff_plot = self.diff_plot
+        header = self.header
+        korow = self.korow
+        mean_plot = self.mean_plot
+        means_box = self.means_box
+        means_lbl = self.means_lbl
+        raw_diff_plot = self.raw_diff_plot
+        save_btn = self.save_btn
+        status = self.status
+        tmpl_combo = self.tmpl_combo
+        wn_note = self.wn_note
+        _mode = tmpl_combo.currentData()
+        is_cmp = _mode == "compare"
+        is_nuc = _mode == "nuc_cyt"
+        crow.setVisible(is_cmp)
+        korow.setVisible(_mode == "correlate")
+        raw_diff_plot.setVisible(not is_nuc)   # no raw per-point axis
+        header.setText(""); wn_note.setText("")   # clear stale interpretation
+        means_lbl.setText(""); means_box.setVisible(False)
+        # Relabel the diff plots for the active template's meaning.
+        if is_cmp:
+            mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+            diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+            raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+            status.setText("Pick two groups and press Run.")
+        elif is_nuc:
+            mean_plot.setLabel("left", "Region mean (nuclear/cytoplasm)",
+                               **_label_css)
+            diff_plot.setLabel("left", "Δ = nuclear − cytoplasm", **_label_css)
+            status.setText("Press Run to compare nuclear vs cytoplasm "
+                           "(needs a nucleus mask + per-point spectra).")
+        else:
+            mean_plot.setLabel("left", "(no group means for correlation)",
+                               **_label_css)
+            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+            raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+            status.setText("Pick a variable + direction and press Run.")
+        save_btn.setEnabled(False)
+
+    def _gs_corr_sig(self, res, corr):
+        """Significant-wavenumber bool for a correlation.CorrResult under `corr`
+        ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
+        return ((res.p_raw < res.alpha) if corr == "raw"
+                else (res.fdr_sig if corr == "fdr" else res.fwer_sig))
+
+    def _ask_variable_values(self, label):
+        """Per-cell values for the chosen continuous variable, aligned to
+        art['ids'] (== the Ask tab's `ids` from ctx.get_data())."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _explore_source = self._explore_source
+        from raman.session import raman_dataset as _rds
+        rd = _rds.RamanDataset.from_art(_explore_source.get_art())
+        if label == "Cell Area":
+            return np.asarray(rd.area, dtype=float)
+        if label in ("Band A mean", "Band B mean"):
+            bm = _explore_source.band_means()
+            a, b = bm
+            return np.asarray(a if label == "Band A mean" else b, dtype=float)
+        if label.startswith("Fluorescence: "):
+            ch = label.split(": ", 1)[1]
+            return np.asarray(rd.fl.get(ch), dtype=float)
+        return None
+
+    def _ask_run_compare(self, *_a):
+        # Re-fetch spectra/ids/wavenumbers FRESH each run — the dataset can be
+        # replaced after this panel is built (session reload, re-segmentation,
+        # or newly loaded band results reassign art['ids']/art['spectra']).
+        # Using the build-time snapshot could silently pair current groups
+        # against stale spectra by cell-id coincidence. (Mirrors
+        # _ask_run_correlate + Group Stats' _spec_ids_wn.)
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        QApplication = self.QApplication
+        _draw_diff_on = self._draw_diff_on
+        _explore_source = self._explore_source
+        _gs_sig_mask = self._gs_sig_mask
+        _gsx = self._gsx
+        _label_css = self._label_css
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        corr_combo = self.corr_combo
+        ctx = self.ctx
+        diff_plot = self.diff_plot
+        groupA_combo = self.groupA_combo
+        groupB_combo = self.groupB_combo
+        header = self.header
+        mean_plot = self.mean_plot
+        means_box = self.means_box
+        means_lbl = self.means_lbl
+        nperm_spin = self.nperm_spin
+        raw_diff_plot = self.raw_diff_plot
+        run_btn = self.run_btn
+        save_btn = self.save_btn
+        status = self.status
+        wn_note = self.wn_note
+        try:
+            spec_now, ids_now = ctx.get_data() if ctx is not None else (None, None)
+        except Exception:
+            spec_now, ids_now = None, None
+        wn_now = None if ctx is None else getattr(ctx, "wavenumbers", None)
+        if spec_now is None or ids_now is None or wn_now is None:
+            status.setText("Load band results, then set groups in Explore.")
+            return
+        # Re-read groups fresh so the latest Explore gating is reflected.
+        grp = _explore_source.get_groups() or {}
+        nameA = groupA_combo.currentData() or groupA_combo.currentText()
+        nameB = groupB_combo.currentData() or groupB_combo.currentText()
+        if not nameA or not nameB or str(nameA) == str(nameB):
+            status.setText("Pick two DIFFERENT named groups (gate + name them "
+                           "in Explore).")
+            return
+        a_set = {int(c) for c, L in grp.items() if str(L) == str(nameA)}
+        b_set = {int(c) for c, L in grp.items() if str(L) == str(nameB)}
+        if not a_set or not b_set:
+            status.setText("Each group needs ≥1 named cell — gate + name some "
+                           "cells in Explore.")
+            return
+        ids_arr = np.asarray(ids_now)
+        in_a = np.array([int(c) in a_set for c in ids_arr])
+        in_b = np.array([int(c) in b_set for c in ids_arr])
+        keep = in_a | in_b
+        if in_a.sum() < 1 or in_b.sum() < 1:
+            status.setText("Each group needs ≥1 cell WITH spectra (check the "
+                           "gate/name labels).")
+            return
+        X = np.asarray(spec_now)[keep]; mask_b = in_b[keep]
+        wn_a = np.asarray(wn_now)
+        n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+        corr = corr_combo.currentData()
+        run_btn.setEnabled(False); run_btn.setText("Running…")
+        status.setText(f"Running {n_perm} permutations over {X.shape[1]} "
+                       "wavenumbers…")
+        from qtpy.QtCore import Qt as _QtWC
+        QApplication.setOverrideCursor(_QtWC.CursorShape.WaitCursor)
+        QApplication.processEvents()
+        try:
+            res = _gsx.permutation_test(X, mask_b, n_perm=n_perm,
+                                        alpha=alpha, seed=0)
+            # CO-PRIMARY raw test — truly-raw per-cell spectra for the SAME
+            # cells from band_results, cropped to the identical preprocessed
+            # wavenumber window. (Crop logic copied from
+            # _build_group_stats_widget._run so the two paths are identical.)
+            res_raw = None; raw_X = None; raw_wn = None
+            st = _targeting_bridge.state or {}
+            br = st.get("band_results")
+            if br is not None:
+                _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+                _rows = [_id2row.get(int(c)) for c in ids_arr[keep]]
+                if all(r is not None for r in _rows):
+                    raw_full = np.asarray(br.spectra)[_rows]
+                    raw_wn_full = np.asarray(br.wavenumbers)
+                    _bgv = st.get("background_spectrum")   # co-primary raw subtract
+                    if _bgv is not None:
+                        from raman.imaging import background as _bgx
+                        raw_full = _bgx.subtract_background(raw_full, _bgv)
+                    if raw_wn_full.size and wn_a.size:
+                        lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
+                        hi = int(np.searchsorted(raw_wn_full, wn_a.max(),
+                                                 side="right"))
+                        raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
+                    else:
+                        raw_X = raw_full; raw_wn = raw_wn_full
+                    res_raw = _gsx.permutation_test(raw_X, mask_b,
+                                                    n_perm=n_perm,
+                                                    alpha=alpha, seed=0)
+        except Exception as _e:
+            QApplication.restoreOverrideCursor()
+            status.setText(f"Error: {_e}")
+            run_btn.setText("Run"); run_btn.setEnabled(True); return
+
+        # Draw: mean±std (blue A / red B), then the two co-primary diff plots via
+        # the shared _draw_diff_on / _gs_sig_mask helpers (no duplicated logic).
+        mean_plot.clear()
+        for _mask, _name, _col in ((~mask_b, str(nameA), (31, 119, 180)),
+                                   (mask_b, str(nameB), (214, 39, 40))):
+            m = X[_mask].mean(0); s = X[_mask].std(0)
+            up = mean_plot.plot(wn_a, m + s, pen=None)
+            dn = mean_plot.plot(wn_a, m - s, pen=None)
+            mean_plot.addItem(pg.FillBetweenItem(up, dn, brush=(*_col, 40)))
+            mean_plot.plot(wn_a, m, pen=pg.mkPen(_col, width=2), name=_name)
+        _draw_diff_on(diff_plot, wn_a, res.delta, _gs_sig_mask(res, corr),
+                      fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                      else None), Qt=Qt)
+        raw_diff_plot.clear()
+        if res_raw is not None and raw_wn is not None:
+            _draw_diff_on(raw_diff_plot, raw_wn, res_raw.delta,
+                          _gs_sig_mask(res_raw, corr),
+                          fwer_threshold=(res_raw.fwer_threshold
+                                          if corr == "fwer" else None), Qt=Qt)
+
+        # Group-named diff-plot axes (clearer than the fixed "B − A").
+        diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
+        raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
+
+        sig = _gs_sig_mask(res, corr)
+        msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
+        if res_raw is not None:
+            sig_r = _gs_sig_mask(res_raw, corr)
+            msg += f" · Raw {int(np.sum(sig_r))} sig"
+            if raw_wn is not None and raw_wn.shape == wn_a.shape \
+                    and np.allclose(raw_wn, wn_a):
+                msg += f" · agree on {int(np.sum(sig & sig_r))}"
+        status.setText(msg)
+        _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
+                            "wn": wn_a, "corr": corr, "alpha": alpha,
+                            "n_perm": n_perm, "template": "compare",
+                            "group_a": str(nameA), "group_b": str(nameB)}
+        # Restore the UI FIRST so a header-formatting hiccup can never leave the
+        # wait cursor set or the Run button disabled.
+        QApplication.restoreOverrideCursor()
+        run_btn.setText("Run")
+        save_btn.setEnabled(True); run_btn.setEnabled(True)
+
+        # Plain-language header (A→B transition framing) + wavenumber-window note.
+        from raman.analysis import ask_summary as _asum
+        _cname = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                  "raw": "Raw p"}.get(corr, corr)
+        _h = _asum.compare_highlights(res.delta, sig, wn_a, res.p_raw)
+        if _h is None:
+            header.setText(f"From {nameA} to {nameB}: no wavenumbers reach "
+                           f"significance ({_cname}, α={alpha:g}).")
+        else:
+            _pfl = 1.0 / (n_perm + 1)
+            _ptxt = (f"p<{_pfl:.2g}" if _h["p"] <= _pfl else f"p={_h['p']:.3g}")
+            _verb = "rises" if _h["rises"] else "falls"
+            header.setText(
+                f"From {nameA} to {nameB}: {_h['n_sig']} wavenumbers change "
+                f"significantly ({_cname}, α={alpha:g}). Largest change at "
+                f"~{_h['wn']:.0f} cm⁻¹ — the signal {_verb} there "
+                f"(Δ={_h['delta']:+.3g}, {_ptxt}).")
+        wn_note.setText(
+            f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
+            "Preprocessing crops to the informative Raman window — the region near "
+            "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
+            "dropped.")
+
+        # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+        if res_raw is not None:
+            _sig_r2 = _gs_sig_mask(res_raw, corr)
+            _aligned = (raw_wn is not None and raw_wn.shape == wn_a.shape
+                        and np.allclose(raw_wn, wn_a))
+            _n_raw = int(np.sum(_sig_r2))
+            _n_agree = int(np.sum(sig & _sig_r2)) if _aligned else 0
+        else:
+            _n_raw = 0; _n_agree = 0
+        _rvp = _asum.raw_vs_preprocessed(int(np.sum(sig)), _n_raw, _n_agree, wn_a.size)
+        _parts = [
+            f"Comparing the mean spectra of {nameA} and {nameB}.",
+            f"Preprocessed (baseline removed, then L2-normalized → shape / "
+            f"composition, independent of overall brightness): {_rvp['n_pre']} "
+            f"wavenumbers differ significantly.",
+            (f"Raw (amplitude and shape): {_rvp['n_raw']}"
+             + (f"; {_rvp['n_agree']} agree." if res_raw is not None else ".")),
+        ]
+        if _rvp["raw_broad"]:
+            _parts.append("The raw difference is broad — an overall-amplitude "
+                          "difference (total signal), not band-specific; the "
+                          "preprocessed result isolates the compositional bands.")
+        if _h is not None:
+            _parts.append(f"Largest preprocessed change: ~{_h['wn']:.0f} cm⁻¹ "
+                          f"({nameA}→{nameB} the signal "
+                          f"{'rises' if _h['rises'] else 'falls'} there).")
+        means_lbl.setText("  ".join(_parts))
+        means_box.setVisible(True)
+
+    def _ask_run_correlate(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        QApplication = self.QApplication
+        _ask_variable_values = self._ask_variable_values
+        _draw_diff_on = self._draw_diff_on
+        _gs_corr_sig = self._gs_corr_sig
+        _label_css = self._label_css
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        corr_combo = self.corr_combo
+        ctx = self.ctx
+        diff_plot = self.diff_plot
+        dir_combo = self.dir_combo
+        header = self.header
+        mean_plot = self.mean_plot
+        means_box = self.means_box
+        means_lbl = self.means_lbl
+        nperm_spin = self.nperm_spin
+        raw_diff_plot = self.raw_diff_plot
+        run_btn = self.run_btn
+        save_btn = self.save_btn
+        status = self.status
+        var_combo = self.var_combo
+        wn_note = self.wn_note
+        from raman.analysis import correlation as _corr
+        spec, ids = ctx.get_data() if ctx is not None else (None, None)
+        wn_a = np.asarray(ctx.wavenumbers) if (
+            ctx is not None and ctx.wavenumbers is not None) else None
+        if spec is None or wn_a is None:
+            status.setText("Load band results first."); return
+        dir_map = {"increases": "increase", "decreases": "decrease",
+                   "changes either way": "either"}
+        d = dir_map.get(dir_combo.currentText(), "either")
+        xv = _ask_variable_values(var_combo.currentText())
+        if xv is None or np.asarray(xv).size != np.asarray(spec).shape[0]:
+            status.setText("That variable has no values for these cells."); return
+        n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+        corr = corr_combo.currentData()
+        run_btn.setEnabled(False); run_btn.setText("Running…")
+        status.setText(f"Running {n_perm} permutations over "
+                       f"{np.asarray(spec).shape[1]} wavenumbers…")
+        from qtpy.QtCore import Qt as _QtWC
+        QApplication.setOverrideCursor(_QtWC.CursorShape.WaitCursor)
+        QApplication.processEvents()
+        try:
+            res = _corr.spearman_perm(np.asarray(spec), xv, direction=d,
+                                      n_perm=n_perm, alpha=alpha, seed=0)
+        except Exception as _e:
+            QApplication.restoreOverrideCursor()
+            status.setText(f"Error: {_e}")
+            run_btn.setText("Run"); run_btn.setEnabled(True); return
+        # CO-PRIMARY raw: truly-raw band_results spectra for these cells, cropped
+        # to the SAME wavenumber window as the preprocessed spectra (identical
+        # searchsorted crop to _ask_run_compare / Group Stats _run).
+        res_raw = None; raw_wn = None
+        st = _targeting_bridge.state or {}
+        br = st.get("band_results")
+        if br is not None:
+            _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+            _rows = [_id2row.get(int(c)) for c in np.asarray(ids)]
+            if all(r is not None for r in _rows):
+                # Whole block guarded (matches _ask_run_compare / Group Stats): a
+                # background length mismatch or crop error degrades to res_raw=None,
+                # never an uncaught exception that would wedge the Run button.
+                try:
+                    raw_full = np.asarray(br.spectra)[_rows]
+                    raw_wn_full = np.asarray(br.wavenumbers)
+                    _bgv = st.get("background_spectrum")   # co-primary raw subtract
+                    if _bgv is not None:
+                        from raman.imaging import background as _bgx
+                        raw_full = _bgx.subtract_background(raw_full, _bgv)
+                    lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
+                    hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
+                    raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
+                    res_raw = _corr.spearman_perm(raw_X, xv, direction=d,
+                                                  n_perm=n_perm, alpha=alpha,
+                                                  seed=0)
+                except Exception:
+                    res_raw = None; raw_wn = None
+        mean_plot.clear()   # no A/B means for a correlation; top plot stays empty
+        _draw_diff_on(diff_plot, wn_a, res.rho, _gs_corr_sig(res, corr),
+                      fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                      else None), Qt=Qt)
+        diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+        if res_raw is not None:
+            _draw_diff_on(raw_diff_plot, raw_wn, res_raw.rho,
+                          _gs_corr_sig(res_raw, corr),
+                          fwer_threshold=(res_raw.fwer_threshold
+                                          if corr == "fwer" else None), Qt=Qt)
+            raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+        else:
+            raw_diff_plot.clear()
+        _msg = (f"{var_combo.currentText()} vs Raman ({d}): "
+                f"{int(_gs_corr_sig(res, corr).sum())} sig (n={res.n})")
+        if res_raw is not None:
+            _msg += (f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig "
+                     f"(n={res_raw.n})")
+            # spearman_perm drops non-finite rows independently for the raw vs
+            # preprocessed spectra; if a preprocessing step introduced a NaN in
+            # one but not the other the co-primary counts are over different
+            # cells — surface that rather than compare them silently.
+            if res_raw.n != res.n:
+                _msg += " · ⚠ raw/preprocessed used different cell counts"
+        status.setText(_msg)
+        _last["payload"] = {"template": "correlate",
+                            "variable": var_combo.currentText(),
+                            "direction": d, "res": res, "res_raw": res_raw,
+                            "wn": wn_a, "raw_wn": raw_wn, "corr": corr,
+                            "alpha": alpha, "n_perm": n_perm}
+        # Restore the UI FIRST so a header-formatting hiccup can never leave the
+        # wait cursor set or the Run button disabled.
+        QApplication.restoreOverrideCursor()
+        run_btn.setText("Run")
+        save_btn.setEnabled(True); run_btn.setEnabled(True)
+
+        # Plain-language header + wavenumber-window note.
+        from raman.analysis import ask_summary as _asum2
+        _sig_c = _gs_corr_sig(res, corr)
+        _hc = _asum2.correlate_highlights(res.rho, _sig_c, wn_a, res.p_raw)
+        _var = var_combo.currentText()
+        _dirw = {"increase": "increases", "decrease": "decreases",
+                 "either": "changes"}.get(d, "changes")
+        if _hc is None:
+            header.setText(f"As {_var} {_dirw}: no wavenumbers reach significance "
+                           f"(α={alpha:g}).")
+        else:
+            _pfl = 1.0 / (n_perm + 1)
+            _ptxt = (f"p<{_pfl:.2g}" if _hc["p"] <= _pfl else f"p={_hc['p']:.3g}")
+            _sign = "positively" if _hc["positive"] else "negatively"
+            header.setText(
+                f"As {_var} {_dirw}, the Raman signal correlates most strongly at "
+                f"~{_hc['wn']:.0f} cm⁻¹ (ρ={_hc['rho']:+.2f}, {_sign}; {_ptxt}); "
+                f"{_hc['n_sig']} of {wn_a.size} wavenumbers significant.")
+        wn_note.setText(
+            f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
+            "Preprocessing crops to the informative Raman window — the region near "
+            "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
+            "dropped.")
+
+        # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+        _n_raw_c = 0; _n_agree_c = 0
+        if res_raw is not None:
+            _sig_rc = _gs_corr_sig(res_raw, corr)
+            _n_raw_c = int(np.sum(_sig_rc))
+            if raw_wn is not None and raw_wn.shape == wn_a.shape \
+                    and np.allclose(raw_wn, wn_a):
+                _n_agree_c = int(np.sum(_sig_c & _sig_rc))
+        _rvp_c = _asum2.raw_vs_preprocessed(int(np.sum(_sig_c)), _n_raw_c,
+                                            _n_agree_c, wn_a.size)
+        _cparts = [
+            f"Correlating {_var} with the Raman intensity at each wavenumber.",
+            f"Preprocessed (shape): {_rvp_c['n_pre']} bands correlate significantly.",
+            f"Raw (amplitude): {_rvp_c['n_raw']}.",
+        ]
+        if _rvp_c["raw_broad"]:
+            _cparts.append("Raw is broadly correlated across the window — an "
+                           f"overall-amplitude effect (brighter cells); preprocessed "
+                           f"isolates which bands track {_var}. Trust the "
+                           "preprocessed bands for composition.")
+        if _hc is not None:
+            _cparts.append(f"Strongest preprocessed correlation: ~{_hc['wn']:.0f} "
+                           f"cm⁻¹ (ρ={_hc['rho']:+.2f}, "
+                           f"{'positively' if _hc['positive'] else 'negatively'}).")
+        means_lbl.setText("  ".join(_cparts))
+        means_box.setVisible(True)
+
+    def _ask_run_nuc_cyt(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _draw_diff_on = self._draw_diff_on
+        _explore_source = self._explore_source
+        _gs_sig_mask = self._gs_sig_mask
+        _gsx = self._gsx
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        corr_combo = self.corr_combo
+        diff_plot = self.diff_plot
+        header = self.header
+        mean_plot = self.mean_plot
+        nperm_spin = self.nperm_spin
+        save_btn = self.save_btn
+        status = self.status
+        from raman.imaging import nucleus_points as _ncp
+        st = _targeting_bridge.state or {}
+        mask = st.get("nucleus_mask")
+        if mask is None:
+            status.setText("Segment nuclei first (Targeting Setup → "
+                           "Segment nuclei), then Run.")
+            save_btn.setEnabled(False); return
+        psp = _explore_source.get_point_spectra() or {}
+        if not psp:
+            status.setText("No per-point spectra — import banded results first.")
+            save_btn.setEnabled(False); return
+        art = _explore_source.get_art() or {}
+        wn = np.asarray(art.get("wn"), dtype=float)
+        cells = st.get("mosaic_cells") or []
+        cells_by_id = {int(c["id"]): c for c in cells
+                       if c.get("id") is not None and not c.get("excluded")}
+        positions = _ncp.reconstruct_point_positions(cells_by_id, psp)
+        labels = _ncp.label_points(positions, mask)
+        deltas, cell_ids, counts = _ncp.paired_cell_deltas(psp, labels)
+        if len(cell_ids) < 2:
+            status.setText("Not enough cells with BOTH a nuclear and a "
+                           f"cytoplasm point (need ≥2; have {len(cell_ids)}).")
+            save_btn.setEnabled(False); return
+        n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+        corr = corr_combo.currentData()
+        res = _gsx.paired_permutation_test(deltas, n_perm=n_perm,
+                                           alpha=alpha, seed=0)
+        nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
+        mean_plot.clear()
+        if nm.size:
+            mean_plot.plot(wn, nm, pen=pg.mkPen((200, 30, 200), width=2),
+                           name="nuclear")
+        if cm.size:
+            mean_plot.plot(wn, cm, pen=pg.mkPen((0, 170, 200), width=2),
+                           name="cytoplasm")
+        sig = _gs_sig_mask(res, corr)
+        _draw_diff_on(diff_plot, wn, res.delta, sig,
+                      fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                      else None), Qt=Qt)
+        n_sig = int(np.asarray(sig).sum())
+        header.setText(f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
+                       f"{n_sig} significant wavenumber(s) ({str(corr).upper()}).")
+        status.setText(
+            f"{counts['n_paired_cells']} cells paired · "
+            f"{counts['n_nuclear_points']} nuclear pts · "
+            f"{counts['n_cytoplasm_points']} cytoplasm pts · "
+            f"{counts['n_excluded_cells']} cells excluded (single-region).")
+        # Overlay the labeled points on the Targeting Setup BF (cross-scope).
+        disp = [(positions[k][0], positions[k][1], labels[k])
+                for k in positions if k in labels]
+        _targeting_bridge.show_nucleus_points(disp)
+        _last["payload"] = {"template": "nuc_cyt", "res": res,
+                            "wn": wn, "n_perm": n_perm, "alpha": alpha,
+                            "corr": corr, "counts": counts,
+                            "cell_ids": list(cell_ids)}
+        save_btn.setEnabled(True)
+
+    def _run(self, *_a):
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _ask_run_compare = self._ask_run_compare
+        _ask_run_correlate = self._ask_run_correlate
+        _ask_run_nuc_cyt = self._ask_run_nuc_cyt
+        tmpl_combo = self.tmpl_combo
+        _m = tmpl_combo.currentData()
+        if _m == "correlate":
+            _ask_run_correlate()
+        elif _m == "nuc_cyt":
+            _ask_run_nuc_cyt()
+        else:
+            _ask_run_compare()
+
+    def _ask_save(self, *_a):
+        """Persist the last Ask result as a provenance-stamped, JSON-friendly
+        record appended to _state['ask_results'] (bundled into the next session
+        save). Mirrors _build_group_stats_widget._save — same git-commit stamp,
+        same co-primary preprocessed + raw payload structure. Handles both the
+        Compare (delta / mean_B-mean_A) and Correlate (Spearman ρ) templates."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        _targeting_shared = self._targeting_shared
+        cfg = self.cfg
+        status = self.status
+        import datetime as _dt, os as _os_ask
+        from raman.core import provenance as _prov
+        pay = _last["payload"]
+        if pay is None:
+            return
+        res = pay["res"]
+        _commit = "unknown"
+        try:
+            import subprocess as _sp
+            _commit = _sp.check_output(
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=_os_ask.path.dirname(_os_ask.path.abspath(__file__)),
+                stderr=_sp.DEVNULL).decode().strip() or "unknown"
+        except Exception:
+            _logger.debug("git commit hash lookup for provenance record", exc_info=True)
+        if pay.get("template") == "correlate":
+            payload = {
+                "template": "correlate",
+                "variable": pay["variable"], "direction": pay["direction"],
+                "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                "rho": np.asarray(res.rho).tolist(),
+                "p_raw": np.asarray(res.p_raw).tolist(),
+                "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+                "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                           "correction": pay["corr"], "n_perm": pay["n_perm"],
+                           "alpha": pay["alpha"], "n": res.n,
+                           "fwer_threshold": float(res.fwer_threshold),
+                           "test": "per-wavenumber Spearman ρ; permutation-only "
+                                   "inference (x-rank shuffle w/o replacement); "
+                                   "empirical (count+1)/(N+1) p; tail per "
+                                   "direction; corrections max-stat FWER / "
+                                   "permutation-FDR; CO-PRIMARY preprocessed + raw",
+                           "git_commit": _commit,
+                           "saved_at": _dt.datetime.now().isoformat(
+                               timespec="seconds")},
+            }
+            _res_raw = pay.get("res_raw")
+            if _res_raw is not None:
+                payload["raw"] = {
+                    "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
+                    "rho": np.asarray(_res_raw.rho).tolist(),
+                    "p_raw": np.asarray(_res_raw.p_raw).tolist(),
+                    "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
+                    "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                    "n": _res_raw.n,
+                    "fwer_threshold": float(_res_raw.fwer_threshold),
+                }
+                payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
+            _targeting_shared.setdefault("state", {})
+            _st = _targeting_bridge.state
+            _st.setdefault("ask_results", []).append(payload)
+            status.setText(status.text() +
+                           f"  ✓ saved to session (commit {_commit}).")
+            return
+        if pay.get("template") == "nuc_cyt":
+            res = pay["res"]
+            payload = {
+                "template": "nuc_cyt",
+                "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                "delta": np.asarray(res.delta).tolist(),
+                "p_raw": np.asarray(res.p_raw).tolist(),
+                "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+                "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+                # Standardized per-wavenumber effect size (rank-biserial for the paired test) — additive.
+                # jsonsafe_list maps any undefined (NaN) band to None so the persisted result is valid JSON.
+                "effect_size": _prov.jsonsafe_list(res.effect_size),
+                "effect_kind": res.effect_kind,
+                "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                           "correction": pay["corr"], "n_perm": pay["n_perm"],
+                           "alpha": pay["alpha"],
+                           "n_paired_cells": pay["counts"]["n_paired_cells"],
+                           "n_excluded_cells": pay["counts"]["n_excluded_cells"],
+                           "n_nuclear_points": pay["counts"]["n_nuclear_points"],
+                           "n_cytoplasm_points": pay["counts"]["n_cytoplasm_points"],
+                           "cell_ids": pay["cell_ids"],
+                           "fwer_threshold": float(res.fwer_threshold),
+                           "test": "within-cell paired sign-flip permutation; "
+                                   "delta=mean(nuclear)-mean(cytoplasm) per cell; "
+                                   "empirical (count+1)/(N+1) p; corrections "
+                                   "max-stat FWER / permutation-FDR",
+                           "git_commit": _commit,
+                           "saved_at": _dt.datetime.now().isoformat(
+                               timespec="seconds")},
+            }
+            _targeting_shared.setdefault("state", {})
+            _targeting_bridge.state.setdefault(
+                "ask_results", []).append(payload)
+            status.setText(status.text() +
+                           f"  ✓ saved to session (commit {_commit}).")
+            return
+        payload = {
+            "template": "compare",
+            "group_a": pay["group_a"], "group_b": pay["group_b"],
+            "wavenumbers": np.asarray(pay["wn"]).tolist(),
+            "delta": np.asarray(res.delta).tolist(),
+            "p_raw": np.asarray(res.p_raw).tolist(),
+            "fwer_sig": np.asarray(res.fwer_sig).astype(int).tolist(),
+            "fdr_sig": np.asarray(res.fdr_sig).astype(int).tolist(),
+            # Standardized per-wavenumber effect size (Cohen's d) — additive; magnitude alongside the p-value.
+            # jsonsafe_list maps any undefined (NaN) band to None so the persisted result is valid JSON.
+            "effect_size": _prov.jsonsafe_list(res.effect_size),
+            "effect_kind": res.effect_kind,
+            "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                       "correction": pay["corr"], "n_perm": pay["n_perm"],
+                       "alpha": pay["alpha"], "n_a": res.n_a, "n_b": res.n_b,
+                       "fwer_threshold": float(res.fwer_threshold),
+                       "test": "two-tailed permutation (without replacement); "
+                               "delta=mean_B-mean_A; empirical (count+1)/(N+1) p; "
+                               "corrections max-stat FWER / permutation-FDR; "
+                               "CO-PRIMARY preprocessed + raw",
+                       "git_commit": _commit,
+                       "saved_at": _dt.datetime.now().isoformat(
+                           timespec="seconds")},
+        }
+        _res_raw = pay.get("res_raw")
+        if _res_raw is not None:
+            payload["raw"] = {
+                "wavenumbers": np.asarray(pay["raw_wn"]).tolist(),
+                "delta": np.asarray(_res_raw.delta).tolist(),
+                "p_raw": np.asarray(_res_raw.p_raw).tolist(),
+                "fwer_sig": np.asarray(_res_raw.fwer_sig).astype(int).tolist(),
+                "fdr_sig": np.asarray(_res_raw.fdr_sig).astype(int).tolist(),
+                "effect_size": _prov.jsonsafe_list(_res_raw.effect_size),
+                "effect_kind": _res_raw.effect_kind,
+                "n_a": _res_raw.n_a, "n_b": _res_raw.n_b,
+                "fwer_threshold": float(_res_raw.fwer_threshold),
+            }
+            payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
+        _targeting_shared.setdefault("state", {})
+        _st = _targeting_bridge.state
+        _st.setdefault("ask_results", []).append(payload)
+        status.setText(status.text() +
+                       f"  ✓ saved to session (commit {_commit}).")
+
+    def _ask_refresh(self, *_a):
+        """Repopulate the group + variable pickers from the LIVE named groups /
+        art, so groups gated or renamed (and FL channels loaded) AFTER this
+        panel was first built appear as selectable options. Wired to fire when
+        the Ask tab becomes visible; preserves the current selections when they
+        are still valid so switching tabs never silently changes a run."""
+        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
+        _explore_source = self._explore_source
+        _group_counts = self._group_counts
+        groupA_combo = self.groupA_combo
+        groupB_combo = self.groupB_combo
+        groups_lbl = self.groups_lbl
+        var_combo = self.var_combo
+        grp_live = _explore_source.get_groups() or {}
+        cnt = _group_counts(grp_live)
+        if cnt:
+            groups_lbl.setText("Groups: " + " · ".join(
+                f"{_n} ({_k})" for _n, _k in sorted(cnt.items())))
+        else:
+            groups_lbl.setText("No named groups yet — gate + name some cells in "
+                               "Explore.")
+        names_live = sorted(cnt.keys())
+        for _cb, _default_idx in ((groupA_combo, 0), (groupB_combo, 1)):
+            _prev = _cb.currentData()
+            _cb.blockSignals(True)
+            _cb.clear()
+            for _n in names_live:
+                _cb.addItem(_n, _n)
+            if _prev in names_live:
+                _cb.setCurrentIndex(names_live.index(_prev))
+            elif _cb.count() > _default_idx:
+                _cb.setCurrentIndex(_default_idx)
+            _cb.blockSignals(False)
+        _artL = _explore_source.get_art() or {}
+        _prevv = var_combo.currentData()
+        var_combo.blockSignals(True)
+        var_combo.clear()
+        for _ch in ((_artL.get("fl") or {}).keys()):
+            var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
+        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+            var_combo.addItem(_vn, _vn)
+        _vi = var_combo.findData(_prevv)
+        if _vi >= 0:
+            var_combo.setCurrentIndex(_vi)
+        var_combo.blockSignals(False)
+
+    def _build(self):
+        _ask_refresh = self._ask_refresh
+        _ask_save = self._ask_save
+        _explore_source = self._explore_source
+        _group_counts = self._group_counts
+        _label_css = self._label_css
+        _on_template = self._on_template
+        _run = self._run
+        ctx = self.ctx
+        """Results tab: a plain-language "Ask" front-end that picks the right test
+    and runs it. This task implements the **Compare** template only (Correlate
+    is a disabled placeholder built in a later task). Compare reuses the SAME
+    co-primary permutation test as the Group Stats tab — preprocessed spectra
+    vs. truly-raw band_results spectra, restricted to the identical wavenumber
+    window — so its result is directly comparable and identically corrected.
+    Groups come from the named-group map (gate + name cells in Explore)."""
+        from raman.analysis import group_stats as _gsx
+        self._gsx = _gsx
+        from qtpy.QtWidgets import (
+            QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QSpinBox,
+            QDoubleSpinBox, QCheckBox, QPushButton, QApplication)
+        self.QApplication = QApplication
+        w = QWidget(); lay = QVBoxLayout(w)
+
+        # Snapshot of data + groups at build time. Groups are re-read fresh on each
+        # run (see _ask_run_compare) so the latest gating is always used; the build-
+        # time copy only seeds the combos + the "Your groups" summary label.
+        try:
+            spec, ids = ctx.get_data() if ctx is not None else (None, None)
+        except Exception:
+            spec, ids = None, None
+        wn = None if ctx is None else getattr(ctx, "wavenumbers", None)
+        groups = _explore_source.get_groups() or {}
+
+
+        counts = _group_counts(groups)
+        groups_lbl = QLabel(); groups_lbl.setWordWrap(True)
+        self.groups_lbl = groups_lbl
+        groups_lbl.setStyleSheet("color:#333;")
+        if counts:
+            groups_lbl.setText("Groups: " + " · ".join(
+                f"{_n} ({_k})" for _n, _k in sorted(counts.items())))
+        else:
+            groups_lbl.setText("No named groups yet — gate + name some cells in "
+                               "Explore.")
+        lay.addWidget(groups_lbl)
+
+        # Template selector. "compare" is implemented; "correlate" is present but
+        # its controls are a disabled placeholder for the next task.
+        trow = QWidget(); tr = QHBoxLayout(trow); tr.setContentsMargins(0, 0, 0, 0)
+        tmpl_combo = QComboBox()
+        self.tmpl_combo = tmpl_combo
+        tmpl_combo.addItem("Compare two groups", "compare")
+        tmpl_combo.addItem("Correlate with a variable", "correlate")
+        tmpl_combo.addItem("Nuclear vs cytoplasm", "nuc_cyt")
+        tr.addWidget(QLabel("Ask:")); tr.addWidget(tmpl_combo)
+        tr.addStretch(1); lay.addWidget(trow)
+
+        # --- Compare row ---------------------------------------------------------
+        crow = QWidget(); cr = QHBoxLayout(crow); cr.setContentsMargins(0, 0, 0, 0)
+        self.crow = crow
+        groupA_combo = QComboBox(); groupB_combo = QComboBox()
+        self.groupA_combo = groupA_combo
+        self.groupB_combo = groupB_combo
+        _names = sorted(counts.keys())
+        for _n in _names:
+            groupA_combo.addItem(_n, _n); groupB_combo.addItem(_n, _n)
+        if groupB_combo.count() > 1:
+            groupB_combo.setCurrentIndex(1)   # default B to a different name
+        # Compare-ONLY controls (this row is HIDDEN in Correlate mode). The shared
+        # N / α / correction / Run / Save live in `srow` below so switching template
+        # never hides the Run button (it used to live here → Correlate had no Run).
+        for _wd in (QLabel("A:"), groupA_combo, QLabel("B:"), groupB_combo):
+            cr.addWidget(_wd)
+        cr.addStretch(1); lay.addWidget(crow)
+
+        # --- Correlate row -------------------------------------------------------
+        # Correlate the Raman spectrum, per wavenumber, against ONE continuous
+        # per-cell variable (fluorescence channel / area / band mean) via Spearman
+        # ρ with permutation inference (correlation.spearman_perm). The N=/α=/
+        # correction/Run/Save/status controls are SHARED with Compare (built above);
+        # this row only adds the variable + direction pickers.
+        korow = QWidget(); ko = QHBoxLayout(korow); ko.setContentsMargins(0, 0, 0, 0)
+        self.korow = korow
+        var_combo = QComboBox()
+        self.var_combo = var_combo
+        _art0 = (_explore_source.get_art() or {})
+        for _ch in ((_art0.get("fl") or {}).keys()):
+            var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
+        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+            var_combo.addItem(_vn, _vn)
+        dir_combo = QComboBox()
+        self.dir_combo = dir_combo
+        for _dn in ("increases", "decreases", "changes either way"):
+            dir_combo.addItem(_dn, _dn)
+        ko.addWidget(QLabel("As")); ko.addWidget(var_combo)
+        ko.addWidget(dir_combo); ko.addWidget(QLabel(", the Raman signal…"))
+        ko.addStretch(1); korow.setVisible(False); lay.addWidget(korow)
+
+        # --- Shared controls (ALWAYS visible, both templates) --------------------
+        # N / α / correction / Run / Save. These MUST be outside crow/korow — the
+        # template toggle hides one of those rows, and the Run button used to sit in
+        # crow, so Correlate showed no Run button.
+        srow = QWidget(); sr = QHBoxLayout(srow); sr.setContentsMargins(0, 0, 0, 0)
+        nperm_spin = QSpinBox(); nperm_spin.setRange(200, 500000)
+        self.nperm_spin = nperm_spin
+        nperm_spin.setSingleStep(1000); nperm_spin.setValue(5000)
+        nperm_spin.setPrefix("N=")
+        alpha_spin = QDoubleSpinBox(); alpha_spin.setRange(0.001, 0.5)
+        self.alpha_spin = alpha_spin
+        alpha_spin.setDecimals(3); alpha_spin.setSingleStep(0.01)
+        alpha_spin.setValue(0.05); alpha_spin.setPrefix("α=")
+        corr_combo = QComboBox()
+        self.corr_combo = corr_combo
+        for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
+                         ("Raw p", "raw")):
+            corr_combo.addItem(_cn, _cd)
+        run_btn = QPushButton("Run")
+        self.run_btn = run_btn
+        save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
+        self.save_btn = save_btn
+        for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+            sr.addWidget(_wd)
+        sr.addStretch(1); lay.addWidget(srow)
+
+        # Plain-language result header (auto-filled on Run) above the terse status.
+        header = QLabel("")
+        self.header = header
+        header.setWordWrap(True)
+        header.setStyleSheet("color:#111; font-size:13px; font-weight:600;"
+                             " padding:2px 0;")
+        header.setToolTip("A between-group difference of the mean spectra (a permutation "
+                          "test), not an observed time course.")
+        lay.addWidget(header)
+        status = QLabel("Pick two groups and press Run.")
+        self.status = status
+        status.setWordWrap(True); status.setStyleSheet("color:#555;")
+        lay.addWidget(status)
+
+        mean_plot = pg.PlotWidget()
+        self.mean_plot = mean_plot
+        mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        mean_plot.setLabel("left", "Group mean ± std", **_label_css)
+        mean_plot.addLegend()
+        diff_plot = pg.PlotWidget()
+        self.diff_plot = diff_plot
+        diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
+        diff_plot.setXLink(mean_plot)
+        raw_diff_plot = pg.PlotWidget()
+        self.raw_diff_plot = raw_diff_plot
+        raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
+        raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
+        raw_diff_plot.setXLink(mean_plot)
+        lay.addWidget(mean_plot, 1); lay.addWidget(diff_plot, 1)
+        lay.addWidget(raw_diff_plot, 1)
+        from raman.analysis import diff_display as _dd_ask
+        _diff_legend = QLabel(_dd_ask.legend_html())
+        _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
+        lay.addWidget(_diff_legend)
+
+        # Explains the analysed wavenumber window (answers "why ~600, not all?").
+        wn_note = QLabel("")
+        self.wn_note = wn_note
+        wn_note.setWordWrap(True); wn_note.setStyleSheet("color:#777; font-size:11px;")
+        lay.addWidget(wn_note)
+
+        # Collapsible plain-language interpretation (filled on Run).
+        from qtpy.QtWidgets import QGroupBox as _QGB_ask
+        means_box = _QGB_ask("What this means")
+        self.means_box = means_box
+        means_box.setCheckable(True); means_box.setChecked(True)
+        _mb_l = QVBoxLayout(means_box); _mb_l.setContentsMargins(8, 4, 8, 6)
+        means_lbl = QLabel(""); means_lbl.setWordWrap(True)
+        self.means_lbl = means_lbl
+        means_lbl.setStyleSheet("color:#222; font-size:12px;")
+        _mb_l.addWidget(means_lbl)
+        means_box.toggled.connect(means_lbl.setVisible)   # uncheck → collapse content
+        means_box.setVisible(False)                       # shown once there's a result
+        lay.addWidget(means_box)
+        try:
+            lay.setSpacing(6)              # a little breathing room between rows/plots
+        except Exception:
+            _logger.debug("ask-tab layout spacing tweak", exc_info=True)
+
+        _last = {"payload": None}
+        self._last = _last
+
+        tmpl_combo.currentIndexChanged.connect(_on_template)
+
+
+
+
+
+
+        run_btn.clicked.connect(_run)
+
+        save_btn.clicked.connect(_ask_save)
+
+        w._ask_refresh = _ask_refresh
+
+        if spec is None:
+            run_btn.setEnabled(False)
+            status.setText("Load band results, then set groups in Explore.")
+
+        _on_template()
+        self.root = w
+
+
+def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
+    """Thin factory (roadmap: panel class-wrap). Builds the controller class and returns
+    its assembled root widget, so the caller (the AnalysisPanel injection) is unchanged."""
+    return _AskPanel(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask).root
