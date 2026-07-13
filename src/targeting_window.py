@@ -293,37 +293,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _fl_item.setZValue(2)
         _fl_item.setVisible(False)
         plot.addItem(_fl_item)
-        # Collection-coverage overlay: an RGBA image (same size as the BF) that
-        # tints each cell's footprint by status (measured / remaining / not
-        # targeted). Sits above the BF but below the corner/target markers.
-        # This raster overlay is now legacy — kept but permanently hidden
-        # (setVisible(False) below), superseded by the vector status fills; its
-        # overview-RGBA producer (_build_coverage_rgba) was removed as dead code.
-        # autoDownsample stays False for consistency with the other overview overlays.
-        _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=False)
-        self._coverage_item = _coverage_item   # Phase-B: read by the _apply_layer_display method
-        _coverage_item.setZValue(5)
-        _coverage_item.setVisible(False)   # superseded by the vector status fills below
-        plot.addItem(_coverage_item)
-        # Vector status fills: one filled QGraphicsPathItem per status colour, built
-        # from each cell's stored outline polygon (see _render_cell_fills). Unlike the
-        # legacy overview-RGBA ImageItem these hug the outline exactly and stay crisp
-        # at any zoom — same idea as the nucleus fill. z=5 (above BF, below markers).
-        import cell_fill as _cfill
-        from qtpy.QtGui import (QColor as _QC_cf, QBrush as _QBr_cf, QPen as _QPen_cf)
-        from qtpy.QtWidgets import QGraphicsPathItem as _QGP_cf
-        from qtpy.QtCore import Qt as _Qt_cf
-        _cell_fill_items = {}
-        self._cell_fill_items = _cell_fill_items   # Phase-B: the SAME dict the fill builders mutate in place (never rebound)
-        for _s, _rgba in _cfill.STATUS_COLORS.items():
-            _cfi = _QGP_cf()
-            _cfi.setBrush(_QBr_cf(_QC_cf(int(_rgba[0]), int(_rgba[1]),
-                                         int(_rgba[2]), int(_rgba[3]))))
-            _cfi.setPen(_QPen_cf(_Qt_cf.NoPen))
-            _cfi.setZValue(5)
-            _cfi.setVisible(False)
-            plot.addItem(_cfi)
-            _cell_fill_items[_s] = _cfi
+        self._build_coverage_and_status_fill_items(_pg_setup, plot)
         self._build_plot_overlay_items(_pg_setup, plot)
         # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
         # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
@@ -1145,6 +1115,44 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
 
 
+
+
+    def _build_coverage_and_status_fill_items(self, _pg_setup, plot):
+        """Build the legacy collection-coverage raster overlay (permanently hidden) and the vector status-
+        fill items — one filled QGraphicsPathItem per status colour, built from each cell's outline polygon —
+        that supersede it, and add them to the plot. Extracted VERBATIM from open() (Track B / B1.13);
+        _pg_setup/plot threaded as same-named params; the block's own in-block imports move with it."""
+        # Collection-coverage overlay: an RGBA image (same size as the BF) that
+        # tints each cell's footprint by status (measured / remaining / not
+        # targeted). Sits above the BF but below the corner/target markers.
+        # This raster overlay is now legacy — kept but permanently hidden
+        # (setVisible(False) below), superseded by the vector status fills; its
+        # overview-RGBA producer (_build_coverage_rgba) was removed as dead code.
+        # autoDownsample stays False for consistency with the other overview overlays.
+        _coverage_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=False)
+        self._coverage_item = _coverage_item   # Phase-B: read by the _apply_layer_display method
+        _coverage_item.setZValue(5)
+        _coverage_item.setVisible(False)   # superseded by the vector status fills below
+        plot.addItem(_coverage_item)
+        # Vector status fills: one filled QGraphicsPathItem per status colour, built
+        # from each cell's stored outline polygon (see _render_cell_fills). Unlike the
+        # legacy overview-RGBA ImageItem these hug the outline exactly and stay crisp
+        # at any zoom — same idea as the nucleus fill. z=5 (above BF, below markers).
+        import cell_fill as _cfill
+        from qtpy.QtGui import (QColor as _QC_cf, QBrush as _QBr_cf, QPen as _QPen_cf)
+        from qtpy.QtWidgets import QGraphicsPathItem as _QGP_cf
+        from qtpy.QtCore import Qt as _Qt_cf
+        _cell_fill_items = {}
+        self._cell_fill_items = _cell_fill_items   # Phase-B: the SAME dict the fill builders mutate in place (never rebound)
+        for _s, _rgba in _cfill.STATUS_COLORS.items():
+            _cfi = _QGP_cf()
+            _cfi.setBrush(_QBr_cf(_QC_cf(int(_rgba[0]), int(_rgba[1]),
+                                         int(_rgba[2]), int(_rgba[3]))))
+            _cfi.setPen(_QPen_cf(_Qt_cf.NoPen))
+            _cfi.setZValue(5)
+            _cfi.setVisible(False)
+            plot.addItem(_cfi)
+            _cell_fill_items[_s] = _cfi
 
     def _build_plot_overlay_items(self, _pg_setup, plot):
         """Build the remaining base plot overlay items (focal-band overlay fill, selected-band edge,

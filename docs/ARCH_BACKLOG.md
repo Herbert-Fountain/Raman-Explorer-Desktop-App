@@ -74,7 +74,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→988; **BELOW main() (1143)** —
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→959; **BELOW main() (1143)** —
       main() is the metric ceiling as of B1.9, so open()-only extractions no longer ratchet MAX_FN_LINES).
       **B1.11 GOLDEN (31 passed) confirmed the whole B1.2–B1.11 batch is GUI-byte-identical.** Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
@@ -141,17 +141,22 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         no in-method imports. Golden deferred (proven pattern, just re-confirmed at B1.11). open() 1016→988
         (**under 1000**). The plot-overlay-item region is now FULLY decomposed into a 2-level hierarchy
         (open → `_build_plot_overlay_items` → the group sub-builders + `_build_bf_display_items`).
-  - [ ] B1.13+ — remaining clean open() sections (re-run `block_sections.py` each time; line #s shift). The
-        plot-item region is DONE; what remains is right/left PANEL-builder sections with varied params: scale-bar
-        TextItem/laser-circle (~22 L, 2 params — sits next to the forward-used `_ScaleBarROI` class, so extract
-        ONLY the 0-forward text/laser sub-block, not the class); cell_fill status-color coverage setup (~15 L, 1
-        param); acq-estimate label rows (~31 L, params QLabel/grp_acq_l); seg-controls (~20 L, QCheckBox/grp_seg_
-        layout); laser-power form rows (~11 L); smaller wiring: session-ops (~14 L), landmark-table/drop-patch
-        (~11 L), dynamic dot-sizing. **PIVOT DECISION POINT: the RETRO fires in ~2 increments (iters_since_retro=6,
-        retro_every=8) — use it to re-decide open() clean-sections vs pivot to B2 (main). open() is 988 now; the
-        remaining clean sections are smaller panel-wiring, diminishing returns, so the RETRO should seriously weigh
-        starting B2 (main is the 1143 ceiling and untouched).** Since B1.11's golden re-confirmed the batch, B1.13+
-        can defer-golden again (proven pattern).
+  - [x] B1.13 — `_build_coverage_and_status_fill_items` (legacy collection-coverage raster overlay [permanently
+        hidden] + the vector status-fill items — one filled QGraphicsPathItem per status colour — that supersede
+        it; ~31 L incl. comments, 12 stmts). Analyzer-proven CLEAN verbatim move (0 forward-used); params
+        `_pg_setup/plot`; block's own in-block imports (cell_fill + Qt) move with it. Golden deferred (proven
+        pattern). open() 988→959. All base plot items are now extracted — the plot-item area of open() is empty.
+  - [ ] B1.14+ — remaining clean open() sections (re-run `block_sections.py` each time; line #s shift). The
+        plot-item region is FULLY DONE; what remains is right/left PANEL-builder sections with varied params:
+        scale-bar TextItem/laser-circle (~22 L, 2 params — sits next to the forward-used `_ScaleBarROI` class, so
+        extract ONLY the 0-forward text/laser sub-block, not the class); acq-estimate label rows (~31 L, params
+        QLabel/grp_acq_l); seg-controls (~20 L, QCheckBox/grp_seg_layout); laser-power form rows (~11 L); smaller
+        wiring: session-ops (~14 L), landmark-table/drop-patch (~11 L), dynamic dot-sizing. **PIVOT DECISION POINT:
+        the RETRO fires NEXT iteration (iters_since_retro will be 8). open() is 959 now, the plot-item region is
+        done, and the remaining clean sections are smaller panel-wiring with diminishing returns — the RETRO
+        should seriously weigh PIVOTING TO B2 (main is the untouched 1143 metric ceiling; shrinking it is the only
+        way to lower MAX_FN_LINES).** Since B1.11's golden re-confirmed the batch, open() sections can defer-golden
+        again (proven pattern); B2's FIRST extraction is a new pattern → GOLDEN it.
         **RETRO(2) still holds for the genuinely COUPLED sections** — Section-4 pipeline / full-mosaic-seg /
         nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
         → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
@@ -195,6 +200,14 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.13` — extracted `_build_coverage_and_status_fill_items` VERBATIM from open() (legacy
+  collection-coverage raster overlay [permanently hidden] + the vector status-fill items that supersede it — one
+  filled QGraphicsPathItem per status colour; ~31 L, 12 stmts). Analyzer-proven CLEAN — 0 forward-used; params
+  `_pg_setup/plot`; the block's in-block imports (cell_fill + Qt) move with it. body-identity ASSERTED byte-
+  identical vs HEAD. Call at the same spot (after the fl-item block, before the plot-overlay-items coordinator) →
+  extraction-only. open() 988→959. All base plot items now extracted (the plot-item region of open() is empty).
+  Fast suite 1027 passed / 11 skipped. Golden deferred (proven pattern; iters_since_golden=2). No ratchet (main()
+  1143 ceiling). **NEXT ITERATION = RETRO (iters_since_retro→8): the open()-vs-B2 pivot decision.**
 - `[INCREMENT] B1.12` — extracted `_build_plot_overlay_items` VERBATIM from open() (coordinator that builds the
   remaining base plot items — focal-band overlay fill, selected-band edge, landmark corners scatter — and
   delegates to the 4 per-group sub-builders; ~30 L, 17 stmts). Analyzer-proven CLEAN — band/corner locals
