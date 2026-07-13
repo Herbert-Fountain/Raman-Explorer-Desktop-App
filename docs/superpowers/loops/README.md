@@ -5,7 +5,7 @@
 An autonomous loop that grinds through the cell-explorer UI feedback punchlist
 without you in the chair. Each iteration:
 
-1. Picks the next `[ ]` item from `docs/feedback_punchlist.md`
+1. Picks the next `[ ]` item from `docs/planning/feedback_punchlist.md`
 2. Implements the fix
 3. Spawns a **fresh-context subagent** to verify (no rationalization possible — the verifier has no memory of what was attempted)
 4. Flips the checkbox, logs the outcome, schedules the next iteration
@@ -20,7 +20,7 @@ The loop terminates when:
 
 | Path | What it is |
 |---|---|
-| `docs/feedback_punchlist.md` | The state file — checkbox list of every item. Edit this by hand if you want to add/remove items. |
+| `docs/planning/feedback_punchlist.md` | The state file — checkbox list of every item. Edit this by hand if you want to add/remove items. |
 | `docs/superpowers/loops/feedback_loop.md` | The loop prompt itself. Don't edit unless tuning behavior. |
 | `docs/loop_status.jsonl` | Append-only log, one line per iteration. Loop reads this for stuck-detection. |
 
@@ -56,7 +56,7 @@ Three ways:
    {"ts":"2026-05-26T17:42:08","iter":7,"id":"ID03","outcome":"pass","note":"scree gap now 12px","files_changed":["src/cell_explorer.py"]}
    ```
 
-3. **The punchlist itself.** Re-open `docs/feedback_punchlist.md` periodically;
+3. **The punchlist itself.** Re-open `docs/planning/feedback_punchlist.md` periodically;
    checkboxes flip from `[ ]` → `[x]` (verified) or `[!]` (blocked) as work
    progresses. You can edit the file by hand mid-run if you want to add a new
    item or change priorities — the loop reads it fresh each iteration.
@@ -111,7 +111,7 @@ always means something structural is wrong and needs you to intervene.
 
 ## Adding items mid-run
 
-Open `docs/feedback_punchlist.md`, append a new line in the appropriate section:
+Open `docs/planning/feedback_punchlist.md`, append a new line in the appropriate section:
 
 ```markdown
 - [ ] **ID999** — <description>.

@@ -1,6 +1,6 @@
 """app_config.py — load + validate ``configs/config.yaml`` into a checked structure.
 
-Track D1 (docs/REVIEW_FINDINGS.md): the config used to be read with a bare ``yaml.safe_load`` in each entry
+Track D1 (docs/planning/REVIEW_FINDINGS.md): the config used to be read with a bare ``yaml.safe_load`` in each entry
 point and then reached into with raw ``cfg['paths'][...]`` subscripts, so a missing or mistyped key surfaced
 as a cryptic ``KeyError`` deep in a stage (or, on Windows, a ``UnicodeDecodeError`` because the file — which
 contains a µ — was opened in the default cp1252 encoding). ``load_config`` centralises both fixes: it reads

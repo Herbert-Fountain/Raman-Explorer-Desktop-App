@@ -119,7 +119,7 @@ explicit Save/close. A hybrid — directory store as the live working copy, zip 
 - No new heavyweight dependency beyond `zarr` (and its `numcodecs`); it must install cleanly alongside the
   pinned numpy.
 
-## Data-model prerequisites (from the dual-expert review — `docs/REVIEW_FINDINGS.md`)
+## Data-model prerequisites (from the dual-expert review — `docs/planning/REVIEW_FINDINGS.md`)
 
 These are the review's distilled requirements; land them BEFORE the format is frozen as the default, since
 they change the on-disk shape. The Phase-1 core above is deliberately behaviour-preserving so it can be

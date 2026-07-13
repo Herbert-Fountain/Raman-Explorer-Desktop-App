@@ -11,7 +11,7 @@ We need Raman spectra at ~2030 gated cells across a ~9 mm sample that is
 **tilted and warped**. The X/Y land accurately from the landmark calibration, but
 focus (Z) drifts across the sample, so spectra go out of focus over a run.
 
-Constraints established in prior sessions (see `docs/focal_banding_plan.md`,
+Constraints established in prior sessions (see `docs/planning/focal_banding_plan.md`,
 `STATUS.md`) — treated as fixed facts here:
 
 - **The WITec point list is 2-D** (`name, X, Y`); per-point Z cannot be baked in.

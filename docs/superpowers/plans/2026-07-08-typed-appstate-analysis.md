@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: `superpowers:executing-plans` (inline; launch-verify
 > at Task C). TDD each step. Steps use `- [ ]` checkboxes.
 
-**Sub-plan of** `docs/REFACTORING_PLAN.md` milestone **E11**, third concern after DisplayState +
+**Sub-plan of** `docs/planning/REFACTORING_PLAN.md` milestone **E11**, third concern after DisplayState +
 FLState. Reuses the proven risk-graded shape: (A) define the typed model + `invalidate()` + tests
 (additive, zero-risk, no launch), (B) route the persisted results through save/restore
 (launch-verify), (C) wire the derived-cache `invalidate()` into the scattered call sites (runtime,

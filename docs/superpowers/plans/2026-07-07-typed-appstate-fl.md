@@ -4,7 +4,7 @@
 > launch-verify checkpoint at Task B) to implement this plan task-by-task. Steps use checkbox
 > (`- [ ]`) syntax for tracking.
 >
-> **Sub-plan of** `docs/REFACTORING_PLAN.md` milestone **E11**. This migrates the SECOND concern
+> **Sub-plan of** `docs/planning/REFACTORING_PLAN.md` milestone **E11**. This migrates the SECOND concern
 > (fluorescence) from the untyped `_state["fl"]` sub-dict to a dataclass, reusing the exact 2-step
 > pattern proven on `DisplayState` (`2026-07-07-typed-appstate-display.md`): **(A)** define the type
 > + tests (additive, zero-risk), **(B)** route the session save/restore boundary through it.
@@ -405,7 +405,7 @@ git commit -m "refactor(state): route FL save/restore through FLState (E11 slice
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>"
 ```
 
-- [ ] **B10 — Update roadmap.** In `docs/REFACTORING_PLAN.md`: tick the E11 `FLState` sub-checkbox
+- [ ] **B10 — Update roadmap.** In `docs/planning/REFACTORING_PLAN.md`: tick the E11 `FLState` sub-checkbox
   (note "model+serialization; shim deferred like DisplayState; awaiting launch-verify") and append a
   Progress-log entry (newest first).
 

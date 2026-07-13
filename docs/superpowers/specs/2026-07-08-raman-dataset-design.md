@@ -1,6 +1,6 @@
 # RamanDataset — the typed analysis data model (E17) — design
 
-> Origin: roadmap `docs/REFACTORING_PLAN.md` milestone **E17** (Phase 6) + §3.2(a). The analysis
+> Origin: roadmap `docs/planning/REFACTORING_PLAN.md` milestone **E17** (Phase 6) + §3.2(a). The analysis
 > `art` dict is the second untyped god-object (after `_state`, now shimmed): a 12-key dict with
 > **hand-maintained row-alignment** across `ids/spectra/xs/ys/area/point_spectra/gate_group/fl` — one
 > missed alignment = silently mismatched cells in a statistic. It is also the ML/scaling attach point.

@@ -7,7 +7,7 @@ loop is done or stuck.
 
 ## Files this prompt reads/writes
 
-- `docs/feedback_punchlist.md` — the source-of-truth checklist. You read it, find the next `[ ]` item, and flip the box when verified.
+- `docs/planning/feedback_punchlist.md` — the source-of-truth checklist. You read it, find the next `[ ]` item, and flip the box when verified.
 - `docs/loop_status.jsonl` — append-only log; one JSON line per iteration. Used for stuck-detection. Create the file if missing.
 - `src/**` — implementation code you edit to fix items.
 
@@ -15,7 +15,7 @@ loop is done or stuck.
 
 ### 1. Read state
 
-- Read `docs/feedback_punchlist.md`.
+- Read `docs/planning/feedback_punchlist.md`.
 - Read the LAST 20 lines of `docs/loop_status.jsonl` (or fewer if shorter).
 - Parse: how many iterations have run total (`iter_n`)? Which item IDs have how many `fail` outcomes recently?
 
@@ -92,7 +92,7 @@ Nothing else. No preamble.
 
 Based on the subagent's reply:
 
-- **VERIFIED** → edit `docs/feedback_punchlist.md`, change the item's `[ ]` to `[x]`. Append a JSONL line to `docs/loop_status.jsonl`:
+- **VERIFIED** → edit `docs/planning/feedback_punchlist.md`, change the item's `[ ]` to `[x]`. Append a JSONL line to `docs/loop_status.jsonl`:
   ```json
   {"ts": "<ISO timestamp>", "iter": <iter_n+1>, "id": "<IDxx>", "outcome": "pass", "note": "<subagent evidence>"}
   ```

@@ -17,7 +17,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 
 ## ORDERED TASKS (safest-first)
 
-### A. Finish the `_state` partition — the PERSISTED half (docs/STATE_PARTITION_PLAN.md). Non-persisted half is DONE (phases 1a–4).
+### A. Finish the `_state` partition — the PERSISTED half (docs/planning/STATE_PARTITION_PLAN.md). Non-persisted half is DONE (phases 1a–4).
 > ⚠ **CATASTROPHIC-RISK TRACK.** These are the persisted slices — landmarks, polygon gates, band/blank
 > acquisition bookkeeping, `subtract_background` — plus wiring the enforced persistence boundary (A6). Unlike
 > the drained non-persisted keys, EVERY item here touches the session save/load path: a wrong move can silently
@@ -252,7 +252,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 - [ ] C2 🔒 — Wire the zarr reader/writer into the live save/load behind a flag; out-of-core reads;
       chunk-level incremental save. Touches persistence → gated. Depends on A6.
 
-### D. Remaining review findings (docs/REVIEW_FINDINGS.md) — safe subset
+### D. Remaining review findings (docs/planning/REVIEW_FINDINGS.md) — safe subset
 - [x] D1 — Validate `configs/config.yaml` at load into a typed structure (clear "missing/unknown key" error),
       replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config. DONE (D1a
       validator + D1b entry-point migration). SPLIT:
@@ -396,7 +396,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 - [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
       recomputed by the lossy sampler (touches acquisition + provenance; larger).
 
-### E. Stats-semantics (docs/REVIEW_FINDINGS.md DEFER list) — ALL 🔒 (change published numbers)
+### E. Stats-semantics (docs/planning/REVIEW_FINDINGS.md DEFER list) — ALL 🔒 (change published numbers)
 - [ ] E1 🔒 — FDR step-up monotonicity + Phipson-Smyth (count+1)/(N+1) consistency in `_finalize`.
 - [ ] E2 🔒 — L2 near-zero-norm relative floor (Herb picks the threshold).
 - [ ] E3 🔒 — Small-n exact-p resolution cap + a minimum group-size warning.

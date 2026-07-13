@@ -1,6 +1,6 @@
 # Typed AppState — the dict-view shim (E11 keystone) — design
 
-> Origin: roadmap `docs/REFACTORING_PLAN.md` milestone **E11**. The three completed slices
+> Origin: roadmap `docs/planning/REFACTORING_PLAN.md` milestone **E11**. The three completed slices
 > (DisplayState / FLState / AnalysisState) each added a typed model + routed *serialization* through
 > it, but each **deliberately deferred the dict-view shim** ("revisit on a high-value, entangled
 > concern"). This is that concern. The shim is what makes a typed sub-object the runtime **source of

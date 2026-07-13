@@ -145,14 +145,14 @@ byte-identical — and the two-group path was confirmed unaffected. Full fast su
 
 ## 2026-07-13 — Standardized per-wavenumber effect size (Cohen's d) alongside the two-group permutation test
 
-**Motivation.** The dual expert review (`docs/REVIEW_FINDINGS.md`) noted that the Group-Stats / Ask-Compare
+**Motivation.** The dual expert review (`docs/planning/REVIEW_FINDINGS.md`) noted that the Group-Stats / Ask-Compare
 output reports only a signed per-wavenumber `delta` (in the ~1e-3-scale units of L2-normalized spectra) and a
 permutation p-value. With a few hundred cells the permutation test flags very small compositional
 differences as significant, so a reader cannot tell a *detectable* band from a *meaningful* one — significance
 and magnitude are conflated. The recommended fix is a standardized effect size (and, later, a confidence
 interval) so a significant band can be read for its size, and so "largest change" can eventually be ranked by
 standardized magnitude rather than by raw `|delta|`. This entry covers the first, additive step of that work
-(tracked as D3a in `docs/ARCH_BACKLOG.md`; the paired-test effect size, the bootstrap CI, and surfacing the
+(tracked as D3a in `docs/planning/ARCH_BACKLOG.md`; the paired-test effect size, the bootstrap CI, and surfacing the
 values in the saved provenance / headline are separate follow-ups).
 
 **What was implemented.** `group_stats.permutation_test` (the two-independent-groups test behind the Compare
@@ -196,7 +196,7 @@ non-perturbing. Full fast suite green.
 ## 2026-07-12 — Data-integrity hardening from a dual expert review: NaN handling in the permutation tests + stronger `validate()` invariants
 
 **Motivation.** An independent two-perspective code review (a professional-developer lens and a big-data
-data-scientist lens, run as a 13-agent workflow; findings in `docs/REVIEW_FINDINGS.md`) flagged two
+data-scientist lens, run as a 13-agent workflow; findings in `docs/planning/REVIEW_FINDINGS.md`) flagged two
 concrete silent-wrong-answer paths in the analysis. Both only change behaviour on *already-broken* input,
 so they are correctness fixes, not methodology changes.
 
@@ -2592,7 +2592,7 @@ no `open()` or subscript delta.
 ## 2026-07-10 — Guarded the per-band WITec export (`_export_one_band`) — dual-review follow-up
 
 **Motivation.** A two-persona review of the B2.7–B2.13 decomposition (senior dev + data scientist; logged in
-`docs/refactor/SESSION_LOG.md`) confirmed every converted method is body-identical to its pre-refactor
+`docs/planning/refactor/SESSION_LOG.md`) confirmed every converted method is body-identical to its pre-refactor
 closure (the data scientist re-derived this by extracting each closure at the pre-change commit and diffing
 — only mechanical `self.` rebinds + injected imports). The one substantive gap it surfaced: `_export_one_band`
 (B2.10) — which writes each focal band's cells+blanks to a per-band WITec CSV (`<out>_band_NN_z±d.csv`, a

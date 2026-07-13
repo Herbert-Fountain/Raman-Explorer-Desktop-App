@@ -3,7 +3,7 @@
 **Audit date:** 2026-07-09 · **Branch:** `witec-com-acquisition-driver` · **Method:** 6-lens code
 audit graded on file:line evidence across 68 source modules.
 
-This document is the actionable companion to `docs/REFACTORING_PLAN.md`. That plan tracked the E1–E18
+This document is the actionable companion to `docs/planning/REFACTORING_PLAN.md`. That plan tracked the E1–E18
 refactor (largely done) + the Phase-9 dead-code deletion (done). This one tracks what the audit found
 was **not** finished and the order in which to fix it so the project can scale without a fourth god-file.
 
@@ -486,7 +486,7 @@ new edits.
   out-of-scope note (pre-existing across ALL handlers): the unit tests exercise the methods directly with a mock
   self, not the dispatcher `.register()` wiring, so a hypothetical swap of two register lines wouldn't be
   unit-caught — but the wiring is correct by inspection + the golden renders the panel. No action. Docs-only.
-  Synthesis in `docs/refactor/SESSION_LOG.md`.
+  Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.127: `_click_band` (route a BF click to the band handler) → method + 2 tests. Click-dispatcher
   family COMPLETE.** Third twin of `_click_exclude`/`_click_blank`: ignores double-clicks; a single click maps to
@@ -518,7 +518,7 @@ new edits.
   setChecked(False), blockSignals(False)]`; mutation-proved (reordering setChecked before the block now reddens). New
   lesson variant: `assert_has_calls` on ONE child mock pins its order but not the interleaving with SIBLING calls —
   use the PARENT mock's `mock_calls` for cross-method ordering. Suite 946 (1 test hardened); golden 31
-  (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+  (byte-identity). Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.125: `_click_exclude` (exclude the cell at a BF click) → method + 2 tests.** The exclude
   click-mode dispatcher handler. Ignores double-clicks; a single click maps to view coords and calls
@@ -545,7 +545,7 @@ new edits.
   a regression. B2.122 is highlight-only (`_select_band` sets a display selection, touches no export/cells/exclusion/
   acquisition); the row-vs-index distinction is pinned by distinct test values. `self._band_list` assigned before
   the connect; both call sites rewired; all 4 tests redden on the stated mutations. Docs-only. Synthesis in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.123: `_quick_add_corners` (replace landmarks with the default corner set) → method + 2 tests.**
   The "quick add corners" convenience: replaces `_state["landmarks"]` with `landmarks.default_corner_landmarks()`,
@@ -576,7 +576,7 @@ new edits.
   bool so the `bool(on)` coercion was untested. **Both FIXED** (test-only, source byte-identical → golden unchanged):
   the acq test now asserts `editTriggers()==NoEditTriggers` + `selectionMode()==NoSelection`; the excl test now
   also passes `1` and asserts `is True`. Both mutation-proved (NoEditTriggers→AllEditTriggers reddens; drop `bool()`
-  reddens). Suite 939 (2 tests hardened); golden 31 (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+  reddens). Suite 939 (2 tests hardened); golden 31 (byte-identity). Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.121: `_on_excl_vis` (toggle the excluded-cells overlay visibility) → method + 1 test.**
   Display-only: flips `_state["layer_display"]["excluded_cells"]["visible"]` and re-applies the layer display (the
@@ -616,7 +616,7 @@ new edits.
   `"[bands] "` log prefix, so a dropped prefix would pass silently (MagicMock swallows `_log`). **FIXED** (test-only,
   source byte-identical → golden unchanged): the test now `assert_called_once_with("[bands] loaded 1 band")`;
   mutation-proved (dropping the prefix now reddens). Suite 936; golden 31 (byte-identity). Synthesis in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.118: `_load_session_path` (non-interactive synchronous session load) → method + 1 test.** Reads
   a session bundle (`_read_session`) and applies it (`_apply_session`) on the calling thread, then returns the
@@ -653,7 +653,7 @@ new edits.
   both edit-mode ON tests now `assert_called_once_with(False)` on ALL 5 siblings; mutation-proved (dropping
   `chk_region_mode` from the loop now reddens). The 2nd NIT (seg→edit asymmetric mutual exclusion) is the SAME
   pre-existing quirk noted before — harmless via dispatcher priority, out of scope. Suite 931 (2 tests hardened);
-  golden 31 (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+  golden 31 (byte-identity). Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.115: `_toggle_cell_edit` (enter/leave cell-edit mode) → method + 2 tests. COMPLETES the
   mode-toggle cluster.** Twin of `_toggle_nuc_edit` for cells (the last mode toggle). ON sets
@@ -700,7 +700,7 @@ new edits.
   checked alongside a seg-mode) was verifier-REJECTED (is_real=false, conf 90): it is byte-identical to the original
   closures (PRE-EXISTING, not introduced by this diff) and the CanvasClickDispatcher routes by deterministic
   priority so it is a cosmetic checkbox-state quirk, not a data-integrity/routing bug. No fix (out of scope); noted
-  for awareness. Docs-only. Synthesis in `docs/refactor/SESSION_LOG.md`.
+  for awareness. Docs-only. Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.111: `_toggle_region_mode` (enter/leave exclude-region draw-mode) → method + 2 tests.** ON sets
   `_state["region_poly_mode"]` + unchecks the exclude/blank/include siblings; OFF clears the flag AND resets the
@@ -741,7 +741,7 @@ new edits.
   unchanged): a new `test_on_show_bands_toggled_hides_the_spinner_even_if_render_raises` sets
   `_refresh_band_overlay.side_effect = RuntimeError` and asserts `_hide_loading` still runs — mutation-proved that
   the happy-path test SURVIVES moving `_hide_loading` out of the finally while the new test REDDENS, closing the
-  gap. Suite 917→918; golden 31 (byte-identity). Synthesis in `docs/refactor/SESSION_LOG.md`.
+  gap. Suite 917→918; golden 31 (byte-identity). Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.108: `_on_ppc_changed` (points-per-cell spin handler) → method + 2 tests.** Points/cell drives
   the sample-point preview (only when the preview checkbox is on) and ALWAYS the acquisition-time estimate
@@ -773,7 +773,7 @@ new edits.
   sentinel and asserts it survives the clear; both cross-gate guards mutation-proved (injecting a cross-clear
   reddens the sentinel assert). This is the "data-scientist lens checks the domain invariant, dev lens checks the
   diff" pattern paying off. Suite 913 (2 tests hardened, none added); golden 31 (byte-identity). Synthesis in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.105: `_clear_region_polys` (reset the exclude-region spatial gates) → method + 1 test.** The
   exclude-gate twin of B2.98's `_clear_include_polys`. Empties `_state["region_polys"]` (keeping the include gates)
@@ -803,7 +803,7 @@ new edits.
   reach a WITec target; CLEAR sets the same indices; the 4 constant tuples are byte-identical to the removed
   block; and — since NO `setChecked` on this checkbox exists anywhere — it cannot auto-fire on a normal load and
   clobber real stage coords. Both mutations (isChecked invert, coord swap) redden. Docs-only. Synthesis in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.103: `_on_toggle_test_defaults` (fill/clear landmark stage coords from a dev fixture) → method
   + 2 tests. First CONSTANT LIFT in a while.** The "Fill test defaults (temp)" checkbox handler: reads the checkbox
@@ -828,7 +828,7 @@ new edits.
   (@5709), never reassigned; B2.102's `self._region_inprog` shares the same dict the sibling closures read (verts
   reset via `["verts"]=[]`, never rebound) so no half-drawn mask can be committed / wrong component selected;
   neither handler touches point list / FL / gates / band plan; all 6 tests mutation-proven RED. Docs-only.
-  Synthesis in `docs/refactor/SESSION_LOG.md`.
+  Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.102: `_click_nucleus_edit` (route a BF click in nucleus-edit mode) → method + 3 tests.** The
   exact twin of `_click_cell_edit` (B2.97) for nuclei. Maps the scene click to view coords via `self._plot`, then
@@ -860,7 +860,7 @@ new edits.
   5289 is the distinct `_apply_bf_loaded` new-BF invalidation path — correctly untouched, not confused. B2.99/B2.100
   perturb no acquisition/science data. Both flagged a theoretical unpinned clear-before-recompute ORDERING gap but
   agreed it can't manifest given machine-proved body-identity → below the confidence bar. Docs-only. Synthesis in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.100: `_start_cell_draw` (enter cell-drawing mode) → method + 2 tests.** Twin of B2.99 for cells
   (one guard: redraw needs a selected cell). Flips `cell_edit_mode`/`cell_draw_active`/`cell_draw_purpose`, checks
@@ -901,7 +901,7 @@ new edits.
   read; the by-value `.register("cell_edit", …, self._click_cell_edit)` rewire matches the positional
   `handler(event)` dispatch (canvas_click.py:46); the delete-critical write path is preserved (int-coerced id;
   empty click → None, no stale-id leak into `_on_delete_cell`; no WITec/FL/gate/band-plan perturbation); the 5 new
-  tests are adequately pinned. Docs-only increment. Synthesis in `docs/refactor/SESSION_LOG.md`.
+  tests are adequately pinned. Docs-only increment. Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.97: `_click_cell_edit` (route a BF click in cell-edit mode) → method + 3 tests. CLOSES the
   `_click_cell_edit` cluster.** The canvas-dispatcher handler for cell-edit mode: maps the scene click to view
@@ -930,7 +930,7 @@ new edits.
   `(x, y)` in order (a MagicMock swallowed a positional swap); (2) `_on_load_fl` cancel branch (`("","")` → no
   load); (3) direct `_select_band` body test (int-coercion + both redraws) — all three mutation-proved to redden.
   Suite 891→893 (+2 new tests; the coord-order pin was an added assertion, not a new test); golden 31. Synthesis
-  in `docs/refactor/SESSION_LOG.md`.
+  in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.95: `_on_load_fl` (the "Load FL" dialog handler) → method + 2 tests.** Guards on a
   brightfield, then dialog → `_load_fl_async`. `_state.get` + `central` seams; QFileDialog in-body.
@@ -958,7 +958,7 @@ new edits.
   self-consistent — no factor-of-2). One test-hardening NIT fixed (test-only): the `_load_scan_file` guard test
   set both labels+plp None so it under-pinned the OR-guard → added a `labels="L", plp=None` case (mutation-proved:
   dropping `not plp` now reddens). App source byte-identical → golden 31 unaffected. Suite 885. Synthesis in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.91: `_toggle_laser_circle` (show/hide the laser-spot Airy-disk circle) → method + 2 tests.**
   Twin of B2.90; diameter 2·`_laser_spot_radius_px()`, guarded on µm/px scale. No `_state`; `plot`/`_laser_circle`
@@ -988,7 +988,7 @@ new edits.
   the `acquisition_time` field→column mapping (n_cells→col2, n_spots→col3) was unguarded → added a
   mutation-proved column-mapping test (swap reddens) + a sensitivity-bold test + pinned the
   `time_per_spot_s`/`sensitivity` arg orders + the `_load_bf_async` worker-fn binding. `targeting_window.py`
-  byte-identical to parent → golden unaffected (31). Suite 876→878. Synthesis in `docs/refactor/SESSION_LOG.md`.
+  byte-identical to parent → golden unaffected (31). Suite 876→878. Synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.87: `_update_acq_estimate` (acquisition-time estimate orchestrator) → method + 3 tests.**
   Reads the acq spinners → the untouched `acquisition_time` arithmetic → fills the per-band/whole-sample/
@@ -1024,7 +1024,7 @@ new edits.
   untested → added a callback test for both branches. Plus: removed 2 dead imports (`_os` in `_apply_session`,
   `threading` in `_load_session`), reworded a stale comment, strengthened the commit test to `assert_called_once`
   + a commit-skipped-on-failure test. Golden unaffected (cleanups + tests). Suite 867→870; golden 31. Full
-  synthesis in `docs/refactor/SESSION_LOG.md`.
+  synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.83: `_load_session` (interactive session-open entry) → method + 3 tests. CLUSTER COMPLETE.**
   File dialog → worker read → main-thread apply. `_state` + `central` seams + `QFileDialog` in-method import.
@@ -1091,7 +1091,7 @@ new edits.
   comment at `targeting_window.py:5185` (closure-era forward-ref note, now false — the method is defined earlier
   at 1961). NITs dispositioned without churn (float32-accumulator memory property already documented in-code;
   `⚠` display branch unpinned; pre-existing RGBA-alpha averaging). Comment-only edit → golden provably
-  unaffected (31-green at parent `49c2f6e`). Full synthesis in `docs/refactor/SESSION_LOG.md`.
+  unaffected (31-green at parent `49c2f6e`). Full synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.74: `_on_compute_bands` (the "Compute bands" click handler) → method + 2 tests.**
   Orchestration only (the science `_compute_band_plan` is untouched and its output is pinned by the
@@ -1128,7 +1128,7 @@ new edits.
   dropped from acquisition + analysis. FLAGGED to Herb (task_68617e91) rather than auto-fixed: it changes
   acquisition membership (SCIENTIFIC-BEHAVIOUR — Herb confirms semantics first, per the twin task_365e4cfd) and
   the personas disagreed on severity. NIT (deferred): gui_capture object-array `default=str` would truncate a
-  hypothetical nested-ndarray element (unexercised test-infra). Full synthesis in `docs/refactor/SESSION_LOG.md`.
+  hypothetical nested-ndarray element (unexercised test-infra). Full synthesis in `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-11 — **B2.70: `_on_delete_nucleus` (delete the selected nucleus component) → method + 2 tests.**
   Erases `nucleus_sel_mask` from both `nucleus_mask` and the manual store, clears the selection, then
@@ -1259,7 +1259,7 @@ new edits.
   single-plane no-peaks), mutation-proved (mean-vs-max, drop-rotate). Test-only; suite 799→802; golden
   unaffected. Findings 2 (exclusion MagicMock-self wiring blind spot) & 4 (coverage golden symmetric) queued
   as guard-strength refinements (no bug); Finding 3 (unused `threading` import) a NIT. Full findings in
-  `docs/refactor/SESSION_LOG.md`.
+  `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-10 — **B2.54: `_export_remaining` (resume-collection point-list writer) → method.** The depgraph-top
   acquisition-file writer, unblocked by its golden. `_state` seam + `central`→`self._central` (already an
@@ -1331,7 +1331,7 @@ new edits.
   `cells_content_token`), mutation-proven RED→GREEN. Suite 795; golden 27. Notebook entry.
   **Finding #3 (CLOSED, next commit):** added two headless behavioral tests for `_apply_fl_loaded`'s
   gate-drop (new FL drops readouts + id-keyed gates; restore preserves both), two-sided mutation-proven.
-  All three review findings from the FL-restore cluster resolved. See `docs/refactor/SESSION_LOG.md`.
+  All three review findings from the FL-restore cluster resolved. See `docs/planning/refactor/SESSION_LOG.md`.
 
 - 2026-07-10 — **B2.49: `_restore_fl` (session FL-image restorer) → method — FL-restore CHAIN COMPLETE.**
   Zero promotions (only `_state` seam; `app_state` in-method). `[body-identity PROVED]`; 1 call site rewired.
@@ -1823,7 +1823,7 @@ new edits.
   files; the session bundles the already-merged npz, not the exports it came from. Driving the real button
   on real data is therefore impossible, and synthesizing a WITec file would fabricate domain values to
   manufacture a green proof. `_apply_scan_from_path` is blocked identically (no `scan.csv`). Recorded in
-  `docs/refactor/SESSION_LOG.md` with a resolution path; a new checklist item asks for
+  `docs/planning/refactor/SESSION_LOG.md` with a resolution path; a new checklist item asks for
   `data/targeting/fixtures/` (one WITec export + one scan CSV), which would close **three** verification
   gaps at once. Next iteration takes the unblocked half: convert `_set_band_results` alone and prove it by
   re-ingesting the session's own real `MergedResult`.

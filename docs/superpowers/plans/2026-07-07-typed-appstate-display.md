@@ -1,6 +1,6 @@
 # Typed AppState — Slice 1: DisplayState  (roadmap E11, leaf-first)
 
-> **Sub-plan of** `docs/REFACTORING_PLAN.md` milestone **E11**. This migrates the FIRST, lowest-risk
+> **Sub-plan of** `docs/planning/REFACTORING_PLAN.md` milestone **E11**. This migrates the FIRST, lowest-risk
 > concern (display) from the untyped `_state` dict to a dataclass, establishing the pattern +
 > the dict-view shim that every later concern (FL → Analysis → Image/Segmentation) reuses.
 
@@ -201,7 +201,7 @@ migrated at the model + serialization level, which is the valuable, low-risk par
 - [ ] **C3 — Verify headless** (compile + scope-check + full suite) **and LAUNCH-VERIFY (Herb):** view
   flip/rotate buttons, the Display-layers panel (opacity/color/thickness), the scale bar, and a
   session save/reload all work live.
-- [ ] **C4 — Commit.** Then update `docs/REFACTORING_PLAN.md` E11 sub-checkbox `DisplayState` → done.
+- [ ] **C4 — Commit.** Then update `docs/planning/REFACTORING_PLAN.md` E11 sub-checkbox `DisplayState` → done.
 
 ---
 
