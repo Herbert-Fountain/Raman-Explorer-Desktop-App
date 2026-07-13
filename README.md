@@ -30,7 +30,7 @@ A full pipeline from raw instrument data to statistics, in one app:
 ## The statistics core
 
 The analysis is intentionally careful, and it's the part most worth reading
-([`group_stats.py`](src/group_stats.py), [`correlation.py`](src/correlation.py) — both pure,
+([`group_stats.py`](src/raman/analysis/group_stats.py), [`correlation.py`](src/raman/analysis/correlation.py) — both pure,
 Qt-free, and unit-tested):
 
 - **Exact permutation p-values** (Phipson–Smyth `(count+1)/(n_perm+1)`), never a normal
@@ -51,7 +51,7 @@ You supply your own data (see *Repository scope* below); the app then runs from 
 python -m venv .venv
 # Windows:  .venv\Scripts\activate      macOS/Linux:  source .venv/bin/activate
 pip install -r requirements.txt
-python src/napari_explorer.py --config configs/config.yaml
+python src/raman/app/napari_explorer.py --config configs/config.yaml
 ```
 
 On Windows you can instead double-click **`Launch Raman Explorer.bat`**. Requires **Python 3.12+**;

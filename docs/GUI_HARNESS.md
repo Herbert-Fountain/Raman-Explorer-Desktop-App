@@ -18,7 +18,7 @@ Boots the real, fully-wired app with a real session and screenshots every mode +
 run:
 
 ```
-python src/gui_capture.py \
+python src/raman/app/gui_capture.py \
   --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip \
   --out out/gui
 ```

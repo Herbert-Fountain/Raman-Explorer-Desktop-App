@@ -29,13 +29,14 @@ import numpy as np
 import pandas as pd
 import yaml
 
+if __package__ in (None, ""):   # run as a script (`python src/raman/imaging/cells.py`), not `python -m`
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # -> src/ (contains raman/)
 from raman.core import app_config
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-sys.path.insert(0, str(Path(__file__).parent))
 from raman.imaging.registration import Similarity
 from raman.imaging.segmentation import (
     segment_dapi_markers, segment_bf_mask, validate_bf_mask, watershed_cells,

@@ -32,7 +32,8 @@ import yaml
 from skimage.io import imread
 
 import os
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __package__ in (None, ""):   # run as a script (`python src/raman/targeting/targeted_acquisition.py`), not `python -m`
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # -> src/ (contains raman/)
 from raman.imaging.cut_out_roi import detect_cut_out_roi
 from raman.imaging.landmark_fit import fit_pixel_to_stage
 from raman.targeting.targeting import build_target_list

@@ -17,11 +17,19 @@ controllers (explore_window.py / results_window.py / targeting_window.py); a ses
 saved/restored as a single .zip.
 
 CLI:
-    python src/napari_explorer.py --config configs/config.yaml
+    python src/raman/app/napari_explorer.py --config configs/config.yaml
+    (or, equivalently: PYTHONPATH=src python -m raman.app.napari_explorer --config configs/config.yaml)
 """
 from __future__ import annotations
 
 import os as _os
+
+# Run-as-script bootstrap: when executed directly (`python src/raman/app/napari_explorer.py`) rather than via
+# `python -m raman.app.napari_explorer`, put src/ (the dir that contains the `raman` package) on sys.path so
+# the `from raman...` imports below resolve. No-op when imported as a package module.
+if __package__ in (None, ""):
+    import sys as _sys
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))  # -> src/
 
 # Disable numba's colorama-based error-message highlighting BEFORE numba is ever
 # imported (numba/core/errors.py reads this env var at import time). Without it, numba
@@ -46,7 +54,7 @@ import time as _time
 _T_START = _time.perf_counter()
 # Startup timing diagnostics are OFF by default (quiet logs). To re-profile the
 # startup phases, set the env var RAMAN_STARTUP_TIMING=1 before launching, e.g.
-#   set RAMAN_STARTUP_TIMING=1 && python src\napari_explorer.py --config ...
+#   set RAMAN_STARTUP_TIMING=1 && python src\raman\app\napari_explorer.py --config ...
 # and the [timing] lines reappear in app_log.txt. See project memory / docs.
 _TIMING_ON = bool(_os.environ.get("RAMAN_STARTUP_TIMING"))
 
@@ -92,7 +100,6 @@ _force_utf8_stdio()
 import numpy as np
 from raman.core import app_config
 
-sys.path.insert(0, str(Path(__file__).parent))
 from raman.imaging.register_landmarks import resolve_paths
 
 _t_mark("top-level imports complete (numpy + local modules + heavy deps)")

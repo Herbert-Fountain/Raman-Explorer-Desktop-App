@@ -39,6 +39,8 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
+if __package__ in (None, ""):   # run as a script (`python src/raman/imaging/register_landmarks.py`), not `python -m`
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # -> src/ (contains raman/)
 from raman.core import app_config
 from PIL import Image
 
@@ -46,7 +48,6 @@ import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button
 
-sys.path.insert(0, str(Path(__file__).parent))
 from raman.session.raman_io import load_interim
 from raman.session.bands import band_image
 from raman.imaging.registration import (

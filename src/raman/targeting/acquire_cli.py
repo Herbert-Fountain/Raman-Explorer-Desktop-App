@@ -11,7 +11,8 @@ import time
 from dataclasses import dataclass
 
 import sys, os
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __package__ in (None, ""):   # run as a script (`python src/raman/targeting/acquire_cli.py`), not `python -m`
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # -> src/ (contains raman/)
 from raman.imaging.focus_surface import make_focus_grid, fit_focus_surface
 
 
