@@ -13,7 +13,12 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1106        # 1122→1106 (B2.3: moved the _apply_selection_to_scatter nested closure — captured only
+MAX_FN_LINES = 1091        # 1106→1091 (B2.4: deleted the dead `_wrap_analysis_panel` nested def from main() — a
+                           #   generic layout wrapper with 0 call sites anywhere in the repo (a local closure, so
+                           #   not importable/injectable; orphaned after the E13 panel-builder extraction). main()
+                           #   1106→1091, still the worst fn. Deletion (not a move) — the fast suite + dangling-
+                           #   globals guard prove nothing referenced it).
+                           # 1122→1106 (B2.3: moved the _apply_selection_to_scatter nested closure — captured only
                            #   pg=pyqtgraph — to src/scatter_selection.py; main() 1122→1106, still the worst fn.
                            #   First nested-def→module extraction; injected by reference so the 2 injection sites
                            #   are byte-unchanged).

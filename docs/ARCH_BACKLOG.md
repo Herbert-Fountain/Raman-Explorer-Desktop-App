@@ -164,7 +164,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         nucleus-SEGMENTATION controls, whose locals (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections
         → promote-outputs-to-self PREP that DEVIATES from verbatim → MUST golden. Use the analyzer (0-forward =
         clean/defer-golden; forward-used = coupled/prep+golden), NOT the section name, to classify each.
-- [ ] B2 — `napari_explorer.main()` (1141→1106 after B2.3) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
+- [ ] B2 — `napari_explorer.main()` (1141→1091 after B2.4) decomposition. **ACTIVE FOCUS as of RETRO(3) — the
       open()-vs-B2 pivot resolved here: open() is well-decomposed (959, −41%, plot-item region done) and no longer
       moves the MAX_FN_LINES ceiling; main() IS the ceiling (now 1125) → highest-value target.** main() is a
       module-level, CLOSURE-HEAVY function: 145 top-level stmts, 30+ nested defs that capture main() locals, + 2
@@ -203,15 +203,24 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         delegators. Naive per-def module extraction would fight that architecture (needs functools.partial at
         injection sites, or breaks contracts). So the CLEANLY module-movable ones are ONLY the closures whose free
         vars are ALL importable modules / builtins (0 main()-state captures) — same shape as B2.3.
-  - [ ] B2.4+ — remaining CLEAN (0-main-state-capture) nested-def candidates (re-run `main_nested_defs.py`):
-        `_wrap_analysis_panel` (14 L; free vars QVBoxLayout/QWidget/Qt — all Qt classes → module imports them);
-        `_build_help_widget` (3 L; 0 free vars → trivial, but part of the `_build_*_widget` E13 wrapper group —
-        consider moving the group together). After those, the BIG remaining main() body (mode-switch closures
-        `_switch_to_*`, `_precompute_embeddings` 58 L, `_populate_results_panel` 31 L, the registries/ops dicts)
-        needs a **MainController/AppController redesign** (hold the shared glue state + these closures as methods,
-        like ExploreWindow/TargetingWindow) — that is a BIGGER architectural change, NOT a mechanical verbatim
-        move → route to a CRITIQUE or to "Awaiting human" when the clean candidates are exhausted. Do NOT
-        force-extract injected/state-capturing closures into module functions.
+  - [x] B2.4 — DELETED the dead `_wrap_analysis_panel` nested def (a 14 L generic "stack widgets vertically"
+        layout wrapper). Planned as an extraction, but a whole-repo search found **0 call sites** — it is a local
+        closure (not importable/injectable) with no dynamic refs, orphaned after the E13 panel-builder extraction
+        (the panel modules do their own layout). Deleting dead code beats moving it: main() 1106→1091, and it's
+        reversible + squarely on-goal. Fast suite 1027 passed proves nothing referenced it. Not a HUMAN-GATE
+        (dead code, not user data). MAX_FN_LINES ratcheted 1106→1091.
+  - **B2 CLEAN PHASE NEARLY EXHAUSTED.** The only clean 0-capture candidate left is `_build_help_widget` (3 L,
+        0 free vars — but part of the `_build_*_widget` E13 wrapper group; extracting one in isolation is marginal
+        and odd). Everything else in main() is the injection glue / state-capturing closures → the **MainController
+        redesign** (a bigger architectural change → CRITIQUE / Awaiting-human, NOT a mechanical increment).
+  - [ ] B2.5 (NEXT = CRITIQUE, not an increment) — the B2 module-extraction batch (B2.1–B2.4: 3 new modules
+        `drop_widget.py` / `embed_signals.py` / `scatter_selection.py` + the dead-code delete, all rewiring
+        napari_explorer.py's imports) is a NEW pattern that has had NO adversarial review (the cadence counter
+        never fired — relocations aren't "substantive"). Manually elevate: run a **developer-lens CRITIQUE
+        workflow** over `229028b^..HEAD`-ish (the B2 commits) to verify the 3 new modules + import wiring + the
+        dead-code deletion are correct, BEFORE the MainController decision. Then the loop pivots: remaining
+        non-gated CLEAN work is Track C1 (extend session_zarr — standalone) and Track D1/D2/D3 (config validation /
+        broad-except logging / effect sizes); the MainController redesign + A5/A6/C2/D4/E1-E4 all need Herb.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
       constructor-injected collaborators (a bigger design — likely a CRITIQUE output, may be 🔒).
 
@@ -249,6 +258,15 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B2.4` — DELETED the dead `_wrap_analysis_panel` nested def from main() (a 14 L generic vertical-
+  stack layout wrapper). Planned as an extraction (B2.4 clean candidate), but a whole-repo grep found ZERO call
+  sites — it's a local closure (not importable, never injected, no dynamic refs → provably unreachable), orphaned
+  after the E13 panel-builder extraction. Deleted rather than moved (moving dead code is pointless; deletion is
+  reversible + on-goal). main() 1106→1091; MAX_FN_LINES 1106→1091. Fast suite 1027 passed / 11 skipped — the
+  green suite + dangling-globals guard prove nothing referenced it. Golden DEFERRED (a never-called function has
+  no rendered behaviour; iters_since_golden=3). NOT a HUMAN-GATE (dead code ≠ user data). **B2's clean mechanical
+  phase is now nearly exhausted — NEXT should be a developer-lens CRITIQUE of the B2 batch (B2.1–B2.4), then a
+  pivot to Track C1 / D1-D3; the MainController redesign needs Herb.**
 - `[INCREMENT] B2.3` — moved `_apply_selection_to_scatter` (17 L nested closure — cyan-highlights selected cells
   on the live embedding scatters) from napari_explorer.main() to new `src/scatter_selection.py`; imported back as
   `_apply_selection_to_scatter` so the 2 by-reference injection sites (build_clustering_widget + ResultsWindow)

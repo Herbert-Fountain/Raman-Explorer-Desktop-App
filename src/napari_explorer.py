@@ -649,21 +649,6 @@ def main():
 
     # ----- Clustering overlay (HDBSCAN / K-means on any embedding) -------
 
-    def _wrap_analysis_panel(scatter, metric=None, controls_layout=None):
-        """Stack a square scatter + optional metric widget + optional
-        controls layout vertically, centered horizontally."""
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(8)
-        layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
-        if metric is not None:
-            layout.addWidget(metric)
-        if controls_layout is not None:
-            layout.addLayout(controls_layout)
-        layout.addStretch(1)
-        return container
-
     # ----- Per-method builders --------------------------------------------
 
     _cluster_palette = [
