@@ -13,7 +13,8 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1091        # 1106→1091 (B2.4: deleted the dead `_wrap_analysis_panel` nested def from main() — a
+MAX_FN_LINES = 1007        # 1091→1007 (extracted _safe_switch_mode/_square_menu_corners/_full_repaint out of
+                           #   main() to module scope). Earlier: 1106→1091 (B2.4: deleted the dead `_wrap_analysis_panel` nested def from main() — a
                            #   generic layout wrapper with 0 call sites anywhere in the repo (a local closure, so
                            #   not importable/injectable; orphaned after the E13 panel-builder extraction). main()
                            #   1106→1091, still the worst fn. Deletion (not a move) — the fast suite + dangling-

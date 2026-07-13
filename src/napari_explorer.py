@@ -225,6 +225,66 @@ def _prewarm_analysis_imports():
         _logger.debug("sklearn analysis import pre-warm", exc_info=True)
 
 
+def _safe_switch_mode(mode_router, mode_name):
+    """Switch the central full-window mode via the router, surfacing any Qt exception to the log
+    instead of a silent click-into-the-void. Wired to the menubar mode actions."""
+    import traceback as _tb
+    _logger.debug("[%s] action triggered — switching to panel…", mode_name)
+    try:
+        mode_router.switch(mode_name)
+        _logger.debug("[%s] switch call returned.", mode_name)
+    except Exception as _exc:
+        _logger.error("[%s] ERROR: %s", mode_name, _exc)
+        _tb.print_exc()
+
+
+def _square_menu_corners(file_menu):
+    """Ask Windows 11's DWM compositor not to round this popup menu's corners — a stylesheet can't
+    override the OS compositor. Best-effort + Windows-only; harmless elsewhere."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        _hwnd = int(file_menu.winId())
+        _DWMWA_WINDOW_CORNER_PREFERENCE = 33
+        _DWMWCP_DONOTROUND = 1
+        _val = ctypes.c_int(_DWMWCP_DONOTROUND)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(_hwnd),
+            ctypes.c_uint(_DWMWA_WINDOW_CORNER_PREFERENCE),
+            ctypes.byref(_val), ctypes.sizeof(_val),
+        )
+    except Exception:
+        _logger.debug("file menu square-corner styling", exc_info=True)
+
+
+def _full_repaint(viewer):
+    """Force a full SYNCHRONOUS re-render over any stale backing store (after the monitor slept, the
+    session locked, the window moved monitors, or a minimize/alt-tab return — which can leave
+    doubled/ghosted panels). Toggling updates-enabled marks the whole tree dirty so it truly
+    re-renders, then repaints the window, central widget, every scroll/graphics viewport, and the
+    vispy canvas (pyqtgraph is useOpenGL=False, so each viewport keeps its own raster backing)."""
+    from qtpy.QtWidgets import QAbstractScrollArea as _RScroll
+    try:
+        _qtw = viewer.window._qt_window
+        _qtw.setUpdatesEnabled(False); _qtw.setUpdatesEnabled(True)
+        _qtw.repaint()
+        cw = _qtw.centralWidget()
+        if cw is not None:
+            cw.setUpdatesEnabled(False); cw.setUpdatesEnabled(True)
+            cw.repaint()
+        for _sa in _qtw.findChildren(_RScroll):
+            try:
+                _sa.viewport().repaint()
+            except Exception:
+                _logger.debug("repainting a scroll-area viewport failed", exc_info=True)
+        try:
+            viewer.window.qt_viewer.canvas.native.update()
+        except Exception:
+            _logger.debug("updating the vispy canvas failed", exc_info=True)
+    except Exception:
+        _logger.debug("full window repaint pass failed", exc_info=True)
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -407,36 +467,8 @@ def main():
         _repaint_timer2 = _RTimer(); _repaint_timer2.setSingleShot(True)
         _repaint_timer2.setInterval(300)
 
-        def _full_repaint():
-            # Force a full, SYNCHRONOUS re-render over any stale backing store left after
-            # the monitor slept, the session locked, the window moved between monitors, or
-            # a minimize / alt-tab return — which can leave DOUBLED / GHOSTED panels. A
-            # plain repaint() can just blit the stale buffer, so toggle updates-enabled
-            # first (marks the whole widget tree dirty → truly re-rendered), THEN repaint
-            # the window, the central widget, every scroll/graphics viewport, and the
-            # vispy canvas. (pyqtgraph is useOpenGL=False → each viewport keeps its own
-            # raster backing store, so the viewports are repainted explicitly.)
-            try:
-                _qtw = viewer.window._qt_window
-                _qtw.setUpdatesEnabled(False); _qtw.setUpdatesEnabled(True)
-                _qtw.repaint()
-                cw = _qtw.centralWidget()
-                if cw is not None:
-                    cw.setUpdatesEnabled(False); cw.setUpdatesEnabled(True)
-                    cw.repaint()
-                for _sa in _qtw.findChildren(_RScroll):
-                    try:
-                        _sa.viewport().repaint()
-                    except Exception:
-                        _logger.debug("repainting a scroll-area viewport failed", exc_info=True)
-                try:
-                    viewer.window.qt_viewer.canvas.native.update()
-                except Exception:
-                    _logger.debug("updating the vispy canvas failed", exc_info=True)
-            except Exception:
-                _logger.debug("full window repaint pass failed", exc_info=True)
-        _repaint_timer.timeout.connect(_full_repaint)
-        _repaint_timer2.timeout.connect(_full_repaint)
+        _repaint_timer.timeout.connect(lambda: _full_repaint(viewer))
+        _repaint_timer2.timeout.connect(lambda: _full_repaint(viewer))
 
         def _kick_repaint():
             try:
@@ -495,7 +527,7 @@ def main():
                 from qtpy.QtWidgets import QShortcut      # older bindings
             _refresh_shortcut = QShortcut(QKeySequence("F5"),
                                           viewer.window._qt_window)
-            _refresh_shortcut.activated.connect(_full_repaint)
+            _refresh_shortcut.activated.connect(lambda: _full_repaint(viewer))
         except Exception:
             _logger.debug("f5 full-repaint shortcut not installed", exc_info=True)
     except Exception as _exc:
@@ -854,29 +886,10 @@ def main():
             "QMenu::item { padding: 6px 28px; }"
         )
 
-        def _square_menu_corners():
-            # On Windows 11 the rounded corners come from the OS compositor
-            # (DWM), which a stylesheet can't override — ask DWM not to round
-            # this popup. Best-effort + Windows-only; harmless elsewhere.
-            try:
-                import ctypes
-                from ctypes import wintypes
-                _hwnd = int(_file_menu.winId())
-                _DWMWA_WINDOW_CORNER_PREFERENCE = 33
-                _DWMWCP_DONOTROUND = 1
-                _val = ctypes.c_int(_DWMWCP_DONOTROUND)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    wintypes.HWND(_hwnd),
-                    ctypes.c_uint(_DWMWA_WINDOW_CORNER_PREFERENCE),
-                    ctypes.byref(_val), ctypes.sizeof(_val),
-                )
-            except Exception:
-                _logger.debug("file menu square-corner styling", exc_info=True)
-
         def _prune_file_menu():
             for _act in _file_menu.actions():
                 _act.setVisible(_act in _session_acts)
-            _square_menu_corners()
+            _square_menu_corners(_file_menu)
 
         _prune_file_menu()
         try:
@@ -1118,20 +1131,6 @@ def main():
                         _ro_rs()          # reveal the BF now the panel is ready
             QTimer.singleShot(0, _populate_then_reveal)
 
-    def _safe_open_results():
-        import traceback as _tb
-        _logger.debug("[Results] action triggered — switching to panel…")
-        try:
-            _mode_router.switch("Results")
-            _logger.debug("[Results] switch call returned.")
-        except Exception as _exc:
-            _logger.error(f"[Results] ERROR: {_exc}")
-            _tb.print_exc()
-
-    # Help is a full-window MODE (see _help_action / _switch_to_help defined up
-    # top with the other modes). We hide napari's built-in Help dropdown — its
-    # entries are napari/developer features, not help for this app — and put our
-    # Help mode action where napari's Help menu was.
     _napari_help_action = None
     for _act in _menubar.actions():
         if _act.menu() and _act.text().replace("&", "").strip().lower() == "help":
@@ -1147,31 +1146,9 @@ def main():
     # Top-level "Targeting Setup" menubar action. Wrap in try/except so any
     # silent Qt exception surfaces to the console instead of clicking-into-the-
     # void with no feedback.
-    def _safe_open_targeting_setup():
-        import traceback as _tb
-        _logger.debug("[Targeting Setup] action triggered — switching to panel…")
-        try:
-            _mode_router.switch("Targeting Setup")
-            _logger.debug("[Targeting Setup] switch call returned.")
-        except Exception as _exc:
-            _logger.error(f"[Targeting Setup] ERROR: {_exc}")
-            _tb.print_exc()
-
-    def _safe_open_explore():
-        import traceback as _tb
-        _logger.debug("[Explore] action triggered — switching to panel…")
-        try:
-            _mode_router.switch("Explore")
-            _logger.debug("[Explore] switch call returned.")
-        except Exception as _exc:
-            _logger.error(f"[Explore] ERROR: {_exc}")
-            _tb.print_exc()
-
-    # Actions were created up top (so the active-mode styler can reference them);
-    # wire their triggers here now that the switch fns exist.
-    _targeting_setup_action.triggered.connect(_safe_open_targeting_setup)
-    _explore_action.triggered.connect(_safe_open_explore)
-    _results_action.triggered.connect(_safe_open_results)  # Results mode (after Explore)
+    _targeting_setup_action.triggered.connect(lambda: _safe_switch_mode(_mode_router, "Targeting Setup"))
+    _explore_action.triggered.connect(lambda: _safe_switch_mode(_mode_router, "Explore"))
+    _results_action.triggered.connect(lambda: _safe_switch_mode(_mode_router, "Results"))  # Results mode (after Explore)
 
     # E14: centralized mode dispatch (src/app_shell.py). Each mode's enter is the verbatim _switch_to_*
     # closure above; the router just looks it up, calls it, and records the current mode (the seam E15's
