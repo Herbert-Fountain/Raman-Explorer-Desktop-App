@@ -1173,32 +1173,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Patch drop handler now that the loaders are defined
         central._on_drop = self._load_bf_async
 
-        # ---- Whole-slide level-of-detail (full-res zoom for stitched mosaics) -
-        from qtpy.QtCore import QTimer as _QTimer_lod, QRectF as _QRectF_lod
-        _lod_timer = _QTimer_lod()
-        _lod_timer.setSingleShot(True)
-        _lod_timer.setInterval(80)     # detail resolves sooner after you stop panning
-
-        _lod_timer.timeout.connect(self._lod_update)
-        plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
-
-        # E15: canvas click dispatch. Each click MODE is a small handler closure (verbatim bodies over
-        # the coupled targeting state); CanvasClickDispatcher routes a click to the highest-priority
-        # active one (edit modes > polygons > exclude/blank/band > landmark). See canvas_click.py.
-        import canvas_click as _cc
-
-        _click_dispatcher = (_cc.CanvasClickDispatcher()
-                             .register("cell_edit", lambda: _state.get("cell_edit_mode"), self._click_cell_edit)
-                             .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), self._click_nucleus_edit)
-                             .register("region_poly", lambda: _state.get("region_poly_mode"), self._click_region_poly)
-                             .register("include_poly", lambda: _state.get("include_poly_mode"), self._click_include_poly)
-                             .register("exclude", lambda: _state.get("exclude_mode"), self._click_exclude)
-                             .register("blank", lambda: _state.get("blank_pick_mode"), self._click_blank)
-                             .register("band", lambda: _state.get("band_click_mode"), self._click_band)
-                             .set_default(self._click_landmark))
-        self._click_dispatcher = _click_dispatcher   # Phase-B: read by the converted _on_plot_mouse_clicked
-
-        plot.scene().sigMouseClicked.connect(self._on_plot_mouse_clicked)
+        self._wire_lod_and_click_dispatch(_state, plot)
 
         # ---- Button wiring --------------------------------------------------
         btn_open_bf.clicked.connect(self._on_open_bf)
@@ -1411,6 +1386,37 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+    def _wire_lod_and_click_dispatch(self, _state, plot):
+        """Wire the whole-slide level-of-detail refresh timer + the canvas-click dispatcher (routes each
+        click to the highest-priority active mode). Extracted VERBATIM from open() (Track B / B1.6); _state
+        and plot threaded as same-named params; the block's own in-block imports (QTimer/QRectF/canvas_click) move with it."""
+        # ---- Whole-slide level-of-detail (full-res zoom for stitched mosaics) -
+        from qtpy.QtCore import QTimer as _QTimer_lod, QRectF as _QRectF_lod
+        _lod_timer = _QTimer_lod()
+        _lod_timer.setSingleShot(True)
+        _lod_timer.setInterval(80)     # detail resolves sooner after you stop panning
+
+        _lod_timer.timeout.connect(self._lod_update)
+        plot.getViewBox().sigRangeChanged.connect(lambda *a: _lod_timer.start())
+
+        # E15: canvas click dispatch. Each click MODE is a small handler closure (verbatim bodies over
+        # the coupled targeting state); CanvasClickDispatcher routes a click to the highest-priority
+        # active one (edit modes > polygons > exclude/blank/band > landmark). See canvas_click.py.
+        import canvas_click as _cc
+
+        _click_dispatcher = (_cc.CanvasClickDispatcher()
+                             .register("cell_edit", lambda: _state.get("cell_edit_mode"), self._click_cell_edit)
+                             .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), self._click_nucleus_edit)
+                             .register("region_poly", lambda: _state.get("region_poly_mode"), self._click_region_poly)
+                             .register("include_poly", lambda: _state.get("include_poly_mode"), self._click_include_poly)
+                             .register("exclude", lambda: _state.get("exclude_mode"), self._click_exclude)
+                             .register("blank", lambda: _state.get("blank_pick_mode"), self._click_blank)
+                             .register("band", lambda: _state.get("band_click_mode"), self._click_band)
+                             .set_default(self._click_landmark))
+        self._click_dispatcher = _click_dispatcher   # Phase-B: read by the converted _on_plot_mouse_clicked
+
+        plot.scene().sigMouseClicked.connect(self._on_plot_mouse_clicked)
 
     def _build_fit_accuracy_section(self, cfg, cov_layout):
         """Build the Section-3 fit-accuracy controls (residual label, error-circle toggle) and invoke the

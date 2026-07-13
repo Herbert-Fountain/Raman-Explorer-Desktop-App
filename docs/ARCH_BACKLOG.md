@@ -74,8 +74,8 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1254; main() 1143 is the next
-      ceiling once open drops below it, ~111 L / ~2 sections away). Closures are already
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1229; main() 1143 is the next
+      ceiling once open drops below it, ~86 L away). Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -91,8 +91,10 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         (_SIDE_PANEL_W + cov_layout/cov_scroll/left_scroll/splitter/viewer_widget); in-method Qt imports. Deferred.
   - [x] B1.5 — `_build_fit_accuracy_section` (Section-3 fit-accuracy + laser-spot sub-call, ~28 L). Params
         cfg/cov_layout; in-method QtWidgets imports. Golden deferred.
-  - [ ] B1.6+ — remaining 0-forward-local sections (whole-slide LOD ~26 L, session save/load ~21 L, dynamic
-        dot-sizing ~13 L) — verbatim pattern, golden deferrable. **RETRO(2): the COUPLED sections (Scale bar,
+  - [x] B1.6 — `_wire_lod_and_click_dispatch` (whole-slide LOD timer + canvas-click dispatcher, ~25 L).
+        Params _state/plot; in-block imports (QTimer/QRectF/canvas_click) move with it. Golden deferred.
+  - [ ] B1.7+ — remaining small clean sections (session save/load ~21 L [5 params], dynamic dot-sizing ~13 L
+        [1 param]). Then Scale bar (~106 L, 15 input params — clean/0-forward but many params → GOLDEN it). **RETRO(2): the COUPLED sections (Scale bar,
         Section 4, full-mosaic-seg, nucleus-seg) need a promote-outputs-to-self PREP step first, which DEVIATES
         from the pure verbatim move — those extractions MUST run the golden, not defer.** Also: once open() drops
         below main() (1143, ~2-3 clean sections out) the metric ceiling ratchets to main(), so re-decide then
@@ -139,6 +141,11 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.6` — extracted `_wire_lod_and_click_dispatch` VERBATIM from open() (whole-slide LOD refresh
+  timer + canvas-click dispatcher; ~25 L). 2 params (_state, plot); the block's in-block imports (QTimer/QRectF/
+  canvas_click) move with it; `_QRectF_lod` confirmed a dead import (safe to move). body-identity ASSERTED
+  byte-identical. open() 1254→1229; MAX_FN_LINES 1254→1229. Fast suite 1027 passed / 11 skipped. Golden
+  deferred (proven verbatim pattern; iters_since_golden=5).
 - `[RETRO]` (after 8 increments: A4c/A4d + B1.1–B1.5) — Loop efficient + correct; no re-granulation, no CONFIG
   change. **Increment size** good (free-var "largest 0-forward-local section" heuristic → 28–116 L cohesive
   extractions). **Golden ratio** 1/8 (B1.1 validated the pattern; B1.2–B1.5 deferred — efficiency design

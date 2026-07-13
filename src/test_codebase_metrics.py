@@ -13,7 +13,9 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1254        # 1282→1254 (B1.5: extracted _build_fit_accuracy_section from open(); open() 1282→
+MAX_FN_LINES = 1229        # 1254→1229 (B1.6: extracted _wire_lod_and_click_dispatch from open(); open() 1254→
+                           #   1229, still #1; main() 1143 is ~86 L away from becoming the ceiling).
+                           # 1282→1254 (B1.5: extracted _build_fit_accuracy_section from open(); open() 1282→
                            #   1254, still #1; main() 1143 is ~111 L / ~2 sections away from the ceiling).
                            # 1365→1282 (B1.4: extracted _build_focal_z_banding from open(); open() 1365→1282,
                            #   still #1; main() 1143 is ~2 sections away from becoming the ceiling).
