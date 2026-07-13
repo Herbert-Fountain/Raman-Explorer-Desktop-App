@@ -1,9 +1,14 @@
-"""Async tests for qt_worker.run_in_thread (roadmap E9) — real thread + queued-signal delivery.
+"""Async tests for qt_worker (roadmap E9 / Task unification) — real thread + queued-signal delivery.
 
 Runs headless (conftest sets QT_QPA_PLATFORM=offscreen); a QApplication + event-loop pump is enough,
 no window. Verifies fn() runs on a worker thread and its result/exception is delivered to on_done on the
 MAIN thread (so on_done may touch widgets/state).
+
+The bottom half exercises the ``run_task`` / ``Task`` primitive the whole app schedules background work
+through: synchronous test mode, the keep-alive registry (no GC-dropped-callback footgun), group
+auto-cancel of a superseded run, main-thread progress/error marshaling, and the ``busy`` convention.
 """
+import os
 import threading
 
 import pytest
@@ -19,6 +24,23 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture
+def _sync_off():
+    """Force ASYNC mode for a test regardless of the conftest default, restoring after."""
+    prev = qt_worker.is_synchronous()
+    qt_worker.set_synchronous(False)
+    yield
+    qt_worker.set_synchronous(prev)
+
+
+@pytest.fixture
+def _sync_on():
+    prev = qt_worker.is_synchronous()
+    qt_worker.set_synchronous(True)
+    yield
+    qt_worker.set_synchronous(prev)
+
+
 def _wait_for(pred, timeout_ms=3000):
     waited = 0
     while not pred() and waited < timeout_ms:
@@ -27,14 +49,16 @@ def _wait_for(pred, timeout_ms=3000):
     return pred()
 
 
-def test_delivers_result_to_callback(_app):
+# ============================ run_in_thread (legacy shim) ============================
+
+def test_delivers_result_to_callback(_app, _sync_off):
     got = []
     _sig = qt_worker.run_in_thread(lambda: 6 * 7, lambda r: got.append(r), name="t-result")
     assert _wait_for(lambda: len(got) == 1)
     assert got == [42]
 
 
-def test_delivers_exception_instead_of_dying(_app):
+def test_delivers_exception_instead_of_dying(_app, _sync_off):
     got = []
 
     def _boom():
@@ -45,7 +69,7 @@ def test_delivers_exception_instead_of_dying(_app):
     assert isinstance(got[0], ValueError) and str(got[0]) == "nope"
 
 
-def test_fn_runs_off_main_thread_but_callback_on_main(_app):
+def test_fn_runs_off_main_thread_but_callback_on_main(_app, _sync_off):
     main_id = threading.get_ident()
     seen = []
     _sig = qt_worker.run_in_thread(
@@ -56,3 +80,220 @@ def test_fn_runs_off_main_thread_but_callback_on_main(_app):
     worker_tid, cb_tid = seen[0]
     assert worker_tid != main_id          # fn() ran on a worker thread
     assert cb_tid == main_id              # on_done was delivered to the main thread (queued)
+
+
+def test_run_in_thread_returns_the_task_as_keepalive(_app, _sync_off):
+    got = []
+    handle = qt_worker.run_in_thread(lambda: 1, lambda r: got.append(r), name="t-keep")
+    # The shim returns *something* the caller stores for keep-alive (a Task or signals object).
+    assert handle is not None
+    assert _wait_for(lambda: got == [1])
+
+
+# ============================ synchronous test mode ============================
+
+def test_sync_mode_runs_fn_inline_and_delivers_result(_app, _sync_on):
+    got = []
+    task = qt_worker.run_task(lambda: 42, on_done=got.append)
+    # Inline: no event-loop pump needed — the callback already ran before run_task returned.
+    assert got == [42]
+    assert task is not None
+
+
+def test_sync_mode_delivers_progress_then_result_in_order(_app, _sync_on):
+    events = []
+
+    def _fn(task):
+        task.report(0.25)
+        task.report(0.75)
+        return "ok"
+
+    qt_worker.run_task(_fn, on_done=lambda r: events.append(("done", r)),
+                       on_progress=lambda f: events.append(("prog", f)))
+    assert events == [("prog", 0.25), ("prog", 0.75), ("done", "ok")]
+
+
+def test_sync_mode_routes_exception_to_on_error(_app, _sync_on):
+    seen = {}
+
+    def _boom():
+        raise RuntimeError("kaboom")
+
+    qt_worker.run_task(_boom,
+                       on_done=lambda r: seen.setdefault("done", r),
+                       on_error=lambda e: seen.setdefault("error", e))
+    assert "done" not in seen
+    assert isinstance(seen.get("error"), RuntimeError) and str(seen["error"]) == "kaboom"
+
+
+def test_env_var_enables_sync_mode(monkeypatch):
+    # RAMAN_SYNC_COMPUTE=1 is how conftest turns sync on; re-importing reads the env fresh.
+    import importlib
+    monkeypatch.setenv("RAMAN_SYNC_COMPUTE", "1")
+    mod = importlib.reload(qt_worker)
+    try:
+        assert mod.is_synchronous() is True
+    finally:
+        # Leave the module in the conftest default (sync ON) regardless of reload/env timing.
+        importlib.reload(qt_worker)
+        qt_worker.set_synchronous(True)
+
+
+# ============================ exception routing (async) ============================
+
+def test_exception_routes_to_on_done_when_no_on_error(_app, _sync_off):
+    # The run_in_thread shim relies on this: with no on_error, a raise is delivered to on_done.
+    got = []
+    qt_worker.run_task(lambda: (_ for _ in ()).throw(ValueError("x")),
+                       on_done=got.append)
+    assert _wait_for(lambda: len(got) == 1)
+    assert isinstance(got[0], ValueError)
+
+
+def test_error_marshaled_to_main_thread(_app, _sync_off):
+    main_id = threading.get_ident()
+    seen = []
+
+    def _boom():
+        raise RuntimeError("boom")
+
+    qt_worker.run_task(_boom, on_error=lambda e: seen.append(threading.get_ident()))
+    assert _wait_for(lambda: len(seen) == 1)
+    assert seen[0] == main_id
+
+
+# ============================ keep-alive registry ============================
+
+def test_keepalive_registry_holds_task_until_terminal(_app, _sync_off):
+    release = threading.Event()
+    got = []
+
+    def _fn():
+        release.wait(2.0)
+        return "done"
+
+    task = qt_worker.run_task(_fn, on_done=got.append, name="t-keepalive")
+    # While the worker is blocked, the registry MUST hold a reference (else the queued
+    # callback silently drops when the only caller reference is GC'd).
+    assert task in qt_worker._LIVE
+    release.set()
+    assert _wait_for(lambda: got == ["done"])
+    # After the terminal callback the task is released.
+    assert task not in qt_worker._LIVE
+
+
+# ============================ progress marshaling ============================
+
+def test_progress_marshaled_to_main_thread(_app, _sync_off):
+    main_id = threading.get_ident()
+    seen = []
+
+    def _fn(task):
+        task.report(threading.get_ident())   # payload = the WORKER thread id
+        return None
+
+    qt_worker.run_task(_fn, on_progress=lambda payload: seen.append((payload, threading.get_ident())))
+    assert _wait_for(lambda: len(seen) == 1)
+    worker_tid, cb_tid = seen[0]
+    assert worker_tid != main_id     # report() was called on the worker thread
+    assert cb_tid == main_id         # on_progress ran on the main thread (queued)
+
+
+# ============================ group auto-cancel ============================
+
+def test_group_cancels_prior_and_suppresses_its_on_done(_app, _sync_off):
+    release_a = threading.Event()
+    a_done, b_done = [], []
+
+    def _fn_a():
+        release_a.wait(2.0)
+        return "A"
+
+    task_a = qt_worker.run_task(_fn_a, on_done=a_done.append, group="grp", name="A")
+    assert task_a in qt_worker._LIVE
+    # Starting B in the same group cancels A.
+    task_b = qt_worker.run_task(lambda: "B", on_done=b_done.append, group="grp", name="B")
+    assert task_a.cancelled is True
+    assert _wait_for(lambda: b_done == ["B"])
+    # Now let the superseded A finish — its on_done MUST be suppressed (no clobber).
+    release_a.set()
+    assert _wait_for(lambda: task_a not in qt_worker._LIVE)
+    assert a_done == [], "a superseded task must not deliver its result"
+    assert b_done == ["B"]
+
+
+def test_group_registry_tracks_only_the_current_task(_app, _sync_off):
+    release = threading.Event()
+    a = qt_worker.run_task(lambda: release.wait(2.0), group="solo", name="a")
+    assert qt_worker._current_group_task("solo") is a
+    b = qt_worker.run_task(lambda: "b", group="solo", name="b")
+    assert qt_worker._current_group_task("solo") is b
+    release.set()
+    assert _wait_for(lambda: b not in qt_worker._LIVE)
+    # After the live task ends the group holds nothing.
+    assert qt_worker._current_group_task("solo") is None
+
+
+# ============================ busy convention ============================
+
+class _FakeWidget:
+    def __init__(self):
+        self.calls = []
+
+    def setEnabled(self, v):
+        self.calls.append(bool(v))
+
+
+class _FakeLabel:
+    def __init__(self):
+        self.text = None
+
+    def setText(self, t):
+        self.text = t
+
+
+def test_busy_disables_widget_shows_status_then_reenables(_app, _sync_on):
+    w = _FakeWidget()
+    lbl = _FakeLabel()
+    qt_worker.run_task(lambda: 1, on_done=lambda r: None,
+                       busy=(w, lbl, "Computing…"))
+    assert w.calls == [False, True]          # disabled on start, re-enabled on terminal
+    assert lbl.text == "Computing…"
+
+
+def test_busy_reenables_widget_on_error(_app, _sync_on):
+    w = _FakeWidget()
+    qt_worker.run_task(lambda: (_ for _ in ()).throw(ValueError("x")),
+                       on_error=lambda e: None, busy=(w, None, None))
+    assert w.calls == [False, True]          # re-enabled even when the compute raised
+
+
+def test_busy_superseded_task_does_not_reenable(_app, _sync_off):
+    # A shared trigger button: a superseded task must NOT re-enable it while its successor runs.
+    w = _FakeWidget()
+    lbl = _FakeLabel()
+    release_a = threading.Event()
+    b_done = []
+
+    task_a = qt_worker.run_task(lambda: release_a.wait(2.0), group="g2",
+                                busy=(w, lbl, "A running…"), name="A")
+    qt_worker.run_task(lambda: "B", on_done=b_done.append, group="g2",
+                       busy=(w, lbl, "B running…"), name="B")
+    assert _wait_for(lambda: b_done == ["B"])
+    # A is cancelled and still blocked; releasing it must not flip the button back on
+    # (B already owns the widget and has re-enabled it).
+    release_a.set()
+    assert _wait_for(lambda: task_a not in qt_worker._LIVE)
+    # Exactly: A disabled(False), B disabled(False) [already off], B re-enabled(True).
+    # A must contribute NO trailing True.
+    assert w.calls[-1] is True
+    assert w.calls.count(True) == 1, "only the live task re-enables the shared widget"
+
+
+def test_busy_context_manager(_app):
+    w = _FakeWidget()
+    lbl = _FakeLabel()
+    with qt_worker.busy(w, lbl, "Working…"):
+        assert w.calls == [False]
+        assert lbl.text == "Working…"
+    assert w.calls == [False, True]

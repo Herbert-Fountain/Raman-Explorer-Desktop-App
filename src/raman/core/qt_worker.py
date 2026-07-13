@@ -1,42 +1,300 @@
-"""qt_worker.py — one thin background-work helper (roadmap E9).
+"""qt_worker.py — the one background-work primitive the whole app schedules through (roadmap E9).
 
-The app repeats the same pattern in ~5 places: define a ``class _XSignals(QObject): done = Signal(object)``,
-connect ``sig.done`` to a main-thread handler with a queued connection, spawn a daemon
-``threading.Thread`` whose target computes a result (or catches the exception) and ``emit``s it. This
-consolidates that into ``run_in_thread``: run ``fn()`` on a daemon thread and deliver its return value —
-or the ``Exception`` it raised — to ``on_done`` on the main thread via a queued Qt signal.
+Every long job — the off-thread stats compute, band-results build, embedding precompute, nucleus
+segmentation, FL/BF decode, session save/restore — runs through ``run_task``: ``fn`` executes on a
+daemon thread and its result (or raised ``Exception``), progress, and errors are delivered back on the
+**main thread** via queued Qt signals, so the callbacks may safely touch widgets/state.
 
-Keep the returned object alive (store it) until ``on_done`` fires: a garbage-collected signals object
-silently drops the callback. ``on_done`` runs on the thread that owns the signals object (the GUI thread
-when called from it), so it may safely touch widgets/state.
+Why a ``Task`` and not just a bare thread:
+
+* **Keep-alive by construction.** A running task registers itself in a module-level live-set and removes
+  itself only after its terminal callback. Callers can no longer cause the classic
+  "GC'd signals object silently drops the queued callback" bug — they don't have to remember to store
+  anything.
+* **Group auto-cancel.** ``group="group-stats"`` makes a new task cancel the previous in-flight task in
+  the same group and *suppress its terminal callback*, so "the user re-ran with new params" drops the
+  stale result without every handler hand-rolling a token/generation guard.
+* **Cancellation.** ``task.cancel()`` sets a cooperative flag ``fn`` can honor via ``task.cancelled``;
+  a cancelled task delivers neither ``on_done`` nor further ``on_progress``.
+* **A busy convention.** ``busy=(button, status_label, "Computing…")`` disables the trigger + shows a
+  status message when the task starts and re-enables it on ANY terminal callback (unless superseded),
+  so responsiveness feedback is uniform and the old "paint before the blocking compute" ``processEvents``
+  pumps are subsumed.
+* **Synchronous test mode.** ``set_synchronous(True)`` (honored via env ``RAMAN_SYNC_COMPUTE=1``, which
+  conftest sets) runs ``fn`` inline and fires the callbacks directly — deterministic tests with no
+  sleeping/racing. OFF in production.
+
+``fn`` may take an optional handle (``fn(task)``) so it can call ``task.report(frac)`` and check
+``task.cancelled``; a zero-arg ``fn()`` is also fine (the common case, which snapshots its inputs in a
+closure). ``fn`` must touch NO Qt and no shared mutable UI state — only pure compute on snapshotted
+locals; display happens in ``on_done`` on the main thread.
+
+``run_in_thread`` remains as a thin shim over ``run_task`` (single ``on_done``, result-or-exception) so
+existing callers and their tests keep working unchanged.
 """
 from __future__ import annotations
 
+import inspect
+import os
 import threading
 
 from qtpy.QtCore import QObject, Signal, Qt
 
+from raman.core.app_logging import get_logger as _get_logger
 
-class _WorkerSignals(QObject):
-    done = Signal(object)          # carries the fn() return value, or the Exception it raised
+_logger = _get_logger("qt_worker")
 
 
-def run_in_thread(fn, on_done, *, name=None):
-    """Run ``fn()`` on a daemon thread; deliver its result (or raised ``Exception``) to ``on_done`` on
-    the main thread via a queued signal. Returns the signals object — KEEP A REFERENCE to it until
-    ``on_done`` fires (a GC'd signals object drops the callback)."""
-    sig = _WorkerSignals()
+# ---- synchronous test mode --------------------------------------------------
+def _env_truthy(val):
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
+_SYNC = _env_truthy(os.environ.get("RAMAN_SYNC_COMPUTE", ""))
+
+
+def set_synchronous(flag):
+    """Turn synchronous (inline) mode on/off process-wide. conftest turns it ON for deterministic
+    tests; production leaves it OFF. Returns the previous value."""
+    global _SYNC
+    prev = _SYNC
+    _SYNC = bool(flag)
+    return prev
+
+
+def is_synchronous():
+    return _SYNC
+
+
+# ---- keep-alive + group registries -----------------------------------------
+# _LIVE holds every in-flight Task (and thus its signals QObject) until its terminal callback fires, so
+# a task can never be collected mid-run. _GROUPS maps a group key -> the current Task in that group, used
+# to auto-cancel a superseded run. All mutations happen on the main thread (run_task is called there and
+# the terminal handler is delivered there via a queued connection); the locks are cheap belt-and-braces.
+_LIVE = set()
+_LIVE_LOCK = threading.Lock()
+_GROUPS = {}
+_GROUPS_LOCK = threading.Lock()
+
+
+def _current_group_task(group):
+    with _GROUPS_LOCK:
+        return _GROUPS.get(group)
+
+
+# ---- busy convention --------------------------------------------------------
+class _Busy:
+    """Disable a trigger widget + optionally show a status message while a task runs; re-enable on the
+    terminal callback. Also usable as a plain context manager: ``with busy(btn, lbl, "Working…"):``."""
+
+    def __init__(self, widget=None, status_label=None, message=None):
+        self.widget = widget
+        self.status_label = status_label
+        self.message = message
+
+    def start(self):
+        if self.widget is not None:
+            try:
+                self.widget.setEnabled(False)
+            except Exception:
+                _logger.debug("busy.start: widget.setEnabled(False) failed", exc_info=True)
+        if self.status_label is not None and self.message is not None:
+            try:
+                self.status_label.setText(self.message)
+            except Exception:
+                _logger.debug("busy.start: status_label.setText failed", exc_info=True)
+
+    def finish(self):
+        if self.widget is not None:
+            try:
+                self.widget.setEnabled(True)
+            except Exception:
+                _logger.debug("busy.finish: widget.setEnabled(True) failed", exc_info=True)
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.finish()
+        return False
+
+
+def busy(widget=None, status_label=None, message=None):
+    return _Busy(widget, status_label, message)
+
+
+def _coerce_busy(spec):
+    if spec is None or isinstance(spec, _Busy):
+        return spec
+    if isinstance(spec, (tuple, list)):
+        return _Busy(*spec)
+    return spec   # duck-typed: anything with start()/finish()
+
+
+# ---- the Task ---------------------------------------------------------------
+class _TaskSignals(QObject):
+    progress = Signal(object)     # arbitrary payload: a float fraction, a method name, …
+    finished = Signal(object)     # a ("done", result) or ("error", exc) tuple
+
+
+def _call_fn(fn, task):
+    """Call ``fn`` with the Task handle iff it declares a required positional parameter; else zero-arg.
+    (A parameter WITH a default — e.g. ``def _work(my_token=...)`` — is left to its default, never
+    clobbered by the task.)"""
     try:
-        sig.done.connect(on_done, Qt.QueuedConnection)
-    except Exception:
-        sig.done.connect(on_done)
+        sig = inspect.signature(fn)
+        wants = any(
+            p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty
+            for p in sig.parameters.values())
+    except (ValueError, TypeError):
+        wants = False
+    return fn(task) if wants else fn()
+
+
+class Task:
+    """Handle for one background job. Created by ``run_task``; callbacks are delivered on the main
+    thread. ``fn`` reads ``task.cancelled`` and calls ``task.report(value)`` (both thread-safe)."""
+
+    def __init__(self, *, name=None, group=None, owner=None, sync=False):
+        self.name = name
+        self.group = group
+        self.owner = owner
+        self._sync = sync
+        self._cancelled = threading.Event()
+        self._done = False
+        self._on_done = None
+        self._on_error = None
+        self._on_progress = None
+        self._busy = None
+        self._sig = None if sync else _TaskSignals()
+
+    # -- cooperative cancellation --
+    @property
+    def cancelled(self):
+        return self._cancelled.is_set()
+
+    def cancel(self):
+        self._cancelled.set()
+
+    # -- progress (called from the worker thread, or inline in sync mode) --
+    def report(self, value):
+        if self._cancelled.is_set():
+            return
+        if self._sync:
+            self._deliver_progress(value)
+        else:
+            self._sig.progress.emit(value)
+
+    # -- main-thread delivery --
+    def _deliver_progress(self, value):
+        if self._cancelled.is_set():
+            return
+        if self._on_progress is not None:
+            try:
+                self._on_progress(value)
+            except Exception:
+                _logger.debug("task on_progress callback raised", exc_info=True)
+
+    def _emit_terminal(self, kind, value):
+        if self._sync:
+            self._deliver_terminal((kind, value))
+        else:
+            self._sig.finished.emit((kind, value))
+
+    def _deliver_terminal(self, packed):
+        kind, value = packed
+        if self._done:
+            return
+        self._done = True
+        # Drop out of the group registry (only if we're still the current task — a superseding task may
+        # have already claimed the slot).
+        if self.group is not None:
+            with _GROUPS_LOCK:
+                if _GROUPS.get(self.group) is self:
+                    del _GROUPS[self.group]
+        cancelled = self._cancelled.is_set()
+        try:
+            if not cancelled:
+                if self._busy is not None:
+                    try:
+                        self._busy.finish()
+                    except Exception:
+                        _logger.debug("task busy.finish raised", exc_info=True)
+                if kind == "error":
+                    # Route to on_error if given, else to on_done (the legacy run_in_thread contract:
+                    # the exception object is delivered as the result).
+                    if self._on_error is not None:
+                        self._on_error(value)
+                    elif self._on_done is not None:
+                        self._on_done(value)
+                    else:
+                        _logger.debug("task %r raised with no on_error/on_done: %r",
+                                      self.name, value)
+                else:
+                    if self._on_done is not None:
+                        self._on_done(value)
+        finally:
+            with _LIVE_LOCK:
+                _LIVE.discard(self)
+
+
+def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
+             owner=None, name=None, group=None, busy=None):
+    """Run ``fn`` on a daemon thread (or inline in synchronous mode); deliver its result to ``on_done``,
+    a raised ``Exception`` to ``on_error`` (or ``on_done`` if no ``on_error``), and ``task.report(v)``
+    progress to ``on_progress`` — all on the MAIN thread. ``group`` auto-cancels the prior in-flight task
+    in the same group (and suppresses its callbacks). ``busy=(widget, status_label, message)`` gives
+    uniform responsiveness feedback. Returns the ``Task`` (also kept alive by the module registry)."""
+    sync = _SYNC
+    task = Task(name=name, group=group, owner=owner, sync=sync)
+    task._on_done = on_done
+    task._on_error = on_error
+    task._on_progress = on_progress
+    task._busy = _coerce_busy(busy)
+
+    # Group supersession: cancel the prior in-flight task in this group, then claim the slot.
+    if group is not None:
+        with _GROUPS_LOCK:
+            prev = _GROUPS.get(group)
+            if prev is not None:
+                prev.cancel()
+            _GROUPS[group] = task
+
+    # Keep-alive by construction.
+    with _LIVE_LOCK:
+        _LIVE.add(task)
+
+    # Responsiveness feedback (main thread).
+    if task._busy is not None:
+        task._busy.start()
+
+    if not sync:
+        # Deliver progress + terminal on the main thread via queued connections.
+        for _signal, _slot in ((task._sig.progress, task._deliver_progress),
+                               (task._sig.finished, task._deliver_terminal)):
+            try:
+                _signal.connect(_slot, Qt.QueuedConnection)
+            except Exception:
+                _signal.connect(_slot)
 
     def _work():
         try:
-            result = fn()
-        except Exception as exc:      # deliver the exception rather than dying on the worker thread
-            result = exc
-        sig.done.emit(result)
+            result = _call_fn(fn, task)
+        except Exception as exc:      # never die on the worker thread — hand the exception back
+            task._emit_terminal("error", exc)
+            return
+        task._emit_terminal("done", result)
 
-    threading.Thread(target=_work, daemon=True, name=name).start()
-    return sig
+    if sync:
+        _work()                       # inline: callbacks already fired before we return
+    else:
+        threading.Thread(target=_work, daemon=True, name=name).start()
+    return task
+
+
+def run_in_thread(fn, on_done, *, name=None):
+    """Legacy thin shim over ``run_task``: run ``fn()`` on a daemon thread and deliver its result — or the
+    ``Exception`` it raised — to ``on_done`` on the main thread. Returns the ``Task`` (kept alive by the
+    module registry, so storing it is no longer required, though harmless)."""
+    return run_task(fn, on_done=on_done, name=name)

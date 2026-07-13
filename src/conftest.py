@@ -12,6 +12,12 @@ Centralizes the two things every test file otherwise repeats, so new tests don't
    GUI-touching tests run without a display in CI/sandbox. `setdefault` respects an explicit
    override — e.g. run `QT_QPA_PLATFORM=windows QT_OPENGL=software pytest ...` locally to
    actually execute the napari-GL dock tests that otherwise skip.
+
+3. **Synchronous background compute.** `RAMAN_SYNC_COMPUTE=1` makes `qt_worker.run_task` run its
+   `fn` inline and fire callbacks directly (no daemon thread, no queued signal), so any test that
+   triggers a background job is deterministic — no sleeping or racing. `qt_worker` reads this env
+   at import. Tests that specifically exercise the async threaded path (`test_qt_worker`'s async
+   cases, the GUI golden) turn it back OFF locally. Production never sets it.
 """
 import os
 import sys
@@ -21,3 +27,4 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("RAMAN_SYNC_COMPUTE", "1")
