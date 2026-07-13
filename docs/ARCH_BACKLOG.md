@@ -213,7 +213,16 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         0 free vars — but part of the `_build_*_widget` E13 wrapper group; extracting one in isolation is marginal
         and odd). Everything else in main() is the injection glue / state-capturing closures → the **MainController
         redesign** (a bigger architectural change → CRITIQUE / Awaiting-human, NOT a mechanical increment).
-  - [ ] B2.5 (NEXT = CRITIQUE, not an increment) — the B2 module-extraction batch (B2.1–B2.4: 3 new modules
+  - [x] B2.5 (CRITIQUE, done) — ran a 5-verifier developer-lens workflow over the B2 batch (8f772d9..70614bd).
+        VERDICT: SAFE (4/5 dimensions CLEAN: resolution-wiring, module-import-safety/no-cycles, byte-identity +
+        preserved class names/signature, diff-hygiene/line-endings/MAX_FN_LINES-matches). Findings + my
+        re-verification: (1) the B2.4 delete orphaned dead imports — and on AST re-check the WHOLE top-level
+        QtWidgets block was dead EXCEPT `QLabel` (the critique UNDER-reported, wrongly claiming 6 others were used;
+        most were E13-stale, QWidget/QVBoxLayout were B2.4-caused) → FIXED: reduced the import to `QLabel`, fast
+        suite 1027 passed. (2) an "orphaned" section header — LEFT as-is (the "Clustering overlay" header still
+        reasonably labels the clustering region below; removing structure on a taste call isn't worth it). Routed
+        the big remaining main() decomposition (MainController redesign) to **Awaiting human**.
+  - [ ] B2.5-old (superseded) — the B2 module-extraction batch (B2.1–B2.4: 3 new modules
         `drop_widget.py` / `embed_signals.py` / `scatter_selection.py` + the dead-code delete, all rewiring
         napari_explorer.py's imports) is a NEW pattern that has had NO adversarial review (the cadence counter
         never fired — relocations aren't "substantive"). Manually elevate: run a **developer-lens CRITIQUE
@@ -251,13 +260,40 @@ Save/load persistence path • published statistical numbers • data deletion /
 external/outward side effects • hardware-acceptance-dependent driver changes.
 
 ## Awaiting human
-_(empty)_
+- **MainController / AppController redesign (the remaining `napari_explorer.main()` decomposition).** After B2.1–B2.4
+  main() is 1091 L and its clean mechanical runway is spent: what's left is the deliberate E13 GLUE — ~28 nested
+  closures that capture main() state (cfg/root/_explore_source/_results_state/_mode_router/…) and/or are injected
+  by reference as fixed-arg callables into the already-extracted controllers (TargetingWindow/ResultsWindow/
+  build_clustering_widget), plus the registries/ops dicts and the startup/menu wiring. Reducing main() further is
+  NOT a mechanical verbatim move — it needs a design decision: introduce a `MainController`/`AppController` class
+  (or a couple of smaller controllers, e.g. a ModeSwitcher + a ResultsCoordinator) that HOLD the shared glue state
+  as attributes and the closures as methods (the pattern E13 used for Explore/Targeting/Results). This is a real
+  refactor with real risk (it re-homes the app's entry-point state), so it should be **your call**, likely scoped
+  and reviewed like the E13 stages. Proposed next step: a focused design pass (or a Plan-mode session) to choose
+  the controller boundaries, then incremental stage-by-stage extraction with the GUI golden each stage. Until then
+  the loop treats main() as DONE for mechanical purposes and works other tracks (C1 / D1–D3).
 
 ## PROGRESS LOG (newest first)
 Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRITIQUE]`, or `FAILED: <task> —
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[CRITIQUE]` (developer-lens fan-out over the B2 module-extraction batch B2.1–B2.4, `8f772d9..70614bd`; 5
+  verifiers + synthesis) — **VERDICT: SAFE.** 4/5 dimensions fully CLEAN: resolution-wiring (all 3 moved symbols
+  import once, correct local names, every use/injection site resolves, no dangling refs), module-import-safety
+  (the 3 new modules import in a subprocess, no napari_explorer cycle, correct imports, embed_precompute-is-Qt-
+  free claim accurate), byte-identity (all 4 moved bodies identical modulo dedent/rename; `_DropWidget`/
+  `_EmbedPrecomputeSignals` names + `apply_selection_to_scatter(entry, ctx=None)` signature preserved), diff-
+  hygiene (extraction/delete-only, no sibling edits, consistent line endings, MAX_FN_LINES=1091 matches the worst
+  fn). Two LOW findings; I RE-VERIFIED both against the code (didn't trust the workflow): (1) dead imports — the
+  critique flagged QWidget/QVBoxLayout but AST Load-analysis showed the ENTIRE top-level QtWidgets import block is
+  dead EXCEPT `QLabel` (used at napari_explorer.py:1051); the critique UNDER-reported (wrongly said 6 others were
+  used — they were E13-stale). FIXED: reduced `from qtpy.QtWidgets import (…8 names…)` → `import QLabel`; fast
+  suite 1027 passed / 11 skipped. (2) an orphaned "Clustering overlay" section header — LEFT as-is (still labels
+  the clustering region; a taste call not worth removing structure over). Routed the MainController redesign (the
+  big remaining main() decomposition) to **Awaiting human**. Loop now pivots to the remaining non-gated CLEAN work
+  (C1 / D1–D3). ~343k review tokens; 6 agents. **Lesson reinforced: verify critique findings against the code —
+  this one both missed dead imports AND falsely asserted others were live.**
 - `[INCREMENT] B2.4` — DELETED the dead `_wrap_analysis_panel` nested def from main() (a 14 L generic vertical-
   stack layout wrapper). Planned as an extraction (B2.4 clean candidate), but a whole-repo grep found ZERO call
   sites — it's a local closure (not importable, never injected, no dynamic refs → provably unreachable), orphaned

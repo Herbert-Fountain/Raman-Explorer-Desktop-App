@@ -507,10 +507,10 @@ def main():
     import pyqtgraph as pg
     from qtpy.QtCore import Qt, QSize, QTimer, QObject, QEvent
     from qtpy.QtGui import QFont
-    from qtpy.QtWidgets import (
-        QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QDoubleSpinBox,
-        QApplication, QScrollArea, QSpinBox, QCheckBox,
-    )
+    from qtpy.QtWidgets import QLabel   # the only top-level QtWidgets class main() still uses (line ~1051);
+    # the rest of this block went dead — QWidget/QVBoxLayout when B2.4 deleted _wrap_analysis_panel, and
+    # QHBoxLayout/QPushButton/QDoubleSpinBox/QApplication/QScrollArea/QSpinBox/QCheckBox earlier when E13 moved
+    # the panel builders + splash/app setup to their own modules / local aliased imports (verified 0 AST Load-uses).
 
     # White-background theme for both pyqtgraph plots, set BEFORE any plot
     # is created (configs are baked in at widget-create time). Foreground
