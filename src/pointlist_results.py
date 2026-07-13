@@ -13,6 +13,10 @@ from pathlib import Path
 
 import numpy as np
 
+from app_logging import get_logger as _get_logger
+
+_logger = _get_logger("pointlist")
+
 # c{cid}_p{k} anchored at the end; any group prefix (may contain '_') precedes it.
 _CELL_RE = re.compile(r"c(\d+)_p(\d+)$")
 _BLANK_RE = re.compile(r"blank_(\d+)$", re.IGNORECASE)
@@ -155,6 +159,13 @@ def scan_measured_cell_ids(header_line: str) -> set:
         try:
             p = parse_point_name(_point_name_from_label(label))
         except ValueError:
+            # Already narrow: parse_point_name raises ONLY ValueError on a non-point column (the
+            # ever-present X-Axis column, or a malformed label). Skipping it is correct — but a
+            # genuinely malformed CELL column would silently vanish from the measured set, so surface
+            # it at DEBUG (routine per-column skip; the common X-Axis non-match stays off at default
+            # level so it can't spam). Behaviour unchanged: still skipped.
+            _logger.debug("skipping a spectra-export column whose name did not parse to a point: %r",
+                          label, exc_info=True)
             continue
         if p.kind == "cell":
             out.add(int(p.cell_id))
@@ -173,6 +184,11 @@ def point_list_cell_ids(path) -> set:
             try:
                 p = parse_point_name(row[0])
             except ValueError:
+                # Already narrow: only a malformed name reaches here (c{cid}_p{k}/blank_N/cell_N all
+                # parse). Skipping it is intended, but a corrupt point-list row would otherwise drop
+                # silently from the target set — DEBUG-log it (rare; off at default level so no spam).
+                _logger.debug("skipping a point-list row whose name did not parse: %r",
+                              row[0], exc_info=True)
                 continue
             if p.kind == "cell":
                 out.add(int(p.cell_id))
@@ -200,6 +216,12 @@ def remaining_point_list_rows(path, measured_ids):
                 p = parse_point_name(row[0])
                 drop = p.kind == "cell" and int(p.cell_id) in measured
             except ValueError:
+                # Already narrow (parse_point_name's only raise; p.cell_id is already int so the
+                # `in measured` test can't raise). Behaviour unchanged: an unparseable row is KEPT
+                # (drop=False) — it isn't a measured cell. DEBUG-log so a corrupt name that keeps a
+                # row you expected dropped is diagnosable (rare; off at default level so no spam).
+                _logger.debug("keeping a point-list row whose name did not parse "
+                              "(treated as not-a-measured-cell): %r", row[0], exc_info=True)
                 drop = False
             if not drop:
                 yield row

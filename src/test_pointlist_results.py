@@ -1,8 +1,30 @@
+import logging as _logging
 import os
 
 import numpy as np
 import pytest
 import pointlist_results as plr
+
+
+@pytest.fixture
+def raman_logs():
+    """`app_logging` sets propagate=False on the `raman` logger, so caplog can't see it — collect directly."""
+    records = []
+
+    class _Collect(_logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    lg = _logging.getLogger("raman")
+    h = _Collect(level=_logging.DEBUG)
+    lg.addHandler(h)
+    prev = lg.level
+    lg.setLevel(_logging.DEBUG)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(prev)
 
 
 def test_parse_gated_multipoint_name():
@@ -250,6 +272,37 @@ def test_merge_seed_wn_mismatch_raises():
         plr.merge_band_results(
             ["B"], reader=lambda p: ({"c20_p0": np.array([2.0, 2.0])},
                                      np.array([300.0, 400.0])), seed=r1)
+
+
+# ---- parse-skip handlers log at DEBUG without changing behaviour (D2e) -----
+
+def test_scan_measured_cell_ids_skips_and_logs_unparseable_column(raman_logs):
+    # The X-Axis column (always present) and any malformed label fail parse_point_name; they must be
+    # skipped from the measured set (unchanged) AND now be visible at DEBUG for diagnosis.
+    header = ("X-Axis,"
+              "c10_p0--Spectrum--001--Spec.Data 1,"
+              "c20_p1--Spectrum--002--Spec.Data 1,"
+              "totally_bogus--Spectrum--003--Spec.Data 1")
+    assert plr.scan_measured_cell_ids(header) == {10, 20}       # valid cells kept; X-Axis + bogus skipped
+    assert any("did not parse to a point" in m for m in raman_logs)
+    assert any("X-Axis" in m for m in raman_logs)               # the offending name is in the log
+
+
+def test_point_list_cell_ids_skips_and_logs_unparseable_row(tmp_path, raman_logs):
+    p = tmp_path / "pl.csv"
+    p.write_text("c10_p0,1.0,2.0\ntotally_bogus,3.0,4.0\nc20_p1,5.0,6.0\n", encoding="latin-1")
+    assert plr.point_list_cell_ids(str(p)) == {10, 20}          # bogus row skipped (unchanged)
+    assert any("did not parse" in m and "totally_bogus" in m for m in raman_logs)
+
+
+def test_remaining_point_list_rows_keeps_and_logs_unparseable_row(tmp_path, raman_logs):
+    p = tmp_path / "pl.csv"
+    p.write_text("c10_p0,1.0,2.0\ntotally_bogus,3.0,4.0\nc20_p0,5.0,6.0\n", encoding="latin-1")
+    names = [r[0] for r in plr.remaining_point_list_rows(str(p), measured_ids={10})]
+    assert "c10_p0" not in names          # measured cell 10 dropped (unchanged)
+    assert "c20_p0" in names              # unmeasured cell kept
+    assert "totally_bogus" in names       # unparseable row KEPT (drop=False) — unchanged
+    assert any("did not parse" in m and "totally_bogus" in m for m in raman_logs)
 
 
 def test_write_merged_npz_to_bytesio_roundtrips(tmp_path):

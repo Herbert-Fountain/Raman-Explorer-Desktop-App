@@ -277,7 +277,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         load_config(real config) returns a valid dict, so the startup cfg is identical → nothing new to regress
         (iters_since_golden=7). **D1 COMPLETE. Next: D2 (broad-except logging) → D3 (additive effect size), then
         the loop STOPS (only human-gated work remains).**
-- [ ] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
+- [x] D2 — Replace silent broad-`except` swallows in the sampling/provenance layer with
       `_logger.warning(..., exc_info=True)` + narrow the caught type; add a test asserting the log on fallback.
       SPLIT one module per increment:
   - [x] D2a — `cell_sampling.py` (3 blocks). Added a `_get_logger("sampling")` module logger. Block 1
@@ -313,8 +313,19 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         dropped/corrupted → LOGGING-ONLY, not gated. MUTATION-PROVEN the WARNING fires ONLY on the corrupt path
         (matching-sig + non-numeric point → the except), NOT on the routine stale-sig early return or a valid
         blob (both log 0). 1 test via `raman_logs`. Suite green.
-  - [ ] D2e — `pointlist_results.py` (3 blocks). Same discipline (log always, graded; narrow only where
-        provably safe). **Original scan for reference:**
+  - [x] D2e — `pointlist_results.py` (3 blocks: `scan_measured_cell_ids`, `point_list_cell_ids`,
+        `remaining_point_list_rows`). FINDING: all three were ALREADY narrowed to `except ValueError` (the
+        exact type `parse_point_name` raises) — the risky narrowing half of D2 was already done here; only
+        VISIBILITY was missing. They are parse-and-skip guards over export columns / point-list rows: the
+        ever-present X-Axis column and any MALFORMED point name were skipped silently. Added
+        `_get_logger("pointlist")` + a DEBUG log to each (graded down: routine per-column/row skip; the common
+        X-Axis non-match stays off at default level so it can't spam) with the offending name (%r) + exc_info.
+        READ-PATH caution CLEARED: logging-only — the skip BEHAVIOUR (continue / drop=False) is unchanged, so
+        no change to which cells are measured, which rows are kept, or any parsed value/hash → not gated.
+        3 tests via `raman_logs` (first-ever coverage of these 3 fns); MUTATION-PROVEN the DEBUG fires ONLY on
+        the unparseable path (valid-only input logs 0) and behaviour is unchanged. Suite green.
+        **D2 COMPLETE (D2a–D2e, all 5 modules). Only D3 remains non-gated; after it the loop STOPS.**
+      **Original scan for reference:**
       **TARGETS (from the RETRO(4) scan):** `cell_sampling.py` (3 blocks: ~98/165/190), `point_provenance.py`
       (~150/159), `provenance.py` (~41/46), `sample_pts_cache.py` (~123), `pointlist_results.py` (3). SPLIT one
       module per increment (D2a = cell_sampling, etc.). **BEHAVIOUR-PRESERVATION CAVEAT (critical): read each
@@ -358,6 +369,21 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D2e` — logged the 3 parse-skip `except` handlers in `pointlist_results.py`
+  (`scan_measured_cell_ids` / `point_list_cell_ids` / `remaining_point_list_rows`) — the LAST D2 module.
+  FINDING: all three were ALREADY narrowed to `except ValueError` (the exact type `parse_point_name` raises),
+  so D2's risky narrowing half was already done here — only VISIBILITY was missing. They skip non-cell export
+  columns / point-list rows (the ever-present X-Axis column + any MALFORMED point name) silently; a malformed
+  CELL column silently vanishing from the measured set is exactly the review's silent-data-path concern. Added
+  `_get_logger("pointlist")` + a DEBUG log to each (graded down: routine per-column/row skip; X-Axis non-match
+  stays off at default level → no spam) with the offending name (%r) + exc_info=True. READ-PATH caution
+  CLEARED: logging-only — the skip BEHAVIOUR is unchanged (continue / drop=False), so no change to measured
+  ids / kept rows / any parsed value or hash → NOT gated. 3 tests via `raman_logs` (first-ever coverage of
+  these fns); MUTATION-PROVEN the DEBUG fires ONLY on the unparseable path (valid-only input logs 0) and
+  behaviour is unchanged. Full suite 1051 passed / 11 skipped (+3). Golden deferred (non-GUI). LOGGING-ONLY →
+  non-substantive (iters_since_critique stays 2). **D2 COMPLETE (all 5 modules: cell_sampling, point_provenance,
+  provenance, sample_pts_cache, pointlist_results). Only D3 (additive effect size — SUBSTANTIVE, DS-lens
+  critique, dated RESEARCH_NOTEBOOK entry) remains non-gated; after it the loop STOPS with a handoff.**
 - `[INCREMENT] D2d` — logged the single silent broad `except` in `sample_pts_cache.deserialize` (Track D2,
   module 4/5). It deserializes an UNTRUSTED persisted cache blob (int/float coercion over external JSON +
   `seg_signature` over cells) → a corrupt session can raise ValueError/TypeError/AttributeError/KeyError/
