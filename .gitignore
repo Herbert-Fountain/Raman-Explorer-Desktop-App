@@ -52,10 +52,24 @@ build/
 dist/
 *.egg-info/
 *.spec
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
 
 # Ralph loop transient state (per-machine; the hook no-ops without it)
 .claude/ralph-loop.local.md
 .claude/faketranscript.jsonl
+
+# AI/loop tooling + scratch status — kept local, NOT published (these held an internal
+# hostname + LAN relay IP). Not part of the project.
+LOOP_PROMPT.txt
+STATUS.md
+docs/RALPH_LOOP.md
+.claude/hooks/ralph_stop_hook.py
+tools/notify_laptop.ps1
+tools/snap.ps1
+tools/wait_for_laptop.ps1
 
 # Captured UI-probe output (generated, not source)
 deploy/uiprobe32_out.txt

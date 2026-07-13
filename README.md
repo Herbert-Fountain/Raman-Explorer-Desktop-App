@@ -1,51 +1,104 @@
-# Raman Explorer Desktop App
+# Raman Cell Explorer
 
-Desktop application for exploring single-cell **WITEC Raman area scans** alongside
-separately-acquired **fluorescence images**, with registration, segmentation, and
-band-overlay visualization (built on [napari](https://napari.org/)).
+A **napari** desktop application for single-cell **Raman microscopy with fluorescence**. It
+registers a WITEC Raman area scan to separately-acquired fluorescence images, segments individual
+cells, gates them by fluorescence intensity, plans and exports multi-point acquisition targets, and
+runs publication-grade **per-wavenumber statistics** comparing user-defined cell groups.
+
+Built for a doctoral project studying single-cell chemistry (e.g. live/dead viability) by joining a
+cell's Raman spectrum to its morphology and fluorescence.
+
+![Targeting Setup: a bright-field tissue image with a fluorescence overlay (cyan), segmented cells
+(green/magenta), landmark registration (red hull), and the per-cell targeting controls](docs/images/overlay.png)
+
+## What it does
+
+A full pipeline from raw instrument data to statistics, in one app:
+
+1. **Register** — load a WITEC Raman area scan + fluorescence image(s) and align them with a
+   least-squares landmark fit (pixel ↔ calibrated stage coordinates).
+2. **Segment** — detect cells (and optionally nuclei) with Cellpose; manually fix masks.
+3. **Gate** — read per-cell fluorescence and gate cells on an interactive area × intensity dot plot
+   (a sliding threshold or a polygon lasso) into named groups.
+4. **Target** — place *N* Raman points per cell, band them by focal Z, and export a WITEC
+   point-list CSV that steers the stage/laser; each point is labeled so the collected spectrum
+   joins back to its cell.
+5. **Analyze** — inspect per-cell spectra, cluster them, and run per-wavenumber group statistics.
+
+![The Explore analysis view — per-cell dot plot with fluorescence gating](docs/images/analysis.png)
+
+## The statistics core
+
+The analysis is intentionally careful, and it's the part most worth reading
+([`group_stats.py`](src/group_stats.py), [`correlation.py`](src/correlation.py) — both pure,
+Qt-free, and unit-tested):
+
+- **Exact permutation p-values** (Phipson–Smyth `(count+1)/(n_perm+1)`), never a normal
+  approximation.
+- **Dependence-safe multiple-comparison control** — a max-statistic FWER *and* a permutation-FDR
+  built from the **same** null, chosen deliberately because L2 spectral normalization induces
+  negative dependence that violates the Benjamini–Hochberg assumption.
+- **Honest effect sizes** — Cohen's d / rank-biserial returned as `NaN` (not a fabricated 0) when
+  undefined, with optional bootstrap confidence intervals drawn from an independent RNG so the null
+  stays reproducible.
+- **Reproducible** — seeded RNG and a provenance stamp (git commit + preprocessing params).
+
+## Quickstart
+
+You supply your own data (see *Repository scope* below); the app then runs from source:
+
+```bash
+python -m venv .venv
+# Windows:  .venv\Scripts\activate      macOS/Linux:  source .venv/bin/activate
+pip install -r requirements.txt
+python src/napari_explorer.py --config configs/config.yaml
+```
+
+On Windows you can instead double-click **`Launch Raman Explorer.bat`**. Requires **Python 3.12+**;
+Cellpose segmentation uses PyTorch (CPU works; a CUDA GPU is faster).
+
+> Note: a `raman-explorer` console entry point is declared in `pyproject.toml` but the packaged
+> install is still being finished — run from source (above) for now.
 
 ## Repository scope
 
-This repository backs up the **application source code only**. Raw scientific data,
-generated outputs, reports, and logs are **not** tracked here (see
-[`.gitignore`](.gitignore)) — they are large binary/data files backed up separately.
-
-To run the app, place the corresponding data directories (`data/`,
-`Single Cell Area Scan .../`) alongside the code locally.
-
-## Research notebook
-
-[`RESEARCH_NOTEBOOK.md`](RESEARCH_NOTEBOOK.md) is a dated log of significant
-changes — what changed, why, and the methodological decisions behind anything
-that touches the scientific data. Kept as a durable record for writing up methods.
+This repo tracks **application source code only**. Raw scientific data, generated outputs, sessions,
+and logs are **not** tracked (see [`.gitignore`](.gitignore)) — they are large and backed up
+separately. To run against real data, place your `data/` directories alongside the code locally.
 
 ## Layout
 
 | Path | Contents |
 |------|----------|
-| `src/` | Application modules and tests |
-| `configs/` | Configuration files |
-| `docs/` | Documentation |
-| `RESEARCH_NOTEBOOK.md` | Dated change log / lab notebook |
-| `Launch Raman Explorer.bat` / `.vbs` | App launchers (Windows) |
-| `Install Desktop Shortcut.bat` | Creates a desktop shortcut |
-| `raman_icon.ico` | Application icon |
+| `src/` | Application modules + their `test_*.py` unit tests |
+| `configs/` | Configuration (`config.yaml`) |
+| `docs/` | Documentation, roadmap, and design notes |
+| `tools/` | Standalone dev/analysis scripts (`ingest.py`, `overlay.py`, `render_bands.py`, …) |
+| [`RESEARCH_NOTEBOOK.md`](RESEARCH_NOTEBOOK.md) | Dated lab-notebook log for the methods write-up |
+| `Launch Raman Explorer.bat` / `.vbs` | Windows launchers |
 
 ## Key modules (`src/`)
 
-- `napari_explorer.py` — app entry point; builds the napari viewer + the menu-bar modes
-- `targeting_window.py` + `targeting_{segmentation,acquisition,registration,gating,display,session}.py`
-  + `targeting_common.py` — the Targeting Setup controller, split into subsystem mixins (E14)
-- `explore_window.py` — Explore mode (per-cell spectra inspection + FL gating)
-- `analysis_panel.py`, `ask_panel.py`, `group_stats_panel.py`, `heatmap_panel.py`, `clustering_panel.py`,
-  `help_panel.py` — the Results/Analysis tab panels (extracted from `main()`, E13-B)
-- `raman_dataset.py`, `analysis_ingest.py`, `app_state.py` — the analysis data model + application state
-- `raman_io.py`, `preprocess.py` — Raman-map loading & the fit/transform preprocessing pipeline
-- `group_stats.py`, `correlation.py` — the per-wavenumber permutation-test statistics
-- `registration.py`, `register_landmarks.py`, `landmark_fit.py` — image/scan registration
-- `segmentation.py`, `segment_mosaic.py`, `cell_extraction.py`, `nucleus_seg.py` — cell/nucleus segmentation
-- `session_io.py`, `session_incremental.py` — session save/load (`.zip` bundle; zarr migration planned, see
-  `docs/ZARR_MIGRATION.md`)
-- `stitch_montage.py`, `targeting.py`, `targeted_acquisition.py` — montage stitching & targeting geometry
-- Standalone dev/analysis scripts live in `tools/` (`ingest.py`, `overlay.py`, `render_bands.py`,
-  `diag_seam.py`, `inspect_session.py`, …)
+- **App shell** — `napari_explorer.py` (entry point + menu-bar modes); the mode controllers
+  `targeting_window.py` (+ `targeting_{segmentation,acquisition,registration,gating,display,session}.py`),
+  `explore_window.py`, `results_window.py`, and the Results/Analysis panels
+  (`group_stats_panel.py`, `ask_panel.py`, `clustering_panel.py`, `heatmap_panel.py`, …).
+- **Data model** — `raman_dataset.py`, `analysis_ingest.py`, `app_state.py`, `session_io.py`.
+- **Science (pure, Qt-free, well-tested)** — `group_stats.py`, `correlation.py`, `preprocess.py`,
+  `cell_sampling.py`, `fl_channels.py`, `focal_bands.py`, `registration.py`, `landmark_fit.py`,
+  `segment_mosaic.py`, `nucleus_seg.py`.
+- **Instrument** — `witec_driver.py`, `acquire_cli.py`, `targeted_acquisition.py` (WITEC COM SDK).
+
+## Testing
+
+The pure-analysis modules are unit-tested (`pytest src`, ~640 tests). A **GUI golden harness**
+(`RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`) boots the real app with a session and renders
+every window mode offscreen to compare against committed image + widget-tree goldens — so UI changes
+are visually regression-tested. A `test_no_dangling_globals.py` guard and CI-tracked size metrics
+keep the refactor honest.
+
+## Status
+
+Actively developed. The analysis core is stable and tested; the UI-controller layer is mid-refactor
+(decomposing large builder methods) and the scaling/data-model work is in progress — see
+[`docs/CODEBASE_HEALTH.md`](docs/CODEBASE_HEALTH.md) for the honest roadmap.
