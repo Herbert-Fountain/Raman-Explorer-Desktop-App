@@ -704,90 +704,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         cov_layout.addWidget(grp_cov)
 
-        # ---- 4. Focal Z-banding (right panel) -------------------------------
-        from qtpy.QtWidgets import QDoubleSpinBox as _QDSB, QListWidget as _QLW
-        grp_fb = QGroupBox("4. Focal Z-banding")
-        grp_fb_l = QVBoxLayout(grp_fb)
-        _fb_tol_row = QWidget(); _fb_tol_h = QHBoxLayout(_fb_tol_row)
-        _fb_tol_h.setContentsMargins(0, 0, 0, 0)
-        _fb_tol_h.addWidget(QLabel("Band ± tol:"))
-        band_tol_spin = _QDSB()
-        band_tol_spin.setRange(0.1, 50.0); band_tol_spin.setSingleStep(0.5)
-        band_tol_spin.setValue(1.0); band_tol_spin.setSuffix(" µm")
-        band_tol_spin.setKeyboardTracking(False)
-        band_tol_spin.setToolTip("Focus tolerance; band width = 2×this, set-Z = "
-                                 "band centre. Changing this recomputes bands and "
-                                 "CLEARS collection state.")
-        _fb_tol_h.addWidget(band_tol_spin)
-        self._band_tol_spin = band_tol_spin   # Phase-B: read by the _compute_band_plan method
-        grp_fb_l.addWidget(_fb_tol_row)
-        btn_compute_bands = QPushButton("Compute bands")
-        grp_fb_l.addWidget(btn_compute_bands)
-        lbl_fb_status = QLabel("Bands: click “Compute bands”.")
-        self._lbl_fb_status = lbl_fb_status   # Phase-B: read by the _restore_display method
-        lbl_fb_status.setWordWrap(True)
-        lbl_fb_status.setStyleSheet("font-size: 11px; color: #333;")
-        grp_fb_l.addWidget(lbl_fb_status)
-        chk_show_bands = QCheckBox("Show bands on image")
-        self._chk_show_bands = chk_show_bands   # Phase-B: read by _refresh_band_overlay method
-        grp_fb_l.addWidget(chk_show_bands)
-        chk_band_click = QCheckBox("Highlight band (click a region)")
-        chk_band_click.setToolTip("When on, click a band region on the image (or a "
-                                  "row below) to highlight that band. Export via a "
-                                  "band's Export button.")
-        grp_fb_l.addWidget(chk_band_click)
-
-        chk_band_click.toggled.connect(self._toggle_band_click)
-        grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
-        band_list = _QLW()
-        self._band_list = band_list   # Phase-B: read by _refresh_band_list method
-        band_list.setToolTip(
-            "Click a band to highlight it on the image; use its Export button to "
-            "export that band (and open the file location).")
-        # No scroll-inside-a-scroll: the right panel already scrolls. Turn OFF this
-        # list's own scrollbars; _refresh_band_list sizes it to fit all rows so the
-        # outer panel is what scrolls.
-        band_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        band_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        # The selected band is shown by our own light-blue row background
-        # (_apply_band_row_highlight); suppress Qt's native selection paint + focus
-        # rect so there is no second, differently-timed "selection shadow".
-        band_list.setStyleSheet(
-            "QListWidget { outline: 0; }"
-            "QListWidget::item:selected { background: transparent; }")
-        grp_fb_l.addWidget(band_list)
-
-        band_list.itemClicked.connect(self._on_band_row_clicked)
-        btn_export_remaining_bands = QPushButton("Export all remaining bands")
-        grp_fb_l.addWidget(btn_export_remaining_bands)
-        cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
-
-        btn_compute_bands.clicked.connect(self._on_compute_bands)
-
-        chk_show_bands.toggled.connect(self._on_show_bands_toggled)
-
-        band_tol_spin.valueChanged.connect(self._on_tol_changed)
-
-        btn_export_remaining_bands.clicked.connect(self._on_export_remaining)
-
-        btn_load_band_result = QPushButton("Load band result…")
-        btn_load_band_result.setToolTip(
-            "After acquiring a band, load its WITec result file: the app marks that "
-            "band COMPLETE and its cells measured. Load bands in any order.")
-        grp_fb_l.addWidget(btn_load_band_result)
-
-        btn_load_band_result.clicked.connect(self._on_load_band_result)
-        cov_layout.addStretch(1)
-
-        splitter.addWidget(left_scroll)
-        splitter.addWidget(viewer_widget)
-        splitter.addWidget(cov_scroll)
-        # Config + coverage strips stay narrow at the edges; the image panel
-        # absorbs all extra width so the BF renders large.
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 0)
-        splitter.setSizes([_SIDE_PANEL_W, 1900, _SIDE_PANEL_W])
+        self._build_focal_z_banding(_SIDE_PANEL_W, cov_layout, cov_scroll, left_scroll, splitter, viewer_widget)
 
         # ---- Section 1: Load BF -------------------------------------------
         grp1 = QGroupBox("1. Load Bright Field image")
@@ -1522,6 +1439,97 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+    def _build_focal_z_banding(self, _SIDE_PANEL_W, cov_layout, cov_scroll, left_scroll, splitter, viewer_widget):
+        """Build the Focal Z-banding right-panel controls (tolerance, compute/show-bands, per-band list).
+        Extracted VERBATIM from open() (Track B / B1.4); shared open()-locals threaded as same-named params,
+        open()'s main()-capture Qt classes imported in-method."""
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QCheckBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+        # ---- 4. Focal Z-banding (right panel) -------------------------------
+        from qtpy.QtWidgets import QDoubleSpinBox as _QDSB, QListWidget as _QLW
+        grp_fb = QGroupBox("4. Focal Z-banding")
+        grp_fb_l = QVBoxLayout(grp_fb)
+        _fb_tol_row = QWidget(); _fb_tol_h = QHBoxLayout(_fb_tol_row)
+        _fb_tol_h.setContentsMargins(0, 0, 0, 0)
+        _fb_tol_h.addWidget(QLabel("Band ± tol:"))
+        band_tol_spin = _QDSB()
+        band_tol_spin.setRange(0.1, 50.0); band_tol_spin.setSingleStep(0.5)
+        band_tol_spin.setValue(1.0); band_tol_spin.setSuffix(" µm")
+        band_tol_spin.setKeyboardTracking(False)
+        band_tol_spin.setToolTip("Focus tolerance; band width = 2×this, set-Z = "
+                                 "band centre. Changing this recomputes bands and "
+                                 "CLEARS collection state.")
+        _fb_tol_h.addWidget(band_tol_spin)
+        self._band_tol_spin = band_tol_spin   # Phase-B: read by the _compute_band_plan method
+        grp_fb_l.addWidget(_fb_tol_row)
+        btn_compute_bands = QPushButton("Compute bands")
+        grp_fb_l.addWidget(btn_compute_bands)
+        lbl_fb_status = QLabel("Bands: click “Compute bands”.")
+        self._lbl_fb_status = lbl_fb_status   # Phase-B: read by the _restore_display method
+        lbl_fb_status.setWordWrap(True)
+        lbl_fb_status.setStyleSheet("font-size: 11px; color: #333;")
+        grp_fb_l.addWidget(lbl_fb_status)
+        chk_show_bands = QCheckBox("Show bands on image")
+        self._chk_show_bands = chk_show_bands   # Phase-B: read by _refresh_band_overlay method
+        grp_fb_l.addWidget(chk_show_bands)
+        chk_band_click = QCheckBox("Highlight band (click a region)")
+        chk_band_click.setToolTip("When on, click a band region on the image (or a "
+                                  "row below) to highlight that band. Export via a "
+                                  "band's Export button.")
+        grp_fb_l.addWidget(chk_band_click)
+
+        chk_band_click.toggled.connect(self._toggle_band_click)
+        grp_fb_l.addWidget(QLabel("Bands (set-Z · #cells · status):"))
+        band_list = _QLW()
+        self._band_list = band_list   # Phase-B: read by _refresh_band_list method
+        band_list.setToolTip(
+            "Click a band to highlight it on the image; use its Export button to "
+            "export that band (and open the file location).")
+        # No scroll-inside-a-scroll: the right panel already scrolls. Turn OFF this
+        # list's own scrollbars; _refresh_band_list sizes it to fit all rows so the
+        # outer panel is what scrolls.
+        band_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        band_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # The selected band is shown by our own light-blue row background
+        # (_apply_band_row_highlight); suppress Qt's native selection paint + focus
+        # rect so there is no second, differently-timed "selection shadow".
+        band_list.setStyleSheet(
+            "QListWidget { outline: 0; }"
+            "QListWidget::item:selected { background: transparent; }")
+        grp_fb_l.addWidget(band_list)
+
+        band_list.itemClicked.connect(self._on_band_row_clicked)
+        btn_export_remaining_bands = QPushButton("Export all remaining bands")
+        grp_fb_l.addWidget(btn_export_remaining_bands)
+        cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
+
+        btn_compute_bands.clicked.connect(self._on_compute_bands)
+
+        chk_show_bands.toggled.connect(self._on_show_bands_toggled)
+
+        band_tol_spin.valueChanged.connect(self._on_tol_changed)
+
+        btn_export_remaining_bands.clicked.connect(self._on_export_remaining)
+
+        btn_load_band_result = QPushButton("Load band result…")
+        btn_load_band_result.setToolTip(
+            "After acquiring a band, load its WITec result file: the app marks that "
+            "band COMPLETE and its cells measured. Load bands in any order.")
+        grp_fb_l.addWidget(btn_load_band_result)
+
+        btn_load_band_result.clicked.connect(self._on_load_band_result)
+        cov_layout.addStretch(1)
+
+        splitter.addWidget(left_scroll)
+        splitter.addWidget(viewer_widget)
+        splitter.addWidget(cov_scroll)
+        # Config + coverage strips stay narrow at the edges; the image panel
+        # absorbs all extra width so the BF renders large.
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([_SIDE_PANEL_W, 1900, _SIDE_PANEL_W])
 
     def _build_display_brightness_contrast(self, _targeting_shared, _fl_item, left_layout, plot):
         """Build the Display brightness/contrast view controls (per-layer BC sliders, FL colour/opacity,
