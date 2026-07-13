@@ -13,7 +13,11 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 1154        # 1198→1154 (B1.8: extracted _build_target_dot_and_error_items from open(); open()
+MAX_FN_LINES = 1143        # 1154→1143 (B1.9: extracted _build_bf_display_items from open(); open() 1154→1134,
+                           #   which CROSSES BELOW main() (1143) — main() is now THE metric ceiling / worst fn.
+                           #   Further open()-only extractions no longer lower this ceiling; reducing it now
+                           #   requires decomposing main() (Track B2). See backlog B1.9 re-decision.).
+                           # 1198→1154 (B1.8: extracted _build_target_dot_and_error_items from open(); open()
                            #   1198→1154, still #1 but main() 1143 is now only ~11 L below — the NEXT clean
                            #   extraction makes main() the metric ceiling; re-decide open-coupled vs B2 then).
                            # 1229→1198 (B1.7: extracted _build_nucleus_overlay_items from open(); open() 1229→

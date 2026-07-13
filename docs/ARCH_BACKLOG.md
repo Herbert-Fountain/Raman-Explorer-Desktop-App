@@ -74,8 +74,8 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1154; main() 1143 is the next
-      ceiling once open drops below it, ~11 L away — the NEXT clean extraction crosses it). Closures are already
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1134; **NOW BELOW main() (1143)** —
+      main() is the metric ceiling as of B1.9). Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -107,15 +107,28 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         draggable targeting-error CircleROI; ~46 L incl. comments, 19 stmts). Analyzer-proven CLEAN verbatim move:
         0 forward-used stores; params `_pg_setup/plot`; no in-method imports (uses `_pg_setup` + module-level
         `_logger`). Golden deferred (proven verbatim pattern). open() 1198→1154.
-  - [ ] B1.9+ — **open() (1154) is now only 11 L above main() (1143); the NEXT clean extraction makes main() the
-        metric ceiling → re-decide then: keep decomposing open()'s remaining sections vs pivot to B2 (main).**
-        Remaining clean open() targets (post-B1.8 `block_sections.py` sweep; verify fresh — line #s shift each
-        extraction): the plot-item region still has the 146 L / 2-param run at (was) 351–496 (band_overlay +
-        mosaic status overlays + region/include polygons + polygon-outline) — split into cohesive sub-blocks
-        (mosaic-status overlays; gate-polygon items) rather than one 146 L move; the scale-bar TextItem/laser-
-        circle block (~22 L, 2 params); the bf_item/bf_detail/lod block (~17 L, 2 params). Smaller non-item:
-        session-ops wiring, dynamic dot-sizing. **RETRO(2) still holds for the genuinely COUPLED sections** —
-        Section-4 pipeline / full-mosaic-seg / nucleus-SEGMENTATION controls, whose locals
+  - [x] B1.9 — `_build_bf_display_items` (brightfield base ImageItem overview + whole-slide full-res detail
+        overlay + LOD detail-region tracker; ~22 L, 9 stmts). Analyzer-proven CLEAN verbatim move: 0 forward-used
+        stores; params `_pg_setup/plot`; no in-method imports. Golden deferred (proven pattern). open() 1154→1134
+        — **CROSSES BELOW main() (1143); main() is now the metric ceiling.**
+  - RE-DECISION (open() < main(), resolved at B1.9): **continue open()'s remaining CLEAN sections first, THEN
+        pivot to B2 (main).** Rationale: open() (1134) is still a god-method with several PROVEN-SAFE 0-forward
+        clean sections queued (lowest-risk, defer-golden); B2 is a NEW pattern (module-level extraction from a
+        closure-heavy function — main()'s locals are captured by many nested closures) needing a first-of-pattern
+        GOLDEN, better as a focused effort than interleaved. **SWITCH TRIGGER:** when open()'s clean (0-forward)
+        sections are exhausted (or after ~B1.13), start B2. NOTE: open()-only extractions no longer lower
+        MAX_FN_LINES (main() is the ceiling now) — track open()'s continued reduction via commits/backlog; the
+        ratchet stays at 1143 (still blocks regrowth) until B2 shrinks main(). Also: 8 consecutive defer-golden
+        open() extractions (B1.2–B1.9) — the B2 first-extraction golden (new pattern, ~golden_every cadence) will
+        re-confirm the cumulative open() GUI if the golden covers the targeting window; if it does NOT, run one
+        targeting golden before B2 to close the deferral.
+  - [ ] B1.10+ — remaining clean open() sections (re-run `block_sections.py` each time; line #s shift). Current
+        sweep candidates: scale-bar TextItem/laser-circle (~22 L, 2 params — but sits next to the forward-used
+        `_ScaleBarROI` class, so extract only the 0-forward text/laser sub-block, not the class); the big plot-item
+        run (band_overlay + mosaic status overlays + region/include polygons + polygon-outline, ~146 L at was-351–
+        497) split into cohesive sub-blocks (mosaic-status overlays; gate-polygon items) rather than one big move;
+        smaller non-item: session-ops wiring, dynamic dot-sizing. **RETRO(2) still holds for the genuinely COUPLED
+        sections** — Section-4 pipeline / full-mosaic-seg / nucleus-SEGMENTATION controls, whose locals
         (blank_spin/pxsz_spin/grp_seg/chk_*) ARE used by later sections → need a promote-outputs-to-self PREP step
         that DEVIATES from verbatim → MUST run the golden. Use the analyzer (0-forward = clean/defer-golden;
         forward-used = coupled/prep+golden), NOT the section name, to classify each.
@@ -158,6 +171,14 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.9` — extracted `_build_bf_display_items` VERBATIM from open() (brightfield base ImageItem
+  overview + whole-slide full-res detail overlay + LOD detail-region tracker; ~22 L, 9 stmts). Analyzer-proven
+  CLEAN — 0 forward-used stores, params `_pg_setup/plot`, no in-method imports. body-identity ASSERTED byte-
+  identical vs HEAD (binary extraction preserves CRLF). Call at the same spot (after the "single plot" section
+  header, before the FL-overlay section) → extraction-only. open() 1154→1134 — **CROSSES BELOW main() (1143);
+  main() is now the metric ceiling.** MAX_FN_LINES 1154→1143 (= main()'s size). Fast suite 1027 passed / 11
+  skipped. Golden deferred (proven verbatim pattern; iters_since_golden=8). **Resolved the open<main re-decision
+  in B1 (continue open()'s clean sections, then pivot to B2 with a golden) — see the RE-DECISION line under B1.**
 - `[INCREMENT] B1.8` — extracted `_build_target_dot_and_error_items` VERBATIM from open() (acquisition
   target/blank scatter overlays + the draggable targeting-error CircleROI; ~46 L, 19 stmts). Picked via a fresh
   `block_sections.py` sweep (line #s had shifted after B1.7). Analyzer-proven CLEAN — 0 forward-used stores,

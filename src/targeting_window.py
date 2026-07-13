@@ -283,28 +283,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         # The image, the corner-click scatter, and the result scatters
         # all live in this single plot.
-        # Big mosaics are shown as a small precomputed overview (see _read_bf_arrays),
-        # mapped onto the full-res coordinate box, with full-res detail composited
-        # on zoom-in (_lod_update_single). autoDownsample here is only a safe
-        # default before the first load. Display only — the full-res array in
-        # _state["bf_img"] still drives segmentation/analysis.
-        _bf_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
-        self._bf_item = _bf_item   # Phase-B: read by the _lod_update methods
-        plot.addItem(_bf_item)
-        # Whole-slide detail overlay: when a stitched mosaic is loaded, the base
-        # _bf_item shows the downsampled overview; this item shows full-resolution
-        # pixels for the currently-visible region (loaded on zoom from the tiles),
-        # so zooming in reveals native 20x detail without holding the whole
-        # gigapixel mosaic in memory. Sits just above the overview.
-        _bf_detail = _pg_setup.ImageItem(axisOrder='row-major')
-        self._bf_detail = _bf_detail   # Phase-B: read by the _lod_update methods
-        _bf_detail.setZValue(1)
-        plot.addItem(_bf_detail)
-        # Full-res region currently loaded into _bf_detail (x0,y0,x1,y1 in full-res
-        # px), or None. Lets the LOD updater skip a re-crop while the viewport is
-        # still inside the loaded native-pixel region — keeps short pans sharp.
-        _lod_detail_region = {"box": None}
-        self._lod_detail_region = _lod_detail_region   # Phase-B: the SAME dict the LOD methods mutate in place (never rebound), so the seam holds
+        self._build_bf_display_items(_pg_setup, plot)
         # Fluorescence overlay: the single collapsed FL channel, colorized via a
         # colour+alpha LUT (dark = transparent so the BF shows through; bright =
         # the chosen colour) at an adjustable opacity. Sits above the BF, below
@@ -1311,6 +1290,35 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _targeting_setup_windows.append((central, plot))
         return central
 
+
+
+    def _build_bf_display_items(self, _pg_setup, plot):
+        """Build the brightfield display items: the base ImageItem (overview / autoDownsample default), the
+        whole-slide full-resolution detail-overlay ImageItem (native pixels for the visible region on zoom),
+        and the LOD detail-region tracker dict, and add them to the plot. Extracted VERBATIM from open()
+        (Track B / B1.9); _pg_setup/plot threaded as same-named params (no in-method imports)."""
+        # Big mosaics are shown as a small precomputed overview (see _read_bf_arrays),
+        # mapped onto the full-res coordinate box, with full-res detail composited
+        # on zoom-in (_lod_update_single). autoDownsample here is only a safe
+        # default before the first load. Display only — the full-res array in
+        # _state["bf_img"] still drives segmentation/analysis.
+        _bf_item = _pg_setup.ImageItem(axisOrder='row-major', autoDownsample=True)
+        self._bf_item = _bf_item   # Phase-B: read by the _lod_update methods
+        plot.addItem(_bf_item)
+        # Whole-slide detail overlay: when a stitched mosaic is loaded, the base
+        # _bf_item shows the downsampled overview; this item shows full-resolution
+        # pixels for the currently-visible region (loaded on zoom from the tiles),
+        # so zooming in reveals native 20x detail without holding the whole
+        # gigapixel mosaic in memory. Sits just above the overview.
+        _bf_detail = _pg_setup.ImageItem(axisOrder='row-major')
+        self._bf_detail = _bf_detail   # Phase-B: read by the _lod_update methods
+        _bf_detail.setZValue(1)
+        plot.addItem(_bf_detail)
+        # Full-res region currently loaded into _bf_detail (x0,y0,x1,y1 in full-res
+        # px), or None. Lets the LOD updater skip a re-crop while the viewport is
+        # still inside the loaded native-pixel region — keeps short pans sharp.
+        _lod_detail_region = {"box": None}
+        self._lod_detail_region = _lod_detail_region   # Phase-B: the SAME dict the LOD methods mutate in place (never rebound), so the seam holds
 
     def _build_target_dot_and_error_items(self, _pg_setup, plot):
         """Build the acquisition target/blank scatter overlays (yellow zoom-scaled cell dots + orange
