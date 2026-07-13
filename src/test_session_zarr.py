@@ -95,3 +95,61 @@ def test_the_store_is_a_single_file(tmp_path):
     p = tmp_path / "one.rmz"
     sz.write_dataset_zarr(_full_dataset(), p)
     assert p.is_file()
+
+
+# ---- C1: session raster artifacts (images + cell/nucleus label masks) --------------------------------
+def _rasters(seed=1):
+    """A representative raster bundle: a uint16 BF image, two uint8 FL channels, and int32 label masks —
+    the exact dtypes the real session carries, so the round-trip must preserve them EXACTLY (not upcast)."""
+    rng = np.random.default_rng(seed)
+    return {
+        "bf": rng.integers(0, 65535, size=(40, 50), dtype=np.uint16),
+        "fl": {"GFP": rng.integers(0, 255, size=(40, 50), dtype=np.uint8),
+               "DAPI": rng.integers(0, 255, size=(40, 50), dtype=np.uint8)},
+        "labels": rng.integers(0, 30, size=(40, 50), dtype=np.int32),
+        "nucleus_mask": rng.integers(0, 30, size=(40, 50), dtype=np.int32),
+        "nucleus_manual_mask": rng.integers(0, 5, size=(40, 50), dtype=np.int32),
+    }
+
+
+def test_rasters_round_trip_bit_for_bit(tmp_path):
+    """Every raster survives write -> read bit-identical, dtype included (image/mask values are lossless)."""
+    r = _rasters()
+    p = tmp_path / "rasters.rmz"
+    sz.write_rasters_zarr(r, p)
+    got = sz.read_rasters_zarr(p)
+    np.testing.assert_array_equal(got["bf"], r["bf"])
+    assert got["bf"].dtype == r["bf"].dtype
+    assert set(got["fl"]) == set(r["fl"])
+    for name, arr in r["fl"].items():
+        np.testing.assert_array_equal(got["fl"][name], arr)
+        assert got["fl"][name].dtype == arr.dtype
+    for key in ("labels", "nucleus_mask", "nucleus_manual_mask"):
+        np.testing.assert_array_equal(got[key], r[key])
+        assert got[key].dtype == r[key].dtype
+
+
+def test_rasters_none_tolerant(tmp_path):
+    """Absent fields (only bf given) come back as {} / None, never as an error — mirrors write_dataset_zarr."""
+    p = tmp_path / "partial.rmz"
+    sz.write_rasters_zarr({"bf": np.zeros((3, 3), np.uint8)}, p)
+    got = sz.read_rasters_zarr(p)
+    np.testing.assert_array_equal(got["bf"], np.zeros((3, 3), np.uint8))
+    assert got["fl"] == {}
+    assert got["labels"] is None and got["nucleus_mask"] is None and got["nucleus_manual_mask"] is None
+
+
+def test_rasters_empty_bundle(tmp_path):
+    """An entirely-empty bundle still writes a valid single-file store and reads back all-None."""
+    p = tmp_path / "empty.rmz"
+    sz.write_rasters_zarr({}, p)
+    assert p.is_file()
+    got = sz.read_rasters_zarr(p)
+    assert got["bf"] is None and got["fl"] == {} and got["labels"] is None
+
+
+def test_rasters_store_is_single_file(tmp_path):
+    """The raster store is one .rmz document, not a directory of chunks."""
+    p = tmp_path / "one_rasters.rmz"
+    sz.write_rasters_zarr(_rasters(), p)
+    assert p.is_file()

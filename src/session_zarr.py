@@ -171,3 +171,81 @@ def read_dataset_zarr(path):
                                 fl=fl, fl_cid=fl_cid, **kw)
     finally:
         store.close()
+
+
+# ---- Session raster artifacts (images + cell/nucleus label masks) -----------------------------------
+# C1 (docs/ZARR_MIGRATION.md, "What the store looks like": the images/ and cells/ groups). These are the raw
+# session rasters that live ALONGSIDE the analysis RamanDataset — the brightfield image, the FL image
+# channels, and the integer cell / nucleus label masks (today the .npz members bf/fl + labels.npz). Standalone
+# read/writer, still NOT wired into the live .zip save/load path (that wiring is C2, and is HUMAN-GATE). Kept
+# lossless: dtype is preserved EXACTLY (uint8/uint16 image data, int32 masks) so a round-trip is bit-identical,
+# the same contract write_dataset_zarr holds for the spectra that feed the permutation stats.
+
+# The integer label-mask members; each is None-tolerant (absent -> omitted -> read back as None).
+_MASK_KEYS = ("labels", "nucleus_mask", "nucleus_manual_mask")
+
+
+def write_rasters_zarr(rasters, path) -> None:
+    """Write the raw session raster artifacts to a single-file zarr zip store at `path`.
+
+    `rasters` is a dict with any of: ``bf`` (an (H, W[, C]) image ndarray), ``fl`` (a {channel_name:
+    (H, W) ndarray} map), and the integer label masks ``labels`` / ``nucleus_mask`` /
+    ``nucleus_manual_mask``. Every field is optional; a None (or absent) field is omitted and reconstructed
+    as None by :func:`read_rasters_zarr`. Dtype is preserved exactly (lossless), mirroring write_dataset_zarr;
+    the FL channel names are carried in root.attrs["fl_names"] so the reader knows which images exist."""
+    r = dict(rasters or {})
+    fl = r.get("fl") or {}
+    with warnings.catch_warnings():
+        # benign ZipStore "Duplicate name: zarr.json" UserWarning (group + array metadata) — see above.
+        warnings.simplefilter("ignore", UserWarning)
+        store, root = _open_write(path)
+        try:
+            root.attrs["schema_version"] = SCHEMA_VERSION
+            root.attrs["fl_names"] = [str(n) for n in fl.keys()]
+            imgs = root.create_group("images")
+            if r.get("bf") is not None:
+                _new_array(imgs, "bf", np.asarray(r["bf"]))
+            if fl:
+                flg = imgs.create_group("fl")
+                for name, v in fl.items():
+                    if v is not None:
+                        _new_array(flg, str(name), np.asarray(v))
+            cells = root.create_group("cells")
+            for key in _MASK_KEYS:
+                v = r.get(key)
+                if v is not None:
+                    _new_array(cells, key, np.asarray(v))
+        finally:
+            store.close()
+
+
+def read_rasters_zarr(path):
+    """Inverse of :func:`write_rasters_zarr`. Returns a dict with keys ``bf`` (ndarray|None), ``fl``
+    ({name: ndarray}, empty if none), and each of ``labels`` / ``nucleus_mask`` / ``nucleus_manual_mask``
+    (ndarray|None). Bit-lossless for every array (dtype + values preserved)."""
+    import zarr
+    from zarr.storage import ZipStore
+
+    store = ZipStore(str(path), mode="r")
+    try:
+        root = zarr.open_group(store=store, mode="r")
+        attrs = dict(root.attrs)
+
+        def _get(name):
+            try:
+                return root[name][...]
+            except KeyError:
+                return None
+
+        fl = {}
+        for name in attrs.get("fl_names", []):
+            v = _get(f"images/fl/{name}")
+            if v is not None:
+                fl[name] = v
+
+        out = {"bf": _get("images/bf"), "fl": fl}
+        for key in _MASK_KEYS:
+            out[key] = _get(f"cells/{key}")
+        return out
+    finally:
+        store.close()
