@@ -1343,90 +1343,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         chk_show_nuc_points.toggled.connect(lambda *_a: self._refresh_nucleus_points())
         _targeting_shared["show_nucleus_points"] = self._refresh_nucleus_points
 
-        # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
-        from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
-        import fl_channels as _flc
-        import app_state as _app_state
-        _state.setdefault("fl", _app_state.FLState.new_state_dict())
-
-        grp_fl = QGroupBox("Fluorescence channels (optional)")
-        grp_fl_layout = QVBoxLayout(grp_fl)
-        btn_load_fl = QPushButton("Load multichannel FL tiff…")
-        btn_load_fl.setToolTip("Load one multichannel fluorescence tiff acquired "
-                               "at the SAME field of view as the brightfield. "
-                               "It must match the BF size.")
-        grp_fl_layout.addWidget(btn_load_fl)
-        btn_rotate_fl = QPushButton("Rotate FL 90°")
-        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
-        btn_rotate_fl.setEnabled(False)
-        grp_fl_layout.addWidget(btn_rotate_fl)
-        lbl_fl_status = QLabel("(no FL loaded)")
-        self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
-        lbl_fl_status.setStyleSheet("color: gray;")
-        lbl_fl_status.setWordWrap(True)
-        grp_fl_layout.addWidget(lbl_fl_status)
-        # one row per channel: [name field] [mode combo]; rebuilt on load
-        _fl_rows_holder = QWidget()
-        _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
-        self._fl_rows_layout = _fl_rows_layout   # Phase-B: read by the _rebuild_fl_rows method
-        _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
-        grp_fl_layout.addWidget(_fl_rows_holder)
-        btn_compute_readouts = QPushButton("Compute per-cell readouts")
-        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _apply_fl_loaded method
-        btn_compute_readouts.setEnabled(False)
-        btn_compute_readouts.setToolTip("For each intensity channel, compute each "
-                                        "cell's mean intensity inside its outline.")
-        grp_fl_layout.addWidget(btn_compute_readouts)
-        chk_flatfield = QCheckBox("Flat-field correct")
-        self._chk_flatfield = chk_flatfield   # Phase-B: read by the _save_session method
-        chk_flatfield.setToolTip(
-            "Per-image correction of uneven excitation/illumination across the "
-            "field before "
-            "computing per-cell intensity. Estimates a background field from THIS "
-            "image (cells excluded) and divides it out, so the same stain reads "
-            "the same everywhere. Off = raw pixel means. Toggling recomputes; a "
-            "threshold set in raw units won't match corrected units.")
-        grp_fl_layout.addWidget(chk_flatfield)
-        ff_method_combo = QComboBox()
-        self._ff_method_combo = ff_method_combo   # Phase-B: read by the _save_session method
-        ff_method_combo.addItem("local (patchy)", "local")
-        ff_method_combo.addItem("smooth (poly)", "polynomial")
-        ff_method_combo.setToolTip(
-            "local = smoothed background map, follows patchy / multi-directional "
-            "non-uniformity (recommended); smooth = one low-order global surface "
-            "(removes only a smooth gradient).")
-        ff_method_combo.setMaximumWidth(150)
-        # Method on its own indented line so the checkbox + a wide combo don't
-        # exceed the narrow left panel (which would force a horizontal scrollbar
-        # and clip every row).
-        _ffm_row = QWidget(); _ffm_l = QHBoxLayout(_ffm_row)
-        _ffm_l.setContentsMargins(18, 0, 0, 0)
-        _ffm_l.addWidget(QLabel("method:")); _ffm_l.addWidget(ff_method_combo)
-        _ffm_l.addStretch(1)
-        grp_fl_layout.addWidget(_ffm_row)
-        lbl_readouts = QLabel("readouts not computed yet")
-        self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
-        lbl_readouts.setStyleSheet("color: gray;")
-        grp_fl_layout.addWidget(lbl_readouts)
-        # Place the FL panel directly under the brightfield group (grp1), even
-        # though this code runs later in the build order.
-        left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
-
-        btn_load_fl.clicked.connect(self._on_load_fl)
-        btn_rotate_fl.clicked.connect(self._on_rotate_fl)
-        btn_compute_readouts.clicked.connect(self._on_compute_readouts)
-        # Toggling flat-field re-runs the readouts (units change), but only once
-        # cells + an FL stack are actually loaded — otherwise it's a no-op.
-        chk_flatfield.toggled.connect(
-            lambda _=None: self._on_compute_readouts()
-            if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
-            else None)
-        ff_method_combo.currentIndexChanged.connect(
-            lambda _=None: self._on_compute_readouts()
-            if (chk_flatfield.isChecked() and _state.get("mosaic_cells")
-                and _state["fl"].get("stack") is not None)
-            else None)
-
+        self._build_fl_channels_panel(_state, grp1, left_layout)
         # ---- Run button + status log ----------------------------------------
         btn_run = QPushButton("Run pipeline")
         btn_run.setStyleSheet("font-weight: bold; padding: 6px;")
@@ -1721,6 +1638,99 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+
+    def _build_fl_channels_panel(self, _state, grp1, left_layout):
+        """Build the Fluorescence-channels panel (Phase 0: load + config + per-cell readout). Extracted
+        VERBATIM from open() (Track B / B1.2); the shared locals _state/grp1/left_layout are threaded as
+        SAME-NAMED params (body byte-identical) and open()'s main()-capture Qt/app_state locals are imported
+        in-method."""
+        from qtpy.QtWidgets import (QCheckBox, QComboBox, QGroupBox, QHBoxLayout,
+                                    QLabel, QPushButton, QVBoxLayout, QWidget)
+        import app_state as _app_state
+        # ---- Fluorescence channels (Phase 0: load + config + per-cell readout) -
+        from qtpy.QtWidgets import QComboBox, QLineEdit as _QLE
+        import fl_channels as _flc
+        import app_state as _app_state
+        _state.setdefault("fl", _app_state.FLState.new_state_dict())
+
+        grp_fl = QGroupBox("Fluorescence channels (optional)")
+        grp_fl_layout = QVBoxLayout(grp_fl)
+        btn_load_fl = QPushButton("Load multichannel FL tiff…")
+        btn_load_fl.setToolTip("Load one multichannel fluorescence tiff acquired "
+                               "at the SAME field of view as the brightfield. "
+                               "It must match the BF size.")
+        grp_fl_layout.addWidget(btn_load_fl)
+        btn_rotate_fl = QPushButton("Rotate FL 90°")
+        self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
+        btn_rotate_fl.setEnabled(False)
+        grp_fl_layout.addWidget(btn_rotate_fl)
+        lbl_fl_status = QLabel("(no FL loaded)")
+        self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
+        lbl_fl_status.setStyleSheet("color: gray;")
+        lbl_fl_status.setWordWrap(True)
+        grp_fl_layout.addWidget(lbl_fl_status)
+        # one row per channel: [name field] [mode combo]; rebuilt on load
+        _fl_rows_holder = QWidget()
+        _fl_rows_layout = QVBoxLayout(_fl_rows_holder)
+        self._fl_rows_layout = _fl_rows_layout   # Phase-B: read by the _rebuild_fl_rows method
+        _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
+        grp_fl_layout.addWidget(_fl_rows_holder)
+        btn_compute_readouts = QPushButton("Compute per-cell readouts")
+        self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _apply_fl_loaded method
+        btn_compute_readouts.setEnabled(False)
+        btn_compute_readouts.setToolTip("For each intensity channel, compute each "
+                                        "cell's mean intensity inside its outline.")
+        grp_fl_layout.addWidget(btn_compute_readouts)
+        chk_flatfield = QCheckBox("Flat-field correct")
+        self._chk_flatfield = chk_flatfield   # Phase-B: read by the _save_session method
+        chk_flatfield.setToolTip(
+            "Per-image correction of uneven excitation/illumination across the "
+            "field before "
+            "computing per-cell intensity. Estimates a background field from THIS "
+            "image (cells excluded) and divides it out, so the same stain reads "
+            "the same everywhere. Off = raw pixel means. Toggling recomputes; a "
+            "threshold set in raw units won't match corrected units.")
+        grp_fl_layout.addWidget(chk_flatfield)
+        ff_method_combo = QComboBox()
+        self._ff_method_combo = ff_method_combo   # Phase-B: read by the _save_session method
+        ff_method_combo.addItem("local (patchy)", "local")
+        ff_method_combo.addItem("smooth (poly)", "polynomial")
+        ff_method_combo.setToolTip(
+            "local = smoothed background map, follows patchy / multi-directional "
+            "non-uniformity (recommended); smooth = one low-order global surface "
+            "(removes only a smooth gradient).")
+        ff_method_combo.setMaximumWidth(150)
+        # Method on its own indented line so the checkbox + a wide combo don't
+        # exceed the narrow left panel (which would force a horizontal scrollbar
+        # and clip every row).
+        _ffm_row = QWidget(); _ffm_l = QHBoxLayout(_ffm_row)
+        _ffm_l.setContentsMargins(18, 0, 0, 0)
+        _ffm_l.addWidget(QLabel("method:")); _ffm_l.addWidget(ff_method_combo)
+        _ffm_l.addStretch(1)
+        grp_fl_layout.addWidget(_ffm_row)
+        lbl_readouts = QLabel("readouts not computed yet")
+        self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
+        lbl_readouts.setStyleSheet("color: gray;")
+        grp_fl_layout.addWidget(lbl_readouts)
+        # Place the FL panel directly under the brightfield group (grp1), even
+        # though this code runs later in the build order.
+        left_layout.insertWidget(left_layout.indexOf(grp1) + 1, grp_fl)
+
+        btn_load_fl.clicked.connect(self._on_load_fl)
+        btn_rotate_fl.clicked.connect(self._on_rotate_fl)
+        btn_compute_readouts.clicked.connect(self._on_compute_readouts)
+        # Toggling flat-field re-runs the readouts (units change), but only once
+        # cells + an FL stack are actually loaded — otherwise it's a no-op.
+        chk_flatfield.toggled.connect(
+            lambda _=None: self._on_compute_readouts()
+            if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
+            else None)
+        ff_method_combo.currentIndexChanged.connect(
+            lambda _=None: self._on_compute_readouts()
+            if (chk_flatfield.isChecked() and _state.get("mosaic_cells")
+                and _state["fl"].get("stack") is not None)
+            else None)
 
     def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):
         """Build the laser-spot footprint controls (objective/NA picker, spot-Ø label, show-spot

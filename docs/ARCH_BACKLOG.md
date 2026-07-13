@@ -74,7 +74,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 > Independent of Track A and lower-risk: pure structural relocation of builder sections into methods/modules,
 > proved by body-identity + name-resolution, touching NO persistence. `open()` ~1,631 L and `main()` ~1,141 L
 > are untouched so far. One cohesive section per increment; ratchet MAX_FN_LINES down as each shrinks.
-- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1563). Closures are already
+- [ ] B1 — `targeting_window.open()` decomposition (IN PROGRESS, open 1631→1480). Closures are already
       extracted; the remaining body is inline widget-building sections sharing many locals. PROVEN PATTERN
       (B1.1): static free-var analysis of the section → verbatim block → method with the shared locals as
       SAME-NAMED params (body byte-identical) → call at the same spot; add in-method qtpy imports for open()'s
@@ -82,8 +82,13 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       dangling-globals + self-attrs guards; ratchet MAX_FN_LINES. Golden the FIRST of the pattern (done, PASSED);
       later identical-pattern extractions are statically proven → defer the golden.
   - [x] B1.1 — `_build_laser_spot_controls` (laser footprint + Airy-disk circle wiring, ~68 L). Golden PASSED.
-  - [ ] B1.2+ — remaining sections (Airy computation, acquisition controls, nucleus/FL panels, display-layers,
-        scale-bar, …). Same pattern; golden only if a section deviates from the proven verbatim-move pattern.
+  - [x] B1.2 — `_build_fl_channels_panel` (Fluorescence-channels panel, ~84 L). 0 forward-used locals; params
+        `_state/grp1/left_layout`; in-method QtWidgets + app_state imports. Golden deferred (proven pattern).
+  - [ ] B1.3+ — remaining sections (Section-4 pipeline params, acquisition controls, nucleus seg, display-layers,
+        scale-bar, …). NOTE from free-var analysis: several sections define locals USED LATER (e.g. Section 4 →
+        blank_spin/browse_btn/pts_per_cell_spin/pxsz_spin; FullMosaicSeg → grp_seg/chk_*; NucleusSeg → chk_*),
+        so those need the outputs promoted to self at their creation site FIRST (a separate tiny step) before a
+        clean verbatim extraction. Pick 0-forward-local sections first; golden only if a section deviates.
 - [ ] B2 — `napari_explorer.main()` (~1,141 L): same — extract the remaining inline builders + the
       `_DropWidget`/`_EmbedPrecomputeSignals` local classes to modules.
 - [ ] B3 — "real interfaces": once A is done, evaluate whether the 6 TargetingWindow mixins should become
@@ -123,6 +128,12 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] B1.2` — extracted `_build_fl_channels_panel` VERBATIM from targeting_window.open() (the
+  Fluorescence-channels panel, ~84 L). Free-var analysis picked it as the clean candidate (0 forward-used
+  locals); shared locals `_state/grp1/left_layout` threaded as same-named params; in-method QtWidgets +
+  app_state imports (dangling-globals guard clean). body-identity ASSERTED byte-identical vs git HEAD. open()
+  1563→1480; MAX_FN_LINES 1564→1482. Fast suite 1027 passed / 11 skipped. **Golden deferred** — same
+  statically-proven verbatim pattern already golden-validated in B1.1 (iters_since_golden reset to 0 there).
 - `[GOLDEN] B1.1` — FIRST Track B extraction: `_build_laser_spot_controls` extracted VERBATIM from
   targeting_window.open() (laser-spot footprint controls + Airy-disk circle wiring, ~68 L). Pattern: static
   free-var analysis → verbatim block → method with 5 same-named params (cfg/grp3/grp3_layout/cov_layout/
