@@ -764,35 +764,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp2_layout.addWidget(_lm_btn_row)
         cov_layout.insertWidget(0, grp2)
 
-        # ---- Section 3: Fit accuracy & laser spot --------------------------
-        # Stage µm are now typed per-landmark in the section-2 table; this
-        # section just reports the aggregate fit + the laser-spot / error tools.
-        grp3 = QGroupBox("3. Fit accuracy & laser spot")
-        grp3_layout = QFormLayout(grp3)
-        grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-
-        # The four corner coords remain a handy test default; ticking fills the
-        # stage of the first ≤4 landmarks, unticking clears them.
-        chk_test_defaults = QCheckBox("Fill test defaults (temp)")
-        self._chk_test_defaults = chk_test_defaults   # Phase-B: read by the converted _on_toggle_test_defaults
-
-        chk_test_defaults.toggled.connect(self._on_toggle_test_defaults)
-        grp3_layout.addRow(chk_test_defaults)
-        lbl_fit_accuracy = QLabel("Fit accuracy: place ≥3 landmarks + stage "
-                                  "coords.")
-        self._lbl_fit_accuracy = lbl_fit_accuracy   # Phase-B: read by the _refresh_fit_accuracy method
-        lbl_fit_accuracy.setWordWrap(True)
-        lbl_fit_accuracy.setStyleSheet("color: gray;")
-        grp3_layout.addRow(lbl_fit_accuracy)
-        btn_err_circle = QPushButton("Show error circle")
-        self._btn_err_circle = btn_err_circle   # Phase-B: read by _toggle_err_circle method
-        btn_err_circle.setCheckable(True)
-        btn_err_circle.setToolTip(
-            "Draw a draggable red circle whose radius is the worst-case targeting "
-            "error (px). Drag it over a cell to compare the wobble to the cell.")
-        grp3_layout.addRow(btn_err_circle)
-
-        self._build_laser_spot_controls(cfg, grp3, grp3_layout, cov_layout, btn_err_circle)
+        self._build_fit_accuracy_section(cfg, cov_layout)
 
         # ---- Section 4: Pipeline parameters --------------------------------
         grp4 = QGroupBox("4. Pipeline parameters")
@@ -1439,6 +1411,41 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # it fills the whole window with the config flush at the left edge.
         _targeting_setup_windows.append((central, plot))
         return central
+
+    def _build_fit_accuracy_section(self, cfg, cov_layout):
+        """Build the Section-3 fit-accuracy controls (residual label, error-circle toggle) and invoke the
+        laser-spot sub-builder. Extracted VERBATIM from open() (Track B / B1.5); cfg/cov_layout threaded as
+        same-named params, main()-capture Qt classes imported in-method."""
+        from qtpy.QtWidgets import QCheckBox, QFormLayout, QGroupBox, QLabel, QPushButton
+        # ---- Section 3: Fit accuracy & laser spot --------------------------
+        # Stage µm are now typed per-landmark in the section-2 table; this
+        # section just reports the aggregate fit + the laser-spot / error tools.
+        grp3 = QGroupBox("3. Fit accuracy & laser spot")
+        grp3_layout = QFormLayout(grp3)
+        grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+
+        # The four corner coords remain a handy test default; ticking fills the
+        # stage of the first ≤4 landmarks, unticking clears them.
+        chk_test_defaults = QCheckBox("Fill test defaults (temp)")
+        self._chk_test_defaults = chk_test_defaults   # Phase-B: read by the converted _on_toggle_test_defaults
+
+        chk_test_defaults.toggled.connect(self._on_toggle_test_defaults)
+        grp3_layout.addRow(chk_test_defaults)
+        lbl_fit_accuracy = QLabel("Fit accuracy: place ≥3 landmarks + stage "
+                                  "coords.")
+        self._lbl_fit_accuracy = lbl_fit_accuracy   # Phase-B: read by the _refresh_fit_accuracy method
+        lbl_fit_accuracy.setWordWrap(True)
+        lbl_fit_accuracy.setStyleSheet("color: gray;")
+        grp3_layout.addRow(lbl_fit_accuracy)
+        btn_err_circle = QPushButton("Show error circle")
+        self._btn_err_circle = btn_err_circle   # Phase-B: read by _toggle_err_circle method
+        btn_err_circle.setCheckable(True)
+        btn_err_circle.setToolTip(
+            "Draw a draggable red circle whose radius is the worst-case targeting "
+            "error (px). Drag it over a cell to compare the wobble to the cell.")
+        grp3_layout.addRow(btn_err_circle)
+
+        self._build_laser_spot_controls(cfg, grp3, grp3_layout, cov_layout, btn_err_circle)
 
     def _build_focal_z_banding(self, _SIDE_PANEL_W, cov_layout, cov_scroll, left_scroll, splitter, viewer_widget):
         """Build the Focal Z-banding right-panel controls (tolerance, compute/show-bands, per-band list).
