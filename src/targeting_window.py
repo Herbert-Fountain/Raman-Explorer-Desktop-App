@@ -295,86 +295,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         plot.addItem(_fl_item)
         self._build_coverage_and_status_fill_items(_pg_setup, plot)
         self._build_plot_overlay_items(_pg_setup, plot)
-        # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
-        # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
-        # line via the pen, pad the boundingRect + fatten shape() so it's easy to drag,
-        # and add a rotate handle. Length stays physical (no scale handles).
-        class _ScaleBarROI(_pg_setup.ROI):
-            def _bar_len(self):
-                try:
-                    return float(self.state['size'][0])
-                except Exception:
-                    return 0.0
-
-            def boundingRect(self):
-                from qtpy.QtCore import QRectF as _QRF_sb
-                _w = self._bar_len()
-                _pad = max(_w * 0.06, 10.0)   # vertical grab margin (local coords)
-                _hm = 2.0
-                # The pen is cosmetic (constant device thickness); its extent in DATA
-                # units grows as you zoom out. Pad the rect by the stroke's data-space
-                # half-width so a zoomed-out bar never leaves a 1px repaint trail.
-                try:
-                    _ph = self.pixelHeight(); _pw = self.pixelWidth()
-                    if _ph:
-                        _pad = max(_pad, 8.0 * float(_ph))
-                    if _pw:
-                        _hm = max(_hm, 6.0 * float(_pw))
-                except Exception:
-                    _logger.debug("scale bar repaint padding computation failed", exc_info=True)
-                return _QRF_sb(-_hm, -_pad, _w + 2.0 * _hm, 2.0 * _pad)
-
-            def shape(self):
-                from qtpy.QtGui import (QPainterPath as _QPP_sb,
-                                        QPainterPathStroker as _QPPS_sb)
-                from qtpy.QtCore import QPointF as _QPt_sb
-                _w = self._bar_len()
-                _p = _QPP_sb()
-                _p.moveTo(_QPt_sb(0.0, 0.0)); _p.lineTo(_QPt_sb(_w, 0.0))
-                _st = _QPPS_sb(); _st.setWidth(max(_w * 0.08, 12.0))
-                return _st.createStroke(_p)
-
-            def paint(self, p, *args):
-                from qtpy.QtCore import QPointF as _QPt_sb2
-                p.setPen(getattr(self, 'currentPen', self.pen))
-                _w = self._bar_len()
-                p.drawLine(_QPt_sb2(0.0, 0.0), _QPt_sb2(_w, 0.0))
-        _sb_pen = _pg_setup.mkPen((255, 255, 255), width=6)
-        try:
-            _sb_pen.setCosmetic(True)   # constant on-screen thickness at any zoom
-        except Exception:
-            _logger.debug("scale bar pen cosmetic styling failed", exc_info=True)
-        # resizable=False + no scale handles => the physical length can't be dragged
-        # out of calibration; only the rotate handle (below) and body-drag move it.
-        _scalebar_roi = _ScaleBarROI([0, 0], [100, 0], movable=True, resizable=False,
-                                     pen=_sb_pen)
-        self._scalebar_roi = _scalebar_roi   # Phase-B: read by the gates/overlay-restore methods
-        _scalebar_roi.addRotateHandle([1.0, 0.5], [0.5, 0.5])  # rotate about midpoint
-        _scalebar_roi.setZValue(11)
-        _scalebar_roi.setVisible(False)
-        plot.addItem(_scalebar_roi)
-        _scalebar_text = _pg_setup.TextItem("", color=(255, 255, 255),
-                                            anchor=(0.5, 1.2))
-        self._scalebar_text = _scalebar_text   # Phase-B: read by the gates/overlay-restore methods
-        _scalebar_text.setZValue(11)
-        _scalebar_text.setVisible(False)
-        plot.addItem(_scalebar_text)
-        # Draggable laser-spot circle: diameter = diffraction-limited Airy disk
-        # (1.22·λ/NA) for the chosen objective. Green to read as the 532 nm
-        # laser; hidden until 'Show laser spot'. Drag it over a cell to compare
-        # the Raman measurement footprint to the cell size.
-        _laser_circle = _pg_setup.CircleROI(
-            [0, 0], [10, 10], movable=True,
-            pen=_pg_setup.mkPen((30, 200, 30), width=2))
-        self._laser_circle = _laser_circle   # Phase-B: read by the landmark/laser-circle methods
-        try:
-            while _laser_circle.handles:         # make it move-only (no resize)
-                _laser_circle.removeHandle(0)
-        except Exception:
-            _logger.debug("removing resize handles from laser spot circle failed", exc_info=True)
-        _laser_circle.setZValue(9)
-        _laser_circle.setVisible(False)
-        plot.addItem(_laser_circle)
+        self._build_scalebar_and_laser_overlays(_pg_setup, plot)
         viewer_widget = plot
 
         # ---- RIGHT PANEL: collection coverage ------------------------------
@@ -490,128 +411,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         self._build_fit_accuracy_section(cfg, cov_layout)
 
-        # ---- Section 4: Pipeline parameters --------------------------------
-        grp4 = QGroupBox("4. Pipeline parameters")
-        grp4_layout = QFormLayout(grp4)
-        grp4_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn = \
+            self._build_pipeline_params_section(cfg, left_layout)
 
-        # Pixel size is HIDDEN: the spatial scale is taken from the WITec
-        # landmark fit (abs(cal.transform.a)), which overrides this value when
-        # the pipeline runs. The widget is kept (hidden) so session save/restore
-        # and the existing .value() reads still work. Default reflects the
-        # calibrated ~0.363 µm/px so any stored value is sane.
-        pxsz_spin = QDoubleSpinBox()
-        pxsz_spin.setRange(0.001, 100.0)
-        pxsz_spin.setDecimals(3)
-        pxsz_spin.setSingleStep(0.1)
-        pxsz_spin.setValue(0.363)
-        pxsz_spin.setParent(grp4)
-        pxsz_spin.setVisible(False)
-        self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px / _on_run methods
-
-        blank_spin = QSpinBox()
-        self._blank_spin = blank_spin   # Phase-B: read by _on_run method
-        blank_spin.setRange(0, 100)
-        try:
-            blank_spin.setValue(int(cfg["targeting"]["blank_count"]))
-        except Exception:
-            blank_spin.setValue(10)
-        grp4_layout.addRow("Blanks:", blank_spin)
-
-        # Sample points per cell: 1 = one target at the cell centre (classic);
-        # >1 places deliberate points inside each cell (centre + shape-adaptive
-        # spread) for within-cell spatial / gradient sampling. Each point exports
-        # as its own WITec target named c{id}_p{k}.
-        pts_per_cell_spin = QSpinBox()
-        self._pts_per_cell_spin = pts_per_cell_spin   # Phase-B: read by _export_gated_targets method
-        pts_per_cell_spin.setRange(1, 50)
-        try:
-            pts_per_cell_spin.setValue(int(cfg["targeting"]["points_per_cell"]))
-        except Exception:
-            pts_per_cell_spin.setValue(5)
-        pts_per_cell_spin.setToolTip(
-            "How many Raman points to place INSIDE each cell. 1 = cell centre "
-            "only. >1 spreads points across the cell (centre + radial spokes for "
-            "compact cells, along the spine for spindly ones) so you can measure "
-            "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
-        # NOTE: this spinner is added to the right-panel "Acquisition & time
-        # estimate" form (under Accumulations), not here — see that section.
-
-        # Focal-plane XY tiling and the old "export as bands" checkbox are
-        # superseded by the interactive focal Z-banding on the right panel
-        # ("4. Focal Z-banding"). Keep a hidden, 0-valued focal_tile_spin so older
-        # sessions still load (save/restore reference it); it is never shown and
-        # never tiles.
-        focal_tile_spin = QSpinBox()
-        focal_tile_spin.setRange(0, 100000); focal_tile_spin.setValue(0)
-        focal_tile_spin.setVisible(False)
-        self._focal_tile_spin = focal_tile_spin   # Phase-B: read by _export_gated_targets method
-
-        out_csv_edit = QLineEdit()
-        out_csv_edit.setPlaceholderText("output/point_list.csv")
-        self._out_csv_edit = out_csv_edit   # Phase-B: read by _export_gated_targets method
-        browse_btn = QPushButton("Browse…")
-        out_row = QWidget()
-        out_row_layout = QHBoxLayout(out_row)
-        out_row_layout.setContentsMargins(0, 0, 0, 0)
-        out_row_layout.addWidget(out_csv_edit)
-        out_row_layout.addWidget(browse_btn)
-        grp4_layout.addRow("Output CSV:", out_row)
-
-        btn_load_bands = QPushButton("Load band results…")
-        btn_load_bands.setToolTip(
-            "Pick the per-band WITec result files; merge them into one per-cell "
-            "dataset saved as merged_per_cell_spectra.npz next to the files.")
-
-        btn_load_bands.clicked.connect(self._on_load_bands)
-        grp4_layout.addRow("", btn_load_bands)
-
-        left_layout.addWidget(grp4)
-
-        # ---- Full-mosaic segmentation (independent of calibration) -----------
-        from qtpy.QtWidgets import QHBoxLayout, QSpinBox, QCheckBox
-        grp_seg = QGroupBox("Segment cells")
-        grp_seg_layout = QVBoxLayout(grp_seg)
-        _seg_diam_row = QWidget()
-        _seg_diam_h = QHBoxLayout(_seg_diam_row)
-        _seg_diam_h.setContentsMargins(0, 0, 0, 0)
-        _seg_diam_h.addWidget(QLabel("Cell diameter (px, 0=auto):"))
-        seg_mosaic_diam = QSpinBox()
-        self._seg_mosaic_diam = seg_mosaic_diam   # Phase-B: read by _on_segment_mosaic method
-        seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(0)  # 0 = auto
-        seg_mosaic_diam.setKeyboardTracking(False)
-        _seg_diam_h.addWidget(seg_mosaic_diam)
-        grp_seg_layout.addWidget(_seg_diam_row)
-        btn_segment_mosaic = QPushButton("Segment cells")
-        btn_segment_mosaic.setToolTip(
-            "Run Cellpose over the loaded Bright Field image to detect cells "
-            "(tiled, with a progress bar). Does NOT need the stage calibration — "
-            "do that after, then export targets.")
-        grp_seg_layout.addWidget(btn_segment_mosaic)
-        chk_show_outlines = QCheckBox("Show cell outlines")
-        chk_show_outlines.setChecked(True)
-        chk_show_outlines.setToolTip(
-            "Draw the yellow Cellpose cell boundaries over the image "
-            "(green dots mark the centroids).")
-        chk_show_outlines.toggled.connect(self._toggle_outlines)
-        grp_seg_layout.addWidget(chk_show_outlines)
-        self._toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
-
-        # Toggle showing the per-cell sample points on the BF overlay (cyan dots =
-        # exactly what the export places). Created here (next to
-        # _update_sample_preview) but ADDED to the right-panel Acquisition form,
-        # directly under the Points/cell spinner (see that section).
-        chk_preview_pts = QCheckBox("Preview points per cell")
-        self._chk_preview_pts = chk_preview_pts   # Phase-B: read by the _update_sample_preview method
-        chk_preview_pts.setToolTip(
-            "Show the Raman sample points that WILL be exported: for the banded / "
-            "gated cells (coloured by FL gate) once bands are computed, else every "
-            "included cell (cyan). Recomputes when you change Points/cell or bands. "
-            "Off = hidden.")
-
-        chk_preview_pts.toggled.connect(self._update_sample_preview)
-
-        pts_per_cell_spin.valueChanged.connect(self._on_ppc_changed)
+        grp_seg, grp_seg_layout, chk_show_outlines, chk_preview_pts, btn_segment_mosaic = \
+            self._build_full_mosaic_segmentation_section(pts_per_cell_spin)
 
         # ---- Acquisition & time estimate (right panel, after Focal Z-banding) ---
         # Records provenance (laser power, objective) and auto-estimates Raman
@@ -781,64 +585,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
 
-        # ---- Nucleus segmentation (brightfield, aiSEGcell) --------------------
-        import nucleus_seg as _nuc
-        grp_nuc = QGroupBox("Segment nuclei (brightfield, aiSEGcell)")
-        grp_nuc_layout = QVBoxLayout(grp_nuc)
-        btn_segment_nuclei = QPushButton("Segment nuclei")
-        btn_segment_nuclei.setToolTip(
-            "Detect cell nuclei from the loaded Bright Field image using the "
-            "aiSEGcell nucleus model (no DAPI needed). Runs tiled on a "
-            "background thread; the first run downloads a ~158 MB model.")
-        grp_nuc_layout.addWidget(btn_segment_nuclei)
-        chk_show_nuclei = QCheckBox("Show nuclei overlay")
-        chk_show_nuclei.setChecked(True)
-        chk_show_nuclei.setToolTip("Draw the magenta nucleus overlay over the "
-                                   "Bright Field image.")
-
-        chk_show_nuclei.toggled.connect(self._toggle_nuclei)
-        grp_nuc_layout.addWidget(chk_show_nuclei)
-        chk_show_nuc_points = QCheckBox("Show nuclear/cytoplasm points")
-        chk_show_nuc_points.setChecked(True)
-        chk_show_nuc_points.setToolTip(
-            "After running Ask → 'Nuclear vs cytoplasm', overlay each acquired "
-            "point colored by region (magenta = nuclear, cyan = cytoplasm).")
-        grp_nuc_layout.addWidget(chk_show_nuc_points)
-        _nuc_status = QLabel("")
-        self._nuc_status = _nuc_status   # Phase-B: read by the _on_segment_nuclei method
-        _nuc_status.setWordWrap(True)
-        _nuc_status.setStyleSheet("color: gray;")
-        grp_nuc_layout.addWidget(_nuc_status)
-        _btn_excl_nonuc = QPushButton("Exclude cells with no nucleus")
-        self._btn_excl_nonuc = _btn_excl_nonuc   # Phase-B: read by the _on_segment_nuclei method
-        _btn_excl_nonuc.setEnabled(False)
-        _btn_excl_nonuc.setToolTip(
-            "Mark every cell where no nucleus was found (even after the relaxed "
-            "retry) as excluded, so they drop out before imaging.")
-
-        _btn_excl_nonuc.clicked.connect(self._on_exclude_no_nucleus)
-        grp_nuc_layout.addWidget(_btn_excl_nonuc)
-
-        # Optional dependency gate: no aiSEGcell -> disabled button + install hint.
-        if not _nuc.aisegcell_available():
-            btn_segment_nuclei.setEnabled(False)
-            _nuc_status.setText(
-                "Install aiSEGcell to enable brightfield nucleus segmentation:\n"
-                "pip install aisegcell")
-
-        left_layout.addWidget(grp_nuc)
-
-        from qtpy.QtCore import QObject as _QObjectNuc, Signal as _SignalNuc
-
-        class _NucSegSignals(_QObjectNuc):
-            progress = _SignalNuc(float)     # 0..1 fraction
-            done = _SignalNuc(object)        # bool mask ndarray, or Exception
-        self._NucSegSignals = _NucSegSignals   # Phase-B: the class object, created ONCE in open() (keeps the Qt import lazy); read by the _on_segment_nuclei method
-
-        btn_segment_nuclei.clicked.connect(self._on_segment_nuclei)
-
-        chk_show_nuc_points.toggled.connect(lambda *_a: self._refresh_nucleus_points())
-        _targeting_shared["show_nucleus_points"] = self._refresh_nucleus_points
+        chk_show_nuclei, chk_show_nuc_points = \
+            self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
 
         self._build_fl_channels_panel(_state, grp1, left_layout)
         # ---- Run button + status log ----------------------------------------
@@ -1008,7 +756,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         import scale_bar as _sb
         _state.setdefault("scale_bar", _sb.default_settings())
 
-        _scalebar_roi.sigRegionChanged.connect(self._on_scalebar_moved)
+        self._scalebar_roi.sigRegionChanged.connect(self._on_scalebar_moved)
         pxsz_spin.valueChanged.connect(lambda *_a: self._refresh_scale_bar())
 
         from qtpy.QtWidgets import (QSpinBox as _QSpin_sb, QFormLayout as _QForm_sb)
@@ -1189,6 +937,305 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._build_mosaic_status_overlay_items(_pg_setup, plot)
         self._build_gate_polygon_items(_pg_setup, plot)
         self._build_target_dot_and_error_items(_pg_setup, plot)
+
+    def _build_scalebar_and_laser_overlays(self, _pg_setup, plot):
+        """Build the movable physical scale bar + move-only laser-spot circle overlays (both hidden until
+        toggled). The scale bar is a rotatable physical-length ROI subclass (padded hit-shape so a zero-height
+        bar stays grabbable); the laser circle is the diffraction-limited 532 nm Airy-disk footprint. Extracted
+        VERBATIM from open() (main()-decomp); _pg_setup/plot threaded as same-named params. Stores
+        _scalebar_roi/_scalebar_text/_laser_circle on self for the Phase-B gate/overlay-restore + landmark methods."""
+        # Movable + rotatable physical scale bar. A plain zero-height ROI can't be
+        # grabbed (zero-area hit shape) and can't rotate, so subclass it: draw a solid
+        # line via the pen, pad the boundingRect + fatten shape() so it's easy to drag,
+        # and add a rotate handle. Length stays physical (no scale handles).
+        class _ScaleBarROI(_pg_setup.ROI):
+            def _bar_len(self):
+                try:
+                    return float(self.state['size'][0])
+                except Exception:
+                    return 0.0
+
+            def boundingRect(self):
+                from qtpy.QtCore import QRectF as _QRF_sb
+                _w = self._bar_len()
+                _pad = max(_w * 0.06, 10.0)   # vertical grab margin (local coords)
+                _hm = 2.0
+                # The pen is cosmetic (constant device thickness); its extent in DATA
+                # units grows as you zoom out. Pad the rect by the stroke's data-space
+                # half-width so a zoomed-out bar never leaves a 1px repaint trail.
+                try:
+                    _ph = self.pixelHeight(); _pw = self.pixelWidth()
+                    if _ph:
+                        _pad = max(_pad, 8.0 * float(_ph))
+                    if _pw:
+                        _hm = max(_hm, 6.0 * float(_pw))
+                except Exception:
+                    _logger.debug("scale bar repaint padding computation failed", exc_info=True)
+                return _QRF_sb(-_hm, -_pad, _w + 2.0 * _hm, 2.0 * _pad)
+
+            def shape(self):
+                from qtpy.QtGui import (QPainterPath as _QPP_sb,
+                                        QPainterPathStroker as _QPPS_sb)
+                from qtpy.QtCore import QPointF as _QPt_sb
+                _w = self._bar_len()
+                _p = _QPP_sb()
+                _p.moveTo(_QPt_sb(0.0, 0.0)); _p.lineTo(_QPt_sb(_w, 0.0))
+                _st = _QPPS_sb(); _st.setWidth(max(_w * 0.08, 12.0))
+                return _st.createStroke(_p)
+
+            def paint(self, p, *args):
+                from qtpy.QtCore import QPointF as _QPt_sb2
+                p.setPen(getattr(self, 'currentPen', self.pen))
+                _w = self._bar_len()
+                p.drawLine(_QPt_sb2(0.0, 0.0), _QPt_sb2(_w, 0.0))
+        _sb_pen = _pg_setup.mkPen((255, 255, 255), width=6)
+        try:
+            _sb_pen.setCosmetic(True)   # constant on-screen thickness at any zoom
+        except Exception:
+            _logger.debug("scale bar pen cosmetic styling failed", exc_info=True)
+        # resizable=False + no scale handles => the physical length can't be dragged
+        # out of calibration; only the rotate handle (below) and body-drag move it.
+        _scalebar_roi = _ScaleBarROI([0, 0], [100, 0], movable=True, resizable=False,
+                                     pen=_sb_pen)
+        self._scalebar_roi = _scalebar_roi   # Phase-B: read by the gates/overlay-restore methods
+        _scalebar_roi.addRotateHandle([1.0, 0.5], [0.5, 0.5])  # rotate about midpoint
+        _scalebar_roi.setZValue(11)
+        _scalebar_roi.setVisible(False)
+        plot.addItem(_scalebar_roi)
+        _scalebar_text = _pg_setup.TextItem("", color=(255, 255, 255),
+                                            anchor=(0.5, 1.2))
+        self._scalebar_text = _scalebar_text   # Phase-B: read by the gates/overlay-restore methods
+        _scalebar_text.setZValue(11)
+        _scalebar_text.setVisible(False)
+        plot.addItem(_scalebar_text)
+        # Draggable laser-spot circle: diameter = diffraction-limited Airy disk
+        # (1.22·λ/NA) for the chosen objective. Green to read as the 532 nm
+        # laser; hidden until 'Show laser spot'. Drag it over a cell to compare
+        # the Raman measurement footprint to the cell size.
+        _laser_circle = _pg_setup.CircleROI(
+            [0, 0], [10, 10], movable=True,
+            pen=_pg_setup.mkPen((30, 200, 30), width=2))
+        self._laser_circle = _laser_circle   # Phase-B: read by the landmark/laser-circle methods
+        try:
+            while _laser_circle.handles:         # make it move-only (no resize)
+                _laser_circle.removeHandle(0)
+        except Exception:
+            _logger.debug("removing resize handles from laser spot circle failed", exc_info=True)
+        _laser_circle.setZValue(9)
+        _laser_circle.setVisible(False)
+        plot.addItem(_laser_circle)
+
+    def _build_pipeline_params_section(self, cfg, left_layout):
+        """Build 'Section 4: Pipeline parameters' (blanks count, points-per-cell, the hidden pixel-size +
+        focal-tile spinners kept only for session save/restore, the output-CSV row, and the load-band-results
+        button). Returns the 4 widgets wired up by later open() sections: (pxsz_spin, blank_spin,
+        pts_per_cell_spin, browse_btn). Extracted VERBATIM from open() (main()-decomp); cfg/left_layout
+        threaded as same-named params. Stores the persisted spinners/edit on self for _on_run /
+        _export_gated_targets."""
+        from qtpy.QtWidgets import (QGroupBox, QFormLayout, QDoubleSpinBox, QSpinBox,
+                                    QLineEdit, QPushButton, QWidget, QHBoxLayout)
+        # ---- Section 4: Pipeline parameters --------------------------------
+        grp4 = QGroupBox("4. Pipeline parameters")
+        grp4_layout = QFormLayout(grp4)
+        grp4_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+
+        # Pixel size is HIDDEN: the spatial scale is taken from the WITec
+        # landmark fit (abs(cal.transform.a)), which overrides this value when
+        # the pipeline runs. The widget is kept (hidden) so session save/restore
+        # and the existing .value() reads still work. Default reflects the
+        # calibrated ~0.363 µm/px so any stored value is sane.
+        pxsz_spin = QDoubleSpinBox()
+        pxsz_spin.setRange(0.001, 100.0)
+        pxsz_spin.setDecimals(3)
+        pxsz_spin.setSingleStep(0.1)
+        pxsz_spin.setValue(0.363)
+        pxsz_spin.setParent(grp4)
+        pxsz_spin.setVisible(False)
+        self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px / _on_run methods
+
+        blank_spin = QSpinBox()
+        self._blank_spin = blank_spin   # Phase-B: read by _on_run method
+        blank_spin.setRange(0, 100)
+        try:
+            blank_spin.setValue(int(cfg["targeting"]["blank_count"]))
+        except Exception:
+            blank_spin.setValue(10)
+        grp4_layout.addRow("Blanks:", blank_spin)
+
+        # Sample points per cell: 1 = one target at the cell centre (classic);
+        # >1 places deliberate points inside each cell (centre + shape-adaptive
+        # spread) for within-cell spatial / gradient sampling. Each point exports
+        # as its own WITec target named c{id}_p{k}.
+        pts_per_cell_spin = QSpinBox()
+        self._pts_per_cell_spin = pts_per_cell_spin   # Phase-B: read by _export_gated_targets method
+        pts_per_cell_spin.setRange(1, 50)
+        try:
+            pts_per_cell_spin.setValue(int(cfg["targeting"]["points_per_cell"]))
+        except Exception:
+            pts_per_cell_spin.setValue(5)
+        pts_per_cell_spin.setToolTip(
+            "How many Raman points to place INSIDE each cell. 1 = cell centre "
+            "only. >1 spreads points across the cell (centre + radial spokes for "
+            "compact cells, along the spine for spindly ones) so you can measure "
+            "within-cell chemical gradients. Points are named c<id>_p0, c<id>_p1, …")
+        # NOTE: this spinner is added to the right-panel "Acquisition & time
+        # estimate" form (under Accumulations), not here — see that section.
+
+        # Focal-plane XY tiling and the old "export as bands" checkbox are
+        # superseded by the interactive focal Z-banding on the right panel
+        # ("4. Focal Z-banding"). Keep a hidden, 0-valued focal_tile_spin so older
+        # sessions still load (save/restore reference it); it is never shown and
+        # never tiles.
+        focal_tile_spin = QSpinBox()
+        focal_tile_spin.setRange(0, 100000); focal_tile_spin.setValue(0)
+        focal_tile_spin.setVisible(False)
+        self._focal_tile_spin = focal_tile_spin   # Phase-B: read by _export_gated_targets method
+
+        out_csv_edit = QLineEdit()
+        out_csv_edit.setPlaceholderText("output/point_list.csv")
+        self._out_csv_edit = out_csv_edit   # Phase-B: read by _export_gated_targets method
+        browse_btn = QPushButton("Browse…")
+        out_row = QWidget()
+        out_row_layout = QHBoxLayout(out_row)
+        out_row_layout.setContentsMargins(0, 0, 0, 0)
+        out_row_layout.addWidget(out_csv_edit)
+        out_row_layout.addWidget(browse_btn)
+        grp4_layout.addRow("Output CSV:", out_row)
+
+        btn_load_bands = QPushButton("Load band results…")
+        btn_load_bands.setToolTip(
+            "Pick the per-band WITec result files; merge them into one per-cell "
+            "dataset saved as merged_per_cell_spectra.npz next to the files.")
+
+        btn_load_bands.clicked.connect(self._on_load_bands)
+        grp4_layout.addRow("", btn_load_bands)
+
+        left_layout.addWidget(grp4)
+        return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
+
+    def _build_full_mosaic_segmentation_section(self, pts_per_cell_spin):
+        """Build the 'Segment cells' group (cell-diameter spinner, Segment button, show-outlines toggle, and
+        the preview-points checkbox that a later section re-parents into the right-panel Acquisition form).
+        Returns the 5 widgets wired/re-parented by later open() sections: (grp_seg, grp_seg_layout,
+        chk_show_outlines, chk_preview_pts, btn_segment_mosaic). Extracted VERBATIM from open() (main()-decomp);
+        pts_per_cell_spin threaded as a same-named param (the section's inline QtWidgets import is folded into
+        the method-top import). Stores the diameter/preview widgets on self for _on_segment_mosaic /
+        _update_sample_preview."""
+        from qtpy.QtWidgets import (QGroupBox, QVBoxLayout, QWidget, QLabel,
+                                    QPushButton, QHBoxLayout, QSpinBox, QCheckBox)
+        # ---- Full-mosaic segmentation (independent of calibration) -----------
+        grp_seg = QGroupBox("Segment cells")
+        grp_seg_layout = QVBoxLayout(grp_seg)
+        _seg_diam_row = QWidget()
+        _seg_diam_h = QHBoxLayout(_seg_diam_row)
+        _seg_diam_h.setContentsMargins(0, 0, 0, 0)
+        _seg_diam_h.addWidget(QLabel("Cell diameter (px, 0=auto):"))
+        seg_mosaic_diam = QSpinBox()
+        self._seg_mosaic_diam = seg_mosaic_diam   # Phase-B: read by _on_segment_mosaic method
+        seg_mosaic_diam.setRange(0, 400); seg_mosaic_diam.setValue(0)  # 0 = auto
+        seg_mosaic_diam.setKeyboardTracking(False)
+        _seg_diam_h.addWidget(seg_mosaic_diam)
+        grp_seg_layout.addWidget(_seg_diam_row)
+        btn_segment_mosaic = QPushButton("Segment cells")
+        btn_segment_mosaic.setToolTip(
+            "Run Cellpose over the loaded Bright Field image to detect cells "
+            "(tiled, with a progress bar). Does NOT need the stage calibration — "
+            "do that after, then export targets.")
+        grp_seg_layout.addWidget(btn_segment_mosaic)
+        chk_show_outlines = QCheckBox("Show cell outlines")
+        chk_show_outlines.setChecked(True)
+        chk_show_outlines.setToolTip(
+            "Draw the yellow Cellpose cell boundaries over the image "
+            "(green dots mark the centroids).")
+        chk_show_outlines.toggled.connect(self._toggle_outlines)
+        grp_seg_layout.addWidget(chk_show_outlines)
+        self._toggle_outlines(chk_show_outlines.isChecked())  # deterministic initial state
+
+        # Toggle showing the per-cell sample points on the BF overlay (cyan dots =
+        # exactly what the export places). Created here (next to
+        # _update_sample_preview) but ADDED to the right-panel Acquisition form,
+        # directly under the Points/cell spinner (see that section).
+        chk_preview_pts = QCheckBox("Preview points per cell")
+        self._chk_preview_pts = chk_preview_pts   # Phase-B: read by the _update_sample_preview method
+        chk_preview_pts.setToolTip(
+            "Show the Raman sample points that WILL be exported: for the banded / "
+            "gated cells (coloured by FL gate) once bands are computed, else every "
+            "included cell (cyan). Recomputes when you change Points/cell or bands. "
+            "Off = hidden.")
+
+        chk_preview_pts.toggled.connect(self._update_sample_preview)
+
+        pts_per_cell_spin.valueChanged.connect(self._on_ppc_changed)
+        return grp_seg, grp_seg_layout, chk_show_outlines, chk_preview_pts, btn_segment_mosaic
+
+    def _build_nucleus_segmentation_section(self, left_layout, _targeting_shared):
+        """Build the 'Segment nuclei (brightfield, aiSEGcell)' group: the segment button (disabled with an
+        install hint if aiSEGcell is missing), the overlay + nuclear/cytoplasm-points toggles, a status label,
+        the exclude-cells-with-no-nucleus button, and the one-time QObject signal class for the background
+        nucleus worker. Returns the two display toggles read later by session/display restore:
+        (chk_show_nuclei, chk_show_nuc_points). Extracted VERBATIM from open() (main()-decomp);
+        left_layout/_targeting_shared threaded as same-named params (the section's inline nucleus_seg + QtCore
+        imports travel with it). Stores status/button/signal-class on self for _on_segment_nuclei."""
+        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QCheckBox, QLabel
+        # ---- Nucleus segmentation (brightfield, aiSEGcell) --------------------
+        import nucleus_seg as _nuc
+        grp_nuc = QGroupBox("Segment nuclei (brightfield, aiSEGcell)")
+        grp_nuc_layout = QVBoxLayout(grp_nuc)
+        btn_segment_nuclei = QPushButton("Segment nuclei")
+        btn_segment_nuclei.setToolTip(
+            "Detect cell nuclei from the loaded Bright Field image using the "
+            "aiSEGcell nucleus model (no DAPI needed). Runs tiled on a "
+            "background thread; the first run downloads a ~158 MB model.")
+        grp_nuc_layout.addWidget(btn_segment_nuclei)
+        chk_show_nuclei = QCheckBox("Show nuclei overlay")
+        chk_show_nuclei.setChecked(True)
+        chk_show_nuclei.setToolTip("Draw the magenta nucleus overlay over the "
+                                   "Bright Field image.")
+
+        chk_show_nuclei.toggled.connect(self._toggle_nuclei)
+        grp_nuc_layout.addWidget(chk_show_nuclei)
+        chk_show_nuc_points = QCheckBox("Show nuclear/cytoplasm points")
+        chk_show_nuc_points.setChecked(True)
+        chk_show_nuc_points.setToolTip(
+            "After running Ask → 'Nuclear vs cytoplasm', overlay each acquired "
+            "point colored by region (magenta = nuclear, cyan = cytoplasm).")
+        grp_nuc_layout.addWidget(chk_show_nuc_points)
+        _nuc_status = QLabel("")
+        self._nuc_status = _nuc_status   # Phase-B: read by the _on_segment_nuclei method
+        _nuc_status.setWordWrap(True)
+        _nuc_status.setStyleSheet("color: gray;")
+        grp_nuc_layout.addWidget(_nuc_status)
+        _btn_excl_nonuc = QPushButton("Exclude cells with no nucleus")
+        self._btn_excl_nonuc = _btn_excl_nonuc   # Phase-B: read by the _on_segment_nuclei method
+        _btn_excl_nonuc.setEnabled(False)
+        _btn_excl_nonuc.setToolTip(
+            "Mark every cell where no nucleus was found (even after the relaxed "
+            "retry) as excluded, so they drop out before imaging.")
+
+        _btn_excl_nonuc.clicked.connect(self._on_exclude_no_nucleus)
+        grp_nuc_layout.addWidget(_btn_excl_nonuc)
+
+        # Optional dependency gate: no aiSEGcell -> disabled button + install hint.
+        if not _nuc.aisegcell_available():
+            btn_segment_nuclei.setEnabled(False)
+            _nuc_status.setText(
+                "Install aiSEGcell to enable brightfield nucleus segmentation:\n"
+                "pip install aisegcell")
+
+        left_layout.addWidget(grp_nuc)
+
+        from qtpy.QtCore import QObject as _QObjectNuc, Signal as _SignalNuc
+
+        class _NucSegSignals(_QObjectNuc):
+            progress = _SignalNuc(float)     # 0..1 fraction
+            done = _SignalNuc(object)        # bool mask ndarray, or Exception
+        self._NucSegSignals = _NucSegSignals   # Phase-B: the class object, created ONCE in open() (keeps the Qt import lazy); read by the _on_segment_nuclei method
+
+        btn_segment_nuclei.clicked.connect(self._on_segment_nuclei)
+
+        chk_show_nuc_points.toggled.connect(lambda *_a: self._refresh_nucleus_points())
+        _targeting_shared["show_nucleus_points"] = self._refresh_nucleus_points
+        return chk_show_nuclei, chk_show_nuc_points
 
     def _build_gate_polygon_items(self, _pg_setup, plot):
         """Build the gate-polygon overlay items: the committed FL-debris exclusion (red) + include (green)
