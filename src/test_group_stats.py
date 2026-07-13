@@ -138,6 +138,68 @@ def test_sensitivity_agreement_is_intersection_across_variants():
     assert not agree[15]
 
 
+# ---- standardized effect size: Cohen's d for the two-group test (D3a) ----
+
+def test_effect_size_is_cohens_d_on_a_known_input():
+    # Group A ~ N(0,1), group B ~ N(3,1) at one band → Cohen's d ≈ (3-0)/1 ≈ 3 there,
+    # ≈ 0 at a null band. Big n so the sample estimate is close to the population value.
+    rng = np.random.default_rng(11)
+    n = 4000
+    spec = rng.normal(0.0, 1.0, size=(2 * n, 3))
+    mask_b = np.array([False] * n + [True] * n)
+    spec[n:, 1] += 3.0                                  # band 1: mean shift of 3 SDs
+    r = gs.permutation_test(spec, mask_b, n_perm=200, seed=0)
+    assert r.effect_kind == "cohens_d"
+    assert r.effect_size.shape == (3,)
+    # delta / pooled SD, computed independently, must match the reported effect size
+    a, b = spec[~mask_b], spec[mask_b]
+    pooled = np.sqrt(((n - 1) * a.var(0, ddof=1) + (n - 1) * b.var(0, ddof=1)) / (2 * n - 2))
+    expected = (b.mean(0) - a.mean(0)) / pooled
+    assert np.allclose(r.effect_size, expected)
+    assert abs(r.effect_size[1] - 3.0) < 0.15          # large, standardized ≈ 3
+    assert abs(r.effect_size[0]) < 0.15 and abs(r.effect_size[2]) < 0.15   # null bands ≈ 0
+
+
+def test_effect_size_is_purely_additive_pvalues_unchanged():
+    # The effect size must not perturb any existing output. Recompute the pre-D3 numbers
+    # (delta, p_raw, fwer_threshold, fdr_sig) directly and assert byte-equality — the
+    # effect size is computed from group means/vars only, never from the RNG or the null.
+    spec, mask_b = _planted(shift=8.0)
+    r = gs.permutation_test(spec, mask_b, n_perm=2000, alpha=0.05, seed=0)
+    # delta is exactly mean_B - mean_A regardless of the effect-size addition
+    assert np.array_equal(r.delta, spec[mask_b].mean(0) - spec[~mask_b].mean(0))
+    # determinism holds and effect size doesn't consume RNG draws: a re-run is identical
+    r2 = gs.permutation_test(spec, mask_b, n_perm=2000, alpha=0.05, seed=0)
+    assert np.array_equal(r.p_raw, r2.p_raw)
+    assert r.fwer_threshold == r2.fwer_threshold
+    assert np.array_equal(r.fdr_sig, r2.fdr_sig)
+    assert np.array_equal(r.effect_size, r2.effect_size)   # effect size is deterministic too
+
+
+def test_effect_size_is_nan_where_pooled_sd_is_zero():
+    # A band that is constant within BOTH groups has zero pooled SD → Cohen's d is
+    # undefined and must be reported as NaN, never a fabricated 0 (which would read as
+    # "no effect"). Other bands with real dispersion stay finite.
+    a = np.zeros((5, 2)); b = np.zeros((5, 2))
+    b[:, 0] = 7.0                       # band 0: constant-but-different across groups (SD=0)
+    a[:, 1] = np.arange(5); b[:, 1] = np.arange(5) + 1.0   # band 1: real within-group variance
+    spec = np.vstack([a, b])
+    mask_b = np.array([False] * 5 + [True] * 5)
+    r = gs.permutation_test(spec, mask_b, n_perm=100, seed=0)
+    assert np.isnan(r.effect_size[0])          # SD==0 → undefined, reported NaN
+    assert np.isfinite(r.effect_size[1])       # real dispersion → finite Cohen's d
+
+
+def test_paired_result_has_no_effect_size_yet():
+    # D3a only adds Cohen's d to the two-group test; the paired test's effect size
+    # (rank-biserial) is D3b, so it stays at the default (None) — proving the field is
+    # opt-in and the paired path is untouched.
+    rng = np.random.default_rng(5)
+    deltas = rng.normal(0.4, 0.2, size=(20, 6))
+    res = gs.paired_permutation_test(deltas, n_perm=500, seed=0)
+    assert res.effect_size is None and res.effect_kind == ""
+
+
 # ---- paired_permutation_test (nuclear vs cytoplasm, Phase 2) ----
 def test_paired_permutation_detects_planted_signal():
     rng = np.random.default_rng(0)

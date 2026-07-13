@@ -13,6 +13,56 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-13 — Standardized per-wavenumber effect size (Cohen's d) alongside the two-group permutation test
+
+**Motivation.** The dual expert review (`docs/REVIEW_FINDINGS.md`) noted that the Group-Stats / Ask-Compare
+output reports only a signed per-wavenumber `delta` (in the ~1e-3-scale units of L2-normalized spectra) and a
+permutation p-value. With a few hundred cells the permutation test flags very small compositional
+differences as significant, so a reader cannot tell a *detectable* band from a *meaningful* one — significance
+and magnitude are conflated. The recommended fix is a standardized effect size (and, later, a confidence
+interval) so a significant band can be read for its size, and so "largest change" can eventually be ranked by
+standardized magnitude rather than by raw `|delta|`. This entry covers the first, additive step of that work
+(tracked as D3a in `docs/ARCH_BACKLOG.md`; the paired-test effect size, the bootstrap CI, and surfacing the
+values in the saved provenance / headline are separate follow-ups).
+
+**What was implemented.** `group_stats.permutation_test` (the two-independent-groups test behind the Compare
+tabs) now also computes, per wavenumber, **Cohen's d** = `delta / pooled within-group SD`, where
+`delta = mean_B − mean_A` (unchanged) and the pooled SD uses the classic `(n_a−1),(n_b−1)` weighting,
+`sqrt(((n_a−1)·var_A + (n_b−1)·var_B) / (n_a+n_b−2))` with unbiased (`ddof=1`) within-group variances. The
+value is carried on the existing `PermResult` as two new fields, `effect_size` (shape `(n_wn,)`) and
+`effect_kind` (`"cohens_d"`), both added with defaults so every other construction of `PermResult` — including
+the paired test, which does not yet populate them — is unaffected.
+
+**Methodological decisions (quantitative).**
+- **Purely additive — no published number changes.** The effect size is derived only from the observed group
+  means and variances; it is never used in the null-count accumulation, the max-statistic FWER threshold, or
+  the permutation-FDR. So `delta`, `p_raw`, `fwer_threshold`, `fwer_sig`, and `fdr_sig` are bit-for-bit
+  identical to before its addition (verified directly against the previous code — see Verification). It is a
+  new *reporting* column, not a change to what is significant.
+- **Undefined effect reported as NaN, never a fabricated 0.** Where the pooled within-group SD is exactly 0
+  (a band with no within-group dispersion in either group), Cohen's d is mathematically undefined; it is
+  reported as `NaN` rather than 0, so "no dispersion to standardize against" is never silently read as "no
+  standardized effect." On real preprocessed spectra this case does not arise; it is a guard for degenerate /
+  synthetic inputs.
+- **Pooled (equal-variance) denominator.** The classic pooled-SD Cohen's d was chosen over Glass's Δ (which
+  standardizes by only one group's SD) because neither Compare group is a designated control — the two gates
+  are symmetric — so a symmetric pooled denominator is the honest default. (Hedges' small-sample correction
+  and a bootstrap CI are deferred to the follow-up steps.)
+- **Deterministic.** The effect size consumes no RNG draws, so the test remains reproducible given `seed`
+  and the effect size itself is deterministic.
+
+**Verification.** New unit tests in `src/test_group_stats.py`: (1) on a large planted input (group B shifted
+by 3 SDs at one band) the reported effect size equals an independently-computed `delta / pooled SD` and is
+≈3 at the shifted band, ≈0 at null bands; (2) an additivity test asserting `delta` is exactly
+`mean_B − mean_A` and that the p-values / FWER threshold / FDR mask are unchanged and deterministic across
+re-runs; (3) a degenerate band with zero pooled SD yields `NaN` while a band with real dispersion stays
+finite; (4) the paired test's `effect_size` stays `None` (D3a scope). Additionally, the working
+`permutation_test` output was compared field-by-field against the pre-change version on identical input:
+`delta`, `p_raw`, `fwer_threshold`, `fwer_sig`, and `fdr_sig` were byte-identical, confirming the change is
+non-perturbing. Full fast suite green.
+
+---
+
 ## 2026-07-12 — Data-integrity hardening from a dual expert review: NaN handling in the permutation tests + stronger `validate()` invariants
 
 **Motivation.** An independent two-perspective code review (a professional-developer lens and a big-data

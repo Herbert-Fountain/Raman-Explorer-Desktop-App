@@ -337,6 +337,27 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       provably safe.** Test: use `caplog` to assert the warning fires on the fallback path.
 - [ ] D3 — Add a standardized per-wavenumber effect size (delta / pooled SD; rank-biserial for paired) +
       bootstrap CI to the stats output + saved provenance (ADDITIVE reporting; not a p-value change).
+      SPLIT one unit per increment (each additive; STOP to Awaiting-human if any would change a published
+      number / provenance hash):
+  - [x] D3a — Cohen's d for the two-group `permutation_test` (the Compare path). Added `effect_size` (n_wn)
+        + `effect_kind` fields to `PermResult` WITH DEFAULTS (paired/other constructions untouched), threaded
+        through `_finalize` as keyword-only, computed `delta / pooled within-group SD` (classic (n_a-1),(n_b-1)
+        weighting; ddof=1). NaN where pooled SD==0 (undefined — never a fabricated 0). PURELY ADDITIVE: not
+        used in count_ge / FWER / FDR → delta/p_raw/fwer_threshold/fwer_sig/fdr_sig BYTE-IDENTICAL,
+        MUTATION-PROVEN by comparing the working `permutation_test` field-by-field against HEAD's on identical
+        input (all 5 equal; HEAD lacks effect_size). NOT gated (panels serialize field-by-field → a new
+        PermResult field is invisible to existing saves). 4 tests + a dated RESEARCH_NOTEBOOK entry (2026-07-13).
+        Golden deferred (non-GUI compute). Suite green.
+  - [ ] D3b — rank-biserial effect size for the PAIRED `paired_permutation_test` (nuclear-vs-cytoplasm).
+        Needs per-wavenumber signed-rank machinery (average ranks + zero-exclusion), populating the same
+        effect_size / effect_kind="rank_biserial" fields. Own increment + tests; additive (same guarantee).
+  - [ ] D3c — bootstrap CI on the effect size (or on delta) from the same resampling, SEEDED (reproducible;
+        seed at the call site per the PCA-reproducibility convention). New PermResult fields (e.g. ci_lo/ci_hi),
+        additive. Test: well-separated groups → CI excludes 0; identical groups → CI spans 0.
+  - [ ] D3d — SURFACE effect size + CI in the panels' saved provenance dicts (group_stats_panel / ask_panel
+        build these field-by-field → ADD keys = additive) + the headline. **CAUTION: re-ranking "largest
+        change" by standardized effect (vs raw |delta|) CHANGES the displayed/saved highlight selection → that
+        part is NOT additive; verify or treat as gated. A panel DISPLAY change → reconsider the golden.**
 - [ ] D4 🔒 — Store measured per-point xy in a point-level layer so nuclear/cytoplasm geometry is never
       recomputed by the lossy sampler (touches acquisition + provenance; larger).
 
@@ -369,6 +390,22 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
 <reason>`. The cadence counters and the "two consecutive FAILED → stop" streak are derived from these tags, so
 **every turn must append exactly one entry** (including failed/reverted turns — commit only the backlog edit).
 
+- `[INCREMENT] D3a` — added a standardized per-wavenumber effect size (Cohen's d) to the two-group
+  `group_stats.permutation_test` — the FIRST of the D3 effect-size work (now SPLIT D3a–D3d). Computed
+  `delta / pooled within-group SD` (classic (n_a-1),(n_b-1) weighting, ddof=1 variances), carried on
+  `PermResult` via two NEW fields `effect_size` (n_wn) + `effect_kind="cohens_d"` added WITH DEFAULTS (so the
+  paired test + every other construction are untouched) and threaded through `_finalize` as keyword-only.
+  NaN where pooled SD==0 (undefined → never a fabricated 0). PURELY ADDITIVE — not used in count_ge / the
+  FWER null / FDR, so delta/p_raw/fwer_threshold/fwer_sig/fdr_sig are BYTE-IDENTICAL: MUTATION-PROVEN by
+  running the working `permutation_test` and HEAD's on identical input and comparing field-by-field (all 5
+  equal; HEAD has no effect_size). NOT gated — no published number or provenance hash changes (the panels
+  serialize field-by-field, so a new PermResult field is invisible to existing saves). 4 new tests (Cohen's d
+  matches an independent `delta/pooled SD` on a 3-SD-shift input, ≈3 at the band / ≈0 elsewhere; additivity +
+  determinism; degenerate zero-SD band → NaN; paired effect_size still None). Dated RESEARCH_NOTEBOOK entry
+  (2026-07-13) committed with the code. Full suite 1055 passed / 11 skipped (+4). Golden deferred (non-GUI
+  compute). **SUBSTANTIVE** (stats-layer addition, behaviour-verified additive) → iters_since_critique now 3.
+  Next: D3b (paired rank-biserial) → D3c (bootstrap CI) → D3d (surface); the DS-lens CRITIQUE fires when the
+  counter hits 6 (after the D3 stats parts land), then only human-gated work remains → STOP.
 - `[INCREMENT] D2e` — logged the 3 parse-skip `except` handlers in `pointlist_results.py`
   (`scan_measured_cell_ids` / `point_list_cell_ids` / `remaining_point_list_rows`) — the LAST D2 module.
   FINDING: all three were ALREADY narrowed to `except ValueError` (the exact type `parse_point_name` raises),

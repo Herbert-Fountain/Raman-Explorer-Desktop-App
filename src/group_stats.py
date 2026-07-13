@@ -42,16 +42,23 @@ class PermResult:
     n_b: int
     n_perm: int
     alpha: float
+    effect_size: np.ndarray | None = None   # (n_wn,) standardized per-wn effect size — ADDITIVE reporting,
+                                             # NOT used for significance. None until computed.
+    effect_kind: str = ""                    # "cohens_d" (two-group) | "rank_biserial" (paired) | ""
 
 
 def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
-              n_a, n_b) -> PermResult:
+              n_a, n_b, *, effect_size=None, effect_kind="") -> PermResult:
     """Assemble a PermResult from the accumulated permutation statistics.
 
     obs : (n_wn,) signed observed statistic. count_ge : per-wn #{|perm| >= |obs|}.
     null_max : (n_perm,) per-perm max |delta| (FWER). null_exceed : per-threshold
     total #{|perm| >= thr} over all permutations (FDR). Shared by
-    permutation_test and paired_permutation_test."""
+    permutation_test and paired_permutation_test.
+
+    ``effect_size`` / ``effect_kind`` are a pass-through of the standardized
+    per-wavenumber effect size (computed by the caller, where the group data is in
+    scope); they are ADDITIVE reporting and do not enter any correction."""
     n_wn = int(obs.size)
     abs_obs = np.abs(obs)
     p_raw = (count_ge + 1.0) / (n_perm + 1.0)
@@ -70,7 +77,10 @@ def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
     return PermResult(delta=obs, p_raw=p_raw, fwer_sig=fwer_sig,
                       fwer_threshold=fwer_threshold, fdr_sig=fdr_sig,
                       n_a=int(n_a), n_b=int(n_b), n_perm=int(n_perm),
-                      alpha=float(alpha))
+                      alpha=float(alpha),
+                      effect_size=(None if effect_size is None
+                                   else np.asarray(effect_size, dtype=float)),
+                      effect_kind=str(effect_kind))
 
 
 def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
@@ -79,7 +89,12 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
 
     ``spectra`` is ``(n_cells, n_wn)`` PREPROCESSED per-cell spectra; ``mask_b`` is a
     ``(n_cells,)`` boolean, True for group B (reference group A = the rest). Both
-    groups need >= 1 cell. Deterministic given ``seed``."""
+    groups need >= 1 cell. Deterministic given ``seed``.
+
+    The result also carries a standardized per-wavenumber effect size
+    (``effect_kind="cohens_d"``, ``effect_size = delta / pooled within-group SD``) so
+    a significant band can be read for MAGNITUDE, not just detectability. It is purely
+    additive — not used in any correction, so the p-values are unchanged by it."""
     spectra = np.asarray(spectra, dtype=float)
     mask_b = np.asarray(mask_b, dtype=bool).reshape(-1)
     if spectra.ndim != 2 or spectra.shape[0] != mask_b.shape[0]:
@@ -103,6 +118,19 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
     abs_obs = np.abs(obs)
     thr = np.unique(abs_obs)                 # ascending candidate thresholds (FDR)
 
+    # Standardized per-wavenumber effect size — Cohen's d = delta / pooled within-group SD (pooled with the
+    # classic (n_a-1),(n_b-1) weighting). ADDITIVE reporting: it is NOT used in count_ge / the FWER null /
+    # FDR, so the p-values and significance masks are byte-identical with or without it. Undefined (NaN)
+    # where the pooled SD is 0 (a band with no within-group variance to standardize against) — reported as
+    # NaN rather than a fabricated 0, so "no dispersion" is never mistaken for "no standardized effect".
+    var_a = spectra[~mask_b].var(0, ddof=1) if n_a > 1 else np.zeros(n_wn)
+    var_b = spectra[mask_b].var(0, ddof=1) if n_b > 1 else np.zeros(n_wn)
+    _dof = n_a + n_b - 2
+    pooled_sd = (np.sqrt(((n_a - 1) * var_a + (n_b - 1) * var_b) / _dof)
+                 if _dof > 0 else np.zeros(n_wn))
+    effect_size = np.full(n_wn, np.nan)
+    np.divide(obs, pooled_sd, out=effect_size, where=pooled_sd > 0)   # Cohen's d; NaN where pooled SD == 0
+
     rng = np.random.default_rng(seed)
     count_ge = np.zeros(n_wn)                 # per-wn: #{|perm| >= |obs|}
     null_max = np.empty(int(n_perm))         # FWER: max_w |perm delta|
@@ -116,7 +144,8 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
         null_exceed += n_wn - np.searchsorted(ds, thr, side="left")
 
     return _finalize(obs, count_ge, null_max, null_exceed, thr,
-                     n_perm, alpha, n_a, n_b)
+                     n_perm, alpha, n_a, n_b,
+                     effect_size=effect_size, effect_kind="cohens_d")
 
 
 def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,
