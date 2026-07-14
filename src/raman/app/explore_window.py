@@ -5,8 +5,9 @@ Explore-mode central widget — a bright-field / cell view on the LEFT and the t
 gating controls on the RIGHT, feeding the WITec point-list export and the Results tab.
 
 Unlike the smaller Stage-A/B extractions (which flattened their inner functions into methods), this
-builder keeps its EIGHTY-SIX nested closures + the `_ExBuildSignals` QObject nested INSIDE ``open()``
-verbatim — they keep closing over ``open()``'s locals exactly as they did in ``main()``. Only the eight
+builder keeps its EIGHTY-SIX nested closures nested INSIDE ``open()`` verbatim — they keep closing over
+``open()``'s locals exactly as they did in ``main()`` (the band-build's former ``_ExBuildSignals`` QObject
+was retired in the threading-standardization migration; it now runs via ``qt_worker.run_task``). Only the eight
 `main()`-captures (symtable-verified: ``cfg``, ``viewer``, ``_cluster_palette``, ``_explore_ops``,
 ``_precompute_embeddings``, ``_targeting_bridge``, ``_targeting_shared`` and the ``_explore_windows``
 singleton) need to resolve, so ``open()`` opens with a capture-binding preamble that rebinds them from
@@ -2094,15 +2095,16 @@ class ExploreWindow:
         # worker thread behind a small busy dialog so the window stays responsive;
         # ALL Qt work happens back on the main thread in _apply. Self-contained
         # because the Explore scope has no access to the Targeting _show_loading.
-        # _ExBuildSignals is now defined at module scope (registered once, not per open() call);
-        # _build_from_band_results is now a method (imports Qt/QRectF locally).
+        # The band-build now runs on a worker via qt_worker.run_task (the old _ExBuildSignals QObject was
+        # retired in the threading-standardization migration); _build_from_band_results is a method
+        # (imports Qt/QRectF locally).
 
         # "gen" is a monotonic build generation (roadmap E18): each build claims the next
         # generation; only the newest is current. A build whose _apply fires after a newer
         # build claimed the generation is superseded and applies nothing (see _apply's guard).
         # This lets a sync caller supersede an in-flight async build and rebuild inline instead
         # of pumping a nested event loop until it delivers.
-        _build_busy = {"on": False, "pending": False, "dlg": None, "sig": None, "gen": 0}
+        _build_busy = {"on": False, "pending": False, "dlg": None, "gen": 0}
         self._build_busy = _build_busy   # Phase-B: busy-dialog state (mutate-in-place); read by _ex_hide_busy
 
         _explore_ops["autobuild"] = self._maybe_autobuild

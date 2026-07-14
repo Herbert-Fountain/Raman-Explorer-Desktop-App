@@ -58,7 +58,9 @@ def _capture(tmp_path_factory, scenario, expect):
     env.pop("QT_OPENGL", None)
     # Run the app PRODUCTION-LIKE: async background scheduling (qt_worker.run_task on real daemon
     # threads), not conftest's RAMAN_SYNC_COMPUTE=1 inline mode. This genuinely exercises the migrated
-    # threaded paths (FL/BF load, embeddings, cellpose, Save) that the scenarios wait on via settle().
+    # threaded paths the scenarios DRIVE (FL/BF load, embeddings, band-build, Save) and wait on via settle().
+    # NOTE: no scenario clicks Segment cells / Segment nuclei, so the cellpose + nucleus-seg run_task paths
+    # are covered by the qt_worker unit tests (src/raman/core/test_qt_worker.py), not by this golden.
     env.pop("RAMAN_SYNC_COMPUTE", None)
     # gui_capture is now a package module (raman.app.gui_capture); run it via -m with src/ on
     # PYTHONPATH so `import raman` resolves in the clean subprocess.
