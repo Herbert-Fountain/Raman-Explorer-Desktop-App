@@ -60,5 +60,5 @@
     "sorted_sha256": "9d0000534c0b5b4463eb68f2c1de7f6be7e80420b899f163b7b907badb90ca1b"
   },
   "point_list_path": "exported_point_list.csv",
-  "summary": "No group marked 'target' \u2014 exported 23428 points from 5277 gated-in cell(s); 40 blanks  (dropped 7 outside landmark hull)  [5 pts/cell] \u2192 exported_point_list.csv."
+  "summary": "Exported 5277 distinct cell(s), 23428 point(s) \u2192 exported_point_list.csv; 40 blanks; dropped 7 outside landmark hull; 5 pts/cell"
 }

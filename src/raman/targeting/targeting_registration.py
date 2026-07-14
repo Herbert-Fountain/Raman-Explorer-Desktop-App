@@ -152,6 +152,10 @@ class RegistrationMixin:
                 f"(have {len(comp)}) + a BF image.")
             self._lbl_fit_accuracy.setStyleSheet("color: gray;")
             self._lbl_fit_accuracy.setToolTip("")
+            try:                              # calibration cleared -> refresh preview
+                self._refresh_export_preview()
+            except Exception:
+                _logger.debug("export preview refresh skipped", exc_info=True)
             return
         try:
             from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps
@@ -208,6 +212,10 @@ class RegistrationMixin:
             self._refresh_laser_label(); self._update_laser_circle()
         except Exception:
             _logger.debug("laser spot label and circle refresh skipped", exc_info=True)
+        try:                                  # calibration changed -> refresh export preview
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh skipped", exc_info=True)
 
     def _update_corner_ui(self):
         from raman.core import landmarks as _lmk

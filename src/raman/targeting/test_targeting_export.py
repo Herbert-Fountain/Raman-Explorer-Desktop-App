@@ -14,7 +14,11 @@ import pytest
 from raman.imaging.registration import Similarity
 from raman.core import landmarks as _lmk
 from raman.targeting.targeting import TargetPoint
-from raman.targeting.targeting_export import plan_gated_targets, TargetPlan
+from raman.targeting.targeting_export import (
+    plan_gated_targets, TargetPlan,
+    format_plan_preview, build_export_manifest,
+    export_block_reason, export_needs_confirm,
+)
 
 
 def _T(scale=2.0, bx=1000.0, by=2000.0):
@@ -218,3 +222,149 @@ def test_property_no_exported_cell_lies_outside_the_hull(outside):
     exported_ids = {t.source_label for t in _all_targets(plan) if t.kind == "cell"}
     assert exported_ids <= inside_ids, (
         f"exported {exported_ids - inside_ids} that are outside the landmark hull")
+
+
+# ======================================================================== #
+# Stage 2: preview formatter / manifest builder / block+confirm predicates  #
+# ======================================================================== #
+
+def _plan_3cells_1outside():
+    # ids 1,2 in hull; 3 outside -> exported {1,2}, dropped 1.
+    cells = [_cell(1, 50, 50), _cell(2, 40, 60), _cell(3, 300, 300)]
+    return plan_gated_targets(cells, _HULL, {}, _T(), npts=2, tile_um=0.0,
+                              blanks=[_blank(0, 5000, 6000)])
+
+
+# --- confirm-on-surprise predicate ------------------------------------------ #
+
+def test_export_needs_confirm_when_hull_drops_a_cell():
+    assert export_needs_confirm(_plan_3cells_1outside().summary) is True
+
+
+def test_export_does_not_need_confirm_when_nothing_dropped():
+    plan = plan_gated_targets([_cell(1, 50, 50)], _HULL, {}, _T(),
+                              npts=1, tile_um=0.0, blanks=[])
+    assert export_needs_confirm(plan.summary) is False
+
+
+# --- block-reason predicate ------------------------------------------------- #
+
+def test_block_reason_none_when_exportable():
+    plan = _plan_3cells_1outside()
+    assert export_block_reason(plan.summary, calibrated=True, rms_ok=True) is None
+
+
+def test_block_reason_when_not_calibrated():
+    plan = _plan_3cells_1outside()
+    r = export_block_reason(plan.summary, calibrated=False, rms_ok=True)
+    assert r and "landmark" in r.lower()
+
+
+def test_block_reason_when_rms_too_high():
+    plan = _plan_3cells_1outside()
+    r = export_block_reason(plan.summary, calibrated=True, rms_ok=False)
+    assert r and "rms" in r.lower()
+
+
+def test_block_reason_when_all_cells_outside_hull():
+    cells = [_cell(1, 300, 300), _cell(2, 400, 400)]     # both outside
+    plan = plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0, blanks=[])
+    r = export_block_reason(plan.summary, calibrated=True, rms_ok=True)
+    assert r and "hull" in r.lower()
+
+
+def test_block_reason_when_no_cells_at_all():
+    plan = plan_gated_targets([], _HULL, {}, _T(), npts=1, tile_um=0.0, blanks=[])
+    r = export_block_reason(plan.summary, calibrated=True, rms_ok=True)
+    assert r is not None
+
+
+# --- preview formatter (renders the plan's OWN numbers, never recomputed) --- #
+
+def test_preview_shows_the_trust_region_counts():
+    plan = _plan_3cells_1outside()
+    lines = format_plan_preview(plan.summary, calibrated=True, rms_um=1.2,
+                                rms_max=5.0, scope="all cells",
+                                gate_desc="no gate", blanks_placed=1)
+    text = "\n".join(lines)
+    # matched 3 -> dropped 1 outside hull -> 2 exported
+    assert "3" in text and "1" in text and "2" in text
+    assert "hull" in text.lower()
+    assert str(plan.summary.n_total_spectra) in text
+
+
+def test_preview_total_is_plan_n_total_spectra_including_blanks():
+    # The preview probe feeds the planner the real blank COUNT (as dummy points),
+    # so the displayed total is the plan's own n_total_spectra — the number the
+    # export writes. (Regression: the smoke test caught the total being 40 short
+    # on the real session.)
+    blanks = [_blank(i, 1000 + i, 2000 + i) for i in range(5)]
+    plan = plan_gated_targets([_cell(1, 50, 50), _cell(2, 40, 60)], _HULL, {},
+                              _T(), npts=1, tile_um=0.0, blanks=blanks)
+    assert plan.summary.n_total_spectra == plan.summary.n_cell_points + 5
+    lines = format_plan_preview(plan.summary, calibrated=True, rms_um=1.0,
+                                rms_max=5.0, scope="all", gate_desc="no gate",
+                                blanks_placed=5)
+    assert any(f"Total spectra to acquire: {plan.summary.n_total_spectra}" in ln
+               for ln in lines), lines
+
+
+def _two_target_gate():
+    # channel "0": <0.33 -> 'lo' (target); 0.33-0.66 -> 'mid'; >0.66 -> 'hi' (target)
+    return {"0": {"thresholds": [0.33, 0.66],
+                  "groups": [{"name": "lo", "exclude": False, "target": True},
+                             {"name": "mid", "exclude": False, "target": False},
+                             {"name": "hi", "exclude": False, "target": True}]}}
+
+
+def test_total_counts_blanks_duplicated_across_per_group_files():
+    # combine=False writes one file PER target group, each carrying ALL blanks;
+    # n_total_spectra must count the duplicated blanks (n_files x blanks), which
+    # is what the preview + manifest report. (Finding #6.)
+    cells = [_cell(1, 50, 50, fl={"0": 0.1}),    # -> 'lo' (target)
+             _cell(2, 40, 60, fl={"0": 0.9})]    # -> 'hi' (target)
+    blanks = [_blank(0, 5000, 6000), _blank(1, 5001, 6001)]   # 2 blanks
+    plan = plan_gated_targets(cells, _HULL, _two_target_gate(), _T(), npts=1,
+                              tile_um=0.0, blanks=blanks, combine=False)
+    assert len(plan.files) == 2, "expected one file per target group"
+    # 2 cell points + 2 group files x 2 blanks each = 2 + 4 = 6
+    assert plan.summary.n_total_spectra == plan.summary.n_cell_points + 4
+
+
+def test_preview_flags_missing_calibration():
+    plan = _plan_3cells_1outside()
+    lines = format_plan_preview(plan.summary, calibrated=False, rms_um=None,
+                                rms_max=5.0, scope="all cells",
+                                gate_desc="no gate", blanks_placed=1)
+    assert any("landmark" in ln.lower() for ln in lines)
+
+
+def test_preview_flags_bad_rms():
+    plan = _plan_3cells_1outside()
+    lines = format_plan_preview(plan.summary, calibrated=True, rms_um=9.9,
+                                rms_max=5.0, scope="all cells",
+                                gate_desc="no gate", blanks_placed=1)
+    assert any("rms" in ln.lower() for ln in lines)
+
+
+# --- manifest builder (pure; commit + timestamp injected) ------------------- #
+
+def test_manifest_records_counts_gate_and_provenance():
+    plan = _plan_3cells_1outside()
+    man = build_export_manifest(
+        plan, scope="all cells",
+        gates_meta=[{"name": "Positive", "thresholds": [0.5],
+                     "rank": "highest", "limit": None}],
+        fiducial_labels=["L0", "L1", "L2", "L3"],
+        output_files=["point_list.csv"],
+        timestamp="2026-07-14T00:00:00", git_commit="abc1234-dirty")
+    assert man["counts"]["dropped_outside_hull"] == 1
+    assert man["counts"]["cells_exported"] == 2
+    assert man["counts"]["total_spectra"] == plan.summary.n_total_spectra
+    assert man["git_commit"] == "abc1234-dirty"
+    assert man["timestamp"] == "2026-07-14T00:00:00"
+    assert man["fiducials"]["n"] == 4
+    assert man["gates"][0]["name"] == "Positive"
+    # must be JSON-serializable
+    import json
+    json.loads(json.dumps(man))

@@ -25,6 +25,10 @@ class AcquisitionMixin:
         (re-segmentation or session load): cell ids are re-numbered from
         scratch, so old cached points would be reused for new geometry."""
         self._state["sample_pts_cache"] = {}
+        try:                                  # cell set changed -> refresh export preview
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh skipped", exc_info=True)
 
     def _band_index_at_pixel(self, x_px, y_px):
         """Band index at a BF pixel, or None if no plan / outside the hull."""
@@ -524,9 +528,11 @@ class AcquisitionMixin:
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name)
 
-    def _write_plan(self, plan, out_path):
+    def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
-        {base}{suffix}{ext}. Records point_list_path. Returns the written paths."""
+        {base}{suffix}{ext}, plus a {base}.manifest.json provenance sidecar
+        (WITec imports the CSV; the manifest stays separate so it can't break
+        WITec's parser). Records point_list_path. Returns the written CSV paths."""
         import os as _os
         from raman.targeting.pointlist_export import write_point_list_csv as _wplc
         base, ext = _os.path.splitext(out_path)
@@ -536,7 +542,194 @@ class AcquisitionMixin:
             _wplc(f.targets, p)
             paths.append(p)
         self._state["point_list_path"] = out_path
+        self._write_export_manifest(plan, base, paths, scope)
         return paths
+
+    def _write_export_manifest(self, plan, base, csv_paths, scope):
+        """Write the {base}.manifest.json provenance sidecar. Best-effort: a
+        manifest failure must never block the point-list export the operator
+        needs, so it is logged, not raised."""
+        import os as _os, json as _json
+        from raman.targeting.targeting_export import build_export_manifest as _bem
+        try:
+            manifest = _bem(
+                plan, scope=scope, gates_meta=self._gates_meta(),
+                fiducial_labels=self._fiducial_labels(),
+                output_files=[_os.path.basename(p) for p in csv_paths],
+                timestamp=self._now_stamp(), git_commit=self._git_commit_stamp())
+            with open(f"{base}.manifest.json", "w", encoding="utf-8") as _mf:
+                _json.dump(manifest, _mf, indent=2)
+        except Exception:
+            _logger.warning("failed to write the export provenance manifest "
+                            "sidecar (the point list was still written)",
+                            exc_info=True)
+
+    # ---- provenance / preview helpers (Stage 2) ------------------------- #
+    def _now_stamp(self):
+        from datetime import datetime as _dt
+        return _dt.now().isoformat(timespec="seconds")
+
+    def _git_commit_stamp(self):
+        """Short HEAD hash, suffixed '-dirty' when the tree has uncommitted
+        changes, or 'unknown' if git isn't available. Matches the analysis-side
+        provenance style (ask_panel / group_stats_panel)."""
+        import subprocess as _sp, os as _os
+        cwd = _os.path.dirname(_os.path.abspath(__file__))
+        try:
+            commit = _sp.check_output(["git", "rev-parse", "--short", "HEAD"],
+                                      cwd=cwd, stderr=_sp.DEVNULL).decode().strip()
+        except Exception:
+            return "unknown"
+        try:
+            dirty = bool(_sp.check_output(["git", "status", "--porcelain"],
+                                          cwd=cwd, stderr=_sp.DEVNULL).decode().strip())
+        except Exception:
+            dirty = False
+        return f"{commit}-dirty" if (commit and dirty) else (commit or "unknown")
+
+    def _fiducial_labels(self):
+        from raman.core import landmarks as _lmk
+        return [str(lm.get("label", f"L{i}")) for i, lm in
+                enumerate(_lmk.complete_landmarks(self._state["landmarks"]))]
+
+    def _gates_meta(self):
+        """The applied FL gates as plain dicts for the manifest — channel name,
+        group name, thresholds, rank direction, target/exclude, per-group cap."""
+        from raman.imaging import fl_channels as _flc
+        gates = (self._state.get("fl") or {}).get("gates") or {}
+        cid2name = (self._fl_cid_to_name()
+                    if hasattr(self, "_fl_cid_to_name") else {})
+        out = []
+        for cid, g in gates.items():
+            ths = list(g.get("thresholds") or [])
+            for grp in (g.get("groups") or []):
+                if not (grp.get("target") or grp.get("exclude")):
+                    continue
+                try:
+                    rank = _flc.gate_rank_direction(gates, f"{cid}:{grp.get('name')}")
+                except Exception:
+                    rank = None
+                out.append({"channel": cid2name.get(cid, cid),
+                            "name": grp.get("name"), "thresholds": ths,
+                            "rank": rank, "target": bool(grp.get("target")),
+                            "exclude": bool(grp.get("exclude")),
+                            "limit": grp.get("limit")})
+        return out
+
+    def _gate_desc_text(self):
+        """One-line human description of the current gate for the preview."""
+        gates = (self._state.get("fl") or {}).get("gates") or {}
+        if not gates:
+            return "no gate — all cells in scope"
+        parts = []
+        for cid, g in gates.items():
+            for grp in (g.get("groups") or []):
+                if grp.get("target"):
+                    parts.append(f"{grp.get('name')} (target)")
+                elif grp.get("exclude"):
+                    parts.append(f"{grp.get('name')} (exclude)")
+        return ", ".join(parts) if parts else "gated (no target/exclude group)"
+
+    def _preview_plan(self):
+        """Plan the export for the CURRENT gates WITHOUT writing or side effects
+        (probe: no blanks built), for the Targeting-Setup export preview.
+        Returns a dict {calibrated, summary, rms_um, rms_ok, blanks_placed,
+        scope, gate_desc, max_rms}; calibrated=False (summary=None) when the fit
+        isn't ready (<3 landmarks / no BF / fit failure)."""
+        import numpy as _np
+        tcfg = self._cfg.get("targeting", {})
+        max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
+        out = dict(calibrated=False, summary=None, rms_um=None, rms_ok=True,
+                   blanks_placed=len(self._state.get("blank_px") or []),
+                   scope="all gated cells", gate_desc=self._gate_desc_text(),
+                   max_rms=max_rms)
+        cells_all = self._state.get("mosaic_cells") or []
+        bf = self._state.get("bf_img")
+        stage_pairs = self._read_stage_pairs()
+        if (not cells_all or bf is None or self._corner_count() < 3
+                or stage_pairs is None):
+            return out
+        try:
+            from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps
+            cal = _fps(_np.array(self._corner_pts(), dtype=float),
+                       _np.array(stage_pairs, dtype=float),
+                       min_landmarks=int(tcfg.get("landmark_min_count", 3)),
+                       source_size=bf.shape, auto_flip=True)
+        except Exception:
+            return out
+        # Probe WITHOUT calling _build_blank_targets (which mutates _state), but
+        # DO feed the planner the right NUMBER of (dummy) blank points, so the
+        # summary's n_total_spectra reflects the true written count — including
+        # per-group blank duplication (combine=False) and any focal tiling. The
+        # dummy positions are never written; only the counts are read.
+        from raman.targeting.targeting import TargetPoint as _TPp
+        n_bk = len(self._state.get("blank_px") or [])
+        dummy_blanks = [_TPp(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0,
+                             kind="blank", source_label=0) for i in range(n_bk)]
+        plan = self._plan_targets(cal.transform, dummy_blanks)
+        rms = float(cal.rms_residual_um)
+        out.update(calibrated=True, summary=plan.summary, rms_um=rms,
+                   rms_ok=(rms <= max_rms))
+        return out
+
+    def _refresh_export_preview(self):
+        """Re-render the Targeting-Setup export preview + enable/disable the
+        export button, from the SAME plan the export would write."""
+        from raman.targeting import targeting_export as _tex
+        lbl = getattr(self, "_export_preview_lbl", None)
+        if lbl is None:
+            return
+        prev = self._preview_plan()
+        lbl.setText("\n".join(_tex.format_plan_preview(
+            prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
+            rms_max=prev["max_rms"], scope=prev["scope"],
+            gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"])))
+        reason = _tex.export_block_reason(prev["summary"],
+                                          calibrated=prev["calibrated"],
+                                          rms_ok=prev["rms_ok"])
+        btn = getattr(self, "_export_btn", None)
+        if btn is not None:
+            btn.setEnabled(reason is None)
+            btn.setToolTip(reason or "Write the WITec point list + provenance manifest")
+
+    def _export_with_confirm(self):
+        """The ONE guarded export both the Targeting 'Export WITec coordinates'
+        button AND the Explore FL-gate export button go through, so NEITHER can
+        silently drop out-of-hull cells: block (bad/absent calibration, nothing
+        to export) -> confirm-on-surprise (cells dropped outside the hull) ->
+        write CSV + manifest. Returns a human-readable summary string ('ERROR:…'
+        on a block; 'Cancelled…' if the operator declines the hull-drop)."""
+        from qtpy.QtWidgets import QMessageBox
+        from raman.targeting import targeting_export as _tex
+        prev = self._preview_plan()
+        reason = _tex.export_block_reason(prev["summary"],
+                                          calibrated=prev["calibrated"],
+                                          rms_ok=prev["rms_ok"])
+        if reason:
+            return f"ERROR: {reason}"
+        if _tex.export_needs_confirm(prev["summary"]):
+            s = prev["summary"]
+            ans = QMessageBox.question(
+                self._central, "Cells outside the landmark hull",
+                f"{s.n_dropped_outside_hull} cell(s) fall outside the landmark "
+                f"hull and will NOT be measured — their stage coordinates would "
+                f"extrapolate the fit past the outer fiducials.\n\nExport the "
+                f"remaining {s.n_cells_exported} cell(s)?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ans != QMessageBox.Yes:
+                return "Cancelled — cells outside the landmark hull were not exported."
+        return self._export_gated_targets()
+
+    def _on_export_coords(self):
+        """The Targeting-Setup 'Export WITec coordinates' button: run the guarded
+        export, log the result, refresh the preview, reveal the output folder."""
+        msg = self._export_with_confirm()
+        self._log(msg, color=("red" if str(msg).startswith("ERROR")
+                              else "gray" if str(msg).startswith("Cancelled")
+                              else "black"))
+        self._refresh_export_preview()
+        if not (str(msg).startswith("ERROR") or str(msg).startswith("Cancelled")):
+            _reveal_folder(self._state.get("point_list_path"))
 
     def _plan_summary_text(self, plan, out_path):
         """Human-readable one-liner built from the TargetPlan summary — the SAME
@@ -598,6 +791,14 @@ class AcquisitionMixin:
         except Exception as exc:
             return f"ERROR: calibration failed — {exc}"
         self._state["um_per_px"] = abs(cal2.transform.a)
+        # Hard RMS abort (moved here from the retired Run-pipeline path): a bad
+        # calibration would place every target off its cell, so refuse rather
+        # than write coordinates the laser can't trust.
+        max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
+        if float(cal2.rms_residual_um) > max_rms:
+            return (f"ERROR: fit RMS {cal2.rms_residual_um:.2f} µm exceeds "
+                    f"{max_rms:.1f} µm — recheck the landmark or stage "
+                    f"coordinate with the largest residual before exporting.")
         # Probe with NO blanks first: only build blanks (which mutate _state)
         # once we know a cell will be exported, so the error returns below stay
         # side-effect-free — behavior-preserving with the pre-refactor code.
@@ -613,329 +814,6 @@ class AcquisitionMixin:
         plan = self._plan_targets(cal2.transform, blanks)
         self._write_plan(plan, out_path)
         return self._plan_summary_text(plan, out_path)
-
-    def _on_run(self):
-        from raman.core import landmarks as _lmk
-        import numpy as _np
-        from raman.imaging.landmark_fit import fit_pixel_to_stage
-        from raman.imaging.cut_out_roi import detect_cut_out_roi
-        from raman.targeting.targeting import build_target_list
-        from raman.targeting.pointlist_export import write_point_list_csv
-        from raman.imaging.registration import fit_similarity as _fit_sim, apply_similarity as _apply_sim
-
-        # Validation
-        errors = []
-        if self._state["bf_img"] is None:
-            errors.append("No BF image loaded.")
-        if self._corner_count() < 3:
-            errors.append(f"Need ≥3 complete landmarks (pixel + stage); "
-                          f"have {self._corner_count()}.")
-        self._pxsz_spin.interpretText()
-        self._blank_spin.interpretText()
-        # None when fewer than 3 landmarks have both a pixel and stage coord.
-        stage_pairs = self._read_stage_pairs()
-        if stage_pairs is None:
-            errors.append("Each targeted landmark needs both a placed pixel "
-                          "and a stage X/Y (≥3 total).")
-        if self._pxsz_spin.value() <= 0:
-            errors.append("Pixel size must be > 0.")
-        # If the user didn't type a CSV path, use the placeholder text as
-        # the default. The placeholder is a relative path (output/point_list.csv);
-        # writing to that path makes it land relative to cwd.
-        out_path = self._out_csv_edit.text().strip()
-        if not out_path:
-            out_path = self._out_csv_edit.placeholderText().strip()
-            if out_path:
-                self._log(f"Using default output path: {out_path}", color="gray")
-        if not out_path:
-            errors.append("Output CSV path is empty.")
-
-        if errors:
-            for e in errors:
-                self._log(f"ERROR: {e}", color="red")
-            return
-
-        bf = self._state["bf_img"]
-        pixel_pts = _np.array(self._corner_pts(), dtype=float)  # (4, 2) (x, y)
-        stage_pts = _np.array(stage_pairs, dtype=float)                  # (4, 2) (x, y)
-        pixel_size_um = self._pxsz_spin.value()
-        n_blanks = self._blank_spin.value()
-        tcfg = self._cfg.get("targeting", {})
-
-        self._log("--- Starting pipeline ---")
-
-        # 1. Landmark fit (auto-tries Y-flip / X-flip to handle the common
-        # case of camera-Y-down vs stage-Y-up axis convention mismatch)
-        try:
-            self._log(f"[landmark_fit] fitting with {len(pixel_pts)} landmarks...")
-            cal = fit_pixel_to_stage(
-                pixel_pts, stage_pts,
-                min_landmarks=int(tcfg.get("landmark_min_count", 3)),
-                source_size=bf.shape,
-                auto_flip=True,
-            )
-            # Calibrated µm per pixel (|scale| of the similarity fit) —
-            # published for Explore's Cell Area (µm²) axis.
-            self._state["um_per_px"] = abs(cal.transform.a)
-            # The landmark fit IS the spatial calibration, so derive the
-            # pixel size from it rather than the manual field. This is what
-            # sizes the cell-area debris cutoff (and the cut-out ROI buffer);
-            # using the fit's scale keeps everything self-consistent and
-            # removes the stale hand-entered value as a source of error.
-            pixel_size_um = abs(cal.transform.a)
-            self._log(f"  calibrated pixel size = {pixel_size_um:.4f} µm/px "
-                 f"(from landmark fit) — used for cell-area filtering")
-            if cal.flip_axis is not None:
-                self._log(
-                    f"  axis flip chosen: '{cal.flip_axis}' — pixel-{cal.flip_axis.upper()} "
-                    f"and stage-{cal.flip_axis.upper()} point in opposite directions",
-                    color="gray",
-                )
-            self._log(f"  RMS residual = {cal.rms_residual_um:.3f} µm")
-            # Per-landmark residuals — helps identify WHICH landmark has a
-            # typo when the fit is bad.
-            _comp_lms = _lmk.complete_landmarks(self._state["landmarks"])
-            for lm, r in zip(_comp_lms, cal.residuals_um):
-                self._log(f"  {lm.get('label')} residual: {r:.2f} µm")
-            # Edge-width sanity only makes sense for the 4 rectangular grid
-            # corners; skip it for a general landmark set.
-            if [lm.get("label") for lm in _comp_lms] == _lmk.CORNER_LABELS:
-                self._log(
-                    f"  edge widths (µm): "
-                    f"top={stage_pts[1,0]-stage_pts[0,0]:.1f}, "
-                    f"bottom={stage_pts[3,0]-stage_pts[2,0]:.1f}; "
-                    f"left={stage_pts[2,1]-stage_pts[0,1]:.1f}, "
-                    f"right={stage_pts[3,1]-stage_pts[1,1]:.1f}",
-                    color="gray",
-                )
-                self._log("  (top vs bottom should be ~equal; left vs right too)",
-                     color="gray")
-            max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
-            if cal.rms_residual_um > max_rms:
-                self._log(
-                    f"ABORT: RMS {cal.rms_residual_um:.3f} µm exceeds threshold "
-                    f"{max_rms} µm — recheck the corner with the largest "
-                    f"per-corner residual above. Common cause: typo in stage "
-                    f"X or Y (e.g., misread a digit on the WITec display).",
-                    color="red",
-                )
-                return
-        except Exception as exc:
-            self._log(f"ERROR in landmark_fit: {exc}", color="red")
-            return
-
-        if self._state.get("mosaic_cells"):
-            # Full-mosaic export: route through the SAME pure planner the gate
-            # panel uses, so Run pipeline now measures the identical cell set
-            # (hull-clipped, N points/cell, focal-tiled, c{id}_p{k} names). The
-            # calibration just computed is reused as the pixel->stage transform.
-            try:
-                plan = self._plan_targets(cal.transform)   # probe (no blanks yet)
-                if not plan.summary.n_cells_exported:
-                    if (plan.summary.n_matched and plan.summary.n_dropped_outside_hull
-                            == plan.summary.n_matched):
-                        self._log("No cells fall inside the landmark convex hull — "
-                                  "add landmarks that enclose the cells.", color="red")
-                    else:
-                        self._log("All cells excluded — no targets to export.",
-                                  color="red")
-                    return
-                blanks = self._build_blank_targets(cal.transform)
-                plan = self._plan_targets(cal.transform, blanks)
-                paths = self._write_plan(plan, out_path)
-                self._log("[pointlist_export] "
-                          + self._plan_summary_text(plan, out_path))
-                if len(paths) > 1:
-                    self._log(f"[pointlist_export] wrote {len(paths)} files.",
-                              color="gray")
-            except Exception as exc:
-                import traceback; traceback.print_exc()
-                self._log(f"ERROR exporting mosaic targets: {exc}", color="red")
-            return
-
-        # 2. ROI selection
-        # Two ROI sources are supported:
-        #   * polygon (default): the quadrilateral defined by the 4 clicked
-        #     corners — appropriate when cells live INSIDE the grid (intact
-        #     sticker, drop-deposited cells)
-        #   * cut_out_roi: auto-detect a clean-glass window — appropriate
-        #     for the scalpel-cut-window slide prep where cells live in a
-        #     small cleared region of the sticker
-        # Selected via config: targeting.roi_source = "polygon" | "auto_cutout"
-        roi_source = str(tcfg.get("roi_source", "polygon")).lower()
-        try:
-            if roi_source == "auto_cutout":
-                self._log("[ROI] auto-detecting cut-out window (low-variance region)...")
-                roi = detect_cut_out_roi(
-                    bf,
-                    pixel_size_um=pixel_size_um,
-                    downsample_factor=int(tcfg.get("roi_downsample_factor", 8)),
-                    window_size_px=int(tcfg.get("roi_window_size_px", 32)),
-                    buffer_um=float(tcfg.get("roi_buffer_um", 100.0)),
-                    min_component_frac=float(tcfg.get("roi_min_component_frac", 0.05)),
-                )
-            else:
-                # Default: the CONVEX HULL of the landmark pixels. This is
-                # the calibration trust region — targets outside it would need
-                # the fit extrapolated past the outer fiducials, so they are
-                # dropped. (Concave good-tissue filtering is handled separately
-                # by the include/exclude-region gates.)
-                from skimage.draw import polygon as _skimage_polygon
-                hull = _lmk.convex_hull_polygon(pixel_pts)
-                if hull is None:
-                    self._log("ERROR: landmarks are collinear/degenerate — can't "
-                         "form a ROI hull. Add a spread-out landmark.",
-                         color="red")
-                    return
-                self._log(f"[ROI] convex hull of {len(pixel_pts)} landmarks "
-                     f"({len(hull)} hull vertices).")
-                ys = [float(v[1]) for v in hull]
-                xs = [float(v[0]) for v in hull]
-                roi = _np.zeros(bf.shape, dtype=bool)
-                rr, cc = _skimage_polygon(ys, xs, shape=bf.shape)
-                roi[rr, cc] = True
-            self._log(f"  ROI covers {roi.mean()*100:.1f}% of image")
-            if roi.mean() < 0.01:
-                self._log(
-                    "WARNING: ROI is very small (< 1% of image). "
-                    "Cells outside ROI will be discarded.",
-                    color="orange",
-                )
-        except Exception as exc:
-            self._log(f"ERROR computing ROI: {exc}", color="red")
-            return
-
-        # 3. Cellpose segmentation
-        try:
-            self._log("[cellpose] running segmentation (this may take a minute)...")
-            labels = self._run_cellpose_setup(bf)
-            self._state["labels"] = labels   # kept for session save + future QC
-            self._log(f"  found {labels.max()} candidate cells (pre-ROI-filter)")
-            # Measure average cell diameter (px) → drives the dynamic
-            # dot-size cap so dots never exceed a fraction of a real cell.
-            _counts = _np.bincount(labels.ravel())
-            _counts = _counts[1:]              # drop background (label 0)
-            _counts = _counts[_counts > 0]
-            if _counts.size:
-                _avg_area = float(_counts.mean())
-                self._state["avg_cell_diam_px"] = 2.0 * (_avg_area / _np.pi) ** 0.5
-                self._update_dot_sizes()
-        except Exception as exc:
-            self._log(f"ERROR in cellpose: {exc}", color="red")
-            return
-
-        # 4. Build target list
-        try:
-            self._log("[targeting] building target list...")
-            targets = build_target_list(
-                labels, cal.transform, roi,
-                blank_count=n_blanks,
-                blank_min_distance_um=float(tcfg.get("blank_min_distance_um", 30.0)),
-                min_cell_area_um2=float(tcfg.get("min_cell_area_um2", 40.0)),
-                pixel_size_um=pixel_size_um,
-                rng_seed=int(tcfg.get("rng_seed", 42)),
-                centroid_erosion_px=int(tcfg.get("centroid_erosion_px", 2)),
-            )
-            n_cells_out = sum(1 for t in targets if t.kind == "cell")
-            n_blanks_out = sum(1 for t in targets if t.kind == "blank")
-            self._log(f"  {n_cells_out} cell targets + {n_blanks_out} blanks (after ROI filter)")
-        except Exception as exc:
-            self._log(f"ERROR in targeting: {exc}", color="red")
-            return
-
-        # 5. Write CSV
-        try:
-            write_point_list_csv(targets, out_path)
-            self._state["point_list_path"] = out_path   # for session save
-            self._log(f"[pointlist_export] wrote {len(targets)} points to {out_path}")
-        except Exception as exc:
-            self._log(f"ERROR writing CSV: {exc}", color="red")
-            return
-
-        # 6. Overlay results on the plot
-        # Build inverse mapping: stage µm → BF pixel (x, y).
-        # We compute this algebraically from the forward Similarity rather
-        # than refitting — the refit would face the same axis-flip issue
-        # the forward fit handled, but in the opposite direction.
-        try:
-            _fwd = cal.transform  # pixel → stage µm
-
-            from raman.imaging.registration import apply_inverse_similarity as _apinv
-
-            def _um_to_xy(x_um, y_um):
-                # Inverse of apply_similarity (stage µm → BF pixel), computed
-                # algebraically from the forward Similarity (mirror included).
-                px = _apinv(_fwd, [[x_um, y_um]])[0]
-                return (float(px[0]), float(px[1]))  # (x, y) for pyqtgraph
-
-            cell_xs, cell_ys = [], []
-            blank_xs, blank_ys = [], []
-            for t in targets:
-                xp, yp = _um_to_xy(t.x_um, t.y_um)
-                if t.kind == "cell":
-                    cell_xs.append(xp); cell_ys.append(yp)
-                else:
-                    blank_xs.append(xp); blank_ys.append(yp)
-
-            self._cells_item.setData(cell_xs, cell_ys)
-            self._blanks_item.setData(blank_xs, blank_ys)
-            self._update_dot_sizes()
-            # Diagnostic: dump pixel ranges of dots vs polygon AABB, plus
-            # per-dot inside/outside count vs the actual polygon (not just
-            # bounding box — uses matplotlib Path).
-            if cell_xs:
-                _cp = self._corner_pts()
-                poly_x_min = min(p[0] for p in _cp)
-                poly_x_max = max(p[0] for p in _cp)
-                poly_y_min = min(p[1] for p in _cp)
-                poly_y_max = max(p[1] for p in _cp)
-                cells_x_min, cells_x_max = min(cell_xs), max(cell_xs)
-                cells_y_min, cells_y_max = min(cell_ys), max(cell_ys)
-                self._log(
-                    f"  polygon AABB (px): x {poly_x_min:.1f}..{poly_x_max:.1f}, "
-                    f"y {poly_y_min:.1f}..{poly_y_max:.1f}",
-                    color="gray",
-                )
-                self._log(
-                    f"  cell-dots AABB (px): x {cells_x_min:.1f}..{cells_x_max:.1f}, "
-                    f"y {cells_y_min:.1f}..{cells_y_max:.1f}",
-                    color="gray",
-                )
-                # Per-dot inside-polygon count (uses the real quad, not AABB)
-                from matplotlib.path import Path as _MplPath
-                poly_perim_xy = _np.array([
-                    _cp[0], _cp[1], _cp[2], _cp[3],
-                ], dtype=float)
-                _path = _MplPath(poly_perim_xy)
-                cell_pts_xy = _np.column_stack([cell_xs, cell_ys])
-                inside = _path.contains_points(cell_pts_xy)
-                n_in = int(inside.sum())
-                n_out = int((~inside).sum())
-                if n_out > 0:
-                    self._log(
-                        f"  ⚠ {n_out} of {n_in + n_out} cell-dots are OUTSIDE the "
-                        f"polygon (geometric bug — should be 0 per ROI filter).",
-                        color="red",
-                    )
-                    # Log a sample
-                    out_idx = _np.where(~inside)[0][:3]
-                    for i in out_idx:
-                        self._log(
-                            f"    sample outside: pixel ({cell_xs[i]:.1f}, {cell_ys[i]:.1f})",
-                            color="red",
-                        )
-                else:
-                    self._log(
-                        f"  ✓ all {n_in} cell-dots inside polygon (per matplotlib.Path).",
-                        color="gray",
-                    )
-        except Exception as exc:
-            self._log(f"WARNING: could not overlay result points: {exc}", color="orange")
-
-        self._log(
-            f"✓ Wrote {n_cells_out} cells + {n_blanks_out} blanks to {out_path}",
-            color="green",
-        )
 
     def _export_one_band(self, band_idx):
         """Write band `band_idx`'s cells as a WITec point-list CSV next to the
@@ -1647,13 +1525,18 @@ class AcquisitionMixin:
             self._hide_loading()
 
     def _on_ppc_changed(self, *_a):
-        # Points/cell drives both the sample-point preview (when shown) and the
-        # acquisition time estimate (always).
+        # Points/cell drives the sample-point preview (when shown), the
+        # acquisition time estimate (always), and the export preview's
+        # points/cell + total (so "what you see is what gets measured" holds).
         if self._chk_preview_pts.isChecked():
             self._update_sample_preview()
         _acb = self._state.get("_update_acq_estimate")
         if _acb:
             _acb()
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh skipped", exc_info=True)
 
     def _on_tol_changed(self, *_a):
         # Recompute; _compute_band_plan drops the per-band lifecycle state itself

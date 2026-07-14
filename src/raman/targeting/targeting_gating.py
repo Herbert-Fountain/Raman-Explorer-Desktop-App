@@ -493,6 +493,12 @@ class GatingMixin:
             n = 0
         self._lbl_blank_count.setText(
             f"blanks: {len(self._state.get('blank_px') or [])} / {n}")
+        # Blank count feeds the export preview's "Blanks placed" + total; keep it
+        # in sync (this is the common hook every blank mutator already calls).
+        try:
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh skipped", exc_info=True)
 
     def _place_or_remove_blank(self, x, y):
         """Click an empty spot -> place a blank (rejected on a cell, capped at

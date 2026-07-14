@@ -274,7 +274,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # overlay scatters are all we need.
         import pyqtgraph as _pg_setup
         plot = _pg_setup.PlotWidget()
-        self._plot = plot   # Phase-B: read by _update_dot_sizes / _on_run methods
+        self._plot = plot   # Phase-B: read by _update_dot_sizes
         plot.setBackground('w')
         plot.setAspectLocked(True)
         plot.invertY(True)            # image origin at top-left (standard)
@@ -589,10 +589,22 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
 
         self._build_fl_channels_panel(_state, grp1, left_layout)
-        # ---- Run button + status log ----------------------------------------
-        btn_run = QPushButton("Run pipeline")
-        btn_run.setStyleSheet("font-weight: bold; padding: 6px;")
-        left_layout.addWidget(btn_run)
+        # ---- Export WITec coordinates + live preview ------------------------
+        # The single export surface (replaces the old "Run pipeline"): the
+        # preview renders the SAME TargetPlan the export writes, so what you see
+        # is what gets measured. Populated by _refresh_export_preview().
+        _exp_grp = QGroupBox("Export WITec coordinates")
+        _exp_v = QVBoxLayout(_exp_grp)
+        export_preview_lbl = QLabel("")
+        export_preview_lbl.setWordWrap(True)
+        export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
+        _exp_v.addWidget(export_preview_lbl)
+        btn_export = QPushButton("Export WITec coordinates")
+        btn_export.setStyleSheet("font-weight: bold; padding: 6px;")
+        _exp_v.addWidget(btn_export)
+        left_layout.addWidget(_exp_grp)
+        self._export_btn = btn_export
+        self._export_preview_lbl = export_preview_lbl
 
         lbl_status_hdr = QLabel("Status / log:")
         left_layout.addWidget(lbl_status_hdr)
@@ -661,8 +673,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         browse_btn.clicked.connect(self._on_browse_csv)
 
-        # ---- Run pipeline ---------------------------------------------------
-        btn_run.clicked.connect(self._on_run)
+        # ---- Export WITec coordinates --------------------------------------
+        btn_export.clicked.connect(self._on_export_coords)
+        # Also refresh the preview when the output CSV path changes.
+        self._out_csv_edit.textChanged.connect(
+            lambda _=None: self._refresh_export_preview())
+        self._refresh_export_preview()   # initial render (shows "not calibrated")
 
         # (The standalone "Load existing point list CSV" button + its overlay helper were removed as dead
         # code — 2026-07-10. Session-load deliberately does NOT re-draw a saved point-list overlay; see
@@ -688,7 +704,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         blank_spin.valueChanged.connect(lambda _=None: self._update_blank_count_label())
         self._update_blank_count_label()
 
-        _targeting_shared["export_targets"] = self._export_gated_targets
+        # Both export buttons (this Targeting one and the Explore FL-gate one,
+        # which reaches this via the bridge) go through the SAME guarded export,
+        # so confirm-on-hull-drop + the RMS/empty blocks apply to both.
+        _targeting_shared["export_targets"] = self._export_with_confirm
+        _targeting_shared["refresh_export_preview"] = self._refresh_export_preview
 
         # ---- Collection coverage (right panel) -----------------------------
         _BAND_PALETTE = _np.array([
@@ -1030,7 +1050,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         focal-tile spinners kept only for session save/restore, the output-CSV row, and the load-band-results
         button). Returns the 4 widgets wired up by later open() sections: (pxsz_spin, blank_spin,
         pts_per_cell_spin, browse_btn). Extracted VERBATIM from open() (main()-decomp); cfg/left_layout
-        threaded as same-named params. Stores the persisted spinners/edit on self for _on_run /
+        threaded as same-named params. Stores the persisted spinners/edit on self for
         _export_gated_targets."""
         from qtpy.QtWidgets import (QGroupBox, QFormLayout, QDoubleSpinBox, QSpinBox,
                                     QLineEdit, QPushButton, QWidget, QHBoxLayout)
@@ -1051,10 +1071,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         pxsz_spin.setValue(0.363)
         pxsz_spin.setParent(grp4)
         pxsz_spin.setVisible(False)
-        self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px / _on_run methods
+        self._pxsz_spin = pxsz_spin   # Phase-B: read by _default_cell_diam_px
 
         blank_spin = QSpinBox()
-        self._blank_spin = blank_spin   # Phase-B: read by _on_run method
+        self._blank_spin = blank_spin   # Phase-B: blank-count spinbox (blank-count label)
         blank_spin.setRange(0, 100)
         try:
             blank_spin.setValue(int(cfg["targeting"]["blank_count"]))
@@ -1413,7 +1433,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         )
         plot.addItem(_cells_item)
         _cells_item.setZValue(6)     # above _bf_detail (z=1) when zoomed in
-        self._cells_item = _cells_item   # Phase-B: read by _update_dot_sizes / _on_run methods
+        self._cells_item = _cells_item   # Phase-B: read by _update_dot_sizes
         _blanks_item = _pg_setup.ScatterPlotItem(
             pen=_pg_setup.mkPen('black', width=1),
             brush=_pg_setup.mkBrush(255, 140, 0),  # orange
@@ -1421,7 +1441,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         )
         plot.addItem(_blanks_item)
         _blanks_item.setZValue(6)    # above _bf_detail (z=1) when zoomed in
-        self._blanks_item = _blanks_item   # Phase-B: read by _update_dot_sizes / _on_run methods
+        self._blanks_item = _blanks_item   # Phase-B: read by _update_dot_sizes
         # Blank/background spots from the mosaic export — orange squares in SCREEN
         # pixels (pxMode) so they are always visible (unlike _blanks_item, whose
         # size scales with zoom). Mirrors the Explore _ex_blanks item.

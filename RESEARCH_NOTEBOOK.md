@@ -13,6 +13,65 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — Single "Export WITec coordinates" button + live preview; retire "Run pipeline" (D1 Stage 2)
+
+**Motivation.** Stage 1 unified the export *planner* but left two export triggers (the Targeting-Setup
+"Run pipeline" button and the Explore FL-gate "Export targets" button) plus an Explore preview label that
+recomputed the gate counts **independently** of the planner — the exact "recreate the divergence one layer
+up" trap the refactor plan warned about (that label never applied the landmark-hull clip, points/cell, or
+blanks, so its "Will export: N" could disagree with the file). Stage 2 collapses export to a single
+authoritative surface with a live preview rendered from the **same** `TargetPlan` the export writes, and
+retires "Run pipeline" — whose only remaining unique job was the legacy single-image Cellpose path,
+superseded by the "Segment cells" button on the stitched tiff.
+
+**What was implemented.** (1) A single **"Export WITec coordinates"** button + a live **preview panel** in
+Targeting Setup (replacing "Run pipeline"). The preview renders `TargetPlan.summary` — scope, gate, the
+trust-region line `matched → dropped-outside-hull → exported`, points/cell, blanks placed, total spectra —
+through a pure `format_plan_preview`, computed by a **side-effect-free probe** (`_preview_plan` runs the fit
++ planner with **no blanks built**, so previewing never mutates `_state`). (2) Removed "Run pipeline",
+`_on_run`, and its single-image ROI/Cellpose export path. The landmark fit + `um_per_px` publish that
+`_on_run` used to do already runs independently in `_refresh_fit_accuracy` (on any landmark change, for the
+Explore Cell-Area axis); the hard **RMS abort** moved onto the export path. (3) Every export now writes a
+**provenance sidecar** `{base}.manifest.json` — scope, gates (name/thresholds/rank/limit), fiducial set,
+counts before/after the hull clip, pts/cell, tiles, blanks, total spectra, timestamp, and a dirty-aware git
+commit. (4) **Confirm-on-surprise**: the Targeting export requires explicit confirmation when the hull clip
+drops any cell. (5) The Explore FL-gate summary is now gate-level-**honest** (it no longer claims a post-hull
+export count — that needs the clip only the planner applies) and it pushes a refresh to the Targeting preview
+so it stays live as you gate.
+
+**Key methodological decisions (provenance + which cells are measured).** The RMS hard-abort is now enforced
+on **every** export (previously only "Run pipeline"): an export whose landmark-fit RMS exceeds
+`landmark_max_rms_residual_um` refuses to write, because a bad calibration would place the laser off every
+cell. Confirm-on-surprise makes the otherwise-silent loss of out-of-hull cells explicit before writing. Every
+point list now ships a manifest recording exactly which cells were measured, the gate/thresholds, and the git
+commit — for the paper's methods. The export **math is unchanged** (same planner as Stage 1); for a given
+gate the measured cell set is identical, and the preview reads that same plan (preview == file by
+construction).
+
+**Verification.** The pure `format_plan_preview` / `build_export_manifest` / `export_block_reason` /
+`export_needs_confirm` are unit-tested, including a regression pinning that the **no-blanks preview probe
+still counts placed blanks in the total** — a real bug a headless smoke test caught (the preview total was 40
+short of the written file on the real session). The export tests were rewritten around the single path, with
+RMS-abort and manifest-sidecar tests and a "preview probe has no side effects" test. A **headless end-to-end
+smoke test on the real 1.6 GB session** (Save_Session_21) booted the full app, loaded the session, and
+confirmed: the "Export WITec coordinates" button present ("Run pipeline" gone), the preview rendering real
+counts (5284 in scope → 7 outside hull → 5277 exported, ×5 pts/cell), **preview total == written file ==
+23468**, and a manifest with the dirty-aware commit — this also caught a real `self._out_csv_edit` NameError
+that would have crashed the panel (the unit-test stub bypasses `open()`, so only a real boot found it). Full
+fast suite green. A 3-lens adversarial review of the diff (wiring / provenance / UX-edge-cases, each finding
+independently verified) confirmed 11 findings; three substantive ones were fixed with tests: (a) the preview
+total under-counted for the `combine=False` multi-file layout (each group file carries its own blank copy) —
+the preview probe now feeds the planner the real blank *count* as dummy points so the plan's own
+`n_total_spectra` is authoritative in every layout; (b) confirm-on-hull-drop was only on the Targeting button
+— both export buttons (the Explore one reaches it through the bridge) now go through one guarded
+`_export_with_confirm`, so neither can silently drop out-of-hull cells; (c) the preview went stale on
+points/cell and blank edits — refreshed on both now. Deferred (non-correctness, noted): the preview
+recomputes uncached on large sessions (a perf, not correctness, concern), a lost edge-width symmetry
+diagnostic, and the now-orphaned unreachable `_run_cellpose_setup` helper. The GUI tree/image goldens were
+re-blessed to the new "Export WITec coordinates" panel.
+
+---
+
 ## 2026-07-14 — Unify the WITec coordinate export into one gated planner (D1); fix a latent mosaic-export naming bug
 
 **Motivation.** An external review (finding D1, `docs/planning/EXTERNAL_REVIEW_2026-07-13.md`) flagged that

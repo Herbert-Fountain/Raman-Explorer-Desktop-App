@@ -477,7 +477,7 @@ _DropWidget [1709x986]
       QWidget [917x984]
     QScrollArea [390x986]
       QWidget#qt_scrollarea_viewport [376x984]
-        QWidget [376x2302]
+        QWidget [376x2414]
           QGroupBox [356x81]
             QPushButton [334x26]  = {'text': 'Open file…'}
             QLabel [334x20]  = {'text': 'HDF7_2D_26_Brightfield.tif'}
@@ -553,7 +553,9 @@ _DropWidget [1709x986]
               QComboBox [124x26]  = {'current': 'local (patchy)', 'items': ['local (patchy)', 'smooth (poly)']}
                 QFrame [100x30] (hidden)
             QLabel [334x20]  = {'text': '✓ readouts computed (6422 cells)'}
-          QPushButton [356x30]  = {'text': 'Run pipeline'}
+          QGroupBox [356x142]
+            QLabel [334x77]  = {'text': 'Scope: all gated cells\nGate: gated (no target/exclude group)\nCells: 5284 in scope → 7 outside hull → 5277 exported\nPoint…'}
+            QPushButton [334x30]  = {'text': 'Export WITec coordinates'}
           QLabel [356x20]  = {'text': 'Status / log:'}
           QPlainTextEdit [356x192]
             QWidget#qt_scrollarea_viewport [354x190]

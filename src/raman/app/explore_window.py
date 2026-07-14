@@ -203,6 +203,15 @@ class ExploreWindow:
 
     def _refresh_export_summary(self):
         from raman.imaging import fl_channels as _flce
+        # Keep Targeting Setup's authoritative export preview (with the landmark-
+        # hull clip + total point count) in sync with the gate drawn here. That
+        # preview is the single source of truth; this label reports only the
+        # GATE-level selection (it deliberately does NOT recompute the exported
+        # count, which depends on the hull clip that only the planner applies).
+        try:
+            self._targeting_bridge.refresh_export_preview()
+        except Exception:
+            pass
         st = self._targeting_bridge.state or {}
         cells = [c for c in (st.get("mosaic_cells") or [])
                  if not c.get("excluded")]
@@ -211,6 +220,8 @@ class ExploreWindow:
             self._lbl_export.setText("")
             return
         _, targets = _flce.resolve_gates(cells, gates)
+        _tail = (" — Targeting Setup shows the final export (after the "
+                 "landmark-hull clip) and the total point count.")
         if targets:
             capped = _flce.cap_gate_targets(cells, gates, targets)
             parts = []
@@ -224,13 +235,10 @@ class ExploreWindow:
                     parts.append(f"{name} ({direction} {n_cap} of {n_all})")
                 else:
                     parts.append(f"{name} ({n_all})")
-            where = ("one combined file" if self._chk_combine.isChecked()
-                     else "one WITec list per group")
-            self._lbl_export.setText("Will export: " + ", ".join(parts)
-                               + f" — {where}.")
+            self._lbl_export.setText("Gated: " + ", ".join(parts) + _tail)
         else:
-            self._lbl_export.setText("No group marked 'target' — would export all "
-                               f"{len(cells)} gated-in cell(s) to one list.")
+            self._lbl_export.setText(
+                f"No group marked 'target' — {len(cells)} gated-in cell(s)." + _tail)
 
 
     def _on_export_targets(self):
@@ -241,9 +249,10 @@ class ExploreWindow:
         if msg is None:            # callback not published — Targeting Setup never opened
             self._lbl_status.setText("Export unavailable — open Targeting Setup once.")
             self._lbl_status.setStyleSheet("color: #b00;"); return
-        # On success, open the output folder (file selected) so it's easy to
-        # find, and show the full folder path in the status.
-        if not msg.startswith("ERROR"):
+        # On success (not an ERROR block or a "Cancelled" hull-drop decline),
+        # open the output folder (file selected) so it's easy to find.
+        _blocked = msg.startswith("ERROR") or msg.startswith("Cancelled")
+        if not _blocked:
             _p = (self._targeting_bridge.state or {}).get("point_list_path")
             if _p:
                 _folder = self._reveal_path(_p)
@@ -855,7 +864,7 @@ class ExploreWindow:
 
 
     def _write_fl_gate_config(self, t=None):
-        """Persist the slider into the SAME gate config the Run pipeline
+        """Persist the slider into the SAME gate config the WITec export
         reads: _state['fl']['gates'][channel] = {thresholds:[t], groups:[…]}."""
         if self._axis_state["y"] != "fluor":
             return
@@ -871,7 +880,7 @@ class ExploreWindow:
             st["fl"] = fl_state
         # Single-stain workflow: keep exactly ONE active FL gate, so merely
         # browsing the channel dropdown can't leave stale per-channel gates
-        # that the Run pipeline would all apply. (Revisit for multi-channel.)
+        # that the WITec export would all apply. (Revisit for multi-channel.)
         # Keyed by the STABLE channel id (cid) so a rename never orphans it.
         fl_state["gates"] = {_cid: {"thresholds": [float(t)], "groups": [
             {"name": self._neg_name_w.text().strip() or "negative",
@@ -1245,8 +1254,8 @@ class ExploreWindow:
                      "image needs the segmentation mask; re-save the session "
                      "after segmenting to include it)")
             self._lbl_status.setText(f"{ids.size} cells — drag the orange line to "
-                               "split negative / positive, then Run pipeline "
-                               f"in Targeting Setup to export.{_note}")
+                               "split negative / positive, then 'Export WITec "
+                               f"coordinates' in Targeting Setup.{_note}")
             self._lbl_status.setStyleSheet("color: black;")
 
 

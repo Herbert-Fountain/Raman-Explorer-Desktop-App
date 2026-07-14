@@ -210,3 +210,94 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         groups=groups,
     )
     return TargetPlan(tuple(files), summary)
+
+
+# --------------------------------------------------------------------------- #
+# Stage 2: preview / manifest / guard predicates (pure — the UI + writer glue  #
+# renders these; it NEVER recomputes counts, so preview == file == manifest).  #
+# --------------------------------------------------------------------------- #
+
+def export_needs_confirm(summary) -> bool:
+    """True when the export drops cells the operator placed inside the scan but
+    outside the fiducial hull — a silent loss of measurements that must be
+    confirmed before the point list is written."""
+    return summary.n_dropped_outside_hull > 0
+
+
+def export_block_reason(summary, *, calibrated: bool, rms_ok: bool):
+    """Why the export must be BLOCKED (a string), or None if it may proceed.
+    Ordered by precedence: no calibration -> bad fit -> nothing to export."""
+    if not calibrated:
+        return ("Place ≥3 complete landmarks (pixel + stage) to calibrate "
+                "before exporting.")
+    if not rms_ok:
+        return ("Fit RMS exceeds the threshold — recheck the landmark or stage "
+                "coordinate with the largest residual before exporting.")
+    if not summary.n_cells_exported:
+        if summary.n_matched and summary.n_dropped_outside_hull == summary.n_matched:
+            return ("No cells fall inside the landmark convex hull — add "
+                    "landmarks that enclose the cells.")
+        return "All cells are excluded — nothing to export."
+    return None
+
+
+def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
+                        scope: str, gate_desc: str, blanks_placed: int):
+    """Human-readable preview LINES for the export panel, rendered straight from
+    a plan's own summary (never recomputed). ``summary`` may be None when not
+    calibrated. Returns list[str]."""
+    lines = [f"Scope: {scope}", f"Gate: {gate_desc}"]
+    if not calibrated or summary is None:
+        lines.append("Not calibrated — place ≥3 complete landmarks (pixel + "
+                     "stage) to preview the hull clip and total point count.")
+        return lines
+    s = summary
+    trust = (f"Cells: {s.n_matched} in scope → {s.n_dropped_outside_hull} "
+             f"outside hull")
+    if s.n_gate_excluded:
+        trust += f", {s.n_gate_excluded} gate-excluded"
+    trust += f" → {s.n_cells_exported} exported"
+    lines.append(trust)
+    lines.append(f"Points/cell: {s.points_per_cell}    "
+                 f"Blanks placed: {blanks_placed}")
+    if s.n_tiles:
+        lines.append(f"Focal tiles: {s.n_tiles}")
+    # n_total_spectra is authoritative: the preview probe feeds the planner the
+    # real blank COUNT (as dummy points), so this already reflects per-group
+    # duplication + tiling — the exact number of spectra the export will write.
+    lines.append(f"Total spectra to acquire: {s.n_total_spectra}")
+    if rms_um is not None and rms_um > rms_max:
+        lines.append(f"⚠ Fit RMS {rms_um:.2f} µm exceeds {rms_max:.1f} µm — "
+                     f"export blocked; recheck a landmark/coordinate.")
+    return lines
+
+
+def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
+                          output_files, timestamp: str, git_commit: str) -> dict:
+    """A JSON-serializable provenance manifest for one export, built from the
+    plan's OWN summary plus the injected metadata (timestamp + git_commit are
+    passed in so this stays pure/testable)."""
+    s = plan.summary
+    return {
+        "schema": "raman-witec-export/1",
+        "timestamp": timestamp,
+        "git_commit": git_commit,
+        "scope": scope,
+        "output_files": list(output_files),
+        "gates": [dict(g) for g in gates_meta],
+        "fiducials": {"n": len(fiducial_labels), "labels": list(fiducial_labels)},
+        "points_per_cell": s.points_per_cell,
+        "focal_tiles": s.n_tiles,
+        "counts": {
+            "input": s.n_input,
+            "excluded_manual": s.n_excluded_manual,
+            "matched": s.n_matched,
+            "dropped_outside_hull": s.n_dropped_outside_hull,
+            "gate_excluded": s.n_gate_excluded,
+            "cells_exported": s.n_cells_exported,
+            "cell_points": s.n_cell_points,
+            "blanks": s.n_blanks,
+            "total_spectra": s.n_total_spectra,
+        },
+        "groups": dict(s.groups),
+    }

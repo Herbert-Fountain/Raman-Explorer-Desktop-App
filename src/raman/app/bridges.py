@@ -99,6 +99,11 @@ class TargetingBridge:
         caller then shows an 'open Targeting Setup once' message)."""
         return self._call("export_targets")
 
+    def refresh_export_preview(self):
+        """Ask Targeting Setup to re-render its export preview after an Explore-side gate change;
+        no-op if Targeting Setup isn't built yet."""
+        return self._call("refresh_export_preview")
+
     def reapply_explore_orient(self):
         return self._call("reapply_explore_orient")
 

@@ -1,19 +1,18 @@
-"""Equality/convergence tests for the unified WITec coordinate export (D1 Stage 1).
+"""End-to-end tests for the single WITec coordinate-export path (D1 + Stage 2).
 
-Before Stage 1 the two export entry points DISAGREED (see the git history's
-test_export_divergence_characterization.py): the gate-panel path clipped to the
-landmark hull and named points ``c{id}_p{k}``, while the ``Run pipeline`` mosaic
-branch skipped the hull, exported centroid-only, and named points ``cell{id}``
-— names the canonical parser cannot read, so coverage + export-remaining broke.
+After D1 unified the planners and Stage 2 retired "Run pipeline" (`_on_run`),
+there is exactly ONE export entry point: `_export_gated_targets`, backed by the
+pure `plan_gated_targets`. These tests drive that REAL method headlessly (no Qt
+window) and read back the written CSV + provenance manifest, asserting:
 
-Both now delegate to the ONE pure planner (targeting_export.plan_gated_targets),
-so these tests assert they CONVERGE: same target set, same canonical names, both
-hull-clipped, both parseable by the real WITec-compatible parsers. This is the
-acceptance-criteria "all export entry points produce the SAME target set for the
-same inputs" check. It drives the REAL production methods headlessly (no Qt
-window) and reads the written CSVs back.
+* canonical `c{id}_p{k}` names that the WITec-compatible parsers recognise,
+* the landmark-hull trust-region clip,
+* the hard RMS abort (a bad calibration refuses to write coordinates),
+* the sidecar manifest carries the plan's own counts + provenance,
+* the Stage-1 side-effect fixes (blanks built only on success, exactly once).
 """
 import csv
+import json
 import os
 
 import numpy as np
@@ -21,10 +20,9 @@ import pytest
 
 from raman.targeting.targeting_acquisition import AcquisitionMixin
 from raman.session import pointlist_results as plr
-from raman.imaging.landmark_fit import fit_pixel_to_stage
 
 
-# --- headless stand-in for TargetingWindow (only what the export paths read) - #
+# --- headless stand-in for TargetingWindow (only what the export path reads) - #
 
 class _Spin:
     def __init__(self, v):
@@ -52,13 +50,14 @@ class _StubWindow(AcquisitionMixin):
     def __init__(self, state, out_path, *, npts=1, tile_um=0.0):
         self._state = state
         self._cfg = {}
+        self._central = None
         self._out_csv_edit = _Edit(out_path)
         self._pts_per_cell_spin = _Spin(int(npts))
         self._focal_tile_spin = _Spin(float(tile_um))
         self._pxsz_spin = _Spin(1.0)
         self._blank_spin = _Spin(0)
         self.logs = []
-        self.blank_builds = 0            # counts _build_blank_targets calls
+        self.blank_builds = 0
 
     def _corner_pts(self):
         from raman.core import landmarks as _lmk
@@ -88,26 +87,30 @@ class _StubWindow(AcquisitionMixin):
         self.logs.append((a, k))
 
 
-# --- shared scaffold (geometry is export PLUMBING, not scientific values) ---- #
+# --- scaffold: geometry is export PLUMBING, not scientific values ----------- #
+# An asymmetric landmark quad -> a unique fit (no flip ties). stage = 2*pixel +
+# (1000, 2000). Cells 1 & 2 inside the hull; 3 far outside it.
 _LM_PIXEL = [(10.0, 10.0), (90.0, 15.0), (85.0, 92.0), (12.0, 88.0)]
 
 
-def _landmarks():
-    return [{"label": f"L{i}", "pixel": [px, py],
-             "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0], "z": None}
-            for i, (px, py) in enumerate(_LM_PIXEL)]
+def _landmarks(stage_of=lambda px, py: (2.0 * px + 1000.0, 2.0 * py + 2000.0)):
+    out = []
+    for i, (px, py) in enumerate(_LM_PIXEL):
+        sx, sy = stage_of(px, py)
+        out.append({"label": f"L{i}", "pixel": [px, py], "stage": [sx, sy], "z": None})
+    return out
 
 
 def _cells():
-    # ids 1 & 2 inside the landmark hull; id 3 far outside it.
     return [{"id": 1, "x": 50.0, "y": 50.0},
             {"id": 2, "x": 40.0, "y": 60.0},
             {"id": 3, "x": 300.0, "y": 300.0}]
 
 
-def _state():
+def _state(landmarks=None, cells=None):
     return {"bf_img": np.zeros((256, 256), dtype=np.uint8),
-            "landmarks": _landmarks(), "mosaic_cells": _cells(),
+            "landmarks": landmarks if landmarks is not None else _landmarks(),
+            "mosaic_cells": cells if cells is not None else _cells(),
             "fl": {"gates": {}}}
 
 
@@ -116,118 +119,128 @@ def _rows(csv_path):
         return [row for row in csv.reader(f) if row]
 
 
-def _run_gated(tmp_path, **kw):
+def _run_gated(tmp_path, state=None, **kw):
     out = os.path.join(str(tmp_path), "gated.csv")
-    win = _StubWindow(_state(), out, **kw)
+    win = _StubWindow(state if state is not None else _state(), out, **kw)
     msg = win._export_gated_targets()
-    assert not str(msg).startswith("ERROR"), f"gated export errored: {msg}"
-    return out
+    return win, out, msg
 
 
-def _run_mosaic(tmp_path, **kw):
-    out = os.path.join(str(tmp_path), "mosaic.csv")
-    win = _StubWindow(_state(), out, **kw)
-    win._on_run()
-    assert os.path.exists(out), f"mosaic wrote no file; logs={win.logs}"
-    return out
+# --- the single export path: names, hull clip, parseability ----------------- #
+
+def test_export_emits_canonical_c_id_p_k_names(tmp_path):
+    _, out, msg = _run_gated(tmp_path)
+    assert not str(msg).startswith("ERROR"), msg
+    for row in _rows(out):
+        assert plr._CELL_RE.search(row[0]), f"non-canonical name {row[0]!r}"
 
 
-# --- convergence: same names, same cells, both parseable -------------------- #
-
-def test_both_paths_emit_the_same_target_set(tmp_path):
-    g_rows = _rows(_run_gated(tmp_path))
-    m_rows = _rows(_run_mosaic(tmp_path))
-    # identical point-name sets ...
-    assert {r[0] for r in g_rows} == {r[0] for r in m_rows}
-    # ... and identical stage coordinates per name (distinct-value probe: the
-    # transform is 2*px+shift, so equal names with equal coords is a real match).
-    g_map = {r[0]: (r[1], r[2]) for r in g_rows}
-    m_map = {r[0]: (r[1], r[2]) for r in m_rows}
-    assert g_map == m_map
+def test_export_clips_cells_outside_the_landmark_hull(tmp_path):
+    _, out, msg = _run_gated(tmp_path)
+    assert not str(msg).startswith("ERROR"), msg
+    assert plr.point_list_cell_ids(out) == {1, 2}, "cell 3 (outside hull) not dropped"
 
 
-def test_both_paths_use_canonical_c_id_p_k_names(tmp_path):
-    for csv_path in (_run_gated(tmp_path / "g"), _run_mosaic(tmp_path / "m")):
-        for row in _rows(csv_path):
-            assert plr._CELL_RE.search(row[0]), f"non-canonical name {row[0]!r}"
+def test_export_names_round_trip_through_coverage_and_remaining(tmp_path):
+    _, out, _ = _run_gated(tmp_path)
+    rows = _rows(out)
+    header = "X-Axis," + ",".join(f"{r[0]}--Spectrum--{i}--Spec.Data 1"
+                                  for i, r in enumerate(rows, 1))
+    assert plr.scan_measured_cell_ids(header) == {1, 2}
+    remaining = list(plr.remaining_point_list_rows(out, {1}))
+    assert {int(plr.parse_point_name(r[0]).cell_id) for r in remaining} == {2}
 
 
-def test_both_paths_clip_to_the_landmark_hull(tmp_path):
-    for csv_path in (_run_gated(tmp_path / "g"), _run_mosaic(tmp_path / "m")):
-        assert plr.point_list_cell_ids(csv_path) == {1, 2}, (
-            f"cell 3 (outside hull) should be dropped in {csv_path}")
+# --- Stage 2: hard RMS abort ------------------------------------------------ #
+
+def test_export_aborts_when_fit_rms_is_too_high(tmp_path):
+    # Break one landmark's stage coord so the similarity fit can't reconcile it
+    # -> large RMS residual -> export must refuse (no file written).
+    lms = _landmarks()
+    lms[0]["stage"] = [lms[0]["stage"][0] + 500.0, lms[0]["stage"][1] - 500.0]
+    win, out, msg = _run_gated(tmp_path, state=_state(landmarks=lms))
+    assert str(msg).startswith("ERROR") and "rms" in msg.lower(), msg
+    assert not os.path.exists(out), "no point list should be written on an RMS abort"
 
 
-def test_both_paths_are_recognised_by_the_coverage_and_remaining_parsers(tmp_path):
-    for csv_path in (_run_gated(tmp_path / "g"), _run_mosaic(tmp_path / "m")):
-        rows = _rows(csv_path)
-        header = "X-Axis," + ",".join(f"{r[0]}--Spectrum--{i}--Spec.Data 1"
-                                      for i, r in enumerate(rows, 1))
-        assert plr.scan_measured_cell_ids(header) == {1, 2}, (
-            f"coverage parser failed on {csv_path}")
-        remaining = list(plr.remaining_point_list_rows(csv_path, {1}))
-        remaining_ids = {int(plr.parse_point_name(r[0]).cell_id) for r in remaining}
-        assert remaining_ids == {2}, f"export-remaining wrong on {csv_path}"
+# --- Stage 2: provenance sidecar manifest ----------------------------------- #
+
+def test_export_writes_a_manifest_sidecar_with_the_plan_counts(tmp_path):
+    win, out, msg = _run_gated(tmp_path, npts=2)
+    assert not str(msg).startswith("ERROR"), msg
+    man_path = os.path.splitext(out)[0] + ".manifest.json"
+    assert os.path.exists(man_path), "manifest sidecar was not written"
+    man = json.load(open(man_path, encoding="utf-8"))
+    assert man["counts"]["dropped_outside_hull"] == 1     # cell 3
+    assert man["counts"]["cells_exported"] == 2
+    assert man["points_per_cell"] == 2
+    assert man["fiducials"]["n"] == 4
+    assert "git_commit" in man and "timestamp" in man
 
 
-# --- preview == file: the plan summary matches what was written ------------- #
+def test_manifest_records_a_target_gate_with_rank_and_limit(tmp_path):
+    # A real target gate exercises _gates_meta + gate_rank_direction (the smoke
+    # test session had no target/exclude group, so this path was uncovered).
+    gates = {"0": {"thresholds": [0.5],
+                   "groups": [{"name": "neg", "exclude": False, "target": False},
+                              {"name": "pos", "exclude": False, "target": True,
+                               "limit": 10}]}}
+    cells = [{"id": 1, "x": 50.0, "y": 50.0, "fl": {"0": 0.9}},
+             {"id": 2, "x": 40.0, "y": 60.0, "fl": {"0": 0.8}}]
+    st = _state(cells=cells)
+    st["fl"] = {"gates": gates}
+    win, out, msg = _run_gated(tmp_path, state=st)
+    assert not str(msg).startswith("ERROR"), msg
+    man = json.load(open(os.path.splitext(out)[0] + ".manifest.json", encoding="utf-8"))
+    g = man["gates"]
+    assert len(g) == 1
+    assert g[0]["name"] == "pos" and g[0]["target"] is True
+    assert g[0]["rank"] == "highest" and g[0]["thresholds"] == [0.5]
+    assert g[0]["limit"] == 10
+
+
+# --- Stage 1 side-effect fixes (kept) --------------------------------------- #
 
 def _state_all_outside_hull():
-    st = _state()
-    # every cell far outside the landmark quad -> the hull clip empties the set
-    st["mosaic_cells"] = [{"id": 1, "x": 300.0, "y": 300.0},
-                          {"id": 2, "x": 400.0, "y": 400.0}]
-    return st
+    return _state(cells=[{"id": 1, "x": 300.0, "y": 300.0},
+                         {"id": 2, "x": 400.0, "y": 400.0}])
 
 
-# --- review finding #1: error paths must not build blanks (side effects) ---- #
-
-def test_gated_error_path_does_not_build_blanks(tmp_path):
-    """A failed export (all cells outside the hull) must NOT run _build_blank_targets
-    — that mutates _state['blank_ids']/['blank_seq']/['_blank_diag'], which the OLD
-    code left untouched on the error paths. Behavior-preservation guard."""
-    out = os.path.join(str(tmp_path), "gated.csv")
-    win = _StubWindow(_state_all_outside_hull(), out)
-    msg = win._export_gated_targets()
-    assert str(msg).startswith("ERROR"), msg
-    assert "hull" in msg.lower()
+def test_error_path_does_not_build_blanks(tmp_path):
+    win, out, msg = _run_gated(tmp_path, state=_state_all_outside_hull())
+    assert str(msg).startswith("ERROR") and "hull" in msg.lower(), msg
     assert win.blank_builds == 0, "blanks were built on an error-return path"
-    assert not os.path.exists(out), "no file should be written on an error path"
+    assert not os.path.exists(out)
 
 
-def test_gated_success_builds_blanks_exactly_once(tmp_path):
-    """The probe-then-build split must not build blanks twice (double _state
-    mutation) nor skip them: exactly one build on a successful export."""
-    out = os.path.join(str(tmp_path), "gated.csv")
-    win = _StubWindow(_state(), out)
-    msg = win._export_gated_targets()
+def test_success_builds_blanks_exactly_once(tmp_path):
+    win, out, msg = _run_gated(tmp_path)
     assert not str(msg).startswith("ERROR"), msg
     assert win.blank_builds == 1, f"expected 1 blank build, got {win.blank_builds}"
 
 
-# --- review finding #4: mosaic abort must name the real cause ---------------- #
-
-def test_mosaic_hull_empty_logs_the_hull_cause_not_all_excluded(tmp_path):
-    out = os.path.join(str(tmp_path), "mosaic.csv")
-    win = _StubWindow(_state_all_outside_hull(), out)
-    win._on_run()
-    logged = " ".join(str(a) for a, _ in win.logs).lower()
-    assert "hull" in logged, f"mosaic abort should name the hull cause; logs={win.logs}"
-    assert "all cells excluded" not in logged, (
-        "mosaic wrongly reported 'all cells excluded' for a hull-drop")
-
-
 def test_written_row_count_matches_the_plan_summary(tmp_path):
     st = _state()
-    out = os.path.join(str(tmp_path), "gated.csv")
-    win = _StubWindow(st, out, npts=1, tile_um=0.0)
-    # derive the transform the export uses, then the plan, then the file.
-    cal = fit_pixel_to_stage(np.array(win._corner_pts(), float),
-                             np.array(win._read_stage_pairs(), float),
+    win = _StubWindow(st, os.path.join(str(tmp_path), "gated.csv"))
+    import numpy as _np
+    from raman.imaging.landmark_fit import fit_pixel_to_stage
+    cal = fit_pixel_to_stage(_np.array(win._corner_pts(), float),
+                             _np.array(win._read_stage_pairs(), float),
                              min_landmarks=3, source_size=st["bf_img"].shape,
                              auto_flip=True)
     plan = win._plan_targets(cal.transform)
     msg = win._export_gated_targets()
     assert not str(msg).startswith("ERROR"), msg
-    n_written = len(_rows(out))
-    assert n_written == plan.summary.n_total_spectra == 2   # 2 in-hull cells, npts=1
+    assert len(_rows(os.path.join(str(tmp_path), "gated.csv"))) == \
+        plan.summary.n_total_spectra == 2      # 2 in-hull cells, npts=1
+
+
+# --- preview probe has no side effects -------------------------------------- #
+
+def test_preview_plan_builds_no_blanks_and_writes_nothing(tmp_path):
+    win = _StubWindow(_state(), os.path.join(str(tmp_path), "gated.csv"))
+    prev = win._preview_plan()
+    assert prev["calibrated"] is True
+    assert prev["summary"].n_cells_exported == 2
+    assert win.blank_builds == 0, "preview must not build blanks (no _state side effects)"
+    assert not os.path.exists(os.path.join(str(tmp_path), "gated.csv"))
