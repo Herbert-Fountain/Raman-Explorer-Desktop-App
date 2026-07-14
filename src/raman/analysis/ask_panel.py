@@ -5,6 +5,7 @@ import pyqtgraph as pg
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.core import qt_worker as _qw
 
 _logger = _get_logger("ask")
 
@@ -104,7 +105,6 @@ class _AskPanel:
         # against stale spectra by cell-id coincidence. (Mirrors
         # _ask_run_correlate + Group Stats' _spec_ids_wn.)
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
-        QApplication = self.QApplication
         _draw_diff_on = self._draw_diff_on
         _explore_source = self._explore_source
         _gs_sig_mask = self._gs_sig_mask
@@ -162,13 +162,13 @@ class _AskPanel:
         wn_a = np.asarray(wn_now)
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
-        run_btn.setEnabled(False); run_btn.setText("Running…")
-        status.setText(f"Running {n_perm} permutations over {X.shape[1]} "
-                       "wavenumbers…")
-        from qtpy.QtCore import Qt as _QtWC
-        QApplication.setOverrideCursor(_QtWC.CursorShape.WaitCursor)
-        QApplication.processEvents()
-        try:
+        run_btn.setText("Running…")
+        # Snapshot shared state on the MAIN thread; the compute runs on a worker (no Qt, no live state).
+        st = _targeting_bridge.state or {}
+        br = st.get("band_results")
+        _bgv = st.get("background_spectrum")
+
+        def _compute():
             res = _gsx.permutation_test(X, mask_b, n_perm=n_perm,
                                         alpha=alpha, seed=0)
             # CO-PRIMARY raw test — truly-raw per-cell spectra for the SAME
@@ -176,15 +176,12 @@ class _AskPanel:
             # wavenumber window. (Crop logic copied from
             # _build_group_stats_widget._run so the two paths are identical.)
             res_raw = None; raw_X = None; raw_wn = None
-            st = _targeting_bridge.state or {}
-            br = st.get("band_results")
             if br is not None:
                 _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
                 _rows = [_id2row.get(int(c)) for c in ids_arr[keep]]
                 if all(r is not None for r in _rows):
                     raw_full = np.asarray(br.spectra)[_rows]
                     raw_wn_full = np.asarray(br.wavenumbers)
-                    _bgv = st.get("background_spectrum")   # co-primary raw subtract
                     if _bgv is not None:
                         from raman.imaging import background as _bgx
                         raw_full = _bgx.subtract_background(raw_full, _bgv)
@@ -198,109 +195,115 @@ class _AskPanel:
                     res_raw = _gsx.permutation_test(raw_X, mask_b,
                                                     n_perm=n_perm,
                                                     alpha=alpha, seed=0)
-        except Exception as _e:
-            QApplication.restoreOverrideCursor()
+            return {"res": res, "res_raw": res_raw, "raw_wn": raw_wn}
+
+        def _err(_e):
+            run_btn.setText("Run")            # busy re-enables the button; restore its label
             status.setText(f"Error: {_e}")
-            run_btn.setText("Run"); run_btn.setEnabled(True); return
 
-        # Draw: mean±std (blue A / red B), then the two co-primary diff plots via
-        # the shared _draw_diff_on / _gs_sig_mask helpers (no duplicated logic).
-        mean_plot.clear()
-        for _mask, _name, _col in ((~mask_b, str(nameA), (31, 119, 180)),
-                                   (mask_b, str(nameB), (214, 39, 40))):
-            m = X[_mask].mean(0); s = X[_mask].std(0)
-            up = mean_plot.plot(wn_a, m + s, pen=None)
-            dn = mean_plot.plot(wn_a, m - s, pen=None)
-            mean_plot.addItem(pg.FillBetweenItem(up, dn, brush=(*_col, 40)))
-            mean_plot.plot(wn_a, m, pen=pg.mkPen(_col, width=2), name=_name)
-        _draw_diff_on(diff_plot, wn_a, res.delta, _gs_sig_mask(res, corr),
-                      fwer_threshold=(res.fwer_threshold if corr == "fwer"
-                                      else None), Qt=Qt)
-        raw_diff_plot.clear()
-        if res_raw is not None and raw_wn is not None:
-            _draw_diff_on(raw_diff_plot, raw_wn, res_raw.delta,
-                          _gs_sig_mask(res_raw, corr),
-                          fwer_threshold=(res_raw.fwer_threshold
-                                          if corr == "fwer" else None), Qt=Qt)
+        def _disp(_bundle):
+            res = _bundle["res"]; res_raw = _bundle["res_raw"]; raw_wn = _bundle["raw_wn"]
+            # Draw: mean±std (blue A / red B), then the two co-primary diff plots via
+            # the shared _draw_diff_on / _gs_sig_mask helpers (no duplicated logic).
+            mean_plot.clear()
+            for _mask, _name, _col in ((~mask_b, str(nameA), (31, 119, 180)),
+                                       (mask_b, str(nameB), (214, 39, 40))):
+                m = X[_mask].mean(0); s = X[_mask].std(0)
+                up = mean_plot.plot(wn_a, m + s, pen=None)
+                dn = mean_plot.plot(wn_a, m - s, pen=None)
+                mean_plot.addItem(pg.FillBetweenItem(up, dn, brush=(*_col, 40)))
+                mean_plot.plot(wn_a, m, pen=pg.mkPen(_col, width=2), name=_name)
+            _draw_diff_on(diff_plot, wn_a, res.delta, _gs_sig_mask(res, corr),
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                          else None), Qt=Qt)
+            raw_diff_plot.clear()
+            if res_raw is not None and raw_wn is not None:
+                _draw_diff_on(raw_diff_plot, raw_wn, res_raw.delta,
+                              _gs_sig_mask(res_raw, corr),
+                              fwer_threshold=(res_raw.fwer_threshold
+                                              if corr == "fwer" else None), Qt=Qt)
 
-        # Group-named diff-plot axes (clearer than the fixed "B − A").
-        diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
-        raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
+            # Group-named diff-plot axes (clearer than the fixed "B − A").
+            diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001)", **_label_css)
+            raw_diff_plot.setLabel("left", f"Δ raw = {nameB} − {nameA}", **_label_css)
 
-        sig = _gs_sig_mask(res, corr)
-        msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
-        if res_raw is not None:
-            sig_r = _gs_sig_mask(res_raw, corr)
-            msg += f" · Raw {int(np.sum(sig_r))} sig"
-            if raw_wn is not None and raw_wn.shape == wn_a.shape \
-                    and np.allclose(raw_wn, wn_a):
-                msg += f" · agree on {int(np.sum(sig & sig_r))}"
-        status.setText(msg)
-        _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
-                            "wn": wn_a, "corr": corr, "alpha": alpha,
-                            "n_perm": n_perm, "template": "compare",
-                            "group_a": str(nameA), "group_b": str(nameB)}
-        # Restore the UI FIRST so a header-formatting hiccup can never leave the
-        # wait cursor set or the Run button disabled.
-        QApplication.restoreOverrideCursor()
-        run_btn.setText("Run")
-        save_btn.setEnabled(True); run_btn.setEnabled(True)
+            sig = _gs_sig_mask(res, corr)
+            msg = f"{nameA} vs {nameB}: Preprocessed {int(np.sum(sig))} sig"
+            if res_raw is not None:
+                sig_r = _gs_sig_mask(res_raw, corr)
+                msg += f" · Raw {int(np.sum(sig_r))} sig"
+                if raw_wn is not None and raw_wn.shape == wn_a.shape \
+                        and np.allclose(raw_wn, wn_a):
+                    msg += f" · agree on {int(np.sum(sig & sig_r))}"
+            status.setText(msg)
+            _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
+                                "wn": wn_a, "corr": corr, "alpha": alpha,
+                                "n_perm": n_perm, "template": "compare",
+                                "group_a": str(nameA), "group_b": str(nameB)}
+            # Restore the UI FIRST so a header-formatting hiccup can never leave the
+            # Run button disabled. (busy already re-enabled it on this terminal callback.)
+            run_btn.setText("Run")
+            save_btn.setEnabled(True)
 
-        # Plain-language header (A→B transition framing) + wavenumber-window note.
-        from raman.analysis import ask_summary as _asum
-        _cname = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
-                  "raw": "Raw p"}.get(corr, corr)
-        _h = _asum.compare_highlights(res.delta, sig, wn_a, res.p_raw)
-        if _h is None:
-            header.setText(f"From {nameA} to {nameB}: no wavenumbers reach "
-                           f"significance ({_cname}, α={alpha:g}).")
-        else:
-            _pfl = 1.0 / (n_perm + 1)
-            _ptxt = (f"p<{_pfl:.2g}" if _h["p"] <= _pfl else f"p={_h['p']:.3g}")
-            _verb = "rises" if _h["rises"] else "falls"
-            header.setText(
-                f"From {nameA} to {nameB}: {_h['n_sig']} wavenumbers change "
-                f"significantly ({_cname}, α={alpha:g}). Largest change at "
-                f"~{_h['wn']:.0f} cm⁻¹ — the signal {_verb} there "
-                f"(Δ={_h['delta']:+.3g}, {_ptxt}).")
-        wn_note.setText(
-            f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
-            "Preprocessing crops to the informative Raman window — the region near "
-            "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
-            "dropped.")
+            # Plain-language header (A→B transition framing) + wavenumber-window note.
+            from raman.analysis import ask_summary as _asum
+            _cname = {"fwer": "Max-stat FWER", "fdr": "Permutation-FDR",
+                      "raw": "Raw p"}.get(corr, corr)
+            _h = _asum.compare_highlights(res.delta, sig, wn_a, res.p_raw)
+            if _h is None:
+                header.setText(f"From {nameA} to {nameB}: no wavenumbers reach "
+                               f"significance ({_cname}, α={alpha:g}).")
+            else:
+                _pfl = 1.0 / (n_perm + 1)
+                _ptxt = (f"p<{_pfl:.2g}" if _h["p"] <= _pfl else f"p={_h['p']:.3g}")
+                _verb = "rises" if _h["rises"] else "falls"
+                header.setText(
+                    f"From {nameA} to {nameB}: {_h['n_sig']} wavenumbers change "
+                    f"significantly ({_cname}, α={alpha:g}). Largest change at "
+                    f"~{_h['wn']:.0f} cm⁻¹ — the signal {_verb} there "
+                    f"(Δ={_h['delta']:+.3g}, {_ptxt}).")
+            wn_note.setText(
+                f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
+                "Preprocessing crops to the informative Raman window — the region near "
+                "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
+                "dropped.")
 
-        # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
-        if res_raw is not None:
-            _sig_r2 = _gs_sig_mask(res_raw, corr)
-            _aligned = (raw_wn is not None and raw_wn.shape == wn_a.shape
-                        and np.allclose(raw_wn, wn_a))
-            _n_raw = int(np.sum(_sig_r2))
-            _n_agree = int(np.sum(sig & _sig_r2)) if _aligned else 0
-        else:
-            _n_raw = 0; _n_agree = 0
-        _rvp = _asum.raw_vs_preprocessed(int(np.sum(sig)), _n_raw, _n_agree, wn_a.size)
-        _parts = [
-            f"Comparing the mean spectra of {nameA} and {nameB}.",
-            f"Preprocessed (baseline removed, then L2-normalized → shape / "
-            f"composition, independent of overall brightness): {_rvp['n_pre']} "
-            f"wavenumbers differ significantly.",
-            (f"Raw (amplitude and shape): {_rvp['n_raw']}"
-             + (f"; {_rvp['n_agree']} agree." if res_raw is not None else ".")),
-        ]
-        if _rvp["raw_broad"]:
-            _parts.append("The raw difference is broad — an overall-amplitude "
-                          "difference (total signal), not band-specific; the "
-                          "preprocessed result isolates the compositional bands.")
-        if _h is not None:
-            _parts.append(f"Largest preprocessed change: ~{_h['wn']:.0f} cm⁻¹ "
-                          f"({nameA}→{nameB} the signal "
-                          f"{'rises' if _h['rises'] else 'falls'} there).")
-        means_lbl.setText("  ".join(_parts))
-        means_box.setVisible(True)
+            # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+            if res_raw is not None:
+                _sig_r2 = _gs_sig_mask(res_raw, corr)
+                _aligned = (raw_wn is not None and raw_wn.shape == wn_a.shape
+                            and np.allclose(raw_wn, wn_a))
+                _n_raw = int(np.sum(_sig_r2))
+                _n_agree = int(np.sum(sig & _sig_r2)) if _aligned else 0
+            else:
+                _n_raw = 0; _n_agree = 0
+            _rvp = _asum.raw_vs_preprocessed(int(np.sum(sig)), _n_raw, _n_agree, wn_a.size)
+            _parts = [
+                f"Comparing the mean spectra of {nameA} and {nameB}.",
+                f"Preprocessed (baseline removed, then L2-normalized → shape / "
+                f"composition, independent of overall brightness): {_rvp['n_pre']} "
+                f"wavenumbers differ significantly.",
+                (f"Raw (amplitude and shape): {_rvp['n_raw']}"
+                 + (f"; {_rvp['n_agree']} agree." if res_raw is not None else ".")),
+            ]
+            if _rvp["raw_broad"]:
+                _parts.append("The raw difference is broad — an overall-amplitude "
+                              "difference (total signal), not band-specific; the "
+                              "preprocessed result isolates the compositional bands.")
+            if _h is not None:
+                _parts.append(f"Largest preprocessed change: ~{_h['wn']:.0f} cm⁻¹ "
+                              f"({nameA}→{nameB} the signal "
+                              f"{'rises' if _h['rises'] else 'falls'} there).")
+            means_lbl.setText("  ".join(_parts))
+            means_box.setVisible(True)
+
+        _qw.run_task(
+            _compute, on_done=_disp, on_error=_err, group="ask", name="ask-compare",
+            busy=(run_btn, status,
+                  f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…"))
 
     def _ask_run_correlate(self, *_a):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
-        QApplication = self.QApplication
         _ask_variable_values = self._ask_variable_values
         _draw_diff_on = self._draw_diff_on
         _gs_corr_sig = self._gs_corr_sig
@@ -332,138 +335,146 @@ class _AskPanel:
         dir_map = {"increases": "increase", "decreases": "decrease",
                    "changes either way": "either"}
         d = dir_map.get(dir_combo.currentText(), "either")
-        xv = _ask_variable_values(var_combo.currentText())
+        _varname = var_combo.currentText()
+        xv = _ask_variable_values(_varname)
         if xv is None or np.asarray(xv).size != np.asarray(spec).shape[0]:
             status.setText("That variable has no values for these cells."); return
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
-        run_btn.setEnabled(False); run_btn.setText("Running…")
-        status.setText(f"Running {n_perm} permutations over "
-                       f"{np.asarray(spec).shape[1]} wavenumbers…")
-        from qtpy.QtCore import Qt as _QtWC
-        QApplication.setOverrideCursor(_QtWC.CursorShape.WaitCursor)
-        QApplication.processEvents()
-        try:
-            res = _corr.spearman_perm(np.asarray(spec), xv, direction=d,
-                                      n_perm=n_perm, alpha=alpha, seed=0)
-        except Exception as _e:
-            QApplication.restoreOverrideCursor()
-            status.setText(f"Error: {_e}")
-            run_btn.setText("Run"); run_btn.setEnabled(True); return
-        # CO-PRIMARY raw: truly-raw band_results spectra for these cells, cropped
-        # to the SAME wavenumber window as the preprocessed spectra (identical
-        # searchsorted crop to _ask_run_compare / Group Stats _run).
-        res_raw = None; raw_wn = None
+        run_btn.setText("Running…")
+        # Snapshot on the MAIN thread; the compute runs on a worker (no Qt, no live state).
+        _spec = np.asarray(spec)
+        _ids = np.asarray(ids)
         st = _targeting_bridge.state or {}
         br = st.get("band_results")
-        if br is not None:
-            _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
-            _rows = [_id2row.get(int(c)) for c in np.asarray(ids)]
-            if all(r is not None for r in _rows):
-                # Whole block guarded (matches _ask_run_compare / Group Stats): a
-                # background length mismatch or crop error degrades to res_raw=None,
-                # never an uncaught exception that would wedge the Run button.
-                try:
-                    raw_full = np.asarray(br.spectra)[_rows]
-                    raw_wn_full = np.asarray(br.wavenumbers)
-                    _bgv = st.get("background_spectrum")   # co-primary raw subtract
-                    if _bgv is not None:
-                        from raman.imaging import background as _bgx
-                        raw_full = _bgx.subtract_background(raw_full, _bgv)
-                    lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
-                    hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
-                    raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
-                    res_raw = _corr.spearman_perm(raw_X, xv, direction=d,
-                                                  n_perm=n_perm, alpha=alpha,
-                                                  seed=0)
-                except Exception:
-                    res_raw = None; raw_wn = None
-        mean_plot.clear()   # no A/B means for a correlation; top plot stays empty
-        _draw_diff_on(diff_plot, wn_a, res.rho, _gs_corr_sig(res, corr),
-                      fwer_threshold=(res.fwer_threshold if corr == "fwer"
-                                      else None), Qt=Qt)
-        diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
-        if res_raw is not None:
-            _draw_diff_on(raw_diff_plot, raw_wn, res_raw.rho,
-                          _gs_corr_sig(res_raw, corr),
-                          fwer_threshold=(res_raw.fwer_threshold
-                                          if corr == "fwer" else None), Qt=Qt)
-            raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
-        else:
-            raw_diff_plot.clear()
-        _msg = (f"{var_combo.currentText()} vs Raman ({d}): "
-                f"{int(_gs_corr_sig(res, corr).sum())} sig (n={res.n})")
-        if res_raw is not None:
-            _msg += (f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig "
-                     f"(n={res_raw.n})")
-            # spearman_perm drops non-finite rows independently for the raw vs
-            # preprocessed spectra; if a preprocessing step introduced a NaN in
-            # one but not the other the co-primary counts are over different
-            # cells — surface that rather than compare them silently.
-            if res_raw.n != res.n:
-                _msg += " · ⚠ raw/preprocessed used different cell counts"
-        status.setText(_msg)
-        _last["payload"] = {"template": "correlate",
-                            "variable": var_combo.currentText(),
-                            "direction": d, "res": res, "res_raw": res_raw,
-                            "wn": wn_a, "raw_wn": raw_wn, "corr": corr,
-                            "alpha": alpha, "n_perm": n_perm}
-        # Restore the UI FIRST so a header-formatting hiccup can never leave the
-        # wait cursor set or the Run button disabled.
-        QApplication.restoreOverrideCursor()
-        run_btn.setText("Run")
-        save_btn.setEnabled(True); run_btn.setEnabled(True)
+        _bgv = st.get("background_spectrum")
 
-        # Plain-language header + wavenumber-window note.
-        from raman.analysis import ask_summary as _asum2
-        _sig_c = _gs_corr_sig(res, corr)
-        _hc = _asum2.correlate_highlights(res.rho, _sig_c, wn_a, res.p_raw)
-        _var = var_combo.currentText()
-        _dirw = {"increase": "increases", "decrease": "decreases",
-                 "either": "changes"}.get(d, "changes")
-        if _hc is None:
-            header.setText(f"As {_var} {_dirw}: no wavenumbers reach significance "
-                           f"(α={alpha:g}).")
-        else:
-            _pfl = 1.0 / (n_perm + 1)
-            _ptxt = (f"p<{_pfl:.2g}" if _hc["p"] <= _pfl else f"p={_hc['p']:.3g}")
-            _sign = "positively" if _hc["positive"] else "negatively"
-            header.setText(
-                f"As {_var} {_dirw}, the Raman signal correlates most strongly at "
-                f"~{_hc['wn']:.0f} cm⁻¹ (ρ={_hc['rho']:+.2f}, {_sign}; {_ptxt}); "
-                f"{_hc['n_sig']} of {wn_a.size} wavenumbers significant.")
-        wn_note.setText(
-            f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
-            "Preprocessing crops to the informative Raman window — the region near "
-            "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
-            "dropped.")
+        def _compute():
+            res = _corr.spearman_perm(_spec, xv, direction=d,
+                                      n_perm=n_perm, alpha=alpha, seed=0)
+            # CO-PRIMARY raw: truly-raw band_results spectra for these cells, cropped
+            # to the SAME wavenumber window as the preprocessed spectra (identical
+            # searchsorted crop to _ask_run_compare / Group Stats _run).
+            res_raw = None; raw_wn = None
+            if br is not None:
+                _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
+                _rows = [_id2row.get(int(c)) for c in _ids]
+                if all(r is not None for r in _rows):
+                    # Whole block guarded (matches _ask_run_compare / Group Stats): a
+                    # background length mismatch or crop error degrades to res_raw=None,
+                    # never an uncaught exception that would wedge the Run button.
+                    try:
+                        raw_full = np.asarray(br.spectra)[_rows]
+                        raw_wn_full = np.asarray(br.wavenumbers)
+                        if _bgv is not None:
+                            from raman.imaging import background as _bgx
+                            raw_full = _bgx.subtract_background(raw_full, _bgv)
+                        lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
+                        hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
+                        raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
+                        res_raw = _corr.spearman_perm(raw_X, xv, direction=d,
+                                                      n_perm=n_perm, alpha=alpha,
+                                                      seed=0)
+                    except Exception:
+                        res_raw = None; raw_wn = None
+            return {"res": res, "res_raw": res_raw, "raw_wn": raw_wn}
 
-        # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
-        _n_raw_c = 0; _n_agree_c = 0
-        if res_raw is not None:
-            _sig_rc = _gs_corr_sig(res_raw, corr)
-            _n_raw_c = int(np.sum(_sig_rc))
-            if raw_wn is not None and raw_wn.shape == wn_a.shape \
-                    and np.allclose(raw_wn, wn_a):
-                _n_agree_c = int(np.sum(_sig_c & _sig_rc))
-        _rvp_c = _asum2.raw_vs_preprocessed(int(np.sum(_sig_c)), _n_raw_c,
-                                            _n_agree_c, wn_a.size)
-        _cparts = [
-            f"Correlating {_var} with the Raman intensity at each wavenumber.",
-            f"Preprocessed (shape): {_rvp_c['n_pre']} bands correlate significantly.",
-            f"Raw (amplitude): {_rvp_c['n_raw']}.",
-        ]
-        if _rvp_c["raw_broad"]:
-            _cparts.append("Raw is broadly correlated across the window — an "
-                           f"overall-amplitude effect (brighter cells); preprocessed "
-                           f"isolates which bands track {_var}. Trust the "
-                           "preprocessed bands for composition.")
-        if _hc is not None:
-            _cparts.append(f"Strongest preprocessed correlation: ~{_hc['wn']:.0f} "
-                           f"cm⁻¹ (ρ={_hc['rho']:+.2f}, "
-                           f"{'positively' if _hc['positive'] else 'negatively'}).")
-        means_lbl.setText("  ".join(_cparts))
-        means_box.setVisible(True)
+        def _err(_e):
+            run_btn.setText("Run")            # busy re-enables the button; restore its label
+            status.setText(f"Error: {_e}")
+
+        def _disp(_bundle):
+            res = _bundle["res"]; res_raw = _bundle["res_raw"]; raw_wn = _bundle["raw_wn"]
+            mean_plot.clear()   # no A/B means for a correlation; top plot stays empty
+            _draw_diff_on(diff_plot, wn_a, res.rho, _gs_corr_sig(res, corr),
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                          else None), Qt=Qt)
+            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+            if res_raw is not None:
+                _draw_diff_on(raw_diff_plot, raw_wn, res_raw.rho,
+                              _gs_corr_sig(res_raw, corr),
+                              fwer_threshold=(res_raw.fwer_threshold
+                                              if corr == "fwer" else None), Qt=Qt)
+                raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+            else:
+                raw_diff_plot.clear()
+            _msg = (f"{_varname} vs Raman ({d}): "
+                    f"{int(_gs_corr_sig(res, corr).sum())} sig (n={res.n})")
+            if res_raw is not None:
+                _msg += (f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig "
+                         f"(n={res_raw.n})")
+                # spearman_perm drops non-finite rows independently for the raw vs
+                # preprocessed spectra; if a preprocessing step introduced a NaN in
+                # one but not the other the co-primary counts are over different
+                # cells — surface that rather than compare them silently.
+                if res_raw.n != res.n:
+                    _msg += " · ⚠ raw/preprocessed used different cell counts"
+            status.setText(_msg)
+            _last["payload"] = {"template": "correlate",
+                                "variable": _varname,
+                                "direction": d, "res": res, "res_raw": res_raw,
+                                "wn": wn_a, "raw_wn": raw_wn, "corr": corr,
+                                "alpha": alpha, "n_perm": n_perm}
+            # Restore the UI FIRST so a header-formatting hiccup can never leave the
+            # Run button disabled. (busy already re-enabled it on this terminal callback.)
+            run_btn.setText("Run")
+            save_btn.setEnabled(True)
+
+            # Plain-language header + wavenumber-window note.
+            from raman.analysis import ask_summary as _asum2
+            _sig_c = _gs_corr_sig(res, corr)
+            _hc = _asum2.correlate_highlights(res.rho, _sig_c, wn_a, res.p_raw)
+            _var = _varname
+            _dirw = {"increase": "increases", "decrease": "decreases",
+                     "either": "changes"}.get(d, "changes")
+            if _hc is None:
+                header.setText(f"As {_var} {_dirw}: no wavenumbers reach significance "
+                               f"(α={alpha:g}).")
+            else:
+                _pfl = 1.0 / (n_perm + 1)
+                _ptxt = (f"p<{_pfl:.2g}" if _hc["p"] <= _pfl else f"p={_hc['p']:.3g}")
+                _sign = "positively" if _hc["positive"] else "negatively"
+                header.setText(
+                    f"As {_var} {_dirw}, the Raman signal correlates most strongly at "
+                    f"~{_hc['wn']:.0f} cm⁻¹ (ρ={_hc['rho']:+.2f}, {_sign}; {_ptxt}); "
+                    f"{_hc['n_sig']} of {wn_a.size} wavenumbers significant.")
+            wn_note.setText(
+                f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} points). "
+                "Preprocessing crops to the informative Raman window — the region near "
+                "the laser line and beyond ~3100 cm⁻¹ carries little cell signal and is "
+                "dropped.")
+
+            # "What this means" — raw (amplitude) vs preprocessed (composition), neutral.
+            _n_raw_c = 0; _n_agree_c = 0
+            if res_raw is not None:
+                _sig_rc = _gs_corr_sig(res_raw, corr)
+                _n_raw_c = int(np.sum(_sig_rc))
+                if raw_wn is not None and raw_wn.shape == wn_a.shape \
+                        and np.allclose(raw_wn, wn_a):
+                    _n_agree_c = int(np.sum(_sig_c & _sig_rc))
+            _rvp_c = _asum2.raw_vs_preprocessed(int(np.sum(_sig_c)), _n_raw_c,
+                                                _n_agree_c, wn_a.size)
+            _cparts = [
+                f"Correlating {_var} with the Raman intensity at each wavenumber.",
+                f"Preprocessed (shape): {_rvp_c['n_pre']} bands correlate significantly.",
+                f"Raw (amplitude): {_rvp_c['n_raw']}.",
+            ]
+            if _rvp_c["raw_broad"]:
+                _cparts.append("Raw is broadly correlated across the window — an "
+                               f"overall-amplitude effect (brighter cells); preprocessed "
+                               f"isolates which bands track {_var}. Trust the "
+                               "preprocessed bands for composition.")
+            if _hc is not None:
+                _cparts.append(f"Strongest preprocessed correlation: ~{_hc['wn']:.0f} "
+                               f"cm⁻¹ (ρ={_hc['rho']:+.2f}, "
+                               f"{'positively' if _hc['positive'] else 'negatively'}).")
+            means_lbl.setText("  ".join(_cparts))
+            means_box.setVisible(True)
+
+        _qw.run_task(
+            _compute, on_done=_disp, on_error=_err, group="ask", name="ask-correlate",
+            busy=(run_btn, status,
+                  f"Running {n_perm} permutations over {_spec.shape[1]} wavenumbers…"))
 
     def _ask_run_nuc_cyt(self, *_a):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
@@ -479,6 +490,7 @@ class _AskPanel:
         header = self.header
         mean_plot = self.mean_plot
         nperm_spin = self.nperm_spin
+        run_btn = self.run_btn
         save_btn = self.save_btn
         status = self.status
         from raman.imaging import nucleus_points as _ncp
@@ -506,37 +518,51 @@ class _AskPanel:
             save_btn.setEnabled(False); return
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
-        res = _gsx.paired_permutation_test(deltas, n_perm=n_perm,
-                                           alpha=alpha, seed=0)
+        # Pooled region means are cheap (main thread); only the per-wavenumber paired permutation test
+        # (the freeze) runs on the worker. All its inputs (deltas) are already snapshotted above.
         nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
-        mean_plot.clear()
-        if nm.size:
-            mean_plot.plot(wn, nm, pen=pg.mkPen((200, 30, 200), width=2),
-                           name="nuclear")
-        if cm.size:
-            mean_plot.plot(wn, cm, pen=pg.mkPen((0, 170, 200), width=2),
-                           name="cytoplasm")
-        sig = _gs_sig_mask(res, corr)
-        _draw_diff_on(diff_plot, wn, res.delta, sig,
-                      fwer_threshold=(res.fwer_threshold if corr == "fwer"
-                                      else None), Qt=Qt)
-        n_sig = int(np.asarray(sig).sum())
-        header.setText(f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
-                       f"{n_sig} significant wavenumber(s) ({str(corr).upper()}).")
-        status.setText(
-            f"{counts['n_paired_cells']} cells paired · "
-            f"{counts['n_nuclear_points']} nuclear pts · "
-            f"{counts['n_cytoplasm_points']} cytoplasm pts · "
-            f"{counts['n_excluded_cells']} cells excluded (single-region).")
-        # Overlay the labeled points on the Targeting Setup BF (cross-scope).
-        disp = [(positions[k][0], positions[k][1], labels[k])
-                for k in positions if k in labels]
-        _targeting_bridge.show_nucleus_points(disp)
-        _last["payload"] = {"template": "nuc_cyt", "res": res,
-                            "wn": wn, "n_perm": n_perm, "alpha": alpha,
-                            "corr": corr, "counts": counts,
-                            "cell_ids": list(cell_ids)}
-        save_btn.setEnabled(True)
+
+        def _compute():
+            return _gsx.paired_permutation_test(deltas, n_perm=n_perm,
+                                                alpha=alpha, seed=0)
+
+        def _err(_e):
+            status.setText(f"Error: {_e}")   # busy re-enables Run on this terminal callback
+
+        def _disp(res):
+            mean_plot.clear()
+            if nm.size:
+                mean_plot.plot(wn, nm, pen=pg.mkPen((200, 30, 200), width=2),
+                               name="nuclear")
+            if cm.size:
+                mean_plot.plot(wn, cm, pen=pg.mkPen((0, 170, 200), width=2),
+                               name="cytoplasm")
+            sig = _gs_sig_mask(res, corr)
+            _draw_diff_on(diff_plot, wn, res.delta, sig,
+                          fwer_threshold=(res.fwer_threshold if corr == "fwer"
+                                          else None), Qt=Qt)
+            n_sig = int(np.asarray(sig).sum())
+            header.setText(f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
+                           f"{n_sig} significant wavenumber(s) ({str(corr).upper()}).")
+            status.setText(
+                f"{counts['n_paired_cells']} cells paired · "
+                f"{counts['n_nuclear_points']} nuclear pts · "
+                f"{counts['n_cytoplasm_points']} cytoplasm pts · "
+                f"{counts['n_excluded_cells']} cells excluded (single-region).")
+            # Overlay the labeled points on the Targeting Setup BF (cross-scope).
+            disp = [(positions[k][0], positions[k][1], labels[k])
+                    for k in positions if k in labels]
+            _targeting_bridge.show_nucleus_points(disp)
+            _last["payload"] = {"template": "nuc_cyt", "res": res,
+                                "wn": wn, "n_perm": n_perm, "alpha": alpha,
+                                "corr": corr, "counts": counts,
+                                "cell_ids": list(cell_ids)}
+            save_btn.setEnabled(True)
+
+        _qw.run_task(
+            _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt",
+            busy=(run_btn, status,
+                  f"Running {n_perm} permutations over {wn.size} wavenumbers…"))
 
     def _run(self, *_a):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)

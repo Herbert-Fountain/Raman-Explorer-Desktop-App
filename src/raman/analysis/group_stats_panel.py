@@ -5,6 +5,7 @@ import pyqtgraph as pg
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.core import qt_worker as _qw
 
 _logger = _get_logger("group_stats")
 
@@ -25,7 +26,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     # analysis panel built far enough to reach this third tab.)
     from qtpy.QtWidgets import (
         QWidget, QVBoxLayout, QHBoxLayout, QComboBox, QLabel, QSpinBox,
-        QDoubleSpinBox, QCheckBox, QPushButton, QApplication)
+        QDoubleSpinBox, QCheckBox, QPushButton)
     w = QWidget(); lay = QVBoxLayout(w)
     _gg = None if ctx is None else getattr(ctx, "gate_group", None)
 
@@ -187,23 +188,28 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         X = np.asarray(spec)[keep]; mask_b = in_b[keep]; wn = np.asarray(wn)
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
-        run_btn.setEnabled(False)
-        status.setText(f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…")
-        QApplication.processEvents()
-        try:
+        # Snapshot every shared-state / widget input on the MAIN thread before scheduling; the compute
+        # runs on a worker thread and must touch NO Qt and no live state (see qt_worker.run_task).
+        st = _targeting_bridge.state or {}
+        br = st.get("band_results")
+        _bgv = st.get("background_spectrum")
+        _ctx_is_not_none = ctx is not None
+        _sens_on = sens_chk.isChecked()
+
+        def _compute():
+            # Qt-FREE heavy half — pure numpy/stats on the snapshotted locals. seed=0 is unchanged, so
+            # every number is identical to the old inline path; only WHERE it runs changed.
             res = _gsx.permutation_test(X, mask_b, n_perm=n_perm, alpha=alpha, seed=0)
             # CO-PRIMARY raw test: truly-raw per-cell spectra for the SAME cells
             # (from band_results), same labels. Always run when raw is available so
             # raw and preprocessed are reported side by side.
             res_raw = None; raw_X = None; raw_wn = None
             _raw_full = None; _raw_wn_full = None
-            st = _targeting_bridge.state or {}
-            br = st.get("band_results")
             # Only join raw from band_results on the band-results Results path
             # (ctx is not None). The legacy ctx=None Analysis tab uses a SEPARATE
             # area-scan pipeline whose ids must not be mapped onto band_results (a
             # different segmentation source) — that could mispair cells.
-            if ctx is not None and br is not None:
+            if _ctx_is_not_none and br is not None:
                 _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
                 _rows = [_id2row.get(int(c)) for c in ids[keep]]
                 if all(r is not None for r in _rows):
@@ -213,7 +219,6 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                     # blank the preprocessed path used, so raw + preprocessed stay
                     # consistent. Applied to the full raw before the crop, so the
                     # sensitivity analysis (which crops itself) is also subtracted.
-                    _bgv = st.get("background_spectrum")
                     if _bgv is not None:
                         from raman.imaging import background as _bgx
                         _raw_full = _bgx.subtract_background(_raw_full, _bgv)
@@ -232,75 +237,93 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
                     res_raw = _gsx.permutation_test(raw_X, mask_b, n_perm=n_perm,
                                                     alpha=alpha, seed=0)
             sens = None
-            if sens_chk.isChecked() and _raw_full is not None:
+            if _sens_on and _raw_full is not None:
                 # Sensitivity gets the FULL raw (its variants do their own crop).
                 sens = _gsx.sensitivity(
                     _raw_full, _raw_wn_full, mask_b, _variant_factories(),
                     n_perm=n_perm, alpha=alpha, seed=0, correction=corr)
-        except Exception as _e:
-            status.setText(f"Error: {_e}"); run_btn.setEnabled(True); return
-        _draw(X, mask_b, wn, res, corr, raw_X, raw_wn, res_raw,
-              a_name=a_lab, b_name=b_lab)
-        sig = _sig_mask(res, corr)
-        msg = (f"{a_lab} (n={res.n_a}) vs {b_lab} (n={res.n_b}) · N={n_perm} · "
-               f"{corr.upper()} @ α={alpha}  —  Preprocessed: {int(np.sum(sig))} sig")
-        if res_raw is not None:
-            sig_r = _sig_mask(res_raw, corr)
-            msg += f" · Raw: {int(np.sum(sig_r))} sig"
-            _wn_a = np.asarray(wn)
-            if (raw_wn.shape == _wn_a.shape and np.allclose(raw_wn, _wn_a)):
-                msg += f" · agree on {int(np.sum(sig & sig_r))}"
+            return {"res": res, "res_raw": res_raw, "raw_X": raw_X,
+                    "raw_wn": raw_wn, "sens": sens}
+
+        def _error(_e):
+            # busy re-enables run_btn on this terminal callback.
+            status.setText(f"Error: {_e}")
+
+        def _display(_bundle):
+            # Runs on the MAIN thread (qt_worker delivers on_done there) — verbatim post-compute block.
+            res = _bundle["res"]; res_raw = _bundle["res_raw"]
+            raw_X = _bundle["raw_X"]; raw_wn = _bundle["raw_wn"]; sens = _bundle["sens"]
+            _draw(X, mask_b, wn, res, corr, raw_X, raw_wn, res_raw,
+                  a_name=a_lab, b_name=b_lab)
+            sig = _sig_mask(res, corr)
+            msg = (f"{a_lab} (n={res.n_a}) vs {b_lab} (n={res.n_b}) · N={n_perm} · "
+                   f"{corr.upper()} @ α={alpha}  —  Preprocessed: {int(np.sum(sig))} sig")
+            if res_raw is not None:
+                sig_r = _sig_mask(res_raw, corr)
+                msg += f" · Raw: {int(np.sum(sig_r))} sig"
+                _wn_a = np.asarray(wn)
+                if (raw_wn.shape == _wn_a.shape and np.allclose(raw_wn, _wn_a)):
+                    msg += f" · agree on {int(np.sum(sig & sig_r))}"
+                else:
+                    msg += " (raw/preproc wavenumber axes differ — not per-wn comparable)"
             else:
-                msg += " (raw/preproc wavenumber axes differ — not per-wn comparable)"
-        else:
-            msg += " · Raw: n/a (no band_results loaded)"
-        if sens is not None:
-            msg += (f"  ·  robust across {len(sens['variants'])} preproc "
-                    f"variants: {int(np.sum(sens['agreement']))}")
-        status.setText(msg)
+                msg += " · Raw: n/a (no band_results loaded)"
+            if sens is not None:
+                msg += (f"  ·  robust across {len(sens['variants'])} preproc "
+                        f"variants: {int(np.sum(sens['agreement']))}")
+            status.setText(msg)
 
-        # "What this means" — raw vs preprocessed + sensitivity robustness (neutral).
-        from raman.analysis import ask_summary as _asg
-        _n_pre = int(np.sum(sig))
-        if res_raw is not None:
-            _sig_rg = _sig_mask(res_raw, corr); _wn_g = np.asarray(wn)
-            _al = (raw_wn.shape == _wn_g.shape and np.allclose(raw_wn, _wn_g))
-            _n_raw = int(np.sum(_sig_rg))
-            _n_agree = int(np.sum(sig & _sig_rg)) if _al else 0
-        else:
-            _n_raw = 0; _n_agree = 0
-        _rvpg = _asg.raw_vs_preprocessed(_n_pre, _n_raw, _n_agree, np.asarray(wn).size)
-        _gp = [f"Comparing {a_lab} (n={res.n_a}) and {b_lab} (n={res.n_b}).",
-               f"Preprocessed (shape / composition): {_rvpg['n_pre']} significant.",
-               (f"Raw (amplitude and shape): {_rvpg['n_raw']}"
-                + (f"; {_rvpg['n_agree']} agree." if res_raw is not None else "."))]
-        if _rvpg["raw_broad"]:
-            _gp.append("The raw difference is broad — an overall-amplitude effect, "
-                       "not band-specific; preprocessed isolates the composition "
-                       "bands.")
-        _hg = _asg.compare_highlights(res.delta, sig, np.asarray(wn), res.p_raw)
-        if _hg is not None:
-            _gp.append(f"Largest preprocessed change: ~{_hg['wn']:.0f} cm⁻¹ "
-                       f"({a_lab}→{b_lab} the signal "
-                       f"{'rises' if _hg['rises'] else 'falls'} there).")
-        if sens is not None:
-            _rb = _asg.robustness(int(np.sum(sens['agreement'])), _n_pre,
-                                  len(sens['variants']))
-            _extra = (" The finding depends on the preprocessing choice; interpret "
-                      "cautiously." if _rb['label'] == 'not robust'
-                      else (" Stable regardless of preprocessing."
-                            if _rb['label'] == 'robust' else ""))
-            _gp.append(f"Robustness: {_rb['n_agree']} of {_rb['n_pre']} significant "
-                       f"bands hold under all {_rb['n_variants']} preprocessing "
-                       f"variants — {_rb['label']}." + _extra)
-        means_lbl.setText("  ".join(_gp))
-        means_box.setVisible(True)
+            # "What this means" — raw vs preprocessed + sensitivity robustness (neutral).
+            from raman.analysis import ask_summary as _asg
+            _n_pre = int(np.sum(sig))
+            if res_raw is not None:
+                _sig_rg = _sig_mask(res_raw, corr); _wn_g = np.asarray(wn)
+                _al = (raw_wn.shape == _wn_g.shape and np.allclose(raw_wn, _wn_g))
+                _n_raw = int(np.sum(_sig_rg))
+                _n_agree = int(np.sum(sig & _sig_rg)) if _al else 0
+            else:
+                _n_raw = 0; _n_agree = 0
+            _rvpg = _asg.raw_vs_preprocessed(_n_pre, _n_raw, _n_agree, np.asarray(wn).size)
+            _gp = [f"Comparing {a_lab} (n={res.n_a}) and {b_lab} (n={res.n_b}).",
+                   f"Preprocessed (shape / composition): {_rvpg['n_pre']} significant.",
+                   (f"Raw (amplitude and shape): {_rvpg['n_raw']}"
+                    + (f"; {_rvpg['n_agree']} agree." if res_raw is not None else "."))]
+            if _rvpg["raw_broad"]:
+                _gp.append("The raw difference is broad — an overall-amplitude effect, "
+                           "not band-specific; preprocessed isolates the composition "
+                           "bands.")
+            _hg = _asg.compare_highlights(res.delta, sig, np.asarray(wn), res.p_raw)
+            if _hg is not None:
+                _gp.append(f"Largest preprocessed change: ~{_hg['wn']:.0f} cm⁻¹ "
+                           f"({a_lab}→{b_lab} the signal "
+                           f"{'rises' if _hg['rises'] else 'falls'} there).")
+            if sens is not None:
+                _rb = _asg.robustness(int(np.sum(sens['agreement'])), _n_pre,
+                                      len(sens['variants']))
+                _extra = (" The finding depends on the preprocessing choice; interpret "
+                          "cautiously." if _rb['label'] == 'not robust'
+                          else (" Stable regardless of preprocessing."
+                                if _rb['label'] == 'robust' else ""))
+                _gp.append(f"Robustness: {_rb['n_agree']} of {_rb['n_pre']} significant "
+                           f"bands hold under all {_rb['n_variants']} preprocessing "
+                           f"variants — {_rb['label']}." + _extra)
+            means_lbl.setText("  ".join(_gp))
+            means_box.setVisible(True)
 
-        _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
-                            "wn": wn, "corr": corr, "alpha": alpha,
-                            "n_perm": n_perm, "grouping": grp_combo.currentText(),
-                            "group_a": a_lab, "group_b": b_lab, "sens": sens}
-        save_btn.setEnabled(True); run_btn.setEnabled(True)
+            _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
+                                "wn": wn, "corr": corr, "alpha": alpha,
+                                "n_perm": n_perm, "grouping": grp_combo.currentText(),
+                                "group_a": a_lab, "group_b": b_lab, "sens": sens}
+            save_btn.setEnabled(True)   # run_btn is re-enabled by the busy convention
+
+        # Off-thread: the per-wavenumber permutation test(s) + sensitivity run on a worker; the display
+        # block above draws on the main thread via on_done. group="group-stats" auto-cancels a superseded
+        # re-run (and suppresses its stale on_done). busy disables Run + paints the status while it runs.
+        _qw.run_task(
+            _compute, on_done=_display, on_error=_error, group="group-stats",
+            name="group-stats",
+            busy=(run_btn, status,
+                  f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…"))
     run_btn.clicked.connect(_run)
 
     def _sig_mask(res, corr):
