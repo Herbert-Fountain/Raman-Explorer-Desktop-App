@@ -13,6 +13,30 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — D5: lift main()'s embedding-precompute closures off the CI ceiling
+
+**Motivation (D5, external review).** `napari_explorer.main()` was the single longest function in the repo
+at 927 lines — sitting exactly on the CI function-length ceiling (`MAX_FN_LINES`), so any addition would trip
+it — with the background embedding-precompute machinery (the shared-npz cache accessors + the UMAP/t-SNE
+auto-fit + its threading/token bookkeeping) still inline as nested closures.
+
+**What.** Lifted that machinery VERBATIM into a new `raman/analysis/embedding_runner.py::EmbeddingPrecompute`
+class (owns the single-writer lock + the in-flight/status + refresh dicts; methods `load_embedding` /
+`save_embedding` / `dispatch` / `precompute`). `main()` now creates one `EmbeddingPrecompute(_embedding_cache_path,
+lambda: _results_embcache_path)` and passes its bound methods / state dicts where the closures were used. The
+`results_cache_path` is taken as a **getter** because `_results_embcache_path` is a closure defined *later* in
+`main()` (it was a forward-referenced late binding before the extraction). `main()` 927 → 827; the ratchet was
+lowered to 827 to lock it in.
+
+**Behavior-preserving.** No science impact — the code moved verbatim; the token-guard concurrency logic
+(stale-task writes gated by `token`) and the shared-dict identity between the precompute writer and the
+Clustering widget reader (`_emb.state` / `_emb.refresh` are the same objects) are unchanged. Verified: full
+fast suite green; the dangling-globals + codebase-metrics guards pass; and a headless smoke on the real
+session (boot → load [triggers `_emb.precompute`] → switch to Results [builds the Clustering widget wired to
+`_emb.state`/`_emb.refresh`], 240 widgets, no crash).
+
+---
+
 ## 2026-07-14 — D2: one pure co-primary RAW join; + external-review cleanup batch
 
 **Motivation (D2).** The truly-RAW arm of the co-primary permutation / correlation test was built by a block

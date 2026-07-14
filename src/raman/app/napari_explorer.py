@@ -595,112 +595,12 @@ def main():
 
 
     # ----- Embedding cache (UMAP/t-SNE coords saved to disk) -------------
-    import threading as _emb_threading
-    from raman.analysis import embedding_cache as _ec
-    _embed_cache_lock = _emb_threading.Lock()   # single writer for the shared npz
-
-    _data_fingerprint = _ec.data_fingerprint   # extracted -> embedding_cache (E3)
-
-    def _cache_load_embedding(method, params, spec, ctx=None):
-        return _ec.load_embedding(_embedding_cache_path(ctx), method, params, spec,
-                                  lock=_embed_cache_lock)
-
-    def _cache_save_embedding(method, params, spec, coords, ctx=None):
-        _ec.save_embedding(_embedding_cache_path(ctx), method, params, spec, coords,
-                           lock=_embed_cache_lock)
-
-    # ----- Embedding params + fit (single source of truth) --------------
-    # Both the on-demand _build_umap/_build_tsne AND the background precompute use
-    # these, so their cache keys (params_str) and fits are guaranteed identical —
-    # the precomputed coords are found by the sub-tab that later opens.
-    _embedding_params_str = _ec.embedding_params_str   # extracted -> embedding_cache (E3)
-
-    _embedding_fit = _ec.embedding_fit   # extracted -> embedding_cache (E3)
-
-    # ----- Background embedding precompute ------------------------------
-    # Fit UMAP + t-SNE as soon as band data loads (ONE task, both methods sequential so the shared npz
-    # cache has a single writer) and cache them, so the Clustering sub-tabs open instantly instead of
-    # waiting for a click. Each task reports the method name as it lands (qt_worker on_progress,
-    # delivered on the main thread — the worker never touches Qt) so any open "Computing…" sub-tab
-    # refreshes. The Clustering widget is rebuilt on every Results entry, so rather than a persistent
-    # signal (which would accumulate stale connections into deleted widgets) the transient per-task
-    # callback forwards through this dispatcher to whatever the *current* Clustering widget registered.
-    _embed_precompute = {"token": None, "in_flight": False, "status": {}}
-    _embed_refresh = {"cb": None}
-
-    def _embed_dispatch(_method):
-        cb = _embed_refresh.get("cb")
-        if callable(cb):
-            try:
-                cb(_method)
-            except Exception:
-                _logger.debug("embedding overlay refresh dispatch to clustering widget skipped", exc_info=True)
-
-    def _precompute_embeddings(spec, ids=None):
-        """Kick off (if needed) a background fit of UMAP + t-SNE for `spec`, writing
-        to the Results embedding cache. No-op when the data is unchanged and a run is
-        already in flight, or when everything is already cached. Call on the main
-        thread (from the band-results build)."""
-        from raman.analysis import embed_precompute as _ep
-        import types as _t_emb
-        from raman.core import qt_worker as _qw
-        if spec is None:
-            return
-        # Widen to float64 so the precompute fingerprints/fits the SAME dtype the Results serving
-        # lambda loads (spectra are stored float32); else the embedding cache keys diverge → every
-        # UMAP/t-SNE open cache-MISSES into a blocking main-thread refit. See RESEARCH_NOTEBOOK 2026-07-13.
-        spec = np.asarray(spec, dtype=np.float64)
-        if spec.ndim != 2 or spec.shape[0] < 4:
-            return
-        token = _data_fingerprint(spec)
-        methods = ("umap", "tsne")
-        # Write to / read from the SAME file the Results Clustering tab uses.
-        _shim = _t_emb.SimpleNamespace(cache_path=_results_embcache_path)
-        cached = {m for m in methods
-                  if _cache_load_embedding(
-                      m, _embedding_params_str(m, spec.shape[0]), spec, _shim)
-                  is not None}
-        todo = _ep.embed_needs_compute(methods, cached, token,
-                                       _embed_precompute["token"],
-                                       _embed_precompute["in_flight"])
-        _embed_precompute["token"] = token
-        _embed_precompute["status"] = {m: "ready" for m in cached}
-        if not todo:
-            _embed_precompute["in_flight"] = False
-            return
-        _embed_precompute["in_flight"] = True
-        for _m in todo:
-            _embed_precompute["status"][_m] = "pending"
-
-        def _fit(task):
-            # Guard every bookkeeping write by `token`: if a newer band load has
-            # since started its own precompute (different token), this stale task
-            # must NOT clobber the current run's in_flight/status — else opening a
-            # sub-tab could see a bogus "ready"/not-in-flight and fall through to a
-            # BLOCKING main-thread re-fit. The stale task still reports each method
-            # (harmless — the fingerprint mismatch makes it a no-op for consumers).
-            for m in todo:
-                try:
-                    coords = _embedding_fit(m, spec)
-                    _cache_save_embedding(
-                        m, _embedding_params_str(m, spec.shape[0]), spec, coords,
-                        _shim)
-                    if _embed_precompute.get("token") == token:
-                        _embed_precompute["status"][m] = "ready"
-                except Exception:
-                    if _embed_precompute.get("token") == token:
-                        _embed_precompute["status"][m] = "error"
-                # Notify: method m landed. Delivered to _embed_dispatch on the MAIN thread (or inline in
-                # sync mode). report() is exception-safe, so no wrapping try is needed.
-                task.report(m)
-            if _embed_precompute.get("token") == token:
-                _embed_precompute["in_flight"] = False
-
-        # No group=: overlap across successive band-loads is already governed by embed_needs_compute +
-        # in_flight (unchanged), so the concurrency is IDENTICAL to the pre-Task raw worker — run_task
-        # only adds keep-alive-by-construction. The single-writer-per-run property is preserved (one
-        # task fits both methods sequentially).
-        _qw.run_task(_fit, on_progress=_embed_dispatch, name="embed-precompute")
+    # Background embedding precompute + the shared embedding-cache accessors,
+    # lifted to embedding_runner.EmbeddingPrecompute (D5 — keeps main() under the
+    # CI function-length ceiling). results_cache_path is passed as a GETTER because
+    # _results_embcache_path is a closure defined later in main() (late binding).
+    from raman.analysis.embedding_runner import EmbeddingPrecompute as _EmbPre
+    _emb = _EmbPre(_embedding_cache_path, lambda: _results_embcache_path)
 
     # ----- Clustering overlay (HDBSCAN / K-means on any embedding) -------
 
@@ -722,7 +622,7 @@ def main():
 
     def _build_clustering_widget(ctx=None):
         from raman.analysis import clustering_panel as _panel   # extracted cluster (roadmap E13-B); thin delegator
-        return _panel.build_clustering_widget(ctx, _cache_load_embedding=_cache_load_embedding, _cache_save_embedding=_cache_save_embedding, _cluster_palette=_cluster_palette, _embed_precompute=_embed_precompute, _embed_refresh=_embed_refresh, _embedding_fit=_embedding_fit, _embedding_params_str=_embedding_params_str, _label_css=_label_css, _results_tab_state=_results_tab_state, _tick_font=_tick_font, _color_for_cid=_color_for_cid, _silhouette_indicator_html=_silhouette_indicator_html, _apply_selection_to_scatter=_apply_selection_to_scatter)
+        return _panel.build_clustering_widget(ctx, _cache_load_embedding=_emb.load_embedding, _cache_save_embedding=_emb.save_embedding, _cluster_palette=_cluster_palette, _embed_precompute=_emb.state, _embed_refresh=_emb.refresh, _embedding_fit=_emb.embedding_fit, _embedding_params_str=_emb.embedding_params_str, _label_css=_label_css, _results_tab_state=_results_tab_state, _tick_font=_tick_font, _color_for_cid=_color_for_cid, _silhouette_indicator_html=_silhouette_indicator_html, _apply_selection_to_scatter=_apply_selection_to_scatter)
 
     def _build_heatmap_widget(ctx=None):
         from raman.analysis import heatmap_panel as _panel   # extracted (roadmap E13-B); thin delegator
@@ -950,7 +850,7 @@ def main():
     from raman.app import explore_window as _ew
     _explore_window_obj = _ew.ExploreWindow(
         cfg=cfg, viewer=viewer, cluster_palette=_cluster_palette, explore_ops=_explore_ops,
-        precompute_embeddings=_precompute_embeddings, targeting_bridge=_targeting_bridge,
+        precompute_embeddings=_emb.precompute, targeting_bridge=_targeting_bridge,
         targeting_shared=_targeting_shared,
     )
 

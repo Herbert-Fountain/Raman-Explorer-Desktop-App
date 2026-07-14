@@ -14,7 +14,10 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 927         # 929→927 (guard switched from a regex/indent heuristic to AST span measurement —
+MAX_FN_LINES = 827         # 927→827 (D5: lifted the embedding-precompute closures out of main() into
+                           #   analysis/embedding_runner.EmbeddingPrecompute; main() is still the AST global
+                           #   longest, now 827. Behavior-preserving — verbatim move + late-bound getter.)
+                           # 929→927 (guard switched from a regex/indent heuristic to AST span measurement —
                            #   see _longest_fn. AST counts main() at 927 vs the heuristic's 929 (off-by-a-couple
                            #   at the def/dedent boundary); the heuristic ALSO under-measured methods whose
                            #   multi-line strings dedent to the def column (e.g. ask_panel._build, true 207).
