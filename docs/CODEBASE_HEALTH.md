@@ -66,10 +66,18 @@ payoff = low / medium / high / transformative.
 >   (`clustering_panel`), and `_show_loading` (`targeting_window`). These paint before genuinely synchronous
 >   code paths (or matter under sync-mode tests), so they are correct where they are; `busy` is the standard
 >   for *newly scheduled* work.
-> - **Verified:** 18 new `run_task` unit tests (sync inline; keep-alive registry; group-cancel drops the
->   superseded `on_done`, mutation-checked; progress/error marshaling; busy); 4 stats-panel characterization
->   tests (numbers byte-identical, sync + real-thread); full fast suite + GUI golden green; fan-out
->   adversarial review. Behaviour-preserving — only *where/how* work is scheduled changed.
+> - **`owner=` is an accepted-but-inert param** (reserved for API stability). An owner-`destroyed`→cancel
+>   wiring was tried to guard a panel-teardown use-after-free but reverted: the adversarial pass refuted the
+>   teardown (panels are *stashed* under a hidden holder by `CentralWidgetSwapper`, never deleted, so
+>   `on_done` always hits live widgets) AND proved the wiring leaked one Task + its result-closure's captured
+>   spectra matrix per re-run (the `destroyed` connection was never disconnected). Keep-alive uses the module
+>   live-set, not owner scoping.
+> - **Verified:** `run_task` unit tests (sync inline; keep-alive registry; group-cancel drops the superseded
+>   `on_done`, mutation-checked; progress/error marshaling; busy); 4 stats-panel characterization tests
+>   (numbers byte-identical, sync + real-thread); full fast suite + GUI golden green; a fan-out adversarial
+>   review (6 lenses → independent refutation) that confirmed 2 LOW async-window bugs (grouping stale-read,
+>   stale Save — both fixed) and refuted 2, then a re-verify pass on the fixes. Behaviour-preserving — only
+>   *where/how* work is scheduled changed.
 
 ---
 
