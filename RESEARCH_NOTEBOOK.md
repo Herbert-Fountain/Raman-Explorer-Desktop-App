@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — D6 (Targeting): a declared mypy-checkable contract for the TargetingWindow mixin surface
+
+**Motivation (D6, external review).** `TargetingWindow` is composed of six subsystem mixins
+(Segmentation/Acquisition/Registration/Gating/Display/Session) that all share one mutable `self` blob —
+~123 `self._X` attributes assigned in `TargetingWindow.open()` and read across every mixin, plus ~53 methods
+each mixin calls that are defined on a *different* mixin. Because each mixin is a separate class and the
+attributes are assigned in a different class (`open()`), the contract was entirely **implicit**: nothing
+declared it, and a type checker could not verify it — mypy `--check-untyped-defs` reported **1536 errors,
+1428 of them "self has no attribute"** on the mixins.
+
+**What.** Added `raman/targeting/targeting_surface.py::_TargetingSurface` — a `typing.Protocol` that declares
+the full shared surface (the ~123 attributes with types inferred from their assignments — Qt widgets by
+convention, pyqtgraph scene items, the `AppState`, dicts/lists — plus permissive method stubs for the ~53
+cross-mixin calls). Each mixin now inherits it **under `TYPE_CHECKING` only** (`_Base = _TargetingSurface`
+when type-checking, else `object`), so mypy sees the whole surface while the **runtime MRO and behaviour are
+unchanged** (the six mixins still resolve through `TargetingWindow`, `object`-based). Result: the mixin-self
+`has no attribute` errors dropped **1428 → 0** (total 1536 → 228; the remaining 228 are unrelated type debt on
+non-`self` objects — item calls, `union-attr`, `var-annotated` — not the declared contract). A new guard,
+`src/test_targeting_surface.py`, runs mypy on the package and fails if any *new* undeclared `self._X` appears
+(catches contract drift); it skips when mypy isn't installed.
+
+**Behavior-preserving.** No science, no runtime change — annotations + a `TYPE_CHECKING`-only base. Verified:
+runtime import + full MRO unchanged; targeting/app suites + dangling-globals green; full fast suite green.
+
+**Note on ExploreWindow.** The review lumped both windows, but `ExploreWindow` is a SINGLE class (its methods
+assign + read `self._X` in the same class), so mypy already resolves its self-surface — a mypy baseline shows
+**0 undeclared self-attrs**. The implicit-cross-class-contract problem that justified the Protocol for the
+mixin-based `TargetingWindow` does not exist for Explore; a Protocol there would be redundant. (See the
+session note on the lighter Explore treatment.)
+
+---
+
 ## 2026-07-14 — D5: lift main()'s embedding-precompute closures off the CI ceiling
 
 **Motivation (D5, external review).** `napari_explorer.main()` was the single longest function in the repo

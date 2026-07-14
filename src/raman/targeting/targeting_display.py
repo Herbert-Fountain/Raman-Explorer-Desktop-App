@@ -15,7 +15,14 @@ from raman.targeting.targeting_common import (
 )
 
 
-class DisplayMixin:
+from typing import TYPE_CHECKING as _TC   # D6: declared mixin surface (targeting_surface)
+if _TC:  # runtime base stays object -> MRO/behaviour unchanged; mypy sees the full self-surface
+    from raman.targeting.targeting_surface import _TargetingSurface as _Base
+else:
+    _Base = object
+
+
+class DisplayMixin(_Base):
     def _update_dot_sizes(self, *_args):
         vb = self._plot.getViewBox()
         try:

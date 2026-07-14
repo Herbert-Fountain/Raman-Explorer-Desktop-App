@@ -13,7 +13,14 @@ from raman.targeting.targeting_common import (
 )
 
 
-class GatingMixin:
+from typing import TYPE_CHECKING as _TC   # D6: declared mixin surface (targeting_surface)
+if _TC:  # runtime base stays object -> MRO/behaviour unchanged; mypy sees the full self-surface
+    from raman.targeting.targeting_surface import _TargetingSurface as _Base
+else:
+    _Base = object
+
+
+class GatingMixin(_Base):
     def _fl_name_for_index(self, idx):
         """Current display NAME for FL channel plane ``idx`` — widget text, else the persisted
         channel_names map, else the ``ch{idx}`` fallback. The stable KEY is ``_flc.cid(idx)``;

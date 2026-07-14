@@ -13,7 +13,14 @@ from raman.targeting.targeting_common import (
 )
 
 
-class RegistrationMixin:
+from typing import TYPE_CHECKING as _TC   # D6: declared mixin surface (targeting_surface)
+if _TC:  # runtime base stays object -> MRO/behaviour unchanged; mypy sees the full self-surface
+    from raman.targeting.targeting_surface import _TargetingSurface as _Base
+else:
+    _Base = object
+
+
+class RegistrationMixin(_Base):
     def _next_landmark_to_place(self):
         """Index whose pixel the next image-click fills: the armed landmark
         (if still missing a pixel), else the first landmark without a pixel."""

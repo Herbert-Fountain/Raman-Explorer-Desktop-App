@@ -1,0 +1,260 @@
+"""_TargetingSurface — the shared self-surface of the TargetingWindow mixins.
+
+The six subsystem mixins (Segmentation/Acquisition/Registration/Gating/Display/Session)
+are verbatim-extracted from the old TargetingWindow god-class; they READ ~35 attributes
+and CALL ~52 sibling methods that are actually defined on OTHER mixins or on the window
+core. None of that resolves for mypy when each mixin is checked in isolation. Each mixin
+inherits this Protocol UNDER ``TYPE_CHECKING`` only, so mypy sees the full surface while
+runtime MRO/behaviour is unchanged.
+
+Pattern each mixin uses (runtime-neutral)::
+
+    from typing import TYPE_CHECKING
+    if TYPE_CHECKING:
+        from raman.targeting.targeting_surface import _TargetingSurface
+        _Base = _TargetingSurface
+    else:
+        _Base = object
+
+    class AcquisitionMixin(_Base):
+        ...
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Callable, Protocol
+
+if TYPE_CHECKING:  # all annotations are PEP 563 strings, so none of this runs at runtime
+    from pathlib import Path
+
+    import napari
+    import pyqtgraph as pg
+    from qtpy.QtCore import QTimer
+    from qtpy.QtWidgets import (
+        QCheckBox,
+        QComboBox,
+        QDoubleSpinBox,
+        QGraphicsPathItem,
+        QLabel,
+        QLineEdit,
+        QListWidget,
+        QPlainTextEdit,
+        QPushButton,
+        QSlider,
+        QSpinBox,
+        QTableWidget,
+        QVBoxLayout,
+    )
+
+    from raman.app.bridges import ExploreDataSource
+    from raman.app.drop_widget import _DropWidget
+    from raman.core.app_state import AppState
+    from raman.core.canvas_click import CanvasClickDispatcher
+
+
+class _TargetingSurface(Protocol):
+    """Structural surface every TargetingWindow mixin may assume about ``self``.
+
+    Attributes are the UNION of the 123 ``self._X`` assignments in targeting_window.py
+    and the attrs each mixin reads (the reads are a subset). Methods are the union of the
+    cross-mixin calls; signatures are permissive on purpose — the aim is only to silence
+    "has no attribute" / "unresolved" errors, not to type-check the call sites.
+    """
+
+    # ── ctor-injected core (__init__) ───────────────────────────────────────────
+    _cfg: dict[str, Any]                       # config mapping: _cfg["targeting"][...], _cfg.get("maps")
+    _root: Path                                # project root (cfg_path.parent.parent); used as str(self._root)
+    _viewer: "napari.Viewer"                   # napari has no stubs -> effectively Any
+    _qtimer: type["QTimer"]                    # holds the CLASS (QTimer.singleShot(...)), not an instance
+    _drop_widget: type["_DropWidget"]          # holds the CLASS; instantiated as _DropWidget(on_drop=...)
+    _explore_source: "ExploreDataSource"       # .autobuild() / .get_art()
+    _targeting_session_ops: dict[str, Any]     # op registry: _targeting_session_ops["save"] = ...
+    _targeting_setup_windows: list[tuple[Any, Any]]  # (central, plot) tuples; append + [0][0]
+    _targeting_shared: dict[str, Any]          # shared-bridge dict
+    _compute_results_snapshot: Callable[..., Any]    # ctor-injected callable (NOT a method stub)
+    _results_embcache_path: Callable[..., Any]       #   "        "
+    _results_snapshot_csv: Callable[..., Any]        #   "        "
+
+    # ── session / geometry state ────────────────────────────────────────────────
+    _state: "AppState"                         # dict-view AppState: .get/.setdefault/[]/.analysis + item-assign
+    _CORNER_LABELS: list[str]                  # class-const copy of landmarks.CORNER_LABELS
+
+    # ── top-level widgets ───────────────────────────────────────────────────────
+    _central: "_DropWidget"                    # the composed central widget (parent for dialogs)
+    _plot: "pg.PlotWidget"
+
+    # ── labels ──────────────────────────────────────────────────────────────────
+    _lbl_cov_counts: "QLabel"
+    _lbl_bf_filename: "QLabel"
+    _lbl_next_corner: "QLabel"
+    _lbl_acq_total: "QLabel"
+    _lbl_acq_bands_note: "QLabel"
+    _lbl_acq_sens_hdr: "QLabel"
+    _lbl_blank_count: "QLabel"
+    _lbl_seg_count: "QLabel"
+    _lbl_readouts: "QLabel"
+    _lbl_fit_accuracy: "QLabel"
+    _lbl_fb_status: "QLabel"
+    _lbl_fl_status: "QLabel"
+    _lbl_laser_spot: "QLabel"
+    _nuc_status: "QLabel"
+    _export_preview_lbl: "QLabel"
+
+    # ── buttons ─────────────────────────────────────────────────────────────────
+    _btn_export_remaining: "QPushButton"
+    _btn_excl_nonuc: "QPushButton"
+    _btn_err_circle: "QPushButton"            # checkable
+    _export_btn: "QPushButton"
+    _tgl_bf: "QPushButton"                    # checkable
+    _tgl_fl: "QPushButton"                    # checkable
+    _btn_flip_h: "QPushButton"               # checkable
+    _btn_flip_v: "QPushButton"               # checkable
+    _btn_rotate_fl: "QPushButton"
+    _btn_compute_readouts: "QPushButton"
+    _btn_laser_spot: "QPushButton"           # checkable
+
+    # ── checkboxes ──────────────────────────────────────────────────────────────
+    _chk_exclude_mode: "QCheckBox"
+    _chk_region_mode: "QCheckBox"
+    _chk_include_mode: "QCheckBox"
+    _chk_blank_mode: "QCheckBox"
+    _chk_excl: "QCheckBox"
+    _chk_cell_edit: "QCheckBox"
+    _chk_scalebar: "QCheckBox"
+    _chk_nuc_edit: "QCheckBox"
+    _chk_preview_pts: "QCheckBox"
+    _chk_test_defaults: "QCheckBox"
+    _chk_show_bands: "QCheckBox"
+    _chk_flatfield: "QCheckBox"
+
+    # ── spin / combo / line-edit / slider / list / table / text inputs ──────────
+    _laser_power_spin: "QDoubleSpinBox"
+    _integration_spin: "QDoubleSpinBox"
+    _sb_um: "QDoubleSpinBox"
+    _pxsz_spin: "QDoubleSpinBox"
+    _band_tol_spin: "QDoubleSpinBox"
+    _accum_spin: "QSpinBox"
+    _sb_thick: "QSpinBox"
+    _sb_font: "QSpinBox"
+    _blank_spin: "QSpinBox"
+    _pts_per_cell_spin: "QSpinBox"
+    _focal_tile_spin: "QSpinBox"              # hidden / legacy
+    _seg_mosaic_diam: "QSpinBox"
+    _acq_obj_combo: "QComboBox"
+    _fl_color_combo: "QComboBox"
+    _bc_target_combo: "QComboBox"
+    _ff_method_combo: "QComboBox"
+    _laser_obj_combo: "QComboBox"
+    _out_csv_edit: "QLineEdit"
+    _na_edit: "QLineEdit"
+    _sld_fl_opacity: "QSlider"
+    _sld_bright: "QSlider"
+    _sld_contrast: "QSlider"
+    _band_list: "QListWidget"
+    _tbl_acq_bands: "QTableWidget"
+    _tbl_acq_sens: "QTableWidget"
+    _status_box: "QPlainTextEdit"
+    _lm_table_l: "QVBoxLayout"
+    _fl_rows_layout: "QVBoxLayout"
+
+    # ── pyqtgraph scene items ───────────────────────────────────────────────────
+    _fl_item: "pg.ImageItem"
+    _coverage_item: "pg.ImageItem"
+    _band_overlay_item: "pg.ImageItem"
+    _bf_item: "pg.ImageItem"
+    _bf_detail: "pg.ImageItem"
+    _nucleus_overlay_item: "pg.ImageItem"
+    _band_sel_edge_item: "pg.PlotCurveItem"
+    _region_polys_item: "pg.PlotCurveItem"
+    _include_polys_item: "pg.PlotCurveItem"
+    _region_draw_line: "pg.PlotCurveItem"
+    _cell_sel_item: "pg.PlotCurveItem"
+    _mosaic_outlines_item: "pg.PlotCurveItem"
+    _mosaic_manual_outlines_item: "pg.PlotCurveItem"
+    _mosaic_excl_outlines_item: "pg.PlotCurveItem"
+    _mosaic_region_outlines_item: "pg.PlotCurveItem"
+    _polygon_item: "pg.PlotCurveItem | None"          # the ONLY Optional item (None in the except branch)
+    _corners_item: "pg.ScatterPlotItem"
+    _region_draw_dots: "pg.ScatterPlotItem"
+    _nucleus_points_item: "pg.ScatterPlotItem"
+    _mosaic_cells_item: "pg.ScatterPlotItem"
+    _sample_pts_item: "pg.ScatterPlotItem"
+    _mosaic_excl_dots_item: "pg.ScatterPlotItem"
+    _mosaic_region_dots_item: "pg.ScatterPlotItem"
+    _cells_item: "pg.ScatterPlotItem"
+    _blanks_item: "pg.ScatterPlotItem"
+    _ts_blanks: "pg.ScatterPlotItem"
+    _scalebar_text: "pg.TextItem"
+    _laser_circle: "pg.CircleROI"
+    _err_circle: "pg.CircleROI"
+    _scalebar_roi: "pg.ROI"                    # concrete type is a method-local _ScaleBarROI(pg.ROI) -> widened
+
+    # ── QGraphicsPathItem overlays ──────────────────────────────────────────────
+    _nucleus_outline_item: "QGraphicsPathItem"
+    _nucleus_manual_item: "QGraphicsPathItem"
+    _nuc_sel_item: "QGraphicsPathItem"
+    _cell_fill_items: "dict[str, QGraphicsPathItem]"  # per-STATUS fills; mutated in place
+
+    # ── misc / dispatchers / scalars ────────────────────────────────────────────
+    _click_dispatcher: "CanvasClickDispatcher"
+    _laser_nm: float
+    _lm_row_widgets: list[Any]                 # parallel to _state["landmarks"]; mutated in place
+    _ld_resyncers: list[Callable[..., Any]]    # resync callbacks; .append()ed in place
+    _bc_vals: dict[str, list[int]]             # {"bf": [b, c], "fl": [b, c]}; mutated in place
+    _region_inprog: dict[str, Any]             # {"verts": [...]} in-progress draw buffer
+    _lod_detail_region: dict[str, Any]         # {"box": ...} level-of-detail state
+
+    # ── cross-mixin methods (defined on sibling mixins / window core) ───────────
+    # Permissive signatures: goal is only to resolve the cross-mixin CALLS.
+    def _log(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _show_loading(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _hide_loading(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _corner_count(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _corner_pts(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _read_stage_pairs(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _fl_label_to_name(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # guarded by hasattr in AcquisitionMixin
+    def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _show_coverage_image(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_layer_display(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_cov_counts(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _sessions_dir(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_export_preview(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _show_mosaic_cells(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _rerender_coverage(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _invalidate_sample_pts_cache(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _point_on_cell(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _ensure_blank_labels(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _recompute_spatial_gates(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _redraw_region_inprog(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _default_cell_diam_px(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _acquired_points_disp(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _rebuild_fl_rows(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_readouts_indicator(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _redraw_region_polys(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _redraw_include_polys(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _do_reset_corners(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _update_corner_ui(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _place_scalebar_text(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_scale_bar(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _read_bf_arrays(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _read_fl_arrays(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_bf_loaded(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_fl_loaded(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_scan_from_path(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_fl_status(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_view_flip(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_view_rot(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_bc_target_changed(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_bc(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _on_toggle_layers(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _resync_layer_panel(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _show_nucleus_overlay(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _compute_band_plan(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_band_list(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_band_overlay(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_fit_accuracy(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _rebuild_landmark_table(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _redraw_corners(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _update_dot_sizes(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _lod_update(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _refresh_blank_overlay(self, *args: Any, **kwargs: Any) -> Any: ...

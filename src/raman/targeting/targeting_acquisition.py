@@ -14,7 +14,14 @@ from raman.targeting.targeting_common import (
 )
 
 
-class AcquisitionMixin:
+from typing import TYPE_CHECKING as _TC   # D6: declared mixin surface (targeting_surface)
+if _TC:  # runtime base stays object -> MRO/behaviour unchanged; mypy sees the full self-surface
+    from raman.targeting.targeting_surface import _TargetingSurface as _Base
+else:
+    _Base = object
+
+
+class AcquisitionMixin(_Base):
     # ------------------------------------------------------------------ #
     # Phase-B methods — converted from `_state`-only closures in open().  #
     # symtable proved each reads only `_state` from open()'s scope, so    #
