@@ -34,10 +34,20 @@ jobs:
     # the review flagged that CI never exercised the target OS. The windows job is a NEW addition; if a
     # pinned wheel is unavailable for the Windows/py3.14 combo, or an OS-specific path/Qt issue surfaces,
     # that is exactly the signal this was missing (fix or pin as needed).
+    #
+    # Python matrix: the two OS jobs run on 3.14 (the dev/CI version). The review flagged that CI never
+    # exercised the DECLARED support floor (requires-python = ">=3.12"), so `include` adds one dedicated
+    # floor job (ubuntu, 3.12) that runs the same suite on the minimum supported Python. The existing
+    # 3.14 jobs are left untouched; if a pinned wheel has no 3.12 build, that mismatch is exactly what
+    # this floor job is here to surface.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python-version: ['3.14']
+        include:
+          - os: ubuntu-latest
+            python-version: '3.12'   # exercise the requires-python floor
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -45,7 +55,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: Install Qt/GL system libraries (for the PySide6 offscreen platform plugin)
@@ -60,11 +70,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
-          pip install pytest-cov pytest-timeout ruff
+          pip install pytest-cov pytest-timeout ruff mypy
 
       - name: Lint (advisory — pyflakes only; does not block)
         continue-on-error: true
         run: ruff check src
+
+      - name: Type-check (advisory — mypy on the typed core/analysis packages; does not block)
+        continue-on-error: true
+        run: mypy src/raman/core src/raman/analysis
 
       - name: Run the fast suite (GUI golden excluded) with coverage + a per-test timeout
         env:

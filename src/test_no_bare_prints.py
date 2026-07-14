@@ -72,7 +72,7 @@ DUAL_USE_CEILING = {
     "preprocess.py": 9,
     "register_landmarks.py": 14,
     "segment_mosaic.py": 8,
-    "stitch_montage.py": 13,
+    "stitch_montage.py": 9,
     "targeted_acquisition.py": 9,
 }
 
@@ -200,7 +200,7 @@ def test_data_losing_diagnostics_are_not_downgraded_to_debug(needle):
     assert matches, f"targeting_*: no logger call carrying {needle!r} — was the message reworded?"
     for lvl, _seg in matches:
         assert lvl in LOUD, (
-            f"{module}: {needle!r} logs at {lvl!r}. At the default root level (INFO) `debug` emits "
+            f"targeting_*: {needle!r} logs at {lvl!r}. At the default root level (INFO) `debug` emits "
             f"NOTHING, so this failure would be silent again. Keep it at warning/error."
         )
 

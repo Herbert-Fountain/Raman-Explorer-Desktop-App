@@ -91,7 +91,7 @@ separately. To run against real data, place your `data/` directories alongside t
 
 ## Testing
 
-The pure-analysis modules are unit-tested (`pytest src`, ~1,130 tests). A **GUI golden harness**
+The pure-analysis modules are unit-tested (`pytest src`, 1000+ tests). A **GUI golden harness**
 (`RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`) boots the real app with a session and renders
 every window mode offscreen to compare against committed image + widget-tree goldens — so UI changes
 are visually regression-tested. A `test_no_dangling_globals.py` guard and CI-tracked size metrics

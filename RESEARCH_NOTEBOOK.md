@@ -13,6 +13,48 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — D2: one pure co-primary RAW join; + external-review cleanup batch
+
+**Motivation (D2).** The truly-RAW arm of the co-primary permutation / correlation test was built by a block
+copy-pasted across three Qt worker closures (Group-Stats `_run`, Ask `_ask_run_compare`,
+`_ask_run_correlate`) and had DRIFTED despite comments claiming they were "identical": on an empty/degenerate
+wavenumber window, compare + group-stats fell back to the UNcropped raw (so the raw arm covered a *different*
+window than the preprocessed arm — not comparable), while correlate degraded to `res_raw=None`. This is the
+one science path that was left untestable, and it selects which spectra become the headline RAW co-primary
+result and the saved provenance.
+
+**What (D2).** Extracted one pure, unit-tested `raman/analysis/coprimary.py::raw_coprimary_matrix(br,
+cell_ids, wn_window, background) -> RawCoprimary | None` — the id→row join (None if any id is missing, never
+mispair), optional background subtraction, and the searchsorted crop to the preprocessed window. All three
+closures now call it.
+
+**Methodological decision (affects a reported window).** The empty/degenerate-axis case is now CANONICAL
+across all three panels: the cropped arm is `None` (the raw co-primary test is skipped) rather than silently
+falling back to the uncropped raw — reporting the raw arm on the full axis while the preprocessed arm is
+cropped to nothing would make "raw agrees with preprocessed on N wavenumbers" ill-defined (different windows).
+The FULL (uncropped) arm is still retained for Group-Stats' sensitivity analysis (which crops its own
+variants). **Normal-case numbers are unchanged** — the join, background subtraction, and searchsorted crop are
+byte-identical to the old inline code, proven by unit tests plus a characterization on the real band-09
+fixture (full arm == merged spectra; cropped arm == an independent searchsorted). Only the degenerate
+empty-window case changes (uncropped-fallback → None in group-stats/compare; correlate was already effectively
+None). The id-miss guard is mutation-proven (RED when removed).
+
+**Cleanup batch (external review; done via parallel Opus subagents on disjoint files).** (a) Removed ~388 L
+of dead stitch algorithms in `stitch_montage.py` (`refine_positions` / `_lsq` / `_constitch` + helpers — zero
+callers); lowered the dual-use print ceiling 13→9 in the same commit; dropped the now-dead `constitch`
+optional dependency (requirements + pyproject). (b) Fixed the D4 "stay LOUD" guard whose assertion failure
+message referenced an undefined `{module}` and so raised `NameError` instead of the intended message.
+(c) Moved `zarr`/`numcodecs` to an optional extra (zero app callers — only the Phase-1 `session_zarr` module +
+its own test import them); added an advisory CI `mypy` step + a Python-3.12 floor CI job; corrected the stale
+README test count and the `explore_window` docstrings that still described nested closures long since
+flattened into methods.
+
+**Verified.** coprimary unit tests (id-miss / empty-axis / crop-boundary / background-mismatch) + the
+real-band-09 characterization; id-miss guard mutation-RED; the affected analysis / imaging / guard / zarr
+suites green; full fast suite green.
+
+---
+
 ## 2026-07-14 — One scope-aware export button drives the focal-band export (Stage 2 follow-up)
 
 **Motivation.** Operator request: the focal-band listing had a per-band "Export" button on every row plus an

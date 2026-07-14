@@ -214,32 +214,21 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
             # area-scan pipeline whose ids must not be mapped onto band_results (a
             # different segmentation source) — that could mispair cells.
             if _ctx_is_not_none and br is not None:
-                _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
-                _rows = [_id2row.get(int(c)) for c in ids[keep]]
-                if all(r is not None for r in _rows):
-                    _raw_full = np.asarray(br.spectra)[_rows]
-                    _raw_wn_full = np.asarray(br.wavenumbers)
-                    # Background subtraction (co-primary raw): subtract the SAME mean
-                    # blank the preprocessed path used, so raw + preprocessed stay
-                    # consistent. Applied to the full raw before the crop, so the
-                    # sensitivity analysis (which crops itself) is also subtracted.
-                    if _bgv is not None:
-                        from raman.imaging import background as _bgx
-                        _raw_full = _bgx.subtract_background(_raw_full, _bgv)
-                    # Restrict the raw co-primary test to the SAME wavenumber window
-                    # the preprocessed test uses (preprocessing CROPS, not resamples,
-                    # e.g. 370–3100), so the two results cover identical wavenumbers —
-                    # directly comparable and the "agree on N" count is well-defined.
-                    _wn_a = np.asarray(wn)
-                    if _raw_wn_full.size and _wn_a.size:
-                        _lo = int(np.searchsorted(_raw_wn_full, _wn_a.min()))
-                        _hi = int(np.searchsorted(_raw_wn_full, _wn_a.max(),
-                                                  side="right"))
-                        raw_X = _raw_full[:, _lo:_hi]; raw_wn = _raw_wn_full[_lo:_hi]
-                    else:
-                        raw_X = _raw_full; raw_wn = _raw_wn_full
-                    res_raw = _gsx.permutation_test(raw_X, mask_b, n_perm=n_perm,
-                                                    alpha=alpha, seed=0)
+                # ONE pure join (coprimary.raw_coprimary_matrix): id->row join
+                # (None if any id missing), background subtraction, and a
+                # searchsorted crop to the SAME wavenumber window the preprocessed
+                # test uses (identical across Group-Stats / Ask). The FULL raw is
+                # retained for the sensitivity analysis (which crops its own
+                # variants); the CROPPED arm is None on an empty/degenerate window
+                # (the canonical no-uncropped-fallback behavior).
+                from raman.analysis import coprimary as _cop
+                _rc = _cop.raw_coprimary_matrix(br, ids[keep], wn, _bgv)
+                if _rc is not None:
+                    _raw_full, _raw_wn_full = _rc.full_X, _rc.full_wn
+                    if _rc.X is not None:
+                        raw_X, raw_wn = _rc.X, _rc.wn
+                        res_raw = _gsx.permutation_test(raw_X, mask_b, n_perm=n_perm,
+                                                        alpha=alpha, seed=0)
             sens = None
             if _sens_on and _raw_full is not None:
                 # Sensitivity gets the FULL raw (its variants do their own crop).

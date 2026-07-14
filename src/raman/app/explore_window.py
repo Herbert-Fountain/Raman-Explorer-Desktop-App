@@ -4,16 +4,16 @@
 Explore-mode central widget — a bright-field / cell view on the LEFT and the targeted-scan scatter +
 gating controls on the RIGHT, feeding the WITec point-list export and the Results tab.
 
-Unlike the smaller Stage-A/B extractions (which flattened their inner functions into methods), this
-builder keeps its EIGHTY-SIX nested closures nested INSIDE ``open()`` verbatim — they keep closing over
-``open()``'s locals exactly as they did in ``main()`` (the band-build's former ``_ExBuildSignals`` QObject
-was retired in the threading-standardization migration; it now runs via ``qt_worker.run_task``). Only the eight
-`main()`-captures (symtable-verified: ``cfg``, ``viewer``, ``_cluster_palette``, ``_explore_ops``,
-``_precompute_embeddings``, ``_targeting_bridge``, ``_targeting_shared`` and the ``_explore_windows``
-singleton) need to resolve, so ``open()`` opens with a capture-binding preamble that rebinds them from
-``self`` to locals. All eight are read-only in this scope (symtable classes them as free, i.e. never
-reassigned), so the preamble locals are never shadowed and the body below is byte-for-byte identical to
-the original (function-local imports included) — the safest possible transform for a body this large.
+The builder's former inner functions have since been flattened into ``ExploreWindow`` methods (the
+``_recompute_scatter`` / ``_build_cells`` / ``_apply_gate`` / … family defined above ``open()``). ``open()``
+itself no longer holds nested closures: it builds the Qt widgets and wires their signals to those methods
+(plus a handful of small connection lambdas). The band-build's former ``_ExBuildSignals`` QObject was
+retired in the threading-standardization migration; it now runs via ``qt_worker.run_task`` (see
+``_build_from_band_results``). Only the eight `main()`-captures (symtable-verified: ``cfg``, ``viewer``,
+``_cluster_palette``, ``_explore_ops``, ``_precompute_embeddings``, ``_targeting_bridge``,
+``_targeting_shared`` and the ``_explore_windows`` singleton) are read inside ``open()``, so it opens with a
+capture-binding preamble that rebinds them from ``self`` to locals. All eight are read-only in this scope, so
+the preamble locals are never shadowed.
 
 The ``_explore_windows`` singleton registry is owned by the instance (nothing outside the builder ever
 referenced it). ``_explore_ops`` is mutated in place (``_explore_ops["set_selection"] = ...``) — it is
@@ -30,7 +30,7 @@ _logger = _get_logger("explore")
 
 class ExploreWindow:
     """Builds the Explore-mode central widget. Singleton per instance: the first ``open()`` builds and
-    registers the widget; later calls return the same one (matching the original closure)."""
+    registers the widget; later calls return the same one (matching the original ``_open_explore_window``)."""
 
     def __init__(self, *, cfg, viewer, cluster_palette, explore_ops,
                  precompute_embeddings, targeting_bridge, targeting_shared):
@@ -1598,8 +1598,8 @@ class ExploreWindow:
         features — Selected-Cell Spectra + Two-Band Scatter — but sourced from
         the Targeting Setup session + scan. Click a measured cell (or a scatter
         point) to see its preprocessed spectrum. (Gating/grouping: future.)"""
-        # --- capture-binding preamble: rebind the 8 symtable-verified main()-captures as locals so
-        # the verbatim body below (and its 86 nested closures) resolve them exactly as the original
+        # --- capture-binding preamble: rebind the 8 symtable-verified main()-captures as locals so the
+        # widget-build body below (and its connection lambdas) resolve them exactly as the original
         # _open_explore_window did. All 8 are read-only here, so these locals are never shadowed. ---
         cfg = self._cfg
         viewer = self._viewer

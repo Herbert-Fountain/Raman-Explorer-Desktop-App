@@ -50,8 +50,6 @@ dependencies = [
     "pandas==2.3.3",
     "pyarrow==23.0.1",
     "PyYAML==6.0.3",
-    "zarr==3.2.1",         # session-format migration (src/session_zarr.py)
-    "numcodecs==0.16.5",   # zarr compression codecs
     # imaging / segmentation
     "scikit-image==0.26.0",
     "Pillow==12.2.0",
@@ -74,12 +72,18 @@ dev = [
     "pytest-cov",        # coverage (opt-in; see [tool.pytest.ini_options])
     "pytest-timeout",    # per-test timeout so a hung offscreen-Qt callback fails fast in CI
     "ruff",              # linter/formatter (config below)
+    "mypy",              # static type-checker (advisory; CI runs it non-blocking on the typed core — see [tool.mypy])
+]
+# Session-format migration (zarr store; imported only by raman/session/session_zarr.py + its test,
+# nothing in the running app). Kept OUT of the hard deps so a plain install stays lean:
+#   pip install ".[zarr]"
+zarr = [
+    "zarr==3.2.1",
+    "numcodecs==0.16.5",   # zarr compression codecs (zstd/blosc)
 ]
 # Driving the WITEC instrument (analysis env does NOT need these). WITecSDK is a vendor package that ships
 # with the instrument software and is not on PyPI — install it from the instrument PC.
 acquisition = ["pywinauto"]
-# Mosaic-stitch refinement (lazily imported by stitch_montage.py; the app runs without it).
-stitch = ["constitch @ git+https://github.com/FowlerLab/constitch@3be872991a061486294a36a68018834c596f3fa4"]
 
 [project.scripts]
 raman-explorer = "raman.app.napari_explorer:main"
@@ -119,3 +123,15 @@ ignore = ["F401"]        # many modules re-export or import lazily; unused-impor
 
 [tool.ruff.lint.per-file-ignores]
 "**/test_*.py" = ["F811", "F841"]   # test fixtures/redefinitions + intentional unused locals (co-located under raman/** + a few at src/ root)
+
+[tool.mypy]
+# Advisory static typing — the CI type-check step runs mypy NON-BLOCKING (continue-on-error). The codebase
+# is only partially typed and leans on unstubbed GUI libs (napari/PySide6/cellpose), so mypy is SCOPED to
+# the pure analysis + core packages (the leaf layers with the least Qt/napari surface) and tuned to stay
+# low-noise rather than gate the build. Widen the `files` list as annotation coverage grows.
+python_version = "3.12"             # the declared support floor (requires-python); check against it
+ignore_missing_imports = true       # third-party libs ship few/no stubs; don't drown in import errors
+files = ["src/raman/core", "src/raman/analysis"]
+exclude = '(^|/)test_.*\.py$'       # co-located test_*.py are not type-checked here
+check_untyped_defs = false          # deliberately lenient: report issues without demanding full coverage
+warn_unused_ignores = false

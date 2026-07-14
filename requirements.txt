@@ -61,8 +61,3 @@ pytest==9.0.3
 #   pywinauto            # UI-automation bridge to the WITEC control software
 #   WITecSDK             # WITec COM SDK — vendor package, ships with WITEC
 #                        # software; not on PyPI, install from the instrument PC
-
-# ---- Optional: mosaic stitching refinement ----
-# Lazily imported by src/stitch_montage.py (refine_positions_constitch); the app
-# runs without it. Git-pinned to an exact commit for reproducibility:
-# constitch @ git+https://github.com/FowlerLab/constitch@3be872991a061486294a36a68018834c596f3fa4

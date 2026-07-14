@@ -178,21 +178,12 @@ class _AskPanel:
             # _build_group_stats_widget._run so the two paths are identical.)
             res_raw = None; raw_X = None; raw_wn = None
             if br is not None:
-                _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
-                _rows = [_id2row.get(int(c)) for c in ids_arr[keep]]
-                if all(r is not None for r in _rows):
-                    raw_full = np.asarray(br.spectra)[_rows]
-                    raw_wn_full = np.asarray(br.wavenumbers)
-                    if _bgv is not None:
-                        from raman.imaging import background as _bgx
-                        raw_full = _bgx.subtract_background(raw_full, _bgv)
-                    if raw_wn_full.size and wn_a.size:
-                        lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
-                        hi = int(np.searchsorted(raw_wn_full, wn_a.max(),
-                                                 side="right"))
-                        raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
-                    else:
-                        raw_X = raw_full; raw_wn = raw_wn_full
+                # ONE pure join (coprimary.raw_coprimary_matrix) — identical to
+                # Group-Stats / correlate; cropped arm is None on an empty window.
+                from raman.analysis import coprimary as _cop
+                _rc = _cop.raw_coprimary_matrix(br, ids_arr[keep], wn_a, _bgv)
+                if _rc is not None and _rc.X is not None:
+                    raw_X, raw_wn = _rc.X, _rc.wn
                     res_raw = _gsx.permutation_test(raw_X, mask_b,
                                                     n_perm=n_perm,
                                                     alpha=alpha, seed=0)
@@ -359,26 +350,19 @@ class _AskPanel:
             # searchsorted crop to _ask_run_compare / Group Stats _run).
             res_raw = None; raw_wn = None
             if br is not None:
-                _id2row = {int(c): i for i, c in enumerate(br.cell_ids)}
-                _rows = [_id2row.get(int(c)) for c in _ids]
-                if all(r is not None for r in _rows):
-                    # Whole block guarded (matches _ask_run_compare / Group Stats): a
-                    # background length mismatch or crop error degrades to res_raw=None,
-                    # never an uncaught exception that would wedge the Run button.
-                    try:
-                        raw_full = np.asarray(br.spectra)[_rows]
-                        raw_wn_full = np.asarray(br.wavenumbers)
-                        if _bgv is not None:
-                            from raman.imaging import background as _bgx
-                            raw_full = _bgx.subtract_background(raw_full, _bgv)
-                        lo = int(np.searchsorted(raw_wn_full, wn_a.min()))
-                        hi = int(np.searchsorted(raw_wn_full, wn_a.max(), side="right"))
-                        raw_X = raw_full[:, lo:hi]; raw_wn = raw_wn_full[lo:hi]
-                        res_raw = _corr.spearman_perm(raw_X, xv, direction=d,
+                # ONE pure join (coprimary.raw_coprimary_matrix), still wrapped so a
+                # background-length mismatch degrades the RAW arm to None rather than
+                # wedging the Run button (the preprocessed result still shows).
+                from raman.analysis import coprimary as _cop
+                try:
+                    _rc = _cop.raw_coprimary_matrix(br, _ids, wn_a, _bgv)
+                    if _rc is not None and _rc.X is not None:
+                        raw_wn = _rc.wn
+                        res_raw = _corr.spearman_perm(_rc.X, xv, direction=d,
                                                       n_perm=n_perm, alpha=alpha,
                                                       seed=0)
-                    except Exception:
-                        res_raw = None; raw_wn = None
+                except Exception:
+                    res_raw = None; raw_wn = None
             return {"res": res, "res_raw": res_raw, "raw_wn": raw_wn}
 
         def _err(_e):
