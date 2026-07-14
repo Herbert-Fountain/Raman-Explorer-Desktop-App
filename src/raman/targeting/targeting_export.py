@@ -73,15 +73,17 @@ class TargetPlan:
     summary: PlanSummary
 
 
-def _stage_targets_for_cells(items, transform, fac, npts):
+def _stage_targets_for_cells(items, transform, fac, npts, sampler):
     """`items` = list of (name_prefix, cell). Expand each cell to npts sampled
     points named ``{prefix}c{id}_p{k}`` (centre first), map pixel->stage-um, and
     return a list[TargetPoint]. Shared by every logical file so the naming and
-    the coordinate transform are identical everywhere."""
+    the coordinate transform are identical everywhere. ``sampler(cell, npts)``
+    yields the per-cell points (the app injects its memoized cache so a live
+    preview reuses geometry instead of re-rasterizing every outline)."""
     rows = []                                   # (name, px, py, cell_id)
     for prefix, c in items:
         cid = int(c.get("id", 0))
-        for k, (px, py) in enumerate(_sample_points_for_cell(c, npts)):
+        for k, (px, py) in enumerate(sampler(c, npts)):
             rows.append((f"{prefix}c{cid}_p{k}", px, py, cid))
     if not rows:
         return []
@@ -115,7 +117,8 @@ def _tile_files(cell_tgts, blanks, suffix, tile_um):
 
 def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        blanks=None, fac=1.0, combine=True,
-                       label_to_name: Optional[Callable[[str], str]] = None):
+                       label_to_name: Optional[Callable[[str], str]] = None,
+                       sampler: Optional[Callable] = None):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -141,6 +144,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
 
     blanks = list(blanks or [])
     l2n = label_to_name or (lambda s: s)
+    sampler = sampler or _sample_points_for_cell
 
     def _safe(label):
         return _re.sub(r"[^A-Za-z0-9]+", "_", l2n(label)).strip("_")
@@ -173,7 +177,7 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                 pfx = _safe(label)
                 items.extend((f"{pfx}_", c) for c in subset)
                 groups[l2n(label)] = groups.get(l2n(label), 0) + len(subset)
-            cell_tgts = _stage_targets_for_cells(items, transform, fac, npts)
+            cell_tgts = _stage_targets_for_cells(items, transform, fac, npts, sampler)
             files.extend(_tile_files(cell_tgts, blanks, "", tile_um))
         else:
             for label, ids in g_capped.items():
@@ -181,12 +185,12 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                 pfx = _safe(label)
                 groups[l2n(label)] = groups.get(l2n(label), 0) + len(subset)
                 cell_tgts = _stage_targets_for_cells(
-                    [(f"{pfx}_", c) for c in subset], transform, fac, npts)
+                    [(f"{pfx}_", c) for c in subset], transform, fac, npts, sampler)
                 files.extend(_tile_files(cell_tgts, blanks, f"_{pfx}", tile_um))
     else:
         # no target group -> one file with every gated-in cell
         cell_tgts = _stage_targets_for_cells(
-            [("", c) for c in kept], transform, fac, npts)
+            [("", c) for c in kept], transform, fac, npts, sampler)
         files.extend(_tile_files(cell_tgts, blanks, "", tile_um))
 
     all_cell_tgts = [t for f in files for t in f.targets if t.kind == "cell"]

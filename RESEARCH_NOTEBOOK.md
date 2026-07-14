@@ -13,6 +13,33 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — Export-preview perf: route per-cell sampling through the memoized cache (Stage 2 follow-up)
+
+**Motivation.** The Stage-2 live export preview recomputes the whole plan on every landmark-field, gate,
+blank, and points-per-cell edit, and the planner re-sampled *every* in-hull cell's points from scratch
+(rasterizing each cell outline). Timed on the real `Save_Session_21` (5277 in-hull cells × 5 pts/cell) that
+was **~9.2 s per refresh** — a UI freeze on every edit (Stage-2 adversarial-review finding #4).
+
+**What.** `plan_gated_targets` now takes a `sampler(cell, npts)` callable (default = the raw
+`_sample_points_for_cell`), and the app's `_plan_targets` passes the existing memoized
+`_cached_sample_points` (`sample_pts_cache`, keyed by `(npts, cell_id)`, cleared on any cell swap). The
+sampled points live in the cell's own pixel frame and are **transform-independent** — only the pixel→stage
+`apply_similarity` depends on the edited fit — so a landmark/gate/blank edit reuses cached geometry and only
+re-runs the cheap transform. Also deleted the now-unreachable `_run_cellpose_setup` (the legacy single-image
+Cellpose helper; its only caller was the removed `_on_run`).
+
+**This is behavior-preserving — no data changes.** The cache returns points identical to a fresh sample
+(`cached_points` calls the same deterministic `_sample_points_for_cell` on a miss), so the written point
+list AND the preview counts are unchanged; only the recompute cost drops.
+
+**Verified.** Measured on the real session: **~9200 ms → ~32 ms per `_preview_plan` (~290×)**, with identical
+`n_cells_exported` (5277) and `n_total_spectra` (23468). The export write stays byte-for-byte the same (smoke
+test: 23468 lines, manifest total 23468). A unit test pins that the planner calls the injected sampler
+exactly once per in-hull cell. Full fast suite green. (Still deferred: a QTimer debounce is now unnecessary
+at 32 ms/edit; the lost `_on_run` edge-width symmetry diagnostic was left out as YAGNI.)
+
+---
+
 ## 2026-07-14 — Single "Export WITec coordinates" button + live preview; retire "Run pipeline" (D1 Stage 2)
 
 **Motivation.** Stage 1 unified the export *planner* but left two export triggers (the Targeting-Setup

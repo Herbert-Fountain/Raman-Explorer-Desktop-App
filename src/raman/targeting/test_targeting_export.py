@@ -212,6 +212,23 @@ def test_summary_counts_match_the_written_targets():
     assert len(cell_pts) + len(blank_pts) == plan.summary.n_total_spectra
 
 
+def test_planner_uses_an_injected_sampler_once_per_exported_cell():
+    # The preview routes sampling through the app's memoized cache; the planner
+    # must call the injected sampler (not the raw one) exactly once per in-hull
+    # cell, so a warm cache turns the whole replan into cheap cache hits.
+    calls = []
+
+    def sampler(c, n):
+        calls.append((c["id"], n))
+        return [(float(c["x"]), float(c["y"]))]      # one point per cell
+
+    cells = [_cell(1, 50, 50), _cell(2, 40, 60), _cell(3, 300, 300)]  # 3 outside
+    plan = plan_gated_targets(cells, _HULL, {}, _T(), npts=3, tile_um=0.0,
+                              blanks=[], sampler=sampler)
+    assert sorted(calls) == [(1, 3), (2, 3)], "sampler must run once per in-hull cell"
+    assert [t.name for t in _all_targets(plan)] == ["c1_p0", "c2_p0"]
+
+
 @pytest.mark.parametrize("outside", [(300, 300), (-50, -50), (500, 10), (50, 400)])
 def test_property_no_exported_cell_lies_outside_the_hull(outside):
     cells = [_cell(1, 50, 50), _cell(2, 40, 60), _cell(3, *outside)]

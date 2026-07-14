@@ -42,17 +42,6 @@ class SegmentationMixin:
         px = self._pxsz_spin.value() if self._pxsz_spin.value() > 0 else 0.5
         return 15.0 / px
 
-    def _run_cellpose_setup(self, bf):
-        import numpy as _np
-        from cellpose import models as cellpose_models
-        if hasattr(cellpose_models, "CellposeModel"):
-            model = cellpose_models.CellposeModel(gpu=False)
-            masks, *_ = model.eval(bf, diameter=None)
-        else:
-            model = cellpose_models.Cellpose(model_type="cyto3", gpu=False)
-            masks, *_ = model.eval(bf, channels=[0, 0], diameter=None)
-        return masks.astype(_np.int32)
-
     def _refresh_readouts_indicator(self):
         cells = self._state.get("mosaic_cells") or []
         n = sum(1 for c in cells if c.get("fl"))

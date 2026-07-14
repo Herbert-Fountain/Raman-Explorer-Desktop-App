@@ -526,7 +526,8 @@ class AcquisitionMixin:
         combine = bool((self._state.get("fl") or {}).get("combine_export", True))
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
-                    label_to_name=self._fl_label_to_name)
+                    label_to_name=self._fl_label_to_name,
+                    sampler=self._cached_sample_points)
 
     def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
