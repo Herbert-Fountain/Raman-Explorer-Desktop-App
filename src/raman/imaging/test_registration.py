@@ -188,24 +188,32 @@ def test_warp_identity_reproduces_source():
 
 
 def test_warp_flip_x_mirrors_columns():
-    """A pure 'x' mirror warp is left-right flip.
+    """A pure 'x' mirror warp is a left-right flip, mirroring about W-1 = shape[1]-1.
 
-    CONVENTION (investigated 2026-07-08, NOT a live-app bug): warp_image_into_target_frame unpacks
-    `W, H = t.source_size` — the OPPOSITE order from fit_similarity/_apply_flip/apply_inverse_similarity
-    (`H, W = source_size`). But warp's ONLY callers are the standalone CLIs overlay.py and
-    register_landmarks.py, and register_landmarks.py:244 BUILDS the Similarity with source_size=(W, H)
-    to match — so warp is self-consistent with its callers. The live desktop app never calls warp;
-    its overlay path uses apply_similarity / apply_inverse_similarity with the (H, W) convention.
-    Therefore: do NOT "fix" warp to (H, W) in isolation — it would break those two CLIs. Normalize the
-    whole legacy-CLI ecosystem together during Phase-9 cleanup. This test locks warp's actual (W, H)
-    convention."""
-    src_img = np.arange(4 * 5, dtype=float).reshape(4, 5)  # H=4, W=5
-    # warp convention: source_size = (W, H) = (5, 4).
-    t = Similarity(a=1 + 0j, b=0 + 0j, flip_axis="x", source_size=(5, 4))
+    source_size uses the numpy (H, W) = ndarray.shape convention — the SAME as
+    fit_similarity / _apply_flip / apply_inverse_similarity, and the same tuple the
+    live app passes (bf.shape). (Unified 2026-07-14, finding D3: warp previously
+    unpacked `W, H`, the OPPOSITE order, so on a NON-SQUARE image it mirrored about the
+    wrong dimension — square images hid it.) This test uses a non-square image so the
+    convention is actually exercised."""
+    src_img = np.arange(4 * 5, dtype=float).reshape(4, 5)  # H=4, W=5 (non-square)
+    t = Similarity(a=1 + 0j, b=0 + 0j, flip_axis="x", source_size=src_img.shape)  # (H, W)
     warped = warp_image_into_target_frame(src_img, t, (4, 5))
 
     assert warped.shape == (4, 5)
     np.testing.assert_allclose(warped, np.fliplr(src_img))
+
+
+def test_warp_flip_y_mirrors_rows_nonsquare():
+    """A pure 'y' mirror warp flips rows about H-1 = shape[0]-1, using the SAME
+    (H, W) source_size convention as the x case (D3 unification, 2026-07-14). Uses a
+    non-square image so a (W, H) regression would mirror about the wrong dimension."""
+    src_img = np.arange(4 * 5, dtype=float).reshape(4, 5)  # H=4, W=5 (non-square)
+    t = Similarity(a=1 + 0j, b=0 + 0j, flip_axis="y", source_size=src_img.shape)  # (H, W)
+    warped = warp_image_into_target_frame(src_img, t, (4, 5))
+
+    assert warped.shape == (4, 5)
+    np.testing.assert_allclose(warped, np.flipud(src_img))
 
 
 # ---------------------------------------------------------------------------

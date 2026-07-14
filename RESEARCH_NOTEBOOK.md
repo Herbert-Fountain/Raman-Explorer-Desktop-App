@@ -13,6 +13,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — Unify the registration flip convention to numpy (H, W); fix a latent non-square mis-registration
+
+**Motivation.** An external code review (finding D3, `docs/planning/EXTERNAL_REVIEW_2026-07-13.md`) flagged
+that `registration.py` used two contradictory conventions for the `Similarity.source_size` field — the
+image dimensions needed to mirror coordinates when the two instruments have opposite handedness
+(`flip_axis`). `_apply_flip` (used by `fit_similarity` / `apply_similarity` / `apply_inverse_similarity`,
+i.e. the entire live-app overlay path) reads `source_size` as `(H, W)` = `ndarray.shape`, mirroring the
+x-coordinate about the image **width** `W = shape[1]`. But `warp_image_into_target_frame` read the *same*
+tuple as `(W, H)` and mirrored about `source_size[0]`, and the legacy CLIs that call `warp`
+(`register_landmarks.py`, `tools/overlay.py`) built their `Similarity` with `source_size=(W, H)` to match
+`warp`. Registration is the spatial foundation of the whole overlay — every per-cell spectrum, coverage
+class, and fluorescence readout depends on it — so a wrong mirror width silently mis-registers with no
+error raised. The prior code (and a test, `test_registration.py`) documented the divergence but deferred
+the fix, because "fixing warp in isolation would break the two CLIs."
+
+**Key methodological decision — this is a trap-closing change, NOT a data correction.** Every Raman area
+scan acquired to date is **square** (the 82×82 grid), so `H == W` and the two conventions produce
+**numerically identical** results for all existing data. No previously computed registration, overlay,
+coverage classification, or exported figure is affected, and nothing needs re-running. The bug is purely
+**latent**: it would first manifest the moment a **non-square** area scan (or any warp of a flipped
+non-square image) is used with a non-`None` `flip_axis`, at which point the fit and the warp would mirror
+about different dimensions. Fixing it now — while it is provably inert — is the zero-risk moment; waiting
+would mean discovering it as an unreproducible result on real data.
+
+**What was implemented.** One canonical convention, `source_size = (H, W) = ndarray.shape`, everywhere
+(this is what the live app already passed via `bf.shape` at all four of its fit sites). Concretely:
+(1) `warp_image_into_target_frame` no longer re-derives the flip inline; it now routes its un-mirror
+through the **same** `_apply_flip` helper the forward path uses, so the `(H, W)` convention has exactly
+**one** definition and cannot re-diverge (the root cause was two copies drifting). (2) The legacy CLI
+`register_landmarks.do_fit_and_save` now passes `source_size=(H, W)` instead of `(W, H)` — this also
+corrects a pre-existing internal inconsistency there (its `fit` had already been reading the reversed
+tuple through `_apply_flip`). (3) `tools/overlay.py` needs no change: it constructs no `source_size`, only
+passing a loaded `Similarity` through to `warp`. (4) The `Similarity.source_size` docstring is corrected to
+`(H, W)`.
+
+**Verification.** Test-driven. Rewrote the warp test that had *locked the wrong `(W, H)` convention* to
+assert the correct `(H, W)` one, and added a companion y-axis case — both on a deliberately **non-square**
+(4×5) image so the convention is actually exercised (a square image cannot distinguish the two). Both
+failed first (RED, mirroring about the wrong dimension), then passed after the fix. Mutation-proved the
+tests genuinely guard the regression: reversing `source_size` inside `warp` reddens exactly those two
+tests and nothing else; restoring greens all 15. Full fast suite green (**1116 passed, 11 skipped**);
+registration is imported widely, so this exercises the downstream consumers. Coverage boundary noted
+honestly: the two flip functions are unit-tested, but the legacy CLI `do_fit_and_save` (file-I/O
+orchestrator) has no unit harness — its one-line convention edit was verified by reading, and it shares
+the now-tested `(H, W)` behavior of the functions it calls.
+
 ## 2026-07-13 — Store the analysis spectra as float32 (store-float32 / compute-float64)
 
 **Motivation.** The analysis engine's largest in-RAM arrays are the preprocessed spectra — the per-cell

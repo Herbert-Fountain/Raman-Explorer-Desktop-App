@@ -45,7 +45,7 @@ class Similarity:
     a: complex
     b: complex
     flip_axis: Optional[str] = None      # None, 'x' (flip column), or 'y' (flip row)
-    source_size: Optional[tuple] = None  # (W, H) of the source image, needed for flips
+    source_size: Optional[tuple] = None  # (H, W) = ndarray.shape of the source image, needed for flips
 
     @property
     def scale(self) -> float:
@@ -164,13 +164,16 @@ def warp_image_into_target_frame(src_img: np.ndarray, t: Similarity,
     xs = z.real
     ys = z.imag
     if t.flip_axis is not None:
-        if t.source_size is None:
-            raise ValueError("source_size required to invert a mirror flip")
-        W, H = t.source_size
-        if t.flip_axis == "x":
-            xs = (W - 1) - xs
-        elif t.flip_axis == "y":
-            ys = (H - 1) - ys
+        # Un-mirror through the SAME _apply_flip the forward path uses, so the
+        # (H, W)=source_size convention has ONE definition and cannot re-diverge
+        # (finding D3 — this function previously re-derived the flip inline with the
+        # opposite unpack order). A mirror is its own inverse; xs/ys are 2-D target
+        # grids, so flatten to (N, 2), flip, and reshape back. _apply_flip raises if
+        # source_size is missing.
+        _flipped = _apply_flip(np.column_stack([xs.ravel(), ys.ravel()]),
+                               t.flip_axis, t.source_size)
+        xs = _flipped[:, 0].reshape(xs.shape)
+        ys = _flipped[:, 1].reshape(ys.shape)
     # map_coordinates wants (row, col) ordering.
     warped = map_coordinates(src_img.astype(np.float64), [ys, xs],
                              order=order, mode=mode, cval=float(cval))

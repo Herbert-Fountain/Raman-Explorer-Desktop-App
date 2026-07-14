@@ -242,7 +242,9 @@ def do_fit_and_save(src_pts: np.ndarray, dst_pts: np.ndarray,
                     dapi_img: Optional[np.ndarray],
                     paths: dict, band_cfg: dict) -> None:
     H, W = src_img.shape
-    t = fit_similarity(src_pts, dst_pts, flip_axis=flip_axis, source_size=(W, H))
+    # source_size follows the unified (H, W) = ndarray.shape convention (D3, 2026-07-14),
+    # matching _apply_flip / apply_similarity / warp_image_into_target_frame.
+    t = fit_similarity(src_pts, dst_pts, flip_axis=flip_axis, source_size=(H, W))
     resid = residuals(t, src_pts, dst_pts)
 
     out = paths["interim_map_dir"]; out.mkdir(parents=True, exist_ok=True)
