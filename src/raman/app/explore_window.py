@@ -1319,12 +1319,11 @@ class ExploreWindow:
         Results-mode entry — get a fully-populated `art`. The band-load and
         Explore-entry paths use the default async build for responsiveness."""
         from qtpy.QtCore import QRectF as _QRectF
-        from qtpy.QtCore import Qt as _QtEx
         import numpy as _np
         from raman.session import raman_dataset as _rds
         from raman.imaging.preprocess import preprocessor_from_config
         from raman.analysis import analysis_ingest as _ai
-        import threading as _threading_bb
+        from raman.core import qt_worker as _qw
         st = self._targeting_bridge.state or {}
         res = st.get("band_results")
         bf = st.get("bf_img"); labels = st.get("labels")
@@ -1361,8 +1360,6 @@ class ExploreWindow:
         _mcells = st.get("mosaic_cells") or []
         _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
         self._ex_show_busy("Processing Raman spectra…")
-        sig = _ExBuildSignals()
-        self._build_busy["sig"] = sig          # keep a ref so it isn't GC'd mid-run
 
         def _apply(payload):
             if _my_gen != self._build_busy["gen"]:
@@ -1458,11 +1455,6 @@ class ExploreWindow:
                 self._build_busy["pending"] = False
                 self._build_from_band_results()
 
-        try:
-            sig.done.connect(_apply, _QtEx.QueuedConnection)
-        except Exception:
-            sig.done.connect(_apply)
-
         def _compute():
             # Qt-FREE heavy half. Only pure numpy/preprocessing here — never
             # touch a widget or pyqtgraph item (runs on a worker thread when
@@ -1518,11 +1510,12 @@ class ExploreWindow:
             _apply(_compute())
             return
 
-        def _work():
-            sig.done.emit(_compute())
-
-        _threading_bb.Thread(target=_work, daemon=True,
-                             name="band-build").start()
+        # Async: heavy Qt-free compute on a worker thread; _apply runs on the MAIN thread via on_done.
+        # _compute internalizes its own exceptions (returns the Exception), so _apply's
+        # isinstance(payload, Exception) branch handles failure — no on_error needed. The generation
+        # guard in _apply drops a superseded build; run_task keeps the task alive until _apply fires
+        # (retiring the manual self._build_busy["sig"] keep-alive + the GC footgun it guarded).
+        _qw.run_task(_compute, on_done=_apply, name="band-build")
 
 
     def _on_subtract_bg(self, _checked):

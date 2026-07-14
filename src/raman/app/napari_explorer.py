@@ -618,19 +618,14 @@ def main():
     _embedding_fit = _ec.embedding_fit   # extracted -> embedding_cache (E3)
 
     # ----- Background embedding precompute ------------------------------
-    # Fit UMAP + t-SNE as soon as band data loads (ONE worker thread, sequential so
-    # the shared npz cache has a single writer) and cache them, so the Clustering
-    # sub-tabs open instantly instead of waiting for a click. A persistent signal
-    # lets any open "Computing…" sub-tab refresh when a method lands — emitted from
-    # the worker, delivered on the main thread (the worker never touches Qt).
-    from raman.analysis.embed_signals import _EmbedPrecomputeSignals   # Track B/B2.2: was a main-local QObject class
-
-    _embed_signals = _EmbedPrecomputeSignals()
+    # Fit UMAP + t-SNE as soon as band data loads (ONE task, both methods sequential so the shared npz
+    # cache has a single writer) and cache them, so the Clustering sub-tabs open instantly instead of
+    # waiting for a click. Each task reports the method name as it lands (qt_worker on_progress,
+    # delivered on the main thread — the worker never touches Qt) so any open "Computing…" sub-tab
+    # refreshes. The Clustering widget is rebuilt on every Results entry, so rather than a persistent
+    # signal (which would accumulate stale connections into deleted widgets) the transient per-task
+    # callback forwards through this dispatcher to whatever the *current* Clustering widget registered.
     _embed_precompute = {"token": None, "in_flight": False, "status": {}}
-    # The Clustering widget is rebuilt on every Results entry; rather than connect a
-    # new handler to the persistent signal each time (which would accumulate stale
-    # connections into deleted widgets), the signal is connected ONCE to a dispatcher
-    # that forwards to whatever the *current* Clustering widget registered here.
     _embed_refresh = {"cb": None}
 
     def _embed_dispatch(_method):
@@ -640,7 +635,6 @@ def main():
                 cb(_method)
             except Exception:
                 _logger.debug("embedding overlay refresh dispatch to clustering widget skipped", exc_info=True)
-    _embed_signals.done.connect(_embed_dispatch)
 
     def _precompute_embeddings(spec, ids=None):
         """Kick off (if needed) a background fit of UMAP + t-SNE for `spec`, writing
@@ -648,7 +642,8 @@ def main():
         already in flight, or when everything is already cached. Call on the main
         thread (from the band-results build)."""
         from raman.analysis import embed_precompute as _ep
-        import types as _t_emb, threading as _t_thr
+        import types as _t_emb
+        from raman.core import qt_worker as _qw
         if spec is None:
             return
         # Widen to float64 so the precompute fingerprints/fits the SAME dtype the Results serving
@@ -677,12 +672,12 @@ def main():
         for _m in todo:
             _embed_precompute["status"][_m] = "pending"
 
-        def _work(my_token=token):
-            # Guard every bookkeeping write by `my_token`: if a newer band load has
-            # since started its own precompute (different token), this stale worker
+        def _fit(task):
+            # Guard every bookkeeping write by `token`: if a newer band load has
+            # since started its own precompute (different token), this stale task
             # must NOT clobber the current run's in_flight/status — else opening a
             # sub-tab could see a bogus "ready"/not-in-flight and fall through to a
-            # BLOCKING main-thread re-fit. The stale worker still emits `done`
+            # BLOCKING main-thread re-fit. The stale task still reports each method
             # (harmless — the fingerprint mismatch makes it a no-op for consumers).
             for m in todo:
                 try:
@@ -690,19 +685,22 @@ def main():
                     _cache_save_embedding(
                         m, _embedding_params_str(m, spec.shape[0]), spec, coords,
                         _shim)
-                    if _embed_precompute.get("token") == my_token:
+                    if _embed_precompute.get("token") == token:
                         _embed_precompute["status"][m] = "ready"
                 except Exception:
-                    if _embed_precompute.get("token") == my_token:
+                    if _embed_precompute.get("token") == token:
                         _embed_precompute["status"][m] = "error"
-                try:
-                    _embed_signals.done.emit(m)
-                except Exception:
-                    _logger.debug("embedding-done signal emit skipped", exc_info=True)
-            if _embed_precompute.get("token") == my_token:
+                # Notify: method m landed. Delivered to _embed_dispatch on the MAIN thread (or inline in
+                # sync mode). report() is exception-safe, so no wrapping try is needed.
+                task.report(m)
+            if _embed_precompute.get("token") == token:
                 _embed_precompute["in_flight"] = False
 
-        _t_thr.Thread(target=_work, daemon=True, name="embed-precompute").start()
+        # No group=: overlap across successive band-loads is already governed by embed_needs_compute +
+        # in_flight (unchanged), so the concurrency is IDENTICAL to the pre-Task raw worker — run_task
+        # only adds keep-alive-by-construction. The single-writer-per-run property is preserved (one
+        # task fits both methods sequentially).
+        _qw.run_task(_fit, on_progress=_embed_dispatch, name="embed-precompute")
 
     # ----- Clustering overlay (HDBSCAN / K-means on any embedding) -------
 
