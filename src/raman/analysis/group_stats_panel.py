@@ -195,6 +195,10 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         _bgv = st.get("background_spectrum")
         _ctx_is_not_none = ctx is not None
         _sens_on = sens_chk.isChecked()
+        _grouping = grp_combo.currentText()   # snapshot: read here, not in _display (a later turn)
+        # Stale-Save guard: the previous result's Save is invalidated the moment a new run starts, so a
+        # click during the async recompute can't persist the old payload. _display re-enables it.
+        save_btn.setEnabled(False)
 
         def _compute():
             # Qt-FREE heavy half — pure numpy/stats on the snapshotted locals. seed=0 is unchanged, so
@@ -312,7 +316,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
 
             _last["payload"] = {"res": res, "res_raw": res_raw, "raw_wn": raw_wn,
                                 "wn": wn, "corr": corr, "alpha": alpha,
-                                "n_perm": n_perm, "grouping": grp_combo.currentText(),
+                                "n_perm": n_perm, "grouping": _grouping,
                                 "group_a": a_lab, "group_b": b_lab, "sens": sens}
             save_btn.setEnabled(True)   # run_btn is re-enabled by the busy convention
 
@@ -321,7 +325,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         # re-run (and suppresses its stale on_done). busy disables Run + paints the status while it runs.
         _qw.run_task(
             _compute, on_done=_display, on_error=_error, group="group-stats",
-            name="group-stats",
+            name="group-stats", owner=w,   # owner=w: a torn-down panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…"))
     run_btn.clicked.connect(_run)

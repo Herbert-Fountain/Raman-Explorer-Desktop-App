@@ -253,6 +253,16 @@ def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
     task._on_progress = on_progress
     task._busy = _coerce_busy(busy)
 
+    # Owner teardown safety: if the owner (a QObject — typically the panel/root widget) is destroyed
+    # while the task is in flight, cancel it so the queued on_done never fires on deleted widgets.
+    if owner is not None:
+        _destroyed = getattr(owner, "destroyed", None)
+        if _destroyed is not None:
+            try:
+                _destroyed.connect(lambda *_a: task.cancel())
+            except Exception:
+                _logger.debug("owner.destroyed -> task.cancel connect skipped", exc_info=True)
+
     # Group supersession: cancel the prior in-flight task in this group, then claim the slot.
     if group is not None:
         with _GROUPS_LOCK:

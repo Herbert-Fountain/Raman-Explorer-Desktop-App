@@ -56,6 +56,10 @@ def _capture(tmp_path_factory, scenario, expect):
     env = dict(os.environ)
     env.pop("QT_QPA_PLATFORM", None)
     env.pop("QT_OPENGL", None)
+    # Run the app PRODUCTION-LIKE: async background scheduling (qt_worker.run_task on real daemon
+    # threads), not conftest's RAMAN_SYNC_COMPUTE=1 inline mode. This genuinely exercises the migrated
+    # threaded paths (FL/BF load, embeddings, cellpose, Save) that the scenarios wait on via settle().
+    env.pop("RAMAN_SYNC_COMPUTE", None)
     # gui_capture is now a package module (raman.app.gui_capture); run it via -m with src/ on
     # PYTHONPATH so `import raman` resolves in the clean subprocess.
     env["PYTHONPATH"] = os.path.join(REPO, "src") + os.pathsep + env.get("PYTHONPATH", "")

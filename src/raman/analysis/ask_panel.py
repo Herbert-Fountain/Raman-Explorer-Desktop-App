@@ -163,6 +163,7 @@ class _AskPanel:
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
         run_btn.setText("Running…")
+        save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
         # Snapshot shared state on the MAIN thread; the compute runs on a worker (no Qt, no live state).
         st = _targeting_bridge.state or {}
         br = st.get("band_results")
@@ -299,6 +300,7 @@ class _AskPanel:
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-compare",
+            owner=self.root,   # a torn-down Ask panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…"))
 
@@ -342,6 +344,7 @@ class _AskPanel:
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
         run_btn.setText("Running…")
+        save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
         # Snapshot on the MAIN thread; the compute runs on a worker (no Qt, no live state).
         _spec = np.asarray(spec)
         _ids = np.asarray(ids)
@@ -473,6 +476,7 @@ class _AskPanel:
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-correlate",
+            owner=self.root,   # a torn-down Ask panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {_spec.shape[1]} wavenumbers…"))
 
@@ -518,6 +522,10 @@ class _AskPanel:
             save_btn.setEnabled(False); return
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
+        # The Run button is SHARED with Compare/Correlate under the same group="ask"; set/restore its
+        # label here too so superseding an in-flight sibling can't leave it stuck reading "Running…".
+        run_btn.setText("Running…")
+        save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
         # Pooled region means are cheap (main thread); only the per-wavenumber paired permutation test
         # (the freeze) runs on the worker. All its inputs (deltas) are already snapshotted above.
         nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
@@ -527,9 +535,11 @@ class _AskPanel:
                                                 alpha=alpha, seed=0)
 
         def _err(_e):
-            status.setText(f"Error: {_e}")   # busy re-enables Run on this terminal callback
+            run_btn.setText("Run")           # busy re-enables Run; restore its label
+            status.setText(f"Error: {_e}")
 
         def _disp(res):
+            run_btn.setText("Run")
             mean_plot.clear()
             if nm.size:
                 mean_plot.plot(wn, nm, pen=pg.mkPen((200, 30, 200), width=2),
@@ -561,6 +571,7 @@ class _AskPanel:
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt",
+            owner=self.root,   # a torn-down Ask panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {wn.size} wavenumbers…"))
 
