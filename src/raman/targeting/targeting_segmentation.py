@@ -467,8 +467,7 @@ class SegmentationMixin:
 
     def _on_segment_nuclei(self):
         from raman.imaging import nucleus_seg as _nuc
-        from qtpy.QtCore import Qt
-        import threading
+        from raman.core import qt_worker as _qw
         bf = self._state.get("bf_img")
         if bf is None:
             self._log("Load a Bright Field image first.", color="orange")
@@ -506,9 +505,6 @@ class SegmentationMixin:
         dlg.setValue(0)
         from raman.app import napari_explorer as _ne_cap
         _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
-
-        sig = self._NucSegSignals()
-        self._state["_nuc_seg_sig"] = sig     # keep a ref so it isn't GC'd
 
         def _on_prog(frac):
             dlg.setValue(max(0, min(100, int(frac * 100))))
@@ -566,28 +562,18 @@ class SegmentationMixin:
                 self._log(f"✓ Nucleus segmentation done — {_frac_nuc:.1f}% of the "
                      f"Bright Field is nuclear.")
 
-        try:
-            sig.progress.connect(_on_prog, Qt.QueuedConnection)
-            sig.done.connect(_on_done, Qt.QueuedConnection)
-        except Exception:
-            sig.progress.connect(_on_prog)
-            sig.done.connect(_on_done)
-
-        def _work():
-            try:
-                if need_download:
-                    _nuc.download_checkpoint(ckpt)
-                prob = _nuc.segment_nuclei_prob(
-                    bf, ckpt,
-                    progress=lambda f: sig.progress.emit(float(f)))
-                r = prob
-            except Exception as e:
-                r = e
-            sig.done.emit(r)
+        def _work(task):
+            if need_download:
+                _nuc.download_checkpoint(ckpt)
+            return _nuc.segment_nuclei_prob(
+                bf, ckpt, progress=lambda f: task.report(float(f)))
 
         dlg.show()
-        threading.Thread(target=_work, daemon=True,
-                         name="nucleus-seg").start()
+        # Off-thread segmentation: on_progress drives the determinate dialog, on_done applies on the
+        # main thread. A raise routes to on_done (no on_error given), which already handles
+        # isinstance(res, Exception) — the same result as the old catch-and-emit. run_task keeps the
+        # task alive until on_done fires (retiring the manual _nuc_seg_sig keep-alive).
+        _qw.run_task(_work, on_done=_on_done, on_progress=_on_prog, name="nucleus-seg")
 
     def _render_cell_fills(self, measured, target, present):
         """Fill each cell's stored outline polygon by coverage status, as one
