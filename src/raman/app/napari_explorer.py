@@ -945,9 +945,8 @@ def main():
     # E13 stage C: the Explore mode central widget is now the ExploreWindow controller class
     # (src/explore_window.py). Only 8 symtable-verified main()-captures are injected; the 86 nested
     # closures stay INSIDE open() as a verbatim body (a capture-binding preamble rebinds the 8 to locals),
-    # so the moved code is byte-identical apart from that preamble (the band-build's former _ExBuildSignals
-    # QObject was later retired for qt_worker.run_task). The
-    # instance owns the _explore_windows singleton (nothing else in main() referenced it).
+    # so the moved code is byte-identical apart from that preamble. The instance owns the
+    # _explore_windows singleton (nothing else in main() referenced it).
     from raman.app import explore_window as _ew
     _explore_window_obj = _ew.ExploreWindow(
         cfg=cfg, viewer=viewer, cluster_palette=_cluster_palette, explore_ops=_explore_ops,
