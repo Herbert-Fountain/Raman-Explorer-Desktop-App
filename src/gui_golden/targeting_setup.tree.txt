@@ -2,13 +2,13 @@ _DropWidget [1709x986]
   QSplitter [1709x986]
     QScrollArea [390x986]
       QWidget#qt_scrollarea_viewport [376x984]
-        QWidget [376x3686]
+        QWidget [376x3639]
           QGroupBox [356x141]
             QPushButton [334x26]  = {'text': 'Load Raman scan file…'}
             QLabel [334x20]  = {'text': "<span style='color:#00b400'>■</span> measured&nbsp;&nbsp;<span style='color:#e02828'>■</span> remaining&nbsp;&nbsp;<span…"}
             QLabel [334x20]  = {'text': '(no scan loaded)'}
             QPushButton [334x28]  = {'text': 'Export remaining targets…'}
-          QGroupBox [356x877]
+          QGroupBox [356x830]
             QWidget [334x24]
               QLabel [158x24]  = {'text': 'Band ± tol:'}
               QDoubleSpinBox [170x24]  = {'value': 2.0}
@@ -18,33 +18,35 @@ _DropWidget [1709x986]
             QCheckBox [334x20]  = {'text': 'Show bands on image', 'checked': False}
             QCheckBox [334x20]  = {'text': 'Highlight band (click a region)', 'checked': False}
             QLabel [334x20]  = {'text': 'Bands (set-Z · #cells · status):'}
-            QListWidget [334x606]
-              QWidget#qt_scrollarea_viewport [332x604]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
-                QWidget#bandrow [326x30]
+            QListWidget [334x486]
+              QWidget#qt_scrollarea_viewport [332x484]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
+                QWidget#bandrow [326x20]
               QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
                 QScrollBar [100x15]
               QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
                 QScrollBar [15x30]
-            QPushButton [334x26]  = {'text': 'Export all remaining bands'}
+            QGroupBox [334x99]
+              QLabel [312x32]  = {'text': 'Focal bands computed — click a band in the list to select it for export.'}
+              QPushButton [312x32]  = {'text': 'Export WITec coordinates'}
             QPushButton [334x26]  = {'text': 'Load band result…'}
           QGroupBox [356x1228]
             QLabel [334x20]  = {'text': '✓ pixels placed — 40 complete landmark(s)'}
@@ -457,7 +459,7 @@ _DropWidget [1709x986]
       QWidget [917x984]
     QScrollArea [390x986]
       QWidget#qt_scrollarea_viewport [376x984]
-        QWidget [376x2414]
+        QWidget [376x2262]
           QGroupBox [356x81]
             QPushButton [334x26]  = {'text': 'Open file…'}
             QLabel [334x20]  = {'text': 'HDF7_2D_26_Brightfield.tif'}
@@ -533,9 +535,6 @@ _DropWidget [1709x986]
               QComboBox [124x26]  = {'current': 'local (patchy)', 'items': ['local (patchy)', 'smooth (poly)']}
                 QFrame [100x30] (hidden)
             QLabel [334x20]  = {'text': '✓ readouts computed (6422 cells)'}
-          QGroupBox [356x142]
-            QLabel [334x77]  = {'text': 'Scope: all gated cells\nGate: gated (no target/exclude group)\nCells: 5284 in scope → 7 outside hull → 5277 exported\nPoint…'}
-            QPushButton [334x30]  = {'text': 'Export WITec coordinates'}
           QLabel [356x20]  = {'text': 'Status / log:'}
           QPlainTextEdit [356x192]
             QWidget#qt_scrollarea_viewport [354x190]

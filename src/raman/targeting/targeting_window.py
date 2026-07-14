@@ -589,23 +589,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
 
         self._build_fl_channels_panel(_state, grp1, left_layout)
-        # ---- Export WITec coordinates + live preview ------------------------
-        # The single export surface (replaces the old "Run pipeline"): the
-        # preview renders the SAME TargetPlan the export writes, so what you see
-        # is what gets measured. Populated by _refresh_export_preview().
-        _exp_grp = QGroupBox("Export WITec coordinates")
-        _exp_v = QVBoxLayout(_exp_grp)
-        export_preview_lbl = QLabel("")
-        export_preview_lbl.setWordWrap(True)
-        export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
-        _exp_v.addWidget(export_preview_lbl)
-        btn_export = QPushButton("Export WITec coordinates")
-        btn_export.setStyleSheet("font-weight: bold; padding: 6px;")
-        _exp_v.addWidget(btn_export)
-        left_layout.addWidget(_exp_grp)
-        self._export_btn = btn_export
-        self._export_preview_lbl = export_preview_lbl
-
+        # (The single "Export WITec coordinates" button + live preview lives in
+        # the RIGHT panel, under the focal-band listing — see below.)
         lbl_status_hdr = QLabel("Status / log:")
         left_layout.addWidget(lbl_status_hdr)
 
@@ -673,12 +658,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         browse_btn.clicked.connect(self._on_browse_csv)
 
-        # ---- Export WITec coordinates --------------------------------------
-        btn_export.clicked.connect(self._on_export_coords)
-        # Also refresh the preview when the output CSV path changes.
+        # Export button + preview live under the focal-band list (built earlier);
+        # now that _out_csv_edit exists, refresh the preview when its path changes.
         self._out_csv_edit.textChanged.connect(
             lambda _=None: self._refresh_export_preview())
-        self._refresh_export_preview()   # initial render (shows "not calibrated")
+        self._refresh_export_preview()
 
         # (The standalone "Load existing point list CSV" button + its overlay helper were removed as dead
         # code — 2026-07-10. Session-load deliberately does NOT re-draw a saved point-list overlay; see
@@ -704,10 +688,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         blank_spin.valueChanged.connect(lambda _=None: self._update_blank_count_label())
         self._update_blank_count_label()
 
-        # Both export buttons (this Targeting one and the Explore FL-gate one,
-        # which reaches this via the bridge) go through the SAME guarded export,
-        # so confirm-on-hull-drop + the RMS/empty blocks apply to both.
-        _targeting_shared["export_targets"] = self._export_with_confirm
+        # Both export buttons go through the SAME guarded export (confirm-on-hull-
+        # drop + RMS/empty blocks). The Explore FL-gate button forces the WHOLE
+        # gated population — it has no band list, so it must not inherit the
+        # Targeting band-selection block; the Targeting button stays scope-aware.
+        _targeting_shared["export_targets"] = self._export_targets_bridge
         _targeting_shared["refresh_export_preview"] = self._refresh_export_preview
 
         # ---- Collection coverage (right panel) -----------------------------
@@ -1606,8 +1591,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_fb_l.addWidget(chk_show_bands)
         chk_band_click = QCheckBox("Highlight band (click a region)")
         chk_band_click.setToolTip("When on, click a band region on the image (or a "
-                                  "row below) to highlight that band. Export via a "
-                                  "band's Export button.")
+                                  "row below) to select that band, then use the "
+                                  "'Export WITec coordinates' button below.")
         grp_fb_l.addWidget(chk_band_click)
 
         chk_band_click.toggled.connect(self._toggle_band_click)
@@ -1615,8 +1600,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         band_list = _QLW()
         self._band_list = band_list   # Phase-B: read by _refresh_band_list method
         band_list.setToolTip(
-            "Click a band to highlight it on the image; use its Export button to "
-            "export that band (and open the file location).")
+            "Click a band to SELECT it, then use the 'Export WITec coordinates' "
+            "button below to export that band.")
         # No scroll-inside-a-scroll: the right panel already scrolls. Turn OFF this
         # list's own scrollbars; _refresh_band_list sizes it to fit all rows so the
         # outer panel is what scrolls.
@@ -1631,8 +1616,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_fb_l.addWidget(band_list)
 
         band_list.itemClicked.connect(self._on_band_row_clicked)
-        btn_export_remaining_bands = QPushButton("Export all remaining bands")
-        grp_fb_l.addWidget(btn_export_remaining_bands)
+        # ---- Export WITec coordinates: the single export surface ------------
+        # Exports the SELECTED focal band (or all gated cells when no bands are
+        # computed). The preview renders the SAME TargetPlan the export writes,
+        # so what you see is what gets measured. Populated by
+        # _refresh_export_preview(); updates when you pick a band / gate / blank.
+        _exp_grp = QGroupBox("Export WITec coordinates")
+        _exp_v = QVBoxLayout(_exp_grp)
+        export_preview_lbl = QLabel("")
+        export_preview_lbl.setWordWrap(True)
+        export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
+        _exp_v.addWidget(export_preview_lbl)
+        btn_export = QPushButton("Export WITec coordinates")
+        btn_export.setStyleSheet("font-weight: bold; padding: 6px;")
+        _exp_v.addWidget(btn_export)
+        grp_fb_l.addWidget(_exp_grp)
+        self._export_btn = btn_export
+        self._export_preview_lbl = export_preview_lbl
         cov_layout.insertWidget(cov_layout.count() - 1, grp_fb)
 
         btn_compute_bands.clicked.connect(self._on_compute_bands)
@@ -1641,7 +1641,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         band_tol_spin.valueChanged.connect(self._on_tol_changed)
 
-        btn_export_remaining_bands.clicked.connect(self._on_export_remaining)
+        btn_export.clicked.connect(self._on_export_coords)
+        # NOTE: _out_csv_edit doesn't exist yet here (this section is built before
+        # the mosaic-segmentation section that creates it) — its textChanged is
+        # wired later in open(), once it exists.
+        self._refresh_export_preview()   # initial render
 
         btn_load_band_result = QPushButton("Load band result…")
         btn_load_band_result.setToolTip(

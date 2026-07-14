@@ -631,19 +631,65 @@ class AcquisitionMixin:
                     parts.append(f"{grp.get('name')} (exclude)")
         return ", ".join(parts) if parts else "gated (no target/exclude group)"
 
-    def _preview_plan(self):
-        """Plan the export for the CURRENT gates WITHOUT writing or side effects
-        (probe: no blanks built), for the Targeting-Setup export preview.
-        Returns a dict {calibrated, summary, rms_um, rms_ok, blanks_placed,
-        scope, gate_desc, max_rms}; calibrated=False (summary=None) when the fit
-        isn't ready (<3 landmarks / no BF / fit failure)."""
+    def _preview_plan(self, force_whole=False):
+        """Plan the export for the CURRENT scope WITHOUT writing or side effects
+        (probe: no blanks built), for the export preview. Scope is the SELECTED
+        focal band when one is chosen (its cells are already gated + hull-clipped
+        by the band plan), else ALL gated cells. Returns a dict with calibrated /
+        summary / plan / rms_um / rms_ok / blanks_placed / scope / gate_desc /
+        max_rms / needs_band / band_idx. ``needs_band`` is True when bands are
+        computed but none is selected (the operator must pick one).
+
+        ``force_whole=True`` ignores the band plan entirely and always plans the
+        whole gated population — used by the Explore FL-gate export button, which
+        has no band list and so must not inherit the band-selection block."""
         import numpy as _np
+        from raman.targeting.targeting import TargetPoint as _TPp
+        from raman.targeting.targeting_export import plan_gated_targets as _pgt
         tcfg = self._cfg.get("targeting", {})
         max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
-        out = dict(calibrated=False, summary=None, rms_um=None, rms_ok=True,
-                   blanks_placed=len(self._state.get("blank_px") or []),
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        bp = self._state.get("band_plan")
+        sel = self._state.get("selected_band")
+        out = dict(calibrated=False, summary=None, plan=None, rms_um=None,
+                   rms_ok=True, blanks_placed=len(self._state.get("blank_px") or []),
                    scope="all gated cells", gate_desc=self._gate_desc_text(),
-                   max_rms=max_rms)
+                   max_rms=max_rms, needs_band=False, band_idx=None)
+
+        def _dummy_blanks(n):    # right COUNT, no _state side effect (positions unused)
+            return [_TPp(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0,
+                         kind="blank", source_label=0) for i in range(int(n))]
+
+        # Bands computed but none selected -> the operator must pick a band.
+        if not force_whole and bp is not None and sel is None:
+            out["needs_band"] = True
+            out["scope"] = "focal bands computed — select one"
+            return out
+        # ---- BAND scope: the selected band's (already gated + clipped) cells -- #
+        if not force_whole and bp is not None and sel is not None:
+            by_id = {int(c.get("id")): c for c in bp["cells"]}
+            band_cells = [by_id[cid] for cid in bp["band_cells"].get(int(sel), [])
+                          if cid in by_id]
+            # Empty band (e.g. a cell-less gap region selected on the image):
+            # report it as an empty band, not "all cells excluded".
+            if not band_cells:
+                out["needs_band"] = True
+                out["scope"] = f"band #{int(sel):02d} has no cells"
+                out["_empty_band"] = int(sel)
+                return out
+            n_bk = len(self._live_band_blanks(bp).get(int(sel), []))
+            # No re-gate / re-clip (the band plan already did both); plan with the
+            # band plan's own transform — what _export_one_band writes with.
+            plan = _pgt(band_cells, None, {}, bp["transform"],
+                        npts=int(self._pts_per_cell_spin.value()), tile_um=0.0,
+                        blanks=_dummy_blanks(n_bk), fac=fac,
+                        sampler=self._cached_sample_points)
+            _setz = {b.index: b.set_z_um for b in bp["plan"].bands}.get(int(sel), 0.0)
+            out.update(calibrated=True, summary=plan.summary, plan=plan,
+                       blanks_placed=n_bk, band_idx=int(sel),
+                       scope=f"band #{int(sel):02d}  (set-Z {_setz:+.1f} µm)")
+            return out
+        # ---- WHOLE-POPULATION scope: all gated cells ----------------------- #
         cells_all = self._state.get("mosaic_cells") or []
         bf = self._state.get("bf_img")
         stage_pairs = self._read_stage_pairs()
@@ -658,56 +704,80 @@ class AcquisitionMixin:
                        source_size=bf.shape, auto_flip=True)
         except Exception:
             return out
-        # Probe WITHOUT calling _build_blank_targets (which mutates _state), but
-        # DO feed the planner the right NUMBER of (dummy) blank points, so the
-        # summary's n_total_spectra reflects the true written count — including
-        # per-group blank duplication (combine=False) and any focal tiling. The
-        # dummy positions are never written; only the counts are read.
-        from raman.targeting.targeting import TargetPoint as _TPp
-        n_bk = len(self._state.get("blank_px") or [])
-        dummy_blanks = [_TPp(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0,
-                             kind="blank", source_label=0) for i in range(n_bk)]
-        plan = self._plan_targets(cal.transform, dummy_blanks)
+        plan = self._plan_targets(cal.transform,
+                                  _dummy_blanks(len(self._state.get("blank_px") or [])))
         rms = float(cal.rms_residual_um)
-        out.update(calibrated=True, summary=plan.summary, rms_um=rms,
+        out.update(calibrated=True, summary=plan.summary, plan=plan, rms_um=rms,
                    rms_ok=(rms <= max_rms))
         return out
 
+    def _export_block(self, prev):
+        """The reason the export is blocked (a string) or None — the pure
+        calibration/RMS/empty checks plus the band-selection gate."""
+        from raman.targeting import targeting_export as _tex
+        _eb = prev.get("_empty_band")
+        if _eb is not None:
+            return f"Band #{_eb:02d} has no cells — select a band that has cells."
+        if prev.get("needs_band"):
+            return "Select a focal band in the list to export."
+        return _tex.export_block_reason(prev["summary"], calibrated=prev["calibrated"],
+                                        rms_ok=prev["rms_ok"])
+
     def _refresh_export_preview(self):
-        """Re-render the Targeting-Setup export preview + enable/disable the
-        export button, from the SAME plan the export would write."""
+        """Re-render the export preview + enable/disable the export button, from
+        the SAME plan the export would write."""
         from raman.targeting import targeting_export as _tex
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:
             return
         prev = self._preview_plan()
-        lbl.setText("\n".join(_tex.format_plan_preview(
-            prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
-            rms_max=prev["max_rms"], scope=prev["scope"],
-            gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"])))
-        reason = _tex.export_block_reason(prev["summary"],
-                                          calibrated=prev["calibrated"],
-                                          rms_ok=prev["rms_ok"])
+        _eb = prev.get("_empty_band")
+        if _eb is not None:
+            lbl.setText(f"Band #{_eb:02d} has no cells — click a band that has cells.")
+        elif prev.get("needs_band"):
+            lbl.setText("Focal bands computed — click a band in the list to "
+                        "select it for export.")
+        else:
+            lbl.setText("\n".join(_tex.format_plan_preview(
+                prev["summary"], calibrated=prev["calibrated"], rms_um=prev["rms_um"],
+                rms_max=prev["max_rms"], scope=prev["scope"],
+                gate_desc=prev["gate_desc"], blanks_placed=prev["blanks_placed"],
+                pre_clipped=(prev.get("band_idx") is not None))))
+        reason = self._export_block(prev)
         btn = getattr(self, "_export_btn", None)
         if btn is not None:
             btn.setEnabled(reason is None)
             btn.setToolTip(reason or "Write the WITec point list + provenance manifest")
 
-    def _export_with_confirm(self):
+    def _export_with_confirm(self, force_whole=False):
         """The ONE guarded export both the Targeting 'Export WITec coordinates'
-        button AND the Explore FL-gate export button go through, so NEITHER can
-        silently drop out-of-hull cells: block (bad/absent calibration, nothing
-        to export) -> confirm-on-surprise (cells dropped outside the hull) ->
-        write CSV + manifest. Returns a human-readable summary string ('ERROR:…'
-        on a block; 'Cancelled…' if the operator declines the hull-drop)."""
+        button AND the Explore FL-gate export button go through. Scope-aware: a
+        SELECTED focal band exports that band (already in-hull, no confirm); else
+        all gated cells with block (bad/absent calibration, nothing to export) +
+        confirm-on-surprise (cells dropped outside the hull). Returns a summary
+        string ('ERROR:…' on a block; 'Cancelled…' if the hull-drop is declined).
+
+        ``force_whole=True`` (the Explore FL-gate button, via the bridge) always
+        exports the whole gated population — it has no band list, so it must not
+        inherit the Targeting band-selection block."""
         from qtpy.QtWidgets import QMessageBox
+        import os as _osm
         from raman.targeting import targeting_export as _tex
-        prev = self._preview_plan()
-        reason = _tex.export_block_reason(prev["summary"],
-                                          calibrated=prev["calibrated"],
-                                          rms_ok=prev["rms_ok"])
+        prev = self._preview_plan(force_whole=force_whole)
+        reason = self._export_block(prev)
         if reason:
             return f"ERROR: {reason}"
+        if prev.get("band_idx") is not None:
+            # Band cells come from the band plan (already gated + hull-clipped),
+            # so no confirm-on-hull-drop is possible; write the band + a manifest.
+            msg = self._export_one_band(prev["band_idx"])
+            if "wrote" in str(msg) and self._state.get("point_list_path"):
+                _base = _osm.path.splitext(self._state["point_list_path"])[0]
+                self._write_export_manifest(
+                    prev["plan"], _base,
+                    [_osm.path.basename(self._state["point_list_path"])], prev["scope"])
+            self._refresh_band_list(); self._refresh_band_overlay()
+            return msg
         if _tex.export_needs_confirm(prev["summary"]):
             s = prev["summary"]
             ans = QMessageBox.question(
@@ -720,6 +790,13 @@ class AcquisitionMixin:
             if ans != QMessageBox.Yes:
                 return "Cancelled — cells outside the landmark hull were not exported."
         return self._export_gated_targets()
+
+    def _export_targets_bridge(self):
+        """The Explore FL-gate export entry (registered as the bridge's
+        ``export_targets`` callback): always the WHOLE gated population. A named
+        bound method (not a lambda) so the shared callback keeps ``__self__`` —
+        the GUI-golden harness reaches the window instance through it."""
+        return self._export_with_confirm(force_whole=True)
 
     def _on_export_coords(self):
         """The Targeting-Setup 'Export WITec coordinates' button: run the guarded
@@ -845,7 +922,12 @@ class AcquisitionMixin:
         rows = []      # (name, x_px, y_px, source_label)
         for cid in cids:
             c = by_id.get(cid)
-            if c is None:
+            # Skip cells excluded AFTER Compute Bands (band_cells is a compute-time
+            # snapshot): the exclude handler flips c['excluded'] on the live dict,
+            # so honor it here — otherwise the laser would visit an excluded cell
+            # and the written file would disagree with the preview (which filters
+            # excluded via plan_gated_targets). Mirrors targeting_export.py's clip.
+            if c is None or c.get("excluded"):
                 continue
             grp = cell_group.get(cid)
             prefix = (grp + "_") if grp else ""
@@ -935,26 +1017,6 @@ class AcquisitionMixin:
         self._band_overlay_item.setVisible(True)
         self._update_band_sel_edge()
 
-    def _refresh_band_list_soon(self):
-        # Rebuild on the NEXT event-loop turn. Used from row / Export-button
-        # click handlers because _refresh_band_list clears the list — which
-        # destroys the very row widget (and button) being clicked; doing that
-        # synchronously inside the click is a use-after-free.
-        from qtpy.QtCore import QTimer as _QTz
-        _QTz.singleShot(0, self._refresh_band_list)
-
-    def _export_band_from_button(self, band_idx):
-        """Per-row Export button: highlight + export this band and open its
-        folder. The list rebuild is DEFERRED so the clicked button isn't
-        destroyed mid-click."""
-        self._state["selected_band"] = int(band_idx)
-        _msg = self._export_one_band(band_idx)
-        self._state.analysis.invalidate(fill_only=True)   # re-tint (exported status changed)
-        self._refresh_band_overlay()
-        self._log("[bands] " + _msg)
-        _reveal_folder(self._state.get("point_list_path"))
-        self._refresh_band_list_soon()
-
     def _refresh_band_list(self):
         from qtpy.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
         from qtpy.QtWidgets import QListWidgetItem as _QLWI
@@ -984,9 +1046,9 @@ class AcquisitionMixin:
                 else:
                     _mk = "remaining"; _col = "#444"
                 _is_sel = (_sel is not None and int(_b.index) == int(_sel))
-                # Each row is [label | Export button]. Clicking the row only
-                # HIGHLIGHTS the band (see _on_band_row_clicked); the button is
-                # the only thing that exports.
+                # Each row is just a label. Clicking the row SELECTS the band
+                # (see _on_band_row_clicked); the single "Export WITec
+                # coordinates" button below the list exports the selected band.
                 _row = QWidget()
                 _row.setObjectName("bandrow")
                 if _is_sel:                       # highlight the selected band
@@ -998,14 +1060,6 @@ class AcquisitionMixin:
                               f"{_nc} cells  —  {_mk}")
                 _lbl.setStyleSheet(f"color: {_col};")
                 _rl.addWidget(_lbl, 1)
-                _btn = QPushButton("Export")
-                _btn.setMaximumWidth(64)
-                _btn.setToolTip("Export this band's cells as a WITec point "
-                                "list and open the file location.")
-                _btn.clicked.connect(
-                    lambda _=False, _bi=int(_b.index):
-                    self._export_band_from_button(_bi))
-                _rl.addWidget(_btn)
                 _item = _QLWI()
                 self._band_list.addItem(_item)
                 # Width 0 (not the row's full sizeHint width): the list has its
@@ -1336,23 +1390,6 @@ class AcquisitionMixin:
             return
         self._log(f"✓ Exported {kept} remaining points → {_os.path.basename(path)}")
 
-    def _on_export_remaining(self):
-        bp = self._state.get("band_plan")
-        if bp is None:
-            self._log("[bands] compute bands first.")
-            return
-        done = self._state.get("bands_collected") or set()
-        exp = self._state.get("bands_exported") or set()
-        todo = [b.index for b in bp["plan"].bands
-                if b.index not in done and b.index not in exp]
-        for _bi in todo:
-            self._log("[bands] " + self._export_one_band(_bi))
-        self._state.analysis.invalidate(fill_only=True)   # exported-status changed → re-tint fill only
-        self._refresh_band_list()
-        self._refresh_band_overlay()
-        self._log(f"[bands] exported {len(todo)} remaining band(s).")
-        _reveal_folder(self._state.get("point_list_path"))
-
     def _apply_band_row_highlight(self):
         """Reflect selected_band in the row backgrounds — synchronous, touching
         only the existing row widgets (no list rebuild), so the highlight is
@@ -1394,6 +1431,10 @@ class AcquisitionMixin:
             self._refresh_band_overlay()
             if self._chk_preview_pts.isChecked():   # re-scope preview to new bands
                 self._update_sample_preview()
+            # The export scope just changed (a band plan now exists, or was
+            # cleared): re-render the export preview + button so it reflects
+            # "select a band" instead of a stale whole-population plan.
+            self._refresh_export_preview()
         finally:
             self._hide_loading()
 
@@ -1502,10 +1543,14 @@ class AcquisitionMixin:
         self._state["selected_band"] = int(band_idx)
         self._apply_band_row_highlight()           # instant list highlight, no rebuild
         self._update_band_sel_edge()               # cheap edge redraw (~1 ms)
+        try:                                       # scope changed -> refresh export preview
+            self._refresh_export_preview()
+        except Exception:
+            _logger.debug("export preview refresh skipped", exc_info=True)
 
     def _handle_band_click(self, x_px, y_px):
-        # Clicking a band region on the BF HIGHLIGHTS that band (same as a list
-        # row click); export is the list's per-row Export button.
+        # Clicking a band region on the BF SELECTS that band (same as a list
+        # row click); the single "Export WITec coordinates" button exports it.
         bi = self._band_index_at_pixel(x_px, y_px)
         if bi is None:
             self._log("[bands] no band here (compute bands; click inside the hull).")
@@ -1581,7 +1626,7 @@ class AcquisitionMixin:
         return t
 
     def _on_band_row_clicked(self, _item=None):
-        # Row click HIGHLIGHTS only; export is the per-row Export button.
+        # Row click SELECTS the band; the "Export WITec coordinates" button exports it.
         _bp = self._state.get("band_plan")
         if _bp is None:
             return

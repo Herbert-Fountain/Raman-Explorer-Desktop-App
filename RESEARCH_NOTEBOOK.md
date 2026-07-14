@@ -13,6 +13,56 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — One scope-aware export button drives the focal-band export (Stage 2 follow-up)
+
+**Motivation.** Operator request: the focal-band listing had a per-band "Export" button on every row plus an
+"Export all remaining bands" button, separate from the whole-population "Export WITec coordinates" button.
+Collapse to ONE export button — select a focal band in the listing, and the single button (moved to sit
+directly under the listing) finalizes the export of that band.
+
+**What.** (1) Moved the "Export WITec coordinates" button + live preview from the left panel to the right
+panel, under the focal-band list. (2) The button is **scope-aware**: a **selected focal band** → export that
+band (via the existing `_export_one_band`, unchanged — same cells, sampling, gate-group name prefix, per-band
+blanks, and band-specific filename); **no band plan** → all gated cells (whole-population, as before); a band
+plan present but **no band selected** → the export is **blocked** ("select a focal band"). (3) Removed the
+per-band "Export" buttons, the "Export all remaining bands" button, and the now-dead
+`_export_band_from_button` / `_on_export_remaining` methods (+ their tests). (4) The preview follows the
+scope — selecting a band re-renders it to "Scope: band #N (set-Z …)" with that band's cell/point/blank
+counts, computed from the SAME planner so **preview == the written file**; the band export now also writes the
+provenance-manifest sidecar.
+
+**Methodological note — behavior-preserving for the DATA.** The band export writer `_export_one_band` is
+untouched, so the point list written for a band is byte-for-byte what it was (same cells, sampling,
+gate-group naming, per-band blanks, filename). Only the *trigger* (one selected-band-driven button instead of
+per-row buttons) and the added preview + manifest are new. The whole-population path is unchanged. When a band
+plan exists, the whole-population "all gated cells" export is intentionally not offered (per the operator's
+choice — bands are the per-Z acquisition unit).
+
+**Verified.** Unit tests for the three scopes: block-when-no-band, band-scope preview, and — the key
+two-path check — **preview total == the written band file's line count** (the preview counts via
+`plan_gated_targets(band_cells, sampler=cached)` while the export is `_export_one_band` (uncached); both call
+the same deterministic `_sample_points_for_cell`, so they agree). A headless smoke test on the real session
+confirmed: one export button, the per-band + export-all buttons gone, export blocked until a band is
+selected, then selecting band #00 → preview "band #00 (set-Z +2.5 µm) … 98 cells → 98 exported … 441 total"
+and export wrote `pts_band_00_z+2.5.csv` + a band-scoped manifest. This also caught a real **build-order bug**
+(the export group is built in `_build_focal_z_banding`, which runs before `_out_csv_edit` exists — its
+`textChanged` is now wired later in `open()`). A 3-lens adversarial review (11 findings + 1 uncertain, each
+verified) surfaced one **real correctness defect** now fixed with a test: `_export_one_band` wrote the frozen
+compute-time `band_cells` **without** an excluded-cell check, so a cell excluded *after* Compute Bands showed
+as dropped in the preview (which filters excluded) but still landed in the CSV — the laser would visit an
+excluded cell and preview ≠ file. It now skips `c['excluded']`, mirroring the planner's clip. Also fixed: the
+export preview + button now refresh after Compute Bands (were stale-enabled); the Explore FL-gate export
+forces the whole gated population (a named `_export_targets_bridge`, so it does NOT inherit the band-selection
+block); a selected cell-less band now blocks with "band #N has no cells" instead of "all cells excluded"; the
+band preview shows a plain "Cells in this band: N" (no misleading "0 outside hull"); and the orphaned
+`_refresh_band_list_soon` + stale per-band-button comments were removed. Known deferred (low, noted): the band
+manifest's per-group `groups` breakdown is empty (the `gates` config is still recorded), no overwrite cue on
+re-exporting an already-exported band, and there is no UI to clear the band plan / deselect (whole-population
+export is only reachable before bands are computed — per the operator's "selected band only" choice). Full
+fast suite green; GUI goldens re-blessed.
+
+---
+
 ## 2026-07-14 — Export-preview perf: route per-cell sampling through the memoized cache (Stage 2 follow-up)
 
 **Motivation.** The Stage-2 live export preview recomputes the whole plan on every landmark-field, gate,

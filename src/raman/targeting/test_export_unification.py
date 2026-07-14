@@ -235,6 +235,107 @@ def test_written_row_count_matches_the_plan_summary(tmp_path):
         plan.summary.n_total_spectra == 2      # 2 in-hull cells, npts=1
 
 
+# --- band-scope export: the single button follows the selected focal band ---- #
+
+class _Band:
+    def __init__(self, index, set_z):
+        self.index = index
+        self.set_z_um = set_z
+
+
+class _Plan:
+    def __init__(self, bands):
+        self.bands = bands
+
+
+def _with_band_plan(win, band_cells_ids):
+    from raman.imaging.registration import Similarity
+    cells = win._state["mosaic_cells"]
+    bp = {"cells": cells, "band_cells": {0: list(band_cells_ids)},
+          "cell_group": {}, "transform": Similarity(a=complex(2, 0), b=complex(1000, 2000)),
+          "plan": _Plan([_Band(0, 2.5)])}
+    win._state["band_plan"] = bp
+    win._live_band_blanks = lambda _bp: {0: []}     # no band blanks in this test
+    return bp
+
+
+def test_bands_computed_but_none_selected_blocks_export(tmp_path):
+    win = _StubWindow(_state(), os.path.join(str(tmp_path), "p.csv"))
+    _with_band_plan(win, [1, 2])
+    win._state["selected_band"] = None
+    prev = win._preview_plan()
+    assert prev["needs_band"] is True
+    assert "focal band" in win._export_block(prev).lower()
+
+
+def test_preview_scope_follows_the_selected_band(tmp_path):
+    win = _StubWindow(_state(), os.path.join(str(tmp_path), "p.csv"), npts=1)
+    _with_band_plan(win, [1, 2])            # band 0 has cells 1 & 2
+    win._state["selected_band"] = 0
+    prev = win._preview_plan()
+    assert prev["band_idx"] == 0
+    assert "band #00" in prev["scope"]
+    assert win._export_block(prev) is None                 # exportable
+    assert prev["summary"].n_cells_exported == 2           # just the band's cells
+
+
+def test_band_preview_total_equals_the_written_band_file(tmp_path):
+    # The band preview counts via plan_gated_targets(band_cells, sampler=cached),
+    # while the export is the separate _export_one_band (uncached). They must
+    # agree on the count, or preview != file (both call the same deterministic
+    # _sample_points_for_cell).
+    out = os.path.join(str(tmp_path), "p.csv")
+    win = _StubWindow(_state(), out, npts=1)
+    _with_band_plan(win, [1, 2])
+    win._state["selected_band"] = 0
+    total = win._preview_plan()["summary"].n_total_spectra
+    msg = win._export_one_band(0)
+    assert "wrote" in msg, msg
+    band_csv = win._state["point_list_path"]
+    n_lines = sum(1 for ln in open(band_csv, encoding="latin-1") if ln.strip())
+    assert n_lines == total, f"band file has {n_lines} lines, preview said {total}"
+
+
+def test_band_export_and_preview_both_drop_a_post_compute_excluded_cell(tmp_path):
+    # A cell excluded AFTER Compute Bands must be dropped by BOTH the preview
+    # (plan_gated_targets filters excluded) and the writer _export_one_band —
+    # otherwise the laser visits an excluded cell and preview != file. (Review #3.)
+    win = _StubWindow(_state(), os.path.join(str(tmp_path), "p.csv"), npts=1)
+    _with_band_plan(win, [1, 2])
+    win._state["selected_band"] = 0
+    for c in win._state["mosaic_cells"]:
+        if c["id"] == 1:
+            c["excluded"] = True                # exclude after "compute"
+    prev = win._preview_plan()
+    assert prev["summary"].n_cells_exported == 1            # only cell 2
+    assert "wrote" in win._export_one_band(0)
+    band_csv = win._state["point_list_path"]
+    assert plr.point_list_cell_ids(band_csv) == {2}, "excluded cell 1 leaked into the band file"
+    n_lines = sum(1 for ln in open(band_csv, encoding="latin-1") if ln.strip())
+    assert n_lines == prev["summary"].n_total_spectra       # preview == file
+
+
+def test_force_whole_ignores_the_band_plan(tmp_path):
+    # The Explore FL-gate export (force_whole) must NOT inherit the band-selection
+    # block — it always exports the whole gated population. (Review uncertain #1.)
+    win = _StubWindow(_state(), os.path.join(str(tmp_path), "p.csv"))
+    _with_band_plan(win, [1, 2])
+    win._state["selected_band"] = None
+    assert win._preview_plan()["needs_band"] is True        # scope-aware -> blocked
+    fw = win._preview_plan(force_whole=True)
+    assert fw["needs_band"] is False and fw["band_idx"] is None
+    assert win._export_block(fw) is None                    # whole-population, exportable
+
+
+def test_empty_band_blocks_with_a_no_cells_message(tmp_path):
+    win = _StubWindow(_state(), os.path.join(str(tmp_path), "p.csv"))
+    _with_band_plan(win, [])                                # band 0 has no cells
+    win._state["selected_band"] = 0
+    prev = win._preview_plan()
+    assert prev.get("_empty_band") == 0
+    assert "no cells" in win._export_block(prev).lower()
+
+
 # --- preview probe has no side effects -------------------------------------- #
 
 def test_preview_plan_builds_no_blanks_and_writes_nothing(tmp_path):

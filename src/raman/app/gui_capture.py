@@ -809,10 +809,10 @@ def _csv_hash(path):
 
 def _scenario_export_bands(objs, out_dir, settle_ms, cap):
     """Targeting Setup -> Compute bands -> export EVERY focal band's per-band WITec CSV
-    (`_export_one_band`) and pin each written file's summary + hashes. Guards the per-band export path
-    (batch loop + per-band Export button both call `_export_one_band`). Calls the method directly on the
-    TargetingWindow instance (reached via the registered `export_targets` bound method) rather than the
-    batch button, to avoid the button's `_reveal_folder` side effect in a headless run."""
+    (`_export_one_band`) and pin each written file's summary + hashes. Guards the per-band export writer
+    `_export_one_band`, now reached only via the single scope-aware `_export_with_confirm` (band-selected
+    scope). Calls the writer directly on the TargetingWindow instance to avoid the button's `_reveal_folder`
+    side effect and the modal confirm in a headless run."""
     import os as _os
     import glob as _glob
     import json

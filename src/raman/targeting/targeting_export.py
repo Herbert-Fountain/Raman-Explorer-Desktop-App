@@ -246,22 +246,28 @@ def export_block_reason(summary, *, calibrated: bool, rms_ok: bool):
 
 
 def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
-                        scope: str, gate_desc: str, blanks_placed: int):
+                        scope: str, gate_desc: str, blanks_placed: int,
+                        pre_clipped: bool = False):
     """Human-readable preview LINES for the export panel, rendered straight from
     a plan's own summary (never recomputed). ``summary`` may be None when not
-    calibrated. Returns list[str]."""
+    calibrated. ``pre_clipped=True`` (a focal band, whose cells are already
+    hull-clipped by the band plan) shows a plain cell count instead of the
+    trust-region "→ outside hull →" clause. Returns list[str]."""
     lines = [f"Scope: {scope}", f"Gate: {gate_desc}"]
     if not calibrated or summary is None:
         lines.append("Not calibrated — place ≥3 complete landmarks (pixel + "
                      "stage) to preview the hull clip and total point count.")
         return lines
     s = summary
-    trust = (f"Cells: {s.n_matched} in scope → {s.n_dropped_outside_hull} "
-             f"outside hull")
-    if s.n_gate_excluded:
-        trust += f", {s.n_gate_excluded} gate-excluded"
-    trust += f" → {s.n_cells_exported} exported"
-    lines.append(trust)
+    if pre_clipped:
+        lines.append(f"Cells in this band: {s.n_cells_exported}")
+    else:
+        trust = (f"Cells: {s.n_matched} in scope → {s.n_dropped_outside_hull} "
+                 f"outside hull")
+        if s.n_gate_excluded:
+            trust += f", {s.n_gate_excluded} gate-excluded"
+        trust += f" → {s.n_cells_exported} exported"
+        lines.append(trust)
     lines.append(f"Points/cell: {s.points_per_cell}    "
                  f"Blanks placed: {blanks_placed}")
     if s.n_tiles:

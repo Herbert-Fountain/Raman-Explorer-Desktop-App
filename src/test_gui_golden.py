@@ -256,9 +256,9 @@ def test_scenario_export_gated_fingerprint(_rendered_export_gated):
     _assert_json_golden(_rendered_export_gated, "export_gated_fingerprint")
 
 
-# --- interaction golden: per-band WITec export (guards _export_one_band, called by the batch loop +
-# per-band Export button). Computes bands, exports EVERY band's CSV, pins each file's summary + sorted
-# AND order-sensitive hash. Closes the B2.10 unguarded-acquisition-writer gap flagged in dual review. ---
+# --- interaction golden: per-band WITec export (guards _export_one_band, now reached only via the single
+# scope-aware _export_with_confirm / band-selected scope). Computes bands, exports EVERY band's CSV, pins
+# each file's summary + sorted AND order-sensitive hash. Closes the B2.10 unguarded-writer gap. ---
 def test_scenario_export_bands_fingerprint(_rendered_export_bands):
     _assert_json_golden(_rendered_export_bands, "export_bands_fingerprint")
 
