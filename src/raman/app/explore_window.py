@@ -23,7 +23,26 @@ the SAME dict backing ``main()``'s ``ExploreDataSource`` bridge, so that wiring 
 """
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, Callable
+
 from raman.core.app_logging import get_logger as _get_logger
+
+if TYPE_CHECKING:  # PEP 563: every annotation below is a string, so none of this runs at runtime
+    import napari
+    import pyqtgraph as pg
+    from qtpy.QtCore import QTimer
+    from qtpy.QtWidgets import (
+        QCheckBox,
+        QComboBox,
+        QDoubleSpinBox,
+        QGroupBox,
+        QLabel,
+        QLineEdit,
+        QPushButton,
+        QWidget,
+    )
+
+    from raman.session.raman_dataset import RamanDataset
 
 _logger = _get_logger("explore")
 
@@ -31,6 +50,97 @@ _logger = _get_logger("explore")
 class ExploreWindow:
     """Builds the Explore-mode central widget. Singleton per instance: the first ``open()`` builds and
     registers the widget; later calls return the same one (matching the original ``_open_explore_window``)."""
+
+    # ── declared instance attributes (external review D6: explicit, typed contract) ──
+    # Annotations ONLY — no assignments, no code — so runtime behaviour is unchanged (with
+    # ``from __future__ import annotations`` every annotation is a PEP-563 string that is never
+    # evaluated). This block documents + type-checks the ~72 ``self._X`` attributes ExploreWindow
+    # assigns across ``__init__`` and ``open()``. Qt / pyqtgraph / napari ship no type stubs, so
+    # those annotations collapse to ``Any`` under ``--ignore-missing-imports``; they are kept for
+    # human readers and to pin the naming convention.
+
+    # ── ctor-injected core (__init__) ───────────────────────────────────────────
+    _cfg: dict[str, Any]                        # config mapping: preprocessor_from_config(self._cfg)
+    _viewer: "napari.Viewer"                    # napari has no stubs -> effectively Any
+    _cluster_palette: list[Any]                 # indexed for (r,g,b,a): palette[idx % len(palette)]
+    _explore_ops: dict[str, Any]                # op registry, mutated in place (_explore_ops["autobuild"]=)
+    _precompute_embeddings: Callable[..., Any]  # ctor-injected callable (NOT a method stub)
+    _targeting_bridge: Any                      # bridge object; read via .state (unknown concrete type)
+    _targeting_shared: dict[str, Any]           # shared-bridge dict (["reapply_explore_orient"]=)
+    _explore_windows: list[Any]                 # singleton registry (= []; .append)
+
+    # ── Qt widgets (open()) — typed by naming convention ────────────────────────
+    _hdr: "QLabel"
+    _lbl_status: "QLabel"
+    _lbl_counts: "QLabel"
+    _spec_lbl: "QLabel"
+    _scat_lbl: "QLabel"
+    _fl_count_lbl: "QLabel"
+    _lbl_export: "QLabel"
+    _btn_heatmap: "QPushButton"
+    _chk_show_spec: "QCheckBox"
+    _chk_subtract_bg: "QCheckBox"
+    _chk_log_fl: "QCheckBox"
+    _chk_combine: "QCheckBox"
+    _neg_tgt_w: "QCheckBox"
+    _neg_excl_w: "QCheckBox"
+    _pos_tgt_w: "QCheckBox"
+    _pos_excl_w: "QCheckBox"
+    _cmap_combo: "QComboBox"
+    _fl_combo: "QComboBox"
+    _sA_c: "QDoubleSpinBox"
+    _sA_w: "QDoubleSpinBox"
+    _sB_c: "QDoubleSpinBox"
+    _sB_w: "QDoubleSpinBox"
+    _neg_name_w: "QLineEdit"
+    _pos_name_w: "QLineEdit"
+    _neg_limit_w: "QLineEdit"                   # _mk_limit(...) -> QLineEdit
+    _pos_limit_w: "QLineEdit"                   # _mk_limit(...) -> QLineEdit
+    _bands_box: "QGroupBox"
+    _fl_box: "QGroupBox"
+    _cbar_container: "QWidget"
+    _row_gate: "QWidget"                        # _row(...) -> QWidget
+    _row_grp: "QWidget"                         # _row(...) -> QWidget
+    _row_grp2: "QWidget"                        # _row(...) -> QWidget
+
+    # ── pyqtgraph plot widgets + scene items (open()) ───────────────────────────
+    _bf_plot: "pg.PlotWidget"
+    _spec_plot: "pg.PlotWidget"
+    _scat_plot: "pg.PlotWidget"
+    _ex_bf: "pg.ImageItem"
+    _ex_cov: "pg.ImageItem"
+    _ex_sel_cov: "pg.ImageItem"
+    _ex_blanks: "pg.ScatterPlotItem"
+    _scat: "pg.ScatterPlotItem"
+    _scat_top: "pg.ScatterPlotItem"
+    _cbar: "pg.ColorBarItem"
+    _spec_curve: "pg.PlotDataItem"             # spec_plot.plot(...) -> PlotDataItem
+    _regA: "pg.LinearRegionItem"
+    _regB: "pg.LinearRegionItem"
+    _hist: "pg.BarGraphItem"
+    _hist_h: "pg.BarGraphItem"
+    _thr_line: "pg.InfiniteLine"
+    # NOTE: ``_brush`` is intentionally NOT declared here — it is a METHOD name
+    # (``def _brush(self, rgba)``) that the code also overwrites with an attribute
+    # (``self._brush = pg.mkBrush(...)``). Declaring it would collide with the method
+    # (no-redef); that pre-existing method/attribute clash is out of scope for D6.
+    _pt_curves: list[Any]                      # per-point overlay pool (= []; PlotDataItems)
+
+    # ── plain state (dicts / sets / list / timer / dataset) ─────────────────────
+    _art: "RamanDataset"                       # live analysis dataset (dict-like MutableMapping)
+    _band_timer: "QTimer"
+    _sync: dict[str, Any]                      # {"on": bool} re-entrancy guard
+    _sel: dict[str, Any]                       # {"cid": ...} current selection
+    _groups: dict[Any, Any]                    # cid -> user-typed group name
+    _gated: set[Any]                           # cids currently inside the polygon gate
+    _gate: dict[str, Any]                      # polygon-gate state machine
+    _axis_state: dict[str, Any]                # {"x":..., "y":...} scatter axes
+    _view_mode: dict[str, Any]                 # {"mode": "raman"/"cells"/None}
+    _heat: dict[str, Any]                      # heatmap {"on","name","vmin","vmax"}
+    _brush_cache: dict[Any, Any]               # color -> QBrush reuse cache
+    _hist_fit: dict[str, Any]                  # histogram view-fit hints
+    _build_busy: dict[str, Any]                # async band-build busy state
+    _AXIS_MENU: list[tuple[str, str]]          # (key, label) scatter-axis menu
 
     def __init__(self, *, cfg, viewer, cluster_palette, explore_ops,
                  precompute_embeddings, targeting_bridge, targeting_shared):

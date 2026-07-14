@@ -13,6 +13,45 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — D6 (Explore): an explicit typed attribute contract for ExploreWindow
+
+**Motivation (D6, external review — Explore half).** The review asked both windows to carry a *declared*
+attribute contract. `TargetingWindow` needed a `Protocol` because it is six separate mixin classes whose shared
+`self` surface was invisible to the type checker (see the Targeting entry). `ExploreWindow` is a **single class**,
+so mypy already resolves every `self._X` — a baseline shows **0 undeclared self-attrs**. The remaining gap was
+therefore not *existence* but *explicitness*: the ~72 instance attributes were declared nowhere and typed nowhere,
+so the god-object's surface was undocumented and its attribute types were left to first-assignment inference
+(which mis-inferred several — e.g. an attribute first set to `None`/`0`/`[]` was pinned to `None`/`int`/`list[str]`
+and then flagged on every real later assignment).
+
+**What.** Added an annotations-only block at the top of `ExploreWindow` (in `raman/app/explore_window.py`)
+declaring all **71** instance attributes with types, keyed to the same naming conventions as the Targeting
+Protocol (`_lbl_*`→`QLabel`, `_chk_*`→`QCheckBox`, `_btn_*`→`QPushButton`, `_*_combo`→`QComboBox`,
+`_*_spin`→`QDoubleSpinBox`, `_*_w`/`_*_edit`→`QLineEdit`, `_*_item`/pg items→`pg.*`, `_art`→`RamanDataset`,
+dicts/lists/sets as `…[…, Any]`). The heavy Qt/pyqtgraph/napari imports the annotations reference sit under
+`if TYPE_CHECKING:`, and with the file's existing `from __future__ import annotations` every annotation is a
+**PEP-563 string that is never evaluated** — so the block is provably runtime-neutral (the diff is purely
+additive: 110 insertions, 0 deletions, no assignments, no code at class scope). The 72nd attribute, `_brush`,
+is **deliberately not declared**: it is a method name (`def _brush(self, rgba)`) that the code separately
+overwrites with `self._brush = pg.mkBrush(...)` — a *pre-existing* method/attribute collision (already a
+`[method-assign]` error at baseline). Declaring it would only add a spurious `no-redef`; fixing the underlying
+clash is out of D6's scope, so it is documented in-place instead.
+
+**Methodological decision.** No science and no runtime change — annotations only. Explore gets *annotations*
+rather than a *Protocol* because a Protocol solves cross-class invisibility that a single class does not have;
+adding one would be redundant machinery. The chosen block gives the same two benefits that matter here —
+a documented, type-checked surface — with zero runtime surface.
+
+**Verified.** Runtime import unchanged. mypy `--check-untyped-defs` on the module: **0 `ExploreWindow has no
+attribute`**, and a line-normalized error-set diff against the pre-block baseline shows **0 genuinely new
+errors and 28 removed** (201 → 173 — the removed ones are the first-assignment mis-inferences the declared
+types fixed). A second guard in `src/test_targeting_surface.py`
+(`test_explore_window_self_surface_is_fully_declared`) pins the self-surface at 0 gaps so a future split of
+Explore into mixins can't silently reintroduce the implicit-contract problem. Full fast suite green
+(1149 passed, 41 skipped).
+
+---
+
 ## 2026-07-14 — D6 (Targeting): a declared mypy-checkable contract for the TargetingWindow mixin surface
 
 **Motivation (D6, external review).** `TargetingWindow` is composed of six subsystem mixins

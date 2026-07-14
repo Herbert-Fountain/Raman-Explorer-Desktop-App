@@ -44,3 +44,25 @@ def test_targeting_mixin_self_surface_is_fully_declared():
         "Undeclared self attribute(s) on the TargetingWindow mixins — add them to "
         "_TargetingSurface in src/raman/targeting/targeting_surface.py so the "
         "declared contract stays complete:\n  " + "\n  ".join(sorted(set(gaps))[:25]))
+
+
+def _mypy_explore():
+    env = dict(os.environ, MYPYPATH=_HERE)
+    return subprocess.run(
+        [sys.executable, "-m", "mypy", "--ignore-missing-imports",
+         "--check-untyped-defs", "--no-error-summary",
+         os.path.join("src", "raman", "app", "explore_window.py")],
+        cwd=_REPO, env=env, capture_output=True, text=True, timeout=400).stdout
+
+
+def test_explore_window_self_surface_is_fully_declared():
+    """ExploreWindow is a single class, so mypy already resolves its self-surface;
+    this pins that it STAYS resolvable (0 'ExploreWindow has no attribute') as the
+    declared attribute block is maintained — the Explore half of the D6 contract."""
+    out = _mypy_explore()
+    gaps = [ln for ln in out.splitlines()
+            if "has no attribute" in ln and 'ExploreWindow"' in ln]
+    assert not gaps, (
+        "Undeclared self attribute(s) on ExploreWindow — declare them in the D6 "
+        "attribute block at the top of explore_window.py:\n  "
+        + "\n  ".join(sorted(set(gaps))[:25]))
