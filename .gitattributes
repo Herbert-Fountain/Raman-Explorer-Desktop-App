@@ -1,0 +1,27 @@
+# Deterministic line endings across Windows (dev) and Linux (CI + AWS golden box).
+# Without this, EOL handling depends on each machine's core.autocrlf, which can cause
+# spurious whole-file diffs and — worse — break Linux shell scripts checked out with CRLF.
+
+# Default: let Git normalize text to LF in the repository; check out native per platform.
+* text=auto
+
+# Shell scripts MUST be LF or they fail on Linux (`/bin/bash^M: bad interpreter`).
+*.sh   text eol=lf
+
+# Windows launchers stay CRLF so cmd.exe / cscript run them reliably.
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.vbs  text eol=crlf
+*.ps1  text eol=crlf
+
+# Binary assets — never EOL-convert or diff as text.
+*.ico  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.pdf  binary
+*.docx binary
+*.npz  binary
+*.zip  binary
+*.tif  binary
+*.tiff binary
