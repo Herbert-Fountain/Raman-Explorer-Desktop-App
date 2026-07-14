@@ -300,7 +300,6 @@ class _AskPanel:
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-compare",
-            owner=self.root,   # a torn-down Ask panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…"))
 
@@ -476,7 +475,6 @@ class _AskPanel:
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-correlate",
-            owner=self.root,   # a torn-down Ask panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {_spec.shape[1]} wavenumbers…"))
 
@@ -571,7 +569,6 @@ class _AskPanel:
 
         _qw.run_task(
             _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt",
-            owner=self.root,   # a torn-down Ask panel cancels its in-flight run
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {wn.size} wavenumbers…"))
 

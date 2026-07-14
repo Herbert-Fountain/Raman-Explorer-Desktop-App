@@ -297,21 +297,3 @@ def test_busy_context_manager(_app):
         assert w.calls == [False]
         assert lbl.text == "Working…"
     assert w.calls == [False, True]
-
-
-# ============================ owner auto-cancel ============================
-
-def test_owner_destroyed_cancels_task_and_suppresses_on_done(_app, _sync_off):
-    # A panel that owns an in-flight task and is torn down must cancel it, so the queued on_done never
-    # fires on deleted widgets. Wiring owner.destroyed -> task.cancel() closes that teardown race.
-    from qtpy.QtCore import QObject
-    owner = QObject()
-    release = threading.Event()
-    done = []
-    task = qt_worker.run_task(lambda: release.wait(2.0), on_done=done.append, owner=owner)
-    assert task in qt_worker._LIVE
-    owner.deleteLater()                         # destroy the owner while the task is in flight
-    assert _wait_for(lambda: task.cancelled)    # destroyed -> cancel (pumps the event loop)
-    release.set()
-    assert _wait_for(lambda: task not in qt_worker._LIVE)
-    assert done == [], "a task whose owner was destroyed must not deliver its result"

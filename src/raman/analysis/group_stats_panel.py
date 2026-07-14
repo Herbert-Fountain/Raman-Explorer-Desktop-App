@@ -325,7 +325,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
         # re-run (and suppresses its stale on_done). busy disables Run + paints the status while it runs.
         _qw.run_task(
             _compute, on_done=_display, on_error=_error, group="group-stats",
-            name="group-stats", owner=w,   # owner=w: a torn-down panel cancels its in-flight run
+            name="group-stats",
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {X.shape[1]} wavenumbers…"))
     run_btn.clicked.connect(_run)

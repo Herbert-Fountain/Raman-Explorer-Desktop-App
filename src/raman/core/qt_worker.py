@@ -159,6 +159,10 @@ class Task:
     def __init__(self, *, name=None, group=None, owner=None, sync=False):
         self.name = name
         self.group = group
+        # `owner` is accepted for API stability but currently carries no behavior: keep-alive uses the
+        # module live-set, not owner scoping. (An earlier owner.destroyed->cancel wiring was reverted —
+        # it leaked a connection + the result-closure's captured arrays per run on a long-lived panel,
+        # and the teardown it guarded can't occur: panels are stashed, never deleted. See CODEBASE_HEALTH.)
         self.owner = owner
         self._sync = sync
         self._cancelled = threading.Event()
@@ -252,16 +256,6 @@ def run_task(fn, *, on_done=None, on_error=None, on_progress=None,
     task._on_error = on_error
     task._on_progress = on_progress
     task._busy = _coerce_busy(busy)
-
-    # Owner teardown safety: if the owner (a QObject — typically the panel/root widget) is destroyed
-    # while the task is in flight, cancel it so the queued on_done never fires on deleted widgets.
-    if owner is not None:
-        _destroyed = getattr(owner, "destroyed", None)
-        if _destroyed is not None:
-            try:
-                _destroyed.connect(lambda *_a: task.cancel())
-            except Exception:
-                _logger.debug("owner.destroyed -> task.cancel connect skipped", exc_info=True)
 
     # Group supersession: cancel the prior in-flight task in this group, then claim the slot.
     if group is not None:
