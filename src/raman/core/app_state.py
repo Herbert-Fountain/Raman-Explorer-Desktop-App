@@ -261,7 +261,6 @@ class RuntimeFlags:
     _fl_rotating: object = None
     _fl_rot_sig: object = None
     _nuc_seg_running: object = None
-    _nuc_seg_sig: object = None
     _readouts_running: object = None
     _saving: object = None
     _save_sig: object = None
@@ -470,7 +469,7 @@ class AppState(MutableMapping):
         # RuntimeFlags has NO to_dict, so these (incl. live Qt worker/dialog refs) can never be persisted.
         **{k: "flags" for k in (
             "_bf_loading", "_bf_load_sig", "_fl_loading", "_fl_load_sig", "_fl_rotating", "_fl_rot_sig",
-            "_nuc_seg_running", "_nuc_seg_sig", "_readouts_running", "_saving", "_save_sig", "_restoring",
+            "_nuc_seg_running", "_readouts_running", "_saving", "_save_sig", "_restoring",
             "_restore_sig", "_load_dlg", "_update_acq_estimate", "band_click_mode")},
         # E11 RegistrationState (2026-07-12, A2b): `landmarks` (PERSISTED — sanitize_landmarks to_dict) + the
         # runtime `_fit_worst_px` (no to_dict). Route-safe: landmarks is subscript-read / appended / element-
