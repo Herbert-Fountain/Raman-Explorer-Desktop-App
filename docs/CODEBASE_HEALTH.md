@@ -81,7 +81,28 @@ payoff = low / medium / high / transformative.
 
 ---
 
-## Snapshot (2026-07-09)
+## Snapshot
+
+> **⚠ SUPERSEDED — headline refreshed 2026-07-14.** The 2026-07-09 table below is a
+> point-in-time audit snapshot and its top-line numbers are now ~4× stale: the Phase-B
+> decomposition this document called *"never happened"* has largely landed. **Current
+> ground truth** (`src/test_codebase_metrics.py` is the CI-enforced source of truth; full
+> current review in [`docs/planning/EXTERNAL_REVIEW_2026-07-13.md`](planning/EXTERNAL_REVIEW_2026-07-13.md)):
+>
+> | Metric | 2026-07-09 | **Now (2026-07-14)** |
+> |---|---:|---:|
+> | Largest module | `targeting_window` 7,329 L | **`explore_window` 2,136 L** (`targeting_window` 1,938 · `napari_explorer` 1,322) |
+> | Longest function | `open()` ~7,277 L / ~219 closures | **`main()` 927 L** (CI ceiling; `targeting_window.open()` 700 · `explore_window.open()` 551) |
+> | Silent-failure `except: pass` (src) | ~95 | **0** |
+> | Library `print()` (non-test) | 182 | **~94** (dual-use pipeline modules; ratcheted) |
+> | `art[`/`_state[` subscripts | ~528 | CI-tracked, ceiling **422** |
+> | Tests collected | 580 | **1,132** |
+> | `RamanDataset.validate()` enforced | 0 sites | **3 sites** (`analysis_ingest` + 2 `explore_window`) |
+>
+> The **verdict** and **five biggest risks** sections below are refreshed inline where stale.
+> *(To stop this table drifting again, consider generating it from `test_codebase_metrics.py`.)*
+
+### Historical snapshot (2026-07-09)
 
 | Metric | Value | Read |
 |---|---:|---|
@@ -96,7 +117,15 @@ payoff = low / medium / high / transformative.
 
 ---
 
-## Overall verdict — refactor status: **HALF-DONE**
+## Overall verdict — refactor status: **HALF-DONE** *(2026-07-09 — see update)*
+
+> **Update 2026-07-14 — SUPERSEDED.** The headline claim below — "the god-file became three
+> god-modules; the decomposition never landed" — no longer holds. Phase B decomposed all
+> three: the longest function anywhere is now `main()` at 927 L (CI-enforced), `except: pass`
+> is at 0, and `validate()` is enforced at 3 build sites. What genuinely remains is
+> **finishing the decoupling** — the god-*methods* became god-*objects* with implicit
+> ~120-attribute contracts (external review D6/D7) — and **building the per-point data
+> model**, not killing a god-file. The 2026-07-09 text below is kept as the audit record.
 
 It works, it's green, and the **scientific core is genuinely strong**. But the refactor's headline goal —
 kill the god-file — was *renamed, not achieved*: the one ~16k-line module became **three** god-modules
@@ -135,7 +164,10 @@ significant wavenumbers with no error and no log.
 
 ## The five biggest risks (ranked by consequence to the science)
 
-1. **Decomposition never happened.** Three god-functions remain (`targeting_window.open()` ~7,277 lines /
+1. **Decomposition never happened.** *(2026-07-14: SUPERSEDED — this largely landed. Longest
+   function is now `main()` 927 L, CI-enforced; the residual risk is the implicit
+   ~120-attribute god-object contract, not god-functions — see external review D6/D7.)*
+   Three god-functions remain (`targeting_window.open()` ~7,277 lines /
    219 closures; `explore_window.open()` ~70; `napari_explorer.main()` ~46). Closures share one mutable
    scope, so any edit can silently affect 200+ siblings — untestable, unsafe to extend.
 2. **Failures are silent, in an app where silence means wrong science.** ~95 `except: pass`
