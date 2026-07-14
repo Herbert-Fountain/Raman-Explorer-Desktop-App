@@ -27,16 +27,6 @@ from raman.core.app_logging import get_logger as _get_logger
 _logger = _get_logger("explore")
 
 
-# The async band-results build (ExploreWindow.open -> _build_from_band_results) hands its payload
-# back to the main thread through this one-signal QObject. Defined at module scope so the QObject
-# subclass and its Qt metaobject are registered once at import, not rebuilt on every open() call.
-from qtpy.QtCore import QObject as _ExQObject, Signal as _ExSignal
-
-
-class _ExBuildSignals(_ExQObject):
-    done = _ExSignal(object)          # carries the payload dict, or an Exception
-
-
 class ExploreWindow:
     """Builds the Explore-mode central widget. Singleton per instance: the first ``open()`` builds and
     registers the widget; later calls return the same one (matching the original closure)."""

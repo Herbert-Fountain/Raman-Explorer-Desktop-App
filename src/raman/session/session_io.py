@@ -481,6 +481,10 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         _bf_hw_hint = ((int(_bf_shape[0]), int(_bf_shape[1]))
                        if _bf_shape and len(_bf_shape) >= 2 else None)
 
+        # Intentional exception to the unified qt_worker.run_task scheme: this is a parallel fan-out with
+        # a synchronous join() barrier inside a blocking load (BF + FL decode in parallel, then both are
+        # awaited before the bundle is assembled) — a different shape than a single-fn Task, and it must
+        # stay synchronous to the caller. Kept as raw threads on purpose.
         _dec = {}
         def _decode_bf():
             try:

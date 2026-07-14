@@ -852,6 +852,8 @@ def main():
     # cache now means the first build is instant and there's no flash. Daemon
     # thread so it never blocks shutdown; failures are harmless (the builders
     # still import lazily as a fallback).
+    # Intentional exception to the unified qt_worker.run_task scheme: pure fire-and-forget with no
+    # result, progress, cancel, or main-thread callback — a Task would add only ceremony here.
     import threading as _threading
 
     try:

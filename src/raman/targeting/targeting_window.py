@@ -1224,13 +1224,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         left_layout.addWidget(grp_nuc)
 
-        from qtpy.QtCore import QObject as _QObjectNuc, Signal as _SignalNuc
-
-        class _NucSegSignals(_QObjectNuc):
-            progress = _SignalNuc(float)     # 0..1 fraction
-            done = _SignalNuc(object)        # bool mask ndarray, or Exception
-        self._NucSegSignals = _NucSegSignals   # Phase-B: the class object, created ONCE in open() (keeps the Qt import lazy); read by the _on_segment_nuclei method
-
+        # Nucleus segmentation runs via qt_worker.run_task(on_progress=) (see _on_segment_nuclei) —
+        # no bespoke signals class needed.
         btn_segment_nuclei.clicked.connect(self._on_segment_nuclei)
 
         chk_show_nuc_points.toggled.connect(lambda *_a: self._refresh_nucleus_points())

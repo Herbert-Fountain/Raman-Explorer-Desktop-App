@@ -27,6 +27,50 @@ payoff = low / medium / high / transformative.
 > new module paths — safe because sessions persist only JSON + `npz(allow_pickle=False)`, never a pickled
 > class, so moving `preprocess.RamanPreprocessor` could not affect them. See `docs/PACKAGING.md`.
 
+> **Update 2026-07-13 — background work unified onto one `Task` primitive; the last UI freeze fixed.**
+> The app previously did background work five different ways. They are now consolidated onto
+> `raman.core.qt_worker.run_task(fn, *, on_done, on_error, on_progress, group, busy, owner, name) -> Task`,
+> which keeps the existing "Python daemon thread + queued Qt signal" model but adds: **keep-alive by
+> construction** (a live-set holds each Task until its terminal callback, retiring the GC-dropped-callback
+> footgun every caller used to guard by hand), **group auto-cancel** (`group="group-stats"` cancels the
+> prior in-flight task in the group and *suppresses its stale callbacks*, subsuming the embedding
+> precompute's token dict and giving re-runs correct supersession), **cooperative cancellation**
+> (`task.cancel()` / `task.cancelled`), **main-thread marshaling** of result / error / `task.report(v)`
+> progress, a **`busy=(widget, status_label, message)`** convention (disable + status on start, re-enable
+> on any terminal callback), and a **synchronous test mode** (`set_synchronous(True)`, env
+> `RAMAN_SYNC_COMPUTE=1`, which conftest sets) that runs `fn` inline for deterministic tests.
+>
+> - **The freeze it fixed:** the per-wavenumber permutation tests + preprocessing-sensitivity + Spearman
+>   correlation in the Group-Stats and Ask "Run" handlers ran synchronously on the Qt main thread, greying
+>   out the window for the whole run. Each handler now snapshots its widget/ctx/state inputs on the main
+>   thread, runs the *verbatim, seeded* compute via `run_task` off-thread, and draws in `on_done` on the
+>   main thread. **No science number changes** (proven: characterization tests assert the saved
+>   `delta`/`p_raw`/`fwer_sig`/`fdr_sig`/`effect_size` are byte-identical to a direct `group_stats` call,
+>   in both sync and real-thread modes).
+> - **Retired:** 3 bespoke `_XSignals(QObject)` classes (`_EmbedPrecomputeSignals`/`embed_signals.py`,
+>   `_ExBuildSignals`, `_NucSegSignals`), the 3 pump-then-block `setOverrideCursor(Wait)+processEvents()`
+>   sequences in the stats handlers, and the manual per-call keep-alive lines (`_build_busy["sig"]`,
+>   `_nuc_seg_sig`). `run_in_thread` stays as a thin shim over `run_task` (same signature) so the FL/BF/
+>   rotate/session-save/restore callers and their tests are unchanged.
+> - **Intentional exceptions (documented, not migrated):** the cellpose *mosaic* segmentation keeps
+>   napari's native `@thread_worker` — a generator-based, truly-cancellable primitive whose incremental
+>   `yielded`/`quit()` semantics `run_task` would only downgrade. The parallel-join session BF/FL decode
+>   (two threads + `join()` inside a synchronous load) and the fire-and-forget `_prewarm_analysis_imports`
+>   are different shapes than a single-`fn` task and stay as-is. The embedding precompute deliberately uses
+>   **no `group=`**: cross-band-load overlap is already governed by `embed_needs_compute` + `in_flight`, so
+>   its concurrency (and single-writer-per-run npz property) is identical to before.
+> - **`processEvents` that stayed** (re-verified as load-bearing, NOT foldable pumps): napari splash/repaint
+>   (`napari_explorer:478,547`); the synchronous cellpose fallback progress loop
+>   (`targeting_segmentation:312,330`); and the "paint a placeholder/dialog before *synchronous* work"
+>   pumps in the Explore sync band-build (`explore_window:_ex_show_busy`), the Clustering sync tab-build
+>   (`clustering_panel`), and `_show_loading` (`targeting_window`). These paint before genuinely synchronous
+>   code paths (or matter under sync-mode tests), so they are correct where they are; `busy` is the standard
+>   for *newly scheduled* work.
+> - **Verified:** 18 new `run_task` unit tests (sync inline; keep-alive registry; group-cancel drops the
+>   superseded `on_done`, mutation-checked; progress/error marshaling; busy); 4 stats-panel characterization
+>   tests (numbers byte-identical, sync + real-thread); full fast suite + GUI golden green; fan-out
+>   adversarial review. Behaviour-preserving — only *where/how* work is scheduled changed.
+
 ---
 
 ## Snapshot (2026-07-09)
