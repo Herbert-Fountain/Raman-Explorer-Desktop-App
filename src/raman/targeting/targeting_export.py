@@ -1,0 +1,212 @@
+"""targeting_export.py — the ONE pure WITec coordinate planner (D1 Stage 1).
+
+Every export entry point (the Explore FL-gate "Export targets" button, the
+"Run pipeline" mosaic export, the per-band export) plans its targets here, so
+they can no longer silently disagree on which cells the laser visits, how many
+points per cell, whether the output is focal-tiled, or the point-name scheme.
+
+Pure numpy: no Qt, no app ``_state``, no file I/O. Inputs are plain values the
+Qt layer reads (cells, the landmark hull, the FL gates, the fitted pixel->stage
+transform, and any pre-built blank TargetPoints); the output is a structured
+:class:`TargetPlan`. The file written to disk is the TargetPlan *serialized*;
+any UI preview is the TargetPlan *summarized* — never recomputed independently,
+which is what let the old paths drift.
+
+Pipeline order (the canonical modern order, from ``_export_gated_targets``):
+  1. drop manually-excluded cells
+  2. hull clip  (cells_inside_hull — the calibration trust region)
+  3. resolve_gates  (FL gating -> excluded ids + per-group target id lists)
+  4. cap_gate_targets  (per-group top-N by the extremes-of-fluorescence rule)
+  5. N points/cell  (_sample_points_for_cell, centre first -> c{id}_p{k})
+  6. pixel -> stage-um  (apply_similarity, after dividing by the overview factor)
+  7. focal tiling  (assign_focal_tiles -> one file per focal plane)
+  8. blank interleave  (_interleave_cells_and_blanks)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+import numpy as np
+
+from raman.core import landmarks as _lmk
+from raman.imaging import fl_channels as _flc
+from raman.imaging.registration import apply_similarity as _apply_similarity
+from raman.targeting.targeting import (
+    TargetPoint,
+    _interleave_cells_and_blanks as _interleave,
+)
+from raman.targeting.pointlist_export import assign_focal_tiles as _assign_focal_tiles
+from raman.targeting.targeting_common import _sample_points_for_cell
+
+
+@dataclass(frozen=True)
+class PlanSummary:
+    """Counts describing a plan — the SAME object the UI preview renders and the
+    export manifest records, so preview and file can never disagree."""
+    n_input: int                 # cells passed in (before any filtering)
+    n_excluded_manual: int       # dropped for cell['excluded']
+    n_matched: int               # cells entering the hull clip (input - manual)
+    n_dropped_outside_hull: int  # dropped by the landmark-hull trust region
+    n_gate_excluded: int         # dropped by an FL exclude-gate
+    n_cells_exported: int        # distinct cells that produced >=1 target
+    points_per_cell: int         # the requested npts
+    n_tiles: int                 # focal-tile files (0 when not tiled)
+    n_blanks: int                # blank targets placed (per file)
+    n_cell_points: int           # total cell target points across all files
+    n_total_spectra: int         # cell points + blanks actually written
+    groups: dict = field(default_factory=dict)   # display-name -> cell count
+
+
+@dataclass(frozen=True)
+class TargetFile:
+    """One WITec point-list file's worth of targets (cells interleaved with
+    blanks, in stage-visit order). ``suffix`` is appended to the caller's base
+    output path; "" is the single default file."""
+    suffix: str
+    targets: tuple
+
+
+@dataclass(frozen=True)
+class TargetPlan:
+    files: tuple                 # tuple[TargetFile]
+    summary: PlanSummary
+
+
+def _stage_targets_for_cells(items, transform, fac, npts):
+    """`items` = list of (name_prefix, cell). Expand each cell to npts sampled
+    points named ``{prefix}c{id}_p{k}`` (centre first), map pixel->stage-um, and
+    return a list[TargetPoint]. Shared by every logical file so the naming and
+    the coordinate transform are identical everywhere."""
+    rows = []                                   # (name, px, py, cell_id)
+    for prefix, c in items:
+        cid = int(c.get("id", 0))
+        for k, (px, py) in enumerate(_sample_points_for_cell(c, npts)):
+            rows.append((f"{prefix}c{cid}_p{k}", px, py, cid))
+    if not rows:
+        return []
+    pix = np.array([[r[1] / fac, r[2] / fac] for r in rows], dtype=float)
+    stg = _apply_similarity(transform, pix)
+    return [TargetPoint(name=rows[j][0], x_um=float(stg[j, 0]),
+                        y_um=float(stg[j, 1]), kind="cell",
+                        source_label=rows[j][3])
+            for j in range(len(rows))]
+
+
+def _tile_files(cell_tgts, blanks, suffix, tile_um):
+    """Split `cell_tgts` (+ `blanks`) into focal-tile files. Mirrors the old
+    ``_write_targets``: no tiling -> one file; else one file per non-empty tile,
+    named ``{suffix}_tile_c{cc}_r{rr}``, blanks assigned to tiles by position."""
+    if tile_um <= 0 or not cell_tgts:
+        return [TargetFile(suffix, tuple(_interleave(cell_tgts, blanks)))]
+    allpts = list(cell_tgts) + list(blanks)
+    order, tmap = _assign_focal_tiles([(t.x_um, t.y_um) for t in allpts], tile_um)
+    out = []
+    for c, r in order:
+        members = [allpts[i] for i in tmap[(c, r)]]
+        cellpts = [m for m in members if m.kind != "blank"]
+        blpts = [m for m in members if m.kind == "blank"]
+        if not cellpts:
+            continue
+        out.append(TargetFile(f"{suffix}_tile_c{c:02d}_r{r:02d}",
+                              tuple(_interleave(cellpts, blpts))))
+    return out
+
+
+def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
+                       blanks=None, fac=1.0, combine=True,
+                       label_to_name: Optional[Callable[[str], str]] = None):
+    """Plan the WITec targets for `cells` under `gates`, in the canonical order.
+
+    Parameters
+    ----------
+    cells : list of cell dicts (``id``, ``x``, ``y``, optional ``excluded``,
+        ``fl``, ``outline``) in overview*fac pixel coordinates.
+    hull : landmark convex hull (as from ``landmarks.convex_hull_polygon``) in
+        the same overview*fac space, or None to skip the trust-region clip.
+    gates : the FL gate config (``_state['fl']['gates']``), possibly empty.
+    transform : the fitted pixel->stage ``registration.Similarity``.
+    npts : points sampled per cell (1 = centroid only).
+    tile_um : focal-tile side length in um (0 = one file per group).
+    blanks : pre-built blank ``TargetPoint`` list (Qt/_state glue builds these).
+    fac : overview downsample factor (cells and hull are in overview*fac space).
+    combine : when target gates exist, True -> one labeled file; False -> one
+        file per target group.
+    label_to_name : maps a ``'{cid}:{group}'`` gate label to a display name for
+        the file prefix/suffix (defaults to identity).
+
+    Returns a :class:`TargetPlan`.
+    """
+    import re as _re
+
+    blanks = list(blanks or [])
+    l2n = label_to_name or (lambda s: s)
+
+    def _safe(label):
+        return _re.sub(r"[^A-Za-z0-9]+", "_", l2n(label)).strip("_")
+
+    n_input = len(cells)
+    kept = [c for c in cells if not c.get("excluded")]
+    n_excluded_manual = n_input - len(kept)
+    n_matched = len(kept)
+
+    # 2. hull clip
+    n_dropped_outside_hull = 0
+    if hull is not None and kept:
+        kept, n_dropped_outside_hull = _lmk.cells_inside_hull(kept, hull, fac)
+
+    # 3. resolve gates -> excluded + target groups
+    g_excl, g_targets = _flc.resolve_gates(kept, gates or {})
+    n_gate_excluded = len(g_excl)
+    kept = [c for c in kept if c.get("id") not in g_excl]
+
+    files = []
+    groups = {}
+    if g_targets:
+        # 4. cap each target group; build the logical files.
+        g_capped = _flc.cap_gate_targets(kept, gates or {}, g_targets)
+        by_id = {c.get("id"): c for c in kept}
+        if combine:
+            items = []
+            for label, ids in g_capped.items():
+                subset = [by_id[i] for i in ids if i in by_id]
+                pfx = _safe(label)
+                items.extend((f"{pfx}_", c) for c in subset)
+                groups[l2n(label)] = groups.get(l2n(label), 0) + len(subset)
+            cell_tgts = _stage_targets_for_cells(items, transform, fac, npts)
+            files.extend(_tile_files(cell_tgts, blanks, "", tile_um))
+        else:
+            for label, ids in g_capped.items():
+                subset = [by_id[i] for i in ids if i in by_id]
+                pfx = _safe(label)
+                groups[l2n(label)] = groups.get(l2n(label), 0) + len(subset)
+                cell_tgts = _stage_targets_for_cells(
+                    [(f"{pfx}_", c) for c in subset], transform, fac, npts)
+                files.extend(_tile_files(cell_tgts, blanks, f"_{pfx}", tile_um))
+    else:
+        # no target group -> one file with every gated-in cell
+        cell_tgts = _stage_targets_for_cells(
+            [("", c) for c in kept], transform, fac, npts)
+        files.extend(_tile_files(cell_tgts, blanks, "", tile_um))
+
+    all_cell_tgts = [t for f in files for t in f.targets if t.kind == "cell"]
+    n_cell_points = len(all_cell_tgts)
+    n_cells_exported = len({t.source_label for t in all_cell_tgts})
+    n_blank_written = sum(1 for f in files for t in f.targets if t.kind == "blank")
+    n_tiles = len(files) if tile_um > 0 else 0
+
+    summary = PlanSummary(
+        n_input=n_input,
+        n_excluded_manual=n_excluded_manual,
+        n_matched=n_matched,
+        n_dropped_outside_hull=n_dropped_outside_hull,
+        n_gate_excluded=n_gate_excluded,
+        n_cells_exported=n_cells_exported,
+        points_per_cell=int(npts),
+        n_tiles=n_tiles,
+        n_blanks=len(blanks),
+        n_cell_points=n_cell_points,
+        n_total_spectra=n_cell_points + n_blank_written,
+        groups=groups,
+    )
+    return TargetPlan(tuple(files), summary)

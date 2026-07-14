@@ -13,6 +13,78 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — Unify the WITec coordinate export into one gated planner (D1); fix a latent mosaic-export naming bug
+
+**Motivation.** An external review (finding D1, `docs/planning/EXTERNAL_REVIEW_2026-07-13.md`) flagged that
+the app had several point-list export paths that did not agree on *which cells the laser visits*.
+Characterized against the real band-09 WITec fixture before any change: the modern gate-panel path
+(`_export_gated_targets`, the Explore "Export targets" button) clips candidate cells to the convex hull of
+the calibration landmarks (the trust region), expands each cell to N sample points, focal-tiles the output,
+and names points `c{id}_p{k}`. The legacy "Run pipeline" **mosaic** branch (`_on_run`) did **none** of the
+hull clip / points-per-cell / focal tiling and named points `cell{id}`. Crucially, the `cell{id}` form (no
+underscore) is **unparseable** by the canonical `parse_point_name` (proven empirically: it recognises
+`c{id}_p{k}` and legacy `cell_{id}` *with* an underscore, but not `cell{id}`). So a Run-pipeline-mosaic
+export silently broke two downstream steps — the coverage view (`scan_measured_cell_ids`) saw **zero**
+measured cells, and "export remaining targets" (`remaining_point_list_rows`) re-exported
+**already-measured** cells. Which export button the operator clicked therefore changed which cells were
+measured *and* whether coverage/merge worked at all. (The bug escaped the existing fixture tests because
+the real band-09 acquisition used the `c{id}_p{k}` naming, i.e. the gate-panel/banded path, not the mosaic
+path.)
+
+**Key methodological decision — this changes which cells enter the dataset.** The Run-pipeline-mosaic export
+now routes through the *same* planner as the gate panel, so it measures the **identical** cell set the gate
+panel would for the same inputs. Two concrete changes to the mosaic path: (1) it now **clips cells to the
+landmark convex hull** (the calibration trust region) — cells lying outside the fiducial hull, which the old
+mosaic path would have targeted by extrapolating the pixel→stage fit *past* the outer landmarks, are now
+**dropped** (the "no coordinates beyond the outer points" rule already enforced on every other export path);
+and (2) it now expands each cell to the **configured points-per-cell** (the same `points_per_cell` spinner the
+gate panel uses) instead of the old single centroid, so within-cell sampling is consistent across export
+buttons. A subtle third consequence when a per-gate **top-N cap** (`limit`) is set: because the hull clip now
+runs *before* the cap (matching the gate panel), the "keep the N most extreme cells" ranking is now over the
+**in-hull** target cells only, so a capped mosaic export can promote different (in-hull) cells than the old
+path, which ranked over cells that included out-of-hull ones. (Focal tiling is wired through the planner identically for both paths, but the focal-tile control is
+currently a hidden, fixed-`0` widget kept only for session back-compat, so **no tiling occurs** for either
+path — this is not a behavior change.) Any point list produced by the old Run-pipeline-mosaic export may
+therefore have contained out-of-hull (extrapolated, lower-trust) centroids under non-parseable names; such
+acquisitions should be **re-exported** before reuse. The gate-panel and per-band export paths are unchanged
+(they were already canonical), so no data acquired through them is affected.
+
+**What was implemented.** A new pure, Qt-free module `raman/targeting/targeting_export.py` exposing
+`plan_gated_targets(cells, hull, gates, transform, *, npts, tile_um, blanks, fac, combine, label_to_name)
+-> TargetPlan`. It owns the one canonical pipeline order — drop manually-excluded cells → hull clip
+(`cells_inside_hull`) → `resolve_gates` → `cap_gate_targets` (per-group top-N by the extremes-of-fluorescence
+rule) → N points/cell (`_sample_points_for_cell`, centre first) → pixel→stage (`apply_similarity`) → focal
+tiling (`assign_focal_tiles`) → blank interleave (`_interleave_cells_and_blanks`) — **reusing** the existing
+pure helpers rather than reinventing them. The returned `TargetPlan` carries both the per-file target lists
+**and** a summary whose counts are derived from that same `files` list, so a UI preview (the summary) and the
+written file can never disagree — the structural root cause of the divergence. Both `_export_gated_targets`
+and the `_on_run` mosaic branch now delegate through two thin Qt/`_state` glue methods (`_plan_targets`,
+`_write_plan`) and standardize names on `c{id}_p{k}`, so downstream merge / coverage / export-remaining parse
+them. Per Herb's decision, when target gates are set the default is **one combined labeled file** (each point
+carries its gate-group prefix). This also removes the inline export closures from the 1,868-line
+`AcquisitionMixin` (partial progress on finding D9).
+
+**Verification.** (1) *Characterization-first, with a before/after control.* A characterization test drove
+both real export methods headlessly on real-derived landmark/cell geometry and pinned the OLD disagreement
+(distinct names, mosaic keeping out-of-hull cells, mosaic names failing the canonical parsers). After the
+routing change, those exact assertions flipped **RED on all four divergence axes** — the control proving the
+fix actually changed mosaic behavior — and were then replaced by an **equality/convergence** test asserting
+that both entry points now emit the *identical* target set, canonical `c{id}_p{k}` names, the same hull clip,
+and are recognised by `scan_measured_cell_ids` / `remaining_point_list_rows`. (2) The pure planner has unit +
+property tests (a property test asserts **no exported target ever lies outside the landmark hull**) and a
+**preview == file** invariant; its hull-clip and cap guards were **mutation-tested** — each proven to turn
+its tests RED when disabled, then reverted. (3) Full fast suite green. (4) A dual-lens adversarial review of
+the diff (dev-correctness / data-domain / parser-compat, each finding then independently verified) surfaced
+two real, low-severity behavior-preservation gaps in the *gate-panel* path, both now fixed with regression
+tests: the refactor had (a) moved the blank-target build (which mutates `_state`) *ahead* of the error
+returns, so a failed export left `_state` diagnostics touched where the old code did not — restored by
+probing the plan with no blanks first and building them only once a cell will be exported; and (b) the mosaic
+abort logged "all cells excluded" even when the real cause was the hull clip — now distinguished. The
+remaining findings were intended (the mosaic convergence above) or cosmetic (summary wording; the written CSV
+is byte-identical, asserted by the equality test).
+
+---
+
 ## 2026-07-14 — Unify the registration flip convention to numpy (H, W); fix a latent non-square mis-registration
 
 **Motivation.** An external code review (finding D3, `docs/planning/EXTERNAL_REVIEW_2026-07-13.md`) flagged

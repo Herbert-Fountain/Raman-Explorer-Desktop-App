@@ -501,14 +501,77 @@ class AcquisitionMixin:
         return True, (f"{plan.n_bands} bands · {note} · "
                       f"{len(plan.extrapolated_indices)} cells outside hull")
 
+    def _plan_targets(self, transform, blanks=()):
+        """Plan the WITec targets for the current gated cells through the ONE
+        pure planner (targeting_export.plan_gated_targets), so EVERY export
+        entry point measures the SAME cells with the SAME naming, hull clip,
+        points/cell and focal tiling. Qt/_state glue only: gathers the cells,
+        the landmark hull, the FL gates and the pts/cell / focal-tile / combine
+        knobs, then delegates. ``blanks`` is passed IN (the caller builds them
+        via _build_blank_targets) so this can be called with NO blanks to probe
+        whether anything will export BEFORE paying the blank build's _state side
+        effects — the pre-refactor code built blanks only after its error checks."""
+        from raman.core import landmarks as _lmk
+        from raman.targeting.targeting_export import plan_gated_targets as _pgt
+        cells_all = self._state.get("mosaic_cells") or []
+        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
+        hull = _lmk.convex_hull_polygon(self._corner_pts())
+        gates = (self._state.get("fl") or {}).get("gates") or {}
+        npts = int(self._pts_per_cell_spin.value())
+        tile_um = float(self._focal_tile_spin.value())
+        combine = bool((self._state.get("fl") or {}).get("combine_export", True))
+        return _pgt(cells_all, hull, gates, transform, npts=npts,
+                    tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
+                    label_to_name=self._fl_label_to_name)
+
+    def _write_plan(self, plan, out_path):
+        """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
+        {base}{suffix}{ext}. Records point_list_path. Returns the written paths."""
+        import os as _os
+        from raman.targeting.pointlist_export import write_point_list_csv as _wplc
+        base, ext = _os.path.splitext(out_path)
+        paths = []
+        for f in plan.files:
+            p = f"{base}{f.suffix}{ext}"
+            _wplc(f.targets, p)
+            paths.append(p)
+        self._state["point_list_path"] = out_path
+        return paths
+
+    def _plan_summary_text(self, plan, out_path):
+        """Human-readable one-liner built from the TargetPlan summary — the SAME
+        numbers the files were written from, never recomputed."""
+        import os as _os
+        s = plan.summary
+        bits = [f"Exported {s.n_cells_exported} distinct cell(s), "
+                f"{s.n_cell_points} point(s)"]
+        if s.groups:
+            bits.append(" (" + ", ".join(f"{n} {g.split(':')[-1]}"
+                                         for g, n in s.groups.items()) + ")")
+        bits.append(f" → {_os.path.basename(out_path)}")
+        extras = []
+        bn = self._state.get("_blank_diag")
+        if bn:
+            extras.append(str(bn))
+        if s.n_dropped_outside_hull:
+            extras.append(f"dropped {s.n_dropped_outside_hull} outside landmark hull")
+        if s.n_gate_excluded:
+            extras.append(f"dropped {s.n_gate_excluded} gate-excluded")
+        if s.points_per_cell > 1:
+            extras.append(f"{s.points_per_cell} pts/cell")
+        if s.n_tiles:
+            extras.append(f"split into {s.n_tiles} focal tiles")
+        if extras:
+            bits.append("; " + "; ".join(extras))
+        return "".join(bits)
+
     def _export_gated_targets(self):
         """Calibrate (corners + stage coords) and export the gated cells to
-        WITec point list(s): one file per group marked 'target', else all
-        gated-in cells to one file. Returns a human-readable summary; on a
-        problem returns a string starting with 'ERROR:'. Exposed (via
-        _targeting_shared) so the Explore Fluorescence-gate panel can trigger
-        the export directly without switching to Run pipeline."""
-        from raman.core import landmarks as _lmk
+        WITec point list(s) through the ONE pure planner (targeting_export).
+        Returns a human-readable summary; on a problem returns a string starting
+        with 'ERROR:'. Exposed (via _targeting_shared) so the Explore
+        Fluorescence-gate panel can trigger the export directly without
+        switching to Run pipeline."""
         import numpy as _np
         cells_all = self._state.get("mosaic_cells") or []
         if not cells_all:
@@ -526,11 +589,6 @@ class AcquisitionMixin:
             return "ERROR: set an Output CSV path in Targeting Setup."
         try:
             from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps
-            from raman.imaging.registration import apply_similarity as _apsim
-            from raman.targeting.targeting import TargetPoint as _TP
-            from raman.targeting.pointlist_export import write_point_list_csv as _wplc
-            from raman.imaging import fl_channels as _flcx
-            import os as _osx2, re as _rex2
             tcfg = self._cfg.get("targeting", {})
             cal2 = _fps(
                 _np.array(self._corner_pts(), dtype=float),
@@ -540,168 +598,21 @@ class AcquisitionMixin:
         except Exception as exc:
             return f"ERROR: calibration failed — {exc}"
         self._state["um_per_px"] = abs(cal2.transform.a)
-        fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        cells = [c for c in cells_all if not c.get("excluded")]
-        # Clip to the calibration trust region: drop cells outside the convex
-        # hull of the landmarks. Their stage coords would need the fit
-        # extrapolated past the outer fiducials, so we never emit them (the
-        # "no coordinates beyond the outer points" rule). Cell pixel coords
-        # (c["x"], c["y"]) and the landmark pixels both live in the overview
-        # space the fit maps from, so the hull test is done in that space
-        # (divide by `fac` to match _corner_pts()). Concave good-tissue
-        # filtering stays with the FL gates below.
-        _n_out_hull = 0
-        _hull = _lmk.convex_hull_polygon(self._corner_pts())
-        if _hull is not None and cells:
-            cells, _n_out_hull = _lmk.cells_inside_hull(cells, _hull, fac)
-            if not cells:
+        # Probe with NO blanks first: only build blanks (which mutate _state)
+        # once we know a cell will be exported, so the error returns below stay
+        # side-effect-free — behavior-preserving with the pre-refactor code.
+        plan = self._plan_targets(cal2.transform)
+        if not plan.summary.n_cells_exported:
+            # Distinguish the two empty outcomes the way the old code did.
+            if (plan.summary.n_matched
+                    and plan.summary.n_dropped_outside_hull == plan.summary.n_matched):
                 return ("ERROR: no cells fall inside the landmark convex "
                         "hull — add landmarks that enclose the cells.")
-        _hull_note = (f"  (dropped {_n_out_hull} outside landmark hull)"
-                      if _n_out_hull else "")
-        gates = (self._state.get("fl") or {}).get("gates") or {}
-        g_excl, g_targets = _flcx.resolve_gates(cells, gates)
-        cells = [c for c in cells if c.get("id") not in g_excl]
-        if not cells:
             return "ERROR: all cells are excluded — nothing to export."
-        from raman.targeting.targeting import _interleave_cells_and_blanks as _interleave
-        _blanks = self._build_blank_targets(cal2.transform)
-
-        # Sample points per cell (default 1 = the classic centroid-only export;
-        # >1 places deliberate points inside each cell for spatial/gradient
-        # sampling). Each cell expands to points named c{id}_p{k}, p0 = centre.
-        _npts = int(self._pts_per_cell_spin.value())
-        _pc_note = f"  [{_npts} pts/cell]" if _npts > 1 else ""
-        # Focal-plane tiling: 0 = one file; >0 splits each written list into
-        # square tiles of that side (µm) so each file shares one focal plane.
-        _tile_um = float(self._focal_tile_spin.value())
-        _tiles_written = [0]
-
-        def _tnote():
-            return (f"  (split into {_tiles_written[0]} focal tiles of "
-                    f"{int(_tile_um)} µm → *_tile_cCC_rRR)"
-                    if _tile_um > 0 else "")
-
-        def _write_targets(tgts, blanks, path):
-            """Write `tgts` (+ interleaved blanks) to `path` as a single file.
-            Focal Z-banding is now the interactive right-panel flow ("4. Focal
-            Z-banding"), not part of this whole-population export."""
-            if _tile_um <= 0 or not tgts:
-                _wplc(_interleave(tgts, blanks), path)
-                return
-            from raman.targeting.pointlist_export import assign_focal_tiles as _aft
-            _base, _ext = _osx2.path.splitext(path)
-            _all = list(tgts) + list(blanks)
-            _order, _tmap = _aft([(t.x_um, t.y_um) for t in _all], _tile_um)
-            for _c, _r in _order:
-                _mem = [_all[i] for i in _tmap[(_c, _r)]]
-                _cellpts = [m for m in _mem
-                            if getattr(m, "kind", "cell") != "blank"]
-                _blpts = [m for m in _mem
-                          if getattr(m, "kind", "cell") == "blank"]
-                if not _cellpts:
-                    continue
-                _wplc(_interleave(_cellpts, _blpts),
-                      f"{_base}_tile_c{_c:02d}_r{_r:02d}{_ext}")
-                _tiles_written[0] += 1
-
-        def _exp(subset, path, prefix):
-            if not subset:
-                return 0
-            rows = []                              # (name, x, y, cell_id)
-            for _i, c in enumerate(subset):
-                _cid = int(c.get("id", _i + 1))
-                for _k, (_px, _py) in enumerate(
-                        _sample_points_for_cell(c, _npts)):
-                    rows.append((f"{prefix}c{_cid}_p{_k}", _px, _py, _cid))
-            if not rows:
-                return 0
-            pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
-                            dtype=float)
-            stg = _apsim(cal2.transform, pix)
-            tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
-                        y_um=float(stg[j, 1]), kind="cell",
-                        source_label=rows[j][3]) for j in range(len(rows))]
-            _write_targets(tgts, _blanks, path)   # one file, or per focal tile
-            return len(rows)
-
-        def _exp_combined(items, path):
-            """One file for MANY groups: `items` is a list of (prefix, cell).
-            Each point keeps its group prefix so both populations are labeled
-            in a single WITec list; blanks are interleaved once."""
-            if not items:
-                return 0
-            rows = []
-            for _pfx, c in items:
-                _cid = int(c.get("id", 1))
-                for _k, (_px, _py) in enumerate(
-                        _sample_points_for_cell(c, _npts)):
-                    rows.append((f"{_pfx}c{_cid}_p{_k}", _px, _py, _cid))
-            if not rows:
-                return 0
-            pix = _np.array([[r[1] / fac, r[2] / fac] for r in rows],
-                            dtype=float)
-            stg = _apsim(cal2.transform, pix)
-            tgts = [_TP(name=rows[j][0], x_um=float(stg[j, 0]),
-                        y_um=float(stg[j, 1]), kind="cell",
-                        source_label=rows[j][3]) for j in range(len(rows))]
-            _write_targets(tgts, _blanks, path)
-            return len(rows)
-
-        if g_targets:
-            by_id = {c.get("id"): c for c in cells}
-            # Cap each targeted group to its per-gate 'limit' (top-N by the
-            # extremes-of-FL rule) before writing anything.
-            g_capped = _flcx.cap_gate_targets(cells, gates, g_targets)
-            # Default True: one combined labeled file (matches the Explore
-            # checkbox, which now defaults checked). Only an explicit uncheck
-            # sets this False.
-            combine = bool((self._state.get("fl") or {}).get("combine_export", True))
-            if combine:
-                # ONE labeled file: every targeted gate, each point prefixed
-                # by its group so both populations are captured/labeled in one
-                # run.
-                items, parts = [], []
-                for label, ids in g_capped.items():
-                    # '{cid}:{group}' -> '{name}:{group}' for the labeled point prefix.
-                    safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
-                                     self._fl_label_to_name(label)).strip("_")
-                    subset = [by_id[i] for i in ids if i in by_id]
-                    items.extend((f"{safe}_", c) for c in subset)
-                    parts.append(f"{len(subset)} {label.split(':')[-1]}")
-                _exp_combined(items, out_path)
-                self._state["point_list_path"] = out_path
-                _bn = self._state.get("_blank_diag")
-                return ("Exported " + ", ".join(parts) + " cells → "
-                        + _osx2.path.basename(out_path)
-                        + (f"; {_bn}" if _bn else "")
-                        + (f"  (dropped {len(g_excl)} gate-excluded)"
-                           if g_excl else "")
-                        + _hull_note + _pc_note + _tnote())
-            base, ext = _osx2.path.splitext(out_path)
-            parts = []
-            for label, ids in g_capped.items():
-                subset = [by_id[i] for i in ids if i in by_id]
-                safe = _rex2.sub(r"[^A-Za-z0-9]+", "_",
-                                 self._fl_label_to_name(label)).strip("_")
-                gpath = f"{base}_{safe}{ext}"
-                n = _exp(subset, gpath, prefix=f"{safe}_")
-                parts.append(f"{n} pts → {_osx2.path.basename(gpath)}")
-            self._state["point_list_path"] = out_path
-            _bn = self._state.get("_blank_diag")
-            return ("Exported " + "; ".join(parts)
-                    + (f"; {_bn}" if _bn else "")
-                    + (f"  (dropped {len(g_excl)} gate-excluded)"
-                       if g_excl else "")
-                    + _hull_note + _pc_note + _tnote())
-        n = _exp(cells, out_path, prefix="")
-        self._state["point_list_path"] = out_path
-        _bn = self._state.get("_blank_diag")
-        return (f"No group marked 'target' — exported {n} points from "
-                f"{len(cells)} gated-in cell(s)"
-                + (f"; {_bn}" if _bn else "")
-                + _hull_note + _pc_note + _tnote()
-                + f" → {_osx2.path.basename(out_path)}.")
+        blanks = self._build_blank_targets(cal2.transform)
+        plan = self._plan_targets(cal2.transform, blanks)
+        self._write_plan(plan, out_path)
+        return self._plan_summary_text(plan, out_path)
 
     def _on_run(self):
         from raman.core import landmarks as _lmk
@@ -813,78 +724,30 @@ class AcquisitionMixin:
             self._log(f"ERROR in landmark_fit: {exc}", color="red")
             return
 
-        # ---- Full-mosaic path: if a full-mosaic segmentation already exists,
-        # build targets directly from those cell centroids using the
-        # calibration just computed, and skip the single-image ROI/Cellpose
-        # path. (Centroids are full-res px → overview px ÷ factor → stage µm.)
         if self._state.get("mosaic_cells"):
+            # Full-mosaic export: route through the SAME pure planner the gate
+            # panel uses, so Run pipeline now measures the identical cell set
+            # (hull-clipped, N points/cell, focal-tiled, c{id}_p{k} names). The
+            # calibration just computed is reused as the pixel->stage transform.
             try:
-                from raman.targeting.targeting import TargetPoint as _TP
-                from raman.imaging.registration import apply_similarity as _apsim
-                from raman.imaging import fl_channels as _flc
-                import os as _osg, re as _reg
-                _all_cells = self._state["mosaic_cells"]
-                # Manual artifact exclusions never become targets.
-                _cells = [c for c in _all_cells if not c.get("excluded")]
-                _n_manual = len(_all_cells) - len(_cells)
-                # Intensity gates: drop gate-excluded cells; collect per-target-
-                # group cell-id lists (only if some group is marked 'target').
-                _gates = (self._state.get("fl") or {}).get("gates") or {}
-                _g_excl, _g_targets = _flc.resolve_gates(_cells, _gates)
-                # Honor each group's per-group top-N 'limit' cap, consistent with
-                # _export_gated_targets — both export paths now emit the SAME capped cell set
-                # for the same gate (labels stay cid-prefixed here; translated to the channel
-                # name only in the export loop below, after the cap's internal cid re-parse).
-                _g_targets = _flc.cap_gate_targets(_cells, _gates, _g_targets)
-                if _g_excl:
-                    _cells = [c for c in _cells if c.get("id") not in _g_excl]
-                if not _cells:
-                    self._log("All cells excluded — no targets to export.",
-                         color="red")
+                plan = self._plan_targets(cal.transform)   # probe (no blanks yet)
+                if not plan.summary.n_cells_exported:
+                    if (plan.summary.n_matched and plan.summary.n_dropped_outside_hull
+                            == plan.summary.n_matched):
+                        self._log("No cells fall inside the landmark convex hull — "
+                                  "add landmarks that enclose the cells.", color="red")
+                    else:
+                        self._log("All cells excluded — no targets to export.",
+                                  color="red")
                     return
-                _fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-
-                from raman.targeting.targeting import _interleave_cells_and_blanks as _intl_r
-                _blanks_run = self._build_blank_targets(cal.transform)
-
-                def _export_group(cells_subset, path, prefix):
-                    if not cells_subset:
-                        return 0
-                    pix = _np.array([[c["x"] / _fac, c["y"] / _fac]
-                                     for c in cells_subset], dtype=float)
-                    stg = _apsim(cal.transform, pix)
-                    tgts = [
-                        _TP(name=f"{prefix}cell{int(c.get('id', i + 1))}",
-                            x_um=float(stg[i, 0]), y_um=float(stg[i, 1]),
-                            kind="cell", source_label=int(c.get("id", i + 1)))
-                        for i, c in enumerate(cells_subset)]
-                    write_point_list_csv(_intl_r(tgts, _blanks_run), path)
-                    return len(tgts)
-
-                if _g_targets:
-                    # one WITec point list per target group (separate files).
-                    _base, _ext = _osg.path.splitext(out_path)
-                    _by_id = {c.get("id"): c for c in _cells}
-                    _total = 0
-                    for _label, _ids in _g_targets.items():
-                        _subset = [_by_id[i] for i in _ids if i in _by_id]
-                        # '{cid}:{group}' -> '{name}:{group}' for the on-disk filename/label.
-                        _disp = self._fl_label_to_name(_label)
-                        _safe = _reg.sub(r"[^A-Za-z0-9]+", "_", _disp).strip("_")
-                        _gpath = f"{_base}_{_safe}{_ext}"
-                        _n = _export_group(_subset, _gpath, prefix=f"{_safe}_")
-                        _total += _n
-                        self._log(f"[pointlist_export] {_disp}: {_n} cells → {_gpath}")
-                    self._state["point_list_path"] = out_path
-                    self._log(f"[pointlist_export] wrote {_total} targeted cell(s) "
-                         f"across {len(_g_targets)} group(s); dropped "
-                         f"{_n_manual} manual + {len(_g_excl)} gate-excluded.")
-                else:
-                    _n = _export_group(_cells, out_path, prefix="")
-                    self._state["point_list_path"] = out_path
-                    self._log(f"[pointlist_export] wrote {_n} cell targets "
-                         f"(dropped {_n_manual} manual + {len(_g_excl)} "
-                         f"gate-excluded) → {out_path}")
+                blanks = self._build_blank_targets(cal.transform)
+                plan = self._plan_targets(cal.transform, blanks)
+                paths = self._write_plan(plan, out_path)
+                self._log("[pointlist_export] "
+                          + self._plan_summary_text(plan, out_path))
+                if len(paths) > 1:
+                    self._log(f"[pointlist_export] wrote {len(paths)} files.",
+                              color="gray")
             except Exception as exc:
                 import traceback; traceback.print_exc()
                 self._log(f"ERROR exporting mosaic targets: {exc}", color="red")
