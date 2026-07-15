@@ -36,6 +36,14 @@ file-store for run tracking, new opt-in `ml`/`ml-export` extras.
 
 Prioritized. **P0 = hard blocker.** Grounded in the current code; ★ = added/raised by the review.
 
+> **Sequencing update (2026-07-15): the ZARR TRANSITION runs first** (`plans/2026-07-15-zarr-transition-plan.md`),
+> which changes several challenges below. Per `specs/2026-07-15-zarr-to-plate-bridge-design.md` §C:
+> **A3 (v4 migrate-on-read) is SUPERSEDED** by the zarr migration — do **not** build the `.zip` v4
+> gate (Task 0.2); **A4 (scratch de-globalization) is mostly done by the zarr transition's Z4** —
+> do not build Task 0.3 separately; **A0's out-of-core foundation and A6/A8's per-point storage
+> slots are delivered by zarr**, leaving only the handle/evict layer and the measured-position
+> *capture* as plate work.
+
 ### P0 — must be resolved first
 
 **A0. ★ 24 resident `AppState`s won't fit in RAM (the load-bearing blocker).** `bf_img` is a full
