@@ -35,6 +35,29 @@ def tsne_anim_accessors(ctx):
     return _get, _set
 
 
+def tsne_gifs_accessors(ctx):
+    """Return a `get_store()` that yields the live perplexity-GIF `ZipGifStore`, held on the shared
+    AppState under key "tsne_gif_store" (the SAME object the session save/restore chain reads/writes
+    via targeting_session). Creates + stashes an empty store the first time. When AppState is absent
+    (no BF loaded / bare test ctx), it falls back to a ctx attribute so the gallery still works
+    in-session (scratch-only)."""
+    def _get_store():
+        from raman.session.gif_store import ZipGifStore
+        st = getattr(ctx, "app_state", None)
+        if st is not None:
+            store = st.get("tsne_gif_store")
+            if store is None:
+                store = ZipGifStore()
+                st["tsne_gif_store"] = store
+            return store
+        store = getattr(ctx, "tsne_gif_store", None)
+        if store is None:
+            store = ZipGifStore()
+            setattr(ctx, "tsne_gif_store", store)
+        return store
+    return _get_store
+
+
 class _ClusteringPanel:
     def __init__(self, ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):
         self.ctx = ctx
@@ -367,6 +390,7 @@ class _ClusteringPanel:
             return
         try:
             _get_anim_settings, _set_anim_settings = tsne_anim_accessors(ctx)
+            _get_gif_store = tsne_gifs_accessors(ctx)
             _apply_selection_to_scatter = self._apply_selection_to_scatter
 
             def _on_anim_active(active):
@@ -387,6 +411,7 @@ class _ClusteringPanel:
             panel = PerplexityAnimationPanel(
                 ctx=ctx, entry=entry,
                 get_settings=_get_anim_settings, set_settings=_set_anim_settings,
+                get_gif_store=_get_gif_store,
                 cluster_palette=self._cluster_palette, run_task=_qt_worker.run_task,
                 on_active=_on_anim_active)
             gb = QGroupBox("Perplexity animation")

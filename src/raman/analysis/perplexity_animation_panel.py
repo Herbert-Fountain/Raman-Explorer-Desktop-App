@@ -125,7 +125,7 @@ class PerplexityAnimationPanel:
     `set_settings` (which read/write `self._state['tsne_animation']` at the call site)."""
 
     def __init__(self, *, ctx, entry, get_settings, set_settings, cluster_palette,
-                 run_task, on_active=None, parent=None):
+                 run_task, on_active=None, parent=None, get_gif_store=None):
         self.ctx = ctx
         self.entry = entry
         self.dots_item = entry["dots"]
@@ -133,6 +133,7 @@ class PerplexityAnimationPanel:
         self._on_active = on_active if callable(on_active) else (lambda active: None)
         self._get_settings = get_settings
         self._set_settings = set_settings
+        self._get_gif_store = get_gif_store if callable(get_gif_store) else self._default_gif_store
         self._cluster_palette = list(cluster_palette or [])
         self.run_task = run_task
         self._parent = parent
@@ -157,6 +158,13 @@ class PerplexityAnimationPanel:
         self.root = None
         self._build(s)
         self._loading = False
+
+    @staticmethod
+    def _default_gif_store():
+        from raman.session.gif_store import ZipGifStore
+        if not hasattr(PerplexityAnimationPanel, "_fallback_store"):
+            PerplexityAnimationPanel._fallback_store = ZipGifStore()
+        return PerplexityAnimationPanel._fallback_store
 
     # ---- construction --------------------------------------------------
     def _build(self, s):

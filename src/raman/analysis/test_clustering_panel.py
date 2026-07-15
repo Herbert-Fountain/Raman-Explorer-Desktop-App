@@ -197,3 +197,26 @@ def test_none_app_state_falls_back_to_ctx_attr():
     _get, _set = tsne_anim_accessors(ctx)
     _set({"dpi": 300})
     assert getattr(ctx, "tsne_animation") == {"dpi": 300}
+
+
+def test_tsne_gifs_accessor_returns_live_store_from_app_state():
+    from raman.analysis.clustering_panel import tsne_gifs_accessors
+    from raman.session.gif_store import ZipGifStore
+    import types
+    st = AppState()
+    ctx = types.SimpleNamespace(app_state=st)
+    get_store = tsne_gifs_accessors(ctx)
+    store = get_store()                                  # creates + stashes an empty store
+    assert isinstance(store, ZipGifStore)
+    assert st.get("tsne_gif_store") is store             # same object session save will read
+    assert get_store() is store                          # idempotent
+
+
+def test_tsne_gifs_accessor_falls_back_without_app_state():
+    from raman.analysis.clustering_panel import tsne_gifs_accessors
+    from raman.session.gif_store import ZipGifStore
+    import types
+    ctx = types.SimpleNamespace()
+    store = tsne_gifs_accessors(ctx)()
+    assert isinstance(store, ZipGifStore)
+    assert getattr(ctx, "tsne_gif_store") is store
