@@ -35,12 +35,29 @@ have their exact settings restored — including GIFs saved from *other* session
 
 ## Non-goals (YAGNI)
 
-- No pruning/streaming of GIF bytes (they live in memory in `AppState`; a few MB each is fine for a
-  handful — revisit only if it becomes a real problem).
 - No new top-level "Animations" area; the gallery lives inside the existing perplexity panel
   (Results → clustering → t-SNE tab).
 - No thumbnails/scrubbing beyond a simple `QMovie` replay.
 - Export still writes a real `.gif` file (the deliverable). "Save to session" is independent of it.
+- No automatic pruning — the user hoards keepers deliberately; the design just has to *scale* to
+  dozens (see the lazy store below), not cap them.
+
+## Scale + zarr-readiness (drives the storage design)
+
+The user expects to accumulate **dozens** of saved GIFs per session, and the whole app is migrating
+to a **zarr** session format soon. Both push the same way: **do not hold GIF bytes resident in
+memory, and hide the storage backend behind a small interface.**
+
+- **Lazy, disk-backed.** `AppState` holds only lightweight *metadata* per GIF (`id`, `name`,
+  `settings`) — never the bytes. Bytes are fetched **on demand** (only when a GIF is viewed,
+  exported, or re-saved) from the session zip member, or from a scratch file for a just-saved GIF.
+  Dozens of multi-MB GIFs then cost ~nothing in RAM and don't re-serialize on every unrelated save.
+- **Backend behind an interface.** A `GifStore` protocol (below) is the *only* thing the panel and
+  session bridge talk to. Today's implementation is `ZipGifStore` (zip members); the zarr migration
+  supplies a `ZarrGifStore` with the same methods and touches nothing else. The lazy `get_bytes(id)`
+  contract maps directly onto zarr's chunked/lazy array reads, and the metadata record is
+  backend-neutral (plain JSON-able dict), so it serializes identically to a zip manifest or a zarr
+  group's attributes.
 
 ---
 
@@ -77,77 +94,111 @@ may repeat harmlessly — no counter needed there.
 
 ## Part C — Session-bundled GIF gallery
 
-### Data model
+### Data model — metadata in `AppState`, bytes in a store
 
-`AppState` gains key `"tsne_gifs"`: a list of entries, each:
+`AppState` gains key `"tsne_gifs"`: a list of **metadata-only** entries (JSON-able, backend-neutral,
+**no bytes**):
 
 ```python
 {
-  "id":       "<uuid4 hex>",        # stable member key
-  "name":     "tsne_band_..._10fps",# display name / suggested filename stem (no extension)
-  "settings": { ...tsne_animation... }, # the exact settings that produced it (sanitized)
-  "gif_bytes": b"...GIF89a...",     # the rendered looping GIF (in memory)
+  "id":       "<uuid4 hex>",         # stable key into the store
+  "name":     "tsne_band_..._10fps", # display name / suggested filename stem (no extension)
+  "settings": { ...tsne_animation... }, # exact settings that produced it (sanitized)
+  "sha256":   "<hex>",               # of the GIF bytes (integrity check on read)
+  "n_bytes":  12345,                 # size, for the gallery to show without reading the blob
 }
 ```
 
-### Session-zip layout (mirrors the `.npz` binary pattern)
+The bytes live in a **`GifStore`** (below), keyed by `id`, and are never held in `AppState`.
 
-On **save** (`session_io.save`), when `data.get("tsne_gifs")`:
-- Write `tsne_gifs.json` — the manifest: a list of `{id, name, settings, sha256, bytes}` for every
-  entry (**no** raw bytes in the JSON).
-- Write one binary member `tsne_gifs/<id>.gif` per entry (`stored=True`, like `results.npz`).
+### `GifStore` — the storage interface (zarr-ready seam)
+
+A small module `session/gif_store.py` defining the protocol the panel + bridge depend on:
+
+```python
+class GifStore(Protocol):
+    def list_entries(self) -> list[dict]: ...           # metadata dicts (no bytes)
+    def get_bytes(self, gif_id: str) -> bytes: ...       # LAZY: read on demand, verify sha256
+    def put(self, entry: dict, gif_bytes: bytes) -> None:# stage a new/imported GIF
+    def delete(self, gif_id: str) -> None: ...
+    def entries_for_save(self) -> Iterable[tuple[dict, bytes]]:  # (metadata, bytes) to serialize
+```
+
+- **`ZipGifStore`** (this project, now). Backed by (optional) a source session `zip` path +
+  the managed per-load **scratch dir**. `get_bytes` reads `tsne_gifs/<id>.gif` on demand — from a
+  staged scratch file if present, else from the source zip member (random-access `ZipFile.read`,
+  no eager extraction, nothing resident). `put` writes the bytes to a scratch file and records
+  metadata. `entries_for_save` yields every current entry's `(metadata, bytes)` by resolving each
+  source (scratch file or carried-forward source-zip member — the same "copy the stale bundle
+  forward" pattern `band_results.npz` already uses).
+- **`ZarrGifStore`** (future, documented not built). Same methods over a zarr group
+  `tsne_gifs/<id>` (bytes as a uint8 array or a bytes-codec blob; metadata in the group/array
+  attributes). Because the panel only calls the protocol and the metadata record is already
+  backend-neutral, the migration is: implement this class + point the bridge at it. No panel or
+  gallery change.
+
+### Session-zip serialization (the `ZipGifStore`'s on-disk form)
+
+On **save** (`session_io.save`), when `data.get("tsne_gifs")` (a store or its `entries_for_save`):
+- Write `tsne_gifs.json` — the manifest list of metadata dicts (`id/name/settings/sha256/n_bytes`).
+- Write one binary member `tsne_gifs/<id>.gif` per entry (`stored=True`, like `results.npz`),
+  pulled lazily from `entries_for_save`.
 
 On **load** (`session_io.read_session`), when `tsne_gifs.json` is present:
-- Parse the manifest; for each entry read `tsne_gifs/<id>.gif` back into `gif_bytes`; drop entries
-  whose member is missing or whose sha256 mismatches (best-effort, log a warning — never fail the
-  whole load). Put the reconstructed list on `bundle["tsne_gifs"]`.
+- Parse the manifest into `bundle["tsne_gifs_meta"]` (metadata only) and hand the **source zip
+  path** to the store so bytes stay lazy. Members missing at read time / failing sha256 are dropped
+  with a warning — never fatal.
 
-New helper `session_io.read_tsne_gifs(zip_path) -> list[entry]`: opens a session zip and returns
-*only* its gallery entries (manifest + bytes), without loading the whole session — powers
-"Open from another session…".
+New helper `session_io.read_tsne_gifs_meta(zip_path) -> (list[meta], reader)` returns a foreign
+zip's gallery **metadata** plus a lazy `reader(id) -> bytes`, without loading the whole session —
+powers "Open from another session…" (bytes read only when the user Views or Imports).
 
 ### Persistence bridge (mirrors `tsne_animation`)
 
-- `targeting_session` **save** (near line 292): `data["tsne_gifs"] = self._state.get("tsne_gifs") or None`.
-- `targeting_session` **load** (near line 653): `if bundle.get("tsne_gifs") is not None: self._state["tsne_gifs"] = bundle["tsne_gifs"]`.
-- Panel accessors `tsne_gifs_accessors(ctx)` (in `clustering_panel.py`, beside `tsne_anim_accessors`):
-  get/set `ctx.app_state["tsne_gifs"]`, falling back to a `ctx` attribute when no `AppState`
-  (bare/no-BF ctx), so the gallery works in-session before a save. Wired into the panel via
-  constructor DI, exactly like `get_settings`/`set_settings`.
+- `targeting_session` **save** (near line 292): hands the live `GifStore` (or its metadata +
+  a bytes resolver) to `session_io` as `data["tsne_gifs"]`.
+- `targeting_session` **load** (near line 653): builds a `ZipGifStore` bound to the loaded zip +
+  scratch dir, seeded with `bundle["tsne_gifs_meta"]`, and stores it on `AppState` (metadata list on
+  `_state["tsne_gifs"]`, the store handle on `_state` for the panel to reach).
+- Panel accessors `tsne_gifs_accessors(ctx) -> (list_meta, get_store)` (in `clustering_panel.py`,
+  beside `tsne_anim_accessors`): read the metadata list + the `GifStore` from `ctx.app_state`,
+  falling back to an in-memory `ZipGifStore` (scratch-only, no source zip) when there is no
+  `AppState`, so the gallery works in-session before the first save. Wired via constructor DI like
+  `get_settings`/`set_settings`.
 
 ### Two independent actions (both act on the current, generated animation)
 
 1. **Export GIF…** (existing): auto-named file dialog → `render_frames` + `write_gif` to the chosen
-   path. Unchanged except the default name (Part B) and collision counter. Writes a loose
-   deliverable file; does *not* touch the gallery.
+   path. Unchanged except the default name (Part B) and collision counter. Loose deliverable file;
+   does *not* touch the gallery.
 2. **Save to session** (new button, next to Export; enabled only once an animation is generated):
-   renders the current frames to GIF **bytes** in memory (same pipeline, `write_gif` to a
-   `BytesIO`), builds an entry `{id, name=suggested stem, settings=current, gif_bytes}`, appends it
-   to `AppState["tsne_gifs"]`, and refreshes the gallery. Confirms with a short status message.
-   Curation is manual — the user only saves keepers.
+   renders the current frames to GIF bytes (same pipeline, `write_gif` to a `BytesIO`), computes
+   `sha256`/`n_bytes`, builds a metadata entry `{id, name=suggested stem, settings=current, …}`, and
+   calls `store.put(entry, bytes)` (bytes → scratch file, metadata → `AppState["tsne_gifs"]`), then
+   refreshes the gallery. Curation is manual — the user only saves keepers.
 
 ### Gallery UI — "Saved animations"
 
-A collapsible `QGroupBox` in the perplexity panel (below the buttons), rebuilt from
-`AppState["tsne_gifs"]` on panel build / after save / after a session load. Each row:
+A collapsible `QGroupBox` in the perplexity panel (below the buttons), rebuilt from the metadata
+list on panel build / after save / after a session load. Each row (metadata only — no blob read):
 
-- **name** label,
-- **View** → opens a small modal dialog that plays the stored GIF via `QMovie` fed from the bytes
-  (a `QBuffer` over the `gif_bytes`),
-- **Apply settings** → `sanitize` the entry's settings and push them into the controls
-  (`_set_settings` + refresh widgets), so the user can regenerate/tweak and re-export,
-- **Delete** → remove the entry from `AppState["tsne_gifs"]` and refresh.
+- **name** + size label,
+- **View** → `store.get_bytes(id)` (lazy) → a modal dialog playing the GIF via `QMovie` fed from a
+  `QBuffer` over the bytes,
+- **Apply settings** → `sanitize` the entry's settings and push them into the controls, so the user
+  can regenerate/tweak and re-export,
+- **Delete** → `store.delete(id)` + drop the metadata + refresh.
 
-Footer: **Open from another session…** → `QFileDialog` for a `.zip` → `read_tsne_gifs(path)` → a
-modal list of that file's animations with **View**, **Apply settings**, and **Import** (append a
-copy into the current `AppState["tsne_gifs"]`, new `id`). Import is the only way a foreign GIF
-enters the current session's save.
+Footer: **Open from another session…** → `QFileDialog` for a `.zip` → `read_tsne_gifs_meta(path)` →
+a modal list of that file's animations (metadata) with **View** (lazy read via the foreign reader),
+**Apply settings**, and **Import** (`store.put` a copy into the current store with a new `id`).
+Import is the only way a foreign GIF enters the current session's save.
 
 ### Load behavior
 
-On session load the existing chain already restores `tsne_animation` (last plot settings); the new
-`tsne_gifs` bridge additionally repopulates the gallery. The panel refreshes both when it is
-(re)built for the loaded session.
+On session load the existing chain restores `tsne_animation` (last plot settings); the new bridge
+additionally rebuilds the `GifStore` + metadata so the gallery repopulates (lazily — no bytes read
+until a View). The panel refreshes both when it is (re)built for the loaded session.
 
 ---
 
@@ -157,16 +208,23 @@ On session load the existing chain already restores `tsne_animation` (last plot 
 - `suggested_gif_name`: fl/area/band × continuous/threshold produce the documented stems; illegal
   chars sanitized; counter suffix appended; always ends `.gif`.
 - `unique_gif_path`: returns the first free `_N` name given existing files (tmp_path).
-- `session_io`: a save with `tsne_gifs` then `read_session` round-trips bytes + settings; a missing
-  or hash-mismatched member is dropped, not fatal; `read_tsne_gifs` returns a foreign zip's entries.
+- `ZipGifStore` (tmp_path): `put` then `get_bytes` round-trips exact bytes and verifies sha256;
+  `get_bytes` is **lazy** (reading a member does not require every member resident — a large
+  synthetic member alongside a small one is not read when only the small one is fetched);
+  `list_entries` returns metadata with no bytes; `delete` drops it; `entries_for_save` carries a
+  loaded-from-zip entry **forward** without the caller re-supplying bytes; a missing/hash-mismatched
+  member is skipped, not fatal.
+- `session_io`: save (from a store) then `read_session` yields the metadata + a lazy reader that
+  reproduces the bytes; `read_tsne_gifs_meta` returns a foreign zip's metadata + working reader.
 
 **Qt panel:**
-- `tsne_gifs_accessors` bridge (get/set through `AppState`, ctx-attr fallback) — mirrors the
-  existing `tsne_anim_accessors` tests.
-- Save-to-session appends an entry with bytes + current settings; the gallery lists it.
+- `tsne_gifs_accessors` bridge (metadata list + store through `AppState`, in-memory fallback) —
+  mirrors the existing `tsne_anim_accessors` tests.
+- Save-to-session `put`s an entry (bytes to scratch, metadata to `AppState`); the gallery lists it;
+  `get_bytes` returns the same bytes.
 - Apply-settings restores the controls from an entry (distinct values so a wrong binding can't
   hide).
-- Delete removes it.
+- Delete removes both the metadata and the stored bytes.
 
 **Golden:** the new "Saved animations" section changes the Results panel tree/image → re-bless the
 Results golden.
@@ -186,3 +244,6 @@ settings; the manifest records a sha256 so a corrupted member is detected on loa
   generated GIF is worth keeping.
 - **Opening a saved GIF = View + restore its settings.**
 - **Auto-name includes a counter** so re-exporting identical settings never silently overwrites.
+- **Scales to dozens**: metadata in `AppState`, bytes lazy in a `GifStore` (never resident).
+- **Zarr-ready**: the `GifStore` protocol + backend-neutral metadata isolate the storage backend;
+  the zarr migration adds a `ZarrGifStore` and re-points the bridge, changing nothing in the panel.
