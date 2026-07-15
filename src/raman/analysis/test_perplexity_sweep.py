@@ -34,3 +34,21 @@ def test_sweep_keyframes_are_aligned_to_previous():
     for i in range(len(kf) - 1):
         realigned = ps.align_similarity(kf[i], kf[i + 1])
         assert np.mean(np.abs(realigned - kf[i + 1])) < 1e-6
+
+
+def test_interpolate_endpoints_and_count():
+    kf = np.stack([np.zeros((5, 2)), np.ones((5, 2)), 2 * np.ones((5, 2))])  # 3 keyframes
+    frames, fp = ps.interpolate_frames(kf, [10, 20, 30], tween=4, ping_pong=False)
+    # (K-1) transitions * tween steps + 1 final = 2*4+1 = 9 frames
+    assert frames.shape == (9, 5, 2)
+    assert np.allclose(frames[0], kf[0]) and np.allclose(frames[-1], kf[-1])
+    assert fp.shape == (9,) and fp[0] == 10 and fp[-1] == 30
+    mid = frames[4]                                      # end of first transition == keyframe 1
+    assert np.allclose(mid, kf[1])
+
+
+def test_interpolate_ping_pong_is_palindrome():
+    kf = np.stack([np.zeros((3, 2)), np.ones((3, 2))])
+    frames, fp = ps.interpolate_frames(kf, [10, 20], tween=3, ping_pong=True)
+    assert np.allclose(frames, frames[::-1])            # seamless loop
+    assert np.allclose(fp, fp[::-1])

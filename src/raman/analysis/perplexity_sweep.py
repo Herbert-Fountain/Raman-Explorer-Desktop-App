@@ -46,3 +46,34 @@ def sweep_keyframes(spec: np.ndarray, perplexities, *, warm_start: bool = True,
         out.append(emb)
         prev = emb
     return np.stack(out, axis=0)
+
+
+def _smoothstep(t: np.ndarray) -> np.ndarray:
+    return t * t * (3.0 - 2.0 * t)                       # ease in/out so keyframes settle
+
+
+def interpolate_frames(keyframes: np.ndarray, perplexities, *, tween: int = 15,
+                       ping_pong: bool = True):
+    """Linear+eased interpolation between consecutive keyframes. Returns
+    (frames (F,N,2), frame_perplexity (F,)). `tween` sub-steps per transition; `ping_pong`
+    appends the reverse (minus shared endpoints) for a seamless loop."""
+    keyframes = np.asarray(keyframes, np.float64)
+    perps = np.asarray(perplexities, np.float64)
+    K = keyframes.shape[0]
+    if K == 1:
+        return keyframes.copy(), perps.copy()
+    tween = max(1, int(tween))
+    frames, fp = [], []
+    for i in range(K - 1):
+        a, b = keyframes[i], keyframes[i + 1]
+        pa, pb = perps[i], perps[i + 1]
+        for s in range(tween):                          # [0, tween) -> exclude the shared endpoint
+            t = _smoothstep(np.array(s / tween))
+            frames.append(a + (b - a) * t)
+            fp.append(pa + (pb - pa) * (s / tween))
+    frames.append(keyframes[-1]); fp.append(perps[-1])  # final endpoint once
+    frames = np.stack(frames, 0); fp = np.asarray(fp, np.float64)
+    if ping_pong and len(frames) > 1:
+        frames = np.concatenate([frames, frames[-2::-1]], axis=0)
+        fp = np.concatenate([fp, fp[-2::-1]], axis=0)
+    return frames, fp
