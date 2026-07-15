@@ -1228,6 +1228,34 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore
 
 
+def test_restore_clears_stale_gif_store_when_new_session_has_no_gifs(_app):
+    # DATA INTEGRITY: loading session A (with saved GIFs) then session B (none) must NOT leave A's
+    # GIF store live in _state — otherwise B's gallery shows A's GIFs and saving B bakes A's GIF
+    # bytes into B's zip. Absence of saved GIFs must read as absence (mirrors band_results).
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"tsne_gif_store": "STALE_STORE_FROM_SESSION_A"}     # carryover
+    bundle = {"tsne_gifs_meta": []}                                  # session B has no GIFs
+    targeting_window.TargetingWindow._restore_gates_and_overlays(ns, bundle, {}, set(), "B.zip")
+    assert ns._state["tsne_gif_store"] is None                      # cleared, not carried over
+
+
+def test_restore_rebuilds_gif_store_when_session_has_gifs(_app, tmp_path):
+    # The other half: a session that DOES have saved GIFs rebuilds a live store reading from its zip.
+    from unittest.mock import MagicMock
+    from raman.session import gif_store as _gs, session_io as _sio
+    store0 = _gs.ZipGifStore(scratch_dir=str(tmp_path / "s"))
+    store0.put({"id": "g1", "name": "one", "settings": {}}, b"GIF89a-x")
+    zp = tmp_path / "A.zip"; _sio.write_gif_members(str(zp), store0)
+    meta, _reader = _sio.read_tsne_gifs_meta(str(zp))
+    ns = MagicMock(); ns._state = {"tsne_gif_store": "STALE"}
+    bundle = {"tsne_gifs_meta": meta, "path": str(zp)}
+    targeting_window.TargetingWindow._restore_gates_and_overlays(ns, bundle, {}, set(), str(zp))
+    st = ns._state["tsne_gif_store"]
+    assert isinstance(st, _gs.ZipGifStore)
+    assert st.get_bytes("g1") == b"GIF89a-x"                        # rebuilt store reads the loaded zip
+
+
 def test_apply_session_surfaces_warnings_and_skipped(_app, monkeypatch):
     from unittest.mock import MagicMock
     from raman.session import session_io as _sio

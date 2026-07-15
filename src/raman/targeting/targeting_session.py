@@ -654,6 +654,12 @@ class SessionMixin(_Base):
         if bundle.get("tsne_animation") is not None:
             from raman.core import tsne_animation as _tanim
             self._state["tsne_animation"] = _tanim.sanitize(bundle["tsne_animation"])
+        # Absence of saved GIFs must read as absence: clear any carryover from a previously-open
+        # session BEFORE rehydrating this one. Without this, loading session A (with GIFs) then
+        # session B (none) would leave A's store live in _state, so B's gallery would show A's GIFs
+        # AND saving B would bake A's GIF bytes into B's zip (cross-session contamination). Mirrors
+        # the band_results carryover-clear above.
+        self._state["tsne_gif_store"] = None
         if bundle.get("tsne_gifs_meta"):
             from raman.session.gif_store import ZipGifStore
             from raman.session import session_io as _sio_gif
