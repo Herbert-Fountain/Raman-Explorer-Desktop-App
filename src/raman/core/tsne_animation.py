@@ -80,3 +80,36 @@ def to_json(d: dict) -> str:
 def from_json(s: str) -> dict:
     try: return sanitize(json.loads(s))
     except (ValueError, TypeError): return default_settings()
+
+
+_MODE_NAMES = {"fl": "fluorescence", "area": "area", "band": "band"}
+_THRESH_NAMES = {"both": "top-bottom", "positive": "top", "negative": "bottom"}
+
+
+def _fs_safe(text: str) -> str:
+    import re
+    text = re.sub(r"[^A-Za-z0-9._-]+", "-", str(text)).strip("-.")
+    return re.sub(r"-{2,}", "-", text)
+
+
+def suggested_gif_name(settings: dict, *, counter=None) -> str:
+    """A descriptive, filesystem-safe default filename for a GIF export, derived from the
+    settings so the user never has to invent one. Pure + deterministic. Example:
+    ``tsne_band_2850-2960_top-bottom-10pct_p2-10_10fps.gif``. `counter` (>=2) appends `_N`."""
+    s = sanitize(settings)
+    mode = _MODE_NAMES.get(s["coloring_mode"], s["coloring_mode"])
+    parts = ["tsne", mode]
+    if s["coloring_mode"] == "band":
+        parts.append(f"{s['band_lo']:.0f}-{s['band_hi']:.0f}")
+    if s.get("color_sub") == "threshold":
+        parts.append(f"{_THRESH_NAMES.get(s['threshold_mode'], s['threshold_mode'])}-"
+                     f"{s['threshold_pct']:.0f}pct")
+    else:
+        parts.append("continuous")
+        parts.append(s["cmap"])
+    parts.append(f"p{s['perp_start']}-{s['perp_stop']}")
+    parts.append(f"{s['fps']}fps")
+    stem = _fs_safe("_".join(parts))
+    if counter and int(counter) >= 2:
+        stem = f"{stem}_{int(counter)}"
+    return f"{stem}.gif"

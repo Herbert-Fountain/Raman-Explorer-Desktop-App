@@ -48,3 +48,25 @@ def test_sanitize_clamps_and_coerces():
 def test_json_roundtrip():
     d = ta.default_settings(); d["perp_stop"] = 35; d["coloring_mode"] = "area"
     assert ta.from_json(ta.to_json(d)) == ta.sanitize(d)
+
+
+def test_suggested_gif_name_band_threshold():
+    s = ta.sanitize({"coloring_mode": "band", "color_sub": "threshold", "band_lo": 2850,
+                     "band_hi": 2960, "threshold_pct": 10, "threshold_mode": "both",
+                     "perp_start": 2, "perp_stop": 10, "fps": 10})
+    assert ta.suggested_gif_name(s) == "tsne_band_2850-2960_top-bottom-10pct_p2-10_10fps.gif"
+
+
+def test_suggested_gif_name_fl_continuous_and_counter():
+    s = ta.sanitize({"coloring_mode": "fl", "color_sub": "continuous", "cmap": "magma",
+                     "perp_start": 2, "perp_stop": 10, "fps": 10})
+    assert ta.suggested_gif_name(s) == "tsne_fluorescence_continuous_magma_p2-10_10fps.gif"
+    assert ta.suggested_gif_name(s, counter=2) == "tsne_fluorescence_continuous_magma_p2-10_10fps_2.gif"
+
+
+def test_suggested_gif_name_is_filesystem_safe():
+    s = ta.sanitize({"coloring_mode": "area", "color_sub": "continuous"})
+    name = ta.suggested_gif_name(s)
+    import re
+    assert name.endswith(".gif")
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", name)          # no spaces/slashes/unicode
