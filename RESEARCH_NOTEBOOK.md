@@ -13,6 +13,56 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Perplexity animation: draw colored cells of interest ON TOP of neutral-grey cells
+
+**Motivation.** In a dense t-SNE frame the cells of interest — the top/bottom-percentile
+highlighted cells (red/blue) in threshold mode, or any finite-valued cell in continuous mode — were
+being partially hidden under the "not of interest" neutral-grey background points, because points
+were drawn in arbitrary cell-row order. A grey cell sitting on top of a red cell makes the red one
+harder to see, exactly the cells the viewer is looking for. Herb asked to make it a rendering rule
+that colored cells always take visual priority over grey ones (overlap between two colored cells
+does not matter).
+
+**What.**
+- New pure helper `sweep_coloring.highlight_mask(colors)` → boolean (N,) marking cells that carry a
+  real coloring value versus the `NEUTRAL_GREY` fill. `NEUTRAL_GREY` stays the single source of
+  truth for "grey", so this is correct by construction if that constant ever changes.
+- New pure helper `perplexity_animation_panel.zorder_indices(highlight, selected)` → a stable draw
+  order that layers cells **grey < colored < selected** (a clicked/selected cell is always on top).
+  Both renderers draw in this order.
+- Exported GIF (`sweep_gif.render_frames`): gained a `highlight=` mask; when a valid mixed mask is
+  present it draws the grey points first (`zorder=2`) then the colored points on top (`zorder=3`)
+  in two scatter passes. When the mask is `None`, all one group, or a length mismatch, it falls
+  back to the original single pass (backward compatible).
+- Live pyqtgraph preview (`_render_frame`): builds the spots then reorders them via
+  `zorder_indices` before `setData`, so later-drawn (colored/selected) spots render above the grey
+  ones. `compute_animation` now returns the mask and `_on_ready` stores it (`self._highlight`).
+
+**Methodological decisions.** Purely a **draw-order / visibility** change — no quantitative value,
+point position, color, threshold, or spectrum is altered. It only decides which of two overlapping
+markers is painted on top. The rule applies in both renderers so the live preview and the exported
+GIF agree. In continuous mode with all-finite data every cell is "colored", so the two-pass path is
+a no-op (single pass) — the rule only reorders when grey and colored cells actually coexist
+(threshold mode, or continuous mode with NaN/no-data cells).
+
+**Verification.**
+- Regenerated the harness previews and visually confirmed every red/blue highlighted cell now sits
+  clearly above the grey cluster (previously several were occluded).
+- Unit tests: `highlight_mask` (threshold split, continuous-NaN, empty); `zorder_indices` (tier
+  ordering, `None`/length-mismatch fallbacks); a `render_frames` **pixel** test placing a red and a
+  grey point at the same spot and asserting — with a control — that `highlight` forces red on top;
+  and a **live-path** test feeding a mixed mask through `_on_ready`/`_render_frame` and asserting
+  the grey spots form the leading (bottom) block. Both the GIF-pixel guard and the live-path guard
+  were **mutation-tested** (swapping the zorders, and making `_render_frame` ignore
+  `self._highlight`, each turn the respective test RED).
+- The change was put through a 4-lens adversarial-review workflow (correctness / regression /
+  pyqtgraph draw-order soundness / test rigor). Three lenses found nothing; the fourth flagged that
+  the live wiring was not mutation-resistant — a **coverage** gap, not a runtime bug (verify
+  confirmed the production code correct) — which the new live-path test above closes.
+- Full fast suite: **1217 passed, 41 skipped** (ratchets green).
+
+---
+
 ## 2026-07-15 — Perplexity-animation GIF export: fix clipped legend, add axis/grid toggles, and a dev review harness
 
 **Motivation.** The exported perplexity-sweep GIF had two problems visible in the file Herb

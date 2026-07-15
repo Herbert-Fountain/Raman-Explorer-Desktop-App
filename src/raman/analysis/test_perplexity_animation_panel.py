@@ -30,6 +30,31 @@ def test_compute_animation_returns_frames_colors_perps():
     assert cb["kind"] == "continuous" and cb["label"] == "Cell area" and cb["vmax"] > cb["vmin"]
 
 
+def test_zorder_indices_layers_grey_then_colored_then_selected():
+    # highlight marks colored cells; selected marks clicked cells. Draw order must be
+    # grey(0) first, colored(1) next, selected(2) last (on top), stable within each tier.
+    highlight = np.array([False, True, False, True, True])   # rows 1,3,4 colored; 0,2 grey
+    selected = [False, False, False, True, False]            # row 3 clicked
+    order = pap.zorder_indices(highlight, selected)
+    assert order == [0, 2, 1, 4, 3]                          # grey [0,2], colored [1,4], selected [3]
+    # the last-drawn (top) cell is the selected one; grey cells are drawn first (bottom)
+    assert order[-1] == 3
+    assert set(order[:2]) == {0, 2}
+
+
+def test_zorder_indices_none_highlight_treats_all_colored():
+    # no highlight mask (continuous with all-finite, or a bare ctx): everyone is 'colored' (tier 1)
+    # except selected, and the sort is stable so unselected keep their original order.
+    order = pap.zorder_indices(None, [False, True, False])
+    assert order == [0, 2, 1]                                # row 1 selected -> drawn last
+
+
+def test_zorder_indices_length_mismatch_falls_back_to_all_colored():
+    # a highlight of the wrong length must not crash or mis-order: treat all as colored.
+    order = pap.zorder_indices(np.array([True]), [False, False, False])
+    assert order == [0, 1, 2]                                # stable identity when no tiers differ
+
+
 def test_colorbar_meta_threshold_and_band():
     spec = _spec(); wn = np.linspace(400, 3100, 6)
     s = ta.default_settings(); s.update(coloring_mode="fl", color_sub="threshold", threshold_mode="both")
@@ -116,8 +141,43 @@ def test_on_ready_activates_and_spots_carry_cid(_app):
                                   "label": "Cell area"}})
     assert entry["_perp_active"] is True                  # scatter is now animation-owned (#3 guard)
     assert active and active[-1] is True                  # host told to hide the cluster overlay (#6)
-    spots = entry["dots"].setData.call_args.args[0]       # the spots from _render_frame
-    assert spots[0]["data"] == int(ids[0])                # #2: clicks can resolve to a cell
-    assert spots[2]["size"] == 14                          # selected cell {2} highlighted during anim
+    spots = entry["dots"].setData.call_args.args[0]       # the spots from _render_frame (z-ordered)
+    by_cid = {sp["data"]: sp for sp in spots}
+    assert set(by_cid) == {int(i) for i in ids}           # #2: every cell present, clicks resolve
+    assert by_cid[2]["size"] == 14                        # selected cell {2} highlighted during anim
+    assert spots[-1]["data"] == 2                         # selected drawn LAST => on top (z-order)
     panel.deactivate()
     assert entry["_perp_active"] is False and active[-1] is False   # handed back on collapse
+
+
+def test_on_ready_live_layers_grey_below_colored(_app):
+    # The LIVE pyqtgraph path must layer grey cells BEHIND colored ones, driven by self._highlight
+    # (set from res["highlight"] in _on_ready). Feed a mixed highlight with NOTHING selected and
+    # assert the grey-cell spots form the leading (bottom) block, colored spots the trailing (top).
+    # Mutation-resistance: if _render_frame ignored self._highlight, order would be [0..5] and the
+    # grey rows {0,2,4} would NOT be the first three spots -> this fails.
+    import numpy as np
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from raman.core import tsne_animation as ta
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+
+    ids = np.arange(6)
+    ctx = SimpleNamespace(get_data=lambda: (_spec(6), ids), wavenumbers=np.linspace(400, 3100, 6),
+                          area=np.arange(6, dtype=float), fl=None, fl_cid={}, ids=ids, selected=set())
+    entry = {"dots": MagicMock(), "ids": ids}
+    panel = PerplexityAnimationPanel(
+        ctx=ctx, entry=entry, get_settings=lambda: ta.default_settings(),
+        set_settings=lambda d: None, cluster_palette=[(200, 0, 0, 255)],
+        run_task=lambda *a, **k: MagicMock())
+    grey = [0.5, 0.5, 0.5, 1.0]; red = [1.0, 0.0, 0.0, 1.0]
+    colors = np.array([grey, red, grey, red, grey, red])          # rows 0,2,4 grey; 1,3,5 colored
+    panel._on_ready({"frames": np.zeros((1, 6, 2)), "colors": colors,
+                     "perplexities": np.array([10.0]),
+                     "colorbar": {"kind": "threshold", "pos_color": red, "neg_color": [0, 0, 1, 1],
+                                  "mode": "positive", "pct": 50.0, "label": "Fluorescence"},
+                     "highlight": np.array([False, True, False, True, False, True])})
+    spots = entry["dots"].setData.call_args.args[0]
+    order = [sp["data"] for sp in spots]
+    assert set(order[:3]) == {0, 2, 4}      # grey cells drawn first (bottom)
+    assert set(order[3:]) == {1, 3, 5}      # colored cells drawn last (on top)

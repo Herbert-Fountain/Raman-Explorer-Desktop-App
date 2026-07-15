@@ -52,17 +52,26 @@ def _draw_scale(fig, cax, colorbar):
 
 def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                   perplexities=None, show_label: bool = False, colorbar=None,
-                  show_axes: bool = False, show_grid: bool = False,
+                  show_axes: bool = False, show_grid: bool = False, highlight=None,
                   point_size: float = 18.0, size_in: float = 5.0) -> list:
     """Render each frame to an RGBA uint8 array. Fixed axes across all frames; `colors` is a
     fixed (N,4) RGBA. `show_label` burns 'Perplexity = P' top-left; `colorbar` (a dict from the
     panel) draws the matching color scale / threshold legend in a reserved right column so nothing
-    clips; `show_axes` shows t-SNE axis labels + ticks; `show_grid` shows grid lines."""
+    clips; `show_axes` shows t-SNE axis labels + ticks; `show_grid` shows grid lines.
+
+    `highlight` is an optional boolean (N,) mask: True cells (real coloring value) are drawn in a
+    second pass ABOVE the False (neutral grey) cells, so cells of interest are never hidden under
+    the not-of-interest background. When None, all points draw in a single pass (original order)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     frames = np.asarray(frames, float)
     (x0, x1), (y0, y1) = _axis_limits(frames)
+    hi = None
+    if highlight is not None:
+        hi = np.asarray(highlight, bool)
+        if hi.shape[0] != frames.shape[1] or not (hi.any() and (~hi).any()):
+            hi = None            # wrong length or all-one-group -> nothing to reorder; single pass
     # a wider canvas when a scale/legend is shown, so the legend column never crowds the scatter
     w_factor = 1.42 if colorbar else 1.0
     imgs = []
@@ -87,7 +96,14 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
             ax.tick_params(labelbottom=False, labelleft=False, length=0)  # keep tick grid, hide marks
             for _sp in ax.spines.values():
                 _sp.set_visible(bool(show_grid))                          # light frame only if gridded
-        ax.scatter(frames[k, :, 0], frames[k, :, 1], s=point_size, c=colors, edgecolors="none")
+        if hi is not None:      # grey behind (zorder 2), colored on top (zorder 3)
+            ax.scatter(frames[k, ~hi, 0], frames[k, ~hi, 1], s=point_size,
+                       c=colors[~hi], edgecolors="none", zorder=2)
+            ax.scatter(frames[k, hi, 0], frames[k, hi, 1], s=point_size,
+                       c=colors[hi], edgecolors="none", zorder=3)
+        else:
+            ax.scatter(frames[k, :, 0], frames[k, :, 1], s=point_size, c=colors,
+                       edgecolors="none", zorder=2)
         if show_label and perplexities is not None:
             ax.text(0.02, 0.97, f"Perplexity = {float(perplexities[k]):.0f}",
                     transform=ax.transAxes, va="top", ha="left", fontsize=14,

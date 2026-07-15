@@ -68,6 +68,30 @@ def test_show_grid_toggle_changes_pixels():
     assert off.shape == on.shape and not np.array_equal(off, on)
 
 
+def test_highlight_draws_colored_above_grey():
+    # Two points at the SAME spot: red at index 0, grey at index 1. In plain array order the grey
+    # (drawn later) paints OVER the red. highlight=[True, False] must force the red (colored) on top.
+    frames = np.zeros((1, 2, 2))                        # both points at the origin (frame center)
+    colors = np.array([[1.0, 0.0, 0.0, 1.0], [0.5, 0.5, 0.5, 1.0]])
+    without = sg.render_frames(frames, colors, dpi=100, point_size=400)[0]
+    withhl = sg.render_frames(frames, colors, dpi=100, point_size=400, highlight=[True, False])[0]
+    cy, cx = without.shape[0] // 2, without.shape[1] // 2
+    r0, g0, b0 = (int(without[cy, cx, j]) for j in range(3))
+    assert abs(r0 - g0) < 30 and abs(g0 - b0) < 30 and r0 < 200   # control: greyish (grey on top)
+    r1, g1, b1 = (int(withhl[cy, cx, j]) for j in range(3))
+    assert r1 > 180 and g1 < 110 and b1 < 110                     # with highlight: red on top
+    assert not np.array_equal(without, withhl)
+
+
+def test_highlight_all_one_group_is_harmless():
+    # all-grey or all-colored (or a length mismatch) -> nothing to reorder; must still render fine.
+    frames = np.zeros((1, 3, 2)); colors = np.tile([0.5, 0.5, 0.5, 1.0], (3, 1))
+    img = sg.render_frames(frames, colors, dpi=70, highlight=[False, False, False])[0]
+    assert img.ndim == 3 and img.shape[2] == 4
+    bad_len = sg.render_frames(frames, colors, dpi=70, highlight=[True])[0]   # wrong length -> ignored
+    assert bad_len.ndim == 3
+
+
 def test_grid_off_leaves_no_gridlines():
     # Regression: matplotlib's ax.grid(False, color=...) spuriously ENABLES the grid. With a solid
     # colored fill covering the axes, grid-off must leave a perfectly uniform interior (no lines).

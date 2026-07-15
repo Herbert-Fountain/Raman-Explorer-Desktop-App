@@ -70,6 +70,19 @@ def colorbar_meta(settings, scalars):
     return {"kind": "continuous", "cmap": settings["cmap"], "vmin": vmin, "vmax": vmax, "label": label}
 
 
+def zorder_indices(highlight, selected) -> list:
+    """Draw order (a permutation of 0..N-1) that layers cells grey < colored < selected, so cells
+    of interest are never hidden under the not-of-interest grey. `highlight` is a bool (N,) marking
+    colored cells (None or a length mismatch => treat all as colored); `selected` is a bool (N,)
+    marking clicked cells. The sort is STABLE, so within a tier the original order is preserved.
+    Both renderers draw in this order (pyqtgraph list order / matplotlib passes) => later = on top."""
+    n = len(selected)
+    hl = None if highlight is None else np.asarray(highlight, bool)
+    use_hl = hl is not None and hl.shape[0] == n
+    key = [(2 if selected[i] else (1 if (bool(hl[i]) if use_hl else True) else 0)) for i in range(n)]
+    return sorted(range(n), key=lambda i: key[i])
+
+
 def compute_animation(spec, scalars, settings, *, progress=None):
     """Pure: fit the sweep, color, interpolate. `progress(frac)` is called 0..1 during fits.
     Returns {'frames','colors','perplexities','colorbar'}. Runs on the worker thread."""
@@ -88,7 +101,8 @@ def compute_animation(spec, scalars, settings, *, progress=None):
     frames, fp = _ps.interpolate_frames(keyframes, perps, tween=settings["tween"], ping_pong=True)
     colors = _colors_for(settings, scalars)
     return {"frames": frames, "colors": colors, "perplexities": fp,
-            "colorbar": colorbar_meta(settings, scalars)}
+            "colorbar": colorbar_meta(settings, scalars),
+            "highlight": _sc.highlight_mask(colors)}   # colored cells draw above grey ones
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +141,7 @@ class PerplexityAnimationPanel:
         self._colors = None
         self._perps = None
         self._colorbar = None
+        self._highlight = None            # bool (N,): colored cells (drawn above the grey ones)
         self._cbar_item = None
         self._idx = 0
         self._playing = False
@@ -535,6 +550,8 @@ class PerplexityAnimationPanel:
         self._colors = np.asarray(res["colors"], float)
         self._perps = np.asarray(res["perplexities"], float)
         self._colorbar = res.get("colorbar")
+        _hl = res.get("highlight")
+        self._highlight = None if _hl is None else np.asarray(_hl, bool)
         self._activate(True)                 # the animation now owns the scatter
         self._idx = 0
         self._render_frame(0)
@@ -578,10 +595,12 @@ class PerplexityAnimationPanel:
         import pyqtgraph as pg
         frame = self._frames[k]
         cols = self._colors
+        hl = self._highlight
         sel = getattr(self.ctx, "selected", None) or set()
         ids = self._ids
-        spots = []
-        for i in range(int(frame.shape[0])):
+        n = int(frame.shape[0])
+        spots, selected = [], []
+        for i in range(n):
             rgba = tuple(int(round(float(c) * 255)) for c in cols[i])
             cid = int(ids[i]) if ids is not None else None
             hot = cid is not None and cid in sel
@@ -591,6 +610,9 @@ class PerplexityAnimationPanel:
                           "data": cid, "brush": pg.mkBrush(rgba),
                           "pen": pg.mkPen("cyan", width=2) if hot else None,
                           "size": 14 if hot else 10})
+            selected.append(hot)
+        # layer grey < colored < selected so cells of interest draw on top of the grey background.
+        spots = [spots[i] for i in zorder_indices(hl, selected)]
         try:
             self.dots_item.setData(spots)
         except Exception:
@@ -710,13 +732,15 @@ class PerplexityAnimationPanel:
         show_grid = bool(settings["show_grid"])
         frames, colors, perps = self._frames, self._colors, self._perps
         colorbar = self._colorbar
+        highlight = self._highlight
         fps, dpi = int(settings["fps"]), int(settings["dpi"])
 
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             imgs = _sg.render_frames(frames, colors, dpi=dpi, perplexities=perps,
                                      show_label=show_label, colorbar=colorbar,
-                                     show_axes=show_axes, show_grid=show_grid)
+                                     show_axes=show_axes, show_grid=show_grid,
+                                     highlight=highlight)
             _sg.write_gif(imgs, path, fps=fps)
             return path
 

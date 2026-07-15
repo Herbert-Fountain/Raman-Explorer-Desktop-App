@@ -46,7 +46,8 @@ def render_preview(overrides=None, *, outdir, name, frame="first", spec=None, sc
     imgs = sg.render_frames(
         res["frames"], res["colors"], dpi=s["dpi"], perplexities=res["perplexities"],
         show_label=s["show_label"], colorbar=res.get("colorbar"),
-        show_axes=s.get("show_axes", False), show_grid=s.get("show_grid", False))
+        show_axes=s.get("show_axes", False), show_grid=s.get("show_grid", False),
+        highlight=res.get("highlight"))
     idx = {"first": 0, "mid": len(imgs) // 2, "last": len(imgs) - 1}.get(frame, 0)
     os.makedirs(outdir, exist_ok=True)
     p = os.path.join(outdir, f"{name}.png")

@@ -45,3 +45,27 @@ def test_continuous_range_matches_colors_normalization():
     vals = np.array([0., 10., 20., 30., 40.])
     vmin, vmax = sc.continuous_range(vals, lo_pct=0, hi_pct=100)
     assert vmin == 0.0 and vmax == 40.0                        # full-range at 0/100 pct
+
+
+def test_highlight_mask_marks_non_grey_cells():
+    # threshold coloring: top/bottom cells are colored (highlighted), the middle is neutral grey.
+    vals = np.arange(10, dtype=float)
+    pos = np.array([1., 0., 0., 1.]); neg = np.array([0., 0., 1., 1.])
+    cols = sc.threshold_colors(vals, pct=20.0, mode="both", pos_color=pos, neg_color=neg)
+    hl = sc.highlight_mask(cols)
+    assert hl.dtype == bool and hl.shape == (10,)
+    assert hl[9] and hl[8] and hl[0] and hl[1]          # top+bottom 20% are highlighted
+    assert not hl[5] and not hl[4]                      # neutral-grey middle is not
+
+
+def test_highlight_mask_continuous_nan_is_not_highlighted():
+    # NaN -> NEUTRAL_GREY (no data) must be background; finite-valued cells are highlighted.
+    vals = np.array([0.0, 1.0, np.nan, 2.0])
+    cols = sc.continuous_colors(vals, cmap="viridis")
+    hl = sc.highlight_mask(cols)
+    assert hl.tolist() == [True, True, False, True]
+
+
+def test_highlight_mask_empty_is_empty_bool():
+    hl = sc.highlight_mask(np.zeros((0, 4)))
+    assert hl.dtype == bool and hl.shape == (0,)

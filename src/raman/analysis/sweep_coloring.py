@@ -11,6 +11,22 @@ import numpy as np
 NEUTRAL_GREY = np.array([0.5, 0.5, 0.5, 1.0])
 
 
+def highlight_mask(colors: np.ndarray, *, neutral=NEUTRAL_GREY) -> np.ndarray:
+    """Boolean (N,) marking cells that carry a REAL coloring value — a top/bottom-percentile
+    highlight, or a finite continuous value — versus the ``NEUTRAL_GREY`` "not of interest" fill
+    (non-selected cells in threshold mode, NaN/no-data cells in continuous mode).
+
+    Both renderers use this to z-order the plot so colored cells of interest draw ON TOP of the
+    grey ones. ``NEUTRAL_GREY`` is the single source of truth for "grey", so this stays correct if
+    the neutral color ever changes. (A continuous 'gray'-colormap value landing exactly on
+    mid-grey would be classed as non-highlighted, but it is genuinely grey, so its draw order is
+    cosmetically irrelevant.)"""
+    c = np.asarray(colors, float)
+    if c.ndim != 2 or c.shape[0] == 0:
+        return np.zeros((c.shape[0] if c.ndim == 2 else 0,), bool)
+    return ~np.all(np.isclose(c, np.asarray(neutral, float), atol=1e-6), axis=1)
+
+
 def band_scalar(spectra: np.ndarray, wn: np.ndarray, lo: float, hi: float) -> np.ndarray:
     """Per-cell mean intensity over the wavenumber window [lo, hi] (0 where empty)."""
     wn = np.asarray(wn, float); sp = np.asarray(spectra, float)
