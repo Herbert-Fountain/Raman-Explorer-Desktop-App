@@ -9,6 +9,10 @@ import numpy as np
 
 from raman.analysis import perplexity_sweep as _ps
 from raman.analysis import sweep_coloring as _sc
+from raman.core import tsne_animation as _ta
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("perp_anim")
 
 
 def perplexity_values(start: int, stop: int, step: int) -> list:
@@ -57,3 +61,542 @@ def compute_animation(spec, scalars, settings, *, progress=None):
     frames, fp = _ps.interpolate_frames(keyframes, perps, tween=settings["tween"], ping_pong=True)
     colors = _colors_for(settings, scalars)
     return {"frames": frames, "colors": colors, "perplexities": fp}
+
+
+# ---------------------------------------------------------------------------
+# Qt panel. Kept deliberately below the pure functions, and every Qt/pyqtgraph
+# import is deferred into a method so importing this module for `compute_animation`
+# (the worker-thread entry point, unit-tested Qt-free) never drags in a GUI stack.
+# ---------------------------------------------------------------------------
+
+_CMAPS = ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray")
+_MODE_LABELS = (("Fluorescence", "fl"), ("Cell area", "area"), ("Raman band", "band"))
+_FLMODE_LABELS = (("Top and bottom", "both"), ("Top only", "positive"), ("Bottom only", "negative"))
+
+
+class PerplexityAnimationPanel:
+    """Qt controller for the t-SNE perplexity-sweep animation embedded under the clustering
+    t-SNE tab. It only wires widgets: the sweep+coloring+interpolation is the pure
+    `compute_animation` (run on a worker thread via the injected `run_task`); playback drives the
+    injected `dots_item` scatter; export renders frames + writes a looping GIF. Every dependency is
+    constructor-injected (no module globals), and all settings persist through `get_settings` /
+    `set_settings` (which read/write `self._state['tsne_animation']` at the call site)."""
+
+    def __init__(self, *, ctx, dots_item, get_settings, set_settings, cluster_palette,
+                 run_task, parent=None):
+        self.ctx = ctx
+        self.dots_item = dots_item
+        self._get_settings = get_settings
+        self._set_settings = set_settings
+        self._cluster_palette = list(cluster_palette or [])
+        self.run_task = run_task
+        self._parent = parent
+        # animation state (filled by _on_ready)
+        self._frames = None
+        self._colors = None
+        self._perps = None
+        self._idx = 0
+        self._playing = False
+        self._dlg = None
+        self._label_item = None
+        self._timer = None
+        self._band_timer = None
+        self._sync = {"on": False}          # band region <-> spin-box re-entrancy guard
+        self._loading = True
+        s = _ta.sanitize(self._get_settings() or {})
+        self._pos_color = list(s["pos_color"])
+        self._neg_color = list(s["neg_color"])
+        self.root = None
+        self._build(s)
+        self._loading = False
+
+    # ---- construction --------------------------------------------------
+    def _build(self, s):
+        from qtpy.QtCore import QTimer
+        from qtpy.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QHBoxLayout,
+                                     QRadioButton, QButtonGroup, QComboBox, QPushButton)
+        root = QWidget(self._parent)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(6)
+        form = QFormLayout()
+        form.setSpacing(6)
+
+        self._sp_start = self._int_spin(2, 200, s["perp_start"])
+        self._sp_stop = self._int_spin(2, 200, s["perp_stop"])
+        self._sp_step = self._int_spin(1, 100, s["perp_step"])
+        form.addRow("Perplexity start", self._sp_start)
+        form.addRow("Perplexity stop", self._sp_stop)
+        form.addRow("Perplexity step", self._sp_step)
+
+        self._rb_warm = QRadioButton("Warm start")
+        self._rb_indep = QRadioButton("Independent")
+        gc = QButtonGroup(root); gc.addButton(self._rb_warm); gc.addButton(self._rb_indep)
+        self._grp_cont = gc
+        (self._rb_warm if s["continuity"] == "warm" else self._rb_indep).setChecked(True)
+        help_btn = QPushButton("?"); help_btn.setFixedWidth(24)
+        help_btn.clicked.connect(self._explain_continuity)
+        cont_row = QHBoxLayout()
+        cont_row.addWidget(self._rb_warm); cont_row.addWidget(self._rb_indep)
+        cont_row.addWidget(help_btn); cont_row.addStretch(1)
+        cont_w = QWidget(); cont_w.setLayout(cont_row)
+        form.addRow("Continuity", cont_w)
+
+        self._cmb_mode = QComboBox()
+        for label, key in _MODE_LABELS:
+            self._cmb_mode.addItem(label, key)
+        self._cmb_mode.setCurrentIndex(max(0, self._cmb_mode.findData(s["coloring_mode"])))
+        self._cmb_mode.wheelEvent = lambda e: e.ignore()
+        form.addRow("Color by", self._cmb_mode)
+        outer.addLayout(form)
+
+        outer.addWidget(self._build_cmap_box(s))
+        outer.addWidget(self._build_fl_box(s))
+        outer.addWidget(self._build_thr_box(s))
+        outer.addWidget(self._build_band_box(s))
+        outer.addLayout(self._build_playback_form(s))
+        outer.addWidget(self._build_buttons())
+
+        self._timer = QTimer(root); self._timer.timeout.connect(self._tick)
+        self._band_timer = QTimer(root); self._band_timer.setSingleShot(True)
+        self._band_timer.setInterval(40); self._band_timer.timeout.connect(self._persist)
+
+        self.root = root
+        self._update_visibility()
+        self._wire_signals()
+
+    def _build_cmap_box(self, s):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox
+        box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
+        self._cmb_cmap = QComboBox()
+        for c in _CMAPS:
+            self._cmb_cmap.addItem(c, c)
+        self._cmb_cmap.setCurrentIndex(max(0, self._cmb_cmap.findData(s["cmap"])))
+        self._cmb_cmap.wheelEvent = lambda e: e.ignore()
+        lay.addWidget(QLabel("Colormap")); lay.addWidget(self._cmb_cmap); lay.addStretch(1)
+        self._cmap_box = box
+        return box
+
+    def _build_fl_box(self, s):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QRadioButton, QButtonGroup
+        box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
+        self._rb_cont = QRadioButton("Continuous")
+        self._rb_thresh = QRadioButton("Threshold")
+        g = QButtonGroup(box); g.addButton(self._rb_cont); g.addButton(self._rb_thresh)
+        self._grp_flsub = g
+        (self._rb_thresh if s["fl_sub"] == "threshold" else self._rb_cont).setChecked(True)
+        lay.addWidget(QLabel("FL coloring")); lay.addWidget(self._rb_cont)
+        lay.addWidget(self._rb_thresh); lay.addStretch(1)
+        self._fl_box = box
+        return box
+
+    def _build_thr_box(self, s):
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox
+        box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
+        self._sp_flpct = self._float_spin(0.1, 49.9, s["fl_threshold_pct"], step=0.5, decimals=1)
+        self._cmb_flmode = QComboBox()
+        for label, key in _FLMODE_LABELS:
+            self._cmb_flmode.addItem(label, key)
+        self._cmb_flmode.setCurrentIndex(max(0, self._cmb_flmode.findData(s["fl_threshold_mode"])))
+        self._cmb_flmode.wheelEvent = lambda e: e.ignore()
+        self._sw_pos = self._swatch(self._pos_color)
+        self._sw_pos.clicked.connect(lambda: self._pick_color("pos"))
+        self._sw_neg = self._swatch(self._neg_color)
+        self._sw_neg.clicked.connect(lambda: self._pick_color("neg"))
+        lay.addWidget(QLabel("Percent")); lay.addWidget(self._sp_flpct)
+        lay.addWidget(QLabel("Ends")); lay.addWidget(self._cmb_flmode)
+        lay.addWidget(QLabel("High")); lay.addWidget(self._sw_pos)
+        lay.addWidget(QLabel("Low")); lay.addWidget(self._sw_neg)
+        lay.addStretch(1)
+        self._thr_box = box
+        return box
+
+    def _build_band_box(self, s):
+        from qtpy.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel
+        import pyqtgraph as pg
+        box = QWidget(); lay = QVBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
+        self._band_plot = pg.PlotWidget()
+        self._band_plot.setMaximumHeight(90)
+        self._band_plot.setLabel("bottom", "Wavenumber (cm⁻¹)")
+        wn = getattr(self.ctx, "wavenumbers", None)
+        if wn is not None and len(np.asarray(wn)) > 1:
+            wn = np.asarray(wn, float)
+            self._band_plot.setXRange(float(wn.min()), float(wn.max()))
+        self._band_region = pg.LinearRegionItem(values=(s["band_lo"], s["band_hi"]))
+        self._band_plot.addItem(self._band_region)
+        self._sp_blo = self._float_spin(0.0, 5000.0, s["band_lo"], step=10.0, decimals=1)
+        self._sp_bhi = self._float_spin(0.0, 5000.0, s["band_hi"], step=10.0, decimals=1)
+        spins = QHBoxLayout()
+        spins.addWidget(QLabel("Band low")); spins.addWidget(self._sp_blo)
+        spins.addWidget(QLabel("Band high")); spins.addWidget(self._sp_bhi); spins.addStretch(1)
+        lay.addWidget(self._band_plot); lay.addLayout(spins)
+        self._band_box = box
+        return box
+
+    def _build_playback_form(self, s):
+        from qtpy.QtWidgets import QFormLayout, QCheckBox
+        form = QFormLayout(); form.setSpacing(6)
+        self._sp_fps = self._int_spin(1, 60, s["fps"])
+        self._sp_tween = self._int_spin(1, 120, s["tween"])
+        self._sp_dpi = self._int_spin(72, 600, s["dpi"])
+        self._chk_label = QCheckBox("Show perplexity label")
+        self._chk_label.setChecked(bool(s["show_label"]))
+        form.addRow("Frames per second", self._sp_fps)
+        form.addRow("Tween steps", self._sp_tween)
+        form.addRow("Export DPI", self._sp_dpi)
+        form.addRow("", self._chk_label)
+        return form
+
+    def _build_buttons(self):
+        from qtpy.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+        box = QWidget(); lay = QVBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        self._btn_gen = QPushButton("Generate")
+        self._btn_play = QPushButton("Play"); self._btn_play.setEnabled(False)
+        self._btn_export = QPushButton("Export GIF…"); self._btn_export.setEnabled(False)
+        self._btn_gen.clicked.connect(self._on_generate)
+        self._btn_play.clicked.connect(self._toggle_play)
+        self._btn_export.clicked.connect(self._on_export)
+        row.addWidget(self._btn_gen); row.addWidget(self._btn_play)
+        row.addWidget(self._btn_export); row.addStretch(1)
+        self._status = QLabel(""); self._status.setStyleSheet("color: gray;")
+        lay.addLayout(row); lay.addWidget(self._status)
+        return box
+
+    # ---- widget helpers ------------------------------------------------
+    def _int_spin(self, lo, hi, val):
+        from qtpy.QtWidgets import QSpinBox
+        w = QSpinBox(); w.setRange(int(lo), int(hi)); w.setValue(int(val))
+        w.setKeyboardTracking(False); w.wheelEvent = lambda e: e.ignore()
+        return w
+
+    def _float_spin(self, lo, hi, val, *, step=1.0, decimals=1):
+        from qtpy.QtWidgets import QDoubleSpinBox
+        w = QDoubleSpinBox(); w.setDecimals(int(decimals)); w.setRange(float(lo), float(hi))
+        w.setSingleStep(float(step)); w.setValue(float(val))
+        w.setKeyboardTracking(False); w.wheelEvent = lambda e: e.ignore()
+        return w
+
+    def _swatch(self, rgba):
+        from qtpy.QtWidgets import QPushButton
+        b = QPushButton(); b.setFixedSize(26, 20)
+        self._paint_swatch(b, rgba)
+        return b
+
+    def _paint_swatch(self, btn, rgba):
+        r, g, b, _a = [int(x) for x in rgba]
+        btn.setStyleSheet(f"background-color: rgb({r},{g},{b}); border: 1px solid #888;")
+
+    def _pick_color(self, which):
+        from qtpy.QtWidgets import QColorDialog
+        from qtpy.QtGui import QColor
+        cur = self._pos_color if which == "pos" else self._neg_color
+        c = QColorDialog.getColor(QColor(*[int(x) for x in cur]), self.root)
+        if not c.isValid():
+            return
+        rgba = [c.red(), c.green(), c.blue(), 255]
+        if which == "pos":
+            self._pos_color = rgba; self._paint_swatch(self._sw_pos, rgba)
+        else:
+            self._neg_color = rgba; self._paint_swatch(self._sw_neg, rgba)
+        self._persist()
+
+    # ---- signal wiring + persistence -----------------------------------
+    def _wire_signals(self):
+        for w in (self._sp_start, self._sp_stop, self._sp_step, self._sp_fps,
+                  self._sp_tween, self._sp_dpi, self._sp_flpct):
+            w.valueChanged.connect(self._persist)
+        self._rb_warm.toggled.connect(self._persist)
+        self._cmb_cmap.currentIndexChanged.connect(self._persist)
+        self._cmb_flmode.currentIndexChanged.connect(self._persist)
+        self._cmb_mode.currentIndexChanged.connect(self._on_mode_changed)
+        self._rb_cont.toggled.connect(self._on_mode_changed)
+        self._chk_label.toggled.connect(self._on_toggle_label)
+        self._band_region.sigRegionChanged.connect(self._region_to_spins)
+        self._sp_blo.valueChanged.connect(self._spins_to_region)
+        self._sp_bhi.valueChanged.connect(self._spins_to_region)
+
+    def _persist(self, *args):
+        if self._loading:
+            return
+        self._current_settings()
+
+    def _on_mode_changed(self, *args):
+        self._update_visibility()
+        self._persist()
+
+    def _update_visibility(self):
+        mode = self._cmb_mode.currentData() or "fl"
+        is_fl = mode == "fl"
+        is_band = mode == "band"
+        thresh = is_fl and self._rb_thresh.isChecked()
+        self._fl_box.setVisible(is_fl)
+        self._thr_box.setVisible(thresh)
+        self._band_box.setVisible(is_band)
+        # A continuous colormap drives area, band, and FL-continuous; only FL-threshold hides it.
+        self._cmap_box.setVisible(not thresh)
+
+    def _current_settings(self):
+        d = dict(self._get_settings() or {})
+        d.update(
+            perp_start=self._sp_start.value(),
+            perp_stop=self._sp_stop.value(),
+            perp_step=self._sp_step.value(),
+            continuity="warm" if self._rb_warm.isChecked() else "independent",
+            coloring_mode=self._cmb_mode.currentData() or "fl",
+            fl_sub="threshold" if self._rb_thresh.isChecked() else "continuous",
+            fl_threshold_pct=self._sp_flpct.value(),
+            fl_threshold_mode=self._cmb_flmode.currentData() or "both",
+            cmap=self._cmb_cmap.currentData() or "magma",
+            band_lo=self._sp_blo.value(),
+            band_hi=self._sp_bhi.value(),
+            pos_color=list(self._pos_color),
+            neg_color=list(self._neg_color),
+            fps=self._sp_fps.value(),
+            tween=self._sp_tween.value(),
+            dpi=self._sp_dpi.value(),
+            show_label=bool(self._chk_label.isChecked()),
+        )
+        s = _ta.sanitize(d)
+        self._set_settings(s)
+        return s
+
+    def _region_to_spins(self):
+        if self._sync["on"]:
+            return
+        self._sync["on"] = True
+        try:
+            lo, hi = self._band_region.getRegion()
+            self._sp_blo.setValue(float(lo)); self._sp_bhi.setValue(float(hi))
+        finally:
+            self._sync["on"] = False
+        self._band_timer.start()
+
+    def _spins_to_region(self, *args):
+        if self._sync["on"]:
+            return
+        self._sync["on"] = True
+        try:
+            self._band_region.setRegion((float(self._sp_blo.value()), float(self._sp_bhi.value())))
+        finally:
+            self._sync["on"] = False
+        self._band_timer.start()
+
+    def _explain_continuity(self):
+        from qtpy.QtWidgets import QMessageBox
+        QMessageBox.information(
+            self.root, "Warm start vs independent",
+            "Warm start seeds each t-SNE fit from the previous (aligned) layout, so the same cells "
+            "drift smoothly as perplexity changes — best for a fluid animation, but consecutive "
+            "frames are NOT statistically independent fits.\n\n"
+            "Independent gives every perplexity its own PCA-initialized fit (each an honest, "
+            "unbiased t-SNE). Use it when you will read structure from the individual frames; the "
+            "motion between them is choppier.")
+
+    # ---- generate (background sweep) -----------------------------------
+    def _resolve_fl(self, settings):
+        fl = getattr(self.ctx, "fl", None)
+        if isinstance(fl, dict):
+            if not fl:
+                return None
+            ch = settings.get("fl_channel") or ""
+            if ch in fl:
+                return fl[ch]
+            return next(iter(fl.values()))          # first channel when none is pinned
+        return fl
+
+    def _scalars(self, spec, settings):
+        wn = getattr(self.ctx, "wavenumbers", None)
+        return {
+            "spectra": spec,
+            "wn": np.asarray(wn, float) if wn is not None else None,
+            "area": getattr(self.ctx, "area", None),
+            "fl": self._resolve_fl(settings),
+        }
+
+    def _on_generate(self):
+        spec, _ids = self.ctx.get_data()
+        if spec is None or len(spec) < 4:
+            self._status.setText("Need ≥ 4 cells with valid spectra to animate.")
+            return
+        spec = np.asarray(spec, float)
+        settings = self._current_settings()
+        scalars = self._scalars(spec, settings)
+        self._make_dialog()
+        self.run_task(
+            lambda t: compute_animation(spec, scalars, settings, progress=t.report),
+            on_done=self._on_ready, on_progress=self._on_prog,
+            busy=(self._btn_gen, self._status, "Fitting perplexity sweep…"),
+            name="perp-sweep")
+
+    def _make_dialog(self):
+        import sys
+        try:
+            from qtpy.QtWidgets import QProgressDialog
+            dlg = QProgressDialog("Fitting perplexity sweep…", None, 0, 100, self.root)
+            dlg.setWindowTitle("Perplexity sweep")
+            dlg.setCancelButton(None)
+            dlg.setMinimumDuration(0)
+            dlg.setAutoClose(False)
+            dlg.setAutoReset(False)
+            dlg.setValue(0)
+            # Flag WA_DontShowOnScreen under the capture harness — but only if napari_explorer is
+            # already imported (the running app); never drag that heavy import in from a unit test.
+            _ne = sys.modules.get("raman.app.napari_explorer")
+            if _ne is not None:
+                try:
+                    _ne.hide_in_capture(dlg)
+                except Exception:
+                    _logger.debug("hide_in_capture failed for perp-sweep dialog", exc_info=True)
+            dlg.show()
+            self._dlg = dlg
+        except Exception:
+            self._dlg = None
+            _logger.debug("perp-sweep progress dialog unavailable", exc_info=True)
+
+    def _close_dialog(self):
+        if self._dlg is None:
+            return
+        try:
+            self._dlg.reset(); self._dlg.close(); self._dlg.deleteLater()
+        except Exception:
+            _logger.debug("perp-sweep dialog cleanup failed", exc_info=True)
+        self._dlg = None
+
+    def _on_prog(self, frac):
+        if self._dlg is None:
+            return
+        try:
+            self._dlg.setValue(max(0, min(100, int(float(frac) * 100))))
+        except Exception:
+            _logger.debug("perp-sweep progress update failed", exc_info=True)
+
+    def _on_ready(self, res):
+        self._close_dialog()
+        if isinstance(res, Exception):
+            self._status.setText("Sweep failed — see log.")
+            _logger.warning("perplexity sweep failed: %r", res)
+            return
+        self._frames = np.asarray(res["frames"], float)
+        self._colors = np.asarray(res["colors"], float)
+        self._perps = np.asarray(res["perplexities"], float)
+        self._idx = 0
+        self._render_frame(0)
+        self._btn_play.setEnabled(True)
+        self._btn_export.setEnabled(True)
+        self._status.setText(f"{int(self._frames.shape[0])} frames ready.")
+        self._start_playback()
+
+    # ---- playback ------------------------------------------------------
+    def _render_frame(self, k):
+        import pyqtgraph as pg
+        frame = self._frames[k]
+        cols = self._colors
+        spots = []
+        for i in range(int(frame.shape[0])):
+            rgba = tuple(int(round(float(c) * 255)) for c in cols[i])
+            spots.append({"pos": (float(frame[i, 0]), float(frame[i, 1])),
+                          "brush": pg.mkBrush(rgba), "pen": None})
+        try:
+            self.dots_item.setData(spots)
+        except Exception:
+            _logger.debug("scatter setData failed during animation", exc_info=True)
+        self._update_live_label(k)
+
+    def _update_live_label(self, k):
+        if self._perps is None:
+            return
+        show = bool(self._chk_label.isChecked())
+        item = self._ensure_label_item()
+        if item is None:
+            return
+        try:
+            item.setVisible(show)
+            if show:
+                item.setText(f"perplexity = {float(self._perps[k]):.0f}")
+        except Exception:
+            _logger.debug("live perplexity label update skipped", exc_info=True)
+
+    def _ensure_label_item(self):
+        if self._label_item is not None:
+            return self._label_item
+        try:
+            import pyqtgraph as pg
+            vb = self.dots_item.getViewBox()
+            if vb is None:
+                return None
+            item = pg.TextItem(color=(20, 20, 20), anchor=(0, 0))
+            vb.addItem(item)
+            x, y = self._label_anchor()
+            item.setPos(x, y)
+            self._label_item = item
+            return item
+        except Exception:
+            _logger.debug("live perplexity label unavailable", exc_info=True)
+            return None
+
+    def _label_anchor(self):
+        pts = self._frames.reshape(-1, 2)
+        return float(pts[:, 0].min()), float(pts[:, 1].max())
+
+    def _start_playback(self):
+        if self._frames is None:
+            return
+        self._playing = True
+        self._btn_play.setText("Pause")
+        fps = int(self._sp_fps.value())
+        self._timer.setInterval(max(1, int(round(1000.0 / max(1, fps)))))
+        self._timer.start()
+
+    def _toggle_play(self):
+        if self._frames is None:
+            return
+        if self._playing:
+            self._playing = False
+            self._timer.stop()
+            self._btn_play.setText("Play")
+        else:
+            self._start_playback()
+
+    def _tick(self):
+        if self._frames is None or not self._playing:
+            return
+        self._idx = (self._idx + 1) % int(self._frames.shape[0])
+        self._render_frame(self._idx)
+
+    def _on_toggle_label(self, checked=False):
+        self._persist()
+        if self._frames is not None:
+            self._update_live_label(self._idx)
+
+    # ---- export --------------------------------------------------------
+    def _on_export(self):
+        if self._frames is None:
+            return
+        from qtpy.QtWidgets import QFileDialog
+        path, _sel = QFileDialog.getSaveFileName(
+            self.root, "Export animation GIF", "perplexity_sweep.gif", "GIF image (*.gif)")
+        if not path:
+            return
+        settings = self._current_settings()
+        show_label = bool(self._chk_label.isChecked())
+        frames, colors, perps = self._frames, self._colors, self._perps
+        fps, dpi = int(settings["fps"]), int(settings["dpi"])
+
+        def _work(_task):
+            from raman.analysis import sweep_gif as _sg
+            imgs = _sg.render_frames(frames, colors, dpi=dpi, perplexities=perps,
+                                     show_label=show_label)
+            _sg.write_gif(imgs, path, fps=fps)
+            return path
+
+        self.run_task(_work, on_done=self._on_exported,
+                      busy=(self._btn_export, self._status, "Rendering GIF…"),
+                      name="perp-gif-export")
+
+    def _on_exported(self, res):
+        if isinstance(res, Exception):
+            self._status.setText("GIF export failed — see log.")
+            _logger.warning("perplexity GIF export failed: %r", res)
+            return
+        self._status.setText(f"Saved GIF: {res}")

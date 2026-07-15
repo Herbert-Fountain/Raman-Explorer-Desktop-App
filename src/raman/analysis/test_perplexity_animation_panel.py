@@ -1,6 +1,13 @@
 import numpy as np
+import pytest
 from raman.analysis import perplexity_animation_panel as pap
 from raman.core import tsne_animation as ta
+
+
+@pytest.fixture(scope="module")
+def _app():
+    from qtpy.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
 
 
 def _spec(n=50):
@@ -28,3 +35,29 @@ def test_compute_animation_progress_is_called():
                                  "fl": np.arange(spec.shape[0], dtype=float), "spectra": spec,
                                  "wn": np.linspace(400, 3100, 6)}, s, progress=seen.append)
     assert seen and seen[-1] >= 0.99                        # reaches ~done
+
+
+def test_panel_builds_and_generate_wires_to_run_task(_app):
+    # _app: the shared QApplication fixture (see conftest / test_targeting_window `_app`)
+    import numpy as np
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from raman.core import tsne_animation as ta
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+
+    spec = _spec(40); ids = np.arange(40)
+    ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=np.linspace(400, 3100, 6),
+                          area=np.arange(40, dtype=float), fl={"Live/Dead": np.arange(40, dtype=float)},
+                          fl_cid={"Live/Dead": "0"}, ids=ids)
+    calls = {}
+    def fake_run_task(fn, **kw):
+        calls["fn"] = fn; calls["kw"] = kw
+        return MagicMock()
+    settings = {"val": ta.default_settings()}
+    panel = PerplexityAnimationPanel(
+        ctx=ctx, dots_item=MagicMock(), get_settings=lambda: settings["val"],
+        set_settings=lambda d: settings.__setitem__("val", d),
+        cluster_palette=[(200, 0, 0, 255)], run_task=fake_run_task)
+    assert panel.root is not None                         # built a widget
+    panel._on_generate()                                  # should schedule a background task
+    assert "fn" in calls                                  # Generate wired to run_task
