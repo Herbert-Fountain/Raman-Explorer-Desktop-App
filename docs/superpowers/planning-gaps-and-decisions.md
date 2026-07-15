@@ -10,6 +10,33 @@ acquired data becomes impossible after that).
 
 ---
 
+## Resolutions (confirmed by Herb, 2026-07-15)
+
+- **D1 canonical spectrum:** canonical = **`mean(preprocess(points))`**; unify all three code paths
+  to it, record the aggregation operator in the ML run manifest, and run `preprocess(mean)` as a
+  **sensitivity check** (does live/dead hold?). Resolve before the ML baseline trains.
+- **D2 batch_id:** required, prompted field **tied to the Seed/prep event** (not an experiment-wide
+  default); warn when wells span multiple days but share a batch_id; log the batch map in every run
+  manifest. Roadmap: batch 2 = biological replicate of batch 1 (unlocks LOBO), batch 3 =
+  replicate / first variation; deep-model & generalization claims unlock at **≥2–3 batches with the
+  classical zoo plateaued** (exact N is Herb's call, tracked as a living milestone).
+- **D3 equivalence gate:** made **loop-runnable on real data** — `verify_zarr_equivalence.py`
+  (temp-only writes, read-only real sessions, art-and-stat parity + RSS/timing to the notebook).
+  See `ralph-execution-protocol.md` §4 and zarr plan Z2.2.
+- **D4 Ralph coordination:** point the loop at the reviewed zarr/plate plans; **retire the
+  overlapping `ARCH_BACKLOG` C2/A6 tracks**; reconcile the backlog's stale state (`main()`=827).
+- **D5 `🔒` sign-offs:** L2 near-zero-norm floor = add epsilon + verify on real data;
+  provenance/staleness signature = unify to one; domain constants = Fixable-Blue 532 nm separation
+  **already confirmed by Herb**, 24-well growth area = confirm from the plate spec sheet (no
+  fabrication).
+- **Autonomous-execution gate handling:** at `🔒` judgment gates the Ralph loop uses a
+  **two-persona substitute** (professional developer + research-ML/data-scientist) with a
+  **Herb-persona tiebreaker** on disagreement (rigor + delayed gratification + scientifically
+  defensible). Personas do **not** substitute for pixel-visual bless or real domain facts. Full
+  protocol: **`ralph-execution-protocol.md`**.
+
+---
+
 ## A. Gap log (prioritized)
 
 **Disposition key:** `HERB` = needs Herb's decision · `PLAN` = fold a task/test into a named plan ·

@@ -1,0 +1,113 @@
+# Ralph execution protocol (autonomous plan execution)
+
+How a Ralph-looped session executes the plate/ML/zarr plans autonomously — grinding the
+checkbox tasks, and, at judgment gates, standing in for a human via **two expert personas with a
+Herb-persona tiebreaker** (Herb's directive, 2026-07-15). Applies to every `…/plans/*.md` and
+`…/specs/*.md` in this set. Pair with the repo's existing Ralph tooling
+(`/ralph-loop`, `/cancel-ralph`) and `ARCH_BACKLOG.md`'s `🔒` convention.
+
+---
+
+## 1. The per-task loop
+
+Each iteration:
+1. Pick the **top unchecked `- [ ]`** in the active plan, in order.
+2. **TDD:** write the failing test → run (expect RED) → implement the minimal code → run (expect
+   GREEN) → run the **fast suite + structural guards** (`test_no_dangling_globals`,
+   `test_self_attrs_exist`, `test_codebase_metrics`, `test_no_bare_prints`).
+3. **Commit** (Ralph's memory is git — committed progress is what the next iteration sees).
+4. Check the box `- [x]` and move to the next task.
+5. Emit the phase **completion promise** (`<promise>ZARR-Z1-COMPLETE</promise>`) only when every
+   task in the phase is `- [x]` and green. Run under a **`--max-iterations` cap**.
+
+One task per iteration. Never skip the RED step (a test that was never red proves nothing).
+
+---
+
+## 2. Judgment gates — the two-persona human-substitute
+
+A task marked **`🔒`** needs judgment, not just a green test. **Do not stop for a human by
+default.** Instead run an internal review with two personas, and log their reasoning in the commit
+message + `RESEARCH_NOTEBOOK.md` so it is auditable:
+
+- **Persona A — Professional software developer.** Judges: engineering soundness, correctness,
+  blast radius, maintainability, testability, migration/rollback safety.
+- **Persona B — Research ML / big-data-pipeline data scientist** (experienced with cutting-edge
+  tools and methods for research ML pipelines). Judges: scientific validity, leakage,
+  reproducibility, statistical honesty, whether the approach is defensible and generalizes.
+
+Each persona states an opinion, and **may pose and answer its own clarifying questions**.
+
+- **Consensus → proceed** per their agreed recommendation.
+- **Disagreement → the Herb-persona tiebreaker.** Decide as Herb would: **bias toward rigor and
+  delayed gratification — the longer-term, higher-impact, scientifically-defensible solution over
+  the quick one.** Record the disagreement and how it was resolved.
+
+This is deliberately the same dual-lens (dev + data-scientist) adversarial review that caught the
+real P0s during planning — now applied continuously at execution.
+
+---
+
+## 3. Gates the personas CANNOT substitute (queue for the real human)
+
+The personas stand in for *judgment*, not for a human's eyes or for facts only Herb has. For these,
+**proceed with everything else, leave a clearly-flagged `TODO(herb)` in the notebook, and withhold
+the phase promise until Herb resolves it** — never fabricate the answer:
+
+1. **Visual / pixel confirmation** — the golden re-bless (zarr Z6.3): a persona cannot see rendered
+   pixels. The loop can verify the *non-visual* fingerprints and structural goldens; the image
+   bless is Herb's.
+2. **Real-world domain values / empirical facts** — e.g. the 24-well plate growth area (cells/cm²
+   denominator), or confirming whether the 532 nm / Fixable-Blue Raman artifact empirically exists.
+   No fabricated domain values; Herb supplies them (or the empirical check is run and *he* reads it).
+3. **Irreversible / destructive actions on real data** — never auto-approved by personas; forbidden
+   outright by §5.
+
+---
+
+## 4. The equivalence gate (Decision 3) — loop-runnable on real data
+
+Because the loop runs on Herb's machine with the real sessions, the crown-jewel gate is
+machine-checkable, not a human stop:
+
+- The loop runs **`scripts/verify_zarr_equivalence.py`**: reads the real session path from
+  `RAMAN_ZARR_VERIFY_SESSION` (default `Save_Session_21…zip`; may loop over both saved sessions);
+  loads the `.zip` → writes an `.rmz` **to a temp/scratch dir only** → reloads both → **builds the
+  art from both restored states and asserts art-and-stat bit-identity** (`X`, `ids`,
+  `point_spectra`, `gate_group`, `fl`, `area`, a Group-Stats permutation result, `validate_or_raise`)
+  → records peak RSS + timing → **exit 0 = PASS**.
+- **Z2.2 and the post-Z4 / post-Z5 re-runs** become loop tasks: run the script → PASS → check off +
+  commit + continue; FAIL → the failing coverage/wiring task is *not* done → iterate.
+- **First PASS:** the two personas review the *harness logic* ("does this assertion test the right
+  thing?") as the judgment substitute — but the notebook entry is flagged `TODO(herb): spot-check`,
+  because a green test on a wrong assertion is the real hazard. The loop proceeds; Herb spot-checks
+  asynchronously.
+- The `.rmz`-default **flip (Z6.1)** is a `🔒` judgment gate: the personas may approve it **only when
+  the objective criteria are provably met** (all tests green, art-and-stat parity on the real
+  session recorded post-Z4 and post-Z5, `.bak` retention in place) — otherwise it waits.
+
+---
+
+## 5. Data-safety hard rules (override the loop; non-negotiable)
+
+1. `data/targeting/sessions/*.zip` and all real research data are **READ-ONLY.** Every generated
+   `.rmz`/`.zip` goes to a temp/scratch dir.
+2. On the first real `.zip → .rmz` upgrade, keep the original as `.bak` — **never overwrite in
+   place.**
+3. The loop must **never delete or overwrite a real session**, and must assert the original's
+   `sha256` is unchanged after any equivalence run.
+4. A store whose schema is newer than the app **hard-refuses to load** (not a warning).
+5. Run where the `.venv` + data live (Herb's machine / the primary checkout with `.[zarr]`
+   installed) — **not** the planning worktree, which has neither.
+
+---
+
+## 6. Environment & scope
+
+- **Execution branch:** `docs/planning-consolidated`, **rebased onto current `main`** first (so
+  cited line numbers agree — see `planning-gaps-and-decisions.md` gap #1).
+- **Active plan order:** the zarr transition plan first (it's the foundation), then the plate/ML
+  program plan's Phase 0, then later phases (each gets its own detailed plan when reached).
+- **Retire the overlapping `ARCH_BACKLOG` Ralph tracks** (`C2` zarr wiring, `A6` persistence
+  boundary) — the reviewed zarr/plate plans now own those files — and reconcile the backlog's stale
+  state (`main()`=827, not 1091) before pointing the loop at it.
