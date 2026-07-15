@@ -145,3 +145,50 @@ machine-checkable, not a human stop:
 - **Retire the overlapping `ARCH_BACKLOG` Ralph tracks** (`C2` zarr wiring, `A6` persistence
   boundary) — the reviewed zarr/plate plans now own those files — and reconcile the backlog's stale
   state (`main()`=827, not 1091) before pointing the loop at it.
+
+---
+
+## 7. Multi-agent orchestration & model tier
+
+The loop is **not** a single-threaded worker — each iteration may (and for substantial work
+**should**) fan out.
+
+- **Model tier = Opus 4.8 throughout.** The loop's session and **every** spawned agent / workflow
+  agent run at **Opus 4.8**. In `Workflow` scripts, omit the per-agent `model` so agents inherit the
+  Opus-4.8 main-loop model (or set it explicitly); **never downgrade the review / verify / persona
+  agents to a cheaper tier** — their judgment is load-bearing for an autonomous migration on
+  irreplaceable data.
+- **Ultracode discipline.** Operate at ultracode thoroughness: use the `Workflow` tool for
+  substantial per-iteration work (the two-persona review §2, recon, adversarial verification, the
+  equivalence gate), apply the completeness / adversarial patterns, and treat **correctness — not
+  token cost — as the constraint.** The two-persona review is literally a 2-agent parallel workflow;
+  the planning that produced these docs used exactly this shape.
+- **Concurrency** is capped per workflow (≈ `min(16, cores−2)` parallel agents) — ample. Keep each
+  iteration's fan-out scoped to the current task.
+
+## 8. The loop journal — compaction-proof memory
+
+Over a long run the context window **compacts** (summarizes); a loop that trusts context alone loses
+decisions, dead-ends, and its place. The journal is the loop's **on-disk operational memory**,
+re-hydratable after any compaction.
+
+- **File:** `docs/superpowers/ralph-journal.md` on the execution branch — **committed with each
+  iteration** so it's durable and auditable. Distinct from the **checklist** (what's *done* —
+  checkboxes), **git history** (code deltas + commit messages), and **`RESEARCH_NOTEBOOK.md`** (the
+  scientific record). The journal holds the part a checkbox can't: *why, what failed, and what's
+  next.*
+- **Shape:** a rewritten **`## Current state`** header (active task · open blockers · next intended
+  step · invariants in force) + an **append-only log** of per-iteration entries below.
+- **Each iteration:**
+  - **First — re-orient from disk, not memory:** read the journal header + tail, the active plan's
+    checklist, and `git log --oneline -N`. This reconstructs state even if the context was just
+    compacted.
+  - **Last — record:** append an entry — task · outcome (green / red / blocked) · **decisions**
+    (the two-persona verdicts + any Herb-tiebreaker + materials-handshake results) · **dead-ends
+    tried** (so a post-compaction iteration doesn't re-attempt them) · gotchas/learnings · blockers /
+    `TODO(herb)` · the **next intended task** — then rewrite the `## Current state` header.
+- **Anti-bloat:** the header stays a concise living summary; the append-log is full history, but only
+  its tail + the header need re-reading to re-orient.
+- **Why it survives compaction:** the file is on disk and committed, so a summarized context is
+  always recoverable by reading it. Checklist = *what's done*; journal = *why / what failed / what's
+  next*; git = *the code*. Together they are the loop's durable memory.
