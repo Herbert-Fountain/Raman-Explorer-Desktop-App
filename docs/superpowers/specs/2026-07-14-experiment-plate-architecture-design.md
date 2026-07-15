@@ -60,6 +60,14 @@ cell IDs never collide across wells or plates (each well's segmentation independ
 numbers cells 1, 2, 3…). `experiment_id` is a **stable UUID** stamped into each experiment
 file (not the filename — files move). Points inherit their cell's key plus a sub-index.
 
+**`batch_id` is a first-class field, distinct from well/experiment.** A batch = one physical
+prep/day/operator run — the unit across which biological/technical variation is NOT controlled.
+A plate's wells are often *one* batch (same prep/day), so **well ≠ batch and plate ≠ batch in
+general**; the user records `batch_id` explicitly (default: one batch per experiment, overridable
+per well-group). This is the grouping the ML tab's honest cross-validation requires (ML spec §7),
+and it is why "grouping by cell" (a leakage control) must not be confused with "leaving out a
+batch" (a generalization estimate).
+
 ### 3.2 The per-cell row (the linchpin)
 
 Each cell carries a row whose columns come from **three provenances**, all treated
@@ -200,6 +208,15 @@ treatment→fixation.
 - **Backward compatibility:** an existing single-well session imports as a **1-well
   experiment** (a plate with one occupied well). No data loss; the old session becomes the
   degenerate case of the new model.
+
+**Runtime memory model (load-bearing — the file holds all wells, RAM does not).** A single
+well's `bf_img` is a full `(H,W)` float mosaic and a session is already ~1.6 GB, so 24 fully
+materialized wells is tens of GB — infeasible. At runtime the `Experiment` therefore holds
+**lightweight per-well handles** (metadata + on-disk store ref + a small per-cell obs table);
+only the **active well** (optionally its neighbours) is materialized into a full `AppState`, and
+it is **evicted on swap**. Pooled cross-well analysis **streams per-well obs/spectra from the
+on-disk stores**, never from 24 live `AppState`s. The on-disk experiment file still contains
+every well's heavy data; "self-contained" is a *file* property, not a *memory* one.
 
 ---
 
