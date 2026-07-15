@@ -32,7 +32,8 @@ acquired data becomes impossible after that).
 - **Autonomous-execution gate handling:** at `🔒` judgment gates the Ralph loop uses a
   **two-persona substitute** (professional developer + research-ML/data-scientist) with a
   **Herb-persona tiebreaker** on disagreement (rigor + delayed gratification + scientifically
-  defensible). Personas do **not** substitute for pixel-visual bless or real domain facts. Full
+  defensible). Personas are **vision-capable** (they view offscreen renders to bless goldens, run **batched, not
+  per-iteration**); only **real domain facts / empirical measurements** queue for Herb. Full
   protocol: **`ralph-execution-protocol.md`**.
 
 ---

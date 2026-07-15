@@ -22,6 +22,14 @@ Each iteration:
 
 One task per iteration. Never skip the RED step (a test that was never red proves nothing).
 
+**Golden discipline — never per iteration.** The per-iteration gate is the fast suite + structural
+guards + **headless offscreen unit/smoke tests** — *not* the slow GUI golden. Lesson already
+learned: a full golden is minutes per run and has caught **zero** bugs the fast suite + static
+guards didn't, for statically-provable changes. Run goldens **only at a checkpoint where visual
+output actually changed** (a UI-touching phase boundary, or a change a persona flags as visually
+risky), and then as a **batch** — the vision-capable persona (§2) blesses the batch, escalating only
+genuinely ambiguous renders to Herb.
+
 ---
 
 ## 2. Judgment gates — the two-persona human-substitute
@@ -36,7 +44,10 @@ message + `RESEARCH_NOTEBOOK.md` so it is auditable:
   tools and methods for research ML pipelines). Judges: scientific validity, leakage,
   reproducibility, statistical honesty, whether the approach is defensible and generalizes.
 
-Each persona states an opinion, and **may pose and answer its own clarifying questions**.
+Each persona states an opinion, and **may pose and answer its own clarifying questions**. The
+personas are **vision-capable**: when a task changes visual output, the loop renders the GUI surface
+offscreen (the existing headless harness → a PNG) and the persona **reads the image** to judge it —
+so a golden bless is a persona capability, not human-only.
 
 - **Consensus → proceed** per their agreed recommendation.
 - **Disagreement → the Herb-persona tiebreaker.** Decide as Herb would: **bias toward rigor and
@@ -48,20 +59,20 @@ real P0s during planning — now applied continuously at execution.
 
 ---
 
-## 3. Gates the personas CANNOT substitute (queue for the real human)
+## 3. Gates that still require the real human
 
-The personas stand in for *judgment*, not for a human's eyes or for facts only Herb has. For these,
-**proceed with everything else, leave a clearly-flagged `TODO(herb)` in the notebook, and withhold
-the phase promise until Herb resolves it** — never fabricate the answer:
+The personas stand in for *judgment* — **including visual judgment** (they view offscreen renders,
+§2) — but two things genuinely can't be delegated. For these, **proceed with everything else, leave
+a `TODO(herb)` in the notebook, and withhold the phase promise until resolved** — never fabricate:
 
-1. **Visual / pixel confirmation** — the golden re-bless (zarr Z6.3): a persona cannot see rendered
-   pixels. The loop can verify the *non-visual* fingerprints and structural goldens; the image
-   bless is Herb's.
-2. **Real-world domain values / empirical facts** — e.g. the 24-well plate growth area (cells/cm²
+1. **Real-world domain values / empirical facts** — e.g. the 24-well plate growth area (cells/cm²
    denominator), or confirming whether the 532 nm / Fixable-Blue Raman artifact empirically exists.
-   No fabricated domain values; Herb supplies them (or the empirical check is run and *he* reads it).
-3. **Irreversible / destructive actions on real data** — never auto-approved by personas; forbidden
+   Herb supplies them (or runs the empirical check and reads it).
+2. **Irreversible / destructive actions on real data** — never auto-approved by personas; forbidden
    outright by §5.
+
+A genuinely *ambiguous* visual change may also escalate to Herb — but a clear-cut golden bless the
+vision-capable persona handles itself (§2), and goldens are run **batched, not per iteration** (§1).
 
 ---
 
