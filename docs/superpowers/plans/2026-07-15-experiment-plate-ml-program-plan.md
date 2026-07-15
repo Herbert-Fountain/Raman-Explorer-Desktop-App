@@ -287,10 +287,13 @@ the source and confirmed them. Findings below with disposition; ✅ = folded int
     zoo; Optuna/pruning reserved for the deep phase; emit HPO stability as a diagnostic. *ML-spec §8 note.*
 19. **[DS] Run-fingerprint (data hash + versions + git SHA + determinism flags).** ✅ → Task 0.9.
 
-### Follow-up spec edits (flagged, not yet applied)
-Findings 9, 10, 11, 12, 18 refine the **ML-tab spec** (§6.3, §8, §9, §10, §11, §13) toward honest
-validation; finding 1 refines the **plate spec** §6 (lazy container). These are small, high-value
-edits to make before Phase 4/5 detailed planning.
+### Follow-up spec edits — APPLIED (2026-07-15)
+Findings 9, 10, 11, 12, 18 are folded into the **ML-tab spec**: SSL leakage guard (§6.3, §13),
+HPO-variance diagnostic + fixed grids for the classical zoo (§8), data-sufficiency single-batch
+honesty — interpolate, don't extrapolate an asymptote (§9), stain-artifact loop guardrails +
+"confirm the 532 nm/Fixable-Blue artifact exists first" (§10), and virtual-staining **calibration +
+applicability-domain/abstain + conformal per-cell intervals** (§11). Findings 1 (lazy container) and
+2 (batch_id / honest-LOBO) are in the **plate spec** §3.1/§6 and **ML spec** §7.
 
 ---
 

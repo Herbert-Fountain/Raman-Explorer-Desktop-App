@@ -83,7 +83,9 @@ Herb's core design, upgraded. **Per Raman point → one token** via a small 1D-C
 
 ### 6.3 Self-supervised pretraining (the small-data lever)
 
-Pretrain the point-encoder + fusion trunk on **all unlabeled spectra** (every cell/point/session — the largest pool) with masked-point modeling ("hide some of a cell's points, predict them from the rest") and/or contrastive learning ("two subsampled views of the same cell match" — which directly trains N-robustness), then **fine-tune a small head per stain** on the scarce labeled data. Both objectives are N-agnostic. Pretraining is a first-class, registered run that fine-tuned models reference as a dependency (§11).
+Pretrain the point-encoder + fusion trunk on the **unlabeled spectra of the training partition** (every cell/point from the train batches — the largest pool available *without touching held-out cells*) with masked-point modeling ("hide some of a cell's points, predict them from the rest") and/or contrastive learning ("two subsampled views of the same cell match" — which directly trains N-robustness), then **fine-tune a small head per stain** on the scarce labeled data. Both objectives are N-agnostic. Pretraining is a first-class, registered run that fine-tuned models reference as a dependency (§11).
+
+**Leakage guard (mandatory):** self-supervised pretraining is a *fitting* step — if it sees the held-out test cells, downstream metrics are inflated. Pretraining, feature selection, the scaler, and HPO must all consume the **same** train/test partition from the split choke-point (§13); the honest options are to pretrain **per outer fold on its train batches only** or to pretrain once on a **held-out batch never used for evaluation**. A test asserts no test-fold index is visible to any pretraining/feature-selection step.
 
 ### 6.4 The per-cell brightfield image token
 
@@ -113,6 +115,8 @@ Grounded in the cited literature review. The app has no per-cell image mechanism
 
 **HPO = Hyperparameter Optimization** — automatically searching the model's hand-set knobs (tree count/depth, regularization strength, learning rate for iterative models) and keeping the best, so no manual tuning. Applied where applicable (LDA has little to tune; RF/XGB/SVM/CNN/transformer have lots). Runs nested inside LOBO (§7). **Manual override** of any individual parameter is always available for exploration.
 
+**At this data scale, HPO mostly buys variance.** With ~2,000 cells / one batch, the inner-loop "best" hyperparameters are unstable across outer folds and can look like tuning gains that are really fold overfitting. So: for the **classical zoo** use small fixed grids / wide regularization priors, not fine search; reserve **Optuna** (the recommended engine) and its pruning for the **deep-model phase**; and emit **HPO stability** — the variance of the selected hyperparameters across outer folds — as a first-class diagnostic so instability is visible rather than hidden.
+
 ---
 
 ## 9. Data-sufficiency projection engine (one engine, three+ questions)
@@ -125,7 +129,9 @@ A single facility answers every "how much more?" question by sweeping, fitting a
 | **How many points per cell** are worth collecting? | points/cell (via subsampling) | marginal value per point + plateau |
 | **How much pretraining data** helps? | fraction of unlabeled spectra | pretraining-sufficiency curve |
 
-Because total spectra = cells × points-per-cell, the tab can also show a **performance surface over (n_cells × points-per-cell)** → an acquisition-budget tool ("spend the next hour on more cells or more points?"). Honest limits baked into the readout: subsampling estimates *fewer* points reliably but cannot extrapolate beyond the max collected; extrapolation is uncertain; and it's within-batch until a 2nd plate exists.
+Because total spectra = cells × points-per-cell, the tab can also show a **performance surface over (n_cells × points-per-cell)** → an acquisition-budget tool ("spend the next hour on more cells or more points?").
+
+**Honesty guard (single-batch caveat).** At one batch the dominant unmodeled variance is *between-batch*, which a within-batch learning curve never sees — so a fitted asymptote is **not identifiable**, and extrapolating "cells needed" would systematically **under-project** the real cross-batch requirement (false "we're almost there" confidence). Until ≥3 batches exist, the engine **plots the empirical learning-curve points with wide bootstrap bands and interpolates within the observed n-range only** — it does *not* draw a fitted extrapolation to an asymptote — and every projection is annotated "assumes new cells are exchangeable with this batch; cross-batch needs will be larger." Full saturating-curve extrapolation is enabled only once between-batch variance is in the data. (Subsampling likewise estimates *fewer* points reliably but cannot extrapolate beyond the max collected.)
 
 ---
 
@@ -133,7 +139,7 @@ Because total spectra = cells × points-per-cell, the tab can also show a **perf
 
 - **Flagship = a spectral importance map:** importance-vs-wavenumber overlaid on the mean spectrum → "the model keys on 1004 / 1450 / 2850 cm⁻¹" → phenylalanine / CH₂ / lipids → a biochemical, publishable story. Model-agnostic **SHAP + permutation importance** across the zoo, plus native attributions (linear coefficients, tree gain, CNN saliency, transformer attention).
 - **Importance ≠ univariate significance:** a region flat in a two-tailed difference-spectrum can still be jointly informative — only the importance map reveals it.
-- **Stain-artifact detection loop (essential):** predicting a stain from label-free input risks learning the stain/fixation's *own* footprint on the Raman (won't exist on unstained deployment cells). Detect it using the plate's **unstained-control well-group**: characterize stain/fixation-induced spectral change (stained vs unstained controls), overlay on the model's importance map; where high importance coincides with stain-induced bands → **suspect** → optionally **auto-crop those wavenumbers and retrain** (closed loop toward cell-intrinsic signal). Also watch **size-as-confound** (the live/dead baseline already exploits dead-cell size).
+- **Stain-artifact detection loop (essential):** predicting a stain from label-free input risks learning the stain/fixation's *own* footprint on the Raman (won't exist on unstained deployment cells). Detect it using the plate's **unstained-control well-group**: characterize stain/fixation-induced spectral change (stained vs unstained controls), overlay on the model's importance map; where high importance coincides with stain-induced bands → **suspect** → optionally **auto-crop those wavenumbers and retrain** (closed loop toward cell-intrinsic signal). Also watch **size-as-confound** (the live/dead baseline already exploits dead-cell size). **Guardrails so the loop isn't circular/overfit:** (1) **first confirm the artifact exists** — the primary Fixable-Blue live/dead stain is UV-excited (~350/450 nm) and spectrally separate from 532 nm Raman, so its Raman artifact may be negligible and the loop unnecessary; run the stained-vs-unstained comparison *before* building it. (2) Cropping bands by a stained/unstained difference is **supervised feature selection** — on the full dataset it leaks, per-batch it overfits — so **freeze the crop mask a-priori** (pre-registered bands) *or* derive it **inside CV folds** and require the flagged bands to be **stable across folds and ≥2 batches** before applying it.
 - **Modality/feature ablation reporting:** spectrum-only vs +spatial vs +everything, each with its **LOBO delta**, so "does knowing this point is nuclear at radius 0.3 help?" gets a number. This ablation is also biology and complements the existing nucleus-vs-cytoplasm paired-Raman test in the Ask tab.
 
 ---
@@ -142,6 +148,7 @@ Because total spectra = cells × points-per-cell, the tab can also show a **perf
 
 - Each registered stain model is an independent predictor: a cell's spectra → a predicted score for that stain. The panel fans **one spectrum out to all registered models** → a per-cell **virtual multiplex** vector (live/dead + proliferation + SA-β-gal + markers).
 - **Predicted scores become per-cell columns** — same shape as measured readouts — so they flow straight into the modular analysis surface, plate map, color library, and exports (clearly tagged "predicted," with the model's validation attached).
+- **A virtual score ships only with its qualifiers** — a bare point estimate isn't enough to trust per cell. Each registered stain model provides: **calibration** (a reliability curve; isotonic recalibration if needed, so a predicted intensity means what it says), an **applicability-domain / novelty check** that *abstains* on out-of-distribution cells (distance to the training manifold, or SSL-encoder reconstruction error) rather than confidently mis-staining them, and **per-cell prediction intervals** via **conformal prediction** (distribution-free, cheap, standard). No "virtual stain" is presented as trustworthy until it has passed **held-out-batch** validation.
 - **Trust badges** per stain (*validated cross-batch / within-batch-only / experimental*) + an **out-of-distribution warning** when applied to a cell type the model wasn't trained on. A predicted score must never masquerade as ground truth.
 - The trust/uncertainty **doubles as the ensemble weight**: per-prediction uncertainty × per-model validation weights each virtual stain downstream.
 
@@ -206,7 +213,7 @@ package reproduces without the original unlabeled corpus.
 
 ## 13. The governed split choke-point
 
-A single governed "ML-dataset assembly" step — the analog of `analysis_ingest` — is the **only** way any model run gets data. It: decides and **stamps** train/val/test membership; **enforces LOBO grouping** (no batch spans splits); **honors exclusions** (an excluded cell never trains); applies the **FL-leak guard**; and records exactly which cells + labels went where. Every run reads data only through this, so "trained on the wrong set" or "showed the wrong labels" is **structurally impossible**, not merely avoided.
+A single governed "ML-dataset assembly" step — the analog of `analysis_ingest` — is the **only** way any model run gets data. It: decides and **stamps** train/val/test membership; **enforces LOBO grouping** (no batch spans splits); **honors exclusions** (an excluded cell never trains); applies the **FL-leak guard**; and records exactly which cells + labels went where. Every run reads data only through this, so "trained on the wrong set" or "showed the wrong labels" is **structurally impossible**, not merely avoided. Crucially, it is the **single source of the partition for every fitting step** — preprocessing, scaler, feature selection, HPO, and self-supervised pretraining all draw the *same* train/test split from here (SSL on the train fold only), so no step can silently see held-out cells; a test asserts no test index reaches any of them.
 
 ---
 
