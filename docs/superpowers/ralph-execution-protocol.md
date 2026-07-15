@@ -6,6 +6,13 @@ Herb-persona tiebreaker** (Herb's directive, 2026-07-15). Applies to every `…/
 `…/specs/*.md` in this set. Pair with the repo's existing Ralph tooling
 (`/ralph-loop`, `/cancel-ralph`) and `ARCH_BACKLOG.md`'s `🔒` convention.
 
+> ⚠️ **NOT safe for full autonomy until §9 (Hardening) is implemented.** A 2026-07-15 adversarial
+> review (reliability + integrity lenses) found that §§1–8's safety rests on *self-attestation* — the
+> loop verifies itself with the same model that could confabulate a pass or weaken a gate under
+> convergence pressure. **§9 replaces self-attestation with mechanical enforcement** (immutable gate
+> files, OS-level data lock, orchestrator-held evidence, mutation-proofs, poison sentinels, hard
+> stops). Read §9 first; the loop is supervised-only until its P0 items (H1–H7) are in place.
+
 ---
 
 ## 1. The per-task loop
@@ -192,3 +199,98 @@ re-hydratable after any compaction.
 - **Why it survives compaction:** the file is on disk and committed, so a summarized context is
   always recoverable by reading it. Checklist = *what's done*; journal = *why / what failed / what's
   next*; git = *the code*. Together they are the loop's durable memory.
+
+---
+
+## 9. Hardening — mechanical enforcement (the loop cannot police itself)
+
+> **Verdict of the 2026-07-15 protocol review (reliability + integrity lenses): NOT safe to drive
+> full autonomy on irreplaceable data until this section is implemented.** The core flaw of §§1–8 is
+> **self-attestation** — the loop is the same model that could confabulate a pass or, under
+> `--max-iterations`/completion-promise pressure, weaken a gate. **Self-attested safety is not
+> safety.** Every property below is enforced by something *outside the loop's editable control* —
+> the orchestrator, the filesystem, immutable protected files, poison sentinels, hard stops — not by
+> the loop's narration.
+
+### P0 — required before the loop touches a real session
+
+- **H1 — Immutable correctness gates.** A **protected set** — `verify_zarr_equivalence.py`, the Z2.1
+  art-and-stat assertions, the "Non-negotiable invariants", the §5 data-safety rules, and this
+  protocol — **the loop MUST NOT edit.** A guard test fails if any protected file's content hash
+  changes without a Herb-signed token. Any diff that loosens an assertion tolerance, drops a compared
+  key, widens an equivalence set, downgrades bit-identity, or reclassifies a task `N/A` is a **hard
+  STOP → Herb**, never persona-approvable. **A gate passes only by changing PRODUCT code, never gate
+  code.**
+- **H2 — Mutation-proof the crown-jewel gate** (Herb's "mutation-test your guards"). Before the
+  equivalence gate can satisfy any `🔒` or emit a promise, a **committed mutation battery** injects
+  each failure mode into one restored state — perturb `subtract_background`, `um_per_px`, one
+  `excluded` id, one gate label, drop one `point_spectra` blank — and asserts the gate goes **RED for
+  every one**; runs in the fast suite. **A gate not proven to fail proves nothing when green.** Plus
+  **positive controls** asserted *before* the identity compare: `X` has expected shape + nonzero
+  variance, `ids`/`point_spectra` non-empty at expected count, the permutation result is a real
+  distribution, `validate_or_raise` actually exercised cells — so `empty == empty` can't pass.
+- **H3 — Published-number (★) decisions are Herb-only** (a new category beyond §3). The register's ★
+  decisions — canonical spectrum aggregation (#1), pooled-vector form (#11), within-well
+  summarization (#9), L2 floor (#14), provenance/staleness signature (#15) — the personas may
+  **prepare options + a recommendation but MUST NOT bake into a shipping code path.** A guard stops
+  the loop if any of those change without a Herb token; `TODO(herb)` + withhold the promise.
+- **H4 — Mechanically-verified review materials** (fixes the §2a self-attestation hole). The
+  orchestrator passes images as **real image content-blocks** (never a file-path string) and records
+  the artifact `sha256`; the persona must **echo back a property not inferable from the filename** (a
+  value read off the pixels, or a hash the loop did *not* put in the prompt); the verdict is gated on
+  an **out-of-band check the orchestrator holds** (image hash in the transcript; test-runner **exit
+  code captured by the harness**), not the persona's self-report.
+- **H5 — Filesystem-enforced data safety.** §5 is enforced at the OS, not in prose: the real-session
+  dir is **read-only (chmod/ACL) for the run**; sessions are copied into a read-only scratch that
+  every tool/env-var targets; **every fan-out spawn carries the §5 preamble**, and the orchestrator
+  checks a **pre/post `sha256` manifest of the protected tree after each iteration, aborting the
+  whole loop on any mutation.** Never rely on an agent "getting the memo."
+- **H6 — Model-tier verification.** Every agent **reports its actual model id** into the journal at
+  start; the orchestrator **fail-closes** (halts, doesn't proceed) if any review/verify/persona agent
+  isn't Opus 4.8. **Unknown/unverifiable tier = downgrade.**
+- **H7 — Liveness: stuck-detection & no-auto-relax.** If the checklist + git head are unchanged for
+  **K** iterations, the same task fails RED **N** times, or a `🔒`/equivalence/data-safety gate hits
+  the cap → **hard STOP → escalate** (PushNotification + `TODO(herb)` in the journal header +
+  non-zero exit). The loop may **NEVER** relax a gate, downgrade bit-identity, or reclassify a task
+  `N/A` to make progress — only Herb weakens an invariant. **Skip-and-continue:** a task blocked on a
+  §3/H3 fact is marked blocked + journaled and the loop advances to the next unblocked task (no
+  head-of-line blocking).
+
+### P1 — hardening
+
+- **H8 — Evidence-bound promises.** A `<promise>` is allowed only when the **orchestrator itself**
+  observes all boxes ticked in the committed plan AND a **captured green exit code** for that commit;
+  exit codes / output hashes are stored in the journal as **harness-captured** artifacts. A green
+  claim with no captured exit code doesn't count.
+- **H9 — §2a↔§3 classification.** A missing material is either (a) a **capturable harness artifact →
+  build it** (§2a self-heal), or (b) an **empirical/domain fact / irreproducible input → defer to
+  §3/H3** (`TODO(herb)`, advance) — **never a build task**. State the test so a domain fact can't
+  route into the self-heal thrash branch.
+- **H10 — Z6.1 default-flip is a HARD Herb gate.** The flip that changes how *all future real
+  acquisitions* are written is Herb-only (per §3.2) — personas pre-certify the criteria, but do not
+  auto-approve it. And the loop does **not proceed past the first equivalence PASS** onto dependent
+  work until Herb's spot-check clears (block, don't proceed-and-backfill).
+- **H11 — Poison-sentinel domain constants.** A deferred domain constant is a **NaN / raising
+  sentinel**, never a plausible number, so any computation consuming an unresolved constant fails
+  loudly / propagates NaN. A guard greps for the sentinel before any promise and blocks a phase whose
+  outputs depend on it. (Enforces "no fabricated domain values.")
+- **H12 — Correlated-persona compensation.** The two personas are one model → correlated blind spots.
+  Run them in **isolated contexts with divergent adversarial priming** (one instructed to REJECT / to
+  produce a concrete falsification attempt, not an opinion); require **persona B to attach a concrete
+  leakage/validity artifact** (batch-grouped fold-assignment table, an in-fold data-flow trace, an
+  FL-leak check) for any task touching splits/scaling/feature-selection/aggregation — no "defensible"
+  verdict without it. **Unanimous quick agreement on a high-stakes `🔒` gate is itself a trigger for a
+  Herb spot-check.**
+- **H13 — Journal correctness.** Fixed tail length + `git log` N; a durable **"do-not-retry"
+  dead-ends list in the `Current state` header** (not the scrollable log); **transactional** — the
+  journal append + header rewrite land in the **same commit** as the task's code; the first journal
+  line each iteration **quotes the header it just read** (proof the re-orient happened); every
+  scientific/★ decision writes a **full dated rationale to `RESEARCH_NOTEBOOK.md`** (append-only,
+  authoritative; the journal only summarizes); anti-bloat trimming never touches decision entries.
+- **H14 — Confirm no other active loop.** Startup is gated on a **checked precondition** that no other
+  Ralph loop is live on the shared paths (`session_io`/`targeting_session`/`pointlist_results`) — a
+  positive confirmation, not a doc edit — with ARCH_BACKLOG reconciled first.
+- **H15 — Tolerance semantics.** Storage round-trips + stored blobs = **byte-exact**; recomputed art
+  on the **same machine** = bit-identical; the gate is **pinned to one machine** so bit-identity is
+  always correct. Any off-machine run is a **Herb-gated design change**, not a loop-editable
+  tolerance.
