@@ -18,17 +18,29 @@ This feature is **not** one problem. It is two, and they are hard for different 
   coordinate/focus calibration on a re-mounted slide, and append a new round's spectra without
   disturbing the irreplaceable prior data. This is a **metrology + data-integrity** problem; the
   review confirmed it is tractable but has several fail-safe gaps that must be designed in.
-- **(B) The storage-time scientific claim** — inferring how the fixed sample's Raman spectrum
-  changes with storage time from cells measured across visits. The review found this is **the
-  harder half, and it is not free**: three independent P0 confounds (pseudoreplication, instrument
-  drift aliased with aging, an unidentifiable estimand) and the fact that the required statistics
-  (a per-cell storage-time variable, cluster-aware permutation, Jonckheere–Terpstra, covariate
-  conditioning, a per-visit reference standard) **do not exist in the codebase today**.
+- **(B) The storage-time readout** — quantifying how *this sample's* single-cell Raman
+  **distribution** changes as **the sample is stored**. Scope (clarified by Herb): this is a
+  **within-sample storage-QC**, *not* a cross-sample biology-of-aging claim. The goal is to track
+  change **within one given sample over time**, using the **per-visit background/blank** (already
+  collected each acquisition) as the instrument/substrate **reference to measure against** — not a
+  separate silicon standard, unstained control, or multi-well replication.
 
-**A can be built without B being valid.** The engine (A) is worth building for its own sake
-(returning to a sample to collect more cells is useful regardless). But a *published storage-time
-result* additionally requires the protocol and tooling in §10. The plan must not present B as a
-by-product of A.
+**The within-sample framing resolves two of the three confounds the review raised**, and Herb chose
+to plan both halves **together**:
+
+- **Instrument drift** (originally stat-2) → controlled by the contemporaneous background/blank
+  (§4.4, §10); cell spectra are read against their own visit's background, so shared instrument +
+  substrate drift divides out.
+- **Pseudoreplication / "n=1 sample"** (originally stat-1) → moot: permuting cells day-0-vs-day-N
+  tests exactly the QC question, and is only invalid if one generalizes to *other* samples — which
+  this design does not.
+- **Re-measuring cells as a drift anchor** → rejected (Herb): re-hitting a cell measures **laser
+  dose, not storage**; the background is the anchor precisely because it is cell-free.
+
+**What remains real even within one sample** (kept in §7/§10/§11): the **region↔time spatial
+confound**, **cell-selection bias** from auto-exclude, **FL-label bleaching**, and — structurally —
+storage-time has **no home in the analysis data model** yet (crit-1). Half B is therefore lighter
+than a biological study, but it is still *not* a free by-product of A.
 
 ## 1. Problem
 
@@ -121,12 +133,21 @@ currently `datetime.now()` at *file-load* — often days after acquisition (`tar
 Capture `acq_date` as an **operator-confirmed field in the commit dialog** ("Cells in this round
 were measured on: [date]"), stored timezone-aware ISO; never the wall clock at load/draft-creation.
 
-### 4.4 Per-visit reference/QC standard (stat-2 — P0; see §10)
+### 4.4 Per-visit background is the reference (Herb; supersedes stat-2's silicon standard)
 
-Add a `reference_qc` record populated **every visit**: a silicon 520.7 cm⁻¹ acquisition (peak
-position, intensity, width) and an unstained fixed-control / bare-substrate spot. This is the only
-way to separate instrument drift from sample aging (§10); without it the storage estimand is not
-identifiable.
+The **per-visit background/blank** — already collected each acquisition and consumed as the
+`background` argument at the ingest choke-point (`analysis/analysis_ingest.py`, subtracted from
+every raw per-cell mean and per-point spectrum before preprocessing) — **is** the instrument +
+substrate reference "to measure against." No separate silicon 520.7 cm⁻¹ chip or unstained control
+is required. Two consequences the design must honor:
+
+- **Persist the per-visit background in the `AcquisitionSession`** (`reference_qc`), not just consume
+  it transiently, so that cross-visit **drift is auditable** (its shape/intensity trend over rounds
+  is the instrument+substrate drift signal) and each round's cells are normalized against **their
+  own visit's** background — never a pooled or day-0 background.
+- Because the background captures the substrate/mounting-medium too (e.g. medium evaporation,
+  ammonium-formate changes), any storage-QC signal is reported **net of the contemporaneous
+  background** — which is the intended "does the sample change" readout.
 
 ## 5. Re-registration (XY) + per-round calibration QC
 
@@ -178,10 +199,11 @@ default; measured cells greyed). Additionally:
   spatially disjoint** from all prior rounds ("storage-time will be confounded with position").
   *(Naming: `point_provenance.py` already uses `region` for a within-cell nucleus/cytoplasm label —
   pick a distinct name, e.g. `coverslip_region`.)*
-- **Optional bridging anchor (stat-3).** A small set of deliberately re-measured cells or an
-  unstained control region measured each visit — accepting 532 nm photodamage on just those few —
-  directly estimates instrument+region drift so it can be subtracted. This partially trades against
-  the "no re-measure" decision and is the cheapest route to identifiability (§10).
+- **No re-measured-cell anchor (Herb).** Deliberately re-measuring cells as a drift anchor is
+  **rejected**: re-hitting a cell with 532 nm measures *laser dose*, not storage, confounding the
+  very QC signal. The **cell-free per-visit background (§4.4) is the drift anchor** instead. (A
+  handful of re-measures remains possible for pure registration spot-checks, but never as the
+  storage reference.)
 
 ## 8. Load-prior → "New acquisition round" workflow (draft-then-commit)
 
@@ -247,53 +269,61 @@ sub-points. Required changes:
 cells; prompt the operator for its true date (`provenance_complete=False` already models the legacy
 path).
 
-## 10. Storage-time analysis — the hard half (honest)
+## 10. Within-sample storage-QC analysis (honest, reframed)
 
-The originally-imagined "reuse the Ask-tab machinery + Jonckheere–Terpstra" **is not backed by the
-code**: the correlate path is strictly bivariate Spearman with no covariate conditioning
-(`analysis/correlation.py`), both engines permute cells as **free, independent units**
-(`correlation.py:110`, `group_stats.py:184`) with no cluster/session structure, and **JT is not
-implemented**. A valid storage-time claim requires *building*, not reusing:
+The question is scoped to **one sample**: *does this sample's single-cell Raman distribution change
+across storage timepoints, net of the contemporaneous background?* Under that framing the existing
+permutation engines are **largely appropriate** — permuting cells between timepoints
+(`group_stats.py:184`, `correlation.py:110`) tests exactly the exchangeability the QC asks about,
+and is only invalid for a *cross-sample* generalization this design does not make. What must still
+be built or controlled:
 
-1. **Wire storage-time in (crit-1, stat-8).** The per-cell `round_id`/`storage_days` column (§4.2),
-   selectable in the panels, with an explicit **missing-timestamp guard** (`spearman_perm` silently
-   drops non-finite rows — `correlation.py:71-72`).
-2. **A per-visit reference standard (stat-2, §4.4)** to break the instrument-drift ⟂ aging alias —
-   normalise/condition the storage trend on the silicon-intensity trend and the unstained control.
-3. **Cluster(session)-aware permutation (stat-1, stat-7).** Permute at the **session/visit** level,
-   not the cell level; report the **effective N = number of sessions**, and require **genuine
-   timepoint replication (≥2 independent units per timepoint** — separate wells or pre-registered
-   blocks) so the time effect has real degrees of freedom. Cells are sub-replicates.
-4. **Jonckheere–Terpstra, built properly (stat-4).** A first-class per-wavenumber JT statistic with
-   its **own session-level permutation null**, feeding the **existing max-stat FWER /
-   permutation-FDR finalizer** (the multiplicity guarantee only holds if the same null generates
-   statistic and correction). Decide up front: ordinal timepoints → JT (preferred, given irregular
-   spacing) vs continuous → Spearman; don't run both and cherry-pick.
-5. **Covariate conditioning (stat-3, stat-6).** Partial Spearman / regression-residual permutation
-   on region, area, brightness, and reference features — currently impossible (bivariate-only).
-6. **FL validity across storage (stat-5).** Either re-image FL each visit (a real time-varying
-   channel that also *measures* bleaching) or **scope day-0 FL gates as day-0-only** and forbid
-   applying them to later-round cells.
+1. **Wire storage-time in (crit-1, stat-8).** The per-cell `round_id`/`storage_days` obs column
+   (§4.2), selectable in the panels, with an explicit **missing-timestamp guard** (`spearman_perm`
+   silently drops non-finite rows — `correlation.py:71-72`).
+2. **Background-referenced readout (§4.4).** Report the storage signal **net of the contemporaneous
+   per-visit background**, and normalize each round's cells against **their own** visit's
+   background — never a pooled or day-0 one. Surface the background's own cross-visit drift as a
+   diagnostic (it *is* the instrument/substrate-drift monitor); if the background drifts as much as
+   the cells, the readout is inconclusive and must say so.
+3. **Control the residual within-sample confounds** (real regardless of the QC framing):
+   **region↔time** — interleave regions + disjoint-region warning (§7); **cell-selection** —
+   randomize within-visit targeting and check timepoint **balance** on area/brightness/density/
+   position (stat-6). A significant difference is only attributable to storage after these are shown
+   balanced.
+4. **Trend across ≥3 timepoints.** Jonckheere–Terpstra (ordinal timepoints; **not implemented** —
+   real work) or Spearman (continuous days), per-wavenumber, feeding the project's established
+   **max-stat FWER / permutation-FDR** finalizer (not BH) with **RAW + preprocessed co-primary**,
+   per [[project-spectral-stats-methodology]]. For a **2-timepoint** comparison the existing
+   `permutation_test` suffices. The permutation null is **cell-level** here — valid for the
+   within-sample question — so this is a genuine but *bounded* build, not the cluster/replication
+   apparatus a cross-sample study would need.
+5. **FL validity across storage (stat-5).** Day-0 FL gates are **day-0-only** — do not apply them as
+   labels to later-round cells (fluorophore bleaching/degradation over storage makes that a
+   time-correlated mislabeling). Optionally re-image FL each visit to *measure* the bleaching as its
+   own channel.
 
-**Estimand honesty (stat-3).** With no cell bridging timepoints and instrument drift aliased with
-time, "storage effect" is a **confounded cross-sectional contrast**; **more cells shrink the
-variance around the wrong estimand**, making a biased result *more* confidently significant. State
-this in the methods; identifiability requires the reference standard + interleaved/randomised
-regions + timepoint replication (and optionally the §7 bridging anchor).
-
-**Power (stat-7).** Power for the *time* effect lives at the **timepoint/cluster level**, not the
-cell count; prioritise more timepoints and ≥2 units/timepoint over more cells per visit. Add a
-variance-components readout (within-cell vs between-cell vs between-session).
+**Estimand honesty (scoped).** The claim is: *"this sample's single-cell spectral distribution
+differs between storage timepoints, net of its background, after region + selection are shown
+balanced."* Do **not** generalize to other samples (n = 1 sample); state the QC scope in the
+methods. Within that scope the large per-timepoint cell count is a strength, not a bias amplifier —
+the earlier "more cells worsens bias" hazard applied to the *cross-sample* estimand, which this
+design abandons.
 
 ## 11. Prioritised risk register
 
 Severities are the verifier-corrected values. Every item is a spec-time design change.
 
-**P0 — foundational (block a valid storage-time claim or the data model):**
-- **stat-1** Session-level pseudoreplication → cluster-aware permutation + timepoint replication (§10.3).
-- **stat-2** Instrument drift ⟂ aging → per-visit reference standard (§4.4, §10.2).
-- **stat-3** Unidentifiable estimand → reference + interleaved regions + covariate conditioning; state honestly (§10).
-- **crit-1** Storage-time has no home in the data model → first-class obs column (§4.2).
+**Resolved by the within-sample-QC reframe (Herb; §0):**
+- **stat-2** (instrument drift) → the per-visit **background** is the reference (§4.4).
+- **stat-1** (pseudoreplication) → moot; cell-level permutation is valid for the within-sample
+  question, no cross-sample generalization claimed (§10).
+- **stat-3** (unidentifiable estimand) → estimand is the scoped within-sample distribution shift net
+  of background; no separate reference standard / replication / covariate-conditioning apparatus
+  required (§10). Region + selection remain (below).
+
+**P0 — foundational (structural; blocks the analysis regardless of framing):**
+- **crit-1** Storage-time has no home in the data model → first-class per-cell obs column (§4.2).
 
 **P1 — must be designed into the engine before implementation:**
 - **P1-1** Safe-state-default on reopen; lock committed rounds; export session-guard (§8).
@@ -302,16 +332,21 @@ Severities are the verifier-corrected values. Every item is a spec-time design c
 - **P1-4** Frozen-labels invariant enforced at the data layer; `n_unmatched>0` = ERROR (§9).
 - **P1-5** Operator-confirmed measurement date, not file-load wall clock (§4.3).
 - **P1-6** Z height-map anchored in BF-pixel frame; plane fit + LOOCV (§6).
-- **stat-4** Build JT with a session-level null into the existing FWER/FDR (§10.4).
-- **stat-5** Day-0 FL not reusable as a late-round label (§7, §10.6).
-- **stat-6** Randomise within-visit selection; check population balance (§7).
+- **§4.4** Persist the per-visit background in the session; normalize each round to its own
+  background; surface its cross-visit drift as the instrument/substrate monitor.
+- **stat-4** Build Jonckheere–Terpstra (cell-level null) into the existing max-stat FWER /
+  permutation-FDR — needed only for ≥3-timepoint trends (2-timepoint reuses `permutation_test`) (§10).
+- **stat-5** Day-0 FL is a day-0-only label; do not apply to later-round cells (§7, §10).
+- **stat-6** Randomise within-visit selection; check timepoint population balance (§7).
 - **crit-2** Cross-round `(cell_id, sub)` collision must fail loudly, not drop/mean-pool (§9).
 - **crit-3** Never derive storage-time from the band index (§4.2).
 
 **P2 — design in if scope allows; else document as known limitations:**
 - **P2-1** Reconcile-on-reopen for an interrupted round (§8).
 - **P2-2** Region ↔ visit-date surrogate; disjoint-region warning (§7).
-- **stat-7** Power/data-sufficiency at the cluster level; variance-components readout (§10).
+- **stat-7** (reframed) Cells-per-timepoint sufficiency for a stable within-sample distribution
+  estimate; a variance-components readout (within-cell vs between-cell vs between-timepoint) as a QC
+  diagnostic — the cross-sample cluster-power apparatus is not needed (§10).
 - **stat-8** Storage-time ties/irregular spacing; missing-timestamp guard (§4.2, §10).
 - **crit-5** Concurrent-write guard on the accumulating well file (§8).
 
@@ -326,7 +361,7 @@ mis-click at N≤6 rejected by LOO but passing old RMS), P1-4 (labels-hash misma
 CalibrationRecord whose inherited-from resolves).
 
 **Cross-cutting principle:** the round tag is a *scientific variable*, so every per-round artifact —
-transform, labels, timestamp, calibration QC, reference standard — needs a persisted, verified,
+transform, labels, timestamp, calibration QC, per-visit background — needs a persisted, verified,
 immutable-once-committed provenance record. Most P0/P1 items are facets of that one missing invariant.
 
 ## 12. Deferred (flagged, not now)
