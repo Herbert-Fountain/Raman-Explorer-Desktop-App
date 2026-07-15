@@ -197,6 +197,13 @@ class ResultsWindow:
             fl=art.get("fl") if art else None,
             fl_cid=art.get("fl_cid") if art else None,
             ids=art.get("ids") if art else None,
+            # The live targeting AppState (shared by identity), so the perplexity-animation
+            # panel's get/set_settings persist into _state["tsne_animation"] — the SAME key the
+            # session save/restore chain reads (targeting_session <-> tsne_animation.json).
+            # Without this bridge, panel settings would land on a transient ctx attribute and
+            # never reach the session. Resolved live per build; None until a BF is loaded.
+            app_state=(self._targeting_shared.get("state")
+                       if self._targeting_shared else None),
         )
 
         # Click a filled cell on the BF → toggle it in the selection.

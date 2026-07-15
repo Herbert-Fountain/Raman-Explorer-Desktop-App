@@ -11,6 +11,30 @@ from raman.core.app_logging import get_logger as _get_logger
 _logger = _get_logger("clustering")
 
 
+def tsne_anim_accessors(ctx):
+    """Return (get, set) closures that bridge the perplexity-animation panel's settings to the
+    live targeting AppState under key ``"tsne_animation"`` — the SAME object the session
+    save/restore chain reads (targeting_session <-> tsne_animation.json). ``ctx.app_state`` is
+    the shared AppState (published by ResultsWindow). When it is absent (no BF loaded yet, or a
+    bare test ctx), the closures fall back to a plain ctx attribute so the panel still works
+    in-session. Without this bridge panel-changed settings would land on a transient ctx attribute
+    and never reach the session (dead persistence in both directions)."""
+    def _get():
+        st = getattr(ctx, "app_state", None)
+        if st is not None:
+            return st.get("tsne_animation")
+        return getattr(ctx, "tsne_animation", None)
+
+    def _set(d):
+        st = getattr(ctx, "app_state", None)
+        if st is not None:
+            st["tsne_animation"] = d
+        else:
+            setattr(ctx, "tsne_animation", d)
+
+    return _get, _set
+
+
 class _ClusteringPanel:
     def __init__(self, ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):
         self.ctx = ctx
@@ -321,10 +345,12 @@ class _ClusteringPanel:
         """Embed the collapsible "Perplexity animation" panel beneath the t-SNE scatter.
 
         The panel sweeps t-SNE perplexity and animates THIS scatter's dots (entry["dots"])
-        regrouping, then exports a looping GIF. Its settings persist on the ctx state hook
-        (getattr/setattr "tsne_animation"), which the session save/restore chain
-        (targeting_session <-> tsne_animation.json) reads. Any failure to build the panel is
-        non-fatal — the t-SNE tab still renders its scatter."""
+        regrouping, then exports a looping GIF. Its settings persist into the live targeting
+        AppState under key "tsne_animation" (ctx.app_state) — the SAME object the session
+        save/restore chain reads (targeting_session <-> tsne_animation.json). When app_state is
+        unavailable (e.g. no BF loaded, or a test ctx), it falls back to a ctx attribute so the
+        panel still works in-session. Any failure to build the panel is non-fatal — the t-SNE
+        tab still renders its scatter."""
         try:
             from qtpy.QtWidgets import QGroupBox, QVBoxLayout
             from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
@@ -333,11 +359,7 @@ class _ClusteringPanel:
             _logger.debug("perplexity animation panel imports unavailable", exc_info=True)
             return
         try:
-            def _get_anim_settings():
-                return getattr(ctx, "tsne_animation", None)
-
-            def _set_anim_settings(d):
-                setattr(ctx, "tsne_animation", d)
+            _get_anim_settings, _set_anim_settings = tsne_anim_accessors(ctx)
 
             panel = PerplexityAnimationPanel(
                 ctx=ctx, dots_item=entry["dots"],
