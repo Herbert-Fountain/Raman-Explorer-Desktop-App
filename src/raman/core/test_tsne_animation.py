@@ -11,8 +11,8 @@ def test_defaults_have_all_keys():
 
 def test_default_values():
     d = ta.default_settings()
-    assert (d["perp_start"], d["perp_stop"], d["perp_step"]) == (2, 20, 1)   # Herb's defaults
-    assert d["fps"] == 20
+    assert (d["perp_start"], d["perp_stop"], d["perp_step"]) == (2, 10, 1)   # Herb's defaults
+    assert d["fps"] == 10
     assert d["continuity"] == "independent"
     assert d["coloring_mode"] == "fl" and d["color_sub"] == "continuous"
     assert d["show_axes"] is False and d["show_grid"] is False   # clean export by default

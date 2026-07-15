@@ -16,7 +16,7 @@ _CMAPS = ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray")
 
 def default_settings() -> dict:
     return {
-        "perp_start": 2, "perp_stop": 20, "perp_step": 1,
+        "perp_start": 2, "perp_stop": 10, "perp_step": 1,
         "continuity": "independent",
         # color_sub + threshold_* are GENERAL: the percentile top/bottom-X% gate can color by
         # fluorescence, cell area, or Raman-band intensity (not FL-only).
@@ -25,7 +25,7 @@ def default_settings() -> dict:
         "fl_channel": "", "band_lo": 2850.0, "band_hi": 2960.0,
         "cmap": "magma",
         "pos_color": [214, 39, 40, 255], "neg_color": [31, 119, 180, 255],
-        "fps": 20, "tween": 15, "show_label": True, "dpi": 200,
+        "fps": 10, "tween": 15, "show_label": True, "dpi": 200,
         "show_axes": False, "show_grid": False,
     }
 
