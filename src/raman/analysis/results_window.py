@@ -193,6 +193,10 @@ class ResultsWindow:
             # recompute them; this file is bundled into / restored from the session zip.
             cache_path=self._results_embcache_path,
             print_diag=None,
+            area=art.get("area") if art else None,
+            fl=art.get("fl") if art else None,
+            fl_cid=art.get("fl_cid") if art else None,
+            ids=art.get("ids") if art else None,
         )
 
         # Click a filled cell on the BF → toggle it in the selection.
