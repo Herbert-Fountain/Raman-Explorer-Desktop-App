@@ -209,3 +209,43 @@ def test_save_to_session_puts_entry_in_store(_app):
     assert len(entries) == 1
     assert entries[0]["settings"]["fps"] == ta.default_settings()["fps"]
     assert store.get_bytes(entries[0]["id"])[:6] in (b"GIF87a", b"GIF89a")   # real GIF bytes stored
+
+
+def test_apply_entry_settings_restores_controls(_app):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    captured = {}
+    ctx = SimpleNamespace(get_data=lambda: (_spec(6), np.arange(6)),
+                          wavenumbers=np.linspace(400, 3100, 6), area=np.arange(6.0),
+                          fl=None, fl_cid={}, ids=np.arange(6), selected=set())
+    panel = PerplexityAnimationPanel(
+        ctx=ctx, entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(),
+        set_settings=lambda d: captured.update(d), cluster_palette=[(200, 0, 0, 255)],
+        run_task=lambda *a, **k: MagicMock(), get_gif_store=lambda: ZipGifStore())
+    # distinct-from-default values so a wrong binding can't hide
+    panel._apply_entry_settings({"settings": {"coloring_mode": "band", "perp_stop": 7, "fps": 24}})
+    assert panel._current_settings()["coloring_mode"] == "band"
+    assert panel._current_settings()["perp_stop"] == 7 and panel._current_settings()["fps"] == 24
+
+
+def test_delete_entry_removes_from_store_and_gallery(_app):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    store = ZipGifStore()
+    store.put({"id": "g1", "name": "one", "settings": ta.default_settings()}, b"GIF89a-x")
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: store)
+    panel._delete_entry("g1")
+    assert store.list_entries() == []

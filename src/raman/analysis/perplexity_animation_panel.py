@@ -150,6 +150,9 @@ class PerplexityAnimationPanel:
         self._label_item = None
         self._timer = None
         self._band_timer = None
+        self._gallery_list = None          # QVBoxLayout of saved-animation rows (built in _build)
+        self._gallery_box = None           # the "Saved animations" group box
+        self._view_keep = None             # keeps a QMovie/QBuffer alive while a viewer dialog is open
         self._sync = {"on": False}          # band region <-> spin-box re-entrancy guard
         self._loading = True
         s = _ta.sanitize(self._get_settings() or {})
@@ -212,6 +215,7 @@ class PerplexityAnimationPanel:
         outer.addWidget(self._build_band_box(s))
         outer.addLayout(self._build_playback_form(s))
         outer.addWidget(self._build_buttons())
+        outer.addWidget(self._build_gallery())
 
         self._timer = QTimer(content); self._timer.timeout.connect(self._tick)
         self._band_timer = QTimer(content); self._band_timer.setSingleShot(True)
@@ -795,5 +799,97 @@ class PerplexityAnimationPanel:
         self._refresh_gallery()                 # Task 10
         self._status.setText(f"Saved to session: {entry['name']}")
 
-    def _refresh_gallery(self):  # TEMP: replaced by the real gallery in Task 10
+    # ---- saved-animations gallery --------------------------------------
+    def _build_gallery(self):
+        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton
+        box = QGroupBox("Saved animations"); box.setCheckable(True); box.setChecked(True)
+        lay = QVBoxLayout(box); lay.setContentsMargins(6, 6, 6, 6)
+        self._gallery_list = QVBoxLayout(); self._gallery_list.setSpacing(3)
+        lay.addLayout(self._gallery_list)
+        btn_open = QPushButton("Open from another session…")
+        btn_open.clicked.connect(self._on_open_other_session)   # Task 11
+        lay.addWidget(btn_open)
+        self._gallery_box = box
+        self._refresh_gallery()
+        return box
+
+    def _clear_layout(self, lay):
+        while lay.count():
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+
+    def _refresh_gallery(self):
+        if getattr(self, "_gallery_list", None) is None:
+            return
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton
+        self._clear_layout(self._gallery_list)
+        for m in self._get_gif_store().list_entries():
+            row = QWidget(); rl = QHBoxLayout(row); rl.setContentsMargins(0, 0, 0, 0)
+            kb = max(1, int(m.get("n_bytes", 0)) // 1024)
+            rl.addWidget(QLabel(f"{m['name']}  ({kb} KB)")); rl.addStretch(1)
+            for label, slot in (("View", lambda _c, i=m["id"]: self._view_gif(i)),
+                                ("Apply settings", lambda _c, e=m: self._apply_entry_settings(e)),
+                                ("Delete", lambda _c, i=m["id"]: self._delete_entry(i))):
+                b = QPushButton(label); b.clicked.connect(slot); rl.addWidget(b)
+            self._gallery_list.addWidget(row)
+
+    def _apply_entry_settings(self, entry):
+        s = _ta.sanitize(entry.get("settings") or {})
+        self._set_settings(s)
+        self._apply_settings_to_widgets(s)     # push into the controls (see below)
+
+    def _delete_entry(self, gif_id):
+        self._get_gif_store().delete(gif_id)
+        self._refresh_gallery()
+
+    def _view_gif(self, gif_id):
+        from qtpy.QtCore import QBuffer, QByteArray
+        from qtpy.QtGui import QMovie
+        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel
+        try:
+            data = self._get_gif_store().get_bytes(gif_id)
+        except Exception as e:
+            self._status.setText("Could not read GIF — see log."); _logger.warning("view gif: %r", e)
+            return
+        dlg = QDialog(self.root); dlg.setWindowTitle("Saved animation")
+        lay = QVBoxLayout(dlg); label = QLabel(); lay.addWidget(label)
+        buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
+        mv = QMovie(); mv.setDevice(buf); label.setMovie(mv); mv.start()
+        self._view_keep = (buf, mv)            # keep alive while the dialog is open
+        dlg.resize(560, 480); dlg.exec_()
+
+    def _apply_settings_to_widgets(self, s):
+        """Push a settings dict `s` into the live controls so `_current_settings()` reads it back.
+        Attribute names are matched to THIS file (perplexity spins are `_sp_start/_sp_stop/_sp_step`;
+        coloring mode is the `_cmb_mode` combo; the continuous/threshold + warm/independent choices
+        are radio pairs). Guarded so a missing optional control never crashes Apply."""
+        try:
+            self._sp_start.setValue(int(s["perp_start"])); self._sp_stop.setValue(int(s["perp_stop"]))
+            self._sp_step.setValue(int(s["perp_step"]))
+            (self._rb_warm if s["continuity"] == "warm" else self._rb_indep).setChecked(True)
+            self._set_combo_data(self._cmb_mode, s["coloring_mode"])
+            (self._rb_thresh if s["color_sub"] == "threshold" else self._rb_cont).setChecked(True)
+            self._sp_flpct.setValue(float(s["threshold_pct"]))
+            self._set_combo_data(self._cmb_flmode, s["threshold_mode"])
+            self._set_combo_data(self._cmb_cmap, s["cmap"])
+            self._sp_blo.setValue(float(s["band_lo"])); self._sp_bhi.setValue(float(s["band_hi"]))
+            self._pos_color = list(s["pos_color"]); self._paint_swatch(self._sw_pos, self._pos_color)
+            self._neg_color = list(s["neg_color"]); self._paint_swatch(self._sw_neg, self._neg_color)
+            self._sp_fps.setValue(int(s["fps"])); self._sp_tween.setValue(int(s["tween"]))
+            self._sp_dpi.setValue(int(s["dpi"]))
+            self._chk_label.setChecked(bool(s["show_label"]))
+            self._chk_axes.setChecked(bool(s["show_axes"])); self._chk_grid.setChecked(bool(s["show_grid"]))
+            self._update_visibility()
+        except Exception:
+            _logger.debug("apply settings to widgets: some controls not present", exc_info=True)
+
+    @staticmethod
+    def _set_combo_data(combo, value):
+        idx = combo.findData(value)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+
+    def _on_open_other_session(self):  # TEMP: replaced by the real handler in Task 11
         pass
