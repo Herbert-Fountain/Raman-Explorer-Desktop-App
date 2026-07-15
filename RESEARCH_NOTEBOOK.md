@@ -13,6 +13,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Perplexity-sweep animation for t-SNE (sweep + per-cell coloring + looping GIF export)
+
+**Motivation.** t-SNE's perplexity is a nuisance knob: a single fixed value can invent or dissolve
+apparent clusters, and there is no principled default. Rather than pick one, we let the same cells be
+watched as the map *reorganizes* across a swept perplexity range — a qualitative robustness check on how
+stable the grouping is — while coloring each cell by a scientifically meaningful scalar (fluorescence
+intensity, cell area, or a Raman-band mean). The result can be previewed live in the clustering tab and
+exported as a high-DPI looping GIF for figures/talks.
+
+**What.**
+- Three pure, Qt-free, unit-tested compute modules under `src/raman/analysis/`:
+  - `perplexity_sweep.py` — fits t-SNE once per perplexity, then removes t-SNE's arbitrary
+    pose (rotation/reflection/isotropic-scale/translation) between consecutive fits with a similarity
+    Procrustes alignment (`scipy.linalg.orthogonal_procrustes`), so the animation shows genuine
+    regrouping rather than spurious flips/spins/rescaling. `interpolate_frames` eases (smoothstep)
+    between aligned keyframes and optionally ping-pongs for a seamless loop.
+  - `sweep_coloring.py` — turns a per-cell scalar into a fixed `(N,4)` RGBA: `band_scalar` (masked mean
+    over a wavenumber window), `continuous_colors` (matplotlib colormap, percentile-normalized, NaN →
+    neutral grey), and `threshold_colors` (top/bottom-percentile FL gating). Colors are computed once and
+    held fixed across all frames (row *i* is the same cell in every frame).
+  - `sweep_gif.py` — headless matplotlib-Agg frame rendering with **fixed axes** across all frames (the
+    view never rescales), optional burned-in `perplexity = P` label, and Pillow looping-GIF assembly.
+- A persisted settings model `core/tsne_animation.py` (mirrors `core/scale_bar.py`:
+  `default_settings`/`sanitize`/`to_json`/`from_json`) serialized as a self-contained
+  `tsne_animation.json` member of the session zip, wired through `session_io` (write/read, backward
+  compatible → absent block yields `None`) and `targeting_session` (bundle + sanitize-on-restore).
+- A dedicated Qt panel `perplexity_animation_panel.py`: the heavy work is a pure module function
+  `compute_animation(spec, scalars, settings, *, progress)` run on a `qt_worker` background thread; the
+  `PerplexityAnimationPanel` class (constructor-injected deps, no module globals) only wires controls,
+  live pyqtgraph playback, and export. Embedded as a collapsible group in the clustering tab's t-SNE
+  method only, with `area`/`fl`/`fl_cid`/`ids` newly exposed on the clustering ctx.
+
+**Methodological decisions (affect interpretation of the figure).**
+- **Warm-start vs independent** is a user toggle. *Warm-start* seeds each fit from the previous (aligned)
+  layout for the smoothest motion, but that continuity is partly *imposed* by the initialization, not
+  purely intrinsic to the data — so it is a visualization aid, not evidence of stability. *Independent*
+  (PCA init per perplexity) is the honest robustness check: if groups persist across independent fits,
+  that is meaningful. The panel exposes a short "?" explainer to keep this distinction in front of the
+  user. The animation is exploratory/illustrative; it is not a quantitative clustering result.
+- **Fixed axes and fixed colors** across frames are deliberate: motion in the GIF reflects only the
+  changing embedding, never a rescaled view or re-thresholded color, so apparent movement is not an
+  artifact of the rendering.
+- The swept perplexity is clamped to `[2, N-1]` per fit, so small cell counts degrade gracefully rather
+  than erroring.
+
+**Verified.** TDD throughout — each pure module has co-located unit tests written to fail first, then
+pass: `perplexity_sweep` (alignment recovers a known rotation+scale+reflection; seeded determinism;
+consecutive keyframes already aligned; interpolation endpoints/count + ping-pong palindrome),
+`sweep_coloring` (masked-mean band, empty-window → 0, continuous shape + NaN-grey, threshold top/bottom),
+`sweep_gif` (frame shapes + DPI scaling, label toggle changes pixels, GIF round-trips with infinite
+loop), the settings model (defaults/sanitize-clamps/JSON round-trip), the session block (round-trip +
+backward-compat), and the panel (`compute_animation` returns frames/colors/perplexities with progress
+callbacks; headless smoke test that Generate wires to the background task). Full fast suite green (1188
+passed, 41 skipped) and the codebase-metrics ratchet passes. Kept local (not pushed) for Herb to test in
+the live app.
+
+---
+
 ## 2026-07-15 — Preserve raw AND flat-field-corrected per-cell FL; record the correction (data traceability)
 
 **Motivation.** FL is the ML target, and the shipped per-cell readout is flat-field-*corrected* (validated
