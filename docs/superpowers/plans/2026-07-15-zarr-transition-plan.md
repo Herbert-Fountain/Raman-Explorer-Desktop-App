@@ -2,309 +2,262 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development
 > (recommended) or superpowers:executing-plans to implement this task-by-task. Steps use
-> checkbox (`- [ ]`) syntax. **Read on branch `docs/plate-ml-specs`.**
+> checkbox (`- [ ]`) syntax. **Read/execute on branch `docs/planning-consolidated`** (worktree
+> `C:/Code/raman-planning-docs`).
+>
+> **Revised 2026-07-15 after a dual-perspective adversarial review** (migration-engineer +
+> scientific-data-integrity lenses). The review found **three P0s** and several P1s, all folded
+> in below; see §R.
 
 **Goal:** Replace the `.zip`-of-`.npz` session bundle with a single-file **zarr v3 store
-(`.rmz`)** as the app's live save/load format — losslessly, keeping `.zip` *import* working, so
-sessions become out-of-core-readable and chunk-incremental-writable. This is the foundation the
-plate/ML per-well stores will later sit on.
+(`.rmz`)** as the app's live save/load format — **losslessly** (bit-identical *analysis*, not just
+equal files), keeping `.zip` *import* working, so sessions become out-of-core-readable and
+chunk-incremental-writable. Foundation for the plate/ML per-well stores.
 
 **Architecture:** A new backend (`write_session_zarr` / `read_session_zarr`) consumes the **exact
 same `data` dict** and returns the **exact same `bundle` dict** as today's `write_session_zip` /
-`read_session` (`session_io.py`). The format swap is therefore a **dispatch at those two
-choke-points** — `_save_session`/`_apply_session` and the 11 `_restore_*` methods are unchanged.
-The existing (already-tested) `write_dataset_zarr`/`write_rasters_zarr`/`write_config_zarr` become
-internal building blocks, extended to cover the full session.
+`read_session`, so the swap is a **dispatch at those two choke-points** and the 11 `_restore_*`
+methods are unchanged. **Critically (review P0/P1):**
+- The analysis matrix **`X` is NOT persisted** — it is *recomputed on every load* from
+  `band_results` + `labels` + `subtract_background` + excluded ids + FL + the preprocessor config
+  + `um_per_px` (via `explore_window.autobuild → analysis_ingest.build_art_from_merged`). The
+  session stores the **raw inputs**, never the derived art. So `write_dataset_zarr` (which stores
+  the *preprocessed* `X`) has **no place** in the session composition — the existing
+  `write_rasters_zarr`/`write_config_zarr` are reused, `write_dataset_zarr` is not.
+- BF/FL are stored as **original encoded file bytes + their `sha256`**, never decoded arrays (the
+  in-memory BF is a lossy grayscale collapse; storing the array silently loses the colour mosaic
+  *and* breaks the manifest integrity hash).
 
 **Tech stack:** `zarr==3.2.1` + `numcodecs==0.16.5` (already pinned), single-file
-`zarr.storage.ZipStore`, Python 3.14. No new heavyweight dependency (a hard invariant of
-`docs/ZARR_MIGRATION.md`).
+`zarr.storage.ZipStore`, Python 3.14. No new heavyweight dependency.
 
-**Governing design:** `docs/ZARR_MIGRATION.md` (target layout §33–63, migration strategy §96–110,
-invariants §112–120). Current code: `src/raman/session/session_zarr.py` (Phase 1 + C1 done),
-`session_io.py` (the `.zip` choke-points), `targeting_session.py` (the delegators + `_restore_*`).
+**Governing design:** `docs/ZARR_MIGRATION.md`. Current code: `session_zarr.py` (Phase 1 + C1),
+`session_io.py` (`.zip` choke-points + side-effecting restores), `session_incremental.py` (atomic
+`.zip` write), `pointlist_results.py` (float64 raw `MergedResult`), `targeting_session.py`.
 
 ---
 
-## Decisions & assumptions (confirm before executing)
+## Decisions (locked 2026-07-15)
 
-The design doc leaves three questions open. This plan assumes the low-risk default for each;
-flag if you want a different call.
+1. **Store type = single-file `.rmz` ZipStore, written only on explicit Save.** Directory-store
+   autosave hybrid deferred.
+2. **Faithful 1:1 port first; refine schema later.** Carry `schema_version` + a `migrate_zarr`
+   hook so plate/ML shape changes land as zarr **v2** without another rewrite. *Safe for the
+   canonical-spectrum question (Decision 3) **only because the raw point layer is retained** — see
+   invariant 4.*
+3. **Canonical per-cell spectrum** (`preprocess(mean)` vs `mean(preprocess)`) **out of scope** —
+   `X` is recomputed from the retained raw points, so the format freezes nothing.
 
-1. **Store type = single-file `.rmz` ZipStore, written only on explicit Save** (mirrors today's
-   behaviour). The directory-`LocalStore` autosave hybrid (`ZARR_MIGRATION.md:91–94`) is
-   **deferred** — it reintroduces the many-small-files / Windows file-locking exposure the
-   single-file store avoids, and should be decided "after measuring real autosave cost."
-2. **Faithful 1:1 port first, refine the schema later.** This plan serializes the *current*
-   session content into zarr (warts and all) to reach a flipped default quickly. The 7
-   data-model prerequisites in `ZARR_MIGRATION.md:122–148` (AppState persistence boundary,
-   validated `Cell` record, point-level `obsm`, …) are **not** blockers here; the store carries a
-   `schema_version` + a **migrate-on-read** hook so the later plate/ML shape changes land as a
-   zarr **v2** without another format rewrite. (Several of those prerequisites are also plate/ML
-   work you're doing next anyway.)
-3. **The canonical per-cell spectrum question** (`preprocess(mean(points))` vs
-   `mean(preprocess(points))`, `ZARR_MIGRATION.md:151`) is **out of scope** — it changes what `X`
-   *means*, not how it's stored; the format stores whatever the current pipeline produces. Track
-   it as a separate scientific decision.
-
-**Non-negotiable invariants preserved throughout** (`ZARR_MIGRATION.md:112–120`): atomic
-`tmp → verify → os.replace`; `RamanDataset.validate_or_raise` at the ingest choke-point;
-exclusions/gating drop cells everywhere via that choke-point; deterministic bytes; float64
-preserved for stats bit-identity; no new heavyweight dependency.
+**Non-negotiable invariants (enforced by tests):**
+1. **Atomic write** `tmp → verify → os.replace` — built into `write_session_zarr` from the start
+   (a ZipStore `mode="w"` truncates in place; writing live without this can destroy the prior
+   `.rmz`).
+2. **Correctness = art-and-stat identity, not bundle-equality.** Because `X` is recomputed, two
+   equal bundles can still yield different science; equivalence must be proven at the rebuilt-art
+   and downstream-statistic level (§Z2).
+3. **BF/FL = original bytes + `sha256`**; masks/labels = arrays.
+4. **Raw `band_results` stays float64** with per-point `sub` + `kind` (so **blank** sub-points for
+   background subtraction survive); never narrowed to the `float32` analysis store dtype.
+5. **Deterministic bytes** — engineered (fixed ZipInfo `date_time`, pinned zstd), with a
+   write-twice byte-identity test. (zarr's ZipStore stamps wall-clock mtime by default —
+   *verified non-deterministic* in the review.)
+6. **Audit-trail & cache side-effects preserved** — exclusions log, embedding cache, and
+   `_current_session_path` restore to their **canonical** injected paths, not a temp dir.
+7. `RamanDataset.validate_or_raise` passes; exclusions/gating drop cells via the choke-point; no
+   new heavyweight dependency.
 
 ---
 
 ## File structure
 
-- **Modify** `src/raman/session/session_zarr.py` — extend to a full-session backend:
-  add `write_session_zarr(data, path)` + `read_session_zarr(path, **helpers) -> bundle`, plus
-  the missing manifest/display/mosaic_cells/raw-band_results/CSV coverage; add `SCHEMA_VERSION`
-  read + `migrate_zarr(root, from_version)`.
+- **Modify** `src/raman/session/session_zarr.py` — add `write_session_zarr(data, path)` +
+  `read_session_zarr(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path,
+  results_embcache_path) -> bundle`, atomic-write + determinism helpers, `migrate_zarr`, and the
+  missing manifest/display/mosaic_cells/raw-band_results/CSV/results coverage.
 - **Modify** `src/raman/session/session_io.py` — dispatch `write_session_zip`/`read_session` on
-  format (extension/flag); re-home the scratch model for zarr (in-memory arrays; temp-materialize
-  only the small path-handoff CSVs).
-- **Modify** `src/raman/targeting/targeting_session.py` — the two delegators pass the chosen
-  format; no `_restore_*` changes (bundle contract stable).
-- **Modify** `pyproject.toml` / `requirements.txt` — promote `zarr`+`numcodecs` to hard deps at
-  the flip (Phase Z6); reconcile the current opt-in-vs-pinned discrepancy.
-- **Test** co-located `src/raman/session/test_session_zarr.py` (extend) + a new
-  `test_session_format_equivalence.py`.
-- **Fixture** a small synthetic `.zip` session for CI equivalence (the real 1.65 GB bundle is
-  untracked; used only for local/manual verification).
+  extension (`.rmz` vs `.zip`); the `.rmz` reader reproduces the three side-effect writes and the
+  `_current_session_path` advance/rollback.
+- **Modify** `targeting_session.py` — delegators pass the format; **no `_restore_*` changes**.
+- **Modify** `pyproject.toml`/`requirements.txt` — reconcile the zarr opt-in-vs-pinned
+  discrepancy; promote to hard dep at the flip (Z6).
+- **Test** `test_session_zarr.py` (extend) + new `test_session_format_equivalence.py`.
 
 ---
 
-## Phase Z1 — Full-session zarr backend (close the coverage gaps)
+## Phase Z1 — Full-session zarr backend (lossless coverage + atomic + deterministic)
 
-**Goal:** `write_session_zarr(data)` / `read_session_zarr(path)` round-trip the **entire** `data`
-→ `bundle` contract, not just dataset/rasters/config. All headless, in the fast suite (CI has
-zarr via `requirements.txt`).
-
-### Task Z1.1 — Manifest + display block coverage
-
-**Files:** Modify `session_zarr.py`; Test `test_session_zarr.py`.
-
-- [ ] **Step 1 — failing test:** a `manifest` dict (schema_version, app, created, landmarks,
-  pixel_size_um, blanks, points_per_cell, laser_power_mw, acq_objective, acq_integration_s,
-  acq_accumulations, focal_tile_um, output_csv, avg_cell_diam_px, roi_source, scan/bright_field/
-  fluorescence descriptors incl. sha256, and the full `display` block) round-trips JSON-equivalent
-  through a new `write_manifest_zarr`/`read_manifest_zarr` (stored as `root.attrs["manifest"]` or a
-  `manifest/` group of attrs).
-
-```python
-def test_manifest_round_trips_json_equivalent(tmp_path):
-    man = _full_manifest()  # every field listed above
-    p = tmp_path / "s.rmz"
-    write_manifest_zarr(man, p)
-    got = read_manifest_zarr(p)
-    assert got == json.loads(json.dumps(man))
-```
-
-- [ ] **Step 2 — run, expect FAIL** (`ImportError`). `pytest src/raman/session/test_session_zarr.py::test_manifest_round_trips_json_equivalent -v`
-- [ ] **Step 3 — implement** `write_manifest_zarr`/`read_manifest_zarr` following the `config`
-  pattern (`session_zarr.py:270-301`), storing the nested manifest as a JSON-encoded attr (nested
-  dicts aren't attr-native — encode the whole manifest as one JSON attr to preserve structure,
-  decode on read).
-- [ ] **Step 4 — run, expect PASS.**
-- [ ] **Step 5 — commit** `feat(zarr): manifest + display coverage`.
+### Task Z1.1 — Manifest + display + tsne_animation coverage
+- [ ] Failing test: a full `manifest` (all scalar/provenance fields incl. the `bright_field`/
+  `fluorescence` descriptors **with `sha256`**, landmarks, acquisition params, the full `display`
+  block, **and `tsne_animation`** — a real bundle key the first draft missed) round-trips
+  JSON-equivalent. → implement `write_manifest_zarr`/`read_manifest_zarr` (nested manifest as one
+  JSON-encoded attr). → PASS → commit.
 
 ### Task Z1.2 — mosaic_cells (per-cell obs table)
+- [ ] Failing test: the parsed `cells` list (`id, x_px, y_px, area_px, outline, fl, fl_raw,
+  excluded, excl_reason, provenance`) round-trips with exact field fidelity (distinct-values probe:
+  excluded cell keeps `excl_reason`; manual cell keeps `provenance="manual"`). → implement a
+  `cells/` group (scalar columns as id-keyed arrays; ragged columns as an aligned JSON attr). →
+  PASS → commit.
 
-**Files:** Modify `session_zarr.py`; Test `test_session_zarr.py`.
+### Task Z1.3 — Raw band_results (float64, blanks) + raw CSVs as BYTES
+- [ ] Failing test: a `MergedResult` (`spectra, wavenumbers, cell_ids, groups, point_spectra
+  {(kind,cid):{sub:spec}}` **incl. blank sub-points**) round-trips **bit-for-bit at float64**
+  (dtype-asserted); and `point_list.csv`/`scan.csv`/`exclusions_log.csv` round-trip **byte-identical
+  including non-ASCII latin-1 bytes** (fixture contains 0x80–0xFF). → implement a `band_results/`
+  group (CSR-flatten reusing `write_merged_npz` member names) storing float64, and a `raw_csv/`
+  group storing **raw bytes** (uint8), never decoded str. → PASS (mutation-probe a blank kind + a
+  latin-1 byte) → commit.
 
-- [ ] **Step 1 — failing test:** the parsed `cells` list (`id, x_px, y_px, area_px, outline, fl,
-  fl_raw, excluded, excl_reason, provenance` — `session_io.py:622-668` schema) round-trips through
-  `write_cells_zarr`/`read_cells_zarr` with **exact** field fidelity (outline polygons preserved;
-  `fl`/`fl_raw` cid-keyed dicts preserved; `excluded` bool; strings intact).
-- [ ] **Step 2 — run, expect FAIL.**
-- [ ] **Step 3 — implement** a `cells/` group: scalar columns as parallel arrays keyed by `id`
-  (id/x_px/y_px/area_px/excluded), and the ragged/structured columns (outline, fl, fl_raw,
-  excl_reason, provenance) as a JSON attr list aligned to the id array. (This is the faithful port;
-  the "validated `Cell` record" refactor is deferred per Decision 2.)
-- [ ] **Step 4 — run, expect PASS** incl. a distinct-values probe (excluded cell keeps its
-  `excl_reason`; a manual cell keeps `provenance="manual"`).
-- [ ] **Step 5 — commit** `feat(zarr): mosaic_cells coverage`.
-
-### Task Z1.3 — Raw band_results (the acquired payload) + raw CSVs
-
-**Files:** Modify `session_zarr.py`; reference `pointlist_results.MergedResult`; Test.
-
-- [ ] **Step 1 — failing test:** a `MergedResult` (`spectra, wavenumbers, cell_ids, groups,
-  point_spectra {(kind,cid):{sub:spec}}` incl. **blank** sub-points — `pointlist_results.py:55-60`)
-  round-trips bit-for-bit through `write_bandresults_zarr`/`read_bandresults_zarr`; and
-  `point_list.csv`/`scan.csv`/`exclusions_log.csv` text round-trips through a `raw_csv/` group.
-- [ ] **Step 2 — run, expect FAIL.**
-- [ ] **Step 3 — implement** a `band_results/` group (CSR-flatten the point layer exactly as
-  `write_merged_npz` does — reuse its member names `spectra, cell_ids, wavenumbers,
-  group_cell_ids, group_labels, point_cell_ids, point_sub, point_kinds, point_spectra` so parity is
-  obvious) and a `raw_csv/` group of text arrays. Note: this is the **raw** payload, distinct from
-  the *preprocessed* `analysis/point_spectra` that `write_dataset_zarr` already stores.
-- [ ] **Step 4 — run, expect PASS** (blank sub-points preserved — mutation-probe a blank kind).
-- [ ] **Step 5 — commit** `feat(zarr): raw band_results + CSV coverage`.
-
-### Task Z1.4 — The full `write_session_zarr` / `read_session_zarr` (contract parity)
-
-**Files:** Modify `session_zarr.py`; Test.
-
-- [ ] **Step 1 — failing test:** `write_session_zarr(data, path)` (same `data` dict shape that
-  `_save_session` builds — `targeting_session.py:261-301`) writes one `.rmz`; `read_session_zarr(
-  path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path)` returns a
-  `bundle` dict with **exactly the keys** `read_session` returns (`session_io.py` bundle key list:
-  `path, warnings, skipped, names, manifest, schema_version, bf, fl, labels, nucleus_mask,
-  nucleus_manual_mask, point_list_path, scan_path, band_results_npz_path, stitch, cells, gates,
-  region_polys, include_polys, blank_px, blank_ids, blank_seq, layer_display, nucleus_cell_status,
-  scale_bar, fl_rot, fl_channel_names, fl_orig_name, fl_readout_flatfield`).
-- [ ] **Step 2 — run, expect FAIL.**
-- [ ] **Step 3 — implement** `write_session_zarr` as the composition of Z1.1–Z1.3 +
-  dataset/rasters/config, and `read_session_zarr` as the inverse: images/masks/spectra returned as
-  **in-memory arrays** (no scratch), while the small **path-handoff** artifacts (point_list.csv,
-  scan.csv, exclusions_log.csv, band_results as an npz, stitch tiles) are **materialized to a temp
-  dir** so the `*_path` bundle keys stay valid and `_apply_session` is unchanged. Add
-  `SCHEMA_VERSION` **read + validation** and a `migrate_zarr(root, from_version)` no-op-for-v1 hook
-  (fixes the recon finding that version is written but never checked).
-- [ ] **Step 4 — run, expect PASS.**
-- [ ] **Step 5 — commit** `feat(zarr): full write/read_session_zarr with bundle-contract parity`.
+### Task Z1.4 — `write_session_zarr` / `read_session_zarr`: contract parity + atomic + deterministic
+- [ ] **Step 1 — failing test:** `write_session_zarr(data, path)` writes one `.rmz`;
+  `read_session_zarr(path, **helpers)` returns a `bundle` whose keys are the **union of what
+  `read_session` returns** (incl. `tsne_animation`, `stitch_ntiles`; assert by iterating the union,
+  not a hand-list). BF/FL come back as the **decode-dicts** the injected `_read_bf_arrays`/
+  `_read_fl_arrays` produce.
+- [ ] **Step 2 — FAIL.**
+- [ ] **Step 3 — implement** `write_session_zarr` = manifest(Z1.1) + cells(Z1.2) + band_results/
+  CSV(Z1.3) + `write_rasters_zarr` **for masks/labels only** + `write_config_zarr`, PLUS:
+  - **BF/FL as original encoded bytes + `sha256`** (STORED blobs mirroring the `.zip`); **do NOT
+    compose `write_dataset_zarr`** (no `X` in `data`).
+  - **results.npz + results_embeddings.npz as STORED blobs** (must-carry, bit-identical — *not*
+    "recomputable": PCA has ~1e-15 BLAS drift, UMAP is stochastic, cluster/CSV byte-stability is a
+    project prerequisite).
+  - **Atomic write:** serialize to `path + ".tmp"`, reopen-and-**verify** (every expected group/
+    array key + a checksum + re-read manifest), then `os.replace`. Fixed ZipInfo `date_time` +
+    pinned zstd for **deterministic bytes**.
+  - **`schema_version` discipline:** `bundle["schema_version"]` = the **manifest** value (3, drives
+    the newer-than-app warning); the zarr **store** `SCHEMA_VERSION` (1) drives only `migrate_zarr`.
+  `read_session_zarr` inverse: masks/spectra as arrays; **BF/FL bytes materialized to the managed
+  scratch dir and fed through the injected decoders**; small path-handoff CSVs + `band_results.npz`
+  re-materialized to temp so `*_path` bundle keys stay valid; **side-effect writes reproduced to
+  canonical paths** (exclusions log → `exclusions_log_path`; embedding cache → `results_embcache_path`;
+  stitch tiles → sibling `<session>_tiles/` dir + `build_plan`/`apply_positions`); own
+  `_current_session_path` advance + rollback-on-failure.
+- [ ] **Step 4 — PASS** (interrupted-before-replace test leaves the prior `.rmz` byte-intact).
+- [ ] **Step 5 — commit** `feat(zarr): atomic, deterministic write/read_session_zarr (bundle parity)`.
 
 ---
 
-## Phase Z2 — Cross-format equivalence (the crux)
+## Phase Z2 — Cross-format equivalence (art + stat level, not just bundle)
 
-**Goal:** prove `.zip` and `.rmz` produce **identical** bundles (and therefore identical analysis).
+### Task Z2.1 — Three-level equivalence on an edge-matrix synthetic session
+- [ ] **Failing test**, on a synthetic session whose fixture exercises the **dtype/edge matrix**
+  (uint8 **and** uint16 images, int32 masks, **float64** raw payload, categorical gate with
+  non-trivial labels, ragged `point_spectra` **with blanks**, None/empty optionals, latin-1 CSV
+  bytes):
+  1. **Bundle level** — `assert_bundles_equivalent(bundle_zip, bundle_zarr)` over the **union of
+     keys**, comparing path-handoff artifacts by **content**, and **excluding writer-internal
+     fields** (`manifest.entry_hashes`, `built_from`).
+  2. **Art level (the real criterion)** — build the art **synchronously** from both restored states
+     (`build_art_from_merged`) and assert `X`, `ids`, `point_spectra`, `gate_group`, `fl`, `area`
+     are **bit-identical** and `validate_or_raise` passes on both.
+  3. **Stat level** — one Group-Stats permutation result matches bit-for-bit.
+  Plus a **determinism** test: `write_session_zarr` twice on identical data → identical bytes.
+- [ ] Implement `assert_bundles_equivalent` + the art/stat harness. → PASS → commit.
 
-### Task Z2.1 — Bundle-equivalence test on a synthetic session
-
-**Files:** Create `test_session_format_equivalence.py`; create a small synthetic `.zip` fixture builder.
-
-- [ ] **Step 1 — failing test:** build a small synthetic session `data` dict; `write_session_zip`
-  → `read_session` = bundle_zip; `write_session_zarr` → `read_session_zarr` = bundle_zarr; assert
-  the two bundles are **equal** for every key (arrays bit-identical + dtype; manifest/config
-  JSON-equivalent; path-handoff artifacts compared by *content*, not temp path). A helper
-  `assert_bundles_equivalent(a, b)` encapsulates the per-key comparison.
-- [ ] **Step 2 — run, expect FAIL** (until Z1 complete) → **PASS** once it is.
-- [ ] **Step 3 — commit** `test(zarr): zip↔rmz bundle equivalence on synthetic session`.
-
-### Task Z2.2 — Real-session equivalence harness (manual/local, not CI)
-
-**Files:** Create `scripts/verify_zarr_equivalence.py`.
-
-- [ ] **Step 1:** a script that, given a real `.zip` (e.g. the 1.65 GB
-  `data/targeting/sessions/Save_Session_21_Date_7_7_26.zip`), loads it, saves it as `.rmz`, reloads
-  both, and asserts `assert_bundles_equivalent`; prints peak RSS + timing. **Run it on Herb's real
-  session** and record the result in `RESEARCH_NOTEBOOK.md` (this is `ZARR_MIGRATION.md` strategy
-  step 2 — the gate before wiring). Not a CI test (data untracked).
-- [ ] **Step 2 — commit** `test(zarr): real-session equivalence harness`.
+### Task Z2.2 — Real-session equivalence harness (manual gate, re-run after Z4 and Z5)
+- [ ] `scripts/verify_zarr_equivalence.py`: on Herb's real 1.65 GB `.zip`, run the **art+stat**
+  equivalence + peak-RSS/timing; record in `RESEARCH_NOTEBOOK.md`. **Required gate before Z3, and
+  re-run at the END of Z4 and Z5** (both rewrite the read/write paths and neither is CI-coverable).
+  → commit the harness.
 
 ---
 
-## Phase Z3 — Wire into the live path behind a flag (keep `.zip` default)
+## Phase Z3 — Wire into the live path behind a flag (`.zip` stays default)
 
-**Goal:** the app can save/load `.rmz`, `.zip` stays the default, both fully supported.
-
-### Task Z3.1 — Dispatch at the two choke-points
-
-**Files:** Modify `session_io.py` (`write_session_zip`, `read_session`), `targeting_session.py`
-(delegators); Test `test_session_io.py`.
-
-- [ ] **Step 1 — failing test:** `read_session` on a `.rmz` path routes to `read_session_zarr` and
-  returns a valid bundle; `write_session_zip` with a format arg (or `.rmz` output path) routes to
-  `write_session_zarr`; `.zip` behaviour is byte-identical to before.
-- [ ] **Step 2 — run, expect FAIL.**
-- [ ] **Step 3 — implement** a thin format dispatch keyed on the path extension (`.rmz` → zarr,
-  else zip). Keep the delegators' signatures; thread the format through `_save_session`'s save-path
-  choice (the Save dialog offers `.rmz`/`.zip`; default `.zip` this phase).
-- [ ] **Step 4 — run, expect PASS** (existing `test_session_io.py` + `test_session_scratch.py`
-  green — no `.zip` regression).
-- [ ] **Step 5 — commit** `feat(session): dispatch save/load on .rmz vs .zip`.
-
-### Task Z3.2 — GUI round-trip smoke (headless)
-
-**Files:** Test `targeting/test_targeting_window.py` (extend).
-
-- [ ] **Step 1 — failing test:** headless, `_save_session` to a `.rmz` then `_load_session_path`
-  reloads it and `_apply_session` restores without error; a couple of restored fields match
-  (pixel_size_um, a gate, a mosaic cell). Uses `RAMAN_SYNC_COMPUTE` (already on in conftest).
-- [ ] **Step 2 → 4 — run FAIL → implement (already wired in Z3.1) → PASS.**
-- [ ] **Step 5 — commit** `test(session): headless .rmz save/load round-trip`.
+- [ ] **Task Z3.1** — dispatch `read_session`/`write_session_zip` on extension (`.rmz`→zarr). Because
+  Z1.4 already made the writer atomic, wiring is safe. `.zip` behaviour byte-identical. A `.rmz`
+  opened without the `[zarr]` extra installed shows a clear **"install `.[zarr]`"** message (not a
+  raw ImportError) until the Z6 dep flip. Test: `.rmz` round-trips through the live path; `.zip`
+  unaffected. → commit.
+- [ ] **Task Z3.2** — headless GUI smoke: `_save_session` to `.rmz` → `_load_session_path` →
+  `_apply_session` restores; spot-check pixel_size_um, a gate, a mosaic cell. → commit.
 
 ---
 
-## Phase Z4 — Out-of-core reads; retire the scratch-extract machinery
+## Phase Z4 — Out-of-core reads; retire scratch **where it's actually possible**
 
-**Goal:** loading a `.rmz` reads arrays lazily/in-place instead of extracting to a scratch dir —
-the payoff that makes 24-well plate handles feasible later.
-
-- [ ] **Task Z4.1** — make `read_session_zarr` return **lazy** array handles for the big payloads
-  (bf/fl/masks/band_results) via `zarr.open` without materializing, and adapt the `_restore_*`
-  consumers to accept an array-like (they already receive arrays). Test: a load does not create a
-  scratch dir for images/masks/spectra.
-- [ ] **Task Z4.2** — for the `.rmz` path, **bypass** `_begin_session_scratch`/
-  `commit_session_scratch`/`current_session_key`'s image-extraction role; keep a minimal temp only
-  for the residual path-handoff CSVs (or migrate `_restore_scan`/`_restore_point_list` to consume
-  content, eliminating temp entirely). Test: `test_session_scratch.py` equivalents for the zarr
-  path assert no orphaned dirs. Commit each task.
-
-*(Note: `current_session_key()` also feeds the embedding-cache filename — for `.rmz` derive the key
-from the store path hash, same as today, so the UMAP cache still survives reopen.)*
+**Reconciliation (review P1):** out-of-core and "no `_restore_*` changes" **conflict for the two
+biggest payloads**, so be explicit:
+- **BF/FL cannot go out-of-core** — they're original-bytes + a path-decoder contract; they stay
+  materialized to managed scratch.
+- **`band_results` stays whole-loaded** via a re-materialized `.npz` in Z1–Z4 (keeps `_restore_display`
+  unchanged). **True out-of-core for `band_results` is a separate, explicitly-scoped task** that
+  changes `_restore_display` to consume a lazy handle — tracked with its own review, **not** claimed
+  here.
+- [ ] **Task Z4.1** — for masks/config (the safely-lazy payloads) read in-place; stop extracting
+  them to scratch. Test: a `.rmz` load creates no scratch dir for masks/config.
+- [ ] **Task Z4.2** — derive `current_session_key()` for `.rmz` from the store-path hash (so the
+  UMAP cache still survives reopen); keep managed scratch only for BF/FL bytes + the residual CSVs.
+  Test: no orphaned scratch dirs; embedding cache re-found on reopen. → commit each.
 
 ---
 
-## Phase Z5 — Atomic + chunk-incremental save
+## Phase Z5 — Chunk-incremental save (optimization only; atomicity already shipped in Z1.4)
 
-**Goal:** `.rmz` saves are crash-safe and only rewrite changed chunks.
-
-- [ ] **Task Z5.1 — atomic write:** `write_session_zarr` writes to `path + ".tmp"`, **verifies**
-  (reopen, check every expected group/array key + a checksum, re-read manifest), then
-  `os.replace` — reproducing `session_incremental.py`'s tmp→verify→replace contract for zarr.
-  Test: a write interrupted before replace leaves the prior `.rmz` intact.
-- [ ] **Task Z5.2 — chunk-level copy-forward:** on save, copy unchanged chunks forward from the
-  prior store (hash per array/chunk) instead of re-serializing whole arrays — the zarr analogue of
-  the current per-member copy-forward, giving fast incremental saves of a big `band_results`.
-  Test: touching one cell rewrites only its chunk(s), asserted by chunk mtime/hash. Commit each.
+Atomicity moved to Z1.4, so Z5 is **only** the copy-forward optimization — and it's modest: a
+ZipStore is rewritten whole every save, so the win is **avoided re-compression of unchanged
+chunks**, not avoided I/O.
+- [ ] **Task Z5.1** — derive per-chunk **source hashes** from the rows feeding each chunk of
+  `band_results`; on save, copy compressed chunks forward when the source hash is unchanged instead
+  of re-encoding. Measure the win by **counting produced-vs-copied members/bytes** (not zip mtimes,
+  which are meaningless in a rewritten archive). **Defer entirely if the re-compression cost is
+  acceptable** on the real session (decide from the Z2.2 timing). → commit if pursued.
 
 ---
 
-## Phase Z6 — Flip the default; promote deps; re-bless the golden
+## Phase Z6 — Flip default; promote deps; re-bless golden
 
-**Goal:** `.rmz` is the default save format; `.zip` remains importable (one-way upgrade).
+- [ ] **Z6.1** — default save format → `.rmz`; `.zip` **import** stays working permanently. Test:
+  no-extension save yields `.rmz`; legacy `.zip` still opens.
+- [ ] **Z6.2** — promote `zarr`+`numcodecs` from the `[zarr]` extra into core `dependencies`;
+  reconcile the pyproject-vs-`requirements.txt` discrepancy; update `docs/PACKAGING.md`. Test: a
+  plain `pip install -e .` imports the live load path.
+- [ ] **Z6.3** — `.rmz` golden fixture (or keep `DEFAULT_SESSION` on `.zip` via the retained
+  importer); re-bless GUI goldens on Windows if any fingerprint shifts (the `save_session`
+  fingerprint pins the `data` dict, which is unchanged — verify it holds). → commit each.
 
-- [ ] **Task Z6.1 — flip default** save format to `.rmz`; keep `.zip` **load/import** working
-  permanently (migration strategy step 5). Test: saving with no explicit extension yields `.rmz`;
-  opening an old `.zip` still works.
-- [ ] **Task Z6.2 — promote zarr to a hard runtime dependency:** move `zarr`+`numcodecs` from the
-  `[zarr]` extra into core `dependencies` in `pyproject.toml`, and reconcile the
-  pyproject-vs-`requirements.txt` discrepancy (recon: they currently disagree). Update
-  `docs/PACKAGING.md`. Test: a plain `pip install -e .` now imports the live load path.
-- [ ] **Task Z6.3 — golden fixture + re-bless:** produce a `.rmz` twin of the golden session (or
-  keep `DEFAULT_SESSION` on `.zip` via the retained importer) and re-bless the GUI goldens on the
-  Windows box (`RAMAN_GUI_BLESS=1`) if any render/fingerprint shifts. The `save_session` fingerprint
-  golden pins the `data` dict, which is unchanged — so it should hold; verify. Commit each.
-
-**Transition complete when:** a fresh `pip install -e .` app saves/loads `.rmz` by default, opens
-legacy `.zip`, reads sessions out-of-core (no scratch), saves incrementally + atomically, and the
-real-session equivalence harness (Z2.2) shows zip↔rmz parity on Herb's 1.65 GB session.
+**Done when:** a fresh `pip install -e .` app saves/loads `.rmz` by default, opens legacy `.zip`,
+restores audit log + caches to canonical paths, writes atomically + deterministically, and the
+Z2.2 real-session harness shows **art-and-stat** parity on the 1.65 GB session (recorded post-Z4
+and post-Z5).
 
 ---
+
+## R. Dual-perspective review (2026-07-15) — findings & disposition
+
+Two adversarial reviewers (migration-engineer; scientific-data-integrity) read the plan, design,
+and code. ✅ = folded into this revision.
+
+**P0**
+1. **[integrity] Bundle-equal cannot prove identical science** — `X` is recomputed from the
+   bundle, so a subtly-dropped/mistyped field (`subtract_background`, `um_per_px`, an `excluded`
+   flag, a gate label) passes a bundle compare yet changes the permutation-test wavenumbers. ✅ →
+   Z2 art-and-stat equivalence + invariant 2.
+2. **[both] Decoded images are lossy + break the integrity hash** — the `.zip` stores original
+   bytes + `sha256`; the in-memory BF is a grayscale collapse. Storing the array loses the colour
+   mosaic on first round-trip. ✅ → invariant 3, Z1.4 (original bytes + decoder).
+3. **[migration] Live wiring (Z3) before atomic write (Z5)** — ZipStore `mode="w"` truncates in
+   place; a crash between Z3 and Z5 destroys the prior `.rmz`. ✅ → atomicity moved into Z1.4
+   (invariant 1); Z5 is now optimization-only.
+
+**P1** — all ✅: `write_dataset_zarr` removed from the session composition (no `X` in `data`;
+Architecture note); raw payload float64 + blanks invariant (4); deterministic `.rmz` bytes
+(invariant 5, verified non-deterministic today); latin-1 CSVs as raw bytes (Z1.3); `tsne_animation`
+coverage + union-based equivalence (Z1.1/Z1.4/Z2.1); side-effecting restores to canonical paths +
+`_current_session_path` (invariant 6, Z1.4); `results.npz`/embeddings are must-carry not
+recomputable (Z1.4); band_results out-of-core vs npz-path conflict resolved (Z4); real-session
+re-gated after Z4/Z5 + edge-matrix fixture (Z2).
+
+**P2** — ✅: two `schema_version` namespaces kept separate, bundle carries manifest's 3 (Z1.4);
+compare band_results by reconstructed content, consider storing the npz bytes as a blob (Z1.3/Z2);
+exclude writer-internal manifest fields (`entry_hashes`, `built_from`) from equivalence (Z2.1);
+right-size Z5.2 (optimization, measure produce-vs-copied); interim "install `.[zarr]`" message (Z3.1).
 
 ## Self-review
-
-- **Coverage vs the `.zip` inventory:** every artifact from the recon inventory maps to a task —
-  manifest/display → Z1.1; mosaic_cells → Z1.2; raw band_results + CSVs → Z1.3; images/masks/config
-  → existing functions composed in Z1.4; results caches → carried in Z1.4 (write-only/rebuildable,
-  low-risk); stitch tiles → Z1.4 (raster bytes into a `stitch/` group). If a results-cache parity
-  gap is found in Z2, add a task.
-- **Contract stability:** the `data`-in / `bundle`-out shape is held fixed (Z1.4, Z2.1), so
-  `_save_session`/`_apply_session`/`_restore_*` need no changes — the blast radius stays at the two
-  choke-points.
-- **Placeholder scan:** none — each code step names the concrete function and the group layout.
-- **Decision consistency:** ZipStore-only-on-save (Decision 1) means Z5 does whole-store atomic
-  replace + chunk copy-forward, not in-place directory writes — consistent throughout.
-- **Deferred (flagged, not gaps):** the directory-store autosave hybrid; the 7 data-model
-  prerequisites (handled later as zarr v2 via the `migrate_zarr` hook); the canonical-spectrum
-  scientific decision.
-
-## Execution handoff
-
-Two options once the decisions are confirmed:
-1. **Subagent-driven (recommended)** — a fresh subagent per task (Z1.1, Z1.2, …), review between
-   tasks. Phases Z1–Z2 are the highest-value, lowest-risk start.
-2. **Inline** — execute in-session with checkpoints after each phase.
+- **Coverage:** every `.zip` artifact from the recon inventory + the two reviewer-found omissions
+  (`tsne_animation`, the audit-log/cache/stitch side-effects) maps to a task.
+- **The load-bearing correctness idea:** the session persists **raw inputs**, `X` is rebuilt — so
+  the equivalence proof must be at the **rebuilt-art + statistic** level, and the raw float64 point
+  layer must be retained (which is also what keeps the canonical-spectrum decision un-frozen).
