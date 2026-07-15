@@ -78,12 +78,12 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
     for k in range(frames.shape[0]):
         fig = plt.figure(figsize=(size_in * w_factor, size_in), dpi=int(dpi))
         if colorbar:
-            ax = fig.add_axes([0.09, 0.09, 0.58, 0.86] if show_axes   # room for the t-SNE 2 y-label
+            ax = fig.add_axes([0.13, 0.09, 0.54, 0.86] if show_axes   # extra left pad for t-SNE 2
                               else [0.02, 0.02, 0.66, 0.96])
             cax = (fig.add_axes([0.74, 0.14, 0.028, 0.72]) if colorbar.get("kind") == "continuous"
                    else fig.add_axes([0.71, 0.06, 0.27, 0.88]))
         else:
-            ax = fig.add_axes([0.10, 0.09, 0.88, 0.88] if show_axes else [0, 0, 1, 1]); cax = None
+            ax = fig.add_axes([0.14, 0.09, 0.83, 0.88] if show_axes else [0, 0, 1, 1]); cax = None
         ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.set_axisbelow(True)
         if show_grid:                                 # pass line props ONLY when enabling — else
             ax.grid(True, color="0.85", linewidth=0.6)  # matplotlib spuriously turns the grid ON

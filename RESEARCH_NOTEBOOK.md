@@ -91,6 +91,14 @@ close it.) Verified with unit tests (renderer, host wiring, floor clamp, all-neg
 headless colorbar render; the Results GUI golden is unaffected (the t-SNE sub-tab is lazily built,
 so the PCA-default capture never renders it).
 
+**Follow-up (same day): viewer zoom-glitch + GIF left padding.** In the saved-GIF viewer the plot
+appeared to zoom/jitter in sync with the animation. Cause: the fit-to-window `QLabel`'s size hint
+tracked the current movie frame, so each frame re-ran the layout → resized the label → `setScaledSize`
+→ changed the hint again — a feedback loop. Fixed by giving the label `QSizePolicy.Ignored` (its size
+comes from the layout, not its content) plus a re-entrancy guard, so it scales only on real dialog
+resizes. Separately, increased the left margin of the exported frame (`render_frames`, axes-on layout)
+so the "t-SNE 2" y-label no longer sits against the plot edge.
+
 **Follow-up (same day): colorbar units + resizable viewer.** The exported/animated scale bar labelled
 the color scale with the band's spectral position (e.g. "Raman band 1400–1510 cm⁻¹") even though the
 color values are an *intensity*. Corrected the labels so the scale bar states its own unit, matching

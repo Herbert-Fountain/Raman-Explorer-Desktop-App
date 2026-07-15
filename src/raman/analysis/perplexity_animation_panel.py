@@ -895,22 +895,34 @@ class PerplexityAnimationPanel:
           dialog freely resizable; the initial size is capped to ~70% of the screen. Returns (dlg, mv)."""
         from qtpy.QtCore import QBuffer, QByteArray, QSize, Qt
         from qtpy.QtGui import QMovie
-        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel, QApplication
+        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel, QApplication, QSizePolicy
 
         class _FitMovieLabel(QLabel):
             """A QLabel that rescales its QMovie to fit its own size (aspect-preserving) on resize."""
             def __init__(self, parent=None):
                 super().__init__(parent)
                 self._native = None
+                self._fitting = False
                 self.setAlignment(Qt.AlignCenter)
                 self.setMinimumSize(160, 120)          # small floor -> the dialog can shrink freely
+                # IGNORE the content-driven size hint: take exactly the space the layout gives. Without
+                # this, every movie frame changes the label's sizeHint (= the pixmap size) -> the layout
+                # re-runs -> resizeEvent -> setScaledSize -> the sizeHint changes again = a zoom/jitter
+                # feedback loop synchronised with the animation (the reported glitch).
+                self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
             def set_native(self, size):
                 self._native = size
             def _refit(self):
+                if self._fitting:                      # guard: setScaledSize must not re-enter a resize
+                    return
                 mv = self.movie()
                 if mv is not None and self._native is not None and self._native.isValid() \
                         and self._native.width() > 0 and self._native.height() > 0:
-                    mv.setScaledSize(self._native.scaled(self.size(), Qt.KeepAspectRatio))
+                    self._fitting = True
+                    try:
+                        mv.setScaledSize(self._native.scaled(self.size(), Qt.KeepAspectRatio))
+                    finally:
+                        self._fitting = False
             def resizeEvent(self, ev):
                 super().resizeEvent(ev)
                 self._refit()

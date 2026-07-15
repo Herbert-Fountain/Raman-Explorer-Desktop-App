@@ -389,11 +389,15 @@ def test_gif_viewer_movie_is_parented_to_dialog(_app):
         # RESIZABLE: the central fit-label has a small explicit minimum (a plain native-size label
         # would force a huge, un-shrinkable window), and the dialog is not fixed-size. Resizing the
         # label rescales the movie to fit within the new bounds (aspect-preserving).
-        from qtpy.QtWidgets import QLabel
+        from qtpy.QtWidgets import QLabel, QSizePolicy
         central = dlg.findChild(QLabel)
         assert central is not None
         assert (central.minimumWidth(), central.minimumHeight()) == (160, 120)
         assert dlg.maximumWidth() >= 10000 and dlg.maximumHeight() >= 10000    # not fixed-size
+        # Anti-glitch: the label must IGNORE its content size hint. Otherwise each movie frame changes
+        # its sizeHint -> layout re-runs -> resize -> setScaledSize -> a zoom/jitter feedback loop.
+        assert central.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
+        assert central.sizePolicy().verticalPolicy() == QSizePolicy.Ignored
         # fit-to-window: on resize the label rescales the movie to fit its bounds, aspect preserved.
         # (In the live shown dialog, resizeEvent calls this; a hidden widget gets no resize event, so
         # drive the fit directly here.)
