@@ -101,3 +101,28 @@ def test_grid_off_leaves_no_gridlines():
     # 20x20 corner must be a single uniform color (background), i.e. no stray grid line crossing it.
     corner = img[:20, :20, :3]
     assert (corner == corner[0, 0]).all(), "grid-off must not draw grid lines"
+
+
+def test_render_gif_bytes_is_a_gif(tmp_path):
+    # Two DISTINCT frames: Pillow collapses byte-identical consecutive frames into one, so a
+    # degenerate all-zeros input would yield a 1-frame GIF. A real perplexity sweep always moves
+    # the points between frames; mirror that so n_frames stays 2.
+    frames = np.zeros((2, 5, 2)); frames[1] = 1.0
+    colors = np.tile([1.0, 0.0, 0.0, 1.0], (5, 1))
+    data = sg.render_gif_bytes(frames, colors, dpi=70, fps=10, perplexities=[4, 6])
+    assert isinstance(data, (bytes, bytearray)) and bytes(data[:6]) in (b"GIF87a", b"GIF89a")
+    from PIL import Image
+    import io
+    with Image.open(io.BytesIO(data)) as g:
+        assert g.n_frames == 2 and g.info.get("loop", 1) == 0
+
+
+def test_unique_gif_path_appends_counter(tmp_path):
+    stem = "tsne_area_continuous_viridis_p2-10_10fps"
+    p1 = sg.unique_gif_path(str(tmp_path), stem)
+    assert p1.endswith(f"{stem}.gif")
+    open(p1, "wb").close()                                   # occupy it
+    p2 = sg.unique_gif_path(str(tmp_path), stem)
+    assert p2.endswith(f"{stem}_2.gif")
+    open(p2, "wb").close()
+    assert sg.unique_gif_path(str(tmp_path), stem).endswith(f"{stem}_3.gif")

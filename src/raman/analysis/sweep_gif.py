@@ -117,11 +117,36 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
     return imgs
 
 
-def write_gif(images: list, path: str, *, fps: int = 15, loop: int = 0) -> None:
-    """Assemble RGBA uint8 frames into a looping GIF (Pillow). `loop=0` = infinite."""
+def write_gif(images: list, path, *, fps: int = 15, loop: int = 0) -> None:
+    """Assemble RGBA uint8 frames into a looping GIF (Pillow). `loop=0` = infinite.
+    `path` is a `.gif` path or a writable binary file object."""
     from PIL import Image
     pil = [Image.fromarray(np.asarray(im, np.uint8)).convert("P", palette=Image.ADAPTIVE)
            for im in images]
     duration = max(1, int(round(1000.0 / max(1, int(fps)))))
-    pil[0].save(path, save_all=True, append_images=pil[1:], duration=duration,
+    pil[0].save(path, format="GIF", save_all=True, append_images=pil[1:], duration=duration,
                 loop=int(loop), disposal=2, optimize=False)
+
+
+def render_gif_bytes(frames, colors, *, dpi=200, fps=15, loop=0, **render_kw) -> bytes:
+    """Render frames and assemble a looping GIF entirely in memory (no file). `render_kw` is passed
+    through to :func:`render_frames` (perplexities/show_label/colorbar/show_axes/show_grid/highlight).
+    Used by 'Save to session' to stage GIF bytes without writing a loose file."""
+    import io
+    imgs = render_frames(frames, colors, dpi=dpi, **render_kw)
+    buf = io.BytesIO()
+    write_gif(imgs, buf, fps=fps, loop=loop)
+    return buf.getvalue()
+
+
+def unique_gif_path(directory: str, stem: str) -> str:
+    """First free path `<directory>/<stem>.gif`, else `<stem>_2.gif`, `_3.gif`, … so a loose
+    export never silently overwrites an existing file."""
+    import os
+    stem = stem[:-4] if stem.lower().endswith(".gif") else stem
+    cand = os.path.join(directory, f"{stem}.gif")
+    n = 2
+    while os.path.exists(cand):
+        cand = os.path.join(directory, f"{stem}_{n}.gif")
+        n += 1
+    return cand
