@@ -13,6 +13,74 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-14 — Per-point fluorescence co-localization: local FL labels beat the whole-cell mean
+
+**Motivation.** Fluorescence is the ML target for the stain-prediction platform, yet today every
+Raman point inside a cell inherits a single **whole-cell-mean** FL value. For a spatially
+heterogeneous stain that global mean is label noise, and because FL is the target it caps the
+achievable Raman→stain correlation. We tested whether linking each Raman point to the FL measured
+over **its laser-spot footprint** predicts the stain better — as a pre-registered, offline experiment
+before touching the app pipeline.
+
+**What.** A new pure sampler `cell_geometry.fl_over_spot` (averages a channel's FL over the physical
+laser-spot disk, uniform or Airy-beam-weighted) plus a pre-registered experiment
+(`experiments/pointfl_colocalization_experiment.py`) run on a real 1.6 GB session (2044 cells, 5239
+measured points). Six training-label schemes — {raw, flat-field-corrected} × {global (whole-cell mean),
+local-flat, local-Airy-weighted} — are each scored against **fixed** evaluation targets (T_local, the
+footprint FL; T_cell, the whole-cell mean). The design (spec:
+`docs/superpowers/specs/2026-07-14-per-point-fl-colocalization-design.md`) was hardened by a four-lens
+adversarial review whose key correction was to **decouple the training label from the evaluation
+target** — every scheme is scored against the *same* held-out target, so a higher ρ cannot merely mean
+one target is intrinsically easier to predict.
+
+**Methodological decisions (affecting the quantitative data).**
+- Preprocessing is exact app parity via `preprocessor_from_config` (despike ON → crop[370,3100] →
+  arPLS(1e6) → Savitzky–Golay(9,3) → **L2**). L2 means the model predicts from spectral *shape*, not
+  intensity — this is what makes the within-cell result *not* the trivial "both Raman and FL scale with
+  local thickness" confound.
+- Laser spot = Airy disk Ø = 1.22·λ/NA (λ 532 nm, **NA 0.55** for the 50× Zeiss LD EC
+  Epiplan-Neofluar, characterized in the code — but the session does NOT persist NA, so it is assumed;
+  flagged). At `pixel_size_um` 0.363 the spot radius is **1.6 px** (~3.25 px across).
+- Whole-cell FL = a `regionprops`/`ndimage` mask-mean of the saved `fluorescence.tif` (the spec's
+  definition), used consistently. **Data-integrity flag:** the shipped per-cell `fl` scalar in
+  `mosaic_cells.csv` correlates only ρ≈0.4–0.63 with that image mean, even though labels, outlines, and
+  the FL plane are mutually consistent — so the shipped readout computes FL with *different* processing
+  (background/flat-field/display scaling). The experiment is internally consistent, but its numbers are
+  therefore **not comparable to the app's Explore gate or the published ρ≈0.42 baseline**, and any
+  productionized per-point FL must match whatever the shipped readout actually computes. Flagged for
+  follow-up.
+- FL, brightfield, and the label mask are all on one (13294, 14375) mosaic grid, so a Raman point's
+  (x, y) indexes the FL directly — no registration warp. Per-point positions are reconstructed via
+  `point_provenance.provenance_from_cells` (deterministic outline placement). Flat-field is re-estimated
+  from the raw FL (not the stored correction state) and applied per-pixel.
+
+**Result.** Local labeling beats global. The paired Δ(local − global) at fixed T_local is
+**+0.216 [+0.195, +0.238]** (CI excludes 0), and — decisively — the advantage is genuinely
+**within-cell**: Δ(within-cell) = **+0.311 [+0.287, +0.336]** (local predicts the within-cell FL
+variation that a cell-mean structurally cannot). Beam-profile **weighting makes no difference**
+(Δ ≈ 0), exactly as expected at a ~3 px spot. This meets the pre-registered productionization trigger
+(a separate decision + spec). The benefit is *point-level/subcellular*: it does **not** improve
+cell-level dead-cell detection (local ≈ global there, since "dead" is defined on the cell mean).
+
+**Verified.** Negative control (permuted labels) collapses to ρ ≈ 0.04 / −0.03; a synthetic positive
+(sensitivity) control — injecting a known within-cell effect built from a real Raman band — **passes**
+(local beats global on it, CI excludes 0), so a null would have been a real null, not underpowered. The
+whole result **reproduces on an independent 600-cell subsample** (within-cell Δ +0.438 [+0.365, +0.500];
+same direction and significance, magnitude noisier as expected at 2.56 points/cell). The statistics were
+independently code-reviewed for leakage: grouped-by-cell out-of-fold CV (a test cell's points never
+train), preprocessing fit once (learns only the crop from the wavenumber axis), scaler/model fit inside
+each fold, bootstrap CIs resampling cells.
+
+**Caveats.** Single batch; 2.56 points/cell is thin for within-cell work. The within-cell *mechanism*
+(stain biochemistry vs a shared local optical-path/focus effect that survives L2 in spectral shape) is
+**not** disentangled — irrelevant to the labeling conclusion (local labels predict the local readout
+better regardless of mechanism), but relevant to any biological interpretation. The real within-cell Δ
+is larger than the positive control's injected-signal Δ, which hints the effect may carry a
+non-purely-spectral component; the control certifies detectability, not a calibrated effect scale, so
+this is a hint, not a measurement.
+
+---
+
 ## 2026-07-14 — D6 (Explore): an explicit typed attribute contract for ExploreWindow
 
 **Motivation (D6, external review — Explore half).** The review asked both windows to carry a *declared*
