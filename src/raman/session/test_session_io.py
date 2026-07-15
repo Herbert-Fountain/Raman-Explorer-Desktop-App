@@ -284,3 +284,29 @@ def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
     assert rebuilt.get_bytes("g1") == b"GIF89a-one"
     m, produce, _h = next(iter(rebuilt.entries_for_save()))     # re-save carries it forward
     assert produce() == b"GIF89a-one"
+
+
+def test_read_tsne_gifs_meta_reader_rejects_corrupt_member(tmp_path):
+    # The reader from read_tsne_gifs_meta is what cross-session Import/View use; its sha256 guard
+    # protects against a tampered/corrupt foreign session. Corrupt one member (leaving the manifest
+    # sha intact) and assert the reader raises rather than silently importing bad bytes.
+    import zipfile
+    from raman.session import gif_store as _gs
+    from raman.session import session_io as _sio
+    store = _gs.ZipGifStore(scratch_dir=str(tmp_path / "sc"))
+    store.put({"id": "g1", "name": "one", "settings": {}}, b"GIF89a-original")
+    zp = tmp_path / "sess.zip"
+    _sio.write_gif_members(str(zp), store)
+    # overwrite the member with corrupt bytes, keeping tsne_gifs.json (with the ORIGINAL sha) intact
+    import json
+    with zipfile.ZipFile(zp, "r") as z:
+        manifest = z.read(_gs.GIF_MANIFEST)
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", "{}")
+        z.writestr(_gs.GIF_MANIFEST, manifest)
+        z.writestr(_gs.gif_member("g1"), b"CORRUPTED")     # sha no longer matches the manifest
+    meta, reader = _sio.read_tsne_gifs_meta(str(zp))
+    assert meta and meta[0]["id"] == "g1"
+    import pytest
+    with pytest.raises(ValueError):                        # integrity guard fires
+        reader("g1")

@@ -311,6 +311,15 @@ class SessionMixin(_Base):
             if isinstance(res, Exception):
                 self._log(f"ERROR saving session: {res}", color="red")
                 return
+            # Point the GIF store's lazy reads at the just-written zip (it now holds every member),
+            # so a subsequent Save As — or moving/deleting the originally-loaded session — can't
+            # break viewing/re-saving previously-loaded animations.
+            _gstore = self._state.get("tsne_gif_store")
+            if _gstore is not None:
+                try:
+                    _gstore.retarget(path)
+                except Exception:
+                    _logger.debug("tsne_gif_store retarget after save failed", exc_info=True)
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
 

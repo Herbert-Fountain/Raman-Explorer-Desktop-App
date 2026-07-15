@@ -193,13 +193,20 @@ def test_save_to_session_puts_entry_in_store(_app):
 
     ids = np.arange(6)
     store = ZipGifStore()
+    # Save-to-session renders OFF the UI thread via run_task; drive it synchronously here so the
+    # _work render + on_done (store.put) both run in-test.
+    def _sync_run_task(fn, on_done=None, **kw):
+        res = fn(MagicMock())
+        if on_done is not None:
+            on_done(res)
+        return MagicMock()
     ctx = SimpleNamespace(get_data=lambda: (_spec(6), ids), wavenumbers=np.linspace(400, 3100, 6),
                           area=np.arange(6, dtype=float), fl=None, fl_cid={}, ids=ids, selected=set())
     entry = {"dots": MagicMock(), "ids": ids}
     panel = PerplexityAnimationPanel(
         ctx=ctx, entry=entry, get_settings=lambda: ta.default_settings(),
         set_settings=lambda d: None, cluster_palette=[(200, 0, 0, 255)],
-        run_task=lambda *a, **k: MagicMock(), get_gif_store=lambda: store)
+        run_task=_sync_run_task, get_gif_store=lambda: store)
     panel._on_ready({"frames": np.zeros((2, 6, 2)),
                      "colors": np.tile([1.0, 0.0, 0.0, 1.0], (6, 1)),
                      "perplexities": np.array([4.0, 6.0]), "colorbar": None,
@@ -227,10 +234,23 @@ def test_apply_entry_settings_restores_controls(_app):
         get_settings=lambda: ta.default_settings(),
         set_settings=lambda d: captured.update(d), cluster_palette=[(200, 0, 0, 255)],
         run_task=lambda *a, **k: MagicMock(), get_gif_store=lambda: ZipGifStore())
-    # distinct-from-default values so a wrong binding can't hide
-    panel._apply_entry_settings({"settings": {"coloring_mode": "band", "perp_stop": 7, "fps": 24}})
-    assert panel._current_settings()["coloring_mode"] == "band"
-    assert panel._current_settings()["perp_stop"] == 7 and panel._current_settings()["fps"] == 24
+    # A FULL settings dict, every field distinct from default_settings(), so a control that Apply
+    # forgets to set (the broad try/except would swallow it) makes _current_settings() disagree ->
+    # the exact field goes red. Guards all ~18 controls, not just 3.
+    want = ta.sanitize({
+        "perp_start": 3, "perp_stop": 7, "perp_step": 2, "continuity": "warm",
+        "coloring_mode": "band", "color_sub": "threshold", "threshold_pct": 25.0,
+        "threshold_mode": "positive", "band_lo": 900.0, "band_hi": 2100.0, "cmap": "viridis",
+        "pos_color": [10, 20, 30, 255], "neg_color": [40, 50, 60, 255],
+        "fps": 24, "tween": 33, "show_label": False, "dpi": 150,
+        "show_axes": True, "show_grid": True,
+    })
+    panel._apply_entry_settings({"settings": want})
+    got = panel._current_settings()
+    for key in ("perp_start", "perp_stop", "perp_step", "continuity", "coloring_mode", "color_sub",
+                "threshold_pct", "threshold_mode", "band_lo", "band_hi", "cmap", "pos_color",
+                "neg_color", "fps", "tween", "show_label", "dpi", "show_axes", "show_grid"):
+        assert got[key] == want[key], f"Apply-settings dropped control: {key}"
 
 
 def test_delete_entry_removes_from_store_and_gallery(_app):
@@ -274,3 +294,49 @@ def test_import_foreign_gif_copies_into_current_store(_app, tmp_path):
     assert len(out) == 1 and out[0]["name"] == "foreign"
     assert out[0]["id"] != "fg"                       # fresh id
     assert dest.get_bytes(out[0]["id"]) == b"GIF89a-foreign"
+
+
+def test_import_foreign_gif_handles_corrupt_reader(_app):
+    # A reader raises (missing member / sha256 mismatch) on a corrupt foreign session. Import must
+    # degrade gracefully like _view_foreign — no uncaught exception out of the Qt slot, nothing added.
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    store = ZipGifStore()
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: store)
+
+    def bad_reader(_id):
+        raise ValueError("gif failed its integrity check")
+    panel._import_foreign_gif({"id": "x", "name": "corrupt", "settings": {}}, bad_reader)  # must not raise
+    assert store.list_entries() == []          # nothing imported on failure
+
+
+def test_axis_grid_toggles_persist(_app):
+    # The 'Show axis labels'/'Show grid lines' checkboxes must persist on toggle, like every other
+    # control — else a toggle-then-save (no regenerate) loses the setting.
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    captured = {}
+    ctx = SimpleNamespace(get_data=lambda: (_spec(6), np.arange(6)),
+                          wavenumbers=np.linspace(400, 3100, 6), area=np.arange(6.0),
+                          fl=None, fl_cid={}, ids=np.arange(6), selected=set())
+    panel = PerplexityAnimationPanel(
+        ctx=ctx, entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(),
+        set_settings=lambda d: captured.update(d), cluster_palette=[(200, 0, 0, 255)],
+        run_task=lambda *a, **k: MagicMock(), get_gif_store=lambda: ZipGifStore())
+    panel._chk_axes.setChecked(True)           # emits toggled -> _persist -> _set_settings
+    assert captured.get("show_axes") is True
+    panel._chk_grid.setChecked(True)
+    assert captured.get("show_grid") is True

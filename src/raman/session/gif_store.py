@@ -85,6 +85,15 @@ class ZipGifStore:
             except OSError:
                 pass
 
+    def retarget(self, new_source_zip) -> None:
+        """After a SUCCESSFUL session save, point lazy reads at the just-written zip (which now
+        holds every current member) and drop the scratch staging. Without this, a store loaded from
+        A.zip keeps reading A.zip after a Save As to B.zip — so moving/deleting A later breaks
+        viewing/re-saving previously-loaded GIFs. Call only on save success (all entries are in the
+        new zip then)."""
+        self._source_zip = new_source_zip
+        self._staged = {}
+
     # ---- serialization seam ------------------------------------------
     def entries_for_save(self):
         """Yield (metadata_dict, produce_bytes, source_hash) for each entry. `produce_bytes` is a

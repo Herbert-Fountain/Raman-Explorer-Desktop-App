@@ -66,3 +66,34 @@ def test_entries_for_save_carries_loaded_entry_forward(tmp_path):
     m, produce, src_hash = out[0]
     assert m["id"] == "g1" and src_hash == gs.gif_sha256(b"loaded-bytes")
     assert produce() == b"loaded-bytes"
+
+
+def test_get_bytes_reads_only_the_asked_member_observably(tmp_path, monkeypatch):
+    # Make laziness OBSERVABLE (not just comment): record which members ZipFile.read touches and
+    # assert the 5 MB 'big' member is never read when only 'small' is fetched. Guards against a
+    # refactor that reads the whole zip eagerly (the lazy contract is the module's headline).
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr(gs.gif_member("small"), b"tiny")
+        z.writestr(gs.gif_member("big"), b"X" * (5 * 1024 * 1024))
+    meta = [{"id": "small", "name": "s", "settings": {}, "sha256": gs.gif_sha256(b"tiny"), "n_bytes": 4}]
+    st = gs.ZipGifStore(source_zip=str(zp), meta=meta)
+    read_names = []
+    orig_read = zipfile.ZipFile.read
+    monkeypatch.setattr(zipfile.ZipFile, "read", lambda self, name, *a, **k: read_names.append(name) or orig_read(self, name, *a, **k))
+    assert st.get_bytes("small") == b"tiny"
+    assert gs.gif_member("big") not in read_names          # the huge member was never read
+    assert read_names == [gs.gif_member("small")]          # only the asked member was touched
+
+
+def test_retarget_points_reads_at_new_zip_and_drops_staging(tmp_path):
+    # After a successful save, retarget makes lazy reads come from the just-written zip (which holds
+    # every member) instead of the scratch staging / the originally-loaded zip.
+    st = gs.ZipGifStore(scratch_dir=str(tmp_path / "sc"))
+    st.put(_entry("g1"), b"GIF89a-one")                    # staged in scratch
+    newzip = tmp_path / "saved.zip"
+    with zipfile.ZipFile(newzip, "w") as z:                # simulate the session save writing it
+        z.writestr(gs.gif_member("g1"), b"GIF89a-one")
+    st.retarget(str(newzip))
+    assert st._staged == {}                                # staging dropped
+    assert st.get_bytes("g1") == b"GIF89a-one"             # now served from the new zip, integrity ok

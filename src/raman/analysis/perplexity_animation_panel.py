@@ -394,6 +394,8 @@ class PerplexityAnimationPanel:
         self._cmb_mode.currentIndexChanged.connect(self._on_mode_changed)
         self._rb_cont.toggled.connect(self._on_mode_changed)
         self._chk_label.toggled.connect(self._on_toggle_label)
+        self._chk_axes.toggled.connect(self._persist)   # persist axis/grid toggles like every other
+        self._chk_grid.toggled.connect(self._persist)   # control (else a toggle-then-save loses them)
         self._band_region.sigRegionChanged.connect(self._region_to_spins)
         self._sp_blo.valueChanged.connect(self._spins_to_region)
         self._sp_bhi.valueChanged.connect(self._spins_to_region)
@@ -780,23 +782,34 @@ class PerplexityAnimationPanel:
         if self._frames is None:
             return
         import uuid
-        from raman.analysis import sweep_gif as _sg
         from raman.core.tsne_animation import suggested_gif_name as _suggest
         s = self._current_settings()
-        try:
-            data = _sg.render_gif_bytes(
-                self._frames, self._colors, dpi=int(s["dpi"]), fps=int(s["fps"]),
-                perplexities=self._perps, show_label=bool(s["show_label"]),
-                colorbar=self._colorbar, show_axes=bool(s["show_axes"]),
-                show_grid=bool(s["show_grid"]), highlight=self._highlight)
-        except Exception as e:
-            self._status.setText("Save to session failed — see log.")
-            _logger.warning("perp save-to-session render failed: %r", e)
-            return
-        store = self._get_gif_store()
+        # Render OFF the UI thread (a default sweep is ~240 frames — rendering inline froze the app,
+        # the same UI-freeze class the stats Run had). The store.put + gallery refresh happen back on
+        # the main thread in _on_saved_to_session.
+        frames, colors, perps = self._frames, self._colors, self._perps
+        colorbar, highlight = self._colorbar, self._highlight
+        dpi, fps = int(s["dpi"]), int(s["fps"])
+        show_label, show_axes, show_grid = bool(s["show_label"]), bool(s["show_axes"]), bool(s["show_grid"])
         entry = {"id": uuid.uuid4().hex, "name": _suggest(s)[:-4], "settings": s}
-        store.put(entry, data)
-        self._refresh_gallery()                 # Task 10
+
+        def _work(_task):
+            from raman.analysis import sweep_gif as _sg
+            return _sg.render_gif_bytes(
+                frames, colors, dpi=dpi, fps=fps, perplexities=perps, show_label=show_label,
+                colorbar=colorbar, show_axes=show_axes, show_grid=show_grid, highlight=highlight)
+
+        self.run_task(_work, on_done=lambda res, _e=entry: self._on_saved_to_session(res, _e),
+                      busy=(self._btn_save_sess, self._status, "Saving to session…"),
+                      name="perp-gif-save")
+
+    def _on_saved_to_session(self, res, entry):
+        if isinstance(res, Exception):
+            self._status.setText("Save to session failed — see log.")
+            _logger.warning("perp save-to-session render failed: %r", res)
+            return
+        self._get_gif_store().put(entry, res)
+        self._refresh_gallery()
         self._status.setText(f"Saved to session: {entry['name']}")
 
     # ---- saved-animations gallery --------------------------------------
@@ -894,7 +907,12 @@ class PerplexityAnimationPanel:
     # ---- open + import from another session ----------------------------
     def _import_foreign_gif(self, meta, reader):
         import uuid
-        data = reader(meta["id"])
+        try:                                  # reader raises on a missing/corrupt member (sha256) —
+            data = reader(meta["id"])         # degrade gracefully, exactly like _view_foreign
+        except Exception as e:
+            self._status.setText("Could not import GIF — see log.")
+            _logger.warning("import foreign gif: %r", e)
+            return
         entry = {"id": uuid.uuid4().hex, "name": meta.get("name", "imported"),
                  "settings": meta.get("settings", {})}
         self._get_gif_store().put(entry, data)
