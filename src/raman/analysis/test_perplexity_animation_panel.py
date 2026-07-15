@@ -249,3 +249,28 @@ def test_delete_entry_removes_from_store_and_gallery(_app):
         get_gif_store=lambda: store)
     panel._delete_entry("g1")
     assert store.list_entries() == []
+
+
+def test_import_foreign_gif_copies_into_current_store(_app, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.session import gif_store as gs, session_io as sio
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    # a foreign session zip with one saved gif
+    foreign = gs.ZipGifStore(scratch_dir=str(tmp_path / "f"))
+    foreign.put({"id": "fg", "name": "foreign", "settings": ta.default_settings()}, b"GIF89a-foreign")
+    zp = tmp_path / "other.zip"; sio.write_gif_members(str(zp), foreign)
+    meta, reader = sio.read_tsne_gifs_meta(str(zp))
+    dest = gs.ZipGifStore(scratch_dir=str(tmp_path / "d"))
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: dest)
+    panel._import_foreign_gif(meta[0], reader)
+    out = dest.list_entries()
+    assert len(out) == 1 and out[0]["name"] == "foreign"
+    assert out[0]["id"] != "fg"                       # fresh id
+    assert dest.get_bytes(out[0]["id"]) == b"GIF89a-foreign"

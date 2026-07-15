@@ -891,5 +891,53 @@ class PerplexityAnimationPanel:
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
-    def _on_open_other_session(self):  # TEMP: replaced by the real handler in Task 11
-        pass
+    # ---- open + import from another session ----------------------------
+    def _import_foreign_gif(self, meta, reader):
+        import uuid
+        data = reader(meta["id"])
+        entry = {"id": uuid.uuid4().hex, "name": meta.get("name", "imported"),
+                 "settings": meta.get("settings", {})}
+        self._get_gif_store().put(entry, data)
+        self._refresh_gallery()
+
+    def _on_open_other_session(self):
+        from qtpy.QtWidgets import (QFileDialog, QDialog, QVBoxLayout, QHBoxLayout,
+                                    QWidget, QLabel, QPushButton)
+        path, _sel = QFileDialog.getOpenFileName(
+            self.root, "Open session file", "", "Session (*.zip)")
+        if not path:
+            return
+        from raman.session import session_io as _sio
+        try:
+            meta, reader = _sio.read_tsne_gifs_meta(path)
+        except Exception as e:
+            self._status.setText("Could not read that session — see log.")
+            _logger.warning("open other session: %r", e); return
+        dlg = QDialog(self.root); dlg.setWindowTitle("Animations in that session")
+        lay = QVBoxLayout(dlg)
+        if not meta:
+            lay.addWidget(QLabel("That session has no saved animations."))
+        for m in meta:
+            row = QWidget(); rl = QHBoxLayout(row); rl.setContentsMargins(0, 0, 0, 0)
+            rl.addWidget(QLabel(m["name"])); rl.addStretch(1)
+            bview = QPushButton("View"); bview.clicked.connect(
+                lambda _c, mm=m, rd=reader: self._view_foreign(mm, rd))
+            bimp = QPushButton("Import"); bimp.clicked.connect(
+                lambda _c, mm=m, rd=reader: self._import_foreign_gif(mm, rd))
+            rl.addWidget(bview); rl.addWidget(bimp); lay.addWidget(row)
+        dlg.resize(460, 360); dlg.exec_()
+
+    def _view_foreign(self, meta, reader):
+        # reuse the QMovie viewer with foreign bytes
+        from qtpy.QtCore import QBuffer, QByteArray
+        from qtpy.QtGui import QMovie
+        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel
+        try:
+            data = reader(meta["id"])
+        except Exception as e:
+            self._status.setText("Could not read GIF — see log."); _logger.warning("view foreign: %r", e); return
+        dlg = QDialog(self.root); dlg.setWindowTitle(meta.get("name", "animation"))
+        lay = QVBoxLayout(dlg); label = QLabel(); lay.addWidget(label)
+        buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
+        mv = QMovie(); mv.setDevice(buf); label.setMovie(mv); mv.start()
+        self._view_keep = (buf, mv); dlg.resize(560, 480); dlg.exec_()
