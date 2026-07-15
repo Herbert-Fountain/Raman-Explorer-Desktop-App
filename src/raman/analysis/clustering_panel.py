@@ -201,8 +201,15 @@ class _ClusteringPanel:
         # _set_visibility → k_spin.setVisible(True) while the spinbox is still
         # parentless, and Qt shows a parentless widget made visible as a brief
         # floating top-level window (the stray flash on first Results/Analysis).
-        container_layout.addLayout(controls)
-        container_layout.addWidget(sil_label)
+        # Wrap the overlay (controls + silhouette label) in one widget stored on `entry` so the
+        # perplexity animation can hide it while it owns the scatter (its own coloring would fight
+        # the cluster overlay), and show it again when the animation is collapsed.
+        from qtpy.QtWidgets import QWidget as _QWidget, QVBoxLayout as _QVBox
+        _overlay_w = _QWidget()
+        _overlay_lay = _QVBox(_overlay_w); _overlay_lay.setContentsMargins(0, 0, 0, 0)
+        _overlay_lay.addLayout(controls); _overlay_lay.addWidget(sil_label)
+        entry["_overlay_widget"] = _overlay_w
+        container_layout.addWidget(_overlay_w)
 
         method_combo.currentTextChanged.connect(_apply)
         k_spin.valueChanged.connect(_apply)
@@ -360,11 +367,28 @@ class _ClusteringPanel:
             return
         try:
             _get_anim_settings, _set_anim_settings = tsne_anim_accessors(ctx)
+            _apply_selection_to_scatter = self._apply_selection_to_scatter
+
+            def _on_anim_active(active):
+                # #6: hide the cluster overlay while the animation owns the scatter (their colorings
+                # conflict); restore it + redraw the static embedding when the animation stops.
+                ov = entry.get("_overlay_widget")
+                if ov is not None:
+                    try:
+                        ov.setVisible(not active)
+                    except Exception:
+                        _logger.debug("toggle cluster overlay for animation failed", exc_info=True)
+                if not active:
+                    try:
+                        _apply_selection_to_scatter(entry, ctx)
+                    except Exception:
+                        _logger.debug("restore static scatter after animation failed", exc_info=True)
 
             panel = PerplexityAnimationPanel(
-                ctx=ctx, dots_item=entry["dots"],
+                ctx=ctx, entry=entry,
                 get_settings=_get_anim_settings, set_settings=_set_anim_settings,
-                cluster_palette=self._cluster_palette, run_task=_qt_worker.run_task)
+                cluster_palette=self._cluster_palette, run_task=_qt_worker.run_task,
+                on_active=_on_anim_active)
             gb = QGroupBox("Perplexity animation")
             gb.setCheckable(True)
             gb.setChecked(False)
@@ -372,7 +396,12 @@ class _ClusteringPanel:
             gb_lay.setContentsMargins(6, 6, 6, 6)
             gb_lay.addWidget(panel.root)
             panel.root.setVisible(False)               # start collapsed
-            gb.toggled.connect(panel.root.setVisible)
+
+            def _on_gb_toggled(checked):
+                panel.root.setVisible(checked)
+                if not checked:
+                    panel.deactivate()                 # stop the animation, hand the scatter back
+            gb.toggled.connect(_on_gb_toggled)
             entry["_perp_anim_panel"] = panel          # keep the controller alive with the scatter
             container_layout.addWidget(gb)
         except Exception:

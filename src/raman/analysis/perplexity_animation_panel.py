@@ -43,9 +43,34 @@ def _colors_for(settings, scalars) -> np.ndarray:
     return _sc.continuous_colors(fl, cmap=settings["cmap"])
 
 
+def colorbar_meta(settings, scalars):
+    """Describe the color scale for the current coloring mode so the GIF and the live view can
+    draw a matching scale bar / legend. Returns a dict (kind + metadata) or None (nothing finite)."""
+    mode = settings["coloring_mode"]
+    if mode == "fl" and settings.get("fl_sub") == "threshold":
+        return {"kind": "threshold",
+                "pos_color": (np.asarray(settings["pos_color"], float) / 255.0).tolist(),
+                "neg_color": (np.asarray(settings["neg_color"], float) / 255.0).tolist(),
+                "mode": settings["fl_threshold_mode"], "pct": float(settings["fl_threshold_pct"]),
+                "label": "Fluorescence"}
+    if mode == "band":
+        vals = _sc.band_scalar(scalars["spectra"], scalars["wn"], settings["band_lo"], settings["band_hi"])
+        label = f"Raman band {settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹"
+    elif mode == "area":
+        vals = np.asarray(scalars.get("area"), float)
+        label = scalars.get("area_label") or "Cell area"
+    else:
+        vals = np.asarray(scalars.get("fl"), float)
+        label = "Fluorescence"
+    vmin, vmax = _sc.continuous_range(vals)
+    if vmin is None:
+        return None
+    return {"kind": "continuous", "cmap": settings["cmap"], "vmin": vmin, "vmax": vmax, "label": label}
+
+
 def compute_animation(spec, scalars, settings, *, progress=None):
     """Pure: fit the sweep, color, interpolate. `progress(frac)` is called 0..1 during fits.
-    Returns {'frames','colors','perplexities'}. Runs on the worker thread."""
+    Returns {'frames','colors','perplexities','colorbar'}. Runs on the worker thread."""
     perps = perplexity_values(settings["perp_start"], settings["perp_stop"], settings["perp_step"])
     # fit keyframes with progress ticks
     embs, prev = [], None
@@ -60,7 +85,8 @@ def compute_animation(spec, scalars, settings, *, progress=None):
     keyframes = np.stack(embs, 0)
     frames, fp = _ps.interpolate_frames(keyframes, perps, tween=settings["tween"], ping_pong=True)
     colors = _colors_for(settings, scalars)
-    return {"frames": frames, "colors": colors, "perplexities": fp}
+    return {"frames": frames, "colors": colors, "perplexities": fp,
+            "colorbar": colorbar_meta(settings, scalars)}
 
 
 # ---------------------------------------------------------------------------
@@ -82,10 +108,13 @@ class PerplexityAnimationPanel:
     constructor-injected (no module globals), and all settings persist through `get_settings` /
     `set_settings` (which read/write `self._state['tsne_animation']` at the call site)."""
 
-    def __init__(self, *, ctx, dots_item, get_settings, set_settings, cluster_palette,
-                 run_task, parent=None):
+    def __init__(self, *, ctx, entry, get_settings, set_settings, cluster_palette,
+                 run_task, on_active=None, parent=None):
         self.ctx = ctx
-        self.dots_item = dots_item
+        self.entry = entry
+        self.dots_item = entry["dots"]
+        self._ids = entry.get("ids")               # row i -> cell id, for click-to-select spots
+        self._on_active = on_active if callable(on_active) else (lambda active: None)
         self._get_settings = get_settings
         self._set_settings = set_settings
         self._cluster_palette = list(cluster_palette or [])
@@ -95,6 +124,8 @@ class PerplexityAnimationPanel:
         self._frames = None
         self._colors = None
         self._perps = None
+        self._colorbar = None
+        self._cbar_item = None
         self._idx = 0
         self._playing = False
         self._dlg = None
@@ -114,9 +145,9 @@ class PerplexityAnimationPanel:
     def _build(self, s):
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QHBoxLayout,
-                                     QRadioButton, QButtonGroup, QComboBox, QPushButton)
-        root = QWidget(self._parent)
-        outer = QVBoxLayout(root)
+                                     QRadioButton, QButtonGroup, QComboBox, QPushButton, QScrollArea)
+        content = QWidget()
+        outer = QVBoxLayout(content)
         outer.setContentsMargins(8, 8, 8, 8)
         outer.setSpacing(6)
         form = QFormLayout()
@@ -131,7 +162,7 @@ class PerplexityAnimationPanel:
 
         self._rb_warm = QRadioButton("Warm start")
         self._rb_indep = QRadioButton("Independent")
-        gc = QButtonGroup(root); gc.addButton(self._rb_warm); gc.addButton(self._rb_indep)
+        gc = QButtonGroup(content); gc.addButton(self._rb_warm); gc.addButton(self._rb_indep)
         self._grp_cont = gc
         (self._rb_warm if s["continuity"] == "warm" else self._rb_indep).setChecked(True)
         help_btn = QPushButton("?"); help_btn.setFixedWidth(24)
@@ -157,11 +188,18 @@ class PerplexityAnimationPanel:
         outer.addLayout(self._build_playback_form(s))
         outer.addWidget(self._build_buttons())
 
-        self._timer = QTimer(root); self._timer.timeout.connect(self._tick)
-        self._band_timer = QTimer(root); self._band_timer.setSingleShot(True)
+        self._timer = QTimer(content); self._timer.timeout.connect(self._tick)
+        self._band_timer = QTimer(content); self._band_timer.setSingleShot(True)
         self._band_timer.setInterval(40); self._band_timer.timeout.connect(self._persist)
 
-        self.root = root
+        # A scroll area so every control (incl. the Generate/Export buttons at the bottom) is
+        # reachable even when the containing panel is short — fixes the un-scrollable, cut-off UI.
+        scroll = QScrollArea(self._parent)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(content)
+        scroll.setMinimumHeight(320)
+        self.root = scroll
+        self._content = content
         self._update_visibility()
         self._wire_signals()
 
@@ -216,12 +254,23 @@ class PerplexityAnimationPanel:
         import pyqtgraph as pg
         box = QWidget(); lay = QVBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
         self._band_plot = pg.PlotWidget()
-        self._band_plot.setMaximumHeight(90)
+        self._band_plot.setMinimumHeight(120)      # was a 90px MAX cap → squashed; the scroll area
+        self._band_plot.setMaximumHeight(170)      # (self.root) now handles any overflow
         self._band_plot.setLabel("bottom", "Wavenumber (cm⁻¹)")
         wn = getattr(self.ctx, "wavenumbers", None)
         if wn is not None and len(np.asarray(wn)) > 1:
             wn = np.asarray(wn, float)
             self._band_plot.setXRange(float(wn.min()), float(wn.max()))
+            # Show the mean spectrum so the region can be dragged over a real peak (like the
+            # spectral viewer); guarded so a bare/empty ctx never breaks the build.
+            try:
+                spec, _ids = self.ctx.get_data()
+                if spec is not None and len(spec):
+                    mean_sp = np.asarray(spec, float).mean(axis=0)
+                    if mean_sp.shape[0] == wn.shape[0]:
+                        self._band_plot.plot(wn, mean_sp, pen=pg.mkPen((70, 70, 200), width=1))
+            except Exception:
+                _logger.debug("band-viewer mean spectrum unavailable", exc_info=True)
         self._band_region = pg.LinearRegionItem(values=(s["band_lo"], s["band_hi"]))
         self._band_plot.addItem(self._band_region)
         self._sp_blo = self._float_spin(0.0, 5000.0, s["band_lo"], step=10.0, decimals=1)
@@ -480,23 +529,63 @@ class PerplexityAnimationPanel:
         self._frames = np.asarray(res["frames"], float)
         self._colors = np.asarray(res["colors"], float)
         self._perps = np.asarray(res["perplexities"], float)
+        self._colorbar = res.get("colorbar")
+        self._activate(True)                 # the animation now owns the scatter
         self._idx = 0
         self._render_frame(0)
+        self._update_live_cbar()
         self._btn_play.setEnabled(True)
         self._btn_export.setEnabled(True)
         self._status.setText(f"{int(self._frames.shape[0])} frames ready.")
         self._start_playback()
+
+    def _activate(self, active):
+        """Mark the scatter as animation-owned so the static selection-redraw won't clobber it
+        (entry['_perp_active']), and signal the host to hide/restore the cluster overlay."""
+        try:
+            self.entry["_perp_active"] = bool(active)
+        except Exception:
+            pass
+        try:
+            self._on_active(bool(active))
+        except Exception:
+            _logger.debug("perp on_active callback failed", exc_info=True)
+        if not active and self._cbar_item is not None:
+            try:
+                self._cbar_item.setVisible(False)
+            except Exception:
+                _logger.debug("hide live colorbar failed", exc_info=True)
+
+    def deactivate(self):
+        """Stop the animation and hand the scatter back to the host (called when the animation
+        group box is collapsed). The host restores the static embedding + cluster overlay."""
+        self._playing = False
+        if self._timer is not None:
+            self._timer.stop()
+        try:
+            self._btn_play.setText("Play")
+        except Exception:
+            _logger.debug("perp deactivate button reset failed", exc_info=True)
+        self._activate(False)
 
     # ---- playback ------------------------------------------------------
     def _render_frame(self, k):
         import pyqtgraph as pg
         frame = self._frames[k]
         cols = self._colors
+        sel = getattr(self.ctx, "selected", None) or set()
+        ids = self._ids
         spots = []
         for i in range(int(frame.shape[0])):
             rgba = tuple(int(round(float(c) * 255)) for c in cols[i])
+            cid = int(ids[i]) if ids is not None else None
+            hot = cid is not None and cid in sel
+            # `data`=cid so a click resolves to a cell (loads its Raman spectrum, like the static
+            # scatter); selected cells keep the cyan-pen highlight during the animation.
             spots.append({"pos": (float(frame[i, 0]), float(frame[i, 1])),
-                          "brush": pg.mkBrush(rgba), "pen": None})
+                          "data": cid, "brush": pg.mkBrush(rgba),
+                          "pen": pg.mkPen("cyan", width=2) if hot else None,
+                          "size": 14 if hot else 10})
         try:
             self.dots_item.setData(spots)
         except Exception:
@@ -513,9 +602,41 @@ class PerplexityAnimationPanel:
         try:
             item.setVisible(show)
             if show:
-                item.setText(f"perplexity = {float(self._perps[k]):.0f}")
+                item.setText(f"Perplexity = {float(self._perps[k]):.0f}")
         except Exception:
             _logger.debug("live perplexity label update skipped", exc_info=True)
+
+    def _update_live_cbar(self):
+        """Live color scale bar (continuous modes) with the variable label + min/max, drawn in the
+        scatter corner via a pyqtgraph GradientLegend. Hidden for threshold mode (its legend is in
+        the GIF) and when no colorbar metadata exists. Non-fatal on any pyqtgraph hiccup."""
+        cb = self._colorbar
+        try:
+            import numpy as _np
+            import pyqtgraph as pg
+            vb = self.dots_item.getViewBox()
+            if vb is None:
+                return
+            if self._cbar_item is None:
+                self._cbar_item = pg.GradientLegend((16, 140), (12, -24))
+                self._cbar_item.setParentItem(vb)
+            gl = self._cbar_item
+            if not cb or cb.get("kind") != "continuous":
+                gl.setVisible(False)
+                return
+            from qtpy.QtGui import QColor, QLinearGradient
+            import matplotlib
+            cmap = matplotlib.colormaps[cb["cmap"]]
+            grad = QLinearGradient(0, 0, 0, 1)
+            for t in _np.linspace(0.0, 1.0, 8):
+                r, g, b, _a = cmap(float(t))
+                grad.setColorAt(float(t), QColor(int(r * 255), int(g * 255), int(b * 255)))
+            gl.setGradient(grad)
+            vmin, vmax = float(cb["vmin"]), float(cb["vmax"])
+            gl.setLabels({f"{vmax:.0f}": 1.0, f"{0.5 * (vmin + vmax):.0f}": 0.5, f"{vmin:.0f}": 0.0})
+            gl.setVisible(True)
+        except Exception:
+            _logger.debug("live colorbar update skipped", exc_info=True)
 
     def _ensure_label_item(self):
         if self._label_item is not None:
@@ -581,12 +702,13 @@ class PerplexityAnimationPanel:
         settings = self._current_settings()
         show_label = bool(self._chk_label.isChecked())
         frames, colors, perps = self._frames, self._colors, self._perps
+        colorbar = self._colorbar
         fps, dpi = int(settings["fps"]), int(settings["dpi"])
 
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             imgs = _sg.render_frames(frames, colors, dpi=dpi, perplexities=perps,
-                                     show_label=show_label)
+                                     show_label=show_label, colorbar=colorbar)
             _sg.write_gif(imgs, path, fps=fps)
             return path
 

@@ -16,12 +16,43 @@ def _axis_limits(frames: np.ndarray, pad: float = 0.06):
     return (lo[0] - m[0], hi[0] + m[0]), (lo[1] - m[1], hi[1] + m[1])
 
 
+def _draw_scale(fig, cax, colorbar):
+    """Draw the color scale onto axes `cax`: a continuous colorbar (with label/units) or a
+    top/bottom-percentile legend. `colorbar` is the dict built by the panel (kind + metadata)."""
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+    from matplotlib.patches import Rectangle
+    kind = colorbar.get("kind")
+    label = str(colorbar.get("label", ""))
+    if kind == "continuous":
+        vmin = float(colorbar.get("vmin", 0.0)); vmax = float(colorbar.get("vmax", 1.0))
+        sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
+        cb = fig.colorbar(sm, cax=cax)
+        cb.set_label(label, fontsize=11)
+        cb.ax.tick_params(labelsize=8)
+    else:  # threshold legend
+        cax.set_xlim(0, 1); cax.set_ylim(0, 1); cax.axis("off")
+        cax.set_title(label, fontsize=10, loc="left")
+        rows = []
+        mode = colorbar.get("mode", "both"); pct = float(colorbar.get("pct", 10.0))
+        if mode in ("positive", "both"):
+            rows.append((colorbar.get("pos_color"), f"Top {pct:.0f}%"))
+        if mode in ("negative", "both"):
+            rows.append((colorbar.get("neg_color"), f"Bottom {pct:.0f}%"))
+        rows.append(((0.5, 0.5, 0.5, 1.0), "Other"))
+        for j, (rgba, txt) in enumerate(rows):
+            y = 0.8 - j * 0.22
+            cax.add_patch(Rectangle((0.05, y - 0.06), 0.16, 0.12, facecolor=rgba, edgecolor="0.5"))
+            cax.text(0.28, y, txt, va="center", ha="left", fontsize=9)
+
+
 def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
-                  perplexities=None, show_label: bool = False, point_size: float = 18.0,
-                  size_in: float = 5.0) -> list:
+                  perplexities=None, show_label: bool = False, colorbar=None,
+                  point_size: float = 18.0, size_in: float = 5.0) -> list:
     """Render each frame to an RGBA uint8 array. Fixed axes across all frames; `colors` is a
-    fixed (N,4) RGBA. When `show_label` and `perplexities` are given, burns 'perplexity = P'
-    top-left of each frame."""
+    fixed (N,4) RGBA. When `show_label` and `perplexities` are given, burns 'Perplexity = P'
+    top-left. When `colorbar` (a dict from the panel) is given, draws the matching color scale
+    bar / threshold legend on the right (with its variable label + units)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -30,14 +61,20 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
     imgs = []
     for k in range(frames.shape[0]):
         fig = plt.figure(figsize=(size_in, size_in), dpi=int(dpi))
-        ax = fig.add_axes([0, 0, 1, 1]); ax.set_xlim(x0, x1); ax.set_ylim(y0, y1)
-        ax.axis("off")
-        ax.scatter(frames[k, :, 0], frames[k, :, 1], s=point_size, c=colors,
-                   edgecolors="none")
+        if colorbar:
+            ax = fig.add_axes([0.02, 0.03, 0.80, 0.94])
+            cax = (fig.add_axes([0.86, 0.12, 0.035, 0.76]) if colorbar.get("kind") == "continuous"
+                   else fig.add_axes([0.83, 0.10, 0.15, 0.80]))
+        else:
+            ax = fig.add_axes([0, 0, 1, 1]); cax = None
+        ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.axis("off")
+        ax.scatter(frames[k, :, 0], frames[k, :, 1], s=point_size, c=colors, edgecolors="none")
         if show_label and perplexities is not None:
-            ax.text(0.02, 0.97, f"perplexity = {float(perplexities[k]):.0f}",
+            ax.text(0.02, 0.97, f"Perplexity = {float(perplexities[k]):.0f}",
                     transform=ax.transAxes, va="top", ha="left", fontsize=14,
                     color="black", bbox=dict(facecolor="white", alpha=0.7, edgecolor="none"))
+        if cax is not None:
+            _draw_scale(fig, cax, colorbar)
         fig.canvas.draw()
         buf = np.asarray(fig.canvas.buffer_rgba()).copy()
         imgs.append(buf)

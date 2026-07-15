@@ -32,3 +32,16 @@ def test_threshold_colors_top_and_bottom():
     assert np.allclose(cols[5], sc.NEUTRAL_GREY)                     # middle
     only_pos = sc.threshold_colors(vals, pct=20.0, mode="positive", pos_color=pos, neg_color=neg)
     assert np.allclose(only_pos[0], sc.NEUTRAL_GREY)                 # bottom not colored
+
+
+def test_continuous_range_percentiles():
+    vals = np.arange(100, dtype=float)
+    vmin, vmax = sc.continuous_range(vals, lo_pct=2, hi_pct=98)
+    assert abs(vmin - 1.98) < 0.5 and abs(vmax - 97.02) < 0.5   # ~2nd/98th pct of 0..99
+    assert sc.continuous_range(np.full(5, np.nan)) == (None, None)
+
+
+def test_continuous_range_matches_colors_normalization():
+    vals = np.array([0., 10., 20., 30., 40.])
+    vmin, vmax = sc.continuous_range(vals, lo_pct=0, hi_pct=100)
+    assert vmin == 0.0 and vmax == 40.0                        # full-range at 0/100 pct

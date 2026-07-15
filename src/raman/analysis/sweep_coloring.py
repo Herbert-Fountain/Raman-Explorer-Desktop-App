@@ -20,21 +20,35 @@ def band_scalar(spectra: np.ndarray, wn: np.ndarray, lo: float, hi: float) -> np
     return sp[:, mask].mean(axis=1, dtype=np.float64)
 
 
+def continuous_range(values: np.ndarray, *, lo_pct: float = 2.0, hi_pct: float = 98.0):
+    """The (vmin, vmax) normalization window used to color a continuous scalar — the
+    [lo_pct, hi_pct] percentiles of the finite values (vmax bumped so vmin < vmax). Returns
+    ``(None, None)`` when nothing is finite. Shared by :func:`continuous_colors` and the color
+    scale bar so the bar's ticks match the point colors exactly."""
+    v = np.asarray(values, float)
+    finite = np.isfinite(v)
+    if finite.sum() == 0:
+        return None, None
+    vmin = float(np.percentile(v[finite], lo_pct))
+    vmax = float(np.percentile(v[finite], hi_pct))
+    if vmax <= vmin:
+        vmax = vmin + 1.0
+    return vmin, vmax
+
+
 def continuous_colors(values: np.ndarray, *, cmap: str = "magma",
                       lo_pct: float = 2.0, hi_pct: float = 98.0) -> np.ndarray:
     """(N,4) RGBA from a continuous scalar via a matplotlib colormap, normalized to the
     [lo_pct, hi_pct] percentiles of the finite values. NaN → NEUTRAL_GREY."""
-    import matplotlib.cm as _cm
+    import matplotlib
     v = np.asarray(values, float)
     finite = np.isfinite(v)
     out = np.tile(NEUTRAL_GREY, (v.shape[0], 1))
     if finite.sum() == 0:
         return out
-    vmin = float(np.percentile(v[finite], lo_pct))
-    vmax = float(np.percentile(v[finite], hi_pct))
-    span = (vmax - vmin) or 1.0
-    t = np.clip((v[finite] - vmin) / span, 0.0, 1.0)
-    out[finite] = _cm.get_cmap(cmap)(t)
+    vmin, vmax = continuous_range(values, lo_pct=lo_pct, hi_pct=hi_pct)
+    t = np.clip((v[finite] - vmin) / (vmax - vmin), 0.0, 1.0)
+    out[finite] = matplotlib.colormaps[cmap](t)          # (get_cmap is deprecated → removed in 3.11)
     return out
 
 

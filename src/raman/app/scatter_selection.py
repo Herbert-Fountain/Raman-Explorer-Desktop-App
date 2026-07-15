@@ -13,6 +13,11 @@ def apply_selection_to_scatter(entry, ctx=None):
     """Re-render one embedding scatter with cyan pen + larger size on
     currently-selected cells. Called per-entry from the selection-refresh
     cascade so all open embeddings stay in sync with image selection."""
+    # When the perplexity animation owns this scatter, its per-frame draw carries the selection
+    # highlight itself; the static base_spots redraw here would clobber the animation frame (revert
+    # it to the plain embedding), so skip it while the animation is active.
+    if entry.get("_perp_active"):
+        return
     sel = ctx.selected
     new_spots = []
     for i, base in enumerate(entry["base_spots"]):
