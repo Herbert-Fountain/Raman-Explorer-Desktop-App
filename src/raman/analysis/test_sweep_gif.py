@@ -126,3 +126,13 @@ def test_unique_gif_path_appends_counter(tmp_path):
     assert p2.endswith(f"{stem}_2.gif")
     open(p2, "wb").close()
     assert sg.unique_gif_path(str(tmp_path), stem).endswith(f"{stem}_3.gif")
+
+
+def test_render_colorbar_image_continuous_and_none():
+    # standalone colorbar for the live panel: a continuous dict renders an RGBA image; a threshold
+    # dict (or empty) returns None (its legend lives in the GIF, not the live side-bar).
+    cont = sg.render_colorbar_image({"kind": "continuous", "cmap": "magma", "vmin": 0.0,
+                                     "vmax": 6847.0, "label": "Cell Area (µm²)"}, dpi=90)
+    assert cont is not None and cont.ndim == 3 and cont.shape[2] == 4 and cont.shape[0] > 50
+    assert sg.render_colorbar_image({"kind": "threshold", "label": "x"}) is None
+    assert sg.render_colorbar_image(None) is None

@@ -69,3 +69,13 @@ def test_highlight_mask_continuous_nan_is_not_highlighted():
 def test_highlight_mask_empty_is_empty_bool():
     hl = sc.highlight_mask(np.zeros((0, 4)))
     assert hl.dtype == bool and hl.shape == (0,)
+
+
+def test_continuous_range_floor_is_clamped_to_zero():
+    # baseline-subtracted intensities can dip slightly negative; the scale must never show < 0
+    vals = np.array([-0.6, -0.2, 0.3, 1.0, 5.0])
+    vmin, vmax = sc.continuous_range(vals, lo_pct=0, hi_pct=100)
+    assert vmin == 0.0 and vmax == 5.0
+    # a normal all-positive range is unaffected
+    vmin2, vmax2 = sc.continuous_range(np.array([2.0, 4.0, 6.0]), lo_pct=0, hi_pct=100)
+    assert vmin2 == 2.0 and vmax2 == 6.0

@@ -364,14 +364,22 @@ class _ClusteringPanel:
         layout = QVBoxLayout(container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
+        # Scatter with a live colour-scale host to its RIGHT (outside the plot). The perplexity
+        # animation panel fills it with a labelled colorbar while an animation is generated; it stays
+        # a zero-width hidden label otherwise, so the static scatter remains centred.
+        cbar_host = QLabel(); cbar_host.setVisible(False); cbar_host.setFixedWidth(0)
+        cbar_host.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        plot_row = QHBoxLayout(); plot_row.setContentsMargins(0, 0, 0, 0); plot_row.setSpacing(6)
+        plot_row.addStretch(1); plot_row.addWidget(scatter)
+        plot_row.addWidget(cbar_host); plot_row.addStretch(1)
+        layout.addLayout(plot_row)
         layout.addWidget(info)
         _add_clustering_overlay(entry, coords, layout, ctx)
-        self._add_perplexity_animation(entry, layout, ctx)
+        self._add_perplexity_animation(entry, layout, ctx, cbar_host=cbar_host)
         layout.addStretch(1)
         return container
 
-    def _add_perplexity_animation(self, entry, container_layout, ctx):
+    def _add_perplexity_animation(self, entry, container_layout, ctx, cbar_host=None):
         """Embed the collapsible "Perplexity animation" panel beneath the t-SNE scatter.
 
         The panel sweeps t-SNE perplexity and animates THIS scatter's dots (entry["dots"])
@@ -411,7 +419,7 @@ class _ClusteringPanel:
             panel = PerplexityAnimationPanel(
                 ctx=ctx, entry=entry,
                 get_settings=_get_anim_settings, set_settings=_set_anim_settings,
-                get_gif_store=_get_gif_store,
+                get_gif_store=_get_gif_store, cbar_host=cbar_host,
                 cluster_palette=self._cluster_palette, run_task=_qt_worker.run_task,
                 on_active=_on_anim_active)
             gb = QGroupBox("Perplexity animation")

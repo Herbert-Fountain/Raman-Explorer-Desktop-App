@@ -72,6 +72,19 @@ movie's timer kept running and read freed memory (segfault). Fix: parent both th
 near-duplicate viewers (`_view_gif`/`_view_foreign`) into one `_show_gif_dialog` helper. Guarded by a
 regression test that asserts the movie is parented to the dialog (mutation-tested).
 
+**Follow-up (same day): live colour-scale bar moved beside the plot, horizontal top label, floor at 0.**
+The live t-SNE colour scale was a floating pyqtgraph `GradientLegend` inside the plot (overlapping the
+data, unlabelled). It now renders as a proper colorbar in a host to the **right of the plot** via a
+new pure `sweep_gif.render_colorbar_image`, with the variable label as a **horizontal title on top**
+(no head-turning) that states the unit — "Raman band intensity (a.u.)" over the "1400–1510 cm⁻¹"
+window, "Fluorescence intensity (a.u.)", or the calibrated "Cell Area (µm²)/(px²)". The clustering
+panel's t-SNE tab reserves a colorbar host (zero-width/hidden until an animation is generated) that the
+animation panel fills. Separately, `continuous_range` now clamps the scale **floor to 0** — the
+coloring variables (Raman/FL intensity, cell area) are non-negative, so a slightly-negative 2nd
+percentile from baseline noise no longer puts a negative tick on the bar (a display clamp only; raw
+values are untouched). Verified with unit tests (renderer, host wiring, floor clamp) + a headless
+colorbar render, and the Results GUI golden re-blessed for the new host widget.
+
 **Follow-up (same day): colorbar units + resizable viewer.** The exported/animated scale bar labelled
 the color scale with the band's spectral position (e.g. "Raman band 1400–1510 cm⁻¹") even though the
 color values are an *intensity*. Corrected the labels so the scale bar states its own unit, matching

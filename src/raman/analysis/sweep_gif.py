@@ -128,6 +128,38 @@ def write_gif(images: list, path, *, fps: int = 15, loop: int = 0) -> None:
                 loop=int(loop), disposal=2, optimize=False)
 
 
+def render_colorbar_image(colorbar, *, dpi: int = 110, width_in: float = 1.75,
+                          height_in: float = 3.1):
+    """Render a STANDALONE continuous colorbar to an RGBA uint8 array for the LIVE panel to show
+    beside the plot: a vertical gradient bar with min/max ticks and the variable label as a
+    HORIZONTAL title on top (so the reader never has to turn their head). The label is wrapped to
+    the narrow figure. Returns None unless `colorbar` is a 'continuous' dict (threshold legends and
+    'no scale' are handled elsewhere)."""
+    if not colorbar or colorbar.get("kind") != "continuous":
+        return None
+    import textwrap
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.colors import Normalize
+    vmin = float(colorbar.get("vmin", 0.0)); vmax = float(colorbar.get("vmax", 1.0))
+    lines = []
+    for seg in str(colorbar.get("label", "")).split("\n"):     # keep the author's line breaks,
+        lines.extend(textwrap.wrap(seg, 20) or [seg])          # then wrap each to the narrow width
+    title = "\n".join(lines)
+    fig = plt.figure(figsize=(width_in, height_in), dpi=int(dpi))
+    cax = fig.add_axes([0.16, 0.05, 0.26, 0.72])               # bar; top strip reserved for the title
+    sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
+    cb = fig.colorbar(sm, cax=cax)
+    cb.ax.tick_params(labelsize=8)
+    fig.text(0.04, 0.99, title, ha="left", va="top", fontsize=9, weight="bold")
+    fig.canvas.draw()
+    buf = np.asarray(fig.canvas.buffer_rgba()).copy()
+    plt.close(fig)
+    return buf
+
+
 def render_gif_bytes(frames, colors, *, dpi=200, fps=15, loop=0, **render_kw) -> bytes:
     """Render frames and assemble a looping GIF entirely in memory (no file). `render_kw` is passed
     through to :func:`render_frames` (perplexities/show_label/colorbar/show_axes/show_grid/highlight).

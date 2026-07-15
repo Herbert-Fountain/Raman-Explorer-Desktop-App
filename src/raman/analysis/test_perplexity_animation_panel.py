@@ -402,3 +402,33 @@ def test_gif_viewer_movie_is_parented_to_dialog(_app):
         assert 0 < ss.width() <= 300 and 0 < ss.height() <= 220    # movie scaled to fit the window
     finally:
         dlg.deleteLater()
+
+
+def test_live_colorbar_renders_into_host_and_hides_for_threshold(_app):
+    # The live scale bar lives in a host QLabel to the RIGHT of the plot: a continuous colorbar sets
+    # its pixmap + reserves width + shows it; a threshold (or absent) scale clears + hides it.
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from qtpy.QtWidgets import QLabel
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    host = QLabel()
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: ZipGifStore(), cbar_host=host)
+    panel._colorbar = {"kind": "continuous", "cmap": "magma", "vmin": 0.0, "vmax": 5.0,
+                       "label": "Cell Area (µm²)"}
+    panel._update_live_cbar()
+    pm = host.pixmap()
+    assert pm is not None and not pm.isNull()          # a colorbar image was drawn
+    assert not host.isHidden() and host.maximumWidth() > 0   # shown + width reserved to the right
+    # threshold -> the side bar is cleared and hidden (its legend is in the GIF instead)
+    panel._colorbar = {"kind": "threshold", "label": "Fluorescence intensity (a.u.)"}
+    panel._update_live_cbar()
+    assert host.isHidden() and host.maximumWidth() == 0
+    pm2 = host.pixmap()
+    assert pm2 is None or pm2.isNull()

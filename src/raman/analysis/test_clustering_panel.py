@@ -96,6 +96,27 @@ def test_add_perplexity_animation_adds_the_toggle(_app):
     assert entry.get("_perp_anim_panel") is not None      # the controller is retained
 
 
+def test_add_perplexity_animation_threads_cbar_host_to_panel(_app):
+    """The live colour-scale host (a QLabel to the RIGHT of the plot, created in _build_tsne) must
+    reach the animation panel, which fills it while an animation is generated."""
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QWidget, QVBoxLayout, QLabel
+    ids = np.arange(30)
+    ctx = types.SimpleNamespace(
+        app_state=AppState(),
+        get_data=lambda: (np.random.default_rng(0).random((30, 40)).astype(np.float64), ids),
+        wavenumbers=np.linspace(400.0, 3100.0, 40),
+        area=np.arange(30.0), fl={"Live/Dead": np.arange(30.0)}, fl_cid={"Live/Dead": "0"},
+        ids=ids, selected=set(), selected_colors={}, refresh=lambda: None, scatters=[], print_diag=None,
+    )
+    panel = _make_panel(ctx)
+    entry = {"dots": pg.ScatterPlotItem(), "ids": ids}
+    holder = QWidget(); lay = QVBoxLayout(holder)
+    host = QLabel()
+    panel._add_perplexity_animation(entry, lay, ctx, cbar_host=host)
+    assert entry["_perp_anim_panel"]._cbar_host is host    # the panel can drive the side colorbar
+
+
 def test_show_cell_spectrum_sets_curve_for_clicked_cell(_app):
     ctx, spec, ids, wn = _toy_ctx()
     panel = _make_panel(ctx)

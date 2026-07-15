@@ -53,9 +53,9 @@ def colorbar_meta(settings, scalars):
     draw a matching scale bar / legend. Returns a dict (kind + metadata) or None (nothing finite)."""
     mode = settings["coloring_mode"]
     if mode == "band":
-        # the COLOR encodes mean Raman intensity (a.u.); the cm⁻¹ range is the band WINDOW, not the
-        # scale's unit — put the unit on line 1 and the window on line 2 so the scale bar is honest.
-        label = (f"Mean Raman intensity (a.u.)\n"
+        # the COLOR encodes the mean Raman intensity (a.u.) in the band; the cm⁻¹ range is the band
+        # WINDOW, not the scale's unit — line 1 names the variable + unit, line 2 gives the window.
+        label = (f"Raman band intensity (a.u.)\n"
                  f"{settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹")
     elif mode == "area":
         label = scalars.get("area_label") or "Cell area"     # e.g. "Cell Area (µm²)" / "(px²)"
@@ -128,7 +128,7 @@ class PerplexityAnimationPanel:
     `set_settings` (which read/write `self._state['tsne_animation']` at the call site)."""
 
     def __init__(self, *, ctx, entry, get_settings, set_settings, cluster_palette,
-                 run_task, on_active=None, parent=None, get_gif_store=None):
+                 run_task, on_active=None, parent=None, get_gif_store=None, cbar_host=None):
         self.ctx = ctx
         self.entry = entry
         self.dots_item = entry["dots"]
@@ -137,6 +137,7 @@ class PerplexityAnimationPanel:
         self._get_settings = get_settings
         self._set_settings = set_settings
         self._get_gif_store = get_gif_store if callable(get_gif_store) else self._default_gif_store
+        self._cbar_host = cbar_host        # QLabel to the RIGHT of the plot for the live colorbar
         self._cluster_palette = list(cluster_palette or [])
         self.run_task = run_task
         self._parent = parent
@@ -146,7 +147,6 @@ class PerplexityAnimationPanel:
         self._perps = None
         self._colorbar = None
         self._highlight = None            # bool (N,): colored cells (drawn above the grey ones)
-        self._cbar_item = None
         self._idx = 0
         self._playing = False
         self._dlg = None
@@ -611,11 +611,8 @@ class PerplexityAnimationPanel:
             self._on_active(bool(active))
         except Exception:
             _logger.debug("perp on_active callback failed", exc_info=True)
-        if not active and self._cbar_item is not None:
-            try:
-                self._cbar_item.setVisible(False)
-            except Exception:
-                _logger.debug("hide live colorbar failed", exc_info=True)
+        if not active:
+            self._hide_live_cbar()             # clear the side colorbar when the animation stops
 
     def deactivate(self):
         """Stop the animation and hand the scatter back to the host (called when the animation
@@ -672,35 +669,40 @@ class PerplexityAnimationPanel:
         except Exception:
             _logger.debug("live perplexity label update skipped", exc_info=True)
 
+    def _hide_live_cbar(self):
+        host = self._cbar_host
+        if host is None:
+            return
+        try:
+            host.clear(); host.setFixedWidth(0); host.setVisible(False)
+        except Exception:
+            _logger.debug("hide live colorbar failed", exc_info=True)
+
     def _update_live_cbar(self):
-        """Live color scale bar (continuous modes) with the variable label + min/max, drawn in the
-        scatter corner via a pyqtgraph GradientLegend. Hidden for threshold mode (its legend is in
-        the GIF) and when no colorbar metadata exists. Non-fatal on any pyqtgraph hiccup."""
+        """Live color scale bar shown to the RIGHT of the plot (outside it): a labelled colorbar with
+        a HORIZONTAL title on top + proper units, rendered by sweep_gif.render_colorbar_image and set
+        as the host QLabel's pixmap. Only continuous modes get a bar (threshold has its legend in the
+        GIF); hidden when there is no continuous scale. Non-fatal on any hiccup."""
+        host = self._cbar_host
+        if host is None:
+            return
         cb = self._colorbar
+        if not cb or cb.get("kind") != "continuous":
+            self._hide_live_cbar()
+            return
         try:
             import numpy as _np
-            import pyqtgraph as pg
-            vb = self.dots_item.getViewBox()
-            if vb is None:
+            from qtpy.QtGui import QImage, QPixmap
+            from raman.analysis import sweep_gif as _sg
+            arr = _sg.render_colorbar_image(cb)
+            if arr is None:
+                self._hide_live_cbar()
                 return
-            if self._cbar_item is None:
-                self._cbar_item = pg.GradientLegend((16, 140), (12, -24))
-                self._cbar_item.setParentItem(vb)
-            gl = self._cbar_item
-            if not cb or cb.get("kind") != "continuous":
-                gl.setVisible(False)
-                return
-            from qtpy.QtGui import QColor, QLinearGradient
-            import matplotlib
-            cmap = matplotlib.colormaps[cb["cmap"]]
-            grad = QLinearGradient(0, 0, 0, 1)
-            for t in _np.linspace(0.0, 1.0, 8):
-                r, g, b, _a = cmap(float(t))
-                grad.setColorAt(float(t), QColor(int(r * 255), int(g * 255), int(b * 255)))
-            gl.setGradient(grad)
-            vmin, vmax = float(cb["vmin"]), float(cb["vmax"])
-            gl.setLabels({f"{vmax:.0f}": 1.0, f"{0.5 * (vmin + vmax):.0f}": 0.5, f"{vmin:.0f}": 0.0})
-            gl.setVisible(True)
+            a = _np.ascontiguousarray(arr, dtype=_np.uint8)
+            h, w = int(a.shape[0]), int(a.shape[1])
+            qimg = QImage(a.data, w, h, 4 * w, QImage.Format_RGBA8888)
+            host.setPixmap(QPixmap.fromImage(qimg.copy()))   # copy: own the pixels, free the buffer
+            host.setFixedWidth(w); host.setVisible(True)
         except Exception:
             _logger.debug("live colorbar update skipped", exc_info=True)
 

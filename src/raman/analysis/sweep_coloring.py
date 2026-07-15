@@ -40,12 +40,16 @@ def continuous_range(values: np.ndarray, *, lo_pct: float = 2.0, hi_pct: float =
     """The (vmin, vmax) normalization window used to color a continuous scalar — the
     [lo_pct, hi_pct] percentiles of the finite values (vmax bumped so vmin < vmax). Returns
     ``(None, None)`` when nothing is finite. Shared by :func:`continuous_colors` and the color
-    scale bar so the bar's ticks match the point colors exactly."""
+    scale bar so the bar's ticks match the point colors exactly.
+
+    The floor is clamped to 0: the coloring variables (Raman/FL intensity, cell area) are all
+    non-negative quantities, so the scale never shows a value below 0 (a slightly-negative 2nd
+    percentile from baseline noise would otherwise put a negative tick on the bar)."""
     v = np.asarray(values, float)
     finite = np.isfinite(v)
     if finite.sum() == 0:
         return None, None
-    vmin = float(np.percentile(v[finite], lo_pct))
+    vmin = max(0.0, float(np.percentile(v[finite], lo_pct)))
     vmax = float(np.percentile(v[finite], hi_pct))
     if vmax <= vmin:
         vmax = vmin + 1.0
