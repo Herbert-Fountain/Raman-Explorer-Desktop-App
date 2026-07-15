@@ -71,6 +71,31 @@ def _make_panel(ctx):
     )
 
 
+def test_add_perplexity_animation_adds_the_toggle(_app):
+    """Guard against 'the perplexity toggle is gone': the t-SNE tab MUST get a visible, checked
+    'Perplexity animation' group box. A silent build failure (the old `except: debug`) would omit
+    it with no trace — this fails if that ever happens again."""
+    import pyqtgraph as pg
+    from qtpy.QtWidgets import QWidget, QVBoxLayout, QGroupBox
+    ids = np.arange(30)
+    ctx = types.SimpleNamespace(
+        app_state=AppState(),
+        get_data=lambda: (np.random.default_rng(0).random((30, 40)).astype(np.float64), ids),
+        wavenumbers=np.linspace(400.0, 3100.0, 40),
+        area=np.arange(30.0), fl={"Live/Dead": np.arange(30.0)}, fl_cid={"Live/Dead": "0"},
+        ids=ids, selected=set(), selected_colors={}, refresh=lambda: None, scatters=[], print_diag=None,
+    )
+    panel = _make_panel(ctx)
+    entry = {"dots": pg.ScatterPlotItem(), "ids": ids}
+    holder = QWidget(); lay = QVBoxLayout(holder)
+    panel._add_perplexity_animation(entry, lay, ctx)
+    gbs = [lay.itemAt(i).widget() for i in range(lay.count())]
+    gbs = [w for w in gbs if isinstance(w, QGroupBox) and w.title() == "Perplexity animation"]
+    assert len(gbs) == 1, "the Perplexity animation toggle must be present in the t-SNE tab"
+    assert gbs[0].isChecked(), "shown (checked) by default"
+    assert entry.get("_perp_anim_panel") is not None      # the controller is retained
+
+
 def test_show_cell_spectrum_sets_curve_for_clicked_cell(_app):
     ctx, spec, ids, wn = _toy_ctx()
     panel = _make_panel(ctx)

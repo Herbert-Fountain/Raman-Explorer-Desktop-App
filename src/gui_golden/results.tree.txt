@@ -1,8 +1,8 @@
-QWidget [1709x1062]
-  QSplitter [1709x1062]
-    QWidget [820x1062]
-      QTabWidget [820x1062]
-        QStackedWidget#qt_tabwidget_stackedwidget [818x1037]
+QWidget [1709x986]
+  QSplitter [1709x986]
+    QWidget [820x986]
+      QTabWidget [820x986]
+        QStackedWidget#qt_tabwidget_stackedwidget [818x961]
           QWidget [640x480] (hidden)
             QWidget [622x26]
               QLabel [65x26]  = {'text': 'Group by:'}
@@ -61,22 +61,16 @@ QWidget [1709x1062]
               QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
                 QScrollBar [15x30]
               QWidget [620x428]
-          QWidget [640x480] (hidden)
-            QTabWidget [640x308]
-              QStackedWidget#qt_tabwidget_stackedwidget [100x30]
-                QWidget [640x480] (hidden)
-                QWidget [640x480] (hidden)
-                QWidget [98x28]
-              QTabBar#qt_tabwidget_tabbar [100x30]
-                QToolButton#ScrollLeftButton [20x30]  = {'text': ''}
-                QToolButton#ScrollRightButton [20x30]  = {'text': ''}
-            QWidget [640x168]
-              QLabel [624x22]  = {'text': 'Selected cell spectrum'}
-              PlotWidget [624x140]
-                QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
-                QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
-                QWidget [622x138]
-          QWidget [816x1035]
+          QScrollArea [640x480] (hidden)
+            QWidget#qt_scrollarea_viewport [626x478]
+              QWidget [626x1031]
+                QTabWidget [626x859]
+                QWidget [626x168]
+            QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
+              QScrollBar [100x15]
+            QWidget#qt_scrollarea_vcontainer [12x478]
+              QScrollBar [12x478]
+          QWidget [816x959]
             QLabel [798x20]  = {'text': 'No named groups yet — gate + name some cells in Explore.'}
             QWidget [798x26]
               QLabel [32x26]  = {'text': 'Ask:'}
@@ -107,24 +101,24 @@ QWidget [1709x1062]
               QPushButton [97x28]  = {'text': 'Save → session'}
             QLabel [798x21]
             QLabel [798x20]  = {'text': 'Pick two groups and press Run.'}
-            PlotWidget [798x258]
+            PlotWidget [798x232]
               QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
                 QScrollBar [100x15]
               QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
                 QScrollBar [15x30]
-              QWidget [796x256]
-            PlotWidget [798x257]
+              QWidget [796x230]
+            PlotWidget [798x233]
               QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
                 QScrollBar [100x15]
               QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
                 QScrollBar [15x30]
-              QWidget [796x255]
-            PlotWidget [798x258]
+              QWidget [796x231]
+            PlotWidget [798x232]
               QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
                 QScrollBar [100x15]
               QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
                 QScrollBar [15x30]
-              QWidget [796x256]
+              QWidget [796x230]
             QLabel [798x26]  = {'text': '<span style="color:#2ca02c; font-size:15px;">●</span> significant increase&nbsp;&nbsp;&nbsp;<span style="color:#d62728; …'}
             QLabel [798x17]
             QGroupBox [640x480] (hidden)
@@ -132,11 +126,11 @@ QWidget [1709x1062]
         QTabBar#qt_tabwidget_tabbar [240x23]
           QToolButton#ScrollLeftButton [20x30] (hidden)  = {'text': ''}
           QToolButton#ScrollRightButton [20x30] (hidden)  = {'text': ''}
-    PlotWidget [884x1062]
+    PlotWidget [884x986]
       QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
         QScrollBar [100x15]
       QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
         QScrollBar [15x30]
-      QWidget [882x1060]
+      QWidget [882x984]
     QSplitterHandle#qt_splithandle_ [100x30] (hidden)
-    QSplitterHandle#qt_splithandle_ [5x1062]
+    QSplitterHandle#qt_splithandle_ [5x986]

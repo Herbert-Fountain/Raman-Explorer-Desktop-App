@@ -25,44 +25,46 @@ def perplexity_values(start: int, stop: int, step: int) -> list:
     return vals or [start]
 
 
-def _colors_for(settings, scalars) -> np.ndarray:
+def _color_scalar(settings, scalars) -> np.ndarray:
+    """Per-cell scalar for the selected coloring variable (fluorescence / cell area / Raman band)."""
     mode = settings["coloring_mode"]
     if mode == "band":
-        vals = _sc.band_scalar(scalars["spectra"], scalars["wn"],
+        return _sc.band_scalar(scalars["spectra"], scalars["wn"],
                                settings["band_lo"], settings["band_hi"])
-        return _sc.continuous_colors(vals, cmap=settings["cmap"])
     if mode == "area":
-        return _sc.continuous_colors(np.asarray(scalars["area"], float), cmap=settings["cmap"])
-    # fl
-    fl = np.asarray(scalars["fl"], float)
-    if settings.get("fl_sub") == "threshold":
-        return _sc.threshold_colors(fl, pct=settings["fl_threshold_pct"],
-                                    mode=settings["fl_threshold_mode"],
+        return np.asarray(scalars["area"], float)
+    return np.asarray(scalars["fl"], float)      # fl
+
+
+def _colors_for(settings, scalars) -> np.ndarray:
+    """Fixed per-cell RGBA. The continuous ↔ top/bottom-percent threshold choice applies to ANY
+    coloring variable (fl / area / band), not just fluorescence."""
+    vals = _color_scalar(settings, scalars)
+    if settings.get("color_sub") == "threshold":
+        return _sc.threshold_colors(vals, pct=settings["threshold_pct"],
+                                    mode=settings["threshold_mode"],
                                     pos_color=np.asarray(settings["pos_color"], float) / 255.0,
                                     neg_color=np.asarray(settings["neg_color"], float) / 255.0)
-    return _sc.continuous_colors(fl, cmap=settings["cmap"])
+    return _sc.continuous_colors(vals, cmap=settings["cmap"])
 
 
 def colorbar_meta(settings, scalars):
     """Describe the color scale for the current coloring mode so the GIF and the live view can
     draw a matching scale bar / legend. Returns a dict (kind + metadata) or None (nothing finite)."""
     mode = settings["coloring_mode"]
-    if mode == "fl" and settings.get("fl_sub") == "threshold":
+    if mode == "band":
+        label = f"Raman band {settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹"
+    elif mode == "area":
+        label = scalars.get("area_label") or "Cell area"
+    else:
+        label = "Fluorescence"
+    if settings.get("color_sub") == "threshold":     # threshold legend applies to ANY variable
         return {"kind": "threshold",
                 "pos_color": (np.asarray(settings["pos_color"], float) / 255.0).tolist(),
                 "neg_color": (np.asarray(settings["neg_color"], float) / 255.0).tolist(),
-                "mode": settings["fl_threshold_mode"], "pct": float(settings["fl_threshold_pct"]),
-                "label": "Fluorescence"}
-    if mode == "band":
-        vals = _sc.band_scalar(scalars["spectra"], scalars["wn"], settings["band_lo"], settings["band_hi"])
-        label = f"Raman band {settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹"
-    elif mode == "area":
-        vals = np.asarray(scalars.get("area"), float)
-        label = scalars.get("area_label") or "Cell area"
-    else:
-        vals = np.asarray(scalars.get("fl"), float)
-        label = "Fluorescence"
-    vmin, vmax = _sc.continuous_range(vals)
+                "mode": settings["threshold_mode"], "pct": float(settings["threshold_pct"]),
+                "label": label}
+    vmin, vmax = _sc.continuous_range(_color_scalar(settings, scalars))
     if vmin is None:
         return None
     return {"kind": "continuous", "cmap": settings["cmap"], "vmin": vmin, "vmax": vmax, "label": label}
@@ -145,7 +147,7 @@ class PerplexityAnimationPanel:
     def _build(self, s):
         from qtpy.QtCore import QTimer
         from qtpy.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QHBoxLayout,
-                                     QRadioButton, QButtonGroup, QComboBox, QPushButton, QScrollArea)
+                                     QRadioButton, QButtonGroup, QComboBox, QPushButton)
         content = QWidget()
         outer = QVBoxLayout(content)
         outer.setContentsMargins(8, 8, 8, 8)
@@ -192,13 +194,9 @@ class PerplexityAnimationPanel:
         self._band_timer = QTimer(content); self._band_timer.setSingleShot(True)
         self._band_timer.setInterval(40); self._band_timer.timeout.connect(self._persist)
 
-        # A scroll area so every control (incl. the Generate/Export buttons at the bottom) is
-        # reachable even when the containing panel is short — fixes the un-scrollable, cut-off UI.
-        scroll = QScrollArea(self._parent)
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(content)
-        scroll.setMinimumHeight(320)
-        self.root = scroll
+        # The parent Clustering panel now owns ONE outer scroll area for the whole tab, so this
+        # panel exposes its content directly — no nested scroll (nested scroll traps wheel events).
+        self.root = content
         self._content = content
         self._update_visibility()
         self._wire_signals()
@@ -222,8 +220,8 @@ class PerplexityAnimationPanel:
         self._rb_thresh = QRadioButton("Threshold")
         g = QButtonGroup(box); g.addButton(self._rb_cont); g.addButton(self._rb_thresh)
         self._grp_flsub = g
-        (self._rb_thresh if s["fl_sub"] == "threshold" else self._rb_cont).setChecked(True)
-        lay.addWidget(QLabel("FL coloring")); lay.addWidget(self._rb_cont)
+        (self._rb_thresh if s["color_sub"] == "threshold" else self._rb_cont).setChecked(True)
+        lay.addWidget(QLabel("Coloring")); lay.addWidget(self._rb_cont)
         lay.addWidget(self._rb_thresh); lay.addStretch(1)
         self._fl_box = box
         return box
@@ -231,11 +229,11 @@ class PerplexityAnimationPanel:
     def _build_thr_box(self, s):
         from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox
         box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
-        self._sp_flpct = self._float_spin(0.1, 49.9, s["fl_threshold_pct"], step=0.5, decimals=1)
+        self._sp_flpct = self._float_spin(0.1, 49.9, s["threshold_pct"], step=0.5, decimals=1)
         self._cmb_flmode = QComboBox()
         for label, key in _FLMODE_LABELS:
             self._cmb_flmode.addItem(label, key)
-        self._cmb_flmode.setCurrentIndex(max(0, self._cmb_flmode.findData(s["fl_threshold_mode"])))
+        self._cmb_flmode.setCurrentIndex(max(0, self._cmb_flmode.findData(s["threshold_mode"])))
         self._cmb_flmode.wheelEvent = lambda e: e.ignore()
         self._sw_pos = self._swatch(self._pos_color)
         self._sw_pos.clicked.connect(lambda: self._pick_color("pos"))
@@ -376,13 +374,12 @@ class PerplexityAnimationPanel:
 
     def _update_visibility(self):
         mode = self._cmb_mode.currentData() or "fl"
-        is_fl = mode == "fl"
         is_band = mode == "band"
-        thresh = is_fl and self._rb_thresh.isChecked()
-        self._fl_box.setVisible(is_fl)
-        self._thr_box.setVisible(thresh)
+        thresh = self._rb_thresh.isChecked()      # threshold applies to fl / area / band alike
+        self._fl_box.setVisible(True)             # the Continuous/Threshold sub-toggle: every mode
+        self._thr_box.setVisible(thresh)          # percent / ends / High-Low colors when thresholding
         self._band_box.setVisible(is_band)
-        # A continuous colormap drives area, band, and FL-continuous; only FL-threshold hides it.
+        # A continuous colormap drives every continuous mode; only threshold hides it.
         self._cmap_box.setVisible(not thresh)
 
     def _current_settings(self):
@@ -393,9 +390,9 @@ class PerplexityAnimationPanel:
             perp_step=self._sp_step.value(),
             continuity="warm" if self._rb_warm.isChecked() else "independent",
             coloring_mode=self._cmb_mode.currentData() or "fl",
-            fl_sub="threshold" if self._rb_thresh.isChecked() else "continuous",
-            fl_threshold_pct=self._sp_flpct.value(),
-            fl_threshold_mode=self._cmb_flmode.currentData() or "both",
+            color_sub="threshold" if self._rb_thresh.isChecked() else "continuous",
+            threshold_pct=self._sp_flpct.value(),
+            threshold_mode=self._cmb_flmode.currentData() or "both",
             cmap=self._cmb_cmap.currentData() or "magma",
             band_lo=self._sp_blo.value(),
             band_hi=self._sp_bhi.value(),

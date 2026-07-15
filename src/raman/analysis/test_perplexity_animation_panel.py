@@ -32,12 +32,29 @@ def test_compute_animation_returns_frames_colors_perps():
 
 def test_colorbar_meta_threshold_and_band():
     spec = _spec(); wn = np.linspace(400, 3100, 6)
-    s = ta.default_settings(); s.update(coloring_mode="fl", fl_sub="threshold", fl_threshold_mode="both")
+    s = ta.default_settings(); s.update(coloring_mode="fl", color_sub="threshold", threshold_mode="both")
     cb = pap.colorbar_meta(s, {"fl": np.arange(spec.shape[0], dtype=float), "spectra": spec, "wn": wn})
     assert cb["kind"] == "threshold" and cb["label"] == "Fluorescence"
     s2 = ta.default_settings(); s2.update(coloring_mode="band", band_lo=2850, band_hi=2960)
     cb2 = pap.colorbar_meta(s2, {"spectra": spec, "wn": wn})
     assert cb2["kind"] == "continuous" and "2850" in cb2["label"] and "cm" in cb2["label"]
+
+
+def test_threshold_colors_generalize_to_area_and_band():
+    # the top/bottom-% gate now colors by cell area or Raman band, not just fluorescence
+    spec = _spec(); wn = np.linspace(400, 3100, 6)
+    n = spec.shape[0]
+    scalars = {"area": np.arange(n, dtype=float), "fl": np.zeros(n),
+               "spectra": spec, "wn": wn, "area_label": "Cell Area (µm²)"}
+    for mode in ("area", "band"):
+        s = ta.default_settings(); s.update(coloring_mode=mode, color_sub="threshold",
+                                            threshold_pct=25.0, threshold_mode="both",
+                                            band_lo=800, band_hi=2200)   # overlaps the coarse wn axis
+        cols = pap._colors_for(s, scalars)
+        assert cols.shape == (n, 4)
+        assert len(np.unique(cols, axis=0)) >= 2          # threshold actually split the cells
+        cb = pap.colorbar_meta(s, scalars)
+        assert cb["kind"] == "threshold"                  # a threshold legend for area/band too
 
 
 def test_compute_animation_progress_is_called():

@@ -1,8 +1,8 @@
 """clustering_panel.py — the Results/Analysis "Clustering" tab (PCA/UMAP/t-SNE embeddings + K-means/HDBSCAN overlay + scree/loadings), extracted from napari_explorer.main() (roadmap E13 stage B), then class-wrapped into the _ClusteringPanel controller (panel class-wrap refactor). Each cluster-exclusive helper (_build_pca/umap/tsne, _embedding_widget, _add_clustering_overlay, _make_scree/loadings_widget, _analysis_plot_polish, _placeholder) is a method whose body is byte-for-byte the original closure, preceded by a capture-binding preamble that re-binds its free vars as same-named locals from self (_dep = self._dep) — so no body moved. The external deps (the two shared embedding-cache closures, the cluster palette, the CSS helper, the persisted tab-state dict, the embed precompute/refresh + fit/params helpers, the tick font, _color_for_cid/_silhouette_indicator_html/_apply_selection_to_scatter) are injected as keyword-only params with their original names and stored on self; the small tab-swap closures (_swap/_build_now/_maybe_build/_on_embed_done/_on_inner_changed) stay nested in _build. build_clustering_widget is now a thin factory (returns _ClusteringPanel(...).root) so main()'s _build_clustering_widget delegator and the AnalysisPanel injection are unchanged."""
 
 from qtpy.QtCore import Qt, QSize, QTimer
-from qtpy.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton, QSpinBox, QTabWidget,
-                            QVBoxLayout, QWidget)
+from qtpy.QtWidgets import (QApplication, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSpinBox,
+                            QTabWidget, QVBoxLayout, QWidget)
 import pyqtgraph as pg
 import numpy as np
 
@@ -391,11 +391,11 @@ class _ClusteringPanel:
                 on_active=_on_anim_active)
             gb = QGroupBox("Perplexity animation")
             gb.setCheckable(True)
-            gb.setChecked(False)
+            gb.setChecked(True)                        # shown by default; user toggles to HIDE it
             gb_lay = QVBoxLayout(gb)
             gb_lay.setContentsMargins(6, 6, 6, 6)
             gb_lay.addWidget(panel.root)
-            panel.root.setVisible(False)               # start collapsed
+            panel.root.setVisible(True)                # (checked → controls visible; Generate stays manual)
 
             def _on_gb_toggled(checked):
                 panel.root.setVisible(checked)
@@ -405,7 +405,18 @@ class _ClusteringPanel:
             entry["_perp_anim_panel"] = panel          # keep the controller alive with the scatter
             container_layout.addWidget(gb)
         except Exception:
-            _logger.debug("perplexity animation panel build skipped", exc_info=True)
+            # A build failure must NOT silently vanish the toggle (that reads as "the feature
+            # disappeared", with no clue why — exactly the report this guards against). Log LOUDLY
+            # and drop a visible placeholder so it is diagnosable in-app.
+            _logger.warning("Perplexity animation panel build FAILED — the toggle will be absent "
+                            "from the t-SNE tab; traceback follows", exc_info=True)
+            try:
+                from qtpy.QtWidgets import QLabel as _QLabel
+                _ph = _QLabel("⚠ Perplexity animation unavailable — see logs")
+                _ph.setStyleSheet("color:#b04040;")
+                container_layout.addWidget(_ph)
+            except Exception:
+                _logger.debug("could not add perplexity-animation failure placeholder", exc_info=True)
 
     def _build_umap(self, ctx=None):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
@@ -795,12 +806,19 @@ class _ClusteringPanel:
         # Assemble the panel root: the sub-tab QTabWidget on top, and ONE shared "Selected cell
         # spectrum" viewer beneath it (common to PCA/UMAP/t-SNE). Clicking a dot in any embedding
         # scatter OR a cell in the Results BF overview fills this viewer.
-        root = QWidget()
-        root_lay = QVBoxLayout(root)
-        root_lay.setContentsMargins(0, 0, 0, 0)
-        root_lay.setSpacing(4)
-        root_lay.addWidget(inner_tabs, 1)
-        root_lay.addWidget(self._build_spectrum_viewer())
+        inner = QWidget()
+        inner_lay = QVBoxLayout(inner)
+        inner_lay.setContentsMargins(0, 0, 0, 0)
+        inner_lay.setSpacing(4)
+        inner_lay.addWidget(inner_tabs, 1)
+        inner_lay.addWidget(self._build_spectrum_viewer())
+        # ONE outer scroll area for the whole Clustering tab, so EVERY sub-tab (PCA/UMAP/t-SNE) and
+        # the shared spectrum viewer beneath them stays reachable when the content is taller than the
+        # panel — fixes the cut-off, un-scrollable UI on PCA/UMAP (the t-SNE animation panel no longer
+        # self-scrolls, so this is the single scroll owner — no nested wheel-trapping).
+        root = QScrollArea()
+        root.setWidgetResizable(True)
+        root.setWidget(inner)
         self.root = root
 
         # Register the per-cell spectrum hook onto the shared ctx so BOTH click sources reach it:
