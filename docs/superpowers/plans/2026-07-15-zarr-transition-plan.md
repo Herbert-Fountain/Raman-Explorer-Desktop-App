@@ -84,6 +84,38 @@ methods are unchanged. **Critically (review P0/P1):**
 
 ---
 
+## Phase Z0 — Safety harness (H1–H6) — build the rails FIRST
+
+**The loop is supervised-only until these are green** (`ralph-execution-protocol.md` §9). Nothing in
+Z1+ touches a real session until Phase Z0 passes. Full build detail:
+**`plans/2026-07-15-safety-rails-plan.md`**. The gating tasks:
+
+- **Z0.1 [H1] Immutable protected-gate guard** — a fast-suite guard test that FAILS if any protected
+  file (`verify_zarr_equivalence.py`, the equivalence assertions, the "Non-negotiable invariants",
+  §5 data-safety, this protocol) changes content-hash without a Herb-signed token. The loop can pass
+  a gate only by changing **product** code, never gate code.
+- **Z0.2 [H2] Mutation-proof + positive-control the equivalence gate** — a committed mutation battery
+  (perturb `subtract_background` / `um_per_px` / one `excluded` id / one gate label / drop one
+  `point_spectra` blank) asserting the gate goes **RED** for each, plus positive controls (nonzero
+  variance, non-empty ids) so `empty == empty` can't pass.
+- **Z0.3 [H3] ★ published-number guard** — the per-cell aggregation, pooled-vector form, and L2-floor
+  code paths cannot change without a Herb token (they move published numbers).
+- **Z0.4 [H4] Mechanically-verified review materials** — the orchestrator passes review artifacts as
+  real content-blocks + records `sha256` / captured exit codes; a verdict gates on that **out-of-band**
+  evidence, not the persona's self-report.
+- **Z0.5 [H5] Filesystem-enforced data safety** — OS read-only (ACL) on the real-session dir for the
+  run + an orchestrator `sha256`-manifest pre/post-iteration check that **aborts the loop on any
+  mutation** of the protected tree.
+- **Z0.6 [H6] Model-tier fail-closed** — every spawned agent reports its actual model id; the
+  orchestrator halts if any review/verify/persona agent isn't Opus 4.8.
+
+**Exit criterion:** H1–H6 implemented, their own guard tests green in the fast suite, and the loop's
+pre/post-iteration enforcement (H5 manifest, H6 model-check) wired and demonstrated to abort on a
+seeded violation. Only then may the loop run Z1+ against a real session. (H7 liveness + H8–H15 land
+in the safety-rails plan alongside; H7's no-auto-relax rule is in force throughout.)
+
+---
+
 ## Phase Z1 — Full-session zarr backend (lossless coverage + atomic + deterministic)
 
 ### Task Z1.1 — Manifest + display + tsne_animation coverage
