@@ -42,16 +42,21 @@ def continuous_range(values: np.ndarray, *, lo_pct: float = 2.0, hi_pct: float =
     ``(None, None)`` when nothing is finite. Shared by :func:`continuous_colors` and the color
     scale bar so the bar's ticks match the point colors exactly.
 
-    The floor is clamped to 0: the coloring variables (Raman/FL intensity, cell area) are all
-    non-negative quantities, so the scale never shows a value below 0 (a slightly-negative 2nd
-    percentile from baseline noise would otherwise put a negative tick on the bar)."""
+    The floor is clamped to 0 so the scale (and the point colors, which share this range) never
+    dips below 0 — cell area / FL intensity are non-negative, and a small negative Raman band mean
+    is baseline noise best read as ~0. BUT this is applied ONLY when a positive range remains: data
+    that is entirely <= 0 (e.g. a Raman band window sitting below the baseline, where the
+    baseline-subtracted means are genuinely negative) keeps its TRUE negative range, so it doesn't
+    collapse every cell onto a single floor color — there the honest negative scale is shown."""
     v = np.asarray(values, float)
     finite = np.isfinite(v)
     if finite.sum() == 0:
         return None, None
-    vmin = max(0.0, float(np.percentile(v[finite], lo_pct)))
+    vmin = float(np.percentile(v[finite], lo_pct))
     vmax = float(np.percentile(v[finite], hi_pct))
-    if vmax <= vmin:
+    if vmax > 0.0:                       # a positive range exists -> floor at 0 (noise reads as ~0)
+        vmin = max(0.0, vmin)
+    if vmax <= vmin:                     # all-<=0 data keeps its true range (contrast preserved)
         vmax = vmin + 1.0
     return vmin, vmax
 

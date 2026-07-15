@@ -72,10 +72,23 @@ def test_highlight_mask_empty_is_empty_bool():
 
 
 def test_continuous_range_floor_is_clamped_to_zero():
-    # baseline-subtracted intensities can dip slightly negative; the scale must never show < 0
+    # baseline-subtracted intensities can dip slightly negative; with a positive range present the
+    # scale floors at 0 (small negatives read as ~0 noise)
     vals = np.array([-0.6, -0.2, 0.3, 1.0, 5.0])
     vmin, vmax = sc.continuous_range(vals, lo_pct=0, hi_pct=100)
     assert vmin == 0.0 and vmax == 5.0
     # a normal all-positive range is unaffected
     vmin2, vmax2 = sc.continuous_range(np.array([2.0, 4.0, 6.0]), lo_pct=0, hi_pct=100)
     assert vmin2 == 2.0 and vmax2 == 6.0
+
+
+def test_continuous_range_all_negative_keeps_true_range():
+    # DATA INTEGRITY: a band window entirely below baseline yields all-negative means. Flooring at 0
+    # there would make vmax <= 0 -> collapse every cell onto one floor color (contrast lost). The
+    # true negative range must be kept instead, so cells stay distinguishable.
+    vals = np.array([-3.0, -2.0, -1.0, -0.5])
+    vmin, vmax = sc.continuous_range(vals, lo_pct=0, hi_pct=100)
+    assert vmin == -3.0 and vmax == -0.5                 # NOT clamped to 0
+    # spot-check the colors don't collapse: distinct values -> distinct colors
+    cols = sc.continuous_colors(vals, cmap="magma", lo_pct=0, hi_pct=100)
+    assert len(np.unique(cols, axis=0)) == 4

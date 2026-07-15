@@ -79,11 +79,17 @@ new pure `sweep_gif.render_colorbar_image`, with the variable label as a **horiz
 (no head-turning) that states the unit — "Raman band intensity (a.u.)" over the "1400–1510 cm⁻¹"
 window, "Fluorescence intensity (a.u.)", or the calibrated "Cell Area (µm²)/(px²)". The clustering
 panel's t-SNE tab reserves a colorbar host (zero-width/hidden until an animation is generated) that the
-animation panel fills. Separately, `continuous_range` now clamps the scale **floor to 0** — the
-coloring variables (Raman/FL intensity, cell area) are non-negative, so a slightly-negative 2nd
-percentile from baseline noise no longer puts a negative tick on the bar (a display clamp only; raw
-values are untouched). Verified with unit tests (renderer, host wiring, floor clamp) + a headless
-colorbar render, and the Results GUI golden re-blessed for the new host widget.
+animation panel fills. Separately, `continuous_range` now floors the scale **at 0** — cell area / FL intensity are
+non-negative and a small negative Raman band mean (baseline-subtracted) reads as ~0 noise, so a
+slightly-negative 2nd percentile no longer puts a negative tick on the bar. This function is shared
+by the point colors (not display-only), so the floor is applied **only when a positive range
+remains**: data that is entirely ≤ 0 (a band window sitting below the baseline, where the means are
+genuinely negative) keeps its **true negative range** and stays distinguishable rather than
+collapsing every cell onto one floor color. (An adversarial review caught the unguarded first cut,
+which would have erased band contrast for below-baseline windows; the guard + a data-integrity test
+close it.) Verified with unit tests (renderer, host wiring, floor clamp, all-negative guard) + a
+headless colorbar render; the Results GUI golden is unaffected (the t-SNE sub-tab is lazily built,
+so the PCA-default capture never renders it).
 
 **Follow-up (same day): colorbar units + resizable viewer.** The exported/animated scale bar labelled
 the color scale with the band's spectral position (e.g. "Raman band 1400–1510 cm⁻¹") even though the
