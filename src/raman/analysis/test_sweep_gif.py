@@ -31,13 +31,16 @@ def test_write_gif_roundtrips(tmp_path):
         assert g.info.get("loop", 1) == 0                    # infinite loop
 
 
-def test_render_continuous_colorbar_and_capital_label(tmp_path):
+def test_render_continuous_colorbar_widens_canvas(tmp_path):
+    # A colorbar/legend gets its own reserved right column, so the canvas is intentionally WIDER
+    # than the bare scatter — this is what stops a long "Fluorescence"/"Cell area" label clipping.
     frames = np.zeros((2, 5, 2)); colors = np.tile([0.2, 0.4, 0.8, 1.0], (5, 1))
     cb = {"kind": "continuous", "cmap": "viridis", "vmin": 0.0, "vmax": 1.0, "label": "Cell area (µm²)"}
     with_bar = sg.render_frames(frames, colors, dpi=90, perplexities=[10, 20],
                                 show_label=True, colorbar=cb)[0]
     no_bar = sg.render_frames(frames, colors, dpi=90, perplexities=[10, 20], show_label=True)[0]
-    assert with_bar.shape == no_bar.shape and not np.array_equal(with_bar, no_bar)  # bar drew
+    assert with_bar.shape[0] == no_bar.shape[0]                # same height
+    assert with_bar.shape[1] > no_bar.shape[1]                 # colorbar reserves extra width
 
 
 def test_render_threshold_legend(tmp_path):
@@ -46,3 +49,31 @@ def test_render_threshold_legend(tmp_path):
           "mode": "both", "pct": 15.0, "label": "Fluorescence"}
     img = sg.render_frames(frames, colors, dpi=80, colorbar=cb)[0]
     assert img.ndim == 3 and img.shape[2] == 4                 # renders without error
+
+
+def test_show_axes_toggle_changes_pixels():
+    # show_axes burns in the "t-SNE 1"/"t-SNE 2" labels + tick numbers; the frame must differ.
+    frames = np.zeros((1, 5, 2)); colors = np.tile([0.0, 0.0, 1.0, 1.0], (5, 1))
+    off = sg.render_frames(frames, colors, dpi=90, show_axes=False)[0]
+    on = sg.render_frames(frames, colors, dpi=90, show_axes=True)[0]
+    assert off.shape == on.shape and not np.array_equal(off, on)
+
+
+def test_show_grid_toggle_changes_pixels():
+    # show_grid draws light grid lines (and a light frame); with a plain white background and no
+    # points near the edges the grid is the only thing that can change these pixels.
+    frames = np.zeros((1, 5, 2)); colors = np.tile([0.0, 0.0, 1.0, 1.0], (5, 1))
+    off = sg.render_frames(frames, colors, dpi=90, show_grid=False)[0]
+    on = sg.render_frames(frames, colors, dpi=90, show_grid=True)[0]
+    assert off.shape == on.shape and not np.array_equal(off, on)
+
+
+def test_grid_off_leaves_no_gridlines():
+    # Regression: matplotlib's ax.grid(False, color=...) spuriously ENABLES the grid. With a solid
+    # colored fill covering the axes, grid-off must leave a perfectly uniform interior (no lines).
+    frames = np.zeros((1, 3, 2)); colors = np.tile([1.0, 0.0, 0.0, 1.0], (3, 1))
+    img = sg.render_frames(frames, colors, dpi=80, show_grid=False, show_axes=False)[0]
+    # the full-bleed axes ([0,0,1,1]) fill the frame white with 3 points at the center; the top-left
+    # 20x20 corner must be a single uniform color (background), i.e. no stray grid line crossing it.
+    corner = img[:20, :20, :3]
+    assert (corner == corner[0, 0]).all(), "grid-off must not draw grid lines"

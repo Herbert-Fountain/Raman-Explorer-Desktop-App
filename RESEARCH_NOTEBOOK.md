@@ -13,6 +13,67 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Perplexity-animation GIF export: fix clipped legend, add axis/grid toggles, and a dev review harness
+
+**Motivation.** The exported perplexity-sweep GIF had two problems visible in the file Herb
+sent: (1) the color-scale label / threshold legend on the right was **clipped** at the frame
+edge (a long variable name like "Raman band 2850–2960 cm⁻¹" or the "Fluorescence" colorbar title
+ran off the canvas), and (2) there was **no way to toggle t-SNE axis labels or grid lines** on the
+exported figure — it was always a bare scatter. Separately, an exported GIF can't be opened inside
+a coding session, so neither I nor a future session could actually *see* what the export looked
+like to catch regressions like the clipping — we were editing the renderer blind.
+
+**What.**
+- **Reserved legend column + wider canvas** in `src/raman/analysis/sweep_gif.py::render_frames`:
+  when a colorbar/legend is present the figure is widened by a fixed factor (`w_factor = 1.42`) and
+  the scatter axes are inset to leave a dedicated right-hand column for the scale, so a long label
+  can never crowd or clip the scatter. In `_draw_scale`, the continuous colorbar title is drawn at a
+  slightly smaller size, and the threshold legend title is now **word-wrapped** (`textwrap.wrap`,
+  ~18 chars/line) and drawn inside the legend axes' own `[0,1]` coordinates so it stays on-frame.
+- **`show_axes` / `show_grid` toggles** added to `render_frames`. `show_axes` draws "t-SNE 1" /
+  "t-SNE 2" axis labels + tick numbers (with the scatter inset far enough left that the rotated
+  y-label is not clipped); `show_grid` draws light grid lines and a light frame. Both default off,
+  preserving the previous clean full-bleed look.
+- **Settings persistence:** `show_axes` / `show_grid` added to
+  `src/raman/core/tsne_animation.py` (`default_settings` both `False`, coerced to real booleans in
+  `sanitize`, JSON round-tripped) so the choice saves/restores with the session like the other
+  animation settings.
+- **Panel UI:** two checkboxes ("Show axis labels", "Show grid lines") added to the playback form
+  in `src/raman/analysis/perplexity_animation_panel.py`, threaded through `_current_settings` and
+  passed to `render_frames` in `_on_export`.
+- **New dev review harness** `tools/perp_frame_preview.py`: renders representative frames of the
+  animation (via the *real* pure pipeline `compute_animation → sweep_gif.render_frames`) to PNGs
+  plus small looping GIFs under `data/perp_preview/` (git-ignored), across four scenarios
+  (band-threshold, FL-continuous, area-continuous, band-threshold-with-axes+grid). This lets a
+  developer — or an AI session — open the PNGs and inspect the export for clipping, legend fit,
+  labels, and grid. It uses a deliberately small perplexity sweep so it renders fast while keeping
+  the layout/legend geometry identical to a full export.
+
+**Methodological decisions.** This is a **display/export-only** change — it does not touch any
+quantitative value. Point positions, colors, thresholds, and the underlying spectra are unchanged;
+only the figure's chrome (legend placement, optional axes/grid) differs. The axis/grid toggles
+affect **only the exported matplotlib GIF**, not the live pyqtgraph preview (which reuses the host
+embedding scatter and already has its own axes); this keeps the live interaction untouched and
+scopes the feature to exactly what Herb flagged (the exported GIF).
+
+**Verification.**
+- Used the new harness to render all four scenarios and visually confirmed: the previously clipped
+  legend now wraps and fits, the continuous "Fluorescence"/"Cell area" colorbar and its title fit,
+  the default export is clean (no axes/grid), and with the toggles on the "t-SNE 1"/"t-SNE 2"
+  labels, tick numbers, and grid all render with the y-label no longer clipped.
+- Unit tests: `test_sweep_gif.py` gains colorbar-widens-canvas, `show_axes`/`show_grid`
+  pixel-change, and a **grid-off regression guard** (a solid-fill frame must have a uniform corner
+  — no stray grid line). That guard was **mutation-tested**: reintroducing the matplotlib
+  foot-gun `ax.grid(False, color=…, linewidth=…)` (which silently *enables* the grid) turns the
+  test RED. `test_tsne_animation.py` gains the `show_axes`/`show_grid` default + boolean-coercion
+  checks. A new `test_perp_preview_harness.py` guards the harness itself from bit-rot (it drives
+  the real pipeline, so a signature drift would break it) and confirms the axes/grid toggles change
+  the rendered frame.
+- Full fast suite: **1209 passed, 41 skipped** (no failures; function-length/subscript ratchets
+  still green after the UI additions).
+
+---
+
 ## 2026-07-15 — Selected-cell spectrum viewer in the Results/clustering tab
 
 **Motivation.** When exploring the PCA/UMAP/t-SNE embeddings in the Results tab, a dot is just a

@@ -5,7 +5,7 @@ def test_defaults_have_all_keys():
     d = ta.default_settings()
     for k in ("perp_start", "perp_stop", "perp_step", "continuity", "coloring_mode",
               "color_sub", "band_lo", "band_hi", "threshold_pct", "threshold_mode", "cmap",
-              "fps", "tween", "show_label", "dpi"):
+              "fps", "tween", "show_label", "dpi", "show_axes", "show_grid"):
         assert k in d
 
 
@@ -15,6 +15,15 @@ def test_default_values():
     assert d["fps"] == 20
     assert d["continuity"] == "independent"
     assert d["coloring_mode"] == "fl" and d["color_sub"] == "continuous"
+    assert d["show_axes"] is False and d["show_grid"] is False   # clean export by default
+
+
+def test_axes_grid_are_booleans():
+    # exported-GIF chrome toggles: coerce truthy/falsy inputs to real bools and round-trip.
+    d = ta.sanitize({"show_axes": 1, "show_grid": 0})
+    assert d["show_axes"] is True and d["show_grid"] is False
+    assert ta.from_json(ta.to_json({"show_axes": True, "show_grid": True})) \
+        == ta.sanitize({"show_axes": True, "show_grid": True})
 
 
 def test_backward_compat_maps_old_fl_keys():

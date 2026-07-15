@@ -26,6 +26,7 @@ def default_settings() -> dict:
         "cmap": "magma",
         "pos_color": [214, 39, 40, 255], "neg_color": [31, 119, 180, 255],
         "fps": 20, "tween": 15, "show_label": True, "dpi": 200,
+        "show_axes": False, "show_grid": False,
     }
 
 
@@ -67,6 +68,8 @@ def sanitize(d: dict) -> dict:
     o["tween"] = _clampi(d.get("tween"), 1, 120, o["tween"])
     o["show_label"] = bool(d.get("show_label", o["show_label"]))
     o["dpi"] = _clampi(d.get("dpi"), 72, 600, o["dpi"])
+    o["show_axes"] = bool(d.get("show_axes", o["show_axes"]))
+    o["show_grid"] = bool(d.get("show_grid", o["show_grid"]))
     return o
 
 

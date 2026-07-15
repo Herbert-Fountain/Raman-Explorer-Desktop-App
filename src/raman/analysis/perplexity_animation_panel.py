@@ -288,10 +288,16 @@ class PerplexityAnimationPanel:
         self._sp_dpi = self._int_spin(72, 600, s["dpi"])
         self._chk_label = QCheckBox("Show perplexity label")
         self._chk_label.setChecked(bool(s["show_label"]))
+        self._chk_axes = QCheckBox("Show axis labels")
+        self._chk_axes.setChecked(bool(s.get("show_axes", False)))
+        self._chk_grid = QCheckBox("Show grid lines")
+        self._chk_grid.setChecked(bool(s.get("show_grid", False)))
         form.addRow("Frames per second", self._sp_fps)
         form.addRow("Tween steps", self._sp_tween)
         form.addRow("Export DPI", self._sp_dpi)
         form.addRow("", self._chk_label)
+        form.addRow("", self._chk_axes)
+        form.addRow("", self._chk_grid)
         return form
 
     def _build_buttons(self):
@@ -402,6 +408,8 @@ class PerplexityAnimationPanel:
             tween=self._sp_tween.value(),
             dpi=self._sp_dpi.value(),
             show_label=bool(self._chk_label.isChecked()),
+            show_axes=bool(self._chk_axes.isChecked()),
+            show_grid=bool(self._chk_grid.isChecked()),
         )
         s = _ta.sanitize(d)
         self._set_settings(s)
@@ -697,7 +705,9 @@ class PerplexityAnimationPanel:
         if not path:
             return
         settings = self._current_settings()
-        show_label = bool(self._chk_label.isChecked())
+        show_label = bool(settings["show_label"])
+        show_axes = bool(settings["show_axes"])
+        show_grid = bool(settings["show_grid"])
         frames, colors, perps = self._frames, self._colors, self._perps
         colorbar = self._colorbar
         fps, dpi = int(settings["fps"]), int(settings["dpi"])
@@ -705,7 +715,8 @@ class PerplexityAnimationPanel:
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             imgs = _sg.render_frames(frames, colors, dpi=dpi, perplexities=perps,
-                                     show_label=show_label, colorbar=colorbar)
+                                     show_label=show_label, colorbar=colorbar,
+                                     show_axes=show_axes, show_grid=show_grid)
             _sg.write_gif(imgs, path, fps=fps)
             return path
 

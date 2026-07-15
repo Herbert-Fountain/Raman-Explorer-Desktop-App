@@ -18,7 +18,8 @@ def _axis_limits(frames: np.ndarray, pad: float = 0.06):
 
 def _draw_scale(fig, cax, colorbar):
     """Draw the color scale onto axes `cax`: a continuous colorbar (with label/units) or a
-    top/bottom-percentile legend. `colorbar` is the dict built by the panel (kind + metadata)."""
+    top/bottom-percentile legend. `colorbar` is the dict built by the panel (kind + metadata).
+    Everything is kept INSIDE `cax` so a long variable label / legend row never clips the frame."""
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
     from matplotlib.patches import Rectangle
@@ -28,11 +29,14 @@ def _draw_scale(fig, cax, colorbar):
         vmin = float(colorbar.get("vmin", 0.0)); vmax = float(colorbar.get("vmax", 1.0))
         sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
         cb = fig.colorbar(sm, cax=cax)
-        cb.set_label(label, fontsize=11)
+        cb.set_label(label, fontsize=10)
         cb.ax.tick_params(labelsize=8)
-    else:  # threshold legend
+    else:  # threshold legend — drawn within cax's own [0,1] coords so it can't run off the frame
         cax.set_xlim(0, 1); cax.set_ylim(0, 1); cax.axis("off")
-        cax.set_title(label, fontsize=10, loc="left")
+        # wrap a long variable label to ~18 chars/line so it fits the legend column
+        import textwrap
+        cax.text(0.0, 0.98, "\n".join(textwrap.wrap(label, 18)) or " ",
+                 va="top", ha="left", fontsize=9, weight="bold")
         rows = []
         mode = colorbar.get("mode", "both"); pct = float(colorbar.get("pct", 10.0))
         if mode in ("positive", "both"):
@@ -41,33 +45,48 @@ def _draw_scale(fig, cax, colorbar):
             rows.append((colorbar.get("neg_color"), f"Bottom {pct:.0f}%"))
         rows.append(((0.5, 0.5, 0.5, 1.0), "Other"))
         for j, (rgba, txt) in enumerate(rows):
-            y = 0.8 - j * 0.22
-            cax.add_patch(Rectangle((0.05, y - 0.06), 0.16, 0.12, facecolor=rgba, edgecolor="0.5"))
-            cax.text(0.28, y, txt, va="center", ha="left", fontsize=9)
+            y = 0.62 - j * 0.18
+            cax.add_patch(Rectangle((0.0, y - 0.05), 0.18, 0.10, facecolor=rgba, edgecolor="0.5"))
+            cax.text(0.26, y, txt, va="center", ha="left", fontsize=9)
 
 
 def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                   perplexities=None, show_label: bool = False, colorbar=None,
+                  show_axes: bool = False, show_grid: bool = False,
                   point_size: float = 18.0, size_in: float = 5.0) -> list:
     """Render each frame to an RGBA uint8 array. Fixed axes across all frames; `colors` is a
-    fixed (N,4) RGBA. When `show_label` and `perplexities` are given, burns 'Perplexity = P'
-    top-left. When `colorbar` (a dict from the panel) is given, draws the matching color scale
-    bar / threshold legend on the right (with its variable label + units)."""
+    fixed (N,4) RGBA. `show_label` burns 'Perplexity = P' top-left; `colorbar` (a dict from the
+    panel) draws the matching color scale / threshold legend in a reserved right column so nothing
+    clips; `show_axes` shows t-SNE axis labels + ticks; `show_grid` shows grid lines."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     frames = np.asarray(frames, float)
     (x0, x1), (y0, y1) = _axis_limits(frames)
+    # a wider canvas when a scale/legend is shown, so the legend column never crowds the scatter
+    w_factor = 1.42 if colorbar else 1.0
     imgs = []
     for k in range(frames.shape[0]):
-        fig = plt.figure(figsize=(size_in, size_in), dpi=int(dpi))
+        fig = plt.figure(figsize=(size_in * w_factor, size_in), dpi=int(dpi))
         if colorbar:
-            ax = fig.add_axes([0.02, 0.03, 0.80, 0.94])
-            cax = (fig.add_axes([0.86, 0.12, 0.035, 0.76]) if colorbar.get("kind") == "continuous"
-                   else fig.add_axes([0.83, 0.10, 0.15, 0.80]))
+            ax = fig.add_axes([0.09, 0.09, 0.58, 0.86] if show_axes   # room for the t-SNE 2 y-label
+                              else [0.02, 0.02, 0.66, 0.96])
+            cax = (fig.add_axes([0.74, 0.14, 0.028, 0.72]) if colorbar.get("kind") == "continuous"
+                   else fig.add_axes([0.71, 0.06, 0.27, 0.88]))
         else:
-            ax = fig.add_axes([0, 0, 1, 1]); cax = None
-        ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.axis("off")
+            ax = fig.add_axes([0.10, 0.09, 0.88, 0.88] if show_axes else [0, 0, 1, 1]); cax = None
+        ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.set_axisbelow(True)
+        if show_grid:                                 # pass line props ONLY when enabling — else
+            ax.grid(True, color="0.85", linewidth=0.6)  # matplotlib spuriously turns the grid ON
+        else:
+            ax.grid(False)
+        if show_axes:
+            ax.set_xlabel("t-SNE 1", fontsize=11); ax.set_ylabel("t-SNE 2", fontsize=11)
+            ax.tick_params(labelsize=8)
+        else:
+            ax.tick_params(labelbottom=False, labelleft=False, length=0)  # keep tick grid, hide marks
+            for _sp in ax.spines.values():
+                _sp.set_visible(bool(show_grid))                          # light frame only if gridded
         ax.scatter(frames[k, :, 0], frames[k, :, 1], s=point_size, c=colors, edgecolors="none")
         if show_label and perplexities is not None:
             ax.text(0.02, 0.97, f"Perplexity = {float(perplexities[k]):.0f}",
