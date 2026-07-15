@@ -57,6 +57,29 @@ so a golden bless is a persona capability, not human-only.
 This is deliberately the same dual-lens (dev + data-scientist) adversarial review that caught the
 real P0s during planning — now applied continuously at execution.
 
+### 2a. Review-materials handshake — **no blind reviews** (safety)
+
+A persona must never judge a material it cannot actually see or hold. Before every review:
+
+1. **Declare (loop → personas).** State exactly (a) *what* is under review and (b) the specific
+   materials the personas need to receive to judge it — e.g. "the new render `plate_A.png`, the
+   blessed reference `plate_ref.png`, the pixel-diff, the tree/JSON goldens, the failing-test output."
+2. **Confirm receipt (personas → loop).** Each persona must **explicitly confirm receipt of each
+   listed material with a *specific* acknowledgement** ("received `plate_A.png` — it shows a 4×6
+   grid with…"), not a generic "ok." A vague or missing confirmation counts as **not received.**
+3. **Missing / uncapturable → self-heal, don't skip.** If any required material doesn't exist or
+   can't be captured — the harness produced no such artifact (no golden scenario renders this
+   surface, the offscreen capture failed, the log wasn't emitted) — the review **halts** and the
+   loop's **next task becomes building/adjusting the golden or harness to actually capture it** (add
+   the scenario, wire the render/screenshot, emit the artifact). The review resumes only after the
+   personas **re-confirm receipt.**
+4. **No verdict without confirmed materials.** A judgment issued on unconfirmed materials is
+   **invalid** — it cannot satisfy a `🔒` gate or emit a completion promise.
+
+*Why this is a safety, not ceremony:* an LLM persona asked to review an image it was never given
+tends to confabulate a plausible pass. The handshake converts a harness capability-gap from an
+**invisible rubber-stamp** into an explicit, self-healing "build the missing capture" task.
+
 ---
 
 ## 3. Gates that still require the real human

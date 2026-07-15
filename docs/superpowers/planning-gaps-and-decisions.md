@@ -33,8 +33,10 @@ acquired data becomes impossible after that).
   **two-persona substitute** (professional developer + research-ML/data-scientist) with a
   **Herb-persona tiebreaker** on disagreement (rigor + delayed gratification + scientifically
   defensible). Personas are **vision-capable** (they view offscreen renders to bless goldens, run **batched, not
-  per-iteration**); only **real domain facts / empirical measurements** queue for Herb. Full
-  protocol: **`ralph-execution-protocol.md`**.
+  per-iteration**); only **real domain facts / empirical measurements** queue for Herb. **Safety —
+  no blind reviews:** before judging, each persona must *confirm receipt* of the actual review
+  materials; a missing/uncapturable artifact makes "build the capture" the next task, not a
+  rubber-stamp. Full protocol: **`ralph-execution-protocol.md`** (§2a).
 
 ---
 
