@@ -1,0 +1,251 @@
+# ML tab — virtual-staining model development, evaluation & registry: design
+
+**Status:** Design (polished, not yet planned or implemented)
+**Date:** 2026-07-15
+**Companion docs:**
+- Data model / plate architecture: `docs/superpowers/specs/2026-07-14-experiment-plate-architecture-design.md`
+- Per-cell/per-point provenance model: `docs/superpowers/specs/2026-07-09-per-cell-data-model-design.md`
+- Per-cell image-token literature review (cited): `docs/research/2026-07-15-percell-image-token-lit-review.md`
+- ML research note + roadmap: `docs/research/2026-07-09-spatial-encoding-and-ml-architecture.md`, `docs/planning/EXTERNAL_REVIEW_2026-07-13.md`
+- Reference implementation to port (currently broken/ad-hoc): `experiments/livedead_ml_experiment.py`
+
+---
+
+## 1. Motivation & scope
+
+**The platform goal:** predict *many* fluorescent stains from a single cell's Raman spectra, so that measuring Raman on unstained cells yields a **virtual multiplex** readout (live/dead, proliferation, SA-β-gal, marker antibodies) without physically running every stain. Live/dead is one example, not a hardcoded type.
+
+**Current reality (recon):** there is **no supervised ML in the shipped app** — `src/` has only unsupervised viz (PCA, UMAP/t-SNE, KMeans/HDBSCAN). All classifiers/regressors live in ad-hoc `experiments/` scripts that are currently broken (a stale `import preprocess` from the package migration) and need external session data. The committed baseline: Raman→live/dead is *real but modest* (continuous ρ≈0.42, binary AUC≈0.69), single-batch, random k-fold (not grouped). So the ML tab is greenfield in-app, with a reference method to port and harden.
+
+**What this tab is (v1):** an **evaluation/answer-the-question harness** — train, honestly validate, explain, and register models — architected so **prediction/deployment** (apply a registered model to unstained cells) drops in as a natural extension. You earn trust before deploying predictions, and on one batch you cannot yet certify generalization.
+
+**Scope split:**
+- **v1:** the model zoo (classical + deep, shared harness), tasks, LOBO validation + auto-HPO, the data-sufficiency projection engine, explainability + the stain-artifact loop, the split-governance choke-point, the registry + reproducibility manifest, and the virtual-staining panel (single-stain first).
+- **Unlocked by data growth, designed-in now:** true cross-batch leave-one-batch-out (needs ≥2 plates), the multi-task shared-trunk model, the BF image token maturing.
+
+---
+
+## 2. Core objects
+
+Four nested objects turn "test lots of models and track them" into a system:
+
+| Object | Definition |
+|---|---|
+| **Prediction task** | (target variable, feature set, CV/grouping). Target = **any measured/derived per-cell column**; task type **auto-detected**: regression (continuous stain intensity → ρ/RMSE) vs classification (thresholded call → ROC/PR-AUC). |
+| **Model run** | one architecture + **auto-HPO** + LOBO-CV → fitted pipeline + metrics + explanations + manifest. |
+| **Leaderboard** | all runs for a task, ranked; tracks performance across models *and* goals. |
+| **Registry** | the saved best model per stain, versioned, reloadable, provenance-stamped. |
+| **Virtual staining panel** | fan a cell's spectra across all registered stain models → a virtual multiplex vector. |
+
+**North-star UX:** pick a target → **one click** → the tab auto-runs the zoo with HPO + hold-one-group-out + explainability + leaderboard, and surfaces the winner, its spectral markers, its data-sufficiency projection, and its honesty status. Manual override of any hyperparameter is always available but never required.
+
+---
+
+## 3. Prediction tasks
+
+- **Target = any per-cell column** via the same variable picker used across the app: measured FL/stain readouts, the live/dead gate, senescence/proliferation labels, marker intensities, or (for scientific questions) recorded design variables. Continuous → regression; categorical → classification; the type is read from the column.
+- **Feature sets are explicit, toggleable modalities** (each is an ablation arm): spectrum-only (default) · + per-point spatial (intrinsic position + region) · + morphology scalars · + BF image token. "Admit a modality only if it improves LOBO" is the gating rule.
+- **FL-leak guard (hard rule):** when the target is a FL/stain readout, that stain's FL — scalar *or* image channel — is **never** a model input. The image token, for a stain target, carries **brightfield only**.
+
+---
+
+## 4. The model zoo
+
+Every model is a plug-in on one shared harness (task → HPO → LOBO → explainability → registry). **Deep models are first-class from day one** (even while they underperform on small data), so they mature automatically as data grows — no re-architecting.
+
+| Tier | Models | Notes |
+|---|---|---|
+| **Classical (v1 core)** | RandomForest, XGBoost/HistGradientBoosting, SVM, LDA, logistic/ridge, PLS | Fast, robust, interpretable. Consume a **fixed-length pooled** cell vector (§6.1). The baseline's declared winner is HistGradientBoosting. |
+| **Deep (day one)** | 1D-CNN (per-spectrum), **token-fusion missing-modality transformer** (§6) | Consume the raw variable-N point set natively. Underperform now; the self-supervised lever (§6.3) is how they earn their keep. |
+
+---
+
+## 5. Handling a variable number of Raman spectra per cell
+
+The number of point-spectra per cell is unsettled and will vary. The design is N-agnostic:
+
+- **Deep/token models:** a cell is a **set of point tokens** — 5 points → 5 tokens, 30 → 30 tokens — pooled by attention. No fixed N.
+- **Classical models:** pool the points into a fixed vector — mean (today's baseline) or **mean + dispersion stats** (std/quantiles) to retain within-cell heterogeneity; optional MIL arms (train per-point, pool predictions).
+- **Point-count subsampling augmentation:** during pretraining and fine-tuning, randomly subsample each cell's points to a varying count → robustness to few-point cells + data multiplication + trained N-invariance.
+
+---
+
+## 6. The token-fusion architecture
+
+Herb's core design, upgraded. **Per Raman point → one token** via a small 1D-CNN encoder, tagged with a position embedding + a modality-type embedding; **one optional brightfield token**; a small transformer lets tokens cross-attend (the "fusion"); **swappable per-stain heads**. Upgrades:
+
+- **Permutation-invariant set pooling** (learned query / attention pooling, à la Set Transformer / Perceiver) for the unordered variable-size point set.
+- **Position embedding = intrinsic cell coordinates, not stage xy.** Use the morphology-adaptive coords (ELLA radius `r_ella`, medial-axis frame `(s,t)`) + nucleus/cytoplasm region — batch-invariant and biologically meaningful. Raw stage xy is batch-varying and must never be an input.
+- **Missing-modality training** for the optional BF token: **modality dropout** (randomly hide BF so the Raman-only path is practiced constantly) + a **learnable "missing-BF" token**. At inference, Raman alone → BF slot gets the missing token. (Literature: plain multimodal transformers are documented to be fragile to missing modalities without this.)
+- **Swappable heads:** Gaussian-NLL / Huber for continuous readouts, cross-entropy / ordinal for categorical — matching "one model per stain, some continuous some categorical," while the **encoder/trunk stays identical** so heads can later be tied into a **multi-task** model (shared trunk, per-stain heads, uncertainty-weighted).
+- **Uncertainty head** (Gaussian-NLL + MC-dropout or small ensemble) → per-prediction confidence = the trust score and the ensemble weight.
+- **Physically-motivated spectral augmentation** (additive noise, gentle baseline wobble, intensity scaling, small wavenumber jitter).
+
+### 6.3 Self-supervised pretraining (the small-data lever)
+
+Pretrain the point-encoder + fusion trunk on **all unlabeled spectra** (every cell/point/session — the largest pool) with masked-point modeling ("hide some of a cell's points, predict them from the rest") and/or contrastive learning ("two subsampled views of the same cell match" — which directly trains N-robustness), then **fine-tune a small head per stain** on the scarce labeled data. Both objectives are N-agnostic. Pretraining is a first-class, registered run that fine-tuned models reference as a dependency (§11).
+
+### 6.4 The per-cell brightfield image token
+
+Grounded in the cited literature review. The app has no per-cell image mechanism today; the plan:
+
+- **Cut crops on-the-fly** from the already-stored full BF + label mask (no per-cell crop copies; near-zero extra storage at this scale).
+- **Fixed physical-µm box** (resample to a common µm/px first), sized to enclose ~95% of the largest (pHDF) cells; **do not scale-normalize size** (cell size is real biology; random-resize hurts cell images).
+- Center on the cell/nucleus centroid; illumination-correct per channel on the full FOV *before* cropping; percentile-normalize each crop per channel; add a **signed-distance-transform channel** marking the target cell (context + target marker, hedges imperfect masks).
+- **Encoder:** a self-supervised ViT on unlabeled BF crops — **scDINO** is an off-the-shelf multi-channel single-cell fit; freeze + probe first. Handle orientation with a **rotation/reflection-invariant encoder** (O2-VAE or group-equivariant CNN), **not** PCA major-axis alignment (degenerate for round Huh7); at minimum flip + 90° augmentation.
+- **Honest expectation:** brightfield/morphology alone is a *weak* predictor (Raman2RNA: cosine < 0.15). Budget BF as a **complement** to Raman; always ablate Raman-only vs. Raman+BF. This is exactly why the BF token is optional.
+
+---
+
+## 7. Validation
+
+- **LOBO = Leave-One-Batch-Out cross-validation.** Group by batch (a plate/experiment/prep); train on all batches but one, test on the unseen batch, rotate. Cells from one plate resemble each other (same day/handling), so a random cell split leaks and inflates scores; LOBO forces an honest "new plate" test. The `(experiment, well, cell)` key from the plate spec **is** the grouping key.
+- **Nested auto-HPO:** hyperparameter search runs **inside** the training-batch data only (nested grouped CV) — never peeking at the held-out batch — or the tuning itself cheats. "Optimize it for me" and "rigorous LOBO" are wired together, not stacked.
+- **Single-batch honesty:** with one batch today, LOBO is impossible; the tab runs spatial-block/grouped CV and shows a **"within-batch inference; generalization not established"** banner until a 2nd plate exists. The plate architecture is what unlocks true LOBO.
+- **Controls, every run:** a morphology-only (cell area) baseline and a **label-permutation** negative control, so "beats chance" and "beats trivial" are always visible.
+- **Prerequisite:** a **spectral-QC gate** (saturation / SNR / off-cell) upstream, so models never train on garbage spectra (flagged Phase 0 in the roadmap).
+
+---
+
+## 8. AutoML / hyperparameter optimization
+
+**HPO = Hyperparameter Optimization** — automatically searching the model's hand-set knobs (tree count/depth, regularization strength, learning rate for iterative models) and keeping the best, so no manual tuning. Applied where applicable (LDA has little to tune; RF/XGB/SVM/CNN/transformer have lots). Runs nested inside LOBO (§7). **Manual override** of any individual parameter is always available for exploration.
+
+---
+
+## 9. Data-sufficiency projection engine (one engine, three+ questions)
+
+A single facility answers every "how much more?" question by sweeping, fitting a saturating curve (error ≈ a·N^⁻ᵇ + floor), and extrapolating to a user-specified target with an uncertainty band:
+
+| Question | Sweep variable | Output |
+|---|---|---|
+| **How many labeled cells** to reach ρ = X? | # training cells | "≈N more cells (95% band …), or plateaued" |
+| **How many points per cell** are worth collecting? | points/cell (via subsampling) | marginal value per point + plateau |
+| **How much pretraining data** helps? | fraction of unlabeled spectra | pretraining-sufficiency curve |
+
+Because total spectra = cells × points-per-cell, the tab can also show a **performance surface over (n_cells × points-per-cell)** → an acquisition-budget tool ("spend the next hour on more cells or more points?"). Honest limits baked into the readout: subsampling estimates *fewer* points reliably but cannot extrapolate beyond the max collected; extrapolation is uncertain; and it's within-batch until a 2nd plate exists.
+
+---
+
+## 10. Explainability (anti-black-box)
+
+- **Flagship = a spectral importance map:** importance-vs-wavenumber overlaid on the mean spectrum → "the model keys on 1004 / 1450 / 2850 cm⁻¹" → phenylalanine / CH₂ / lipids → a biochemical, publishable story. Model-agnostic **SHAP + permutation importance** across the zoo, plus native attributions (linear coefficients, tree gain, CNN saliency, transformer attention).
+- **Importance ≠ univariate significance:** a region flat in a two-tailed difference-spectrum can still be jointly informative — only the importance map reveals it.
+- **Stain-artifact detection loop (essential):** predicting a stain from label-free input risks learning the stain/fixation's *own* footprint on the Raman (won't exist on unstained deployment cells). Detect it using the plate's **unstained-control well-group**: characterize stain/fixation-induced spectral change (stained vs unstained controls), overlay on the model's importance map; where high importance coincides with stain-induced bands → **suspect** → optionally **auto-crop those wavenumbers and retrain** (closed loop toward cell-intrinsic signal). Also watch **size-as-confound** (the live/dead baseline already exploits dead-cell size).
+- **Modality/feature ablation reporting:** spectrum-only vs +spatial vs +everything, each with its **LOBO delta**, so "does knowing this point is nuclear at radius 0.3 help?" gets a number. This ablation is also biology and complements the existing nucleus-vs-cytoplasm paired-Raman test in the Ask tab.
+
+---
+
+## 11. The virtual staining panel
+
+- Each registered stain model is an independent predictor: a cell's spectra → a predicted score for that stain. The panel fans **one spectrum out to all registered models** → a per-cell **virtual multiplex** vector (live/dead + proliferation + SA-β-gal + markers).
+- **Predicted scores become per-cell columns** — same shape as measured readouts — so they flow straight into the modular analysis surface, plate map, color library, and exports (clearly tagged "predicted," with the model's validation attached).
+- **Trust badges** per stain (*validated cross-batch / within-batch-only / experimental*) + an **out-of-distribution warning** when applied to a cell type the model wasn't trained on. A predicted score must never masquerade as ground truth.
+- The trust/uncertainty **doubles as the ensemble weight**: per-prediction uncertainty × per-model validation weights each virtual stain downstream.
+
+---
+
+## 12. Reproducibility & model provenance
+
+Every registered model ships with a **run manifest** sufficient to reproduce it:
+
+- **Data & splits:** cells by `(experiment, well, cell)` key, dataset hash (sha256 over X), train/val/test membership (from the split choke-point, §13), exclusions, and the **label source + version** (channel / thresholds / column + values).
+- **Preprocessing & features:** exact preprocessor config (arPLS λ, SG window/order, crop, L2), any **stain-artifact wavenumbers cropped out**, which modalities were on, FL-leak-guard state.
+- **Model & search:** architecture + version, HPO search space + budget + method **and final chosen hyperparameters**, all **random seeds**, framework versions.
+- **Validation:** LOBO grouping, fold assignments, all metrics + CIs, controls, learning-curve/data-sufficiency points.
+- **Environment & artifacts:** git commit, package versions, hardware, date, duration; the fitted pipeline (**preprocessor + model bundled**), the importance map, deep checkpoints.
+- **Lineage:** a fine-tuned model **pins its pretraining checkpoint as a dependency** (hash, corpus, objective, seed) — full chain `pretrain-run → fine-tune-run`.
+
+Plus: a **auto-drafted research-notebook entry** (dated, in the `CLAUDE.md` format) per completed run, and an **exportable reproducibility bundle** (manifest + configs + optional model + methods-paragraph draft) for papers/collaborators. Standard = **reproducible-to-documented-tolerance**, not bit-identical (GPU/BLAS nondeterminism).
+
+### 12.1 Model package format & export
+
+The unit of save/export is a **self-contained model package**, never bare weights — a model
+without its fitted preprocessor silently produces garbage on new data (it predicts on
+mis-preprocessed input rather than erroring). A package is a single **zip bundle** (mirroring
+the session format) containing:
+
+- `manifest.json` — the full run manifest above (data hash, splits, hyperparameters, seeds,
+  metrics, env, lineage).
+- `preprocessor.json` (+ fitted arrays) — the fitted `RamanPreprocessor` (params + fitted
+  wavenumber axis) so raw spectra are transformed identically at inference.
+- the fitted model in a **safe, robust, per-type format** (below).
+- `model.onnx` *(optional)* — a portable inference graph for cross-platform / deployment use.
+- `model_card.md` — the human-readable auto research-notebook entry.
+
+**Per-type serialization — prefer non-executable, version-stable formats over pickle** (pickle
+executes arbitrary code on load and breaks across library versions):
+
+| Model | Format | Why |
+|---|---|---|
+| sklearn RF / SVM / LDA / PLS / ridge / logistic | **skops** (fallback: joblib, version-pinned) | sklearn-aware; avoids pickle's arbitrary-code-execution on load |
+| XGBoost / HistGradientBoosting | native **JSON / UBJ** (`save_model`) | version-stable, portable across languages |
+| deep (1D-CNN, transformer) | **safetensors** weights + arch-config JSON (optionally TorchScript) | safe weight storage; config reconstructs the module |
+| any (for interop) | **ONNX** | one portable, framework-agnostic inference graph |
+
+**Two export modes:**
+- **Internal reload** — native formats, same app/environment, to test a saved model on new data.
+- **Portable export** — ONNX + open formats + card + manifest, for collaborators, papers,
+  archives, or deployment outside the app.
+
+**Reload guards (load-time, mandatory):** verify (a) framework-version compatibility (warn /
+refuse on mismatch) and (b) that new data's **wavenumber axis + preprocessor match** the
+package — or resample / refuse — since a mispreprocessed input yields *wrong predictions*, not
+an error.
+
+**Granularity:** export a **single stain model**, or the **whole virtual-staining panel** (a
+bundle of stain packages + the fan-out config), so a collaborator can reproduce the entire
+virtual multiplex.
+
+**Lineage:** a fine-tuned deep model bundles (or pins by hash) its **pretraining trunk**, so the
+package reproduces without the original unlabeled corpus.
+
+---
+
+## 13. The governed split choke-point
+
+A single governed "ML-dataset assembly" step — the analog of `analysis_ingest` — is the **only** way any model run gets data. It: decides and **stamps** train/val/test membership; **enforces LOBO grouping** (no batch spans splits); **honors exclusions** (an excluded cell never trains); applies the **FL-leak guard**; and records exactly which cells + labels went where. Every run reads data only through this, so "trained on the wrong set" or "showed the wrong labels" is **structurally impossible**, not merely avoided.
+
+---
+
+## 14. Requirements the data model must expose
+
+The ML tab places concrete requirements on the plate / per-cell-data-model specs:
+
+1. **Persist per-point spatial provenance at ingest** — position, nucleus/cytoplasm region, ELLA radius `r_ella`, medial-axis frame `(s,t)` — *stored, not reconstructed* (recon: today they're reconstructed, which can mislabel region). Needed so the spatial features are **toggleable and testable** (§6, §10). **Now captured in `2026-07-14-experiment-plate-architecture-design.md` §3.4, aligned with `2026-07-09-per-cell-data-model-design.md` Phase 1.**
+2. **Composite `(experiment, well, cell)` key + batch/experiment group key** — the LOBO grouping (§7).
+3. **Unstained-control well-group** — for the stain-artifact loop (§10).
+4. **Target columns** — measured/derived per-cell columns (FL readouts, gates, senescence/marker labels) exposed via the shared variable picker (§3).
+5. **Full BF + FL + label mask retained** (already done) — for on-the-fly BF crops (§6.4).
+
+---
+
+## 15. UI / tab structure
+
+- A new tab following the existing analysis-panel pattern: class-wrapped `_MLPanel` with a thin `build_ml_widget(...)` factory returning `.root`, added to `AnalysisPanel` (an `addTab` + a `build_ml=` delegator in `main()`); reads the dataset via `ctx.get_data()` / `RamanDataset.from_art(...)`.
+- **All training/HPO/CV runs off the UI thread via `qt_worker.run_task`** (snapshot inputs on the main thread, pure compute closure, display on the main thread; `group=` per task to supersede stale runs; `busy=` for status; progress via `task.report`). Mirror `embedding_runner` for long background fits with progress.
+- Results render in **pyqtgraph** (importance maps and learning/sufficiency curves reuse the spectral-overlay + `_draw_diff_on` helpers); leaderboard + manifests as tables/cards; a Save→registry action with the provenance-stamp pattern.
+- Deep-model training may need GPU; the harness must degrade gracefully (CPU fallback, honest "this will be slow" messaging) and never block the UI.
+
+---
+
+## 16. Build order (phasing)
+
+1. **Split-governance choke-point + task/target plumbing** (reuses the variable picker; enforces exclusions + FL-leak + grouping).
+2. **Classical zoo on the shared harness** — port/fix the `experiments/livedead_ml_experiment.py` method into `src/`, with nested auto-HPO + grouped CV + controls + the spectral importance map + registry + manifest. This alone brings the baseline in-app, honestly.
+3. **Data-sufficiency projection engine** (cells, points-per-cell, curves).
+4. **Deep models on the same harness** — 1D-CNN, then the token-fusion transformer; self-supervised pretraining; the per-cell BF token (on-the-fly crops + scDINO/invariant encoder); modality/spatial ablation.
+5. **Virtual staining panel** — registry fan-out, predicted-score columns, trust badges, color/plate integration.
+6. **Unlocked by data growth:** true cross-batch LOBO (≥2 plates), the multi-task shared-trunk model, the stain-artifact auto-crop loop hardening.
+
+Prerequisite across all: the **spectral-QC gate** and the **per-point provenance persistence** (§14.1).
+
+---
+
+## 17. Open questions
+
+- Exact pooled fixed-vector representation for the classical zoo (mean vs mean+dispersion vs MIL default).
+- Which self-supervised objective(s) to prioritize (masked-point vs contrastive) and whether to start from a released checkpoint vs pretrain in-house.
+- GPU dependency / packaging for the deep models (optional extra?).
+- How aggressively the stain-artifact auto-crop loop should run (manual-confirm vs automatic).
+- Multi-task model timing (how many stains before tying heads into a shared-trunk joint model).
