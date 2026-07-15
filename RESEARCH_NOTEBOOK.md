@@ -13,6 +13,42 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Flat-field FL correction validated; the FL brightness gradient is largely a sample-tilt / focal-Z effect
+
+**Motivation.** The per-point FL experiment surfaced that the shipped per-cell FL is
+**flat-field-corrected** (not raw — see the FL-readout resolution in the entry below), and the correction is large
+(±30–50 %, reordering the cross-cell ranking and ~⅔ of the top-k "dead" set). Before trusting it — and
+before choosing which FL the ML pipeline should use — we validated the correction and probed its
+physical cause.
+
+**Validated (trustworthy).** Two *independent* illumination models — the app's "local" smoothed-background
+field and a 2-D order-2 polynomial fit — agree on the per-cell correction at **Spearman 0.96 / Pearson
+0.93**; the field is essentially **uncorrelated with cell density** (−0.10), so it is genuine optics, not
+contamination by cell halos/scatter; and the correction **halves background non-uniformity** (CV
+0.51 → 0.26). So the large correction is addressing real illumination unevenness, and default-on is
+justified.
+
+**Cause — the gradient is substantially a focal-Z / sample-tilt effect.** The 40 session landmarks'
+measured focal-Z fit a **near-perfect tilted plane** (R² = 1.00): the sample tilts 6.67 µm/1000 px,
+spanning **0–80 µm** high-to-low across the field (one side ~80 µm higher). FL brightness **tracks that
+focal height at Pearson 0.92** — the higher side is brighter. So the FL "illumination unevenness" is
+mostly a sample-tilt/defocus term (a secondary optical component rides on top, its gradient offset ~57°).
+**Methodological note:** the flat-field correction therefore also absorbs this focal-tilt term — a
+reasonable cross-cell normalisation, but it should be described in methods as not purely optical.
+
+**Decision (affects the quantitative data).** The ML pipeline uses the **flat-field-corrected FL by
+default** — it is the accurate cross-cell readout, matches the app's Explore gate and the published
+ρ≈0.42 baseline, and the per-point locality result holds under both raw and corrected (flat-field is
+~constant within a cell, so it only bites cross-cell / dead-detection). The **raw is always preserved and
+the correction recorded** (traceability): the default is per-session-contingent — only as good as each
+session's flat-field model — so raw must stay available to revert or re-derive.
+
+**Figures + reproducibility.** `data/targeting/flatfield_sanity/` — `FIGURES.md` (full captions),
+`fig1_flatfield_validation_S21.png`, `fig2_illumination_vs_focalZ_S21.png`, and the generating scripts.
+(Under `data/`, so local-only — the repo tracks code, not generated outputs.)
+
+---
+
 ## 2026-07-14 — Per-point fluorescence co-localization: local FL labels beat the whole-cell mean
 
 **Motivation.** Fluorescence is the ML target for the stain-prediction platform, yet today every
