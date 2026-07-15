@@ -1,4 +1,5 @@
-"""Pure unit tests for clustering_panel's ctx<->AppState persistence bridge.
+"""Pure unit tests for clustering_panel's ctx<->AppState persistence bridge, plus Qt tests for the
+shared "Selected cell spectrum" viewer under the PCA/UMAP/t-SNE sub-tabs.
 
 `tsne_anim_accessors` is the seam that makes the perplexity-animation panel's settings persist:
 the panel's get/set_settings must read/write the LIVE targeting AppState under key
@@ -6,11 +7,123 @@ the panel's get/set_settings must read/write the LIVE targeting AppState under k
 (targeting_session <-> tsne_animation.json) reads. Before this bridge existed the accessors
 read/wrote a transient ctx attribute, so save wrote null and restore never reached the panel
 (dead persistence in both directions). These tests exercise the bridge without Qt.
+
+The spectrum-viewer tests build the real `_ClusteringPanel` offscreen and check that
+`_show_cell_spectrum` maps a cell id to the right spectrum row, that None clears the curve, that
+the panel registers `ctx.print_diag = _show_cell_spectrum` after build (the hook BOTH click
+sources — embedding dots + the Results BF overview — reach), and that an embedding dot-click
+routes through the LIVE hook.
 """
 import types
 
-from raman.analysis.clustering_panel import tsne_anim_accessors
+import numpy as np
+import pytest
+
+from qtpy.QtGui import QFont
+from qtpy.QtWidgets import QApplication
+
+from raman.analysis.clustering_panel import tsne_anim_accessors, _ClusteringPanel
 from raman.core.app_state import AppState
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _toy_ctx():
+    """Minimal Results-style ctx: 3 cells, real float64 spectra + wavenumbers, plus the selection
+    plumbing (`selected`/`selected_colors`/`refresh`/`scatters`) the embedding scatter reads."""
+    wn = np.linspace(400.0, 1800.0, 6)
+    spec = np.arange(3 * 6, dtype=np.float64).reshape(3, 6)   # cell rows 0,1,2
+    ids = np.array([10, 20, 30])
+    ctx = types.SimpleNamespace(
+        get_data=lambda: (spec, ids),
+        wavenumbers=wn,
+        ids=ids,
+        selected=set(),
+        selected_colors={},
+        refresh=lambda: None,
+        scatters=[],
+        print_diag=None,
+    )
+    return ctx, spec, ids, wn
+
+
+def _make_panel(ctx):
+    """Build the real _ClusteringPanel over stubbed deps (no embedding cache, no-op selection paint).
+    The default sub-tab (clustering index 0 = PCA) builds on construction using the real sklearn PCA."""
+    return _ClusteringPanel(
+        ctx,
+        _cache_load_embedding=lambda *a, **k: None,
+        _cache_save_embedding=lambda *a, **k: None,
+        _cluster_palette=[(31, 119, 180), (255, 127, 14), (44, 160, 44)],
+        _embed_precompute={"status": {}, "in_flight": False},
+        _embed_refresh={},
+        _embedding_fit=lambda method, spec: None,
+        _embedding_params_str=lambda method, n: f"{method}-{n}",
+        _label_css={"color": "k"},
+        _results_tab_state={"clustering": 0},
+        _tick_font=QFont(),
+        _color_for_cid=lambda cid, ctx=None: (128, 128, 128, 200),
+        _silhouette_indicator_html=lambda s: "",
+        _apply_selection_to_scatter=lambda entry, ctx=None: None,
+    )
+
+
+def test_show_cell_spectrum_sets_curve_for_clicked_cell(_app):
+    ctx, spec, ids, wn = _toy_ctx()
+    panel = _make_panel(ctx)
+    panel._show_cell_spectrum(20)                 # id 20 → row 1
+    xs, ys = panel._spec_curve.getData()
+    assert np.array_equal(np.asarray(xs), np.asarray(wn))
+    assert np.array_equal(np.asarray(ys), spec[1])
+    # A DISTINCT id must move the curve to that cell's row (guards a wrong-binding no-op).
+    panel._show_cell_spectrum(30)                 # id 30 → row 2
+    _, ys2 = panel._spec_curve.getData()
+    assert np.array_equal(np.asarray(ys2), spec[2])
+
+
+def test_show_cell_spectrum_none_clears(_app):
+    ctx, spec, ids, wn = _toy_ctx()
+    panel = _make_panel(ctx)
+    panel._show_cell_spectrum(10)
+    panel._show_cell_spectrum(None)
+    xs, ys = panel._spec_curve.getData()
+    assert xs is None or len(np.asarray(xs)) == 0
+    assert ys is None or len(np.asarray(ys)) == 0
+
+
+def test_show_cell_spectrum_unknown_id_clears(_app):
+    ctx, spec, ids, wn = _toy_ctx()
+    panel = _make_panel(ctx)
+    panel._show_cell_spectrum(20)
+    panel._show_cell_spectrum(9999)               # no such cell → clear, don't crash
+    xs, _ = panel._spec_curve.getData()
+    assert xs is None or len(np.asarray(xs)) == 0
+
+
+def test_panel_registers_print_diag_hook(_app):
+    ctx, *_ = _toy_ctx()
+    assert ctx.print_diag is None                 # ResultsWindow hard-sets None
+    panel = _make_panel(ctx)
+    assert ctx.print_diag == panel._show_cell_spectrum
+
+
+def test_dot_click_routes_through_live_hook(_app):
+    """A single-cell embedding dot-click must reach _show_cell_spectrum via the LIVE ctx.print_diag
+    (registered AFTER the scatter was built) — the old build-time capture read None and never fired."""
+    ctx, spec, ids, wn = _toy_ctx()
+    panel = _make_panel(ctx)
+    assert ctx.scatters, "the PCA scatter registered itself on ctx.scatters"
+    entry = ctx.scatters[-1]
+    dots = entry["dots"]
+    fake_point = types.SimpleNamespace(data=lambda: 20)   # id 20 → row 1
+    # sigClicked is (plotItem, points, event); the slot binds only the first two.
+    dots.sigClicked.emit(dots, [fake_point], None)
+    _, ys = panel._spec_curve.getData()
+    assert np.array_equal(np.asarray(ys), spec[1])
+    assert 20 in ctx.selected                              # existing toggle behavior preserved
 
 
 def test_set_writes_into_app_state_so_save_sees_it():

@@ -479,7 +479,6 @@ class _ClusteringPanel:
         colors     = ctx.selected_colors
         do_refresh = ctx.refresh
         reg        = ctx.scatters
-        diag       = getattr(ctx, "print_diag", None)
         # Build base spots (position + base color). Pen + size get added
         # in _apply_selection_to_scatter based on current selection.
         base_spots = []
@@ -544,11 +543,16 @@ class _ClusteringPanel:
                           f"added {len(cluster_cids)} cells "
                           f"(outline RGB={tuple(int(c*255) for c in cluster_rgba_01[:3])})")
             else:
+                # Read the per-cell spectrum hook LIVE, not the value captured at build time:
+                # ResultsWindow hard-sets ctx.print_diag=None, and _ClusteringPanel registers
+                # _show_cell_spectrum onto the SAME ctx only AFTER this scatter is built. A
+                # build-time capture would freeze the None and the spectrum would never show.
+                _diag = getattr(ctx, "print_diag", None)
                 for p in points:
                     cid = int(p.data())
                     _logger.debug(f"[clustering-click] cell {cid}")
-                    if diag is not None:
-                        diag(cid)
+                    if _diag is not None:
+                        _diag(cid)
                     if cid in sel:
                         sel.discard(cid)
                     else:
@@ -637,6 +641,71 @@ class _ClusteringPanel:
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         return lbl
 
+    def _build_spectrum_viewer(self):
+        """Shared "Selected cell spectrum" viewer, placed ONCE below the PCA/UMAP/t-SNE sub-tabs so
+        it is common to all three. Clicking a dot in any embedding scatter OR a cell in the Results
+        BF overview fills its curve (both paths route through the ctx.print_diag hook that _build
+        registers to _show_cell_spectrum). Styling mirrors the other Analysis-tab plots
+        (_analysis_plot_polish + _label_css) and the Explore tab's spectrum panel."""
+        _label_css = self._label_css
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(8, 0, 8, 4)
+        layout.setSpacing(2)
+        lbl = QLabel("Selected cell spectrum")
+        lbl.setStyleSheet("color: #333; padding: 2px; font-weight: bold;")
+        layout.addWidget(lbl)
+        plot = pg.PlotWidget()
+        plot.setMinimumHeight(140)
+        plot.setMaximumHeight(180)
+        plot.setLabel("bottom", "Raman shift (cm⁻¹)", **_label_css)
+        plot.setLabel("left",   "Intensity (a.u.)", **_label_css)
+        plot.getPlotItem().layout.setContentsMargins(10, 5, 15, 5)
+        self._analysis_plot_polish(plot)
+        plot.showGrid(x=True, y=True, alpha=0.3)
+        # Static read-out: no pan/zoom, no right-click menu (matches the Explore spectrum panel).
+        plot.getViewBox().setMouseEnabled(x=False, y=False)
+        plot.getViewBox().setMenuEnabled(False)
+        self._spec_plot = plot
+        self._spec_curve = plot.plot([], [], pen=pg.mkPen((30, 30, 30), width=2))
+        layout.addWidget(plot)
+        return container
+
+    def _show_cell_spectrum(self, cid):
+        """Fill the shared spectrum viewer with the Raman spectrum of cell ``cid`` (None clears it).
+        Row is resolved by matching ``int(ids[i]) == int(cid)`` against ctx.get_data()/ctx.ids —
+        the same row↔id↔spectrum alignment the embedding scatters use. Fully guarded: a bare/None
+        ctx, missing spectra/wavenumbers, or an unknown id all just clear the curve rather than
+        crash (this is called from click handlers, so it must never raise)."""
+        curve = getattr(self, "_spec_curve", None)
+        if curve is None:
+            return
+        try:
+            if cid is None:
+                curve.setData([], [])
+                return
+            ctx = self.ctx
+            if ctx is None:
+                curve.setData([], [])
+                return
+            spectra, ids = ctx.get_data()
+            wn = getattr(ctx, "wavenumbers", None)
+            if spectra is None or ids is None or wn is None:
+                curve.setData([], [])
+                return
+            target = int(cid)
+            row = next((i for i, c in enumerate(ids) if int(c) == target), None)
+            if row is None or row >= len(spectra):
+                curve.setData([], [])
+                return
+            curve.setData(np.asarray(wn), np.asarray(spectra[row]))
+        except Exception:
+            _logger.debug("show cell spectrum failed", exc_info=True)
+            try:
+                curve.setData([], [])
+            except Exception:
+                pass
+
     def _build(self):
         _build_pca = self._build_pca
         _build_tsne = self._build_tsne
@@ -722,7 +791,27 @@ class _ClusteringPanel:
         _want = _want if 0 <= _want < inner_tabs.count() else 0
         inner_tabs.setCurrentIndex(_want)  # fires _on_inner_changed when _want != 0
         _maybe_build(_want)                # ensure the shown tab is built (covers 0)
-        self.root = inner_tabs
+
+        # Assemble the panel root: the sub-tab QTabWidget on top, and ONE shared "Selected cell
+        # spectrum" viewer beneath it (common to PCA/UMAP/t-SNE). Clicking a dot in any embedding
+        # scatter OR a cell in the Results BF overview fills this viewer.
+        root = QWidget()
+        root_lay = QVBoxLayout(root)
+        root_lay.setContentsMargins(0, 0, 0, 0)
+        root_lay.setSpacing(4)
+        root_lay.addWidget(inner_tabs, 1)
+        root_lay.addWidget(self._build_spectrum_viewer())
+        self.root = root
+
+        # Register the per-cell spectrum hook onto the shared ctx so BOTH click sources reach it:
+        # the embedding dot-clicks read ctx.print_diag LIVE in _on_dot_clicked, and the Results BF
+        # overview click (results_window._on_bf_click) calls ctx.print_diag on the SAME object.
+        # ctx is a mutable SimpleNamespace supplied by Results; guarded for a bare/None ctx.
+        if ctx is not None:
+            try:
+                ctx.print_diag = self._show_cell_spectrum
+            except Exception:
+                _logger.debug("could not register print_diag hook on ctx", exc_info=True)
 
 
 def build_clustering_widget(ctx=None, *, _cache_load_embedding, _cache_save_embedding, _cluster_palette, _embed_precompute, _embed_refresh, _embedding_fit, _embedding_params_str, _label_css, _results_tab_state, _tick_font, _color_for_cid, _silhouette_indicator_html, _apply_selection_to_scatter):

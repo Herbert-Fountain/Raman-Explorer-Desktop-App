@@ -346,6 +346,9 @@ class ResultsWindow:
         p = self._bf_plot.getViewBox().mapSceneToView(ev.scenePos())
         x = int(round(p.x())); y = int(round(p.y()))
         Hh, Ww = labels.shape[0], labels.shape[1]
+        # Cell id whose spectrum to show (None → clear): a newly-selected cell, else clear on a
+        # deselect or an empty-space click. Fed to the clustering panel's shared spectrum viewer.
+        show_cid = None
         if 0 <= y < Hh and 0 <= x < Ww:
             cid = int(labels[y, x])
             if cid > 0 and cid in {int(c) for c in art["ids"]}:
@@ -353,8 +356,22 @@ class ResultsWindow:
                     self._sel.discard(cid)
                 else:
                     self._sel.add(cid)
+                    show_cid = cid            # newly selected → show its spectrum
                 self._refresh()
+        self._show_selected_spectrum(show_cid)
         ev.accept()
+
+    def _show_selected_spectrum(self, cid):
+        """Forward a cell id (or None to clear) to the clustering panel's shared "Selected cell
+        spectrum" viewer via the ctx.print_diag hook the panel registers after it builds. The panel
+        writes that hook onto this same ctx object, so clicking a cell on the BF overview shows the
+        SAME spectrum an embedding dot-click would. No-op until the panel has registered its hook."""
+        diag = getattr(self._ctx, "print_diag", None) if self._ctx is not None else None
+        if diag is not None:
+            try:
+                diag(cid)
+            except Exception:
+                pass
 
     def rehydrate(self, token):
         """E16 seam: restore persisted Results state from a typed slice. Stub for now — the Results

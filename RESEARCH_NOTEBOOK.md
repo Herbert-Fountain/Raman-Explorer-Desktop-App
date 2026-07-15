@@ -13,6 +13,52 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Selected-cell spectrum viewer in the Results/clustering tab
+
+**Motivation.** When exploring the PCA/UMAP/t-SNE embeddings in the Results tab, a dot is just a
+point — there was no way to see the actual Raman spectrum behind a cell without leaving for the
+separate Explore tab. Worse, the wiring for this already existed but was dead: the clustering panel's
+dot-click handler captured a `print_diag` hook at build time, but the Results context hard-set that
+hook to `None`, so `if diag is not None: diag(cid)` could never fire. This closes that loop so a
+click anywhere the cell lives — an embedding dot OR the bright-field overview — shows its spectrum in
+place.
+
+**What.**
+- Added one **shared** "Selected cell spectrum" pyqtgraph viewer to `_ClusteringPanel`
+  (`src/raman/analysis/clustering_panel.py`), placed once beneath the PCA/UMAP/t-SNE sub-tab
+  `QTabWidget` in the panel's root layout, so it is common to all three embeddings (the panel root is
+  now a `QWidget` wrapping `[tabs, spectrum viewer]` instead of the bare `QTabWidget`).
+- `_show_cell_spectrum(cid)` resolves the row by matching `int(ids[i]) == int(cid)` against
+  `ctx.get_data()` / `ctx.wavenumbers` and sets the curve; `cid=None`, an unknown id, or missing
+  data all just clear the curve. It is fully guarded (never raises) because it runs from click
+  handlers.
+- Registered the hook onto the shared context after build (`ctx.print_diag = self._show_cell_spectrum`)
+  and changed the dot-click handler to read `ctx.print_diag` **live** at click time rather than the
+  value captured at build — the registration necessarily happens after the scatter is built, so a
+  build-time capture would always be the stale `None`.
+- Wired the second click path in `src/raman/analysis/results_window.py::_on_bf_click`: a newly
+  selected cell forwards its id to the same hook; a deselect or an empty-space click forwards `None`
+  to clear. Both paths converge because the clustering panel and `ResultsWindow` share the *same* ctx
+  object by reference.
+
+**Methodological decisions.** This is a **display-only** feature — it changes nothing quantitative.
+The spectrum shown is exactly the stored per-cell spectrum that the rest of the analysis consumes:
+`ctx.get_data()` serves `art["spectra"]` widened to float64 (the store-float32 / compute-float64
+convention), indexed by the same row↔id↔spectrum alignment the embedding scatters and Group Stats
+already use. No preprocessing, averaging, or re-scaling is applied at display time; the y-axis is
+labelled "Intensity (a.u.)" to avoid implying a specific normalization. The existing cluster-select
+toggle, selection highlighting, and the perplexity-animation panel's `_perp_active` scatter ownership
+are untouched.
+
+**Verification.** TDD in `src/raman/analysis/test_clustering_panel.py` (new Qt fixtures): the viewer
+maps a clicked id to the correct spectrum row (probed with two *distinct* ids so an equal-value/
+wrong-binding no-op can't pass), `None`/unknown-id clear it, the panel registers `ctx.print_diag`
+after build, and an emitted embedding dot-click routes through the live hook and fills the curve. The
+last test was **mutation-checked** (suppressing the hook call turns it RED), proving it guards the
+exact dead-hook bug. Full fast suite green: 1199 passed, 41 skipped.
+
+---
+
 ## 2026-07-15 — Perplexity-sweep animation for t-SNE (sweep + per-cell coloring + looping GIF export)
 
 **Motivation.** t-SNE's perplexity is a nuisance knob: a single fixed value can invent or dissolve
