@@ -53,11 +53,14 @@ def colorbar_meta(settings, scalars):
     draw a matching scale bar / legend. Returns a dict (kind + metadata) or None (nothing finite)."""
     mode = settings["coloring_mode"]
     if mode == "band":
-        label = f"Raman band {settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹"
+        # the COLOR encodes mean Raman intensity (a.u.); the cm⁻¹ range is the band WINDOW, not the
+        # scale's unit — put the unit on line 1 and the window on line 2 so the scale bar is honest.
+        label = (f"Mean Raman intensity (a.u.)\n"
+                 f"{settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹")
     elif mode == "area":
-        label = scalars.get("area_label") or "Cell area"
+        label = scalars.get("area_label") or "Cell area"     # e.g. "Cell Area (µm²)" / "(px²)"
     else:
-        label = "Fluorescence"
+        label = "Fluorescence intensity (a.u.)"
     if settings.get("color_sub") == "threshold":     # threshold legend applies to ANY variable
         return {"kind": "threshold",
                 "pos_color": (np.asarray(settings["pos_color"], float) / 255.0).tolist(),
@@ -495,8 +498,28 @@ class PerplexityAnimationPanel:
             "spectra": spec,
             "wn": np.asarray(wn, float) if wn is not None else None,
             "area": getattr(self.ctx, "area", None),
+            "area_label": self._area_label(),
             "fl": self._resolve_fl(settings),
         }
+
+    def _area_label(self):
+        """The area colorbar label WITH its unit. Prefer the authoritative `ctx.area_label`
+        (produced by analysis_ingest); else reconstruct it from the pixel calibration exactly as
+        analysis_ingest does (µm² when `um_per_px` is set, else px²); else fall back to a unit-less
+        'Cell area' rather than fabricate a unit we can't verify."""
+        lbl = getattr(self.ctx, "area_label", None)
+        if lbl:
+            return str(lbl)
+        st = getattr(self.ctx, "app_state", None)
+        try:
+            umpp = st.get("um_per_px") if st is not None else None
+        except Exception:
+            umpp = None
+        if umpp:
+            return "Cell Area (µm²)"
+        if st is not None:
+            return "Cell Area (px²)"     # app_state present but uncalibrated -> genuinely px²
+        return "Cell area"               # no context to tell -> no fabricated unit
 
     def _on_generate(self):
         spec, _ids = self.ctx.get_data()
@@ -857,20 +880,62 @@ class PerplexityAnimationPanel:
         self._refresh_gallery()
 
     def _build_gif_movie_dialog(self, data, title):
-        """Build a modal dialog that plays `data` (GIF bytes) via QMovie. The QMovie AND its QBuffer
-        device are BOTH parented to the dialog, so they are destroyed together with it (Qt keeps
-        their Python wrappers alive via that ownership). The movie must never outlive its device: an
-        unparented movie kept alive past the dialog would, on close, have a freed device and a still-
-        running timer — the next tick reads freed memory and crashes the app. Returns (dlg, movie)."""
-        from qtpy.QtCore import QBuffer, QByteArray
+        """Build a FREELY-RESIZABLE modal dialog that plays `data` (GIF bytes) via QMovie and scales
+        the movie to fit the window, preserving aspect ratio, on every resize.
+
+        Two things matter here:
+        - Lifetime: the QMovie AND its QBuffer device are BOTH parented to the dialog, so they are
+          destroyed together with it (Qt keeps their Python wrappers alive via that ownership). The
+          movie must never outlive its device — an orphaned movie with a still-running timer reads
+          the freed device on close and crashes the app.
+        - Resizability: showing the movie at its native (export-DPI) size forces a huge, un-shrinkable
+          window. A fit-to-window QLabel (rescales the movie on resize) + a small minimum makes the
+          dialog freely resizable; the initial size is capped to ~70% of the screen. Returns (dlg, mv)."""
+        from qtpy.QtCore import QBuffer, QByteArray, QSize, Qt
         from qtpy.QtGui import QMovie
-        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel
+        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel, QApplication
+
+        class _FitMovieLabel(QLabel):
+            """A QLabel that rescales its QMovie to fit its own size (aspect-preserving) on resize."""
+            def __init__(self, parent=None):
+                super().__init__(parent)
+                self._native = None
+                self.setAlignment(Qt.AlignCenter)
+                self.setMinimumSize(160, 120)          # small floor -> the dialog can shrink freely
+            def set_native(self, size):
+                self._native = size
+            def _refit(self):
+                mv = self.movie()
+                if mv is not None and self._native is not None and self._native.isValid() \
+                        and self._native.width() > 0 and self._native.height() > 0:
+                    mv.setScaledSize(self._native.scaled(self.size(), Qt.KeepAspectRatio))
+            def resizeEvent(self, ev):
+                super().resizeEvent(ev)
+                self._refit()
+
         dlg = QDialog(self.root); dlg.setWindowTitle(title)
-        lay = QVBoxLayout(dlg); label = QLabel(); lay.addWidget(label)
+        dlg.setSizeGripEnabled(True)
+        lay = QVBoxLayout(dlg); lay.setContentsMargins(0, 0, 0, 0)
+        label = _FitMovieLabel(); lay.addWidget(label)
         buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
-        mv = QMovie(dlg); mv.setDevice(buf); label.setMovie(mv)
+        mv = QMovie(dlg); mv.setCacheMode(QMovie.CacheAll); mv.setDevice(buf); label.setMovie(mv)
+        # Native frame size straight from the GIF logical-screen header (bytes 6-9, little-endian) —
+        # reliable without decoding a frame (QMovie yields no pixmap until it is shown/started).
+        native = QSize(0, 0)
+        if len(data) >= 10 and bytes(data[:3]) == b"GIF":
+            native = QSize(data[6] | (data[7] << 8), data[8] | (data[9] << 8))
+        label.set_native(native)
+        # initial window size: the native frame capped to ~70% of the available screen (aspect kept)
+        init_w, init_h = 720, 560
+        if native.isValid() and native.width() > 0:
+            try:
+                avail = QApplication.primaryScreen().availableGeometry()
+                fit = native.scaled(int(avail.width() * 0.7), int(avail.height() * 0.7), Qt.KeepAspectRatio)
+                init_w, init_h = fit.width(), fit.height()
+            except Exception:
+                _logger.debug("gif viewer initial-size fit failed", exc_info=True)
         dlg.finished.connect(mv.stop)          # stop the movie's timer before the device is torn down
-        dlg.resize(560, 480)
+        dlg.resize(int(init_w), int(init_h))
         return dlg, mv
 
     def _show_gif_dialog(self, data, title):

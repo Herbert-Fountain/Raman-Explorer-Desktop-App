@@ -72,6 +72,17 @@ movie's timer kept running and read freed memory (segfault). Fix: parent both th
 near-duplicate viewers (`_view_gif`/`_view_foreign`) into one `_show_gif_dialog` helper. Guarded by a
 regression test that asserts the movie is parented to the dialog (mutation-tested).
 
+**Follow-up (same day): colorbar units + resizable viewer.** The exported/animated scale bar labelled
+the color scale with the band's spectral position (e.g. "Raman band 1400–1510 cm⁻¹") even though the
+color values are an *intensity*. Corrected the labels so the scale bar states its own unit, matching
+the app's existing conventions: band → "Mean Raman intensity (a.u.)" with the "1400–1510 cm⁻¹" window
+on a second line; fluorescence → "Fluorescence intensity (a.u.)"; cell area → the calibrated
+`area_label` ("Cell Area (µm²)", or "(px²)" when uncalibrated — reconstructed from `um_per_px` exactly
+as `analysis_ingest` does, so no unit is fabricated). Also made the saved-GIF viewer window freely
+resizable: it previously showed the movie at native export-DPI size, forcing a huge un-shrinkable
+window; now a fit-to-window label rescales the movie (aspect-preserving) on resize, with the initial
+size capped to ~70% of the screen.
+
 ---
 
 ## 2026-07-15 — Perplexity animation: draw colored cells of interest ON TOP of neutral-grey cells

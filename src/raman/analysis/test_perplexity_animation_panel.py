@@ -59,10 +59,31 @@ def test_colorbar_meta_threshold_and_band():
     spec = _spec(); wn = np.linspace(400, 3100, 6)
     s = ta.default_settings(); s.update(coloring_mode="fl", color_sub="threshold", threshold_mode="both")
     cb = pap.colorbar_meta(s, {"fl": np.arange(spec.shape[0], dtype=float), "spectra": spec, "wn": wn})
-    assert cb["kind"] == "threshold" and cb["label"] == "Fluorescence"
+    assert cb["kind"] == "threshold" and cb["label"] == "Fluorescence intensity (a.u.)"
     s2 = ta.default_settings(); s2.update(coloring_mode="band", band_lo=2850, band_hi=2960)
     cb2 = pap.colorbar_meta(s2, {"spectra": spec, "wn": wn})
     assert cb2["kind"] == "continuous" and "2850" in cb2["label"] and "cm" in cb2["label"]
+
+
+def test_colorbar_labels_carry_units():
+    # The scale bar must state the UNIT of the color values (intensity a.u. / area µm²), not just the
+    # band's spectral window. cm⁻¹ describes the band, NOT the colorbar's quantity.
+    spec = _spec(); wn = np.linspace(400, 3100, 6)
+    n = spec.shape[0]
+    # band: color = mean Raman intensity in a.u.; the cm⁻¹ range is the window (both present)
+    sb = ta.default_settings(); sb.update(coloring_mode="band", color_sub="continuous",
+                                          band_lo=1400, band_hi=1510)
+    cbb = pap.colorbar_meta(sb, {"spectra": spec, "wn": wn})
+    assert "a.u." in cbb["label"] and "1400" in cbb["label"] and "cm" in cbb["label"]
+    # fl: intensity a.u.
+    sf = ta.default_settings(); sf.update(coloring_mode="fl", color_sub="continuous")
+    cbf = pap.colorbar_meta(sf, {"fl": np.arange(n, dtype=float), "spectra": spec, "wn": wn})
+    assert "a.u." in cbf["label"]
+    # area: uses the calibrated area_label (unit included) when the scalars carry it
+    sa = ta.default_settings(); sa.update(coloring_mode="area", color_sub="continuous")
+    cba = pap.colorbar_meta(sa, {"area": np.arange(n, dtype=float), "spectra": spec, "wn": wn,
+                                 "area_label": "Cell Area (µm²)"})
+    assert "µm²" in cba["label"]
 
 
 def test_threshold_colors_generalize_to_area_and_band():
@@ -365,5 +386,19 @@ def test_gif_viewer_movie_is_parented_to_dialog(_app):
     try:
         assert mv.parent() is dlg                                  # movie dies WITH the dialog
         assert mv.device() is not None and mv.device().parent() is dlg   # so does its QBuffer device
+        # RESIZABLE: the central fit-label has a small explicit minimum (a plain native-size label
+        # would force a huge, un-shrinkable window), and the dialog is not fixed-size. Resizing the
+        # label rescales the movie to fit within the new bounds (aspect-preserving).
+        from qtpy.QtWidgets import QLabel
+        central = dlg.findChild(QLabel)
+        assert central is not None
+        assert (central.minimumWidth(), central.minimumHeight()) == (160, 120)
+        assert dlg.maximumWidth() >= 10000 and dlg.maximumHeight() >= 10000    # not fixed-size
+        # fit-to-window: on resize the label rescales the movie to fit its bounds, aspect preserved.
+        # (In the live shown dialog, resizeEvent calls this; a hidden widget gets no resize event, so
+        # drive the fit directly here.)
+        central.resize(300, 220); central._refit()
+        ss = mv.scaledSize()
+        assert 0 < ss.width() <= 300 and 0 < ss.height() <= 220    # movie scaled to fit the window
     finally:
         dlg.deleteLater()
