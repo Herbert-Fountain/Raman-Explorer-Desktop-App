@@ -730,11 +730,16 @@ class PerplexityAnimationPanel:
         if self._frames is None:
             return
         from qtpy.QtWidgets import QFileDialog
+        settings = self._current_settings()
+        import os as _os
+        from raman.core.tsne_animation import suggested_gif_name as _suggest
+        _default_dir = _os.path.expanduser("~")
+        from raman.analysis import sweep_gif as _sg0
+        _default = _sg0.unique_gif_path(_default_dir, _suggest(settings)[:-4])
         path, _sel = QFileDialog.getSaveFileName(
-            self.root, "Export animation GIF", "perplexity_sweep.gif", "GIF image (*.gif)")
+            self.root, "Export animation GIF", _default, "GIF image (*.gif)")
         if not path:
             return
-        settings = self._current_settings()
         show_label = bool(settings["show_label"])
         show_axes = bool(settings["show_axes"])
         show_grid = bool(settings["show_grid"])
