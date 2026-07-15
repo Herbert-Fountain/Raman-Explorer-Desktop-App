@@ -602,6 +602,18 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             bundle["scan_path"] = _tmps.name
         # Exclusions audit trail → restore to the working path so it
         # continues (and stays complete) for this session.
+        # Clear any carryover FIRST: the working log is a single per-process file
+        # shared by every session opened in this process, so absence of a bundled
+        # log must read as absence — otherwise a previously-open session's rows
+        # persist and get baked into THIS session's zip on the next save (mirrors
+        # the band_results / tsne_gif_store carryover-clears in targeting_session).
+        try:
+            import os as _osx
+            _elp0 = _exclusions_log_path()
+            if _osx.path.exists(_elp0):
+                _osx.remove(_elp0)
+        except Exception as _elc:
+            _log.warning("exclusions log carryover-clear skipped: %s", _elc)
         if "exclusions_log.csv" in names:
             try:
                 with open(_exclusions_log_path(), "wb") as _elf:

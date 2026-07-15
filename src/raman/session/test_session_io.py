@@ -224,6 +224,68 @@ def test_read_session_without_labels_is_fine(tmp_path):
     assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"
 
 
+def test_load_without_exclusions_log_clears_prior_session_carryover(tmp_path):
+    """Regression: the exclusions audit log is a single PER-PROCESS working file, so
+    loading session A (with exclusions) then session B (without one) must CLEAR A's
+    rows from the working file — otherwise saving B bakes A's audit trail into B's zip.
+    Mirrors the band_results / tsne_gif_store carryover-clears: the load path must clear
+    the working log BEFORE its conditional restore."""
+    import csv
+    from raman.core import exclusion_log as _elog
+
+    # One shared working path == the per-process temp file in production.
+    work = tmp_path / "excl.csv"
+    helpers = dict(
+        read_bf_arrays=lambda p: {"bf_img": np.zeros((2, 3))},
+        read_fl_arrays=lambda *a, **k: None,
+        exclusions_log_path=lambda: str(work),
+        results_embcache_path=lambda: tmp_path / "emb.npz",
+    )
+
+    # Session A: a zip bundling an exclusions log with a distinctive row (cell 999).
+    a_buf = io.StringIO()
+    csv.writer(a_buf).writerows([
+        _elog.HEADER,
+        ["2026-01-01T00:00:00", "999", "1.0", "2.0", "50",
+         "exclude", "manual", "false", "tester"],
+    ])
+    zip_a = tmp_path / "A.zip"
+    with zipfile.ZipFile(zip_a, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("exclusions_log.csv", a_buf.getvalue())
+
+    # Session B: NO exclusions log bundled.
+    zip_b = tmp_path / "B.zip"
+    _minimal_session_zip(zip_b, labels=np.array([[0, 1], [1, 0]], dtype=np.int32))
+
+    # Load A → working log holds A's rows; load B → must clear the carryover.
+    session_io.read_session(str(zip_a), **helpers)
+    assert "999" in work.read_text()                       # precondition: A's row is present
+    session_io.read_session(str(zip_b), **helpers)
+
+    # Root cause: loading B (no bundled log) must not leave A's rows in the working file.
+    residual = work.read_text() if work.exists() else ""
+    assert "999" not in residual, "prior session's exclusion rows carried over"
+
+    # End-to-end guarantee: saving B must not bundle A's exclusion rows.
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"FAKE-BF-IMAGE-BYTES")
+    out_b = tmp_path / "B_saved.zip"
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3,
+                     "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}},
+        "bf_path": str(bf), "bf_stored": "bf.png",
+        "labels": np.array([[0, 1], [1, 0]], dtype=np.int32),
+        "zip_path": str(out_b),
+        "exclusions_log_path": str(work),
+    })
+    with zipfile.ZipFile(out_b) as z:
+        bundled = (z.read("exclusions_log.csv").decode()
+                   if "exclusions_log.csv" in z.namelist() else "")
+    assert "999" not in bundled, "prior session's exclusion rows leaked into B's saved zip"
+
+
 def test_read_session_parses_tsne_animation_block(tmp_path):
     import zipfile, json
     zp = tmp_path / "s.zip"

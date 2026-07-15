@@ -118,6 +118,37 @@ the live t-SNE tab headlessly" gap for this and future sessions.
 
 ---
 
+## 2026-07-15 — Fix: exclusions audit log carried over between sessions in one app run
+
+**Motivation.** The per-cell exclusion audit trail (`exclusions_log.csv`, bundled in each session and
+cited in methods to record who removed which cell, when, and whether it had already been measured)
+could be contaminated across samples. The working log is a single **per-process** temp file shared by
+every session opened in one app run; on load, `session_io` restored it into that file *only when the
+loaded session bundled one*. Loading a session that had no exclusions log therefore left the
+**previously-open** session's rows in place, and the next save baked those foreign rows into the new
+session's zip — silently attributing one sample's exclusions to another.
+
+**What.** In `session_io._read_session_impl`, the working exclusions-log file is now cleared
+(unlinked) **before** the conditional restore, so absence of a bundled log reads as absence. This
+mirrors the existing carryover-clears for `band_results` and `tsne_gif_store` in `targeting_session`.
+No other path changed; the append path (`_append_exclusion_log` / `_ensure_exclusion_log`) already
+recreates the file and header from missing, so clearing is safe.
+
+**Methodological decision.** This concerns **data provenance**, not quantitative values: it guarantees
+each saved session's exclusion audit trail contains only that session's own exclude/restore events.
+Sessions saved *before* this fix — in an app run where a prior session that had exclusions was open —
+may contain foreign exclusion rows; these are auditable by `cell_id`s that do not match the session's
+own cells.
+
+**Verified.** New regression test `test_load_without_exclusions_log_clears_prior_session_carryover`
+(`src/raman/session/test_session_io.py`) reproduces the exact scenario — load session A (with an
+exclusion row for cell 999), load session B (no log), save B — and asserts B's working file and saved
+zip carry no cell-999 row. Confirmed **RED** on the pre-fix code (the row carried over) and **GREEN**
+after; the full `session/` package + `exclusion_log` suite (136 tests) and the codebase-metrics gate
+pass.
+
+---
+
 ## 2026-07-15 — Auto-named GIF export + a session-bundled "Saved animations" gallery
 
 **Motivation.** Exported perplexity-sweep GIFs were loose files with a fixed default name
