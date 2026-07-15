@@ -136,3 +136,12 @@ def test_render_colorbar_image_continuous_and_none():
     assert cont is not None and cont.ndim == 3 and cont.shape[2] == 4 and cont.shape[0] > 50
     assert sg.render_colorbar_image({"kind": "threshold", "label": "x"}) is None
     assert sg.render_colorbar_image(None) is None
+
+
+def test_render_frames_title_caption_changes_pixels():
+    # title (top) + caption (bottom) are burned in and the axes inset to make room; same canvas size,
+    # different pixels (and it renders without error).
+    frames = np.zeros((1, 5, 2)); colors = np.tile([1.0, 0.0, 0.0, 1.0], (5, 1))
+    plain = sg.render_frames(frames, colors, dpi=90)[0]
+    titled = sg.render_frames(frames, colors, dpi=90, title="A Title", caption="a caption line")[0]
+    assert plain.shape == titled.shape and not np.array_equal(plain, titled)

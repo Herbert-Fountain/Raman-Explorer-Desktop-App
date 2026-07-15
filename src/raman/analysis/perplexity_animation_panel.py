@@ -73,6 +73,29 @@ def colorbar_meta(settings, scalars):
     return {"kind": "continuous", "cmap": settings["cmap"], "vmin": vmin, "vmax": vmax, "label": label}
 
 
+def figure_texts(settings, n_cells):
+    """Auto (title, caption) for the EXPORTED animation figure. Pure — derived from the settings +
+    the cell count. The caption folds in genuinely useful, non-obvious context: what the continuity
+    mode means (independent = an unbiased per-frame fit) and the standard t-SNE reading caveat."""
+    mode = settings["coloring_mode"]
+    if mode == "band":
+        desc = f"Raman Band Intensity, {settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹"
+    elif mode == "area":
+        desc = "Cell Area"
+    else:
+        desc = "Fluorescence Intensity"
+    title = f"Single-Cell Raman t-SNE — {desc}"
+    perps = f"perplexity {int(settings['perp_start'])}–{int(settings['perp_stop'])}"
+    cont = "independent inits" if settings.get("continuity") == "independent" else "warm-started"
+    if settings.get("color_sub") == "threshold":
+        scale = f"top/bottom {float(settings['threshold_pct']):.0f}%"
+    else:
+        scale = str(settings.get("cmap", ""))
+    caption = (f"n = {int(n_cells)} cells  ·  {perps} ({cont})  ·  {scale}  ·  "
+               "t-SNE preserves local neighborhood structure, not global distances or cluster sizes")
+    return title, caption
+
+
 def zorder_indices(highlight, selected) -> list:
     """Draw order (a permutation of 0..N-1) that layers cells grey < colored < selected, so cells
     of interest are never hidden under the not-of-interest grey. `highlight` is a bool (N,) marking
@@ -783,13 +806,14 @@ class PerplexityAnimationPanel:
         colorbar = self._colorbar
         highlight = self._highlight
         fps, dpi = int(settings["fps"]), int(settings["dpi"])
+        title, caption = figure_texts(settings, int(self._frames.shape[1]))   # auto title + caption
 
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             imgs = _sg.render_frames(frames, colors, dpi=dpi, perplexities=perps,
                                      show_label=show_label, colorbar=colorbar,
                                      show_axes=show_axes, show_grid=show_grid,
-                                     highlight=highlight)
+                                     highlight=highlight, title=title, caption=caption)
             _sg.write_gif(imgs, path, fps=fps)
             return path
 
@@ -818,13 +842,15 @@ class PerplexityAnimationPanel:
         colorbar, highlight = self._colorbar, self._highlight
         dpi, fps = int(s["dpi"]), int(s["fps"])
         show_label, show_axes, show_grid = bool(s["show_label"]), bool(s["show_axes"]), bool(s["show_grid"])
+        title, caption = figure_texts(s, int(self._frames.shape[1]))   # same auto title+caption as export
         entry = {"id": uuid.uuid4().hex, "name": _suggest(s)[:-4], "settings": s}
 
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             return _sg.render_gif_bytes(
                 frames, colors, dpi=dpi, fps=fps, perplexities=perps, show_label=show_label,
-                colorbar=colorbar, show_axes=show_axes, show_grid=show_grid, highlight=highlight)
+                colorbar=colorbar, show_axes=show_axes, show_grid=show_grid, highlight=highlight,
+                title=title, caption=caption)
 
         self.run_task(_work, on_done=lambda res, _e=entry: self._on_saved_to_session(res, _e),
                       busy=(self._btn_save_sess, self._status, "Saving to session…"),

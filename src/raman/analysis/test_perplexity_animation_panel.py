@@ -436,3 +436,24 @@ def test_live_colorbar_renders_into_host_and_hides_for_threshold(_app):
     assert host.isHidden() and host.maximumWidth() == 0
     pm2 = host.pixmap()
     assert pm2 is None or pm2.isNull()
+
+
+def test_figure_texts_band_continuous():
+    from raman.analysis.perplexity_animation_panel import figure_texts
+    s = ta.sanitize({"coloring_mode": "band", "band_lo": 2850, "band_hi": 2960, "perp_start": 2,
+                     "perp_stop": 10, "continuity": "independent", "color_sub": "continuous", "cmap": "magma"})
+    title, caption = figure_texts(s, 300)
+    assert "Raman Band Intensity" in title and "2850" in title and "cm" in title
+    assert "n = 300 cells" in caption and "perplexity 2" in caption and "10" in caption
+    assert "independent" in caption and "local neighborhood" in caption   # the useful non-obvious bits
+
+
+def test_figure_texts_fl_area_and_threshold():
+    from raman.analysis.perplexity_animation_panel import figure_texts
+    tf, _cf = figure_texts(ta.sanitize({"coloring_mode": "fl"}), 10)
+    assert "Fluorescence Intensity" in tf
+    ta2, _ca = figure_texts(ta.sanitize({"coloring_mode": "area"}), 10)
+    assert "Cell Area" in ta2
+    _t, cap = figure_texts(ta.sanitize({"coloring_mode": "band", "color_sub": "threshold",
+                                        "threshold_pct": 15}), 42)
+    assert "top/bottom 15%" in cap and "n = 42 cells" in cap

@@ -27,10 +27,22 @@ white-backgrounded box so they read as a single figure. (6) The colorbar text is
 plot-matching sizes and rendered in the plot's Qt font family, so it is visually consistent with the
 pyqtgraph axis titles (previously only the colorbar was bold).
 
+(7) The EXPORTED animation (and the Save-to-session copy — same deliverable; the live interactive
+view is left clean) now carries an auto-generated **title** and **caption**, from a pure
+`figure_texts(settings, n_cells)`. Title: "Single-Cell Raman t-SNE — <variable, band>". Caption:
+"n = <N> cells · perplexity <a>–<b> (<continuity>) · <cmap/threshold> · t-SNE preserves local
+neighborhood structure, not global distances or cluster sizes" — folding in two genuinely useful,
+non-obvious things: what the continuity mode means (independent = an unbiased per-frame fit) and the
+standard t-SNE interpretation caveat. `render_frames` insets the plot to reserve a top strip
+(title) and a bottom strip (wrapped caption) so nothing overlaps; absent both, the layout is
+unchanged.
+
 **Verification.** Fast suite green; and — using the new `perplexity_live` capture on the real
 `Save_Session_21` — the live view was rendered headlessly and every point confirmed in context: the
 plot and colorbar on one white panel, the Title-Cased inline-unit label centred over an end-labelled
-bar, non-bold matched fonts, and no static perplexity caption during the sweep.
+bar, non-bold matched fonts, and no static perplexity caption during the sweep. The titled/captioned
+export was confirmed by a standalone `render_frames` render (title top-centred, caption wrapped at
+the bottom, plot/colorbar inset with no overlap).
 
 ---
 

@@ -53,11 +53,14 @@ def _draw_scale(fig, cax, colorbar):
 def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                   perplexities=None, show_label: bool = False, colorbar=None,
                   show_axes: bool = False, show_grid: bool = False, highlight=None,
-                  point_size: float = 18.0, size_in: float = 5.0) -> list:
+                  title=None, caption=None, point_size: float = 18.0, size_in: float = 5.0) -> list:
     """Render each frame to an RGBA uint8 array. Fixed axes across all frames; `colors` is a
     fixed (N,4) RGBA. `show_label` burns 'Perplexity = P' top-left; `colorbar` (a dict from the
     panel) draws the matching color scale / threshold legend in a reserved right column so nothing
     clips; `show_axes` shows t-SNE axis labels + ticks; `show_grid` shows grid lines.
+
+    `title` (top, centered) and `caption` (bottom, small, wrapped) are burned in when given — the
+    plot axes are inset to reserve room so nothing overlaps. When None, the layout is unchanged.
 
     `highlight` is an optional boolean (N,) mask: True cells (real coloring value) are drawn in a
     second pass ABOVE the False (neutral grey) cells, so cells of interest are never hidden under
@@ -74,16 +77,21 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
             hi = None            # wrong length or all-one-group -> nothing to reorder; single pass
     # a wider canvas when a scale/legend is shown, so the legend column never crowds the scatter
     w_factor = 1.42 if colorbar else 1.0
+    top_pad = 0.09 if title else 0.0        # reserve a top strip for the title / bottom for the caption
+    bot_pad = 0.10 if caption else 0.0
+    def _inset(rect):
+        x, y, w, h = rect
+        return [x, y + bot_pad, w, max(0.05, h - top_pad - bot_pad)]
     imgs = []
     for k in range(frames.shape[0]):
         fig = plt.figure(figsize=(size_in * w_factor, size_in), dpi=int(dpi))
         if colorbar:
-            ax = fig.add_axes([0.13, 0.09, 0.54, 0.86] if show_axes   # extra left pad for t-SNE 2
-                              else [0.02, 0.02, 0.66, 0.96])
-            cax = (fig.add_axes([0.74, 0.14, 0.028, 0.72]) if colorbar.get("kind") == "continuous"
-                   else fig.add_axes([0.71, 0.06, 0.27, 0.88]))
+            ax = fig.add_axes(_inset([0.13, 0.09, 0.54, 0.86] if show_axes   # extra left pad for t-SNE 2
+                                     else [0.02, 0.02, 0.66, 0.96]))
+            cax = (fig.add_axes(_inset([0.74, 0.14, 0.028, 0.72])) if colorbar.get("kind") == "continuous"
+                   else fig.add_axes(_inset([0.71, 0.06, 0.27, 0.88])))
         else:
-            ax = fig.add_axes([0.14, 0.09, 0.83, 0.88] if show_axes else [0, 0, 1, 1]); cax = None
+            ax = fig.add_axes(_inset([0.14, 0.09, 0.83, 0.88] if show_axes else [0, 0, 1, 1])); cax = None
         ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.set_axisbelow(True)
         if show_grid:                                 # pass line props ONLY when enabling — else
             ax.grid(True, color="0.85", linewidth=0.6)  # matplotlib spuriously turns the grid ON
@@ -110,6 +118,11 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                     color="black", bbox=dict(facecolor="white", alpha=0.7, edgecolor="none"))
         if cax is not None:
             _draw_scale(fig, cax, colorbar)
+        if title:
+            fig.text(0.5, 0.985, str(title), ha="center", va="top", fontsize=13)
+        if caption:
+            fig.text(0.5, 0.012, str(caption), ha="center", va="bottom", fontsize=8,
+                     color="0.35", wrap=True)
         fig.canvas.draw()
         buf = np.asarray(fig.canvas.buffer_rgba()).copy()
         imgs.append(buf)
