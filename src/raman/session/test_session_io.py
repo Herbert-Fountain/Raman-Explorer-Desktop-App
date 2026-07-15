@@ -41,6 +41,46 @@ def _minimal_session_zip(path, labels=None):
             z.writestr("labels.npz", buf.getvalue())
 
 
+def _zip_with_mosaic_cells(path, header, row):
+    import csv as _csv
+    buf = io.StringIO(); _w = _csv.writer(buf); _w.writerow(header); _w.writerow(row)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("mosaic_cells.csv", buf.getvalue())
+
+
+def test_read_session_parses_fl_raw_column(tmp_path):
+    # A new session stores BOTH the corrected `fl` and the preserved raw `fl_raw`.
+    zp = tmp_path / "s.zip"
+    _zip_with_mosaic_cells(
+        zp,
+        ["id", "x_px", "y_px", "area_px", "outline", "excluded", "excl_reason",
+         "fl", "fl_raw", "provenance"],
+        [1, "10.0", "20.0", 50, json.dumps([[0, 0], [4, 0], [4, 4], [0, 4]]),
+         "false", "", json.dumps({"0": 5.0}), json.dumps({"0": 8.0}), "auto"])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    c = bundle["cells"][0]
+    assert c["fl"] == {"0": 5.0}
+    assert c["fl_raw"] == {"0": 8.0}          # the always-preserved raw round-trips
+
+
+def test_read_session_old_cells_without_fl_raw_still_load(tmp_path):
+    # Backward compat: a pre-fl_raw session (no fl_raw column) loads with fl_raw simply absent.
+    zp = tmp_path / "s.zip"
+    _zip_with_mosaic_cells(
+        zp,
+        ["id", "x_px", "y_px", "area_px", "outline", "excluded", "excl_reason",
+         "fl", "provenance"],
+        [1, "10.0", "20.0", 50, json.dumps([[0, 0], [4, 0], [4, 4], [0, 4]]),
+         "false", "", json.dumps({"0": 5.0}), "auto"])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    c = bundle["cells"][0]
+    assert c["fl"] == {"0": 5.0}
+    assert "fl_raw" not in c                   # absent, no crash
+
+
 def test_read_session_decodes_manifest_and_labels(tmp_path):
     labels = np.array([[0, 1, 1], [2, 2, 0]], dtype=np.int32)
     zp = tmp_path / "s.zip"

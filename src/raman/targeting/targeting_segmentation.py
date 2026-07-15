@@ -374,24 +374,29 @@ class SegmentationMixin(_Base):
         try:
             for idx, name in chans:
                 img = stack[idx]
-                readouts = _flc.compute_cell_readouts(cells, img)
-                if flatfield_on:
-                    model = _flc.estimate_flatfield(
-                        img, cell_mask=cmask, method=method)
-                    if model.get("ok"):
-                        readouts = _flc.correct_readouts(
-                            readouts, cells, model, img.shape[:2])
-                        self._log(f"Channel '{name}': flat-field corrected "
-                             "(per image).", color="gray")
-                    else:
-                        self._log(f"Channel '{name}': flat-field skipped — too "
-                             "little background.", color="orange")
+                # Keep BOTH the raw and the (optionally) flat-field-corrected readout, and
+                # record the modification — the raw is never discarded (data traceability).
+                raw, active, prov = _flc.compute_readouts_dual(
+                    cells, img, flatfield_on=flatfield_on, cell_mask=cmask, method=method)
+                if prov["applied"]:
+                    self._log(f"Channel '{name}': flat-field corrected (per image).",
+                              color="gray")
+                elif flatfield_on:
+                    self._log(f"Channel '{name}': flat-field skipped — too little "
+                              "background.", color="orange")
+                cid_key = _flc.cid(idx)
                 for c in cells:
                     # Key per-cell readouts by the STABLE channel id (plane index), not the
                     # mutable name, so a later rename never orphans them. `name` is kept for
-                    # the log lines / flat-field messages only.
-                    c.setdefault("fl", {})[_flc.cid(idx)] = readouts.get(c.get("id"))
-                vals = [v for v in readouts.values() if v == v]  # drop NaN
+                    # the log lines / flat-field messages only. `fl` = the active (corrected
+                    # when applied) value the app uses; `fl_raw` = the always-preserved raw.
+                    cid = c.get("id")
+                    c.setdefault("fl", {})[cid_key] = active.get(cid)
+                    c.setdefault("fl_raw", {})[cid_key] = raw.get(cid)
+                # Per-channel readout provenance, recorded at compute time (more robust than
+                # the display-toggle flag, which can drift from the stored values).
+                self._state["fl"].setdefault("readout_flatfield", {})[cid_key] = prov
+                vals = [v for v in active.values() if v == v]  # drop NaN
                 if vals:
                     self._log(f"Channel '{name}': readout range "
                          f"[{min(vals):.1f}, {max(vals):.1f}] over "

@@ -651,6 +651,15 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                             cell["fl"] = _json_mc2.loads(_flstr)
                         except Exception as _fe:
                             _log.debug("cell %s fl parse skipped: %s", i, _fe)
+                    # fl_raw: the always-preserved uncorrected readout. Absent (None) for
+                    # pre-fl_raw sessions — DictReader returns None for a missing column, so
+                    # older sessions load unchanged.
+                    _flrstr = r.get("fl_raw")
+                    if _flrstr:
+                        try:
+                            cell["fl_raw"] = _json_mc2.loads(_flrstr)
+                        except Exception as _fre:
+                            _log.debug("cell %s fl_raw parse skipped: %s", i, _fre)
                     _prov = (r.get("provenance") or "").strip().lower()
                     cell["provenance"] = (_prov if _prov in
                                           ("auto", "manual") else "auto")
@@ -761,6 +770,8 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             bundle["fl_rot"] = _fl_rot
             bundle["fl_channel_names"] = _flm.get("channel_names") or []
             bundle["fl_orig_name"] = _flm.get("filename")
+            # Per-channel readout flat-field provenance (None for pre-provenance sessions).
+            bundle["fl_readout_flatfield"] = _flm.get("readout_flatfield")
         elif _fl_tmp is not None and "fl_err" in _dec:
             bundle["skipped"].append("FL image")
             _log.warning("FL image read skipped: %s", _dec['fl_err'])

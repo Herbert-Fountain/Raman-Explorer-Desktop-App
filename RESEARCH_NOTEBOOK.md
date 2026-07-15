@@ -13,6 +13,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Preserve raw AND flat-field-corrected per-cell FL; record the correction (data traceability)
+
+**Motivation.** FL is the ML target, and the shipped per-cell readout is flat-field-*corrected* (validated
+above). But `_on_compute_readouts` **overwrote** the raw readout with the corrected value whenever
+flat-field was on — discarding the raw — and the only record of the correction was a *global display
+toggle* (`display.flatfield`) that can drift from the actually-stored values. Per the standing principle
+(never discard raw data; record modifications; keep raw and corrected both traceable), FL readouts now
+keep both.
+
+**What.**
+- New pure `fl_channels.compute_readouts_dual(cells, image, *, flatfield_on, cell_mask, method)` →
+  `(raw, active, provenance)`: `raw` = the uncorrected outline mean (always computed, never discarded);
+  `active` = `raw`, or the flat-field-corrected value when a model fits (the value the app uses —
+  semantics unchanged); `provenance` = `{"applied", "method"}`.
+- `_on_compute_readouts` now stores `c["fl"]` = active **and** `c["fl_raw"]` = raw (always), plus a
+  per-channel `self._state["fl"]["readout_flatfield"][cid]` = provenance, recorded **at compute time**
+  (robust — unlike the display toggle it can't drift from the stored values).
+- **Persistence:** `mosaic_cells.csv` gains an `fl_raw` column; the fluorescence manifest gains
+  `readout_flatfield`. `session_io` parses/restores both, **backward-compatibly** (old sessions lack the
+  column/key → `fl_raw` simply absent, no crash).
+- **Invalidation:** loading a new FL image *or* a new brightfield (a new field of view) now clears
+  `fl_raw` + the provenance alongside `fl`, so a stale raw can never be orphaned (raw belonging to one
+  image, active to another).
+
+**Decision (affects the data).** The ML default stays the *corrected* FL (accurate cross-cell), but the
+raw is now explicitly preserved per cell and the correction recorded — so any analysis can revert to raw
+or re-derive the correction, and the raw/corrected pairing is auditable.
+
+**Verified.** Pure helper (3 unit tests: raw preserved, active == independently-computed corrected,
+provenance) + save/load round-trip + backward-compat (pre-`fl_raw` CSV) + FL-path/BF-path invalidation
+tests (the BF path was **mutation-proven** to go RED without the fix) + full fast suite (1163 passed).
+A 3-lens adversarial review (round-trip / consumer-safety / wiring) caught one real bug — the new-BF
+load path orphaned `fl_raw` + provenance (the twin of the FL-path clear) — now fixed and tested. The
+`save_session` GUI golden was re-blessed for the new column + manifest key (the only two fields that
+drifted).
+
+---
+
 ## 2026-07-15 — Flat-field FL correction validated; the FL brightness gradient is largely a sample-tilt / focal-Z effect
 
 **Motivation.** The per-point FL experiment surfaced that the shipped per-cell FL is

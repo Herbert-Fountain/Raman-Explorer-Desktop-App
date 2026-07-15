@@ -496,3 +496,56 @@ def test_cells_content_token_deterministic_and_channel_sensitive():
     assert fl.cells_content_token(a) == fl.cells_content_token(a)    # deterministic
     assert fl.cells_content_token([{"id": 1, "fl": {"0": 1.0}}]) != fl.cells_content_token(a)
     assert fl.cells_content_token([]).startswith("cells:0:")         # empty ok
+
+
+# ---- compute_readouts_dual: raw + active + flat-field provenance (NEVER discard raw) --------
+def _square_cell(cid, x0, y0, s=6):
+    return {"id": cid, "x": x0 + s / 2.0, "y": y0 + s / 2.0,   # centroid: correct_readouts needs x/y
+            "outline": [[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]]}
+
+
+def _cmask_for(cells, shape):
+    m = np.zeros(shape, bool)
+    for c in cells:
+        o = np.asarray(c["outline"], int)
+        m[o[:, 1].min():o[:, 1].max() + 1, o[:, 0].min():o[:, 0].max() + 1] = True
+    return m
+
+
+def test_readouts_dual_no_flatfield_keeps_raw_as_active():
+    img = np.full((60, 60), 100.0); img[:, 30:] = 200.0
+    cells = [_square_cell(1, 5, 5), _square_cell(2, 40, 40)]
+    raw, active, prov = fl.compute_readouts_dual(cells, img, flatfield_on=False)
+    assert prov["applied"] is False and prov["method"] is None
+    assert active == raw                                    # no modification
+    assert raw[1] == pytest.approx(fl.cell_mean_intensity(cells[0]["outline"], img))
+
+
+def test_readouts_dual_flatfield_preserves_raw_and_corrects_active():
+    # a horizontal ramp, big enough that estimate_flatfield's strided (x4) polynomial grid
+    # has >=50 px/tile -> it fits the ramp as a plane -> a genuinely non-flat correction.
+    img = 100.0 + np.tile(np.arange(800.0), (800, 1))      # dim left, bright right
+    cells = [_square_cell(1, 40, 400), _square_cell(2, 750, 400)]
+    cmask = _cmask_for(cells, img.shape)
+    raw, active, prov = fl.compute_readouts_dual(
+        cells, img, flatfield_on=True, cell_mask=cmask, method="polynomial")
+    assert prov["applied"] is True and prov["method"] == "polynomial"
+    # RAW is the untouched outline mean (never discarded)
+    for c in cells:
+        assert raw[c["id"]] == pytest.approx(fl.cell_mean_intensity(c["outline"], img))
+    # ACTIVE equals the independently-computed corrected readouts
+    model = fl.estimate_flatfield(img, cell_mask=cmask, method="polynomial")
+    expected = fl.correct_readouts(raw, cells, model, img.shape[:2])
+    for cid in raw:
+        assert active[cid] == pytest.approx(expected[cid])
+    assert raw != active                                    # the correction actually did something
+
+
+def test_readouts_dual_flatfield_no_background_falls_back_to_raw():
+    img = np.full((20, 20), 50.0)
+    cells = [_square_cell(1, 2, 2, s=3)]
+    cmask = np.ones((20, 20), bool)                         # no background -> model not ok
+    raw, active, prov = fl.compute_readouts_dual(
+        cells, img, flatfield_on=True, cell_mask=cmask)
+    assert prov["applied"] is False                         # correction could not be applied
+    assert active == raw                                    # raw preserved as the active value

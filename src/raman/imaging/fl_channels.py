@@ -474,3 +474,30 @@ def correct_readouts(readouts, cells, model, shape, floor=0.2):
             out[cid] = v; continue
         out[cid] = float(v) / flatfield_divisor(model, x, y, shape, floor)
     return out
+
+
+def compute_readouts_dual(cells, image, *, flatfield_on, cell_mask=None,
+                          method="local", floor=0.2):
+    """Per-cell FL readout that keeps BOTH the raw and the (optionally) corrected value.
+
+    Returns ``(raw, active, provenance)``:
+      * ``raw`` — ``{cell_id: outline-mean intensity}``, the UNCORRECTED readout, always computed
+        and NEVER discarded.
+      * ``active`` — ``raw``, or the flat-field-corrected readout when ``flatfield_on`` and an
+        illumination model actually fits (``estimate_flatfield(...).ok``); this is the value the
+        app currently uses for gating/display.
+      * ``provenance`` — ``{"applied": bool, "method": str | None}`` recording whether the
+        correction was applied and with which method.
+
+    This is the data-integrity contract: the raw readout is preserved alongside the corrected one,
+    and the modification is recorded, so no raw data is thrown away. When ``flatfield_on`` is False
+    (or no illumination model fits) ``active`` is exactly ``raw`` and ``applied`` is False."""
+    raw = compute_cell_readouts(cells, image)
+    provenance = {"applied": False, "method": None}
+    active = dict(raw)
+    if flatfield_on:
+        model = estimate_flatfield(image, cell_mask=cell_mask, method=method)
+        if model.get("ok"):
+            active = correct_readouts(raw, cells, model, image.shape[:2], floor=floor)
+            provenance = {"applied": True, "method": str(method)}
+    return raw, active, provenance

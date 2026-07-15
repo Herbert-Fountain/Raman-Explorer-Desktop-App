@@ -438,6 +438,10 @@ class DisplayMixin(_Base):
         if clear_readouts:
             for _c in (self._state.get("mosaic_cells") or []):
                 _c.pop("fl", None)        # old readouts are stale for a new FL
+                _c.pop("fl_raw", None)    # ...and their preserved-raw counterparts
+            # The per-channel flat-field provenance describes the OLD readouts; drop it too.
+            if self._state.get("fl") is not None:
+                self._state["fl"].pop("readout_flatfield", None)
             # A genuinely-new FL may map plane indices to different stains, so id-keyed
             # gates from the previous FL are stale — drop them. (Session restore passes
             # clear_readouts=False and keeps its restored gates.) Guards the plane-index
@@ -683,11 +687,13 @@ class DisplayMixin(_Base):
         _fl = self._state.get("fl")
         if _fl is not None:
             _fl["stack"] = None; _fl["path"] = None; _fl["orig_name"] = None
+            _fl.pop("readout_flatfield", None)   # provenance describes the now-stale readouts
         self._fl_item.clear()
         self._tgl_fl.blockSignals(True); self._tgl_fl.setChecked(False)
         self._tgl_fl.setEnabled(False); self._tgl_fl.blockSignals(False)
         for _c in (self._state.get("mosaic_cells") or []):
             _c.pop("fl", None)
+            _c.pop("fl_raw", None)               # invalidate raw + active together (new FOV)
         self._refresh_fl_status()
         self._refresh_readouts_indicator()
 

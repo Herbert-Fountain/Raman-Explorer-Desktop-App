@@ -116,10 +116,13 @@ def _fl_apply_self(state):
 def _seeded_state():
     return {
         "mosaic_cells": [
-            {"id": 1, "fl": {"mean": 111.0}},       # distinct per-cell readouts (must be dropped on new FL)
-            {"id": 2, "fl": {"mean": 222.0}},
+            # distinct per-cell readouts + their preserved raw (both must be dropped on new FL)
+            {"id": 1, "fl": {"mean": 111.0}, "fl_raw": {"mean": 121.0}},
+            {"id": 2, "fl": {"mean": 222.0}, "fl_raw": {"mean": 232.0}},
         ],
-        "fl": {"gates": {"stainA": {"threshold": 0.5}}},   # a carried-over gate (must be dropped on new FL)
+        "fl": {"gates": {"stainA": {"threshold": 0.5}},    # a carried-over gate (dropped on new FL)
+               # per-channel readout provenance describing THESE readouts (dropped on new FL)
+               "readout_flatfield": {"mean": {"applied": True, "method": "local"}}},
     }
 
 
@@ -135,9 +138,44 @@ def test_apply_fl_loaded_new_image_drops_stale_readouts_and_gates(_app):
         _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=True)
     assert all("fl" not in c for c in st["mosaic_cells"]), (
         "new FL must drop every cell's stale readout (clear_readouts=True)")
+    assert all("fl_raw" not in c for c in st["mosaic_cells"]), (
+        "new FL must ALSO drop the preserved raw — else fl_raw is orphaned (raw/active mismatch)")
+    assert "readout_flatfield" not in st["fl"], (
+        "new FL must drop the per-channel provenance describing the now-stale readouts")
     assert st["fl"]["gates"] == {}, (
         "new FL must drop id-keyed gates from the previous image — else an old gate is silently re-applied "
         "to a different stain and the wrong cells get acquired")
+
+
+# --- _apply_bf_loaded: a NEW/different BF is a new FOV, so it must invalidate the FL overlay AND
+# every per-cell readout — including the preserved raw (fl_raw) and the readout provenance — exactly
+# like the FL-new-image path. Otherwise a save in the BF-reload window persists an orphaned fl_raw
+# (raw belonging to a different image, empty active) — the raw/active mismatch fl_raw exists to prevent.
+def _bf_apply_self(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    ns._bc_vals = {}
+    ns._bc_target = MagicMock(return_value="not-bf")   # skip the slider-reset branch
+    ns._lod_detail_region = {}
+    return ns
+
+
+def _bf_res():
+    import numpy as np
+    return {"path": "new_bf.png", "img": np.zeros((4, 4), dtype=float),
+            "ov": np.zeros((4, 4)), "ds": 1, "lo": 0.0, "hi": 1.0, "W": 4, "H": 4}
+
+
+def test_apply_bf_loaded_new_fov_drops_stale_fl_raw_and_provenance(_app):
+    st = _seeded_state()
+    targeting_window.TargetingWindow._apply_bf_loaded(_bf_apply_self(st), _bf_res())
+    assert all("fl" not in c for c in st["mosaic_cells"]), (
+        "a new BF (new FOV) must drop every cell's stale readout")
+    assert all("fl_raw" not in c for c in st["mosaic_cells"]), (
+        "a new BF must ALSO drop the preserved raw — else fl_raw is orphaned (belongs to the old FOV)")
+    assert "readout_flatfield" not in st["fl"], (
+        "a new BF must drop the readout provenance describing the now-stale readouts")
 
 
 def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
@@ -146,6 +184,10 @@ def test_apply_fl_loaded_restore_keeps_readouts_and_gates(_app):
         _fl_apply_self(st), _fl_res(), announce=False, clear_readouts=False)
     assert [c.get("fl") for c in st["mosaic_cells"]] == [{"mean": 111.0}, {"mean": 222.0}], (
         "session restore (clear_readouts=False) must preserve restored per-cell readouts")
+    assert [c.get("fl_raw") for c in st["mosaic_cells"]] == [{"mean": 121.0}, {"mean": 232.0}], (
+        "session restore must preserve the restored per-cell RAW readouts")
+    assert st["fl"].get("readout_flatfield") == {"mean": {"applied": True, "method": "local"}}, (
+        "session restore must preserve its just-restored readout provenance")
     assert st["fl"]["gates"] == {"stainA": {"threshold": 0.5}}, (
         "session restore must preserve its just-restored gates")
 

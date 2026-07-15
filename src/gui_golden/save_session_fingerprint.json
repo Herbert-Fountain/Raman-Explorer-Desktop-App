@@ -135,8 +135,8 @@
       }
     },
     "mosaic_cells_csv": {
-      "len": 4218228,
-      "sha256": "4434db4cbb039965e677850447e0afc8"
+      "len": 4224657,
+      "sha256": "a4e3c2f55bc03a8426ccc073a61872e5"
     },
     "nucleus_cell_status": null,
     "nucleus_manual_mask": null,
@@ -586,6 +586,7 @@
       "channel_names": [
         "Live&Dead"
       ],
+      "readout_flatfield": null,
       "rot": 0,
       "sha256": null,
       "shape": [

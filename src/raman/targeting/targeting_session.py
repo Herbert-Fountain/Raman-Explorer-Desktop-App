@@ -99,6 +99,10 @@ class SessionMixin(_Base):
                 "channel_names": _fl_typed["channel_names"],
                 "shape": (list(_fl_stack.shape)
                           if _fl_stack is not None else None),
+                # Per-channel readout provenance {cid: {"applied", "method"}} — recorded when
+                # readouts were computed, so a loaded session knows exactly which stored `fl`
+                # values are flat-field corrected (independent of the display toggle).
+                "readout_flatfield": (self._state.get("fl") or {}).get("readout_flatfield") or None,
             }
         else:
             _fl_path = None
@@ -217,19 +221,22 @@ class SessionMixin(_Base):
             _mcb = _io.StringIO()
             _wm = _csv_mc.writer(_mcb)
             _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                          "excluded", "excl_reason", "fl", "provenance"])
+                          "excluded", "excl_reason", "fl", "fl_raw", "provenance"])
             for _c in _mc:
                 _ol = _c.get("outline")
                 _ol_s = _json_mc.dumps(
                     [[round(float(px), 2), round(float(py), 2)]
                      for px, py in _ol]) if _ol else ""
                 _fl_s = _json_mc.dumps(_c.get("fl")) if _c.get("fl") else ""
+                # fl_raw: the ALWAYS-preserved uncorrected readout (never discarded, even
+                # when fl above is flat-field corrected). Empty for pre-fl_raw sessions.
+                _flr_s = _json_mc.dumps(_c.get("fl_raw")) if _c.get("fl_raw") else ""
                 _wm.writerow([_c.get("id"), f"{_c['x']:.1f}",
                               f"{_c['y']:.1f}", _c.get("area_px", ""),
                               _ol_s,
                               "true" if _c.get("excluded") else "false",
                               _c.get("excl_reason", ""),
-                              _fl_s,
+                              _fl_s, _flr_s,
                               _c.get("provenance", "auto")])
             mosaic_cells_csv = _mcb.getvalue()
 
@@ -743,6 +750,9 @@ class SessionMixin(_Base):
                 })
                 self._state.setdefault("fl", _app_state.FLState.new_state_dict())
                 self._state["fl"]["rot"] = _fl_r.rot
+                # Restore per-channel readout flat-field provenance (empty for older sessions).
+                self._state["fl"]["readout_flatfield"] = (
+                    bundle.get("fl_readout_flatfield") or {})
                 if self._apply_fl_loaded(bundle["fl"], announce=False,
                                     clear_readouts=False):
                     for _ch, _nm in zip(
