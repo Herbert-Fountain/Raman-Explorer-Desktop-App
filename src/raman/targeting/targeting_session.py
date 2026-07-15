@@ -290,6 +290,7 @@ class SessionMixin(_Base):
                                     else None),
             "scale_bar": self._state.get("scale_bar") or None,
             "tsne_animation": self._state.get("tsne_animation") or None,
+            "tsne_gifs": self._state.get("tsne_gif_store") or None,
             "results_emb_path": results_emb_path,
             "results_snapshot": results_snapshot,
             "results_csv": results_csv,
@@ -653,6 +654,13 @@ class SessionMixin(_Base):
         if bundle.get("tsne_animation") is not None:
             from raman.core import tsne_animation as _tanim
             self._state["tsne_animation"] = _tanim.sanitize(bundle["tsne_animation"])
+        if bundle.get("tsne_gifs_meta"):
+            from raman.session.gif_store import ZipGifStore
+            from raman.session import session_io as _sio_gif
+            self._state["tsne_gif_store"] = ZipGifStore(
+                source_zip=bundle.get("path"),
+                scratch_dir=getattr(_sio_gif, "_scratch_dir", None),
+                meta=bundle["tsne_gifs_meta"])
         if bundle.get("scale_bar") is not None:
             from raman.core import scale_bar as _sb_a
             self._state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])

@@ -270,3 +270,17 @@ def test_read_tsne_gifs_meta_absent_is_empty(tmp_path):
         z.writestr("manifest.json", "{}")
     meta, reader = sio.read_tsne_gifs_meta(str(zp))
     assert meta == []
+
+
+def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
+    from raman.session import gif_store as gs
+    from raman.session import session_io as sio
+    store = gs.ZipGifStore(scratch_dir=str(tmp_path / "sc"))
+    store.put({"id": "g1", "name": "one", "settings": {"fps": 10}}, b"GIF89a-one")
+    zp = tmp_path / "sess.zip"
+    sio.write_gif_members(str(zp), store)
+    meta, _reader = sio.read_tsne_gifs_meta(str(zp))
+    rebuilt = gs.ZipGifStore(source_zip=str(zp), meta=meta)     # no scratch: bytes come from the zip
+    assert rebuilt.get_bytes("g1") == b"GIF89a-one"
+    m, produce, _h = next(iter(rebuilt.entries_for_save()))     # re-save carries it forward
+    assert produce() == b"GIF89a-one"
