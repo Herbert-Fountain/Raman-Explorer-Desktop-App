@@ -237,17 +237,27 @@ def audit(R, na):
 
 
 # ----------------------------------------------------------------- build dataset
-def build_dataset(R, na, subset=None, verbose=True):
+def build_dataset(R, na, subset=None, min_points=1, verbose=True):
     """Join measured cells with a valid FL readout and not excluded; recover per-point
     positions; sample the six FL label schemes + the fixed targets; preprocess spectra
-    once. Returns everything the harness runs need, aligned to a single point/cell order."""
+    once. Returns everything the harness runs need, aligned to a single point/cell order.
+
+    ``min_points`` keeps only cells with >= that many measured points (a robustness knob:
+    with min_points>=5 the analysis excludes single/sparse-point cells entirely, so the
+    result cannot be an artifact of the point-count structure)."""
     t0 = time.perf_counter()
-    # ---- analysis cells: measured AND has FL AND not excluded --------------------
+    # ---- analysis cells: measured AND has FL AND not excluded AND >= min_points --
     measured = set(int(c) for c in np.unique(R["pt_cid"]))
+    _uc, _cc = np.unique(R["pt_cid"], return_counts=True)
+    pt_count = {int(c): int(n) for c, n in zip(_uc, _cc)}   # measured points per cell
     # whole-cell-mean over the LABEL mask requires the cell to have a valid FL; we
     # compute the mask-mean for ALL measured cells, then drop cells whose FL is NaN.
     analysis_ids = sorted(c for c in measured
-                          if c not in R["excluded"] and c in R["fl_stored"])
+                          if c not in R["excluded"] and c in R["fl_stored"]
+                          and pt_count.get(c, 0) >= int(min_points))
+    if verbose and int(min_points) > 1:
+        print(f"  min_points={min_points}: kept {len(analysis_ids)} cells with "
+              f">= {min_points} measured points")
     if subset is not None:
         analysis_ids = analysis_ids[:int(subset)]
     idset = set(analysis_ids)
@@ -895,6 +905,9 @@ def main():
     ap.add_argument("--audit", action="store_true", help="print the session audit + spot radius and exit")
     ap.add_argument("--na", type=float, default=DEFAULT_NA, help="objective NA (NOT stored in session)")
     ap.add_argument("--subset", type=int, default=None, help="use only the first N measured cells (fast smoke)")
+    ap.add_argument("--min-points", type=int, default=1,
+                    help="keep only cells with >= this many measured points (robustness: "
+                         "restrict to well-sampled cells so single-point cells can't drive the result)")
     ap.add_argument("--estimators", nargs="+", default=["null", "ridge", "pls", "rf"])
     ap.add_argument("--rf-trees", type=int, default=200)
     ap.add_argument("--n-repeats", type=int, default=N_REPEATS)
@@ -918,7 +931,7 @@ def main():
     audit(R, args.na)
     if args.audit:
         return
-    D = build_dataset(R, args.na, subset=args.subset)
+    D = build_dataset(R, args.na, subset=args.subset, min_points=args.min_points)
     run_experiment(D, args)
     print(f"\n[total runtime {time.perf_counter()-t0:.1f}s]")
 

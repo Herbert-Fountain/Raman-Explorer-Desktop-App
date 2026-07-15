@@ -71,6 +71,17 @@ independently code-reviewed for leakage: grouped-by-cell out-of-fold CV (a test 
 train), preprocessing fit once (learns only the crop from the wavenumber axis), scaler/model fit inside
 each fold, bootstrap CIs resampling cells.
 
+**Robustness — point-count is not the driver (added after review).** A fair challenge: 36 % of
+measured cells (737/2051) have only a single point, and they were in the training set — could the win be
+the known "more points per cell → better model" effect rather than the FL label? No. The paired Δ trains
+global and local on the *same* points, so point count cancels; and restricting to well-sampled cells
+confirms it empirically: at **≥4 points** (504 cells) within-cell Δ = +0.253 [+0.220, +0.290]; at
+**>4 points** (212 cells, each with *exactly* 5 points, so point count is constant across every cell)
+within-cell Δ = +0.267 [+0.210, +0.323], both CIs excluding 0. With point count removed as a variable,
+the win is purely the label. (A `--min-points` knob was added for this.) Incidental: the stored-vs-image
+FL agreement rises with sampling — ρ 0.63 (all) → 0.74 (≥4) → 0.92 (≥5) — i.e. the shipped-readout
+discrepancy (below) bites *small/sparse* cells hardest.
+
 **Caveats.** Single batch; 2.56 points/cell is thin for within-cell work. The within-cell *mechanism*
 (stain biochemistry vs a shared local optical-path/focus effect that survives L2 in spectral shape) is
 **not** disentangled — irrelevant to the labeling conclusion (local labels predict the local readout
