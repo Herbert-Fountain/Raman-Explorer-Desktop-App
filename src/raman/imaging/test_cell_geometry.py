@@ -154,6 +154,17 @@ def test_fl_over_spot_multichannel():
     assert out["a"] == pytest.approx(2.0) and out["b"] == pytest.approx(5.0)
 
 
+def test_fl_over_spot_uint16_dtype_ok():
+    # the real FL tif is uint16 and ~10^8 px; sampling must widen only the patch,
+    # not the whole image — verify a non-float input yields the correct float result.
+    a = (np.arange(40 * 40).reshape(40, 40) % 7).astype(np.uint16)
+    got = cg.fl_over_spot((20, 15), {"ch": a}, radius_px=3.0, weight="flat")["ch"]
+    yy, xx = np.mgrid[0:40, 0:40]
+    disk = np.hypot(xx - 20, yy - 15) <= 3.0
+    assert got == pytest.approx(a[disk].astype(float).mean())
+    assert isinstance(got, float)
+
+
 # ---- morphometrics -------------------------------------------------------------------
 def test_morphometrics_disk_vs_ellipse():
     disk, _ = _disk(35)

@@ -185,8 +185,8 @@ def fl_over_spot(point_xy, fl_images, radius_px, weight="flat"):
     px, py = int(round(float(point_xy[0]))), int(round(float(point_xy[1])))
     R = int(np.ceil(float(radius_px)))
     for ch, img in (fl_images or {}).items():
-        a = np.asarray(img, dtype=float)
-        if a.ndim != 2 or not _in_bounds(px, py, a.shape):
+        a = np.asarray(img)          # NO full-image float cast — the FL plane is ~10^8 px;
+        if a.ndim != 2 or not _in_bounds(px, py, a.shape):   # only the small patch is widened
             out[ch] = float("nan")
             continue
         if float(radius_px) < 0.5 or R == 0:
@@ -194,7 +194,7 @@ def fl_over_spot(point_xy, fl_images, radius_px, weight="flat"):
             continue
         y0, y1 = max(0, py - R), min(a.shape[0], py + R + 1)
         x0, x1 = max(0, px - R), min(a.shape[1], px + R + 1)
-        patch = a[y0:y1, x0:x1]
+        patch = np.asarray(a[y0:y1, x0:x1], dtype=float)     # widen ONLY the spot-sized patch
         yy, xx = np.mgrid[y0:y1, x0:x1]
         r = np.hypot(xx - px, yy - py)
         disk = r <= float(radius_px)
