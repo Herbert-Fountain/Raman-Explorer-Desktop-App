@@ -313,8 +313,48 @@ class _ClusteringPanel:
         layout.addWidget(scatter, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(info)
         _add_clustering_overlay(entry, coords, layout, ctx)
+        self._add_perplexity_animation(entry, layout, ctx)
         layout.addStretch(1)
         return container
+
+    def _add_perplexity_animation(self, entry, container_layout, ctx):
+        """Embed the collapsible "Perplexity animation" panel beneath the t-SNE scatter.
+
+        The panel sweeps t-SNE perplexity and animates THIS scatter's dots (entry["dots"])
+        regrouping, then exports a looping GIF. Its settings persist on the ctx state hook
+        (getattr/setattr "tsne_animation"), which the session save/restore chain
+        (targeting_session <-> tsne_animation.json) reads. Any failure to build the panel is
+        non-fatal — the t-SNE tab still renders its scatter."""
+        try:
+            from qtpy.QtWidgets import QGroupBox, QVBoxLayout
+            from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+            from raman.core import qt_worker as _qt_worker
+        except Exception:
+            _logger.debug("perplexity animation panel imports unavailable", exc_info=True)
+            return
+        try:
+            def _get_anim_settings():
+                return getattr(ctx, "tsne_animation", None)
+
+            def _set_anim_settings(d):
+                setattr(ctx, "tsne_animation", d)
+
+            panel = PerplexityAnimationPanel(
+                ctx=ctx, dots_item=entry["dots"],
+                get_settings=_get_anim_settings, set_settings=_set_anim_settings,
+                cluster_palette=self._cluster_palette, run_task=_qt_worker.run_task)
+            gb = QGroupBox("Perplexity animation")
+            gb.setCheckable(True)
+            gb.setChecked(False)
+            gb_lay = QVBoxLayout(gb)
+            gb_lay.setContentsMargins(6, 6, 6, 6)
+            gb_lay.addWidget(panel.root)
+            panel.root.setVisible(False)               # start collapsed
+            gb.toggled.connect(panel.root.setVisible)
+            entry["_perp_anim_panel"] = panel          # keep the controller alive with the scatter
+            container_layout.addWidget(gb)
+        except Exception:
+            _logger.debug("perplexity animation panel build skipped", exc_info=True)
 
     def _build_umap(self, ctx=None):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)

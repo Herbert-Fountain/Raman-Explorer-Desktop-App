@@ -650,6 +650,9 @@ class SessionMixin(_Base):
                         for v in self._state["nucleus_cell_status"].values()))
             except Exception:
                 _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
+        if bundle.get("tsne_animation") is not None:
+            from raman.core import tsne_animation as _tanim
+            self._state["tsne_animation"] = _tanim.sanitize(bundle["tsne_animation"])
         if bundle.get("scale_bar") is not None:
             from raman.core import scale_bar as _sb_a
             self._state["scale_bar"] = _sb_a.sanitize(bundle["scale_bar"])
