@@ -1,0 +1,56 @@
+"""sweep_coloring.py — pure per-cell coloring for the perplexity animation (no Qt).
+
+Turns a per-cell scalar (FL intensity / cell area / Raman-band mean) into a fixed (N,4) RGBA
+array, either continuous (matplotlib colormap) or by an FL top/bottom-percentile threshold.
+Row i is the same cell in every animation frame, so colors are computed once and held fixed.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+NEUTRAL_GREY = np.array([0.5, 0.5, 0.5, 1.0])
+
+
+def band_scalar(spectra: np.ndarray, wn: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    """Per-cell mean intensity over the wavenumber window [lo, hi] (0 where empty)."""
+    wn = np.asarray(wn, float); sp = np.asarray(spectra, float)
+    mask = (wn >= float(lo)) & (wn <= float(hi))
+    if not mask.any():
+        return np.zeros(sp.shape[0], float)
+    return sp[:, mask].mean(axis=1, dtype=np.float64)
+
+
+def continuous_colors(values: np.ndarray, *, cmap: str = "magma",
+                      lo_pct: float = 2.0, hi_pct: float = 98.0) -> np.ndarray:
+    """(N,4) RGBA from a continuous scalar via a matplotlib colormap, normalized to the
+    [lo_pct, hi_pct] percentiles of the finite values. NaN → NEUTRAL_GREY."""
+    import matplotlib.cm as _cm
+    v = np.asarray(values, float)
+    finite = np.isfinite(v)
+    out = np.tile(NEUTRAL_GREY, (v.shape[0], 1))
+    if finite.sum() == 0:
+        return out
+    vmin = float(np.percentile(v[finite], lo_pct))
+    vmax = float(np.percentile(v[finite], hi_pct))
+    span = (vmax - vmin) or 1.0
+    t = np.clip((v[finite] - vmin) / span, 0.0, 1.0)
+    out[finite] = _cm.get_cmap(cmap)(t)
+    return out
+
+
+def threshold_colors(values: np.ndarray, *, pct: float, mode: str,
+                     pos_color, neg_color, neutral=NEUTRAL_GREY) -> np.ndarray:
+    """(N,4) RGBA labeling the top `pct`% (pos_color) and/or bottom `pct`% (neg_color) of the
+    finite values; everything else `neutral`. `mode` in {'positive','negative','both'}."""
+    v = np.asarray(values, float)
+    finite = np.isfinite(v)
+    out = np.tile(np.asarray(neutral, float), (v.shape[0], 1))
+    if finite.sum() == 0:
+        return out
+    hi = np.percentile(v[finite], 100.0 - float(pct))
+    lo = np.percentile(v[finite], float(pct))
+    if mode in ("positive", "both"):
+        out[finite & (v >= hi)] = np.asarray(pos_color, float)
+    if mode in ("negative", "both"):
+        out[finite & (v <= lo)] = np.asarray(neg_color, float)
+    return out
