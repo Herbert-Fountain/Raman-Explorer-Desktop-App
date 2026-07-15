@@ -47,8 +47,17 @@ one target is intrinsically easier to predict.
   the FL plane are mutually consistent — so the shipped readout computes FL with *different* processing
   (background/flat-field/display scaling). The experiment is internally consistent, but its numbers are
   therefore **not comparable to the app's Explore gate or the published ρ≈0.42 baseline**, and any
-  productionized per-point FL must match whatever the shipped readout actually computes. Flagged for
-  follow-up.
+  productionized per-point FL must match whatever the shipped readout actually computes.
+  **RESOLVED (traced):** the shipped per-cell `fl` scalar is *exactly* the **flat-field-corrected**
+  (`estimate_flatfield` local method → `correct_readouts`) outline mean — stored vs corrected ρ = 1.000
+  — and the session's `display.flatfield` flag was `True`. So the shipped readout = raw outline mean ÷
+  local illumination field, while the experiment's *raw* arm used the uncorrected mean. This session's FL
+  has **strong illumination unevenness**: the correction rescales cells ±30–50 % by position (raw vs
+  corrected ρ ≈ 0.44; ~⅔ of the top-k "dead" set changes). So the app-comparable arm is the experiment's
+  **corrected** target (T_cell_corr ≈ the stored value), not the raw one; the locality win holds under
+  both. The disagreement is illumination/position-driven, **not** cell-size-driven (corr with area ≈
+  −0.09 — the earlier "bites small cells" reading was wrong; measured cells simply sit in better-lit
+  regions). Open item: sanity-check the flat-field model isn't over-correcting (contaminated background).
 - FL, brightfield, and the label mask are all on one (13294, 14375) mosaic grid, so a Raman point's
   (x, y) indexes the FL directly — no registration warp. Per-point positions are reconstructed via
   `point_provenance.provenance_from_cells` (deterministic outline placement). Flat-field is re-estimated
@@ -79,8 +88,9 @@ confirms it empirically: at **≥4 points** (504 cells) within-cell Δ = +0.253 
 **>4 points** (212 cells, each with *exactly* 5 points, so point count is constant across every cell)
 within-cell Δ = +0.267 [+0.210, +0.323], both CIs excluding 0. With point count removed as a variable,
 the win is purely the label. (A `--min-points` knob was added for this.) Incidental: the stored-vs-image
-FL agreement rises with sampling — ρ 0.63 (all) → 0.74 (≥4) → 0.92 (≥5) — i.e. the shipped-readout
-discrepancy (below) bites *small/sparse* cells hardest.
+FL agreement rises with sampling — ρ 0.63 (all) → 0.74 (≥4) → 0.92 (≥5) — but the trace below shows this
+is *not* a size effect (the shipped-readout discrepancy is flat-field/illumination-driven, ~uncorrelated
+with area); rather, the well-sampled/measured cells simply sit in more uniformly-lit regions.
 
 **Caveats.** Single batch; 2.56 points/cell is thin for within-cell work. The within-cell *mechanism*
 (stain biochemistry vs a shared local optical-path/focus effect that survives L2 in spectral shape) is
