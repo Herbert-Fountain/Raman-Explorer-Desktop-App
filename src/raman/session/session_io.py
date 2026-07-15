@@ -323,7 +323,8 @@ def write_session_zip(data):
                           ("blank_seq.json", "blank_seq"),
                           ("layer_display.json", "layer_display"),
                           ("nucleus_cell_status.json", "nucleus_cell_status"),
-                          ("scale_bar.json", "scale_bar")):
+                          ("scale_bar.json", "scale_bar"),
+                          ("tsne_animation.json", "tsne_animation")):
         if data.get(_jkey):
             _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
             _add(_jname, (lambda _b=_jb: _b))
@@ -745,6 +746,14 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _sbe:
                 bundle["skipped"].append("scale bar")
                 _log.warning("scale_bar parse skipped: %s", _sbe)
+        bundle["tsne_animation"] = None
+        if "tsne_animation.json" in names:
+            try:
+                from raman.core import tsne_animation as _tanim
+                bundle["tsne_animation"] = _tanim.from_json(z.read("tsne_animation.json").decode())
+            except Exception as _te:
+                bundle["skipped"].append("tsne_animation")
+                _log.warning("tsne_animation parse skipped: %s", _te)
 
         # ---- Join the parallel image decodes + finalize the bundle ----
         _t_bf.join()

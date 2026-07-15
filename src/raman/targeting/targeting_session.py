@@ -289,6 +289,7 @@ class SessionMixin(_Base):
                                     if self._state.get("nucleus_cell_status")
                                     else None),
             "scale_bar": self._state.get("scale_bar") or None,
+            "tsne_animation": self._state.get("tsne_animation") or None,
             "results_emb_path": results_emb_path,
             "results_snapshot": results_snapshot,
             "results_csv": results_csv,

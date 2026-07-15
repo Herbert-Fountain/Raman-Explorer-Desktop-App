@@ -222,3 +222,25 @@ def test_read_session_without_labels_is_fine(tmp_path):
     )
     assert bundle["labels"] is None
     assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"
+
+
+def test_read_session_parses_tsne_animation_block(tmp_path):
+    import zipfile, json
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("tsne_animation.json", json.dumps({"perp_stop": 40, "coloring_mode": "band"}))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["tsne_animation"]["perp_stop"] == 40
+    assert bundle["tsne_animation"]["coloring_mode"] == "band"
+
+
+def test_read_session_without_tsne_animation_is_none(tmp_path):
+    zp = tmp_path / "s.zip"
+    _zip_with_mosaic_cells(zp, ["id", "x_px", "y_px", "area_px", "outline",
+                                "excluded", "excl_reason", "fl", "provenance"],
+                           [1, "1.0", "1.0", 1, "", "false", "", "", "auto"])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["tsne_animation"] is None            # absent -> None, no crash
