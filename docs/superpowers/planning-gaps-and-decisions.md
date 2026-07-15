@@ -43,6 +43,10 @@ acquired data becomes impossible after that).
 **Disposition key:** `HERB` = needs Herb's decision · `PLAN` = fold a task/test into a named plan ·
 `REG` = tracked in the register below.
 
+> **`PLAN` items are now folded in** — see the **"Gap-fix addenda (2026-07-15)"** section at the end
+> of `plans/2026-07-15-zarr-transition-plan.md` and `plans/2026-07-15-experiment-plate-ml-program-plan.md`,
+> each cross-referenced back to the gap# here.
+
 ### P0 — close before starting the affected work
 
 | # | Gap | Disposition |

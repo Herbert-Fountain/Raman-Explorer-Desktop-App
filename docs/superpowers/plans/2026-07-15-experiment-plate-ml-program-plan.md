@@ -311,3 +311,61 @@ applicability-domain/abstain + conformal per-cell intervals** (§11). Findings 1
   §D 9–12); per-point provenance §14.1 → Tasks 0.5–0.6; export §12.1 → Phase 4.
 - **Scope:** a program plan; each phase gets its own bite-sized plan when built.
 - **Known deferrals:** the ML-spec validity edits (§D follow-ups); zarr-vs-plate final sequencing (A11).
+
+---
+
+## Gap-fix addenda (2026-07-15, from the completeness audit)
+
+Concrete tasks/invariants folding in `planning-gaps-and-decisions.md`. Placement + gap#/decision noted.
+
+- **[gap 2] Phase-1 prerequisite — A6 AppState persistence boundary:** build
+  `AppState.to_persisted()/from_persisted()` + a typed `PERSISTED_KEYS` **before any active-well
+  swap**. Reconcile A5 (swap-time serialization) and A6 (save-time boundary) into **one**
+  `PERSISTED_KEYS` contract shared by swap and save; guard with a key-set-equality test on the
+  **REAL** `AppState` (routed fields like `um_per_px` can only be set to `None`, not popped — a
+  plain-dict stand-in misses it).
+- **[D1] Phase-0/analysis — canonical spectrum unification (before Task 0.9 trains):** unify the
+  three per-cell aggregations to **`mean(preprocess(points))`**; add a test asserting
+  `art['spectra']`, the nuc/cyto paired-test per-cell vector, and the ML pooled vector use the
+  **same** operator; record the aggregation operator in the ML run manifest; run `preprocess(mean)`
+  as a sensitivity check. (Affects published numbers.)
+- **[D2] Plate Phase-1 — batch_id capture:** `batch_id` is a **required, prompted** field tied to the
+  Seed/prep event; non-dismissible warning when wells span multiple acquisition days but share a
+  `batch_id` (or vice versa); the split choke-point logs the batch map in every run manifest. Add a
+  **batch_id-assignment task**, not just the column.
+- **[gap 23] Task 0.9 extension — split invariant:** assert the ML-spec §13 invariant for **every**
+  classical-baseline fitting step (scaler + any in-fold feature selection), mutation-checking that a
+  deliberately leaking feature-selection step goes RED (not only batch-grouping + FL-leak).
+- **[gap 17] Task 0.5 refinement — measured positions:** first a Phase-0 **investigation** — does the
+  WITec spectral export report measured per-point XY at all? If only *requested* positions exist,
+  set `provenance_complete=False` and gate region/`r_ella` features out of headline results; the
+  positions sidecar is keyed `(kind, cell_id, sub_point)` (identical to `point_spectra`), survives
+  `merge_band_results` dedup, and records a requested-vs-measured discrepancy.
+- **[gap 14] Task 0.4 — RSS acceptance threshold:** state a concrete peak-RSS budget on Herb's
+  reference machine (active well + neighbours < X GB; per-handle overhead < Y MB so 24 wells fit)
+  and make Task 0.4's exit **conditional on meeting it** (parity with A6's `<500 ms` swap bound).
+- **[gap 24] Task 0.7 — non-circular QC:** split adjudicated spectra into a **threshold-setting** set
+  and a **held-out** validation set; acceptance = reproduces labels on the *held-out* set at ≥ X.
+- **[gap 16] Cross-phase owner table + pull-forwards:** add a "created-by / consumed-by" table for
+  cross-cutting objects; **pull the minimal ctx/variable-picker contract and the color-registry data
+  structure into Phase 1** so Phases 3/4 don't depend on later-phase artifacts (resolves the
+  acknowledged 3→4 coupling instead of leaving it a note).
+- **[gap 18] Legacy → Experiment import task:** `.zip` → `AppState` → adopt a v1 `.rmz` well store
+  (with the stamped composite key) → register as the sole `WellHandle` of a 1-well `Experiment`;
+  test a real legacy session round-trips into the container and back with **art identity**.
+- **[gap 21] Unstained-control design check:** the Experiment tab **warns** when a plate has no
+  unstained-control well-group (and, if a stain-artifact analysis is intended, no paired
+  stained/unstained wells of the same condition) — an experimental-design constraint surfaced
+  **before acquisition** (can't be retrofitted).
+- **[gap 20] Unify the replication doctrine:** the stats advisor applies the same batch-awareness as
+  the ML surface — when compared wells share one `batch_id`, warn a "population/generalizable" claim
+  is single-batch (offer a within-batch descriptive framing), mirroring the ML `n_batches==1`
+  refusal. One replication-unit doctrine across Group-Stats and ML.
+- **[gap 19] 7 data-model prerequisites (decision):** schedule the load-bearing ones — a **single
+  canonical provenance/staleness signature** (unify the two `built_from` schemes), id-keyed obs
+  enforcement, one `Cell` construct — **before the default flip (zarr Z6)**, or record the deferral
+  risk explicitly. Don't let "faithful 1:1 port" silently override "land these before freezing."
+- **[D4] Coordination:** retire the overlapping `ARCH_BACKLOG` C2/A6 Ralph tracks; reconcile its
+  stale state (`main()`=827, not 1091); point the loop at these reviewed plans.
+- **Deferred to Herb (register):** the multi-week incremental-acquisition durability call (per-well
+  sealing vs directory autosave — gap 22) and the exact 2nd/3rd-batch acquisition roadmap (decision 3).

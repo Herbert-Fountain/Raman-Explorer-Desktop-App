@@ -261,3 +261,45 @@ right-size Z5.2 (optimization, measure produce-vs-copied); interim "install `.[z
 - **The load-bearing correctness idea:** the session persists **raw inputs**, `X` is rebuilt — so
   the equivalence proof must be at the **rebuilt-art + statistic** level, and the raw float64 point
   layer must be retained (which is also what keeps the canonical-spectrum decision un-frozen).
+
+---
+
+## Gap-fix addenda (2026-07-15, from the completeness audit)
+
+Concrete tasks/invariants folding in `planning-gaps-and-decisions.md`. Placement + gap# noted.
+
+- **[gap 8] Invariant 8 — composite key at v1 (Z1.4 sub-task):** the v1 store stamps attrs
+  `experiment_id=uuid4()`, a `well_id` default (e.g. `"A1"`), and a synthetic `batch_id`;
+  round-trip test asserts they persist and are stable across re-save (bridge B.5.3). Without this
+  the plate layer has no key to attach to.
+- **[gap 12] Invariant 9 — rollback/recovery:** on the first `.zip → .rmz` upgrade **keep the
+  original as `.bak`** (never overwrite in place); a store whose schema is **newer than the app
+  hard-refuses to load** (not a warning); document a downgrade / export-to-`.zip` path one version
+  back. Record alongside the atomic-write invariants.
+- **[gap 9] Task Z1.5 — legacy bundle up-migrate:** the retained `.zip` importer runs
+  `migrate_bundle(bundle, from_manifest_version)` filling batch/experiment/metadata defaults so an
+  imported v3 `.zip` matches the current manifest shape *before* it is written as a store.
+  Round-trip test on a real v3 `.zip`. (`migrate_zarr` evolves the *store*; this covers the legacy
+  *bundle*.)
+- **[gap 11] Task Z2.3 — read-path failure tests:** corrupt/truncated `.rmz` → clear error, not
+  silent mis-decode; BF/FL `sha256` mismatch on load → explicit refuse/warn; missing optional group
+  → documented degradation.
+- **[gap 25] Z2.1 fixture additions:** a small **real-format encoded colour image** (so the
+  original-bytes + `sha256` + decoder path is CI-covered, not only the manual gate) and a minimal
+  **multi-tile stitch** case.
+- **[Decision 3] Z2.2 concretized — loop-runnable gate:** `scripts/verify_zarr_equivalence.py` reads
+  `RAMAN_ZARR_VERIFY_SESSION`, writes `.rmz` to a **temp dir only**, asserts art-and-stat parity +
+  logs RSS/timing to `RESEARCH_NOTEBOOK.md`, exit 0 = PASS; real sessions **read-only** (asserts the
+  original `sha256` is unchanged). Loop-runnable per `ralph-execution-protocol.md` §4.
+- **[gap 15] Z4 — honest goal + perf bound:** restate the v1 goal as "chunked / atomic /
+  deterministic single-file store" (band_results stays whole-loaded via a re-materialized `.npz`;
+  true out-of-core for it is a separate reviewed task) and add a **load-peak-RSS / timing acceptance
+  bound** measured by Z2.2 — so "out-of-core" is measured, not asserted.
+- **[gap 13] Z6.2 — cp314 wheel audit:** before promoting `zarr`+`numcodecs` to core deps, confirm
+  **cp314 Windows wheels** exist for the pinned versions (`numcodecs` has C extensions; source
+  install is the only setup path). If missing: pin a version with wheels, keep zarr opt-in with the
+  install message, or gate the default-flip on wheel availability.
+- **[gap 10] `migrate_zarr` v1→v2 equivalence (stub → plate Phase-1 sub-plan):** write a v1 store,
+  run `migrate_zarr(from=1)`, assert the rebuilt art (`X`/`ids`/`point_spectra`/`gate_group`) is
+  bit-identical and `validate_or_raise` passes — the invariant the "plate is additive" strategy
+  rests on, equivalence-gated like the format swap.
