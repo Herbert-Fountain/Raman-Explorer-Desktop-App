@@ -330,11 +330,13 @@ class PerplexityAnimationPanel:
         self._btn_gen = QPushButton("Generate")
         self._btn_play = QPushButton("Play"); self._btn_play.setEnabled(False)
         self._btn_export = QPushButton("Export GIF…"); self._btn_export.setEnabled(False)
+        self._btn_save_sess = QPushButton("Save to session"); self._btn_save_sess.setEnabled(False)
         self._btn_gen.clicked.connect(self._on_generate)
         self._btn_play.clicked.connect(self._toggle_play)
         self._btn_export.clicked.connect(self._on_export)
+        self._btn_save_sess.clicked.connect(self._on_save_to_session)
         row.addWidget(self._btn_gen); row.addWidget(self._btn_play)
-        row.addWidget(self._btn_export); row.addStretch(1)
+        row.addWidget(self._btn_export); row.addWidget(self._btn_save_sess); row.addStretch(1)
         self._status = QLabel(""); self._status.setStyleSheet("color: gray;")
         lay.addLayout(row); lay.addWidget(self._status)
         return box
@@ -566,6 +568,7 @@ class PerplexityAnimationPanel:
         self._update_live_cbar()
         self._btn_play.setEnabled(True)
         self._btn_export.setEnabled(True)
+        self._btn_save_sess.setEnabled(True)
         self._status.setText(f"{int(self._frames.shape[0])} frames ready.")
         self._start_playback()
 
@@ -767,3 +770,30 @@ class PerplexityAnimationPanel:
             _logger.warning("perplexity GIF export failed: %r", res)
             return
         self._status.setText(f"Saved GIF: {res}")
+
+    # ---- save to session -----------------------------------------------
+    def _on_save_to_session(self):
+        if self._frames is None:
+            return
+        import uuid
+        from raman.analysis import sweep_gif as _sg
+        from raman.core.tsne_animation import suggested_gif_name as _suggest
+        s = self._current_settings()
+        try:
+            data = _sg.render_gif_bytes(
+                self._frames, self._colors, dpi=int(s["dpi"]), fps=int(s["fps"]),
+                perplexities=self._perps, show_label=bool(s["show_label"]),
+                colorbar=self._colorbar, show_axes=bool(s["show_axes"]),
+                show_grid=bool(s["show_grid"]), highlight=self._highlight)
+        except Exception as e:
+            self._status.setText("Save to session failed — see log.")
+            _logger.warning("perp save-to-session render failed: %r", e)
+            return
+        store = self._get_gif_store()
+        entry = {"id": uuid.uuid4().hex, "name": _suggest(s)[:-4], "settings": s}
+        store.put(entry, data)
+        self._refresh_gallery()                 # Task 10
+        self._status.setText(f"Saved to session: {entry['name']}")
+
+    def _refresh_gallery(self):  # TEMP: replaced by the real gallery in Task 10
+        pass

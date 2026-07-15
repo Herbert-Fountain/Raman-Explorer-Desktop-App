@@ -181,3 +181,31 @@ def test_on_ready_live_layers_grey_below_colored(_app):
     order = [sp["data"] for sp in spots]
     assert set(order[:3]) == {0, 2, 4}      # grey cells drawn first (bottom)
     assert set(order[3:]) == {1, 3, 5}      # colored cells drawn last (on top)
+
+
+def test_save_to_session_puts_entry_in_store(_app):
+    import numpy as np
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+
+    ids = np.arange(6)
+    store = ZipGifStore()
+    ctx = SimpleNamespace(get_data=lambda: (_spec(6), ids), wavenumbers=np.linspace(400, 3100, 6),
+                          area=np.arange(6, dtype=float), fl=None, fl_cid={}, ids=ids, selected=set())
+    entry = {"dots": MagicMock(), "ids": ids}
+    panel = PerplexityAnimationPanel(
+        ctx=ctx, entry=entry, get_settings=lambda: ta.default_settings(),
+        set_settings=lambda d: None, cluster_palette=[(200, 0, 0, 255)],
+        run_task=lambda *a, **k: MagicMock(), get_gif_store=lambda: store)
+    panel._on_ready({"frames": np.zeros((2, 6, 2)),
+                     "colors": np.tile([1.0, 0.0, 0.0, 1.0], (6, 1)),
+                     "perplexities": np.array([4.0, 6.0]), "colorbar": None,
+                     "highlight": np.array([True] * 6)})
+    panel._on_save_to_session()
+    entries = store.list_entries()
+    assert len(entries) == 1
+    assert entries[0]["settings"]["fps"] == ta.default_settings()["fps"]
+    assert store.get_bytes(entries[0]["id"])[:6] in (b"GIF87a", b"GIF89a")   # real GIF bytes stored
