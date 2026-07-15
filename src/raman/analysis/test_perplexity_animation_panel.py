@@ -340,3 +340,30 @@ def test_axis_grid_toggles_persist(_app):
     assert captured.get("show_axes") is True
     panel._chk_grid.setChecked(True)
     assert captured.get("show_grid") is True
+
+
+def test_gif_viewer_movie_is_parented_to_dialog(_app):
+    # Regression (app-crash on viewer close): the QMovie AND its QBuffer device must be parented to
+    # the viewer dialog so they are torn down WITH it. An unparented movie kept alive past the dialog
+    # (the old self._view_keep bug) had a freed device + a running timer on close -> the next timer
+    # tick read freed memory and crashed the whole app.
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.analysis import sweep_gif as sg
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: ZipGifStore())
+    frames = np.zeros((2, 5, 2)); frames[1] = 1.0
+    data = sg.render_gif_bytes(frames, np.tile([1.0, 0, 0, 1], (5, 1)), dpi=50, fps=10, perplexities=[2, 3])
+    dlg, mv = panel._build_gif_movie_dialog(data, "t")
+    try:
+        assert mv.parent() is dlg                                  # movie dies WITH the dialog
+        assert mv.device() is not None and mv.device().parent() is dlg   # so does its QBuffer device
+    finally:
+        dlg.deleteLater()

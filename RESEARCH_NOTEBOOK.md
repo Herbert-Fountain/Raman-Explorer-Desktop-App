@@ -64,6 +64,14 @@ prior session's store so a saved file can never be contaminated with another ses
   save-session fingerprint was re-blessed — the only drift was the additive `tsne_gifs` (and
   previously-unblessed `tsne_animation`) session-data key; no scientific fingerprint changed.
 
+**Follow-up fix (same day).** Closing the "View saved animation" dialog crashed the whole app. Root
+cause: the `QMovie` was created unparented and held in a panel attribute that outlived the dialog,
+while its `QBuffer` device was a child of the dialog — so on close the device was freed but the
+movie's timer kept running and read freed memory (segfault). Fix: parent both the `QMovie` and its
+`QBuffer` to the dialog (they tear down together) and stop the movie before teardown; folded the two
+near-duplicate viewers (`_view_gif`/`_view_foreign`) into one `_show_gif_dialog` helper. Guarded by a
+regression test that asserts the movie is parented to the dialog (mutation-tested).
+
 ---
 
 ## 2026-07-15 — Perplexity animation: draw colored cells of interest ON TOP of neutral-grey cells

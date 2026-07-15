@@ -152,7 +152,6 @@ class PerplexityAnimationPanel:
         self._band_timer = None
         self._gallery_list = None          # QVBoxLayout of saved-animation rows (built in _build)
         self._gallery_box = None           # the "Saved animations" group box
-        self._view_keep = None             # keeps a QMovie/QBuffer alive while a viewer dialog is open
         self._sync = {"on": False}          # band region <-> spin-box re-entrancy guard
         self._loading = True
         s = _ta.sanitize(self._get_settings() or {})
@@ -857,21 +856,38 @@ class PerplexityAnimationPanel:
         self._get_gif_store().delete(gif_id)
         self._refresh_gallery()
 
-    def _view_gif(self, gif_id):
+    def _build_gif_movie_dialog(self, data, title):
+        """Build a modal dialog that plays `data` (GIF bytes) via QMovie. The QMovie AND its QBuffer
+        device are BOTH parented to the dialog, so they are destroyed together with it (Qt keeps
+        their Python wrappers alive via that ownership). The movie must never outlive its device: an
+        unparented movie kept alive past the dialog would, on close, have a freed device and a still-
+        running timer — the next tick reads freed memory and crashes the app. Returns (dlg, movie)."""
         from qtpy.QtCore import QBuffer, QByteArray
         from qtpy.QtGui import QMovie
         from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel
+        dlg = QDialog(self.root); dlg.setWindowTitle(title)
+        lay = QVBoxLayout(dlg); label = QLabel(); lay.addWidget(label)
+        buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
+        mv = QMovie(dlg); mv.setDevice(buf); label.setMovie(mv)
+        dlg.finished.connect(mv.stop)          # stop the movie's timer before the device is torn down
+        dlg.resize(560, 480)
+        return dlg, mv
+
+    def _show_gif_dialog(self, data, title):
+        dlg, mv = self._build_gif_movie_dialog(data, title)
+        mv.start()
+        try:
+            dlg.exec_()
+        finally:
+            mv.stop()                          # belt-and-suspenders: stopped before dlg is GC'd
+
+    def _view_gif(self, gif_id):
         try:
             data = self._get_gif_store().get_bytes(gif_id)
         except Exception as e:
             self._status.setText("Could not read GIF — see log."); _logger.warning("view gif: %r", e)
             return
-        dlg = QDialog(self.root); dlg.setWindowTitle("Saved animation")
-        lay = QVBoxLayout(dlg); label = QLabel(); lay.addWidget(label)
-        buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
-        mv = QMovie(); mv.setDevice(buf); label.setMovie(mv); mv.start()
-        self._view_keep = (buf, mv)            # keep alive while the dialog is open
-        dlg.resize(560, 480); dlg.exec_()
+        self._show_gif_dialog(data, "Saved animation")
 
     def _apply_settings_to_widgets(self, s):
         """Push a settings dict `s` into the live controls so `_current_settings()` reads it back.
@@ -947,15 +963,8 @@ class PerplexityAnimationPanel:
 
     def _view_foreign(self, meta, reader):
         # reuse the QMovie viewer with foreign bytes
-        from qtpy.QtCore import QBuffer, QByteArray
-        from qtpy.QtGui import QMovie
-        from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel
         try:
             data = reader(meta["id"])
         except Exception as e:
             self._status.setText("Could not read GIF — see log."); _logger.warning("view foreign: %r", e); return
-        dlg = QDialog(self.root); dlg.setWindowTitle(meta.get("name", "animation"))
-        lay = QVBoxLayout(dlg); label = QLabel(); lay.addWidget(label)
-        buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
-        mv = QMovie(); mv.setDevice(buf); label.setMovie(mv); mv.start()
-        self._view_keep = (buf, mv); dlg.resize(560, 480); dlg.exec_()
+        self._show_gif_dialog(data, meta.get("name", "animation"))
