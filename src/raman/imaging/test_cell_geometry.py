@@ -104,6 +104,56 @@ def test_fl_at_point_constant_and_gradient_and_oob():
     assert cg.fl_at_point((1, 1), None) == {}
 
 
+# ---- FL over the laser-spot footprint ------------------------------------------------
+def test_fl_over_spot_constant_field_flat_equals_weighted():
+    fl = {"ch": np.full((40, 40), 7.0)}
+    flat = cg.fl_over_spot((20, 20), fl, radius_px=5.0, weight="flat")["ch"]
+    airy = cg.fl_over_spot((20, 20), fl, radius_px=5.0, weight="airy")["ch"]
+    assert flat == pytest.approx(7.0)          # disk mean of a constant
+    assert airy == pytest.approx(7.0)          # weights normalize over a constant field
+
+
+def test_fl_over_spot_center_peaked_weighted_gt_flat():
+    yy, xx = np.mgrid[0:40, 0:40]
+    fl = {"ch": 100.0 - np.hypot(xx - 20, yy - 20)}     # bright at center, falls off
+    flat = cg.fl_over_spot((20, 20), fl, radius_px=6.0, weight="flat")["ch"]
+    airy = cg.fl_over_spot((20, 20), fl, radius_px=6.0, weight="airy")["ch"]
+    assert airy > flat            # center weighting pulls the value up on a peaked field
+
+
+def test_fl_over_spot_flat_is_the_disk_mean():
+    a = np.arange(40 * 40, dtype=float).reshape(40, 40)
+    r = 3.0
+    got = cg.fl_over_spot((20, 15), {"ch": a}, radius_px=r, weight="flat")["ch"]
+    yy, xx = np.mgrid[0:40, 0:40]
+    disk = np.hypot(xx - 20, yy - 15) <= r
+    assert got == pytest.approx(a[disk].mean())
+
+
+def test_fl_over_spot_subpixel_radius_is_center_pixel():
+    a = np.arange(40 * 40, dtype=float).reshape(40, 40)
+    got = cg.fl_over_spot((20, 15), {"ch": a}, radius_px=0.3, weight="flat")["ch"]
+    assert got == a[15, 20]
+
+
+def test_fl_over_spot_out_of_bounds_center_is_nan():
+    got = cg.fl_over_spot((999, 999), {"ch": np.zeros((40, 40))}, radius_px=5.0)["ch"]
+    assert np.isnan(got)
+
+
+def test_fl_over_spot_clips_at_edge_without_crashing():
+    a = np.ones((40, 40))
+    got = cg.fl_over_spot((1, 1), {"ch": a}, radius_px=5.0, weight="flat")["ch"]
+    assert got == pytest.approx(1.0)          # mean of in-bounds disk pixels (all ones)
+
+
+def test_fl_over_spot_multichannel():
+    out = cg.fl_over_spot((20, 20), {"a": np.full((40, 40), 2.0),
+                                     "b": np.full((40, 40), 5.0)}, radius_px=4.0)
+    assert set(out) == {"a", "b"}
+    assert out["a"] == pytest.approx(2.0) and out["b"] == pytest.approx(5.0)
+
+
 # ---- morphometrics -------------------------------------------------------------------
 def test_morphometrics_disk_vs_ellipse():
     disk, _ = _disk(35)

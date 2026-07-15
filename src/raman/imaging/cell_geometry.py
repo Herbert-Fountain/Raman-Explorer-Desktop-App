@@ -22,6 +22,7 @@ roughly-round cells (e.g. Huh7) and long/spindly ones (e.g. pHDFs):
 from __future__ import annotations
 
 import numpy as np
+from scipy.special import j1     # Airy-disk profile for fl_over_spot's beam weighting
 
 # Reuse the sampling module's covariance elongation/axis + distance transform so the
 # platform has ONE definition of a cell's principal axis (not two that can disagree).
@@ -162,6 +163,53 @@ def fl_at_point(point_xy, fl_images, k=3):
         x0, x1 = max(0, px - r), min(a.shape[1], px + r + 1)
         patch = a[y0:y1, x0:x1]
         out[ch] = float(np.median(patch)) if patch.size else float("nan")
+    return out
+
+
+def fl_over_spot(point_xy, fl_images, radius_px, weight="flat"):
+    """Per-channel fluorescence over the laser-spot FOOTPRINT at a point.
+
+    Samples each channel over a disk of radius ``radius_px`` (in THIS image's pixels)
+    centered at ``point_xy`` = (x, y). ``weight``:
+      - ``"flat"`` — uniform mean over the disk pixels.
+      - ``"airy"`` — Airy-disk intensity weighting ``[2·J1(v)/v]**2`` with
+        ``v = 3.8317·r/radius_px`` (3.8317 = first zero of J1, i.e. the disk edge), so
+        center pixels weigh more than edge pixels; normalized over the in-disk pixels.
+
+    ``fl_images`` is ``{channel: 2D array}`` in this frame. Returns ``{channel: float}``;
+    NaN where the disk CENTER is out of bounds. A sub-pixel radius (< 0.5) collapses to
+    the single center pixel. Unlike :func:`fl_at_point` (a fixed k×k noise window), this
+    samples the PHYSICAL spot — the caller supplies ``point_xy`` and ``radius_px`` in this
+    image's pixel space (the experiment warps the point into the native FL frame first)."""
+    out = {}
+    px, py = int(round(float(point_xy[0]))), int(round(float(point_xy[1])))
+    R = int(np.ceil(float(radius_px)))
+    for ch, img in (fl_images or {}).items():
+        a = np.asarray(img, dtype=float)
+        if a.ndim != 2 or not _in_bounds(px, py, a.shape):
+            out[ch] = float("nan")
+            continue
+        if float(radius_px) < 0.5 or R == 0:
+            out[ch] = float(a[py, px])
+            continue
+        y0, y1 = max(0, py - R), min(a.shape[0], py + R + 1)
+        x0, x1 = max(0, px - R), min(a.shape[1], px + R + 1)
+        patch = a[y0:y1, x0:x1]
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        r = np.hypot(xx - px, yy - py)
+        disk = r <= float(radius_px)
+        if not disk.any():
+            out[ch] = float(a[py, px])
+            continue
+        vals = patch[disk]
+        if weight == "airy":
+            v = 3.8317 * (r[disk] / float(radius_px))
+            with np.errstate(invalid="ignore", divide="ignore"):
+                w = np.where(v == 0.0, 1.0, (2.0 * j1(v) / v) ** 2)
+            wsum = float(w.sum())
+            out[ch] = float((vals * w).sum() / wsum) if wsum > 0 else float(vals.mean())
+        else:
+            out[ch] = float(vals.mean())
     return out
 
 
