@@ -13,6 +13,47 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Headless capture of the LIVE t-SNE perplexity animation (real session), in the one app harness
+
+**Motivation.** Several recent changes were to the *live* pyqtgraph t-SNE view (the perplexity
+animation on the scatter + the colour scale bar to the right of the plot), but that view could not be
+rendered headlessly for review: the existing GUI harness (`gui_capture`) only tours the four static
+window modes, and its Results capture shows the PCA sub-tab (the t-SNE sub-tab is built lazily and
+never generates an animation). So the live view kept having to be verified by hand in the running app.
+Herb asked for a rigorous harness to render it headlessly — **on real session data** (synthetic t-SNE
+structure is unrepresentative), and **inside the single existing app harness** (a separate tool would
+drift from the global one and mislead future sessions).
+
+**What.** Added a `perplexity_live` scenario to `src/raman/app/gui_capture.py` (the same real-app,
+real-session, offscreen `WA_DontShowOnScreen` harness the goldens use). It drives the actual app:
+Results → Clustering tab → t-SNE sub-tab (triggering the lazy build), colours by **Raman band /
+Continuous**, sets a small valid perplexity range, clicks **Generate** (a real background sweep on
+the session's spectra), waits for it, freezes the auto-started playback, and captures: the whole
+t-SNE page (`tsne_perp_live.png` — scatter + side colorbar + controls together), a colorbar-only PNG,
+and three distinct animation frames driven by `_render_frame(k)`. Run it with
+`python -m raman.app.gui_capture --scenario perplexity_live --session <Save_Session_*.zip> --out <dir>`
+and Read the PNGs. A fast unit test (`app/test_gui_capture_scenarios.py`) pins the scenario stays
+registered.
+
+**Methodological decisions.** Real data only — the capture loads a real session bundle; it refuses if
+the session has < 4 in-Raman cells (t-SNE / the sweep need them), and clamps the top perplexity below
+`n_samples` (a sklearn requirement). Coloured by mean Raman band intensity (a.u.). Capture is
+read-only: it never saves to the session or exports; it does not call `deactivate()` (which would
+hide the colorbar and hand the scatter back). Panel handle is obtained by a `gc` type-scan
+(the panel is not reachable through the capture `objs`); playback is frozen so `_render_frame(k)` is
+deterministic. The ping-pong loop is a palindrome, so frames are sampled from the forward half only
+(k and nf-1-k render the identical layout).
+
+**Verification.** Ran it on `Save_Session_21_Date_7_7_26.zip` (~1.6 GB, 24 s load) and inspected the
+PNGs: the live scatter renders coloured by band intensity, and the **colorbar sits to the right of the
+plot with the horizontal top label** "Raman band intensity (a.u.) / 2850–2960 cm⁻¹" and a floor at 0
+(ticks 0.02–0.14) — confirming, headlessly and on real data, the live-colorbar redesign that had only
+been unit-verified before. A pixel diff across captured frames confirmed motion between frames (and
+surfaced the ping-pong symmetry, which drove the forward-half sampling). This closes the "can't render
+the live t-SNE tab headlessly" gap for this and future sessions.
+
+---
+
 ## 2026-07-15 — Auto-named GIF export + a session-bundled "Saved animations" gallery
 
 **Motivation.** Exported perplexity-sweep GIFs were loose files with a fixed default name

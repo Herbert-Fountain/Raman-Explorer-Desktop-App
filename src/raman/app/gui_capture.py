@@ -1017,8 +1017,123 @@ def _scenario_export_remaining(objs, out_dir, settle_ms, cap):
     cap("targeting_export_remaining", "scenario", _do)
 
 
+def _scenario_perplexity_live(objs, out_dir, settle_ms, cap):
+    """LIVE t-SNE perplexity animation on the REAL session spectra.
+
+    Drives Results -> Clustering -> t-SNE (built lazily), colours by Raman band (Continuous), runs
+    the perplexity sweep on a worker thread, then captures the live pyqtgraph scatter + the side
+    colorbar and a few distinct animation frames. This is the headless way to review the LIVE view
+    (colored scatter, the colour scale bar to the RIGHT of the plot, frame-to-frame motion) that a
+    static tour never reaches — the t-SNE sub-tab is lazily built and never generates an animation.
+
+    Notes: the panel object is not reachable through `objs`, so it is found by a gc type-scan (only
+    the t-SNE tab ever constructs a PerplexityAnimationPanel). The sweep is a real background thread
+    (RAMAN_SYNC_COMPUTE is unset here), so we poll `_frames` while pumping the event loop, then FREEZE
+    the auto-started QTimer playback so `_render_frame(k)` gives deterministic frames."""
+    import gc
+    import time as _time
+    from raman.app import gui_probe as gp
+    from qtpy.QtWidgets import QTabWidget
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _tab_with(root, *needles):
+        """First QTabWidget under `root` whose tab labels contain every needle."""
+        for tw in root.findChildren(QTabWidget):
+            texts = [tw.tabText(i) for i in range(tw.count())]
+            if all(any(nd in t for t in texts) for nd in needles):
+                return tw
+        return None
+
+    def _select(tw, needle):
+        idx = next((i for i in range(tw.count()) if needle in tw.tabText(i)), None)
+        if idx is None:
+            raise RuntimeError(f"no tab {needle!r} in {[tw.tabText(i) for i in range(tw.count())]}")
+        tw.setCurrentIndex(idx)
+
+    def _do(rec):
+        # (1) Results mode — the panel is populated deferred (QTimer.singleShot), so settle first.
+        router.switch("Results")
+        gp.settle(max(settle_ms, 3000))
+        central = qtw.centralWidget()
+        if central is None:
+            raise RuntimeError("no central widget in Results mode")
+
+        # (2) outer tab -> Clustering, then the inner PCA/UMAP/t-SNE tab -> t-SNE (fires the lazy build)
+        outer = _tab_with(central, "Clustering", "Group Stats")
+        if outer is None:
+            raise RuntimeError("outer Results tab widget not found")
+        _select(outer, "Clustering"); gp.settle(settle_ms)
+        inner = _tab_with(central, "t-SNE", "PCA")
+        if inner is None:
+            raise RuntimeError("inner Clustering tab widget not found")
+        _select(inner, "t-SNE")
+
+        # (3) the t-SNE build may be deferred behind a background embed; poll for the panel (only the
+        # t-SNE tab builds one). Filter to a visible root so a stale earlier build isn't picked.
+        panel = None
+        deadline = _time.time() + 90
+        while _time.time() < deadline:
+            gp.settle(500)
+            live = [o for o in gc.get_objects()
+                    if isinstance(o, PerplexityAnimationPanel)
+                    and getattr(o, "root", None) is not None and o.root.isVisible()]
+            if live:
+                panel = live[-1]
+                break
+        if panel is None:
+            raise RuntimeError("t-SNE PerplexityAnimationPanel did not build (session may lack >=4 in-Raman cells)")
+
+        # (4) colour by Raman band + Continuous (so the side colorbar fills); tiny, valid perplexity range
+        spec, _ids = panel.ctx.get_data()
+        n = 0 if spec is None else len(spec)
+        if n < 4:
+            raise RuntimeError(f"perplexity sweep needs >=4 cells, session has {n}")
+        panel._cmb_mode.setCurrentIndex(max(0, panel._cmb_mode.findData("band")))
+        panel._rb_cont.setChecked(True)
+        panel._sp_start.setValue(5)
+        panel._sp_step.setValue(5)
+        panel._sp_stop.setValue(min(15, max(5, n - 2)))     # perplexity must stay < n_samples
+        gp.settle(200)
+
+        # (5) Generate on a worker thread; poll _frames while pumping the loop (on_done is queued)
+        gp.click(panel._btn_gen)
+        gen_deadline = _time.time() + 240
+        while panel._frames is None and _time.time() < gen_deadline:
+            gp.settle(500)
+        if panel._frames is None:
+            raise RuntimeError("perplexity sweep did not complete within timeout")
+
+        # (6) freeze the auto-started playback so per-frame grabs are deterministic
+        panel._playing = False
+        if panel._timer is not None:
+            panel._timer.stop()
+
+        # (7) capture: the whole t-SNE page (scatter + side colorbar + controls together), then a
+        # colorbar-only PNG, then a few distinct scatter frames driven by _render_frame(k).
+        page = inner.currentWidget()
+        panel._render_frame(0); panel._update_live_cbar(); gp.settle(300)
+        _grab_and_tree(gp, page, os.path.join(out_dir, "tsne_perp_live"), rec)
+        host = getattr(panel, "_cbar_host", None)
+        if host is not None and host.isVisible():
+            gp.save_grab(host, os.path.join(out_dir, "tsne_perp_colorbar.png"))
+        views = panel.dots_item.getViewBox().scene().views()
+        scatter_view = views[0] if views else page
+        nf = int(panel._frames.shape[0])
+        # sample the FORWARD half only — the loop is ping-pong (palindrome), so k and (nf-1-k)
+        # render the identical layout; forward-half samples give 3 visually distinct frames.
+        for k in sorted({0, nf // 4, nf // 2}):
+            panel._render_frame(k); gp.settle(250)
+            gp.save_grab(scatter_view, os.path.join(out_dir, f"tsne_perp_frame_{k}.png"))
+
+    cap("tsne_perplexity_live", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
+    "perplexity_live": _scenario_perplexity_live,
     "compute_bands": _scenario_compute_bands,
     "export_gated": _scenario_export_gated,
     "export_bands": _scenario_export_bands,
