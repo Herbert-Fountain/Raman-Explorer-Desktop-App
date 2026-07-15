@@ -191,6 +191,56 @@ def _drop_all_scratch():
         _scratch_dir = None
 
 
+def _gif_manifest_bytes(store):
+    import json as _json
+    from raman.session.gif_store import gif_member
+    metas, members = [], []
+    for meta, produce, src_hash in store.entries_for_save():
+        metas.append({"id": meta["id"], "name": meta.get("name", meta["id"]),
+                      "settings": meta.get("settings", {}),
+                      "sha256": meta.get("sha256", ""), "n_bytes": int(meta.get("n_bytes", 0))})
+        members.append((gif_member(meta["id"]), produce, src_hash))
+    return _json.dumps(metas, indent=2).encode("utf-8"), members
+
+
+def write_gif_members(zip_path, store):
+    """Standalone writer (used by tests): write the gif manifest + members into `zip_path`."""
+    import json as _json, zipfile as _zip
+    from raman.session.gif_store import GIF_MANIFEST
+    mbytes, members = _gif_manifest_bytes(store)
+    with _zip.ZipFile(zip_path, "a", _zip.ZIP_STORED) as z:
+        if "manifest.json" not in set(z.namelist()):
+            z.writestr("manifest.json", "{}")
+        z.writestr(GIF_MANIFEST, mbytes)
+        for name, produce, _h in members:
+            z.writestr(name, produce())
+
+
+def read_tsne_gifs_meta(zip_path):
+    """Return (list_of_metadata, reader) for a session zip's saved GIFs WITHOUT loading the whole
+    session. `reader(gif_id) -> bytes` reads a member lazily. Absent manifest -> ([], reader)."""
+    import json as _json, zipfile as _zip
+    from raman.session.gif_store import GIF_MANIFEST, gif_member, gif_sha256
+    meta = []
+    with _zip.ZipFile(zip_path, "r") as z:
+        if GIF_MANIFEST in set(z.namelist()):
+            try:
+                meta = _json.loads(z.read(GIF_MANIFEST).decode())
+            except Exception as _e:
+                _log.warning("tsne gif manifest parse skipped: %s", _e)
+                meta = []
+
+    def reader(gif_id, _p=zip_path):
+        with _zip.ZipFile(_p, "r") as z:
+            data = z.read(gif_member(gif_id))
+        want = next((m.get("sha256") for m in meta if m["id"] == gif_id), "")
+        if want and gif_sha256(data) != want:
+            raise ValueError(f"gif {gif_id!r} failed its integrity check")
+        return data
+
+    return meta, reader
+
+
 def write_session_zip(data):
     """Heavy, Qt-free half of a session save. Assembles the artifact list and
     writes the zip via session_incremental: unchanged big artifacts are
@@ -328,6 +378,11 @@ def write_session_zip(data):
         if data.get(_jkey):
             _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
             _add(_jname, (lambda _b=_jb: _b))
+    if data.get("tsne_gifs") is not None:                    # a ZipGifStore
+        _gmeta_bytes, _gmembers = _gif_manifest_bytes(data["tsne_gifs"])
+        _add("tsne_gifs.json", (lambda _b=_gmeta_bytes: _b))
+        for _mname, _mproduce, _mhash in _gmembers:
+            _add(_mname, _mproduce, _mhash, stored=True, copyforward=True)
     # Results caches are best-effort (recomputable): pre-read here so a glitch
     # SKIPS them rather than failing the whole session save.
     if data.get("results_emb_path"):
@@ -754,6 +809,13 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _te:
                 bundle["skipped"].append("tsne_animation")
                 _log.warning("tsne_animation parse skipped: %s", _te)
+        bundle["tsne_gifs_meta"] = []
+        if "tsne_gifs.json" in names:
+            try:
+                bundle["tsne_gifs_meta"] = _json.loads(z.read("tsne_gifs.json").decode())
+            except Exception as _ge:
+                bundle["skipped"].append("tsne_gifs")
+                _log.warning("tsne_gifs manifest parse skipped: %s", _ge)
 
         # ---- Join the parallel image decodes + finalize the bundle ----
         _t_bf.join()

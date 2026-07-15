@@ -244,3 +244,29 @@ def test_read_session_without_tsne_animation_is_none(tmp_path):
                            [1, "1.0", "1.0", 1, "", "false", "", "", "auto"])
     bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
     assert bundle["tsne_animation"] is None            # absent -> None, no crash
+
+
+def test_session_gif_store_roundtrips(tmp_path):
+    from raman.session import gif_store as gs
+    from raman.session import session_io as sio
+    # Build a store with two GIFs, ask session_io to write ONLY the gif members+manifest into a zip,
+    # then read them back lazily and confirm bytes survive.
+    store = gs.ZipGifStore(scratch_dir=str(tmp_path / "sc"))
+    store.put({"id": "g1", "name": "one", "settings": {"fps": 10}}, b"GIF89a-one")
+    store.put({"id": "g2", "name": "two", "settings": {"fps": 20}}, b"GIF89a-two")
+    zp = tmp_path / "sess.zip"
+    sio.write_gif_members(str(zp), store)                     # test helper writes manifest+members
+    meta, reader = sio.read_tsne_gifs_meta(str(zp))
+    ids = sorted(m["id"] for m in meta)
+    assert ids == ["g1", "g2"]
+    assert reader("g1") == b"GIF89a-one" and reader("g2") == b"GIF89a-two"
+
+
+def test_read_tsne_gifs_meta_absent_is_empty(tmp_path):
+    from raman.session import session_io as sio
+    import zipfile
+    zp = tmp_path / "empty.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", "{}")
+    meta, reader = sio.read_tsne_gifs_meta(str(zp))
+    assert meta == []
