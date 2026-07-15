@@ -13,6 +13,59 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Auto-named GIF export + a session-bundled "Saved animations" gallery
+
+**Motivation.** Exported perplexity-sweep GIFs were loose files with a fixed default name
+(`perplexity_sweep.gif`). They got orphaned — moved/renamed and lost, along with the exact settings
+that produced them ("It looks like the file was moved or renamed") — and the user had to invent a
+descriptive filename each time. The fix: auto-name the export from its settings, and let the user
+*curate* keeper animations into the **session save file itself**, so they travel with the session,
+replay, restore their settings, and can be pulled in from other session files.
+
+**What.** (Spec: `docs/superpowers/specs/2026-07-15-perplexity-gif-session-gallery-design.md`; plan:
+`docs/superpowers/plans/2026-07-15-perplexity-gif-session-gallery.md`.)
+- **Defaults** changed to FPS 10, perplexity-stop 10.
+- **Auto-named export** (`core/tsne_animation.suggested_gif_name`): a deterministic, filesystem-safe
+  name from the settings, e.g. `tsne_band_2850-2960_top-bottom-10pct_p2-10_10fps.gif`, with a
+  collision counter (`sweep_gif.unique_gif_path`) so re-exporting never silently overwrites.
+- **Session-bundled gallery.** A new `session/gif_store.py` defines a `ZipGifStore`: GIF *metadata*
+  (id/name/settings/sha256/size) lives in the live `AppState` (`tsne_gif_store`), while GIF *bytes*
+  are read lazily on demand from a session-zip member or a scratch file — so dozens of multi-MB GIFs
+  cost ~nothing resident. `session_io` serializes the store into the session zip (`tsne_gifs.json`
+  manifest + `tsne_gifs/<id>.gif` members via the existing `stored=True, copyforward=True` rails)
+  and reads it back lazily; `targeting_session` bridges it through save/load. In the panel: an
+  explicit **"Save to session"** button (curate keepers — not every generated GIF is worth saving),
+  a **"Saved animations"** gallery (View via `QMovie`, Apply settings, Delete), and **"Open from
+  another session…"** to View/Import animations from any other session `.zip`.
+- **Zarr-readiness.** The store is a small interface (`list_entries`/`get_bytes`/`put`/`delete`/
+  `entries_for_save`/`retarget`) with backend-neutral metadata; the coming zarr migration supplies a
+  `ZarrGifStore` and re-points the bridge without touching the panel.
+
+**Methodological decisions.** Display/deliverable only — no quantitative value, spectrum, position,
+or color changes. Stored GIF bytes are exactly what `render_frames`/`write_gif` produce for the saved
+settings, and every member carries a **sha256** so a corrupt/tampered member is detected on read
+(and on cross-session import). Saving is opt-in per animation. Loading a GIF-less session clears any
+prior session's store so a saved file can never be contaminated with another session's animations.
+
+**Verification.**
+- Built via 11 TDD sub-tasks (Opus 4.8 implementer subagents, reviewed between tasks); an end-to-end
+  smoke confirmed render → Save-to-session → zip → lazy reload → rebuild → re-save (carry-forward) →
+  reload is byte-identical.
+- A 5-lens adversarial-review workflow (store correctness / session regression / panel UI / zarr
+  abstraction / test rigor) found **9 confirmed issues** (3 false positives dismissed). Fixed all
+  real ones: a **HIGH** cross-session-contamination bug (a prior session's GIF store surviving a
+  load and being baked into the next saved file — cleared unconditionally now, mutation-tested); a
+  **MEDIUM** UI-freeze (Save-to-session rendered ~240 frames on the UI thread — now offloaded via
+  `run_task` like Export); and LOWs (graceful import on a corrupt foreign member; persist the
+  axis/grid toggles on toggle; retarget the store's lazy source to the just-written zip after a
+  Save As). Added test-rigor guards: observable laziness (asserts the huge member is never read),
+  the cross-session-import integrity guard, and an all-fields Apply-settings round-trip.
+- Full fast suite green (1244 passed / 41 skipped after the feature + fixes). The GUI golden's
+  save-session fingerprint was re-blessed — the only drift was the additive `tsne_gifs` (and
+  previously-unblessed `tsne_animation`) session-data key; no scientific fingerprint changed.
+
+---
+
 ## 2026-07-15 — Perplexity animation: draw colored cells of interest ON TOP of neutral-grey cells
 
 **Motivation.** In a dense t-SNE frame the cells of interest — the top/bottom-percentile

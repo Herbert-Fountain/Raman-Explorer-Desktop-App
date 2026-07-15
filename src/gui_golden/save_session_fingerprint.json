@@ -401,6 +401,8 @@
     },
     "scan_path": "<absent>",
     "stitch_plan": null,
+    "tsne_animation": null,
+    "tsne_gifs": null,
     "zip_path": "<present>"
   },
   "data_keys": [
@@ -430,6 +432,8 @@
     "scale_bar",
     "scan_path",
     "stitch_plan",
+    "tsne_animation",
+    "tsne_gifs",
     "zip_path"
   ],
   "manifest": {
