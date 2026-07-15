@@ -128,35 +128,48 @@ def write_gif(images: list, path, *, fps: int = 15, loop: int = 0) -> None:
                 loop=int(loop), disposal=2, optimize=False)
 
 
-def render_colorbar_image(colorbar, *, dpi: int = 110, width_in: float = 1.75,
-                          height_in: float = 3.1):
+def render_colorbar_image(colorbar, *, dpi: int = 110, width_in: float = 2.35,
+                          height_in: float = 3.5, font_family=None):
     """Render a STANDALONE continuous colorbar to an RGBA uint8 array for the LIVE panel to show
-    beside the plot: a vertical gradient bar with min/max ticks and the variable label as a
-    HORIZONTAL title on top (so the reader never has to turn their head). The label is wrapped to
-    the narrow figure. Returns None unless `colorbar` is a 'continuous' dict (threshold legends and
-    'no scale' are handled elsewhere)."""
+    beside the plot.
+
+    Layout: a vertical gradient bar CENTERED under a CENTERED, horizontal title. The title keeps each
+    author line intact (line 1 = variable + unit inline, e.g. 'Raman Band Intensity (a.u.)'; line 2 =
+    the spectral window) — it is NOT re-wrapped, so '(a.u.)' stays with its phrase. The very TOP and
+    BOTTOM of the bar are labelled (vmin..vmax, evenly spaced) so the reader interpolates rather than
+    extrapolates the ends. White figure background so it reads as one panel with the plot. Title +
+    ticks are NON-bold at plot-matching sizes; `font_family` (the plot's Qt font family) makes the
+    text visually consistent with the pyqtgraph axes. Returns None unless `colorbar` is 'continuous'."""
     if not colorbar or colorbar.get("kind") != "continuous":
         return None
-    import textwrap
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
     vmin = float(colorbar.get("vmin", 0.0)); vmax = float(colorbar.get("vmax", 1.0))
-    lines = []
-    for seg in str(colorbar.get("label", "")).split("\n"):     # keep the author's line breaks,
-        lines.extend(textwrap.wrap(seg, 20) or [seg])          # then wrap each to the narrow width
-    title = "\n".join(lines)
-    fig = plt.figure(figsize=(width_in, height_in), dpi=int(dpi))
-    cax = fig.add_axes([0.16, 0.05, 0.26, 0.72])               # bar; top strip reserved for the title
-    sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
-    cb = fig.colorbar(sm, cax=cax)
-    cb.ax.tick_params(labelsize=8)
-    fig.text(0.04, 0.99, title, ha="left", va="top", fontsize=9, weight="bold")
-    fig.canvas.draw()
-    buf = np.asarray(fig.canvas.buffer_rgba()).copy()
-    plt.close(fig)
+    lines = [ln for ln in str(colorbar.get("label", "")).split("\n") if ln.strip()] or [" "]
+    span = max(abs(vmax - vmin), 1e-12)                        # adaptive decimals: precise, not noisy
+    dec = 3 if span < 0.1 else (2 if span < 10 else (1 if span < 1000 else 0))
+    rc = {"font.family": font_family} if font_family else {}
+    with plt.rc_context(rc):
+        fig = plt.figure(figsize=(width_in, height_in), dpi=int(dpi), facecolor="white")
+        bar_w = 0.13
+        cax = fig.add_axes([0.5 - bar_w / 2.0, 0.06, bar_w, 0.66])   # bar centered under the title
+        sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
+        cb = fig.colorbar(sm, cax=cax)
+        ticks = np.linspace(vmin, vmax, 6)                     # endpoints included -> top+bottom labelled
+        cb.set_ticks(ticks)
+        cb.set_ticklabels([f"{t:.{dec}f}" for t in ticks])
+        cb.ax.tick_params(labelsize=10)
+        cb.outline.set_linewidth(0.8)
+        y = 0.99                                               # centered, non-bold title lines
+        for ln in lines:
+            fig.text(0.5, y, ln, ha="center", va="top", fontsize=11, weight="normal")
+            y -= 0.062
+        fig.canvas.draw()
+        buf = np.asarray(fig.canvas.buffer_rgba()).copy()
+        plt.close(fig)
     return buf
 
 

@@ -52,15 +52,15 @@ def colorbar_meta(settings, scalars):
     """Describe the color scale for the current coloring mode so the GIF and the live view can
     draw a matching scale bar / legend. Returns a dict (kind + metadata) or None (nothing finite)."""
     mode = settings["coloring_mode"]
+    # Title Case the descriptive words (units like "(a.u.)" / "cm⁻¹" / "µm²" stay as-is). Line 1 names
+    # the variable + unit; for band, line 2 is the spectral window (the cm⁻¹ range, NOT the scale unit).
     if mode == "band":
-        # the COLOR encodes the mean Raman intensity (a.u.) in the band; the cm⁻¹ range is the band
-        # WINDOW, not the scale's unit — line 1 names the variable + unit, line 2 gives the window.
-        label = (f"Raman band intensity (a.u.)\n"
+        label = (f"Raman Band Intensity (a.u.)\n"
                  f"{settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹")
     elif mode == "area":
-        label = scalars.get("area_label") or "Cell area"     # e.g. "Cell Area (µm²)" / "(px²)"
+        label = scalars.get("area_label") or "Cell Area"     # e.g. "Cell Area (µm²)" / "(px²)"
     else:
-        label = "Fluorescence intensity (a.u.)"
+        label = "Fluorescence Intensity (a.u.)"
     if settings.get("color_sub") == "threshold":     # threshold legend applies to ANY variable
         return {"kind": "threshold",
                 "pos_color": (np.asarray(settings["pos_color"], float) / 255.0).tolist(),
@@ -693,8 +693,11 @@ class PerplexityAnimationPanel:
         try:
             import numpy as _np
             from qtpy.QtGui import QImage, QPixmap
+            from qtpy.QtWidgets import QApplication
             from raman.analysis import sweep_gif as _sg
-            arr = _sg.render_colorbar_image(cb)
+            _app = QApplication.instance()
+            fam = _app.font().family() if _app is not None else None   # match the plot's Qt font (#6)
+            arr = _sg.render_colorbar_image(cb, font_family=fam)
             if arr is None:
                 self._hide_live_cbar()
                 return

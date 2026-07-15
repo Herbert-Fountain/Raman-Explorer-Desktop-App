@@ -13,6 +13,27 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Live colorbar polish (Title Case, end-labelled, unified white panel, font-matched)
+
+**Motivation.** Review of the (now headlessly-renderable) live t-SNE colorbar surfaced a set of
+presentation fixes. **What.** (1) Title-Case the scale label's descriptive words ("Raman Band
+Intensity", units like "(a.u.)"/"cm⁻¹"/"µm²" left as-is). (2) `render_colorbar_image` now labels the
+very top and bottom of the bar (evenly-spaced ticks from vmin to vmax, adaptive decimals) so the ends
+are read, not extrapolated. (3) The title keeps each author line intact — the unit stays INLINE with
+its phrase (no mid-phrase wrap) — and both the title lines and the bar are centred. (4) The static
+"Perplexity: N" caption below the plot is hidden while an animation is active (the plot's live
+per-frame label supersedes it), restored when it stops. (5) The scatter + colorbar sit in one
+white-backgrounded box so they read as a single figure. (6) The colorbar text is now NON-bold at
+plot-matching sizes and rendered in the plot's Qt font family, so it is visually consistent with the
+pyqtgraph axis titles (previously only the colorbar was bold).
+
+**Verification.** Fast suite green; and — using the new `perplexity_live` capture on the real
+`Save_Session_21` — the live view was rendered headlessly and every point confirmed in context: the
+plot and colorbar on one white panel, the Title-Cased inline-unit label centred over an end-labelled
+bar, non-bold matched fonts, and no static perplexity caption during the sweep.
+
+---
+
 ## 2026-07-15 — Headless capture of the LIVE t-SNE perplexity animation (real session), in the one app harness
 
 **Motivation.** Several recent changes were to the *live* pyqtgraph t-SNE view (the perplexity

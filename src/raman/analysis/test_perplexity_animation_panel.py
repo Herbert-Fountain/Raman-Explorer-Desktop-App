@@ -27,7 +27,7 @@ def test_compute_animation_returns_frames_colors_perps():
     assert res["colors"].shape == (spec.shape[0], 4)
     assert res["perplexities"].shape[0] == F.shape[0]      # one perplexity per frame
     cb = res["colorbar"]                                   # area -> a continuous scale bar
-    assert cb["kind"] == "continuous" and cb["label"] == "Cell area" and cb["vmax"] > cb["vmin"]
+    assert cb["kind"] == "continuous" and cb["label"] == "Cell Area" and cb["vmax"] > cb["vmin"]
 
 
 def test_zorder_indices_layers_grey_then_colored_then_selected():
@@ -59,7 +59,7 @@ def test_colorbar_meta_threshold_and_band():
     spec = _spec(); wn = np.linspace(400, 3100, 6)
     s = ta.default_settings(); s.update(coloring_mode="fl", color_sub="threshold", threshold_mode="both")
     cb = pap.colorbar_meta(s, {"fl": np.arange(spec.shape[0], dtype=float), "spectra": spec, "wn": wn})
-    assert cb["kind"] == "threshold" and cb["label"] == "Fluorescence intensity (a.u.)"
+    assert cb["kind"] == "threshold" and cb["label"] == "Fluorescence Intensity (a.u.)"
     s2 = ta.default_settings(); s2.update(coloring_mode="band", band_lo=2850, band_hi=2960)
     cb2 = pap.colorbar_meta(s2, {"spectra": spec, "wn": wn})
     assert cb2["kind"] == "continuous" and "2850" in cb2["label"] and "cm" in cb2["label"]

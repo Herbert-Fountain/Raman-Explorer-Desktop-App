@@ -364,15 +364,22 @@ class _ClusteringPanel:
         layout = QVBoxLayout(container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        # Scatter with a live colour-scale host to its RIGHT (outside the plot). The perplexity
-        # animation panel fills it with a labelled colorbar while an animation is generated; it stays
-        # a zero-width hidden label otherwise, so the static scatter remains centred.
+        # Scatter + a live colour-scale host to its RIGHT, on ONE white background so the plot and
+        # colorbar read as a single figure (#5). The host is a zero-width hidden label until an
+        # animation is generated (the animation panel fills it), so the static scatter stays centred.
         cbar_host = QLabel(); cbar_host.setVisible(False); cbar_host.setFixedWidth(0)
         cbar_host.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-        plot_row = QHBoxLayout(); plot_row.setContentsMargins(0, 0, 0, 0); plot_row.setSpacing(6)
-        plot_row.addStretch(1); plot_row.addWidget(scatter)
-        plot_row.addWidget(cbar_host); plot_row.addStretch(1)
+        cbar_host.setStyleSheet("background: white;")
+        white_box = QWidget(); white_box.setObjectName("tsnePlotBox")
+        white_box.setStyleSheet("#tsnePlotBox { background: white; }")   # scoped so pyqtgraph is untouched
+        wb = QHBoxLayout(white_box); wb.setContentsMargins(6, 6, 6, 6); wb.setSpacing(0)
+        wb.addWidget(scatter); wb.addWidget(cbar_host)
+        plot_row = QHBoxLayout(); plot_row.setContentsMargins(0, 0, 0, 0)
+        plot_row.addStretch(1); plot_row.addWidget(white_box); plot_row.addStretch(1)
         layout.addLayout(plot_row)
+        # "Perplexity: 30" is the STATIC embedding's perplexity; it is hidden while an animation is
+        # active (the sweep shows a live per-frame perplexity label on the plot instead) (#4).
+        entry["_perp_info_label"] = info
         layout.addWidget(info)
         _add_clustering_overlay(entry, coords, layout, ctx)
         self._add_perplexity_animation(entry, layout, ctx, cbar_host=cbar_host)
@@ -410,6 +417,14 @@ class _ClusteringPanel:
                         ov.setVisible(not active)
                     except Exception:
                         _logger.debug("toggle cluster overlay for animation failed", exc_info=True)
+                # Hide the static "Perplexity: N" caption while the sweep runs (the plot shows a live
+                # per-frame perplexity label instead); restore it when the animation stops.
+                _info = entry.get("_perp_info_label")
+                if _info is not None:
+                    try:
+                        _info.setVisible(not active)
+                    except Exception:
+                        _logger.debug("toggle perplexity caption for animation failed", exc_info=True)
                 if not active:
                     try:
                         _apply_selection_to_scatter(entry, ctx)
