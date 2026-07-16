@@ -724,6 +724,44 @@ class AcquisitionMixin(_Base):
                    rms_ok=(rms <= max_rms))
         return out
 
+    def _refresh_round_ui(self):
+        """Reflect the acquisition-round state in the UI (Tasks 3.2/3.3): which of New / Commit /
+        Discard is available, and a status line naming what this well currently holds.
+
+        Only ONE draft may be open at a time — a second concurrent draft would make "commit" ambiguous
+        about which round's cells it stamps. Commit/Discard are meaningless without a draft, so they are
+        disabled rather than left clickable no-ops.
+
+        The no-rounds status deliberately SAYS the Raman is tagged ``session0``: a single-visit well is
+        perfectly valid, and the operator should be able to see that it is not being treated as a
+        storage-time experiment. No-op if the widgets aren't built yet (early construction / stubs),
+        mirroring :meth:`_refresh_segment_lock`."""
+        btn_new = getattr(self, "_btn_new_round", None)
+        if btn_new is None:
+            return
+        draft = self._state.get("draft_round")
+        sessions = self._state.get("acquisition_sessions") or []
+        has_draft = draft is not None
+        btn_new.setEnabled(not has_draft)
+        for _name in ("_btn_commit_round", "_btn_discard_round"):
+            _b = getattr(self, _name, None)
+            if _b is not None:
+                _b.setEnabled(has_draft)
+        lbl = getattr(self, "_lbl_round_status", None)
+        if lbl is None:
+            return
+        if has_draft:
+            _did = getattr(draft, "session_id", None) or (draft or {}).get("session_id")
+            _dat = getattr(draft, "acq_date", None) or (draft or {}).get("acq_date")
+            lbl.setText(f"Draft round {_did} ({_dat}) — target the un-measured cells, then Commit "
+                        f"(or Discard to abandon it; the prior rounds are untouched).")
+        elif sessions:
+            lbl.setText(f"{len(sessions)} committed round(s). Cell masks are frozen; start a new round "
+                        f"to measure more cells on this coverslip.")
+        else:
+            lbl.setText("No acquisition rounds — this well's Raman is tagged session0, which is fine "
+                        "for a single visit. Start a round to compare across storage time.")
+
     def _on_new_acquisition_round(self):
         """Start a NEW acquisition round on a reopened well (P1-1): prompt the operator for the
         storage-time date, open a draft ``AcquisitionSession`` (unique id, empty measured set — cells
@@ -747,6 +785,7 @@ class AcquisitionMixin(_Base):
                   f"Re-register the re-mounted slide, then target the un-measured cells.",
                   color="green")
         self._refresh_segment_lock()
+        self._refresh_round_ui()
 
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the pure

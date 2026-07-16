@@ -2762,3 +2762,116 @@ def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monke
     with pytest.raises(RuntimeError):
         targeting_window.TargetingWindow._apply_session(ns, bundle)
     assert not _sio.commit_session_scratch.called, "a failed restore must not commit the session scratch"
+
+
+# --- Task 3.2/3.3: the acquisition-round controls (the UI that reaches the handlers) ---
+
+def _round_ns(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    ns._btn_new_round = MagicMock()
+    ns._btn_commit_round = MagicMock()
+    ns._btn_discard_round = MagicMock()
+    ns._lbl_round_status = MagicMock()
+    return ns
+
+
+def test_refresh_round_ui_with_no_rounds_offers_new_and_disables_commit_discard(_app):
+    # A fresh / legacy well: starting a round is available, but there is nothing to commit or discard.
+    # The status must SAY the Raman is tagged session0, so a single-visit well is not silently treated
+    # as a storage-time experiment.
+    ns = _round_ns({})
+    targeting_window.TargetingWindow._refresh_round_ui(ns)
+    ns._btn_new_round.setEnabled.assert_called_with(True)
+    ns._btn_commit_round.setEnabled.assert_called_with(False)
+    ns._btn_discard_round.setEnabled.assert_called_with(False)
+    _txt = ns._lbl_round_status.setText.call_args[0][0]
+    assert "session0" in _txt
+
+
+def test_refresh_round_ui_with_a_draft_enables_commit_and_discard_and_blocks_a_second_new(_app):
+    from raman.core.acquisition_session import AcquisitionSession
+    draft = AcquisitionSession("r2", "2026-01-11", [])
+    ns = _round_ns({"draft_round": draft,
+                    "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                              "measured_cell_ids": [1]}]})
+    targeting_window.TargetingWindow._refresh_round_ui(ns)
+    ns._btn_new_round.setEnabled.assert_called_with(False)      # one draft at a time
+    ns._btn_commit_round.setEnabled.assert_called_with(True)
+    ns._btn_discard_round.setEnabled.assert_called_with(True)
+    _txt = ns._lbl_round_status.setText.call_args[0][0]
+    assert "r2" in _txt and "2026-01-11" in _txt                # the draft is named, with its date
+
+
+def test_refresh_round_ui_with_committed_rounds_and_no_draft_reports_the_count(_app):
+    ns = _round_ns({"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1, 2]},
+        {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [3]}]})
+    targeting_window.TargetingWindow._refresh_round_ui(ns)
+    ns._btn_new_round.setEnabled.assert_called_with(True)       # a further round is allowed
+    ns._btn_commit_round.setEnabled.assert_called_with(False)
+    ns._btn_discard_round.setEnabled.assert_called_with(False)
+    _txt = ns._lbl_round_status.setText.call_args[0][0]
+    assert "2" in _txt                                          # 2 committed rounds reported
+
+
+def test_refresh_round_ui_is_a_noop_before_the_widgets_exist(_app):
+    # Mirrors _refresh_segment_lock: callable during early construction / from stubs without raising.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._btn_new_round = None
+    targeting_window.TargetingWindow._refresh_round_ui(ns)      # must not raise
+
+
+def test_new_acquisition_round_refreshes_the_round_ui(_app):
+    # Without this the Commit/Discard buttons stay disabled after starting a draft — the workflow
+    # would be unreachable even with the buttons present.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    with patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-01-11", True)):
+        targeting_window.TargetingWindow._on_new_acquisition_round(ns)
+    assert ns._state["draft_round"].session_id == "r1"
+    ns._refresh_round_ui.assert_called()
+
+
+def test_new_acquisition_round_cancelled_leaves_no_draft_and_still_refreshes_nothing(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    with patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("", False)):   # operator cancelled
+        targeting_window.TargetingWindow._on_new_acquisition_round(ns)
+    assert ns._state.get("draft_round") is None
+
+
+def test_commit_draft_round_refreshes_the_round_ui_AND_the_segment_lock(_app):
+    # Committing is the moment the well BECOMES committed, which is exactly when segmentation must
+    # hard-lock (its cell masks are now frozen for every prior round). Refreshing only the round UI
+    # would leave 'Segment cells' enabled on a well whose ids can no longer safely change.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    ns = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r1", "2026-01-01", []),
+                 "band_results": None, "_loaded_revision": 0}
+    _upd = {"band_results": MagicMock(cell_ids=[1, 2]), "acquisition_sessions": [{"session_id": "r1"}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 1, "expected_revision": 0}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert ns._state["draft_round"] is None
+    ns._refresh_round_ui.assert_called()
+    ns._refresh_segment_lock.assert_called()
+
+
+def test_discard_draft_round_refreshes_the_round_ui(_app):
+    from unittest.mock import MagicMock
+    from raman.core.acquisition_session import AcquisitionSession
+    ns = MagicMock()
+    _prior = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
+                 "band_results": MagicMock(), "_loaded_band_results": _prior}
+    targeting_window.TargetingWindow._discard_draft_round(ns)
+    assert ns._state["draft_round"] is None
+    assert ns._state["band_results"] is _prior          # reverted to the loaded prior
+    ns._refresh_round_ui.assert_called()

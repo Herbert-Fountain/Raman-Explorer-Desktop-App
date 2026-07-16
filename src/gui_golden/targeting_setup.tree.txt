@@ -14,7 +14,7 @@ _DropWidget [1709x986]
               QDoubleSpinBox [170x24]  = {'value': 2.0}
                 QLineEdit#qt_spinbox_lineedit [110x22]  = {'text': '2.00 µm', 'placeholder': ''}
             QPushButton [334x26]  = {'text': 'Compute bands'}
-            QLabel [334x32]  = {'text': '20 bands · surface: 40/40 landmarks used, RMS 0.92 µm · 0 cells outside hull'}
+            QLabel [334x32]  = {'text': '20 bands · surface: 40 landmarks used, RMS 1.54 µm (BF-pixel frame) · 0 cells outside hull'}
             QCheckBox [334x20]  = {'text': 'Show bands on image', 'checked': False}
             QCheckBox [334x20]  = {'text': 'Highlight band (click a region)', 'checked': False}
             QLabel [334x20]  = {'text': 'Bands (set-Z · #cells · status):'}
@@ -413,7 +413,7 @@ _DropWidget [1709x986]
             QSpinBox [233x24]  = {'value': 5}
               QLineEdit#qt_spinbox_lineedit [173x22]  = {'text': '5', 'placeholder': ''}
             QCheckBox [334x20]  = {'text': 'Preview points per cell', 'checked': False}
-            QLabel [334x38]  = {'text': 'Whole sample (gated, in-hull): 21754 spots × 5 s → 30 h 12 min'}
+            QLabel [334x38]  = {'text': 'Whole sample (gated, in-hull): 22170 spots × 5 s → 30 h 47 min'}
             QTableWidget [334x634]
               QWidget#qt_scrollarea_viewport [332x602]
               QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
@@ -459,7 +459,7 @@ _DropWidget [1709x986]
       QWidget [917x984]
     QScrollArea [390x986]
       QWidget#qt_scrollarea_viewport [376x984]
-        QWidget [376x2262]
+        QWidget [376x2457]
           QGroupBox [356x81]
             QPushButton [334x26]  = {'text': 'Open file…'}
             QLabel [334x20]  = {'text': 'HDF7_2D_26_Brightfield.tif'}
@@ -514,6 +514,11 @@ _DropWidget [1709x986]
               QPushButton [164x26]  = {'text': 'Clear blanks'}
             QLabel [334x20]  = {'text': 'blanks: 0 / 40'}
             QLabel [334x20]  = {'text': '6422 cells segmented (1138 excluded)'}
+          QGroupBox [356x185]
+            QLabel [334x56]  = {'text': "No acquisition rounds — this well's Raman is tagged session0, which is fine for a single visit. Start a round to compare…"}
+            QPushButton [334x26]  = {'text': 'New acquisition round'}
+            QPushButton [334x28]  = {'text': 'Commit round'}
+            QPushButton [334x28]  = {'text': 'Discard round'}
           QGroupBox [356x114]
             QPushButton [334x26]  = {'text': 'Segment nuclei'}
             QLabel [334x19]

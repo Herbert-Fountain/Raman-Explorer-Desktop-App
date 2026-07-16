@@ -585,6 +585,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
 
+        self._build_acquisition_rounds_section(left_layout)
+
         chk_show_nuclei, chk_show_nuc_points = \
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
 
@@ -1117,6 +1119,60 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         left_layout.addWidget(grp4)
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
+
+    def _build_acquisition_rounds_section(self, left_layout):
+        """Build the 'Acquisition rounds' group — the UI that reaches the cross-session re-acquisition
+        handlers (Tasks 3.2/3.3), which until now existed with no caller.
+
+        A well ACCUMULATES rounds: return to the same glued coverslip on a later date and measure NEW,
+        previously-unmeasured cells. The section is always present because the FIRST round has to be
+        startable too — but its status makes clear that a single-visit well needs no round at all, so an
+        ordinary experiment is not pushed into a workflow it does not want.
+
+        Commit/Discard start disabled (no draft); ``_refresh_round_ui`` owns every enabled state from
+        here on, and is called on load / new / commit / discard."""
+        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QLabel
+
+        grp_round = QGroupBox("Acquisition rounds")
+        _l = QVBoxLayout(grp_round)
+
+        lbl_round_status = QLabel("")
+        self._lbl_round_status = lbl_round_status
+        lbl_round_status.setWordWrap(True)
+        lbl_round_status.setStyleSheet("color: gray;")
+        _l.addWidget(lbl_round_status)
+
+        btn_new_round = QPushButton("New acquisition round")
+        self._btn_new_round = btn_new_round
+        btn_new_round.setToolTip(
+            "Start a new round on this re-mounted coverslip: asks for the operator-confirmed "
+            "storage-time date, then opens a DRAFT round. Cells already measured in earlier rounds are "
+            "excluded automatically (re-measuring one would record laser dose, not storage). "
+            "Re-register the slide before exporting.")
+        btn_new_round.clicked.connect(self._on_new_acquisition_round)
+        _l.addWidget(btn_new_round)
+
+        btn_commit_round = QPushButton("Commit round")
+        self._btn_commit_round = btn_commit_round
+        btn_commit_round.setToolTip(
+            "Fold this round's measured cells into the well, stamped with its round id and date, and "
+            "SAVE. Prior rounds are preserved (the draft is unioned into them, never overwritten).")
+        btn_commit_round.clicked.connect(self._commit_draft_round)
+        btn_commit_round.setEnabled(False)
+        _l.addWidget(btn_commit_round)
+
+        btn_discard_round = QPushButton("Discard round")
+        self._btn_discard_round = btn_discard_round
+        btn_discard_round.setToolTip(
+            "Abandon the draft round. Nothing is written and the prior rounds are unchanged — the "
+            "in-memory results revert to what was loaded, so a later Save cannot persist it.")
+        btn_discard_round.clicked.connect(self._discard_draft_round)
+        btn_discard_round.setEnabled(False)
+        _l.addWidget(btn_discard_round)
+
+        left_layout.addWidget(grp_round)
+        self._refresh_round_ui()                      # deterministic initial state
+        return grp_round
 
     def _build_full_mosaic_segmentation_section(self, pts_per_cell_spin):
         """Build the 'Segment cells' group (cell-diameter spinner, Segment button, show-outlines toggle, and

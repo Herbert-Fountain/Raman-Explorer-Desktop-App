@@ -776,6 +776,7 @@ class SessionMixin(_Base):
             # Reflect the frozen-labels lock on the Segment button whether committed or not (a fresh
             # legacy load must re-ENABLE it), so a prior committed session doesn't leave it disabled.
             self._refresh_segment_lock()
+            self._refresh_round_ui()   # same reason: a load must re-state the round controls/status
         except Exception as _ase:
             _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
 
@@ -807,6 +808,11 @@ class SessionMixin(_Base):
         self._log(f"Committing round {draft.session_id} ({draft.acq_date}) — "
                   f"{len(set(int(c) for c in upd['band_results'].cell_ids))} cells total.",
                   color="green")
+        # This commit is the moment the well BECOMES committed, so the frozen-labels hard lock applies
+        # from here: refresh the segment lock too, or 'Segment cells' stays enabled on a well whose cell
+        # ids can no longer safely change (re-segmenting would orphan this round's Raman).
+        self._refresh_round_ui()
+        self._refresh_segment_lock()
         self._save_session()
 
     def _discard_draft_round(self):
@@ -821,6 +827,7 @@ class SessionMixin(_Base):
         self._state["draft_round"] = None
         self._log("Discarded the draft acquisition round — the prior round is unchanged (nothing "
                   "written).", color="orange")
+        self._refresh_round_ui()
 
     def _restore_params(self, bundle, manifest, names, path):
         # 4. Params
