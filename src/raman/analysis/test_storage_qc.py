@@ -322,3 +322,44 @@ def test_jt_trend_test_refuses_n_perm_below_one_with_a_clear_message():
     spectra, round_id, sess = _trend_fixture()
     with pytest.raises(ValueError, match="n_perm"):
         sq.jt_trend_test(spectra, round_id, sess, n_perm=0, seed=0)
+
+
+def test_jt_trend_test_all_nonfinite_round_drops_that_timepoint_exactly_like_an_undated_one():
+    # The two exclusion routes are documented in ONE sentence as equivalent ("excluded and COUNTED in
+    # n_dropped — surfaced, never silently dropped"), so they must BEHAVE equivalently. tp_days was
+    # built BEFORE the finite-spectra mask, so a round whose cells were all dropped as non-finite
+    # lingered in it, got n_by_tp == 0, and aborted a readout that is perfectly well-defined over the
+    # surviving timepoints. Reachable from this module's OWN normalise_by_round_background: a single
+    # NaN bin in one visit's background makes that whole round non-finite.
+    rng = np.random.default_rng(4)
+    base = rng.normal(size=(30, 3))
+    round_id = np.array(["r1"] * 10 + ["r2"] * 10 + ["r3"] * 10, dtype=object)
+    dated = _sessions(("r1", "2026-01-01", range(10)), ("r2", "2026-01-11", range(10, 20)),
+                      ("r3", "2026-01-21", range(20, 30)))
+
+    nan_spectra = base.copy()
+    nan_spectra[10:20, :] = np.nan                       # r2 excluded via non-finite SPECTRA
+    via_nan = sq.jt_trend_test(nan_spectra, round_id, dated, n_perm=100, seed=0)
+
+    undated = _sessions(("r1", "2026-01-01", range(10)), ("r3", "2026-01-21", range(20, 30)))
+    via_undated = sq.jt_trend_test(base, round_id, undated, n_perm=100, seed=0)   # r2 excluded via DATE
+
+    assert via_nan.timepoint_days == (0, 20) == via_undated.timepoint_days
+    assert via_nan.n_by_timepoint == (10, 10) == via_undated.n_by_timepoint
+    assert via_nan.n_dropped == 10 == via_undated.n_dropped
+    np.testing.assert_allclose(via_nan.delta, via_undated.delta)   # identical data → identical answer
+    np.testing.assert_allclose(via_nan.p_raw, via_undated.p_raw)
+
+
+def test_jt_trend_test_reports_the_right_error_when_only_one_timepoint_survives_the_filter():
+    # The tp_days.size < 2 check was also evaluated against the stale PRE-filter set, so a dataset
+    # reduced to a single usable timepoint reported "every timepoint needs at least one cell" instead
+    # of naming the actual problem.
+    rng = np.random.default_rng(5)
+    spectra = rng.normal(size=(30, 3))
+    spectra[10:, :] = np.nan                             # r2 AND r3 unusable → only r1 survives
+    round_id = np.array(["r1"] * 10 + ["r2"] * 10 + ["r3"] * 10, dtype=object)
+    sess = _sessions(("r1", "2026-01-01", range(10)), ("r2", "2026-01-11", range(10, 20)),
+                     ("r3", "2026-01-21", range(20, 30)))
+    with pytest.raises(ValueError, match="at least 2 dated timepoints"):
+        sq.jt_trend_test(spectra, round_id, sess, n_perm=10, seed=0)

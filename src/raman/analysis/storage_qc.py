@@ -184,15 +184,13 @@ class JTResult(PermResult):
 def _timepoint_labels(round_id, sessions):
     """Map each cell to an ordinal timepoint index from its round's operator-confirmed date.
 
-    Rounds sharing a calendar date POOL into ONE timepoint: equal storage duration IS the same
-    timepoint, and imposing an order between two same-day rounds would fabricate a trend direction the
-    data cannot support (the ordinal variable is storage TIME, not round identity). Returns
-    ``(days (N,) float — NaN where the round has no dated session, timepoint_days ascending)``."""
+    Returns ``days`` ``(N,)`` float — the whole-day offset of each cell's round, NaN where that round
+    has no dated session. The ordinal timepoint SET is deliberately NOT derived here: it must be taken
+    from the cells that actually survive filtering (see :func:`jt_trend_test`)."""
     sess = (sessions_from_jsonable(sessions)
             if (sessions and isinstance(sessions[0], dict)) else list(sessions or []))
     day_by_round = storage_days(sess)
-    days = np.array([day_by_round.get(str(r), np.nan) for r in round_id], dtype=float)
-    return days, np.unique(days[np.isfinite(days)])
+    return np.array([day_by_round.get(str(r), np.nan) for r in round_id], dtype=float)
 
 
 def jt_trend_test(spectra, round_id, sessions, n_perm: int = 10000, alpha: float = 0.05,
@@ -213,9 +211,14 @@ def jt_trend_test(spectra, round_id, sessions, n_perm: int = 10000, alpha: float
     cross-sample generalisation is claimed.
 
     Cells whose round has no dated session, or whose spectrum has any non-finite value, are excluded
-    and COUNTED in ``n_dropped`` — surfaced, never silently dropped. Rounds sharing a date pool into one
-    timepoint. Needs >= 2 distinct dated timepoints; at exactly 2 JT reduces to Mann–Whitney, and the
-    project's established two-group path is ``group_stats.permutation_test``.
+    and COUNTED in ``n_dropped`` — surfaced, never silently dropped. The two exclusion routes are
+    equivalent: either way, a timepoint left with no usable cells simply does not enter the trend, and
+    ``timepoint_days`` / ``n_by_timepoint`` report exactly what WAS read (this matters — a single NaN
+    bin in one visit's background makes that entire round non-finite through
+    :func:`normalise_by_round_background`, and the surviving timepoints still carry a valid readout).
+    Rounds sharing a date pool into one timepoint. Needs >= 2 timepoints to SURVIVE filtering; at
+    exactly 2 JT reduces to Mann–Whitney, and the project's established two-group path is
+    ``group_stats.permutation_test``.
 
     COST (measured, 3 timepoints x 100 cells, 1000 wavenumbers): ~37 ms per permutation — ~35 s at
     ``n_perm=1000``, ~6 min at the ``n_perm=10000`` default. Run it off the UI thread (``qt_worker``),
@@ -231,7 +234,7 @@ def jt_trend_test(spectra, round_id, sessions, n_perm: int = 10000, alpha: float
         raise ValueError("spectra must be (n_cells, n_wn) aligned with round_id")
     if int(n_perm) < 1:
         raise ValueError(f"n_perm must be >= 1 (got {n_perm}); an empty null has no quantile")
-    days, tp_days = _timepoint_labels(round_id, sessions)
+    days = _timepoint_labels(round_id, sessions)
     # Drop undated rounds AND non-finite spectra BEFORE grouping. A single NaN otherwise makes the
     # observed z NaN, where `count_ge += d >= abs_obs` never increments (NaN comparisons are False) —
     # manufacturing a false-positive p ~ 1/(n_perm+1) — and NaN also poisons the max-stat null
@@ -240,14 +243,20 @@ def jt_trend_test(spectra, round_id, sessions, n_perm: int = 10000, alpha: float
     keep = np.isfinite(days) & np.isfinite(spectra).all(axis=1)
     n_dropped = int((~keep).sum())
     spectra, days = spectra[keep], days[keep]
+    # The timepoint SET comes from the cells that SURVIVED, not from the sessions. Deriving it before
+    # the filter left a timepoint whose cells were all dropped as non-finite stranded in the set, which
+    # then aborted a readout that is well-defined over the timepoints that do survive — and made the
+    # two documented-equivalent exclusion routes (undated round vs non-finite spectrum) behave
+    # differently on identical data. Rounds sharing a date POOL here: equal storage duration IS one
+    # timepoint, and ordering two same-day rounds would fabricate a trend direction the data cannot
+    # support (the ordinal variable is storage TIME, not round identity).
+    tp_days = np.unique(days)
     if tp_days.size < 2:
         raise ValueError(f"a storage-time trend needs at least 2 dated timepoints; got {tp_days.size}")
     labels = np.searchsorted(tp_days, days)
     n_cells, n_wn = spectra.shape
     k_tp = int(tp_days.size)
     n_by_tp = tuple(int((labels == k).sum()) for k in range(k_tp))
-    if any(n == 0 for n in n_by_tp):
-        raise ValueError("every timepoint needs at least one cell after dropping undated/non-finite")
 
     # E and Var are permutation-INVARIANT (relabelling changes neither n_k nor the per-wavenumber value
     # multiset), so they are computed ONCE here and applied as the SAME fixed affine map to the observed
