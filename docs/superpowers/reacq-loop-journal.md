@@ -165,3 +165,19 @@ both returns, committed labels-hash raise, worker-thread snapshot, str(np.array)
   `committed`+`n_unmatched` check. Comment is optimistic but not wrong — left as-is.
 
 **Next: Phase 2 (Task 2.1 — LOO/PRESS residual gate in landmark_fit.py).**
+
+---
+
+## Phase 2 — re-registration + re-focus calibration
+
+**[TASK 2.1] LOO/PRESS residual gate (P1-2)** — added `loo_residuals_um` (refit all-but-i, predict the
+held-out landmark, |err| µm) + `gate_ok(px, stage, max_loo_um)` to `landmark_fit.py`. RED→GREEN
+confirmed (ImportError first, then 2 new + 7/7 landmark_fit). Guards + full `raman/imaging` = 274
+passed. VERIFIED the fixture regime before trusting asserts (per plan's executor note): in-sample RMS
+3.814≤5 (mis-click absorbed by least-squares) but LOO=[4.685,4.685,10.0,2.46,2.46] — loo[2]=10.0
+(the true 10µm mis-click magnitude, because point 2 didn't participate in the fit predicting it) = max.
+Decision: subset refits use `min_landmarks=2` (each all-but-one subset of an N≥3 fit is a valid
+≥2-point similarity) and thread `source_size`/`auto_flip` so the flip choice stays consistent per
+subset. Commit: <pending>.
+
+**Next: Task 2.2 — similarity-vs-affine adequacy report (`affine_gain_um` + fitted 2×2 linear part L).**

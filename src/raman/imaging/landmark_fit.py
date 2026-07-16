@@ -127,3 +127,54 @@ def fit_pixel_to_stage(
         n_landmarks=int(pixel_pts.shape[0]),
         flip_axis=best_flip,
     )
+
+
+def loo_residuals_um(
+    pixel_pts: np.ndarray,
+    stage_pts_um: np.ndarray,
+    *,
+    source_size: tuple[int, int] | None = None,
+    auto_flip: bool = True,
+) -> np.ndarray:
+    """Leave-one-out (PRESS) residuals in µm — one per landmark.
+
+    For each landmark ``i`` the pixel→stage similarity is refit on all the OTHER landmarks and the
+    held-out landmark's predicted stage position is compared to its measured one. Where the in-sample
+    :attr:`StageCalibration.rms_residual_um` can be dragged down by the very landmark that is wrong
+    (a masked mis-click the least-squares fit partially absorbs), a mis-click instead shows up as a
+    LARGE leave-one-out residual for exactly that landmark — because it never participated in the fit
+    that predicts it. This is the honest re-registration accuracy estimate.
+
+    Returns ``(N,)`` float, aligned to ``pixel_pts``. Needs ≥3 landmarks (each all-but-one subset must
+    still be a fittable ≥2-point similarity).
+    """
+    pixel_pts = np.asarray(pixel_pts, dtype=float)
+    stage_pts_um = np.asarray(stage_pts_um, dtype=float)
+    n = pixel_pts.shape[0]
+    if n < 3:
+        raise ValueError(f"leave-one-out needs at least 3 landmarks, got {n}")
+    idx = np.arange(n)
+    out = np.empty(n, dtype=float)
+    for i in range(n):
+        keep = idx != i
+        cal = fit_pixel_to_stage(
+            pixel_pts[keep], stage_pts_um[keep],
+            min_landmarks=2, source_size=source_size, auto_flip=auto_flip,
+        )
+        out[i] = float(residuals(cal.transform, pixel_pts[i:i + 1], stage_pts_um[i:i + 1])[0])
+    return out
+
+
+def gate_ok(
+    pixel_pts: np.ndarray,
+    stage_pts_um: np.ndarray,
+    max_loo_um: float,
+    *,
+    source_size: tuple[int, int] | None = None,
+    auto_flip: bool = True,
+) -> bool:
+    """Go / no-go re-registration gate: ``True`` iff the WORST leave-one-out residual is within
+    ``max_loo_um``. A single masked mis-click that slips past the in-sample RMS check is caught here,
+    so a bad re-registration aborts before any acquisition burns instrument time."""
+    loo = loo_residuals_um(pixel_pts, stage_pts_um, source_size=source_size, auto_flip=auto_flip)
+    return bool(np.max(loo) <= float(max_loo_um))

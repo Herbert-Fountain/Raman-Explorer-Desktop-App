@@ -7,6 +7,27 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from raman.imaging.landmark_fit import fit_pixel_to_stage, StageCalibration
 
 
+# ---- Task 2.1: leave-one-out (PRESS) residual gate ----
+
+def test_loo_flags_a_masked_misclick():
+    from raman.imaging.landmark_fit import loo_residuals_um
+    px = np.array([[0, 0], [100, 0], [50, 0], [0, 100], [100, 100]], float)
+    stage = px.copy(); stage[2] += [10.0, 0.0]              # one ~10 µm masked mis-click
+    cal = fit_pixel_to_stage(px, stage, source_size=(200, 200))
+    assert cal.rms_residual_um <= 5.0                       # in-sample RMS is fooled
+    loo = loo_residuals_um(px, stage, source_size=(200, 200))
+    assert loo[2] == max(loo) and loo[2] > 5.0             # LOO exposes it
+
+
+def test_gate_ok_passes_clean_fails_masked_misclick():
+    from raman.imaging.landmark_fit import gate_ok
+    px = np.array([[0, 0], [100, 0], [50, 0], [0, 100], [100, 100]], float)
+    clean = px * 0.5 + np.array([3.0, 7.0])                 # exact similarity → LOO ~0
+    assert gate_ok(px, clean, max_loo_um=5.0, source_size=(200, 200)) is True
+    masked = px.copy(); masked[2] += [10.0, 0.0]
+    assert gate_ok(px, masked, max_loo_um=5.0, source_size=(200, 200)) is False
+
+
 def test_perfect_fit_zero_residual():
     """4 landmarks with a known similarity transform: pixel * 0.5 µm/px → stage µm."""
     pixel_pts = np.array([[0, 0], [1000, 0], [0, 1000], [1000, 1000]], dtype=float)

@@ -374,7 +374,7 @@ Z path actually uses it**.
 
 **Files:** Modify `landmark_fit.py` (`loo_residuals_um`, `gate_ok`); Test `test_landmark_fit.py`.
 
-- [ ] **Step 1: Failing test** — a 5-landmark identity-ish fixture with one ~10 µm stage mis-click passes the old in-sample RMS≤5 gate but the LOO residual for that landmark is > 5 µm. *(Executor: after writing, print `cal.rms_residual_um` and `loo` once to confirm the fixture actually lands in that regime before trusting the assertions; adjust the perturbation magnitude if not.)*
+- [x] **Step 1: Failing test** — a 5-landmark identity-ish fixture with one ~10 µm stage mis-click passes the old in-sample RMS≤5 gate but the LOO residual for that landmark is > 5 µm. *(Executor: after writing, print `cal.rms_residual_um` and `loo` once to confirm the fixture actually lands in that regime before trusting the assertions; adjust the perturbation magnitude if not.)* — VERIFIED regime: in-sample RMS 3.814≤5, LOO=[4.685,4.685,10.0,2.46,2.46], loo[2]=10.0=max.
 
 ```python
 def test_loo_flags_a_masked_misclick():
@@ -388,7 +388,7 @@ def test_loo_flags_a_masked_misclick():
     assert loo[2] == max(loo) and loo[2] > 5.0              # LOO exposes it
 ```
 
-- [ ] **Steps 2-4:** Implement `loo_residuals_um` (refit all-but-i, predict i, |err| µm) + `gate_ok(px, stage, max_loo_um)`. RED→GREEN. **Step 5:** Commit `feat(calib): leave-one-out residual gate (P1-2)`.
+- [x] **Steps 2-4:** Implement `loo_residuals_um` (refit all-but-i, predict i, |err| µm) + `gate_ok(px, stage, max_loo_um)`. RED→GREEN. **Step 5:** Commit `feat(calib): leave-one-out residual gate (P1-2)`.
 
 ### Task 2.2: Similarity-vs-affine adequacy report (spec metrology-4)
 
