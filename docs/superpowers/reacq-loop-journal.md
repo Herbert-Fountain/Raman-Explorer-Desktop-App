@@ -478,4 +478,4 @@ widgets ("New acquisition round" → `_on_new_acquisition_round`; "Commit round"
 "Discard round" → `_discard_draft_round`) in the targeting panel + the grey-measured-union BF overlay →
 regenerate + FLAG the targeting_setup golden (GOLDEN CHANGED). All Task-3.3 LOGIC (P0-2 union, crit-5
 guard, commit/discard, persistence) is built + TDD'd + mutation-proven; only the golden-affecting
-widgets remain.
+widgets remain. (Step 3b commit `02f6c16`.)
