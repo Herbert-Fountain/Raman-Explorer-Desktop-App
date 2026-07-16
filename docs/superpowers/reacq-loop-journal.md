@@ -438,4 +438,4 @@ build data via assemble_committed_round → `write_session_zip` threading `expec
 never write); thread `data["expected_revision"]` through `write_session_zip` → `write_zip_incremental`
 + stamp `manifest["revision"]`; the "New acquisition round" BUTTON widget (Task 3.2) + connect; the
 grey-measured-union overlay; regenerate + FLAG the targeting_setup golden. Then the Phase-3 Opus review.
-Commit (step 2): <pending>.
+Commit (step 2): `46bc1d2`.
