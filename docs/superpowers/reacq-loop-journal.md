@@ -200,7 +200,7 @@ CONTROL (ran the negative control per [[feedback_guards_check_bindings_not_value
 RMS = 0.0000 (recovers θ=15°, t=[12,-7] exactly) vs a naive `fit_pixel_to_stage` similarity on the SAME
 sheared re-visit = 2.99 RMS. Proves the ~0 residual comes from correctly inheriting the shear, not from
 a trivially-fittable problem — the similarity would silently re-absorb the shear into rotation.
-Commit: <pending>.
+Commit: `87428f9`.
 
 **Next: Task 2.4 — append-only CalibrationRecord (new file analysis/calibration_record.py) mirroring
 core/exclusion_log.py, incl. the day-0 2×2 linear part + inherited_from + resolve_inherited_from.**
