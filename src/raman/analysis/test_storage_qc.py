@@ -157,3 +157,113 @@ def test_jt_standardised_is_null_centred_so_a_decrease_mirrors_an_increase():
     assert z_inc[0] > 0 and z_dec[0] < 0                       # opposite signs
     assert z_inc[0] == pytest.approx(-z_dec[0])                # equal magnitude → equally significant
     assert np.abs(z_inc[0]) == pytest.approx(np.abs(z_dec[0]))
+
+
+def _sessions(*pairs):
+    """AcquisitionSessions from (session_id, acq_date, [cell_ids]) triples."""
+    from raman.core.acquisition_session import AcquisitionSession
+    return [AcquisitionSession(session_id=s, acq_date=d, measured_cell_ids=list(c)) for s, d, c in pairs]
+
+
+def _trend_fixture(seed=0, n_per=10, n_wn=5, trend_wn=2, step=3.0, sign=1.0):
+    """30 cells over 3 dated rounds; ONE wavenumber carries a monotone trend, the rest are flat noise."""
+    rng = np.random.default_rng(seed)
+    spectra = rng.normal(0.0, 1.0, size=(3 * n_per, n_wn))
+    round_id = np.array(sum(([f"r{k+1}"] * n_per for k in range(3)), []), dtype=object)
+    for k in range(3):                                          # plant the trend at trend_wn only
+        spectra[k * n_per:(k + 1) * n_per, trend_wn] += sign * step * k
+    ids = list(range(3 * n_per))
+    sess = _sessions(("r1", "2026-01-01", ids[:n_per]),
+                     ("r2", "2026-01-11", ids[n_per:2 * n_per]),
+                     ("r3", "2026-01-21", ids[2 * n_per:]))
+    return spectra, round_id, sess
+
+
+def test_jt_trend_test_planted_trend_is_fwer_significant_and_flat_wavenumbers_are_not():
+    spectra, round_id, sess = _trend_fixture()
+    res = sq.jt_trend_test(spectra, round_id, sess, n_perm=500, seed=0)
+    assert res.fwer_sig[2]                                      # the planted trend survives max-stat FWER
+    assert not res.fwer_sig[[0, 1, 3, 4]].any()                 # flat noise wavenumbers do not
+    assert res.p_raw[2] < 0.01
+    assert res.delta[2] > 0                                     # increasing trend → positive z
+
+
+def test_jt_trend_test_detects_a_decreasing_trend_too():
+    # THE null-centring payoff at test level: _finalize folds with abs(), so a DECREASING trend must be
+    # exactly as detectable as an increasing one. With a raw (uncentred) JT, abs() is a no-op and this
+    # is the test that goes red — the silent degradation into a one-sided increasing-only test.
+    spectra, round_id, sess = _trend_fixture(sign=-1.0)
+    res = sq.jt_trend_test(spectra, round_id, sess, n_perm=500, seed=0)
+    assert res.fwer_sig[2]
+    assert res.delta[2] < 0                                     # decreasing → negative z, still significant
+
+
+def test_jt_trend_test_is_seed_deterministic():
+    spectra, round_id, sess = _trend_fixture()
+    a = sq.jt_trend_test(spectra, round_id, sess, n_perm=200, seed=3)
+    b = sq.jt_trend_test(spectra, round_id, sess, n_perm=200, seed=3)
+    c = sq.jt_trend_test(spectra, round_id, sess, n_perm=200, seed=4)
+    np.testing.assert_array_equal(a.p_raw, b.p_raw)             # same seed → byte-identical
+    np.testing.assert_allclose(a.delta, b.delta)
+    assert not np.array_equal(a.p_raw, c.p_raw)                 # a different seed genuinely resamples
+
+
+def test_jt_trend_test_pools_rounds_measured_on_the_SAME_date_into_one_timepoint():
+    # Two rounds on the same calendar date are the SAME storage duration. Ordering them against each
+    # other would fabricate a trend direction the data cannot support, so they must POOL into one
+    # ordered timepoint — the ordinal variable is storage TIME, not round identity.
+    rng = np.random.default_rng(1)
+    spectra = rng.normal(size=(30, 4))
+    round_id = np.array(["r1"] * 10 + ["r2"] * 10 + ["r3"] * 10, dtype=object)
+    sess = _sessions(("r1", "2026-01-01", range(10)),
+                     ("r2", "2026-01-01", range(10, 20)),        # SAME date as r1 → same timepoint
+                     ("r3", "2026-01-06", range(20, 30)))
+    res = sq.jt_trend_test(spectra, round_id, sess, n_perm=100, seed=0)
+    assert res.timepoint_days == (0, 5)                          # two timepoints, not three
+    assert res.n_by_timepoint == (20, 10)                        # r1+r2 pooled into day 0
+
+
+def test_jt_trend_test_drops_cells_whose_round_has_no_date_and_surfaces_the_count():
+    rng = np.random.default_rng(2)
+    spectra = rng.normal(size=(30, 4))
+    round_id = np.array(["r1"] * 10 + ["r2"] * 10 + ["rX"] * 10, dtype=object)   # rX has NO session
+    sess = _sessions(("r1", "2026-01-01", range(10)), ("r2", "2026-01-06", range(10, 20)))
+    res = sq.jt_trend_test(spectra, round_id, sess, n_perm=100, seed=0)
+    assert res.n_dropped == 10                                   # surfaced, not silently dropped
+    assert res.n_by_timepoint == (10, 10)
+
+
+def test_jt_trend_test_effect_size_is_a_bounded_tau_not_a_z():
+    # The z grows with sqrt(N) → useless for MAGNITUDE. tau = 2*JT/sum(n_i*n_j) - 1 is bounded [-1,1],
+    # 0 under no trend, ±1 at a perfect monotone separation — the codebase's "effect size is ADDITIVE
+    # reporting for magnitude, not detectability" convention (cf. cohens_d / rank_biserial).
+    spectra, round_id, sess = _trend_fixture(step=50.0)          # huge step → near-perfect separation
+    res = sq.jt_trend_test(spectra, round_id, sess, n_perm=100, seed=0)
+    assert res.effect_kind == "jt_tau"
+    assert res.effect_size[2] == pytest.approx(1.0)              # perfectly increasing → tau == +1
+    assert np.all(res.effect_size >= -1.0) and np.all(res.effect_size <= 1.0)
+
+
+def test_jt_trend_test_refuses_a_single_timepoint():
+    rng = np.random.default_rng(3)
+    with pytest.raises(ValueError, match="timepoint"):
+        sq.jt_trend_test(rng.normal(size=(10, 3)), np.array(["r1"] * 10, dtype=object),
+                         _sessions(("r1", "2026-01-01", range(10))), n_perm=10, seed=0)
+
+
+def test_jt_trend_test_permutation_is_JOINT_across_wavenumbers_not_independent_per_wavenumber():
+    # The max-stat FWER and permutation-FDR are only valid if the null preserves the cross-wavenumber
+    # DEPENDENCE — one reshuffle recomputed at every wavenumber. Made observable by giving every
+    # wavenumber IDENTICAL data: under a joint reshuffle each permutation yields the same z in every
+    # column, so max_w|z| collapses to one column's value and the FWER threshold must EXACTLY equal a
+    # single-wavenumber run's at the same seed. An independent per-wavenumber shuffle would take a max
+    # over W independent draws → a strictly larger null_max → an inflated threshold.
+    rng = np.random.default_rng(11)
+    one = rng.normal(size=(30, 1))
+    many = np.repeat(one, 6, axis=1)                            # 6 perfectly correlated wavenumbers
+    round_id = np.array(["r1"] * 10 + ["r2"] * 10 + ["r3"] * 10, dtype=object)
+    sess = _sessions(("r1", "2026-01-01", range(10)), ("r2", "2026-01-11", range(10, 20)),
+                     ("r3", "2026-01-21", range(20, 30)))
+    r_many = sq.jt_trend_test(many, round_id, sess, n_perm=200, seed=5)
+    r_one = sq.jt_trend_test(one, round_id, sess, n_perm=200, seed=5)
+    assert r_many.fwer_threshold == pytest.approx(r_one.fwer_threshold)

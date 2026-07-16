@@ -9,7 +9,12 @@ removal); a multiplicative/ratio normalisation is a documented future refinement
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, fields as _dc_fields
+
 import numpy as np
+
+from raman.analysis.group_stats import PermResult, _finalize
+from raman.core.acquisition_session import sessions_from_jsonable, storage_days
 
 
 def normalise_by_round_background(spectra, round_id, backgrounds):
@@ -151,6 +156,128 @@ def jt_standardised(x_by_group):
     sd = np.sqrt(var)
     np.divide(jt - mean, sd, out=z, where=sd > 0)             # sd == 0 → all-tied → JT == E → z = 0
     return z
+
+
+@dataclass
+class JTResult(PermResult):
+    """A :class:`~raman.analysis.group_stats.PermResult` from :func:`jt_trend_test`, plus the timepoint
+    structure the trend was read over. Subclasses rather than extends ``PermResult`` so ``group_stats``
+    — an integrity choke-point — is untouched, while callers still read ``fwer_sig`` / ``fdr_sig`` /
+    ``p_raw`` exactly as they do for any other test in the project.
+
+    ``delta`` holds the standardised trend z (not a mean difference); ``effect_size`` the bounded tau.
+    Inherited ``n_a`` / ``n_b`` are the FIRST and LAST timepoint's cell counts (reporting only — see
+    ``n_by_timepoint`` for the full picture)."""
+    timepoint_days: tuple = ()      # ascending storage-day offsets — the ORDER the trend is read along
+    n_by_timepoint: tuple = ()      # cells per timepoint, aligned with timepoint_days
+    n_dropped: int = 0              # cells excluded: undated round OR non-finite spectrum
+
+
+def _timepoint_labels(round_id, sessions):
+    """Map each cell to an ordinal timepoint index from its round's operator-confirmed date.
+
+    Rounds sharing a calendar date POOL into ONE timepoint: equal storage duration IS the same
+    timepoint, and imposing an order between two same-day rounds would fabricate a trend direction the
+    data cannot support (the ordinal variable is storage TIME, not round identity). Returns
+    ``(days (N,) float — NaN where the round has no dated session, timepoint_days ascending)``."""
+    sess = (sessions_from_jsonable(sessions)
+            if (sessions and isinstance(sessions[0], dict)) else list(sessions or []))
+    day_by_round = storage_days(sess)
+    days = np.array([day_by_round.get(str(r), np.nan) for r in round_id], dtype=float)
+    return days, np.unique(days[np.isfinite(days)])
+
+
+def jt_trend_test(spectra, round_id, sessions, n_perm: int = 10000, alpha: float = 0.05,
+                  seed: int = 0) -> JTResult:
+    """Per-wavenumber Jonckheere–Terpstra storage-time TREND test (stat-4), fed through the project's
+    established max-statistic FWER / permutation-FDR finalizer.
+
+    ``spectra`` ``(n_cells, n_wn)`` per-cell spectra — pass the RAW and the preprocessed variant
+    separately, they are CO-PRIMARY (see [[project-spectral-stats-methodology]]); ``round_id`` the
+    ``(n_cells,)`` per-cell round obs column; ``sessions`` the ``AcquisitionSession`` list (objects or
+    jsonable dicts) supplying each round's operator-confirmed date. Deterministic given ``seed``.
+
+    The permutation null is JOINT and CELL-LEVEL: each iteration reshuffles the per-cell timepoint
+    labels ONCE and recomputes the standardised z at EVERY wavenumber under that single reshuffle. That
+    is what preserves the cross-wavenumber correlation structure, which is precisely what the max-stat
+    FWER and permutation-FDR corrections rely on — a per-wavenumber independent shuffle would destroy
+    it and under-correct. Cell-level is the valid unit for the within-sample question (spec §10); no
+    cross-sample generalisation is claimed.
+
+    Cells whose round has no dated session, or whose spectrum has any non-finite value, are excluded
+    and COUNTED in ``n_dropped`` — surfaced, never silently dropped. Rounds sharing a date pool into one
+    timepoint. Needs >= 2 distinct dated timepoints; at exactly 2 JT reduces to Mann–Whitney, and the
+    project's established two-group path is ``group_stats.permutation_test``.
+
+    COST (measured, 3 timepoints x 100 cells, 1000 wavenumbers): ~37 ms per permutation — ~35 s at
+    ``n_perm=1000``, ~6 min at the ``n_perm=10000`` default. Run it off the UI thread (``qt_worker``),
+    as every other permutation test here is. Rank-based trend work is inherently heavier than
+    ``permutation_test``'s mean difference. A sort-free fast path WAS built and measured (it hoists the
+    permutation-invariant sort out of the loop via a prefix-sum/gather reformulation): it gave only
+    1.35x at N=300, rising to 2.1x at N=1800 — not a UX-class change in either the ~35 s or the ~6 min
+    regime — so it was dropped in favour of this readable, definition-matching implementation. Revisit
+    only if profiling shows JT dominating at much larger N, where the N log N vs N gap widens."""
+    spectra = np.asarray(spectra, dtype=float)
+    round_id = np.asarray(round_id, dtype=object).reshape(-1)
+    if spectra.ndim != 2 or spectra.shape[0] != round_id.shape[0]:
+        raise ValueError("spectra must be (n_cells, n_wn) aligned with round_id")
+    days, tp_days = _timepoint_labels(round_id, sessions)
+    # Drop undated rounds AND non-finite spectra BEFORE grouping. A single NaN otherwise makes the
+    # observed z NaN, where `count_ge += d >= abs_obs` never increments (NaN comparisons are False) —
+    # manufacturing a false-positive p ~ 1/(n_perm+1) — and NaN also poisons the max-stat null
+    # (d.max() -> NaN). Mirrors group_stats.permutation_test / correlation.spearman_perm, so the
+    # co-primary RAW and preprocessed paths agree on which cells enter the test.
+    keep = np.isfinite(days) & np.isfinite(spectra).all(axis=1)
+    n_dropped = int((~keep).sum())
+    spectra, days = spectra[keep], days[keep]
+    if tp_days.size < 2:
+        raise ValueError(f"a storage-time trend needs at least 2 dated timepoints; got {tp_days.size}")
+    labels = np.searchsorted(tp_days, days)
+    n_cells, n_wn = spectra.shape
+    k_tp = int(tp_days.size)
+    n_by_tp = tuple(int((labels == k).sum()) for k in range(k_tp))
+    if any(n == 0 for n in n_by_tp):
+        raise ValueError("every timepoint needs at least one cell after dropping undated/non-finite")
+
+    # E and Var are permutation-INVARIANT (relabelling changes neither n_k nor the per-wavenumber value
+    # multiset), so they are computed ONCE here and applied as the SAME fixed affine map to the observed
+    # and to every permuted statistic — exact, and no empirical-null double-dipping.
+    mean, var = jt_null_moments(n_by_tp, spectra)
+    sd = np.sqrt(var)
+
+    def _z(lab):
+        jt = jonckheere_terpstra([spectra[lab == k] for k in range(k_tp)])
+        z = np.zeros(n_wn, dtype=float)
+        np.divide(jt - mean, sd, out=z, where=sd > 0)         # sd == 0 → all-tied → JT == E → z = 0
+        return z
+
+    obs = _z(labels)
+    abs_obs = np.abs(obs)
+    thr = np.unique(abs_obs)                                   # ascending candidate thresholds (FDR)
+
+    # Bounded effect size tau = 2*JT/max_pairs - 1 in [-1, 1]: 0 under no trend, +1 at a perfect
+    # increase, -1 at a perfect decrease. ADDITIVE reporting for MAGNITUDE — the z grows with sqrt(N)
+    # and so cannot be read as an effect. Not used in count_ge / the FWER null / FDR, so the p-values
+    # are byte-identical with or without it (cf. cohens_d / rank_biserial).
+    max_pairs = (n_cells ** 2 - sum(n * n for n in n_by_tp)) / 2.0
+    obs_jt = jonckheere_terpstra([spectra[labels == k] for k in range(k_tp)])
+    tau = (2.0 * obs_jt / max_pairs - 1.0) if max_pairs > 0 else np.zeros(n_wn)
+
+    rng = np.random.default_rng(seed)
+    count_ge = np.zeros(n_wn)                                  # per-wn: #{|perm z| >= |obs z|}
+    null_max = np.empty(int(n_perm))                           # FWER: max_w |perm z|
+    null_exceed = np.zeros(thr.size)                           # FDR: total #{|perm z| >= thr[k]}
+    for i in range(int(n_perm)):
+        d = np.abs(_z(labels[rng.permutation(n_cells)]))       # ONE joint reshuffle → every wavenumber
+        count_ge += d >= abs_obs
+        null_max[i] = d.max()
+        null_exceed += n_wn - np.searchsorted(np.sort(d), thr, side="left")
+
+    res = _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
+                    n_by_tp[0], n_by_tp[-1], effect_size=tau, effect_kind="jt_tau")
+    return JTResult(**{f.name: getattr(res, f.name) for f in _dc_fields(res)},
+                    timepoint_days=tuple(int(d) for d in tp_days),
+                    n_by_timepoint=n_by_tp, n_dropped=n_dropped)
 
 
 def _drift_magnitude(vectors_by_round):
