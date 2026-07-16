@@ -37,7 +37,7 @@ _STORE_DTYPE = np.float32
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                           labels, um_per_px, preprocessor, background=None,
-                          excluded_ids=None):
+                          excluded_ids=None, round_of_cell=None):
     """Build analysis ``art`` arrays from a merged banded result.
 
     ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
@@ -60,12 +60,15 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     labels : (H, W) int — segmentation label mask.
     um_per_px : float or None — pixel scale; None → area reported in px².
     preprocessor : object with ``fit_transform(X, wn)``, ``transform(X)`` and a
-        ``wavenumbers_`` attribute (the app's ``preprocess.Preprocessor``).
+        ``wavenumbers_`` attribute (the app's ``preprocess.RamanPreprocessor``).
+    round_of_cell : {cell_id: session_id} or None — per-cell acquisition-round map. Cells
+        absent from the map (legacy / single-round wells) default to ``"session0"``.
 
     Returns
     -------
     dict with keys ``ids, wn, spectra, xs, ys, area, area_label, point_spectra,
-    gate_group, n_unmatched``. ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
+    gate_group, round_id, n_unmatched``. ``round_id`` is a ``(N,) object`` array of
+    session_id strings aligned to ``ids``. ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
     (cells only), preprocessed identically to the per-cell means.
     """
     from scipy import ndimage as _ndi
@@ -84,6 +87,11 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     n_excluded = int((in_present & is_excluded).sum())   # dropped BY exclusion
 
     ids = cell_ids[keep].astype(int)
+    # Per-cell round_id (crit-1), aligned to the kept, ordered `ids`. `round_of_cell` maps
+    # {cell_id: session_id}; a cell with no explicit round (legacy / single-round wells) defaults
+    # to "session0". session_id strings are the shared keyspace with round_backgrounds.
+    _rmap = {int(k): str(v) for k, v in (round_of_cell or {}).items()}
+    round_id = np.array([_rmap.get(int(i), "session0") for i in ids], dtype=object)
     means_raw = spectra[keep]
     # Measured-background removal (from the collected blanks), on the RAW spectra
     # before preprocessing. No-op when background is None (default). Applied to the
@@ -96,8 +104,8 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size), dtype=_STORE_DTYPE),
                 "xs": np.zeros(0), "ys": np.zeros(0), "area": np.zeros(0),
                 "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
-                "point_spectra": {}, "gate_group": {}, "n_unmatched": n_unmatched,
-                "n_excluded": n_excluded}
+                "point_spectra": {}, "gate_group": {}, "round_id": round_id,
+                "n_unmatched": n_unmatched, "n_excluded": n_excluded}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
@@ -145,7 +153,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     result = {
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
-        "point_spectra": pspec, "gate_group": gate_group,
+        "point_spectra": pspec, "gate_group": gate_group, "round_id": round_id,
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
     }
     # Enforce the data-model alignment invariants at the single analysis choke-point: a misaligned

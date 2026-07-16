@@ -334,3 +334,23 @@ def test_float32_storage_does_not_change_paired_decisions():
     np.testing.assert_array_equal(a.fwer_sig, b.fwer_sig)
     np.testing.assert_array_equal(a.fdr_sig, b.fdr_sig)
     assert a.fwer_sig[5]                                     # planted nuclear signal detected (guard is meaningful)
+
+
+# --- Task 1.2: per-cell round_id column at the ingest choke-point (crit-1) ---
+
+def test_build_art_emits_round_id_aligned_to_ids():
+    art = ai.build_art_from_merged(
+        cell_ids=[1, 2], wavenumbers=np.array([100.0, 101.0, 102.0]),
+        spectra=np.array([[1., 2., 3.], [4., 5., 6.]]), point_spectra={}, groups={},
+        labels=np.array([[1, 2]], dtype=np.int32), um_per_px=1.0, preprocessor=_StubPre(),
+        round_of_cell={1: "r1", 2: "r2"})
+    assert list(art["ids"]) == [1, 2]
+    assert list(art["round_id"]) == ["r1", "r2"]
+
+
+def test_build_art_round_id_defaults_to_session0():
+    art = ai.build_art_from_merged(
+        cell_ids=[1], wavenumbers=np.array([100.0, 101.0]), spectra=np.array([[1., 2.]]),
+        point_spectra={}, groups={}, labels=np.array([[1]], dtype=np.int32),
+        um_per_px=1.0, preprocessor=_StubPre())                 # round_of_cell omitted
+    assert list(art["round_id"]) == ["session0"]

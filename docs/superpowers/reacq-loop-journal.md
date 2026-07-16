@@ -26,6 +26,16 @@ self_attrs_exist, codebase_metrics) + full `raman/core` suite = 230 passed. `one
 enforced in `round_of_cell`; `coverslip_region` (not `region`) to avoid the point_provenance
 collision. Commit: `0b08cbd`.
 
-**Next unchecked task:** Task 1.2 — `round_id` obs column at the ingest choke-point
-(`analysis_ingest.build_art_from_merged`). Reuse the module's existing `_StubPre` identity stub;
-expect the RED to be a `TypeError` (unexpected kwarg), NOT an import error.
+**[TASK 1.2] per-cell round_id column at the ingest choke-point (crit-1)** — added
+`round_of_cell=None` kwarg to `build_art_from_merged`; emits a `(N,) object` `round_id` array
+aligned to the kept/ordered `ids` (default `"session0"`), on BOTH the empty-case and main return.
+RED→GREEN confirmed: saw `TypeError: unexpected keyword argument 'round_of_cell'` (the "fixture is
+right" signal) + `KeyError: 'round_id'` first, then 2/2 pass; full ingest suite 20/20. Guards +
+`raman/analysis` + `raman/session` = 425 passed. Also fixed the stale docstring
+`preprocess.Preprocessor` → `RamanPreprocessor` (real class is `raman.imaging.preprocess`).
+Note: `from_art` reads only known keys via `.get`, so the extra `round_id` key is safely ignored
+until Task 1.3 routes it. Commit: <pending>.
+
+**Next unchecked task:** Task 1.3 — `RamanDataset.obs` gains `round_id` (12→13-key contract);
+update `_KEY_TO_ATTR`, `ALL_KEYS`, `from_art` (`.get`), `validate_or_raise` length check, and the
+"exactly 12 keys" docstrings/fixtures.

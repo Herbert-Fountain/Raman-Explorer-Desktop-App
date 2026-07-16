@@ -170,7 +170,7 @@ def storage_days(sessions):
 > `sg_window` empties/blows up the toy axis). Copy the `_StubPre` shape from
 > `test_analysis_ingest.py` (a class with `fit_transform(X, wn)`, `transform(X)`, `wavenumbers_`).
 
-- [ ] **Step 1: Failing test** (add to `test_analysis_ingest.py`; reuse its existing stub)
+- [x] **Step 1: Failing test** (add to `test_analysis_ingest.py`; reuse its existing stub)
 
 ```python
 def test_build_art_emits_round_id_aligned_to_ids(_stub_pre):   # _stub_pre = the module's identity stub
@@ -195,8 +195,8 @@ def test_build_art_round_id_defaults_to_session0(_stub_pre):
     assert list(art["round_id"]) == ["session0"]
 ```
 
-- [ ] **Step 2:** Run → FAIL with `TypeError: build_art_from_merged() got an unexpected keyword argument 'round_of_cell'` (NOT an import error — that's the sign the fixture is right).
-- [ ] **Step 3:** Add `round_of_cell=None` to the signature. After the kept, ordered `ids` array is finalised (same filtering that drops `excluded_ids` + unmatched labels), build the aligned column and add it to the returned dict:
+- [x] **Step 2:** Run → FAIL with `TypeError: build_art_from_merged() got an unexpected keyword argument 'round_of_cell'` (NOT an import error — that's the sign the fixture is right).
+- [x] **Step 3:** Add `round_of_cell=None` to the signature. After the kept, ordered `ids` array is finalised (same filtering that drops `excluded_ids` + unmatched labels), build the aligned column and add it to the returned dict:
 
 ```python
 _rmap = {int(k): str(v) for k, v in (round_of_cell or {}).items()}
@@ -204,7 +204,7 @@ round_id = np.array([_rmap.get(int(i), "session0") for i in ids], dtype=object)
 # return dict gains:  "round_id": round_id,
 ```
 
-- [ ] **Step 4:** Run → PASS. **Step 5:** Full `test_analysis_ingest.py` passes. **Step 6:** Commit `feat(ingest): per-cell round_id column (crit-1)`.
+- [x] **Step 4:** Run → PASS. **Step 5:** Full `test_analysis_ingest.py` passes. **Step 6:** Commit `feat(ingest): per-cell round_id column (crit-1)`.
 
 ### Task 1.3: `RamanDataset.obs` gains `round_id` (12→13-key contract)
 
