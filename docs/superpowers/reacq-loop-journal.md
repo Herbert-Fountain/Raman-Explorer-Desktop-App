@@ -306,7 +306,7 @@ bool_ is not JSON serializable" TypeError → pass).
 **Note 2 (not fixed, by decision):** hull-boundary points can flag `needs_refocus` from ~1e-13 FP in
 the inverse-transform round-trip. Left as-is — inherent to float + Delaunay, CONSERVATIVE (flags a
 refocus, never emits wrong Z), and cells are clipped strictly inside the hull before banding.
-guards + imaging + analysis + targeting = 834 passed. Commit: <pending>.
+guards + imaging + analysis + targeting = 834 passed. Commit: `1c16d45`.
 
 **Next: Phase 3 (Task 3.1 — safe-state-default on reopen + export session-guard). UI phase — extract
 Qt-free helpers + TDD, verify wiring via the offscreen GUI harness, regenerate+flag any golden.**
