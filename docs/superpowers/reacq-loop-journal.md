@@ -278,7 +278,7 @@ focus_surface.py" (persona A + B, break-tie-as-Herb = rigor):
   larger acquisition-workflow change (replace autofocus-grid with landmark-Z) — his call. Only then
   does focus_surface.py retire.
 Task 2.5b's core intent IS met: HeightMap is no longer dead code — the app's targeting Z-banding now
-flows through the BF-pixel surface. Commit (step 2): <pending>.
+flows through the BF-pixel surface. Commit (step 2): `e59252b`.
 
 **★ PHASE 2 COMPLETE** (2.1, 2.2, 2.3, 2.4, 2.5a, 2.5b all green + committed). Next: the Phase-2 Opus
 code-review subagent over the full Phase-2 diff, then Phase 3 (Task 3.1 — safe-state-default on reopen).
