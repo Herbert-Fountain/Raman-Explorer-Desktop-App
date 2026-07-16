@@ -34,6 +34,7 @@ from raman.imaging import fl_channels as _flc
 from raman.imaging.registration import apply_similarity as _apply_similarity
 from raman.targeting.targeting import (
     TargetPoint,
+    seeded_shuffle as _seeded_shuffle,
     _interleave_cells_and_blanks as _interleave,
 )
 from raman.targeting.pointlist_export import assign_focal_tiles as _assign_focal_tiles
@@ -118,7 +119,7 @@ def _tile_files(cell_tgts, blanks, suffix, tile_um):
 def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        blanks=None, fac=1.0, combine=True,
                        label_to_name: Optional[Callable[[str], str]] = None,
-                       sampler: Optional[Callable] = None):
+                       sampler: Optional[Callable] = None, order_seed=None):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -137,6 +138,20 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         file per target group.
     label_to_name : maps a ``'{cid}:{group}'`` gate label to a display name for
         the file prefix/suffix (defaults to identity).
+    order_seed : int or None — randomise the within-visit target ORDER (spec stat-6).
+        Cells arrive in segmentation-label order, which correlates with size and
+        position, so an INTERRUPTED round would measure a subset biased by exactly
+        the cell properties under study. A seeded shuffle makes the measured/
+        un-measured split random with respect to them, and reproducibly so, which a
+        resumed export needs. ``None`` (default) keeps the input order — exactly the
+        prior behavior.
+
+        LIMIT (deliberate): with ``tile_um > 0`` this randomises the order WITHIN each
+        focal tile only. Tile membership and traversal order are derived from position
+        so one focus serves a whole tile, and this shuffle cannot repack them. An
+        interrupted TILED round is therefore still spatially clustered. Randomising the
+        tile traversal order too would fix that and keep one-focus-per-tile, at the cost
+        of stage travel — a workflow trade-off for Herb, not one to make here.
 
     Returns a :class:`TargetPlan`.
     """
@@ -153,6 +168,8 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     kept = [c for c in cells if not c.get("excluded")]
     n_excluded_manual = n_input - len(kept)
     n_matched = len(kept)
+    if order_seed is not None:                       # stat-6: randomise the within-visit order
+        kept = _seeded_shuffle(kept, order_seed)
 
     # 2. hull clip
     n_dropped_outside_hull = 0

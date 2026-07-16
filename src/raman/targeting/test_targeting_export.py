@@ -385,3 +385,58 @@ def test_manifest_records_counts_gate_and_provenance():
     # must be JSON-serializable
     import json
     json.loads(json.dumps(man))
+
+
+# --- Task 3.4: randomise the within-visit target ORDER (stat-6) -------------- #
+
+def _ordered_cells(n=12):
+    # ids ascending AND position ascending — so input order is perfectly correlated with both, which
+    # is what makes an un-randomised partial round biased by size/position.
+    return [_cell(i, 20.0 + i * 4.0, 20.0 + i * 4.0) for i in range(1, n + 1)]
+
+
+def test_plan_gated_targets_without_a_seed_keeps_the_input_order():
+    # THE invariant: order_seed=None (the default) must leave the planner byte-identical, so every
+    # existing caller, test and golden is untouched.
+    plan = plan_gated_targets(_ordered_cells(), _HULL, {}, _T(), npts=1, tile_um=0.0, blanks=[])
+    names = _cell_target_names(plan)
+    assert names == [f"c{i}_p0" for i in range(1, 13)]      # input order, unchanged
+
+
+def test_plan_gated_targets_with_a_seed_randomises_the_target_order_reproducibly():
+    # stat-6: measuring targets in a RANDOM order makes the measured/un-measured split of an
+    # INTERRUPTED round random with respect to cell size, FL and position — so a partial round does
+    # not silently bias which cells got measured. Reproducible, so a resumed export agrees.
+    cells = _ordered_cells()
+    a = _cell_target_names(plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0,
+                                             blanks=[], order_seed=7))
+    b = _cell_target_names(plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0,
+                                             blanks=[], order_seed=7))
+    unseeded = _cell_target_names(plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0,
+                                                    blanks=[]))
+    assert a == b                                        # same seed → reproducible order
+    assert a != unseeded                                 # the order genuinely changed
+    assert sorted(a) == sorted(unseeded)                 # ...and it is a PERMUTATION: no cell lost
+    assert len(a) == 12
+
+
+def test_plan_gated_targets_seed_changes_the_order_not_the_membership():
+    cells = _ordered_cells()
+    a = _cell_target_names(plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0,
+                                             blanks=[], order_seed=1))
+    b = _cell_target_names(plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=0.0,
+                                             blanks=[], order_seed=2))
+    assert a != b                                        # the seed matters
+    assert sorted(a) == sorted(b)                        # same cells either way
+
+
+def test_plan_gated_targets_seed_does_not_move_cells_between_focal_tiles():
+    # Focal tiles group cells SPATIALLY so one focus serves the whole tile. Tile membership is derived
+    # from position, so randomising the cell order must not repack the tiles — it only randomises the
+    # order WITHIN each tile. (The tile TRAVERSAL order stays spatial by design; see the module note.)
+    cells = _ordered_cells(16)
+    def tile_map(seed):
+        plan = plan_gated_targets(cells, _HULL, {}, _T(), npts=1, tile_um=20.0,
+                                  blanks=[], order_seed=seed)
+        return {f.suffix: sorted(t.name for t in f.targets if t.kind == "cell") for f in plan.files}
+    assert tile_map(None) == tile_map(5)                 # identical tiles, identical membership

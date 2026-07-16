@@ -734,3 +734,30 @@ DECISIONS (persona B):
 
 **PHASE 4 STATUS: 4.2, 4.3, 4.4, 4.5, 4.6 DONE + 4.1 step 1. Remaining: 4.1 step 2 (ask_panel GUI:
 storage_days variable + CorrResult.n_dropped in the status line) — batch with the Phase-3 GUI work.**
+
+**[TASK 3.4 — STEP 2a: wire seeded_shuffle into the export ORDER] (stat-6)** — `plan_gated_targets(...,
+order_seed=None)`. Cells arrive in SEGMENTATION-LABEL order, which correlates with size AND position,
+so an INTERRUPTED round measured a subset biased by exactly the cell properties under study. A seeded
+shuffle makes the measured/un-measured split random w.r.t. them, reproducibly (a resumed export must
+agree). `order_seed=None` = prior behavior EXACTLY (pinned by a test; every existing caller/golden
+untouched). RED→GREEN (4 tests). Full suite 1393. Commit: PENDING.
+
+VERIFIED-NOT-ASSUMED: the shuffle does NOT repack focal tiles. `_assign_focal_tiles` derives tile
+membership AND traversal order from POSITION, so shuffling the cell list cannot move a cell between
+tiles — it only randomises order WITHIN a tile. Pinned by
+`test_plan_gated_targets_seed_does_not_move_cells_between_focal_tiles` (tile_map(None) == tile_map(5)).
+
+★ DEFERRED FOR HERB — a genuine WORKFLOW trade-off I would not decide alone: with `tile_um > 0` the
+tile TRAVERSAL order stays spatial (by design: one focus serves a whole tile), so an interrupted TILED
+round is STILL spatially clustered → stat-6 is only fully achieved for UNTILED exports. Randomising the
+tile traversal order too would fix that AND keep one-focus-per-tile, costing only extra STAGE TRAVEL
+(not refocusing). Whether that trade is worth it depends on Herb's acquisition workflow and integration
+times, which I cannot verify. Documented in the docstring.
+
+★ ALSO NOT WIRED (needs the model + UI, batched with the Phase-3 GUI work): nothing passes `order_seed`
+yet. For a resumed/partial round to keep a consistent order the seed must be PERSISTED per round —
+`AcquisitionSession` has no seed field. Natural home: alongside `coverslip_region` in the 3.4 model work.
+Until then the default keeps every caller byte-identical.
+
+GOTCHAS hit (both from ASSUMING instead of checking): target names are `c{id}_p{k}` (NOT `cell{id}`),
+and `TargetFile` has `.suffix` (NOT `.name`). Both caught by running the tests.
