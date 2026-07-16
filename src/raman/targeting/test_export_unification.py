@@ -126,6 +126,27 @@ def _run_gated(tmp_path, state=None, **kw):
     return win, out, msg
 
 
+# --- Task 2.5b: the band-plan focus surface is now BF-pixel-frame ----------- #
+
+def test_focus_surface_is_pixel_frame_and_predicts_via_this_visit_transform():
+    from raman.imaging.landmark_fit import fit_pixel_to_stage
+    from raman.imaging.registration import apply_similarity
+    # 6 Z-complete landmarks on a plane that tilts in PIXEL space: z = 0.1 * y_px.
+    quad = [(0, 0), (100, 0), (0, 100), (100, 100), (50, 50), (20, 80)]
+    lms = [{"label": f"L{i}", "pixel": [px, py], "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0],
+            "z": 0.1 * py} for i, (px, py) in enumerate(quad)]
+    T = fit_pixel_to_stage(
+        np.array([[px, py] for px, py in quad], float),
+        np.array([[2.0 * px + 1000.0, 2.0 * py + 2000.0] for px, py in quad], float),
+        source_size=(256, 256)).transform
+    win = _StubWindow(_state(landmarks=lms), "unused")
+    surf, note = win._focus_surface_or_none(T)               # rewired: takes THIS visit's transform
+    assert surf is not None, note
+    assert "pixel" in note.lower()
+    s = apply_similarity(T, np.array([[50, 50]], float))[0]  # a target's stage pos
+    assert abs(surf.predict_one(s[0], s[1]) - 5.0) < 1e-6    # z = 0.1*50 = 5.0, read via the transform
+
+
 # --- the single export path: names, hull clip, parseability ----------------- #
 
 def test_export_emits_canonical_c_id_p_k_names(tmp_path):

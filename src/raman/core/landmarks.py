@@ -178,3 +178,15 @@ def landmark_xyz_arrays(landmarks):
                   dtype=float).reshape(-1, 2)
     z = np.array([float(l["z"]) for l in zc], dtype=float).reshape(-1)
     return xy, z
+
+
+def landmark_pixel_z_arrays(landmarks):
+    """``(xy_pixel (N,2), z (N,))`` float arrays over the Z-complete landmarks, in order — the BF-PIXEL
+    frame sibling of :func:`landmark_xyz_arrays`. Feed to ``height_map.HeightMap.fit_pixel_frame`` so
+    the focus surface is anchored to the frozen pixel frame (and can be re-mapped through a re-visit's
+    transform), not to re-mount-invalidated stage coordinates. Z-complete landmarks have pixel set."""
+    zc = z_complete_landmarks(landmarks)
+    px = np.array([[float(l["pixel"][0]), float(l["pixel"][1])] for l in zc],
+                  dtype=float).reshape(-1, 2)
+    z = np.array([float(l["z"]) for l in zc], dtype=float).reshape(-1)
+    return px, z

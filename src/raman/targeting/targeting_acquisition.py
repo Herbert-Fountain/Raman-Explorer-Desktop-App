@@ -304,26 +304,30 @@ class AcquisitionMixin(_Base):
         self._state["band_fill_rgba"] = cached
         return cached
 
-    def _focus_surface_or_none(self):
-        """Fit a focus height map from the Z-complete landmarks (stage µm, z),
-        in the SAME stage frame the export uses. Returns (surface, note) on
-        success or (None, reason). Requires >=6 focus-Z landmarks."""
+    def _focus_surface_or_none(self, transform):
+        """Fit the focus height map from the Z-complete landmarks in the BF-PIXEL frame (P1-6b), then
+        present it in stage µm through ``transform`` (THIS visit's pixel→stage similarity). Anchoring
+        the surface to the frozen pixel frame — not stage coords — is what lets a re-mounted slide read
+        the same surface through its own transform instead of stale day-0 stage coordinates. Returns
+        (surface, note) on success or (None, reason). Requires >=6 focus-Z landmarks.
+
+        (Model note: this is an offset+tilt PLANE — the coverslip is optically near-planar over a well,
+        and a plane is robust with the sparse hand-typed landmark Z, superseding the stage-frame RBF.)"""
         from raman.core import landmarks as _lmk
-        import numpy as _np_fs
-        from raman.imaging.focus_surface import fit_focus_surface as _ffs
-        xy, z = _lmk.landmark_xyz_arrays(self._state["landmarks"])
-        if xy.shape[0] < 6:
-            return None, f"need >=6 focus-Z landmarks, have {xy.shape[0]}"
+        from raman.imaging.height_map import HeightMap as _HM, stage_surface as _stage_surf
+        px, z = _lmk.landmark_pixel_z_arrays(self._state["landmarks"])
+        if px.shape[0] < 6:
+            return None, f"need >=6 focus-Z landmarks, have {px.shape[0]}"
         try:
-            # Hand-typed landmark Z are DELIBERATE measurements — use all of
-            # them (outlier_k huge = no autofocus-style rejection, which would
-            # otherwise drop good points and shrink the trustworthy hull). A
-            # genuinely bad value shows up as a high RMS the user can see + fix.
-            surf = _ffs(_np_fs.column_stack([xy, z]), outlier_k=1e9)
+            # Hand-typed landmark Z are DELIBERATE measurements — fit them all (no autofocus-style
+            # outlier rejection, which would drop good points and shrink the trustworthy hull). A
+            # genuinely bad value shows up as a high leave-one-out RMS the user can see + fix.
+            hm = _HM.fit_pixel_frame(px, z)
         except Exception as _e:
             return None, f"surface fit failed: {_e}"
-        return surf, (f"surface: {surf.n_used}/{xy.shape[0]} landmarks used, "
-                      f"RMS {surf.rms_residual_um:.2f} µm")
+        surf = _stage_surf(hm, transform)
+        return surf, (f"surface: {hm.n_used} landmarks used, "
+                      f"RMS {hm.rms_residual_um:.2f} µm (BF-pixel frame)")
 
     def _gated_cells_for_banding(self):
         """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
@@ -393,15 +397,17 @@ class AcquisitionMixin(_Base):
         _state['band_plan']. Returns (True, note) or (False, reason)."""
         import numpy as _np
         from raman.imaging import focal_bands as _fbx
-        surf, note = self._focus_surface_or_none()
-        if surf is None:
-            self._state["band_plan"] = None
-            return False, note
+        # Get THIS visit's pixel→stage transform first — the pixel-frame focus surface (P1-6b) is
+        # presented in stage µm through it, so the surface build needs the transform in hand.
         sel = self._gated_cells_for_banding()
         if sel is None:
             self._state["band_plan"] = None
             return False, "no gated cells / calibration not ready"
         cells, stg, ids, transform, cell_group = sel
+        surf, note = self._focus_surface_or_none(transform)
+        if surf is None:
+            self._state["band_plan"] = None
+            return False, note
         tol = float(self._band_tol_spin.value())
         plan = _fbx.assign_bands(stg, surf, tol)
         cell_band = {}

@@ -252,3 +252,33 @@ the adapter IS the seam. Kept this turn to the pure, fully-testable mechanism.
   Behavior-preserving on day 1 (pixel-frame surface through the day-1 transform == the old stage-frame
   surface); correct on day 2. Note: needs a landmark PIXEL+Z accessor (check `core/landmarks.py`
   landmark_xyz_arrays — it returns STAGE xy; may need a pixel-frame sibling). Commit (step 1): `9696a77`.
+
+**[TASK 2.5b — STEP 2/2: consumer rewire] DONE** — added `landmarks.landmark_pixel_z_arrays` (BF-pixel
+sibling of `landmark_xyz_arrays`; z-complete landmarks already carry pixel). Rewired
+`_focus_surface_or_none(transform)` → `HeightMap.fit_pixel_frame(px, z)` + `stage_surface(hm,
+transform)`, and reordered `_compute_band_plan` to fetch `cal.transform` (via
+`_gated_cells_for_banding`) BEFORE building the surface. RED→GREEN: the integration test
+(`_StubWindow(AcquisitionMixin)` harness) first hit `TypeError: takes 1 positional arg but 2 given`,
+then GREEN — a target's stage pos reads the correct pixel-frame Z (5.0) via the transform, note says
+"BF-pixel frame". Full targeting package 296 + landmarks + imaging + guards = all green.
+
+REASONED DEVIATION from the plan's "rewire acquire_cli:97 + pointlist_export:129 + retire
+focus_surface.py" (persona A + B, break-tie-as-Herb = rigor):
+- `pointlist_export` consumes `band.set_z_um` only — never the surface. Plan's `:129` ref was STALE.
+  No change.
+- `focal_bands` is duck-typed (`.predict_one/.contains`) → NO change; the `stage_surface` adapter IS
+  the seam.
+- **`acquire_cli.py` KEPT on stage-frame `focus_surface`; `focus_surface.py` NOT retired.** acquire_cli
+  autofocuses at STAGE grid points with the LIVE instrument (no BF image / pixel frame at all) → it is
+  a fresh single-session autofocus-grid path, NOT a cross-session re-acquisition path. The stage-frame
+  RBF is the scientifically-correct model for a dense autofocus grid; a plane/pixel-frame would be
+  wrong there and there's no transform to map through. Rationale: don't force an unrelated path onto
+  the re-acquisition model just to satisfy "retire the file".
+- **FLAGGED-FOR-HERB (non-blocking):** should acquire_cli eventually become BF-anchored too? That's a
+  larger acquisition-workflow change (replace autofocus-grid with landmark-Z) — his call. Only then
+  does focus_surface.py retire.
+Task 2.5b's core intent IS met: HeightMap is no longer dead code — the app's targeting Z-banding now
+flows through the BF-pixel surface. Commit (step 2): <pending>.
+
+**★ PHASE 2 COMPLETE** (2.1, 2.2, 2.3, 2.4, 2.5a, 2.5b all green + committed). Next: the Phase-2 Opus
+code-review subagent over the full Phase-2 diff, then Phase 3 (Task 3.1 — safe-state-default on reopen).

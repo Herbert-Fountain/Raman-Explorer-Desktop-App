@@ -434,8 +434,9 @@ def test_height_map_predicts_in_pixel_frame_and_flags_out_of_hull():
 > Without this the `HeightMap` is dead code and Z keeps flowing through the stage-frame surface —
 > P1-6 ships inert-but-green.
 
-- [ ] **Step 1: Failing test** — a day-2 band's Z is computed by re-mapping the stored pixel-frame surface through the per-visit transform `D = T₂∘T₁⁻¹`, **not** by evaluating day-0 stage coords.
-- [ ] **Steps 2-4:** replace the stage-frame focus surface at each consumer with `HeightMap` fit/stored in BF-pixel coords; predict stage-frame Z by mapping pixel→stage with **this visit's** transform. RED→GREEN across the band-assignment + export paths. **Step 5:** Commit `feat(focus): acquisition Z uses per-visit pixel-frame surface (P1-6b)`.
+- [x] **Step 1: Failing test** — a day-2 band's Z is computed by re-mapping the stored pixel-frame surface through the per-visit transform `D = T₂∘T₁⁻¹`, **not** by evaluating day-0 stage coords. (`stage_surface` adapter, commit 9696a77.)
+- [x] **Steps 2-4:** replace the stage-frame focus surface at each consumer with `HeightMap` fit/stored in BF-pixel coords; predict stage-frame Z by mapping pixel→stage with **this visit's** transform. RED→GREEN across the band-assignment + export paths. **Step 5:** Commit `feat(focus): acquisition Z uses per-visit pixel-frame surface (P1-6b)`.
+  > **Executor scoping (journaled):** the GUI band-plan path (`_focus_surface_or_none` → `_compute_band_plan`) is rewired to the BF-pixel `HeightMap` + `stage_surface(hm, cal.transform)`; `focal_bands` needed no change (duck-typed); `pointlist_export` needed no change (it consumes `band.set_z_um`, never the surface — the plan's `:129` ref was stale). **`acquire_cli.py` KEPT on stage-frame `focus_surface`** and `focus_surface.py` NOT retired: acquire_cli autofocuses at STAGE grid points with the live instrument and has no BF pixel frame, so it is a single-session autofocus-grid path, not a cross-session re-acquisition path — the stage-frame RBF is the correct model there. FLAGGED-FOR-HERB: confirm whether acquire_cli should eventually become BF-anchored too (a larger acquisition-workflow change), which would then retire focus_surface.py.
 
 ---
 
