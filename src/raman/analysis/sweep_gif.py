@@ -17,37 +17,26 @@ def _axis_limits(frames: np.ndarray, pad: float = 0.06):
 
 
 def _draw_scale(fig, cax, colorbar):
-    """Draw the color scale onto axes `cax`: a continuous colorbar (with label/units) or a
-    top/bottom-percentile legend. `colorbar` is the dict built by the panel (kind + metadata).
-    Everything is kept INSIDE `cax` so a long variable label / legend row never clips the frame."""
-    from matplotlib.cm import ScalarMappable
-    from matplotlib.colors import Normalize
+    """Draw the top/bottom-percentile THRESHOLD legend onto axes `cax` (swatches + labels), kept
+    inside cax's own [0,1] coords so a long label / row never clips the frame. (Continuous scales are
+    drawn by render_colorbar_image and embedded by render_frames, so both live view and GIF match.)"""
     from matplotlib.patches import Rectangle
-    kind = colorbar.get("kind")
     label = str(colorbar.get("label", ""))
-    if kind == "continuous":
-        vmin = float(colorbar.get("vmin", 0.0)); vmax = float(colorbar.get("vmax", 1.0))
-        sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
-        cb = fig.colorbar(sm, cax=cax)
-        cb.set_label(label, fontsize=10)
-        cb.ax.tick_params(labelsize=8)
-    else:  # threshold legend — drawn within cax's own [0,1] coords so it can't run off the frame
-        cax.set_xlim(0, 1); cax.set_ylim(0, 1); cax.axis("off")
-        # wrap a long variable label to ~18 chars/line so it fits the legend column
-        import textwrap
-        cax.text(0.0, 0.98, "\n".join(textwrap.wrap(label, 18)) or " ",
-                 va="top", ha="left", fontsize=9, weight="bold")
-        rows = []
-        mode = colorbar.get("mode", "both"); pct = float(colorbar.get("pct", 10.0))
-        if mode in ("positive", "both"):
-            rows.append((colorbar.get("pos_color"), f"Top {pct:.0f}%"))
-        if mode in ("negative", "both"):
-            rows.append((colorbar.get("neg_color"), f"Bottom {pct:.0f}%"))
-        rows.append(((0.5, 0.5, 0.5, 1.0), "Other"))
-        for j, (rgba, txt) in enumerate(rows):
-            y = 0.62 - j * 0.18
-            cax.add_patch(Rectangle((0.0, y - 0.05), 0.18, 0.10, facecolor=rgba, edgecolor="0.5"))
-            cax.text(0.26, y, txt, va="center", ha="left", fontsize=9)
+    cax.set_xlim(0, 1); cax.set_ylim(0, 1); cax.axis("off")
+    import textwrap                                          # wrap a long label to fit the column
+    cax.text(0.0, 0.98, "\n".join(textwrap.wrap(label, 18)) or " ",
+             va="top", ha="left", fontsize=9, weight="bold")
+    rows = []
+    mode = colorbar.get("mode", "both"); pct = float(colorbar.get("pct", 10.0))
+    if mode in ("positive", "both"):
+        rows.append((colorbar.get("pos_color"), f"Top {pct:.0f}%"))
+    if mode in ("negative", "both"):
+        rows.append((colorbar.get("neg_color"), f"Bottom {pct:.0f}%"))
+    rows.append(((0.5, 0.5, 0.5, 1.0), "Other"))
+    for j, (rgba, txt) in enumerate(rows):
+        y = 0.62 - j * 0.18
+        cax.add_patch(Rectangle((0.0, y - 0.05), 0.18, 0.10, facecolor=rgba, edgecolor="0.5"))
+        cax.text(0.26, y, txt, va="center", ha="left", fontsize=9)
 
 
 def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
@@ -88,7 +77,9 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
         if colorbar:
             ax = fig.add_axes(_inset([0.13, 0.09, 0.54, 0.86] if show_axes   # extra left pad for t-SNE 2
                                      else [0.02, 0.02, 0.66, 0.96]))
-            cax = (fig.add_axes(_inset([0.74, 0.14, 0.028, 0.72])) if colorbar.get("kind") == "continuous"
+            # The continuous scale is EMBEDDED below as the SAME image the live panel renders (so the
+            # GIF and the live view are identical); only the threshold legend keeps a reserved axes.
+            cax = (None if colorbar.get("kind") == "continuous"
                    else fig.add_axes(_inset([0.71, 0.06, 0.27, 0.88])))
         else:
             ax = fig.add_axes(_inset([0.14, 0.09, 0.83, 0.88] if show_axes else [0, 0, 1, 1])); cax = None
@@ -117,7 +108,17 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                     transform=ax.transAxes, va="top", ha="left", fontsize=14,
                     color="black", bbox=dict(facecolor="white", alpha=0.7, edgecolor="none"))
         if cax is not None:
-            _draw_scale(fig, cax, colorbar)
+            _draw_scale(fig, cax, colorbar)          # threshold legend (top/bottom-% swatches)
+        elif colorbar and colorbar.get("kind") == "continuous":
+            # embed the live panel's colorbar (horizontal top label, end-labelled bar, centered) so
+            # the exported GIF matches the live view exactly. Rendered at the region's exact inch-size
+            # and dpi -> placed 1:1 (crisp).
+            region = _inset([0.68, 0.03, 0.31, 0.94])
+            cbar = render_colorbar_image(colorbar, dpi=int(dpi),
+                                         width_in=region[2] * size_in * w_factor,
+                                         height_in=region[3] * size_in)
+            if cbar is not None:
+                iax = fig.add_axes(region); iax.imshow(cbar, aspect="auto"); iax.axis("off")
         if title:
             fig.text(0.5, 0.985, str(title), ha="center", va="top", fontsize=13)
         if caption:

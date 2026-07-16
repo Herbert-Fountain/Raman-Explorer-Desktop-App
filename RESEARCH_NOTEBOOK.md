@@ -44,6 +44,14 @@ bar, non-bold matched fonts, and no static perplexity caption during the sweep. 
 export was confirmed by a standalone `render_frames` render (title top-centred, caption wrapped at
 the bottom, plot/colorbar inset with no overlap).
 
+**Follow-up: the EXPORTED GIF's colorbar now matches the live view.** The GIF previously drew the
+continuous scale with matplotlib's rotated side label (`_draw_scale`'s continuous branch). It now
+EMBEDS the same `render_colorbar_image` the live panel uses — rendered at the reserved right region's
+exact inch-size + the frame dpi and `imshow`-placed 1:1 (crisp) — so the GIF gets the identical
+horizontal top label, Title Case, end-labelled bar, and centred layout. `_draw_scale` is now the
+threshold legend only (dead continuous branch removed). One source of truth for the continuous
+colorbar across both surfaces. Confirmed by a standalone titled export render.
+
 ---
 
 ## 2026-07-15 — Headless capture of the LIVE t-SNE perplexity animation (real session), in the one app harness
