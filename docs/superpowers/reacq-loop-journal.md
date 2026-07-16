@@ -352,8 +352,7 @@ GOLDEN: NOT changed / NOT run. The reopen short-circuit fires ONLY for a committ
 is a no-op → identical appearance. No new persistent widget added.
 Verification: the mission's "verify via offscreen GUI harness" is met by unit-driving the real mixin
 methods (`_restore_acquisition_sessions`, `_refresh_export_preview`, `_export_block`) on a namespace
-stub — the same pattern test_targeting_window uses for the other `_restore_*` leaves. Commit (step 2):
-<pending>.
+stub — the same pattern test_targeting_window uses for the other `_restore_*` leaves. Commit (step 2): `a14e160`.
 
 **★ TASK 3.1 COMPLETE.** Next: Task 3.2 — "New acquisition round" draft mode + hard-lock segmentation
 (candidate_cells helper = all_cells − measured union; disable "Segment cells"; prompt acq_date).
