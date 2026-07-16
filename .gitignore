@@ -59,6 +59,7 @@ htmlcov/
 
 # Ralph loop transient state (per-machine; the hook no-ops without it)
 .claude/ralph-loop.local.md
+.claude/reacq-ralph.ready.md
 .claude/faketranscript.jsonl
 
 # AI/loop tooling + scratch status — kept local, NOT published (these held an internal
