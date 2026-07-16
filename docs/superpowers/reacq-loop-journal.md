@@ -189,5 +189,18 @@ general affine subsumes mirror flips, so a similarity that merely needs a flip r
 false shear) — the `gain>0` signal is specifically shear/anisotropic-scale, which is what Task 2.3 will
 carry as an inherited invariant. Commit: `1c932fd`.
 
-**Next: Task 2.3 — lock-and-verify scale + refit θ+t with the inherited linear part
-(`verify_inherited_scale`, `fit_rotation_translation_given_linear`).**
+**[TASK 2.3] lock-and-verify scale; refit θ+t with inherited linear part (§3, metrology-4)** — added
+`verify_inherited_scale(t_ref, t_new, tol)` (→ `ScaleVerification.ok` iff `|scale_new/scale_ref−1|≤tol`;
+`_scale_of` accepts a Similarity / StageCalibration / raw 2×2 via √|det|) + `fit_rotation_translation_
+given_linear(px, stage, L)` (→ `InheritedFit`): fixes the day-0 affine linear part `L` and solves ONLY
+a rigid rotation+translation via orthogonal Procrustes/Kabsch on `u = L·px → stage` (reflection-guarded
+det+1), so `stage ≈ R(θ)·L·px + t` with the shear carried untouched. RED→GREEN (ImportError first, then
+2 new + 11/11 landmark_fit; guards = 61 passed).
+CONTROL (ran the negative control per [[feedback_guards_check_bindings_not_values]]): constrained fit
+RMS = 0.0000 (recovers θ=15°, t=[12,-7] exactly) vs a naive `fit_pixel_to_stage` similarity on the SAME
+sheared re-visit = 2.99 RMS. Proves the ~0 residual comes from correctly inheriting the shear, not from
+a trivially-fittable problem — the similarity would silently re-absorb the shear into rotation.
+Commit: <pending>.
+
+**Next: Task 2.4 — append-only CalibrationRecord (new file analysis/calibration_record.py) mirroring
+core/exclusion_log.py, incl. the day-0 2×2 linear part + inherited_from + resolve_inherited_from.**

@@ -400,8 +400,8 @@ def test_loo_flags_a_masked_misclick():
 
 **Files:** `landmark_fit.py` (`verify_inherited_scale`, `fit_rotation_translation_given_linear`); Test.
 
-- [ ] **Step 1: Failing tests** — (a) `verify_inherited_scale(T1, T2, tol)` ok iff `|scale(T2)/scale(T1)−1|≤tol`; (b) on a sheared-stage fixture, `fit_rotation_translation_given_linear(px, stage, L)` recovers θ+translation **without** re-absorbing the shear (residual ≈ noise), given the day-0 `L`.
-- [ ] **Steps 2-4:** implement the drift-transform scale check + a constrained fit that fixes the 2×2 `L` and solves only rotation+translation. RED→GREEN. **Step 5:** Commit `feat(calib): lock-and-verify scale; refit θ+t with inherited linear part`.
+- [x] **Step 1: Failing tests** — (a) `verify_inherited_scale(T1, T2, tol)` ok iff `|scale(T2)/scale(T1)−1|≤tol`; (b) on a sheared-stage fixture, `fit_rotation_translation_given_linear(px, stage, L)` recovers θ+translation **without** re-absorbing the shear (residual ≈ noise), given the day-0 `L`.
+- [x] **Steps 2-4:** implement the drift-transform scale check + a constrained fit that fixes the 2×2 `L` and solves only rotation+translation. RED→GREEN. **Step 5:** Commit `feat(calib): lock-and-verify scale; refit θ+t with inherited linear part`. — CONTROL verified: constrained fit RMS 0.0000 (θ=15°, t=[12,-7] recovered) vs naive similarity RMS 2.99 (proves the shear is genuinely carried, not trivially fittable).
 
 ### Task 2.4: Append-only `CalibrationRecord` incl. 2×2 linear part + `inherited_from` (spec P1-3)
 
