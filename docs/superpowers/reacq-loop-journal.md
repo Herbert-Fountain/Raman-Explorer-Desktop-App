@@ -546,6 +546,6 @@ ratio} (L2 of per-wn peak-to-peak across rounds); ratio≈1 ⇒ likely inconclus
 Decision (persona B rigor): did NOT bake a conclusive-ratio THRESHOLD (a scientific/domain value → not
 inventable per the rules) — exposed the ratio for Herb/the caller to threshold. Subtractive
 normalisation matches the pipeline; multiplicative/ratio is documented as a future refinement.
-Commit: PENDING.
+Commit: `a1e4680`.
 
 **Next: Task 4.3 — region/selection balance diagnostics (storage_qc.balance_report).**
