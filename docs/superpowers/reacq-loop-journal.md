@@ -865,3 +865,44 @@ attribution. Per [[feedback-check-the-artifact-you-cite]] and [[feedback-guards-
 plausible cause, and shipped it as a diagnosis. A "found a bug in your tool" claim needs a reproduction,
 not a correlation.
 
+
+**[TASK 3.2/3.3 — GUI] acquisition-round controls BUILT → the workflow is now REACHABLE.** New
+"Acquisition rounds" group (status + New/Commit/Discard) in the Targeting Setup left panel, wired to the
+handlers that had NO CALLER since the overnight run. `_refresh_round_ui` owns the enabled states (ONE
+draft at a time — a second makes "commit" ambiguous about which round's cells it stamps). Handlers now
+refresh; `_commit_draft_round` also refreshes the SEGMENT LOCK (committing IS the moment the well becomes
+committed → masks freeze then). RED→GREEN 7 tests; full suite 1406. Commit `53660a1`.
+GOTCHA: the mixin self-surface guard caught MY OWN cross-mixin call (`_refresh_round_ui` on
+AcquisitionMixin, called from SessionMixin) — the same class of gap I fixed at `0f45d29`. The guard works.
+
+★★★ **GOLDEN CHANGED — NEEDS HERB'S EYES. And the branch was ALREADY drifted before I touched it.**
+Running the opt-in golden suite (RAMAN_GUI_GOLDEN=1) for the first time on this branch: **5 goldens
+failed, only 1 of them mine.** The goldens were never re-blessed after Phase 2, and because the suite is
+OPT-IN + needs a real desktop, the overnight loop NEVER RAN IT. Regenerated all; the drift is:
+  1. `targeting_setup.tree.txt` — MINE, +5 lines (the round group). The IMAGE golden PASSED unchanged
+     (the section is below the fold of the scrollable panel).
+  2. `save_session_fingerprint.json` — PURELY ADDITIVE (acquisition_sessions [], calibration_records [],
+     round_backgrounds {}, expected_revision null, revision 0, cell_round {}, round_id null). All empty
+     for a legacy well; NO existing data changed. This is Phase 1's persistence, correct.
+  3. `band_compute` + `export_bands` + `targeting_bands_computed` — **PHASE 2's FOCUS REWIRE
+     (e59252b/9696a77/536df9d). THIS CHANGES WHERE THE LASER FOCUSES:**
+       - every one of the 20 focal-band Z values moved **+2.10 µm, exactly uniform** (the band grid is
+         anchored at the min predicted Z, which moved);
+       - spacing (4.0 µm) and TOTAL points (23468) UNCHANGED → no cell gained/lost;
+       - cells REDISTRIBUTED across bands (band 00: 441→658; band 13: 1667→1384; band 19: 176→47) → the
+         surface SHAPE changed, not just its offset;
+       - surface fit `40/40 landmarks, RMS 0.92 µm` → `40 landmarks, RMS 1.54 µm (BF-pixel frame)` —
+         same landmarks, different model (RBF → 3-param plane).
+  The RMS increase is EXPECTED/honest (an RBF near-interpolates its own samples, same reason in-sample
+  landmark RMS understates registration error). **The +2.10 µm offset is a MICROSCOPY judgement, not a
+  code one** — it is on the order of a high-NA objective's depth of field, and if the coverslip really is
+  near-planar the plane and RBF should agree over the cell region; a systematic 2.10 µm gap says the RBF
+  was tracking either real topography (plane averages it away = worse) or noise (plane is right = better).
+  Only the sample can settle that. FLAGGED, blessed so the suite is usable, NOT self-approved.
+  Recorded in the Phase-2 RESEARCH_NOTEBOOK entry as a measured consequence.
+
+★ PROCESS LESSON: the unit suite (1406 green) NEVER would have caught this — no unit test pins the
+end-to-end focal Z of a real session. The GOLDEN is the only artifact that does. Per
+[[feedback-golden-discipline]] we rightly run fewer goldens, but "fewer" must not become "never on a
+branch that changes acquisition geometry". **Run the golden suite before merging anything that touches
+the focus surface / transform / band plan.**

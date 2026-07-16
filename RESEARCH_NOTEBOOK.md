@@ -331,6 +331,42 @@ the live instrument and has no BF image or pixel frame at all — a dense autofo
 regime where a stage-frame RBF is the *right* model. Forcing it onto the pixel-frame plane to satisfy a
 checklist item would have degraded a correct path.
 
+**MEASURED CONSEQUENCE ON REAL DATA — the plane replaces the RBF, and the focus moves (2026-07-16,
+flagged for Herb, NOT self-blessed).** The decisions above are not free: running the GUI golden suite on
+`Save_Session_21` (6422 cells, 40 landmarks) against the pre-Phase-2 baseline shows exactly what the
+rewire does to an export.
+
+- **Every one of the 20 exported focal-band Z values moved +2.10 µm**, uniformly. The uniformity is
+  explained rather than mysterious: the band grid is anchored at the minimum predicted Z, and that
+  minimum moved 2.10 µm, so every band centre carries the same offset.
+- **Band spacing (4.0 µm) and the total exported point count (23468) are unchanged** — no cell was
+  gained or lost, and no coordinate in the pixel frame moved.
+- **Cells redistributed substantially between bands** (band 00: 441 → 658 points; band 13: 1667 → 1384;
+  band 19: 176 → 47). So the surface's *shape* changed, not merely its offset.
+- **The surface fit went from `40/40 landmarks used, RMS 0.92 µm` to `40 landmarks used, RMS 1.54 µm
+  (BF-pixel frame)`** — the same 40 landmarks, a different model.
+
+The RMS increase is *expected and honest*: an RBF near-interpolates its own samples, so its in-sample
+residual understates its accuracy for the same reason in-sample landmark RMS understates registration
+error (decision 1 above). A 3-parameter plane cannot chase each landmark, so its residual reports
+something closer to real disagreement.
+
+The **+2.10 µm offset is the part that needs a microscopy judgement, and it is deliberately left open.**
+It is on the order of the depth of field of a high-NA Raman objective, so it is not a rounding detail —
+it changes where the laser actually focuses on every band. If the coverslip really is near-planar over a
+well (the premise of choosing a plane), the plane and the RBF should agree closely over the cell region;
+a systematic 2.10 µm difference is evidence that the RBF was tracking something — either real topography
+the plane averages away, or noise it was overfitting. Which of those it is cannot be decided from the
+code, only from the sample. **Recorded here rather than blessed:** the goldens were regenerated so the
+suite is usable, but the change is flagged for Herb's decision before this branch merges.
+
+Worth noting how this surfaced at all, because it is a methodological point about our own process: the
+GUI golden suite is opt-in (`RAMAN_GUI_GOLDEN=1`) and needs a real desktop, so the autonomous overnight
+run never executed it. Phase 2 therefore changed the quantitative export and *nothing said so* for a
+day. The unit suite was green throughout — 1406 tests — because no unit test pins the end-to-end focal
+Z of a real session. The golden is the only artifact that would ever have caught it.
+
+
 ---
 
 ## 2026-07-16 — Re-acquisition Phase 1: giving storage time a home in the data model
