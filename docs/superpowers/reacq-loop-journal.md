@@ -832,3 +832,12 @@ persist a per-round target seed + coverslip_region; prior-region overlay + is_di
 reconcile prompt) → ONE targeting_setup golden regen (FLAG "GOLDEN CHANGED") → the Phase-3 review. That
 batch also WIRES Phase 2's gates and Phase 4's storage_days, so it is the single unblocker for Herb
 testing any of this end-to-end.
+
+★ TOOL BUG FOUND (spawned as task_82513da3, NOT fixed here — out of scope): **`gui_capture.py` leaves a
+spinning orphan process.** It printed "4/4 captured", wrote all 4 PNGs, and the shell returned — but the
+Python process stayed ALIVE at ~100% CPU (1162 CPU-seconds, 815 MB, 35 min later). Impact is not
+cosmetic: with the orphan alive `pytest src -q` TIMED OUT at 10 min; after killing it the identical
+command ran in 60.5s (1398 passed). **The symptom (a hanging suite) looks nothing like the cause (a
+leftover capture process), so anyone who runs the documented harness command before tests will chase a
+phantom regression.** Likely a QApplication event loop / napari worker / Qt timer never torn down after
+the patched no-op `napari.run`. If a suite suddenly hangs, CHECK FOR STRAY PYTHON PROCESSES FIRST.
