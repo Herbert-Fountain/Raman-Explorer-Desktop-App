@@ -93,7 +93,7 @@ Decisions (persona A + B agreed):
   so the member hash and invariant field can never disagree.
 - Reused the existing JSON-member loop for the two `.json` files (same absent→default semantics as
   every other sub-dataset), rather than bespoke add-sites — matches the module's pattern.
-Commit: <pending>.
+Commit: `abad482`.
 
 **Next unchecked task:** Task 1.7 — enforce the frozen-labels invariant for COMMITTED wells only
 (gate on `committed = bool(acquisition_sessions)`); legacy (empty list) keeps today's soft
