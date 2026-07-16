@@ -13,6 +13,80 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-16 — Storage-QC: FL gates scoped to their imaging round, and a variance-components readout (stat-5, stat-7)
+
+**Motivation.** Two remaining pieces of the within-sample storage-QC readout, both of which exist to
+stop us drawing a confident conclusion from a confounded number.
+
+**FL gates are valid only for the round their FL image was taken in (stat-5).** A fluorescence image
+labels every *segmented* cell in the well, including cells we will not measure with Raman until a
+later visit. So a day-0 gate quietly has a label waiting for a cell whose spectrum is not collected
+until day 21, and nothing in the data model previously stopped that label from riding along into the
+analysis. Applying it is a **time-correlated mislabeling**, which is the worst kind here: the cell's
+own state may have changed over three weeks of storage, and the fluorophore itself bleaches and
+degrades — so the labelling error grows with *exactly the variable under study*, and would masquerade
+as a storage effect. `fl_gate_applies(cell_round, fl_round)` now decides this, and the ingest
+choke-point `build_art_from_merged(..., fl_round=...)` applies gate labels only to cells measured in
+the FL-imaged round, counting any dropped label in `n_gate_out_of_round` rather than discarding it
+silently. To label later rounds legitimately, the FL must be re-imaged that visit. Legacy and
+single-round wells pass `fl_round=None` and are byte-identical to before — there is only one visit
+there, so the gate cannot be stale, and refusing would break every pre-re-acquisition session. The
+helper is built and the choke-point is ready, but nothing calls it with a real `fl_round` yet: the
+data model has no record of *which* round the FL was imaged in, and inventing that provenance (plus
+the UI that asks "was FL re-imaged this visit?") is a design decision left for Herb rather than
+guessed at.
+
+**A variance-components readout (stat-7).** Before believing any storage-time result, we should know
+whether the timepoint-to-timepoint spread is even large compared with the spread between cells and
+within a single cell. `variance_components(spectra, cell_id, round_id)` decomposes the nested design
+(points within cells within timepoints) into `within_cell` / `between_cell` / `between_timepoint` per
+wavenumber, and `timepoint_sufficiency` reports how precisely each timepoint's mean is pinned.
+
+**Methodological decisions — these affect the quantitative result.**
+
+*1. The variance components use the ANOVA method of moments, not the naive read.* The obvious
+calculation — take the variance of the cell means — is **biased upward**: it estimates
+`var_cell + var_err/n_points`, because within-cell measurement noise leaks up a level. The
+consequence is not academic. It inflates apparent cell-to-cell heterogeneity, which is the very yard-
+stick the storage effect is measured against, so a real storage signal would look smaller than it is.
+Each level therefore has its expected contamination from the level below subtracted. We use Searle's
+coefficients for an unbalanced design, since cells-per-visit will not be equal in practice; on a
+balanced design they collapse exactly to the textbook `(MS_C − MS_E)/n` and `(MS_T − MS_C)/(b·n)`,
+which is checked as an exact algebraic identity rather than a tolerance.
+
+*2. A negative variance estimate is reported as zero, meaning "no variance detectable at this level".*
+This is a known and standard property of ANOVA-based variance components when a true component is near
+zero — the mean square for a level can dip below the one beneath it by chance. It is worth recording
+that this is a *different* clamp from the one in the Jonckheere–Terpstra null variance, which corrects
+floating-point cancellation rather than an estimation artifact; both are documented in place so the
+distinction is not lost by a later reader.
+
+*3. A cell measured in two rounds is refused.* The decomposition presumes a nested design — one cell,
+one round. A cell spanning rounds is not a nesting it can describe, and would silently attribute
+cross-round drift to between-cell variance.
+
+*4. No sufficiency threshold is invented.* "Are there enough cells at this timepoint?" needs a cutoff,
+and a cutoff is a scientific judgement, not a value to bake into a library. So `min_cells` has no
+default and the `sufficient` flag stays `None` unless the caller supplies one. What we report instead
+is `se_of_mean = sqrt(between_cell_variance / n_cells)` — how tightly that timepoint's mean is
+actually pinned, which is what the question is really asking, and it needs no invented number. This
+follows the same stance already taken for the background/cell drift ratio and the balance
+standardized difference.
+
+**Verification.** Test-first; each test watched fail for the right reason first. Beyond that, both
+features were **mutation-proven** — and in one case the mutation exposed a weak test of ours, which is
+the reason for doing it. Forcing `fl_gate_applies` to always return true turns two tests red, so the
+scoping is genuinely guarded. Replacing the moment estimator with the naive one turns the
+balanced-identity test red — but our *recovery* test still passed, because with quiet points
+(`var_err=0.25`, 5 per cell) the naive bias is only 0.05 against a true 1.0, inside its tolerance. A
+guard that cannot see the bias the estimator exists to remove is not a guard, so we added a
+discriminating fixture with noisy, sparse points (`var_err=4.0`, 2 per cell), where the naive
+estimator reads 2.9935 against a true 1.0 — a threefold overstatement, and now loudly caught. The
+choke-point invariant is pinned separately: `fl_round=None` leaves `build_art_from_merged`
+byte-identical, so no legacy well is affected. Full suite 1389 passed, 42 skipped.
+
+---
+
 ## 2026-07-16 — Storage-time trend test: Jonckheere–Terpstra, null-centred, joint permutation (stat-4)
 
 **Motivation.** The cross-session re-acquisition feature measures *new* cells from the same glued
