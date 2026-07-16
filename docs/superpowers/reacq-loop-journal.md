@@ -515,4 +515,4 @@ GUI-only + golden-affecting, to BATCH into one step before the Phase-3 review:
 DECISION (persona A + B): defer the golden-affecting widgets to a single batch (fewer golden regens,
 per [[feedback_golden_discipline]]) and advance to Phase 4 next (independent of Phase 3, needs only
 Phase 1 — the actual storage-QC analysis: JT trend, per-round background, variance components).
-Commit (step 1): PENDING.
+Commit (step 1): `99a22dd`.
