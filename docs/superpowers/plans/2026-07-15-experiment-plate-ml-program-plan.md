@@ -369,3 +369,170 @@ Concrete tasks/invariants folding in `planning-gaps-and-decisions.md`. Placement
   stale state (`main()`=827, not 1091); point the loop at these reviewed plans.
 - **Deferred to Herb (register):** the multi-week incremental-acquisition durability call (per-well
   sealing vs directory autosave — gap 22) and the exact 2nd/3rd-batch acquisition roadmap (decision 3).
+
+---
+
+## E. Second-round reviews & the masked-input contract (2026-07-15)
+
+Three further review rounds after §D — a **two-lens ML review** (workflow `wzv4i6b31`, 28 verified
+findings: 14 developer / 14 data-scientist), a focused **crop-strategy review** (`w4pr77plx`, 29
+verified), and the **masked-input / stain-artifact contract now spec'd at ML-spec §10.1** (commit
+`53ae699`). New pre-dev challenges **A14–A19**, Phase-0 task deltas, and detailed Phase-4/5 tasks
+below. ✅ = folded here. Cross-cutting theme both lenses hit: *the canonical grid + crop machinery
+must live **inside** the leakage-safe split choke-point, not beside it.*
+
+### E.1 New pre-development challenges
+
+**A14. ★ Cross-batch canonical wavenumber grid — resample-or-refuse (P0 for LOBO).** `merge_band_results`
+asserts a shared axis **only within one merge** and never resamples (`pointlist_results.py:69,103`);
+across batches (WITec grating repositioning + per-session `crop_range`) axes differ, and the
+cross-batch **assembly stacks them with no axis check** → *silent column misalignment* (same length,
+different wavenumbers → wrong predictions, no crash). A boolean crop "over the canonical grid" is
+undefined when batches don't share a grid. **Resolution:** the ML-dataset assembly / split choke-point
+resamples every batch onto a fixed **project target grid** (documented interp + edge handling),
+records per-batch axis provenance + max resampling residual in the manifest, and **refuses** to pool
+batches whose native axes exceed a drift tolerance. Cannot fire at `n_batches==1`; design into the
+choke-point now (Task 0.9 delta). *(dev-A2 / ds-A2, ds-A4-data — CONFIRMED P1.)*
+
+**A15. The D1 aggregation flip must be A/B-tested on real data before it is frozen (not assumed).**
+`preprocess(mean)` → `mean(preprocess)` do **not** commute (arPLS + L2 are nonlinear), and per-point
+arPLS on ~2.6 low-SNR points can *degrade* the target; the published **ρ≈0.42 was measured under
+`preprocess(mean)`**, and the flip can also shift the Group-Stats significance masks. **Resolution:**
+strengthen gap-fix **D1** — *run the A/B on the real Huh7 session first* (reuse the float32-proof
+harness), keep whichever operator wins for the cell-level vector, **record the operator per artifact**
+in the manifest, report it as a methods decision. Do this **before Task 0.9 trains anything.**
+*(ds-A1 — CONFIRMED P1.)*
+
+**A16. A mask-aware `MLDataset.assemble` choke-point + a `CropAdapter` protocol.** Make "wrong mask at
+inference" structurally impossible the way `analysis_ingest.validate_or_raise` makes "wrong labels"
+impossible. `MLDataset.assemble(art, canonical_grid, mask, split) → folds` with `validate_or_raise`:
+`len(mask)==len(grid)`; the mask applied **identically to train and test** *and* to both `spectra` and
+`point_spectra` (pins the operator order, A-note below); SSL / scaler / HPO / feature-selection / crop
+all draw the **same** partition. `CropAdapter` = a 3-function protocol (`ClassicalDropAdapter` =
+`spectrum[mask]`; `CNNPartialConvAdapter`; `TokenDropAdapter`) — ship **only the classical adapter in
+Phase 4**, stub the deep two as `NotImplementedError`. *(dev-B2 / B3 / A1 — CONFIRMED P1/P2.)*
+
+**A17. One shared synthetic ML fixture, built FIRST (highest-leverage ease-of-execution item).**
+`analysis/ml/synth.py::make_synthetic_dataset(n_cells, n_points, n_wn, n_batches, seed)` with three
+**known** injected features: a signal band the target depends on, an additive per-batch offset, and a
+"stain-artifact" band present only in stained replicates (tiny by default, <5 s; scale-up knob for the
+slow suite). Every hard test becomes a property test (split → no batch spans folds; SHAP peaks at the
+injected band; **partial-conv → injected band survives a crop of the artifact band**; sufficiency →
+error ↓ with n; artifact gate → flags the artifact band, not the signal band). Phase-0 prerequisite,
+**before Task 0.9.** *(dev-B1 — CONFIRMED P2; de-risks A14/A16/§10.1.)*
+
+**A18. Test taxonomy + lazy ML imports (CI hygiene, before any ML test lands).** The repo has **zero**
+pytest markers; `testpaths=["src"]` auto-collects any `analysis/ml/test_*.py` into the single 120 s
+CPU fast job whose comment assumes "the fast suite never loads torch." **Resolution:** define
+`slow`/`ml`/`gpu` markers, `addopts = -m "not slow"`, a separate opt-in/nightly slow job, and a guard
+test that an unmarked slow test fails; require `analysis/ml/*` + `build_ml_widget` to import
+torch/xgboost/mlflow/skops/shap/optuna **inside functions**, plus a **negative smoke test**
+(`import raman.app.napari_explorer` pulls in neither `torch` nor `mlflow`). *(dev-A3 / A4 — CONFIRMED P2.)*
+
+**A19. Persist RAW spectra + make preprocessing an in-fold Pipeline stage keyed by the mask.** Today
+only preprocessed float32 is stored (`analysis_ingest.py:105,140`); the typed art carries no raw. The
+§10.1 honest-crop recipe **requires** raw: retain raw per-cell + per-point in the `RamanDataset`
+contract, and wrap `RamanPreprocessor` as an **in-fold sklearn Pipeline stage parameterized by the
+mask**, so baseline/normalize recompute on the masked axis (contiguous arPLS + down-weight → crop →
+L2-on-retained). Per-spectrum preprocessing learns no cross-cell parameters, so moving it in-fold
+stays leakage-safe. *(ds-B3 / ds-data-1 — CONFIRMED P2; enables §10.1.)*
+
+### E.2 Phase-0 task deltas
+
+- **Task 0.11 (new) — synthetic ML fixture (A17)**, landed **before Task 0.9**; every later ML test
+  builds on it.
+- **Task 0.9 extensions (the split choke-point grows):** (a) **cross-batch grid resample-or-refuse**
+  (A14) with a unit test that two synthetic batches on offset axes pool onto the canonical grid or
+  refuse; (b) **mask-aware `assemble` + `validate_or_raise`** (A16); (c) the **in-fold crop-mask is a
+  first-class choke-point output**, derived from train-only stained/unstained cells, with a
+  mutation-test that a deliberately test-leaking mask derivation goes RED (beyond gap-23's generic
+  feature-selection leak check); (d) **run the D1 A/B (A15)** and record the winning operator before
+  any baseline metric is reported.
+- **Task 0.8 extension — marker taxonomy + lazy imports + negative smoke test (A18).**
+- **Task 0.6 / ingest extension — persist RAW per-cell + per-point (A19)** as part of the
+  `RamanDataset` contract (so the in-fold preprocessing Pipeline has raw to work from).
+- **Exit-criteria addenda:** synthetic fixture landed; split choke-point does cross-batch
+  resample-or-refuse + mask-aware assemble + in-fold-mask leak guard (all mutation-verified); D1 A/B
+  run + operator recorded; raw spectra persisted; marker taxonomy + lazy-import negative smoke test green.
+
+### E.3 Phase-4 — masked-input contract & honest crop (implements ML-spec §10.1)
+
+Task-level (each gets bite-sized TDD when built; all on the A17 synthetic fixture):
+
+- **4.M1 — the two-test gate (standard, per stain).** Per-wavenumber permutation-**FDR** detection +
+  per-wavenumber **equivalence** (TOST / the existing bootstrap Δ-CI, `group_stats.ci_lo/ci_hi`) with
+  pre-registered **Δ = 0.2 × per-wavenumber biological SD**, over the whole spectrum → the 4-state
+  verdict map. TDD: a planted artifact band is flagged *and* not-equivalent; a clean band is
+  certified equivalent; an underpowered fixture returns "inconclusive," never "clean."
+- **4.M2 — the fitted preprocessor+mask object.** Contiguous arPLS + **down-weight the flagged band**
+  (not per-segment) → crop → **L2 on retained columns**; masks stored as **cm⁻¹ intervals + a
+  fingerprint**; `predict()` **refuses on axis mismatch**; `ClassicalDropAdapter` only (deep adapters
+  stubbed). Mutation test: applying the mask *after* preprocessing changes retained-column values
+  (proves order matters); a save→reload round-trip reproduces to per-model tolerance.
+- **4.M3 — same-batch paired unstained control + within-batch (block-restricted) permutation** for the
+  artifact test (extends gap-21's design check to "paired same-batch"); report a well-swapped negative
+  control. *(ds-A5.)*
+- **4.M4 — nested-crop honesty:** crop decided on **inner** folds, applied to an **outer** fold that
+  never informed selection; a **random-band negative control** (crop equal-width bands outside the
+  flagged set → metric must move *less*); crop-selection provenance (which fold selected vs reported,
+  iteration count, rule) in the manifest. *(ds-A4 / B2.)*
+- **4.M5 — confound residualization (co-reported sensitivity arm):** project onto the orthogonal
+  complement of the in-fold train-only stained−unstained subspace; report **Raman-only vs cropped vs
+  residualized** LOBO deltas; material disagreement ⇒ diffuse artifact ⇒ escalate. **Gated ≥2 batches.**
+- **4.M6 — data-sufficiency honesty:** **bound/disable the points-per-cell sweep** at the ~2.6-point
+  range (no misleading "plateaued" over 3 points); **mutation-test the single-batch honesty guard**
+  (engine refuses a fitted asymptote when `n_batches==1`). *(ds-B4; strengthens §D-9.)*
+- **4.M7 — ops & reproducibility:** virtual-staining fan-out **off the UI thread** via `qt_worker`
+  (cache loaded packages by `(stain,version)`) + predicted-score columns **routed back through the
+  choke-point** for id/length validation *(dev-A5)*; **atomic** model-package write (`os.replace` +
+  checksum the reload guard verifies) + Optuna **persistent** study + MLflow run finalization + a
+  resume-or-discard prompt *(dev-A6)*; **LOBO refit-on-all** registered artifact (folds → honest metric;
+  one model refit on all in-scope cells, stamped with its LOBO score) + fold-blob retention behind a
+  debug flag + gitignored `runs/` *(dev-B6)*; **two-contract TDD** — bit-identical seeded metrics for
+  the classical path, invariant tests (permutation-control → chance; injected-signal recovery;
+  N-invariance) within-tolerance for torch *(dev-B4)*; **run-fingerprint hashes mask + canonical grid +
+  preprocessor config**, not just data + seeds *(dev-B5)*.
+- **4.M8 — trust honesty:** pre-register the crop **concentration trigger** (or always report
+  cropped-vs-uncropped); calibrate the **OOD/novelty check on *unstained* cells**; state explicitly
+  that deployment-distribution calibration is unobtainable (unstained cells lack FL labels). *(ds-A6.)*
+- **4.M9 — SSL enable-gate + manifest honesty ledger:** an explicit numeric gate on SSL (min
+  points/cell for disjoint contrastive views, min total spectra) before the lever is enabled *(ds-A7)*;
+  the manifest records axis provenance + resampling residual, aggregation operator, crop-selection
+  provenance, artifact test type + equivalence result, SSL gate values — so any published number is
+  reconstructable and any leakage vector auditable *(ds-B5)*.
+
+### E.4 Phase-5 (gated, deep) additions
+
+- **Partial-conv CNN adapter** with **per-layer valid-mask re-injection** (or bounded receptive field)
+  so an interior gap doesn't silently "heal," + a deterministic CPU golden-value test that a masked
+  column ≡ deleted-then-refilled in the conv numerator. *(dev-A8 — only when the CNN arm is built.)*
+- **Stain-adversarial gradient-reversal head** on the shared trunk (learn a stain-*invariant*
+  representation, no wavenumbers deleted) — the conceptually best de-biasing tool, **deferred to
+  ≥2–3 batches**; design the trunk so the head attaches without re-architecting. *(crop-strategy Q2.)*
+
+### E.5 Findings disposition (both recent reviews + crop-strategy)
+
+| Cluster | Finding IDs | Resolution / location |
+|---|---|---|
+| Cross-batch canonical grid | dev-A2, ds-A2/data-4 | **A14** + Task 0.9(a) |
+| D1 aggregation A/B before freezing | ds-A1 | **A15** (strengthens gap-fix D1); pre-0.9 |
+| Mask-aware choke-point + CropAdapter | dev-B2/B3/A1 | **A16** + Task 0.9(b), 4.M2 |
+| Synthetic fixture first | dev-B1 | **A17** = Task 0.11 |
+| Test taxonomy + lazy imports | dev-A3/A4 | **A18** + Task 0.8 delta |
+| Persist raw + in-fold preprocessing | ds-B3/data-1 | **A19** + Task 0.6 delta, 4.M2 |
+| Crop decision in-fold, upfront, permutation-only; SHAP verify-only | crop-Q1, ds-A3/A4 | ML-spec §10.1(2); 4.M1/4.M4 + Task 0.9(c) |
+| Inference order (mask on raw axis, one fitted object) | crop-Q3, dev-A1 | ML-spec §10.1(3-4); 4.M2 |
+| Cropping vs alternatives (crop default; residualization; adversarial deferred) | crop-Q2 | ML-spec §10.1(5); 4.M5, Phase-5 |
+| Two-test gate + equivalence + Δ + verdict map | ds-B1, "check-don't-assume" | ML-spec §10.1(1); 4.M1 |
+| Paired same-batch unstained control + block permutation | ds-A5 | 4.M3 (extends gap-21) |
+| Nested-crop honesty + random-band control | ds-A4/B2 | 4.M4 |
+| Points/cell sweep bound + single-batch guard test | ds-B4 | 4.M6 |
+| Fan-out off-thread; atomic package; LOBO refit-on-all; two-contract TDD; fingerprint | dev-A5/A6/B4/B5/B6 | 4.M7 |
+| Trigger pre-registration + OOD-on-unstained | ds-A6 | 4.M8 |
+| SSL enable-gate; manifest honesty ledger | ds-A7, ds-B5 | 4.M9 |
+| Partial-conv mask-propagation; adversarial GRL | dev-A8, crop-Q2 | Phase-5 (E.4) |
+| Refuse-on-axis-mismatch reload guard | dev-A7 | ML-spec §10.1(4); 4.M2 |
+
+**Net for what ships now (single batch, tree zoo, likely-empty mask):** the effort is the **gate +
+the split/preprocessing plumbing** (A14–A19, Task 0.9 deltas, 4.M1–4.M2), *not* the crop loop —
+most of 4.M3–4.M9 and all of Phase-5 are gated on ≥2 batches or a confirmed artifact.
