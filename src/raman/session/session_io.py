@@ -523,8 +523,11 @@ def write_session_zip(data):
         _rbb = _io.BytesIO(); _np.savez_compressed(_rbb, **_rb_kw)
         _add("round_backgrounds.npz", (lambda _b=_rbb.getvalue(): _b), stored=True)
 
+    # `expected_revision` (a re-acquisition commit passes the revision the session was LOADED at) arms
+    # the concurrent-write guard (crit-5): the write refuses if the on-disk revision advanced meanwhile.
     _si.write_zip_incremental(data["zip_path"], manifest, entries,
-                              prior_path=data["zip_path"])
+                              prior_path=data["zip_path"],
+                              expected_revision=data.get("expected_revision"))
 
 
 def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path):

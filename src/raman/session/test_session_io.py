@@ -348,6 +348,25 @@ def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
     assert produce() == b"GIF89a-one"
 
 
+# ---- Task 3.3: write_session_zip threads the concurrent-write guard (crit-5) ----
+
+def test_write_session_zip_refuses_a_stale_commit(tmp_path):
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+
+    def _data(rev, **extra):
+        d = {"manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 1]},
+                          "revision": rev},
+             "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out)}
+        d.update(extra); return d
+
+    session_io.write_session_zip(_data(1))                        # on-disk revision 1
+    session_io.write_session_zip(_data(5))                        # a concurrent process advances to 5
+    with pytest.raises(Exception, match="revision|concurrent"):   # we loaded rev 1 → commit refused
+        session_io.write_session_zip(_data(2, expected_revision=1))
+    with zipfile.ZipFile(out) as z:                              # on-disk session untouched (still 5)
+        assert json.loads(z.read("manifest.json"))["revision"] == 5
+
+
 # ---- Task 3.3: union-at-commit — a new round must NOT drop the prior round (P0-2) ----
 
 def test_committing_a_second_round_unions_and_preserves_the_first(tmp_path):

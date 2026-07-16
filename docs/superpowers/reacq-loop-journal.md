@@ -439,3 +439,26 @@ never write); thread `data["expected_revision"]` through `write_session_zip` →
 + stamp `manifest["revision"]`; the "New acquisition round" BUTTON widget (Task 3.2) + connect; the
 grey-measured-union overlay; regenerate + FLAG the targeting_setup golden. Then the Phase-3 Opus review.
 Commit (step 2): `46bc1d2`.
+
+**[TASK 3.3 — STEP 3a: write_session_zip threads the crit-5 guard] DONE** — `write_session_zip` now
+passes `expected_revision=data.get("expected_revision")` to `write_zip_incremental`, so a re-acquisition
+commit (which sets it to the loaded revision) refuses if the on-disk revision advanced meanwhile. The
+manifest already carries `revision` (the caller stamps it). RED→GREEN ("DID NOT RAISE" → then a stale-
+commit refusal test; on-disk session untouched at rev 5). Full session suite = 150. Commit (step 3a):
+<pending>.
+
+CORRECTION to the earlier "GUI blocked" worry — the commit/discard GUI is NOT blocked on an
+acquisition-flow redesign. The app ALREADY merges acquired bands incrementally with `seed=existing`
+(targeting_acquisition.py:1328), so `_state["band_results"]` is the live UNION. Therefore:
+  - Discard = simply DON'T save → the on-disk prior stays intact (the in-memory union is abandoned).
+    No un-merge needed.
+  - Commit = `assemble_committed_round(loaded_band_results=state["band_results"], draft_band_paths=[],
+    draft_session=draft, ...)` → `merge_band_results([], seed=union).with_round(rid)` stamps the
+    draft's (unstamped) cells with rid and preserves all prior cells. The helper I built handles both
+    the draft-separate (paths=[files]) and incremental (paths=[]) models, so no acquisition-path change.
+
+**TASK 3.3 — STEP 3b REMAINING (next turn, NOT blocked):** `_commit_draft_round` / `_discard_draft_round`
+handlers (TDD via stub) + persist the re-acq metadata in `_save_session`'s data dict
+(acquisition_sessions / calibration_records / round_backgrounds / expected_revision from state, +
+`manifest["revision"]` bump); the "New acquisition round" + Commit/Discard BUTTON widgets (from 3.2) +
+grey-measured-union overlay → regenerate + FLAG the targeting_setup golden. Then the Phase-3 Opus review.
