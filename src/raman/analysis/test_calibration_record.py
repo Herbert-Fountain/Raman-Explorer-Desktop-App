@@ -54,6 +54,17 @@ def test_to_jsonable_coerces_numpy_arrays():
     assert row["rms_residual_um"] == 0.25
 
 
+def test_to_jsonable_coerces_numpy_bool_in_gate_results():
+    # A gate helper may hand back a numpy bool (e.g. from `np.max(loo) <= tol`); it must be coerced to
+    # a python bool or json.dumps in session_io raises "Object of type bool_ is not JSON serializable".
+    import json
+    rec = CalibrationRecord(session_id="r1", timestamp="t", operator="op",
+                            gate_results={"loo_ok": np.bool_(True), "scale_ok": np.bool_(False)})
+    row = records_to_jsonable([rec])[0]
+    json.dumps(row)                                          # must NOT raise
+    assert row["gate_results"]["loo_ok"] is True and row["gate_results"]["scale_ok"] is False
+
+
 def test_resolve_inherited_from_resolves_to_a_prior_session():
     sessions = [AcquisitionSession("r1", "2026-07-15", [1]),
                 AcquisitionSession("r2", "2026-07-17", [2])]

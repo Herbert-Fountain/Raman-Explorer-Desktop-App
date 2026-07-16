@@ -45,6 +45,8 @@ def _jsonable(v):
         return {k: _jsonable(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [_jsonable(x) for x in v]
+    if isinstance(v, np.bool_):                  # numpy bool is NOT a python bool → json.dumps rejects it
+        return bool(v)
     if isinstance(v, (np.floating, np.integer)):
         return v.item()
     return v

@@ -19,6 +19,19 @@ def test_loo_flags_a_masked_misclick():
     assert loo[2] == max(loo) and loo[2] > 5.0             # LOO exposes it
 
 
+def test_loo_inherits_the_full_fits_flip_so_a_3_landmark_mirror_fit_is_not_falsely_failed():
+    from raman.imaging.landmark_fit import loo_residuals_um, gate_ok
+    # A PERFECT 3-landmark fit that needs a mirror flip: stage = [0.5·x+10, −0.5·y+20]. Each LOO
+    # subset has only 2 points and cannot disambiguate the mirror on its own, so the LOO refit must
+    # INHERIT the full fit's flip — otherwise it falsely reports a huge held-out residual (and the gate
+    # wrongly aborts) for a flawless calibration.
+    px = np.array([[0, 0], [100, 0], [0, 100]], float)
+    stage = np.column_stack([0.5 * px[:, 0] + 10, -0.5 * px[:, 1] + 20])
+    loo = loo_residuals_um(px, stage, source_size=(200, 200))
+    assert float(np.max(loo)) < 1e-6                        # perfect fit → LOO ~0 (was 70.7 before)
+    assert gate_ok(px, stage, 5.0, source_size=(200, 200)) is True
+
+
 def test_gate_ok_passes_clean_fails_masked_misclick():
     from raman.imaging.landmark_fit import gate_ok
     px = np.array([[0, 0], [100, 0], [50, 0], [0, 100], [100, 100]], float)

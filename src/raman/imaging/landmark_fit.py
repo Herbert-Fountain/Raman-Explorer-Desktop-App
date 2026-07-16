@@ -153,15 +153,20 @@ def loo_residuals_um(
     n = pixel_pts.shape[0]
     if n < 3:
         raise ValueError(f"leave-one-out needs at least 3 landmarks, got {n}")
+    # Determine the mirror flip ONCE from the full fit and hold it FIXED across every leave-one-out
+    # subset. A 2-point subset (the n=3 case) cannot disambiguate a mirror on its own — re-auto-flipping
+    # per subset would default to no-flip and falsely report a huge held-out residual for a perfectly
+    # good, flipped calibration. The mount handedness is a property of the whole visit, not of a subset.
+    flip = fit_pixel_to_stage(
+        pixel_pts, stage_pts_um, min_landmarks=2,
+        source_size=source_size, auto_flip=auto_flip).flip_axis
     idx = np.arange(n)
     out = np.empty(n, dtype=float)
     for i in range(n):
         keep = idx != i
-        cal = fit_pixel_to_stage(
-            pixel_pts[keep], stage_pts_um[keep],
-            min_landmarks=2, source_size=source_size, auto_flip=auto_flip,
-        )
-        out[i] = float(residuals(cal.transform, pixel_pts[i:i + 1], stage_pts_um[i:i + 1])[0])
+        t = fit_similarity(pixel_pts[keep], stage_pts_um[keep],
+                           flip_axis=flip, source_size=source_size)
+        out[i] = float(residuals(t, pixel_pts[i:i + 1], stage_pts_um[i:i + 1])[0])
     return out
 
 

@@ -280,5 +280,33 @@ focus_surface.py" (persona A + B, break-tie-as-Herb = rigor):
 Task 2.5b's core intent IS met: HeightMap is no longer dead code — the app's targeting Z-banding now
 flows through the BF-pixel surface. Commit (step 2): `e59252b`.
 
-**★ PHASE 2 COMPLETE** (2.1, 2.2, 2.3, 2.4, 2.5a, 2.5b all green + committed). Next: the Phase-2 Opus
-code-review subagent over the full Phase-2 diff, then Phase 3 (Task 3.1 — safe-state-default on reopen).
+**★ PHASE 2 COMPLETE** (2.1, 2.2, 2.3, 2.4, 2.5a, 2.5b all green + committed).
+
+## Phase-2 Opus code-review (2026-07-16)
+Dispatched ONE adversarial Opus subagent over the full Phase-2 source diff (`994b328^..HEAD -- src/`,
+~684 lines). It verified the geometry BY DERIVATION + numerically and returned **NO CONFIRMED
+CORRECTNESS BUGS** — checked affine `L=M[:2,:].T` (not transposed), the reflection-guarded Kabsch
+(det+1, atan2 order, translation sign), `_scale_of` √|det|, the `_StageMappedSurface` shape/negation
+(contains = not needs_refocus, no flip), the flipped-transform end-to-end path (Z matched truth to
+1.6e-14), and the `_compute_band_plan` reorder (both early-returns set band_plan=None; no
+FocusSurface-only attr leak). 3 low-severity LATENT notes; I hardened the two that are genuine
+correctness improvements (robust-over-fast):
+
+**FIX 1 (note 1) — LOO false-fail at n=3 with a mirror flip.** `loo_residuals_um` re-auto-flipped per
+subset; a 2-point LOO subset can't disambiguate a mirror, so it defaulted to no-flip → a PERFECT
+3-landmark flipped fit reported LOO=[70.7,0,0] and `gate_ok`=False. Fix: determine the flip ONCE from
+the full fit and hold it fixed across subsets (`fit_similarity(flip_axis=full.flip_axis)`). RED→GREEN
+(saw LOO max 70.7 → <1e-6); masked-misclick regression still green (12/12). This matters because the
+LOO gate wires into Phase 3 (Task 3.1 export guard).
+
+**FIX 2 (note 3) — `_jsonable` didn't coerce `np.bool_`.** A gate helper handing back a numpy bool would
+crash `json.dumps` in session_io. Fix: coerce `np.bool_ → bool`. RED→GREEN (saw the "Object of type
+bool_ is not JSON serializable" TypeError → pass).
+
+**Note 2 (not fixed, by decision):** hull-boundary points can flag `needs_refocus` from ~1e-13 FP in
+the inverse-transform round-trip. Left as-is — inherent to float + Delaunay, CONSERVATIVE (flags a
+refocus, never emits wrong Z), and cells are clipped strictly inside the hull before banding.
+guards + imaging + analysis + targeting = 834 passed. Commit: <pending>.
+
+**Next: Phase 3 (Task 3.1 — safe-state-default on reopen + export session-guard). UI phase — extract
+Qt-free helpers + TDD, verify wiring via the offscreen GUI harness, regenerate+flag any golden.**
