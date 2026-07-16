@@ -533,4 +533,4 @@ RED→GREEN (ImportError + AttributeError → 2 new; added `import numpy` to acq
 `_ask_variable_values("storage_days")` computes via `storage_days_for_ids(ids, art["round_id"],
 explore_source.get_acquisition_sessions())` (Task 1.8 op — CONVERT dicts via sessions_from_jsonable,
 already handled inside the helper); display `CorrResult.n_dropped` in the status line. Golden-neutral
-(new combo entry + a status string), batchable with the Phase-3 GUI step. Commit (step 1): PENDING.
+(new combo entry + a status string), batchable with the Phase-3 GUI step. Commit (step 1): `186bbf0`.
