@@ -136,3 +136,27 @@ def test_build_blank_targets_reuses_existing_ids():
     # first id kept (3); second freshly assigned as seq+1 (assign_fresh starts at seq+1)
     assert ids[0] == 3 and ids[1] == 5 and seq == 5
     assert targets[0].name == "blank_003"
+
+
+# ---- Task 3.4: seeded_shuffle + is_disjoint (randomise within-visit; interleave warning) ----
+
+def test_seeded_shuffle_is_deterministic_and_a_permutation():
+    from raman.targeting.targeting import seeded_shuffle
+    cells = [{"id": i} for i in range(1, 11)]
+    a = seeded_shuffle(cells, seed=7)
+    b = seeded_shuffle(cells, seed=7)
+    assert [c["id"] for c in a] == [c["id"] for c in b]                 # deterministic for a seed
+    assert sorted(c["id"] for c in a) == list(range(1, 11))            # a true permutation (no loss)
+    assert [c["id"] for c in a] != list(range(1, 11))                  # actually shuffled (not identity)
+    assert [c["id"] for c in seeded_shuffle(cells, seed=8)] != [c["id"] for c in a]   # seed matters
+    assert cells[0]["id"] == 1                                          # input list not mutated
+
+
+def test_is_disjoint_flags_a_spatially_separated_round():
+    from raman.targeting.targeting import is_disjoint
+    sq = lambda x0, y0: [[x0, y0], [x0 + 10, y0], [x0 + 10, y0 + 10], [x0, y0 + 10]]
+    prior = [sq(0, 0)]
+    assert is_disjoint(sq(100, 100), prior) is True                    # far away → disjoint → WARN
+    assert is_disjoint(sq(5, 5), prior) is False                       # overlaps the prior square
+    assert is_disjoint(sq(2, 2), [sq(0, 0), sq(100, 100)]) is False    # overlaps at least one prior
+    assert is_disjoint(sq(0, 0), []) is True                           # no prior rounds → vacuously disjoint

@@ -30,6 +30,47 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from raman.imaging.registration import Similarity, apply_similarity
 
 
+def seeded_shuffle(candidates, seed):
+    """A deterministic-seeded shuffle of ``candidates`` (stat-6). Selecting the within-visit targets in
+    a RANDOM order — rather than centre-out or size-ordered — makes the measured/un-measured split
+    random with respect to cell properties, so a partial round does not bias which cells (size, FL,
+    position) end up measured. Reproducible: the same ``seed`` gives the same order. Non-mutating."""
+    items = list(candidates or [])
+    order = np.random.default_rng(int(seed)).permutation(len(items))
+    return [items[int(i)] for i in order]
+
+
+def _region_to_path(region):
+    """A region → a ``matplotlib.path.Path``. Accepts a polygon (``[[x, y], …]``) or an axis-aligned
+    bbox (``[x0, y0, x1, y1]``)."""
+    from matplotlib.path import Path as _Path
+    r = np.asarray(region, dtype=float)
+    if r.ndim == 1 and r.size == 4:                       # bbox → rectangle polygon
+        x0, y0, x1, y1 = r
+        r = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=float)
+    return _Path(r)
+
+
+def _regions_overlap(a, b) -> bool:
+    """True if polygons ``a`` and ``b`` overlap — edges cross OR one contains a vertex of the other
+    (catches the fully-contained case that an edge-intersection test alone misses)."""
+    if a.intersects_path(b, filled=True):
+        return True
+    return bool(a.contains_points(b.vertices).any() or b.contains_points(a.vertices).any())
+
+
+def is_disjoint(region, prior_regions) -> bool:
+    """True iff ``region`` does NOT spatially overlap ANY of ``prior_regions`` (stat-6 / P2-2). This is
+    the trigger for the interleave warning: a new round whose targets sit in a coverslip location
+    disjoint from every prior round confounds storage-time with position — the scientist should
+    interleave with prior regions instead. No prior regions → vacuously disjoint."""
+    r = _region_to_path(region)
+    for pr in (prior_regions or []):
+        if _regions_overlap(r, _region_to_path(pr)):
+            return False
+    return True
+
+
 @dataclass
 class TargetPoint:
     """One Raman acquisition target in WITec stage µm coordinates.

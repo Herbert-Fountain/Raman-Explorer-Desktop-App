@@ -479,3 +479,16 @@ widgets ("New acquisition round" → `_on_new_acquisition_round`; "Commit round"
 regenerate + FLAG the targeting_setup golden (GOLDEN CHANGED). All Task-3.3 LOGIC (P0-2 union, crit-5
 guard, commit/discard, persistence) is built + TDD'd + mutation-proven; only the golden-affecting
 widgets remain. (Step 3b commit `02f6c16`.)
+
+**[TASK 3.4 — STEP 1/2: seeded_shuffle + is_disjoint helpers] (stat-6, P2-2)** — two Qt-free decision
+helpers in `targeting.py` (Qt-free): `seeded_shuffle(candidates, seed)` (deterministic permutation so
+the within-visit target ORDER is random w.r.t. cell properties → a partial round's measured subset is
+unbiased by size/FL/position; reproducible per seed; non-mutating) and `is_disjoint(region,
+prior_regions)` (True iff a new round's region overlaps NO prior region — the interleave-warning
+trigger; uses matplotlib.path intersects_path + vertex-containment so full containment is caught;
+accepts polygons or bboxes; no priors → vacuously disjoint). RED→GREEN (ImportError → 2 new; full
+targeting + guards = 366).
+**TASK 3.4 — STEP 2/2 REMAINING:** wire `seeded_shuffle` into the within-visit selection ORDER (the
+export/targeting path); persist `AcquisitionSession.coverslip_region`; overlay prior rounds' regions
+on the BF + show the `is_disjoint` warning (golden-affecting → batch with the Phase-3 widget step).
+Commit (step 1): PENDING.
