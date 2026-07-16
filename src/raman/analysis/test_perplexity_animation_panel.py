@@ -443,17 +443,54 @@ def test_figure_texts_band_continuous():
     s = ta.sanitize({"coloring_mode": "band", "band_lo": 2850, "band_hi": 2960, "perp_start": 2,
                      "perp_stop": 10, "continuity": "independent", "color_sub": "continuous", "cmap": "magma"})
     title, caption = figure_texts(s, 300)
-    assert "Raman Band Intensity" in title and "2850" in title and "cm" in title
+    # the title names the plot; the coloring variable/band is on the colorbar, NOT duplicated here
+    assert title == "Single-Cell Raman t-SNE"
+    assert "Raman Band Intensity" not in title and "2850" not in title
     assert "n = 300 cells" in caption and "perplexity 2" in caption and "10" in caption
     assert "independent" in caption and "local neighborhood" in caption   # the useful non-obvious bits
 
 
-def test_figure_texts_fl_area_and_threshold():
+def test_figure_texts_title_is_constant_and_caption_carries_details():
     from raman.analysis.perplexity_animation_panel import figure_texts
-    tf, _cf = figure_texts(ta.sanitize({"coloring_mode": "fl"}), 10)
-    assert "Fluorescence Intensity" in tf
-    ta2, _ca = figure_texts(ta.sanitize({"coloring_mode": "area"}), 10)
-    assert "Cell Area" in ta2
+    # the title no longer varies with coloring mode (the colorbar carries that); the caption still does
+    for mode in ("fl", "area", "band"):
+        t, _c = figure_texts(ta.sanitize({"coloring_mode": mode}), 10)
+        assert t == "Single-Cell Raman t-SNE"
     _t, cap = figure_texts(ta.sanitize({"coloring_mode": "band", "color_sub": "threshold",
                                         "threshold_pct": 15}), 42)
     assert "top/bottom 15%" in cap and "n = 42 cells" in cap
+
+
+def test_gif_viewer_no_size_shift_across_loop(_app):
+    # Regression (shift at the end of each loop cycle): every displayed frame — including frame 0 when
+    # the movie loops — must be the SAME size. Under CacheAll, frame 0 was cached at native size before
+    # setScaledSize ran, so it redrew oversized on each loop. CacheNone + a pre-start scaled size keep
+    # every frame consistent.
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from qtpy.QtCore import Qt
+    from qtpy.QtTest import QTest
+    from raman.core import tsne_animation as ta
+    from raman.analysis import sweep_gif as sg
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: ZipGifStore())
+    fr = np.zeros((4, 5, 2))                                  # 4 DISTINCT same-size frames
+    for i in range(4):
+        fr[i] = float(i)
+    data = sg.render_gif_bytes(fr, np.tile([1.0, 0, 0, 1], (5, 1)), dpi=40, fps=20,
+                               perplexities=[2, 3, 4, 5])
+    dlg, mv = panel._build_gif_movie_dialog(data, "t")
+    dlg.setAttribute(Qt.WA_DontShowOnScreen, True); dlg.resize(400, 300); dlg.show()
+    sizes = []
+    mv.frameChanged.connect(lambda _i: sizes.append((mv.currentPixmap().width(),
+                                                      mv.currentPixmap().height())))
+    mv.start(); QTest.qWait(700); mv.stop(); dlg.close()      # 700ms >> one 4-frame@20fps loop
+    valid = [s for s in sizes if s[0] > 0 and s[1] > 0]
+    assert len(valid) >= 5, f"movie should advance through a loop, got {len(valid)} frames"
+    assert len(set(valid)) == 1, f"displayed frame size shifted across the loop: {set(valid)}"

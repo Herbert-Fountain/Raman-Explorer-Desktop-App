@@ -166,10 +166,22 @@ def render_colorbar_image(colorbar, *, dpi: int = 110, width_in: float = 2.35,
     span = max(abs(vmax - vmin), 1e-12)                        # adaptive decimals: precise, not noisy
     dec = 3 if span < 0.1 else (2 if span < 10 else (1 if span < 1000 else 0))
     rc = {"font.family": font_family} if font_family else {}
+    # The title lines + bar are laid out as ONE group, centered vertically (so it lines up with the
+    # plot's centre) with only a small gap between the title and the bar — no big void above the bar.
+    line_h, gap, bar_h = 0.052, 0.02, 0.60
+    title_h = len(lines) * line_h
+    group_h = min(0.96, title_h + gap + bar_h)
+    group_top = min(0.99, 0.5 + group_h / 2.0)
+    bar_top = group_top - title_h - gap
+    bar_bottom = max(0.04, bar_top - bar_h)
     with plt.rc_context(rc):
         fig = plt.figure(figsize=(width_in, height_in), dpi=int(dpi), facecolor="white")
+        y = group_top                                          # title lines, just above the bar
+        for ln in lines:
+            fig.text(0.5, y, ln, ha="center", va="top", fontsize=11, weight="normal")
+            y -= line_h
         bar_w = 0.13
-        cax = fig.add_axes([0.5 - bar_w / 2.0, 0.06, bar_w, 0.66])   # bar centered under the title
+        cax = fig.add_axes([0.5 - bar_w / 2.0, bar_bottom, bar_w, max(0.05, bar_top - bar_bottom)])
         sm = ScalarMappable(norm=Normalize(vmin=vmin, vmax=vmax), cmap=colorbar.get("cmap", "magma"))
         cb = fig.colorbar(sm, cax=cax)
         ticks = np.linspace(vmin, vmax, 6)                     # endpoints included -> top+bottom labelled
@@ -177,10 +189,6 @@ def render_colorbar_image(colorbar, *, dpi: int = 110, width_in: float = 2.35,
         cb.set_ticklabels([f"{t:.{dec}f}" for t in ticks])
         cb.ax.tick_params(labelsize=10)
         cb.outline.set_linewidth(0.8)
-        y = 0.99                                               # centered, non-bold title lines
-        for ln in lines:
-            fig.text(0.5, y, ln, ha="center", va="top", fontsize=11, weight="normal")
-            y -= 0.062
         fig.canvas.draw()
         buf = np.asarray(fig.canvas.buffer_rgba()).copy()
         plt.close(fig)

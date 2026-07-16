@@ -13,6 +13,29 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Review round 2: viewer loop-glitch, live/GIF parity, colorbar spacing, title de-dup
+
+Four review fixes on the perplexity animation. (1) **Viewer loop glitch** — the saved-GIF viewer
+shifted at the end of each loop cycle: `QMovie(CacheAll)` cached frame 0 at native size before
+`setScaledSize` ran, so it redrew oversized every loop. Fixed with `CacheNone` (re-decode each frame
+at the current scaled size) + setting the scaled size BEFORE `start()`. NOTE: this glitch does not
+reproduce under the offscreen harness (a real-GUI playback-timing effect), so the fix is a reasoned
+hypothesis pending Herb's in-app confirmation; a headless invariant test still guards "frame size
+constant across a loop". (2) **Live/GIF parity** — the exported figure's auto title + caption were
+absent from the live window (a discrepancy). The t-SNE tab's white box is now a VBox: title on top,
+scatter + colorbar in the middle, caption at the bottom, filled by the animation panel from the SAME
+`figure_texts` as the export — so the live view and GIF read identically. (3) **Colorbar spacing** —
+`render_colorbar_image` now lays the title lines + bar out as one group, centred vertically (lines up
+with the plot centre) with only a small gap above the bar (was a large void). (4) **Title de-dup** —
+the figure title was "Single-Cell Raman t-SNE — Raman Band Intensity, …", repeating the colorbar; it
+is now just "Single-Cell Raman t-SNE" (the coloring variable/band lives on the colorbar alone).
+
+**Verification.** Fast suite green; the live view (title + caption + tightened colorbar) confirmed
+headlessly via the `perplexity_live` capture on the real `Save_Session_21`, and the matching titled
+export confirmed by a standalone `render_frames` render.
+
+---
+
 ## 2026-07-15 — Live colorbar polish (Title Case, end-labelled, unified white panel, font-matched)
 
 **Motivation.** Review of the (now headlessly-renderable) live t-SNE colorbar surfaced a set of

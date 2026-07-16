@@ -74,17 +74,11 @@ def colorbar_meta(settings, scalars):
 
 
 def figure_texts(settings, n_cells):
-    """Auto (title, caption) for the EXPORTED animation figure. Pure — derived from the settings +
-    the cell count. The caption folds in genuinely useful, non-obvious context: what the continuity
+    """Auto (title, caption) for the animation figure. Pure — derived from the settings + the cell
+    count. The title names the plot; the COLORING variable/band lives on the colorbar (not repeated
+    in the title). The caption folds in genuinely useful, non-obvious context: what the continuity
     mode means (independent = an unbiased per-frame fit) and the standard t-SNE reading caveat."""
-    mode = settings["coloring_mode"]
-    if mode == "band":
-        desc = f"Raman Band Intensity, {settings['band_lo']:.0f}–{settings['band_hi']:.0f} cm⁻¹"
-    elif mode == "area":
-        desc = "Cell Area"
-    else:
-        desc = "Fluorescence Intensity"
-    title = f"Single-Cell Raman t-SNE — {desc}"
+    title = "Single-Cell Raman t-SNE"          # coloring detail is on the colorbar, not duplicated here
     perps = f"perplexity {int(settings['perp_start'])}–{int(settings['perp_stop'])}"
     cont = "independent inits" if settings.get("continuity") == "independent" else "warm-started"
     if settings.get("color_sub") == "threshold":
@@ -617,6 +611,7 @@ class PerplexityAnimationPanel:
         self._idx = 0
         self._render_frame(0)
         self._update_live_cbar()
+        self._update_live_texts()            # live title + caption (match the exported GIF)
         self._btn_play.setEnabled(True)
         self._btn_export.setEnabled(True)
         self._btn_save_sess.setEnabled(True)
@@ -636,6 +631,7 @@ class PerplexityAnimationPanel:
             _logger.debug("perp on_active callback failed", exc_info=True)
         if not active:
             self._hide_live_cbar()             # clear the side colorbar when the animation stops
+            self._hide_live_texts()            # and the live title + caption
 
     def deactivate(self):
         """Stop the animation and hand the scatter back to the host (called when the animation
@@ -700,6 +696,31 @@ class PerplexityAnimationPanel:
             host.clear(); host.setFixedWidth(0); host.setVisible(False)
         except Exception:
             _logger.debug("hide live colorbar failed", exc_info=True)
+
+    def _update_live_texts(self):
+        """Set the live title + caption (from the SAME figure_texts as the export) into the hosts the
+        t-SNE tab provides, so the live view carries them too — no more live/GIF discrepancy. No-op
+        when the hosts are absent (bare/test ctx) or no animation is generated."""
+        th = self.entry.get("_perp_title_host"); ch = self.entry.get("_perp_caption_host")
+        if (th is None and ch is None) or self._frames is None:
+            return
+        try:
+            title, caption = figure_texts(self._current_settings(), int(self._frames.shape[1]))
+            if th is not None:
+                th.setText(title); th.setVisible(True)
+            if ch is not None:
+                ch.setText(caption); ch.setVisible(True)
+        except Exception:
+            _logger.debug("live title/caption update skipped", exc_info=True)
+
+    def _hide_live_texts(self):
+        for _k in ("_perp_title_host", "_perp_caption_host"):
+            w = self.entry.get(_k)
+            if w is not None:
+                try:
+                    w.setVisible(False)
+                except Exception:
+                    _logger.debug("hide live title/caption failed", exc_info=True)
 
     def _update_live_cbar(self):
         """Live color scale bar shown to the RIGHT of the plot (outside it): a labelled colorbar with
@@ -961,7 +982,10 @@ class PerplexityAnimationPanel:
         lay = QVBoxLayout(dlg); lay.setContentsMargins(0, 0, 0, 0)
         label = _FitMovieLabel(); lay.addWidget(label)
         buf = QBuffer(dlg); buf.setData(QByteArray(data)); buf.open(QBuffer.ReadOnly)
-        mv = QMovie(dlg); mv.setCacheMode(QMovie.CacheAll); mv.setDevice(buf); label.setMovie(mv)
+        # CacheNone (not CacheAll): re-decode each frame at the CURRENT scaled size. With CacheAll,
+        # frame 0 gets cached at native size before setScaledSize runs, so every loop redraws it
+        # oversized — a shift at the end of each loop cycle. CacheNone keeps every frame consistent.
+        mv = QMovie(dlg); mv.setCacheMode(QMovie.CacheNone); mv.setDevice(buf); label.setMovie(mv)
         # Native frame size straight from the GIF logical-screen header (bytes 6-9, little-endian) —
         # reliable without decoding a frame (QMovie yields no pixmap until it is shown/started).
         native = QSize(0, 0)
@@ -977,6 +1001,10 @@ class PerplexityAnimationPanel:
                 init_w, init_h = fit.width(), fit.height()
             except Exception:
                 _logger.debug("gif viewer initial-size fit failed", exc_info=True)
+        # Set the scaled size BEFORE the movie starts, so even frame 0 (decoded at start, before the
+        # first resizeEvent) is already at the right size — no oversized first frame on the first loop.
+        if native.isValid() and native.width() > 0:
+            mv.setScaledSize(native.scaled(QSize(int(init_w), int(init_h)), Qt.KeepAspectRatio))
         dlg.finished.connect(mv.stop)          # stop the movie's timer before the device is torn down
         dlg.resize(int(init_w), int(init_h))
         return dlg, mv

@@ -364,16 +364,29 @@ class _ClusteringPanel:
         layout = QVBoxLayout(container)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
-        # Scatter + a live colour-scale host to its RIGHT, on ONE white background so the plot and
-        # colorbar read as a single figure (#5). The host is a zero-width hidden label until an
-        # animation is generated (the animation panel fills it), so the static scatter stays centred.
+        # One white figure box: an (animation) TITLE on top, the scatter + colour-scale host in the
+        # middle row, and a small CAPTION at the bottom — so the live view matches the exported GIF
+        # (same title/caption text). The title/caption + colorbar host are hidden until an animation
+        # is generated (the animation panel fills them), so the static scatter stays clean + centred.
         cbar_host = QLabel(); cbar_host.setVisible(False); cbar_host.setFixedWidth(0)
         cbar_host.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         cbar_host.setStyleSheet("background: white;")
+        title_host = QLabel(); title_host.setVisible(False)
+        title_host.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_host.setStyleSheet("background: white; color: black; font-size: 13pt;")
+        caption_host = QLabel(); caption_host.setVisible(False); caption_host.setWordWrap(True)
+        caption_host.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        caption_host.setStyleSheet("background: white; color: gray; font-size: 8pt;")
         white_box = QWidget(); white_box.setObjectName("tsnePlotBox")
         white_box.setStyleSheet("#tsnePlotBox { background: white; }")   # scoped so pyqtgraph is untouched
-        wb = QHBoxLayout(white_box); wb.setContentsMargins(6, 6, 6, 6); wb.setSpacing(0)
-        wb.addWidget(scatter); wb.addWidget(cbar_host)
+        wb = QVBoxLayout(white_box); wb.setContentsMargins(8, 6, 8, 6); wb.setSpacing(4)
+        wb.addWidget(title_host)
+        _mid = QHBoxLayout(); _mid.setContentsMargins(0, 0, 0, 0); _mid.setSpacing(0)
+        _mid.addWidget(scatter); _mid.addWidget(cbar_host)
+        wb.addLayout(_mid)
+        wb.addWidget(caption_host)
+        entry["_perp_title_host"] = title_host
+        entry["_perp_caption_host"] = caption_host
         plot_row = QHBoxLayout(); plot_row.setContentsMargins(0, 0, 0, 0)
         plot_row.addStretch(1); plot_row.addWidget(white_box); plot_row.addStretch(1)
         layout.addLayout(plot_row)
