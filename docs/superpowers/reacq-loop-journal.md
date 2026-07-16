@@ -761,3 +761,35 @@ Until then the default keeps every caller byte-identical.
 
 GOTCHAS hit (both from ASSUMING instead of checking): target names are `c{id}_p{k}` (NOT `cell{id}`),
 and `TargetFile` has `.suffix` (NOT `.name`). Both caught by running the tests.
+
+**[TASK 4.1 — STEP 2/2: ask_panel storage_days variable + n_dropped status] — DONE → PHASE 4 COMPLETE**
+`ExploreDataSource.get_acquisition_sessions()` added to the BRIDGE (the op was registered in
+explore_window by Task 1.8 but the bridge never exposed it — the panel had no way to reach it);
+`_ask_variable_values("Storage days")` → `storage_days_for_ids(rd.ids, art["round_id"],
+get_acquisition_sessions())` (crit-1: the cell's OWN round, never the band index); the correlate status
+line now appends "N cell(s) dropped (no value)" from `CorrResult.n_dropped` (stat-8 — for Storage days
+that IS the missing-timestamp count; silently dropping would narrow the question from "does storage
+matter" to "does storage matter among the cells we happened to date"). RED→GREEN (4 tests). Full suite
+1398. Commit: PENDING.
+
+DECISION (golden-relevant): "Storage days" is offered ONLY when `get_acquisition_sessions()` is
+non-empty. On a legacy single-round well it would be 0 for EVERY cell — a correlation against a
+constant, not a question worth offering. Bonus: the existing goldens are built from a LEGACY session,
+so the combo is unchanged there → **NO GOLDEN REGEN NEEDED** for this task.
+
+GOTCHA (per [[feedback-test-state-against-real-appstate]]): the ask_panel test fixture's
+`SimpleNamespace` explore-source stand-in did NOT have `get_acquisition_sessions`, so my change broke 2
+existing tests. Fixed the FIXTURE to mirror the real ExploreDataSource surface — NOT by wrapping the
+call in a defensive `getattr`, which would have hidden a genuinely unregistered op. A stand-in that
+omits an op the panel calls only proves the stand-in is wrong.
+
+GOTCHA: `build_ask_widget` is a thin factory returning `_AskPanel(...).root`, so the CONTROLLER is
+unreachable through the widget. Tests construct `_AskPanel` directly to exercise the real
+`_ask_variable_values` rather than re-implementing it.
+
+★ PHASE 4 IS COMPLETE: 4.1 ✅ 4.2 ✅ 4.3 ✅ 4.4 ✅ 4.5 ✅ 4.6 ✅.
+**REMAINING ON THE BRANCH: the Phase-3 GUI batch only** — 3.2 "New acquisition round" button widget;
+3.3 Commit/Discard button widgets + grey-measured-union BF overlay; 3.4 step 2b (persist a per-round
+target seed + coverslip_region; prior-region overlay + is_disjoint warning); 3.5 the reopen reconcile
+prompt → then ONE targeting_setup golden regen (FLAG "GOLDEN CHANGED") → then the Phase-3 review.
+Plus the RESEARCH_NOTEBOOK entries still OWED for Phases 1–3 before merge.

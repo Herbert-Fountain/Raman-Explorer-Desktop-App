@@ -95,6 +95,16 @@ class _AskPanel:
         if label.startswith("Fluorescence: "):
             ch = label.split(": ", 1)[1]
             return np.asarray(rd.fl.get(ch), dtype=float)
+        if label == "Storage days":
+            # Per-cell days since the earliest round, keyed by the cell's OWN round_id (crit-1) —
+            # never derived from the band index. A cell whose round has no dated session gets NaN and
+            # is counted; spearman_perm surfaces that count as CorrResult.n_dropped rather than
+            # silently dropping the row.
+            from raman.core.acquisition_session import storage_days_for_ids
+            _art = _explore_source.get_art() or {}
+            days, _ = storage_days_for_ids(np.asarray(rd.ids), _art.get("round_id"),
+                                           _explore_source.get_acquisition_sessions())
+            return days
         return None
 
     def _ask_run_compare(self, *_a):
@@ -386,6 +396,12 @@ class _AskPanel:
                 raw_diff_plot.clear()
             _msg = (f"{_varname} vs Raman ({d}): "
                     f"{int(_gs_corr_sig(res, corr).sum())} sig (n={res.n})")
+            # Cells dropped for a non-finite variable or spectrum. For "Storage days" that is
+            # literally the missing-timestamp count (a round with no operator-confirmed date), which
+            # must never be invisible: silently dropping those rows would quietly narrow the question
+            # from "does storage matter" to "does storage matter among the cells we happened to date".
+            if getattr(res, "n_dropped", 0):
+                _msg += f" · {int(res.n_dropped)} cell(s) dropped (no value)"
             if res_raw is not None:
                 _msg += (f" · Raw: {int(_gs_corr_sig(res_raw, corr).sum())} sig "
                          f"(n={res_raw.n})")
@@ -758,6 +774,8 @@ class _AskPanel:
             var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
         for _vn in ("Cell Area", "Band A mean", "Band B mean"):
             var_combo.addItem(_vn, _vn)
+        if _explore_source.get_acquisition_sessions():
+            var_combo.addItem("Storage days", "Storage days")
         _vi = var_combo.findData(_prevv)
         if _vi >= 0:
             var_combo.setCurrentIndex(_vi)
@@ -854,6 +872,12 @@ class _AskPanel:
             var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
         for _vn in ("Cell Area", "Band A mean", "Band B mean"):
             var_combo.addItem(_vn, _vn)
+        # "Storage days" appears only once the well HAS dated acquisition rounds. On a legacy
+        # single-round well it would be 0 for every cell — correlating Raman against a constant, which
+        # is not a question worth offering. Keeping it absent there also leaves the existing
+        # targeting/analysis goldens (built from a legacy session) byte-identical.
+        if _explore_source.get_acquisition_sessions():
+            var_combo.addItem("Storage days", "Storage days")
         dir_combo = QComboBox()
         self.dir_combo = dir_combo
         for _dn in ("increases", "decreases", "changes either way"):

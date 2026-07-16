@@ -73,3 +73,17 @@ def test_targeting_bridge_state_is_live_reference_not_snapshot():
     tb = bridges.TargetingBridge(shared)
     shared["state"]["b"] = 2                      # mutate the shared state after facade construction
     assert tb.state["b"] == 2 and tb.state is shared["state"]   # identity preserved (no snapshot)
+
+
+# --- Task 4.1 step 2: the Ask tab needs the acquisition sessions to date each cell's round ---
+
+def test_explore_source_exposes_acquisition_sessions():
+    sessions = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]}]
+    src = bridges.ExploreDataSource({"get_acquisition_sessions": lambda: sessions})
+    assert src.get_acquisition_sessions() == sessions
+
+
+def test_explore_source_acquisition_sessions_falls_back_to_empty_when_unregistered():
+    # Legacy wells and a not-yet-built Explore window register nothing; an empty list means
+    # "no dated rounds", which the storage-days helper already treats as no storage variable.
+    assert bridges.ExploreDataSource({}).get_acquisition_sessions() == []

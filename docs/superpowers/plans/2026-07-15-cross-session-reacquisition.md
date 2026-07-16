@@ -499,7 +499,7 @@ readout is net of each round's own background; region/selection balance + varian
 reported; a Jonckheere–Terpstra per-wavenumber trend feeds the existing FWER/FDR under a **joint**
 permutation; day-0 FL gates are not applied to later-round cells.
 
-### Task 4.1: `storage_days` selectable variable + missing-timestamp guard (spec crit-1 UI, stat-8)
+### Task 4.1: `storage_days` selectable variable + missing-timestamp guard (spec crit-1 UI, stat-8) — ✅ DONE
 
 - **Files:** `ask_panel.py` (variable list ~82-98, 753-764; inject the `AcquisitionSession` list via the Explore source's `get_acquisition_sessions()` from Task 1.8), `correlation.py` (guard).
 - **Behavior:** add `storage_days` (computed via `storage_days(sessions)` keyed by the per-cell `round_id`) to the variable list; **surface the dropped-count** instead of `spearman_perm` silently dropping non-finite rows.
