@@ -1222,10 +1222,40 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     bundle = {"manifest": {"m": 1}, "names": ["n"], "path": "p", "warnings": [], "skipped": []}
     targeting_window.TargetingWindow._apply_session(ns, bundle)
     order = [c[0] for c in ns.mock_calls if c[0].startswith("_restore_")]
-    assert order == ["_restore_bf", "_restore_landmarks", "_restore_params", "_restore_labels",
+    assert order == ["_restore_bf", "_restore_landmarks", "_restore_acquisition_sessions",
+                     "_restore_params", "_restore_labels",
                      "_restore_point_list", "_restore_scan", "_restore_stitch", "_restore_cells",
                      "_restore_gates_and_overlays", "_restore_fl", "_restore_display"], "documented restore order"
     _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore
+
+
+def test_restore_acquisition_sessions_applies_safe_state_default_on_a_committed_well(_app):
+    # Reopening a COMMITTED well restores its session list AND enters the safe-state-default:
+    # invalidate the day-0 calibration (um_per_px None) + reduce landmarks to pixels-only, so export
+    # stays blocked until the re-mounted slide is re-registered.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"um_per_px": 0.5,
+                 "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    bundle = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    targeting_window.TargetingWindow._restore_acquisition_sessions(ns, bundle, {}, set(), "p.zip")
+    assert ns._state["acquisition_sessions"] == bundle["acquisition_sessions"]
+    assert ns._state["um_per_px"] is None                          # calibration invalidated
+    assert ns._state["landmarks"][0]["stage"] is None              # prior-mount stage cleared
+    assert ns._state["landmarks"][0]["pixel"] == [1, 2]            # frozen pixel kept
+
+
+def test_restore_acquisition_sessions_legacy_well_keeps_calibration(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"um_per_px": 0.5,
+                 "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    bundle = {}                                                     # no acquisition_sessions (legacy)
+    targeting_window.TargetingWindow._restore_acquisition_sessions(ns, bundle, {}, set(), "p.zip")
+    assert ns._state["acquisition_sessions"] == []
+    assert ns._state["um_per_px"] == 0.5                           # untouched
+    assert ns._state["landmarks"][0]["stage"] == [10, 20]          # untouched
 
 
 def test_restore_clears_stale_gif_store_when_new_session_has_no_gifs(_app):

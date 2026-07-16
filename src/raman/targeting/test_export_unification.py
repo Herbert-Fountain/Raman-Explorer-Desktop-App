@@ -151,6 +151,41 @@ def test_reopen_export_block_reason_is_none_for_a_legacy_or_first_round_well():
     assert reopen_export_block_reason({"um_per_px": None}) is None
 
 
+def test_apply_reopen_safe_state_invalidates_a_committed_well():
+    from raman.targeting.targeting_export import apply_reopen_safe_state
+    state = {"acquisition_sessions": [
+                {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+             "um_per_px": 0.5,
+             "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    assert apply_reopen_safe_state(state) is True
+    assert state["um_per_px"] is None                          # calibration invalidated (set None, not popped)
+    assert state["landmarks"][0]["pixel"] == [1, 2]            # frozen pixel kept
+    assert state["landmarks"][0]["stage"] is None and state["landmarks"][0]["z"] is None
+
+
+def test_apply_reopen_safe_state_leaves_a_legacy_well_untouched():
+    from raman.targeting.targeting_export import apply_reopen_safe_state
+    state = {"acquisition_sessions": [], "um_per_px": 0.5,
+             "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    assert apply_reopen_safe_state(state) is False
+    assert state["um_per_px"] == 0.5 and state["landmarks"][0]["stage"] == [10, 20]
+
+
+def test_refresh_export_preview_shows_the_reopen_banner_and_disables_export():
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+                    {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+                 "um_per_px": None}
+    lbl = MagicMock(); btn = MagicMock()
+    ns._export_preview_lbl = lbl; ns._export_btn = btn
+    AcquisitionMixin._refresh_export_preview(ns)
+    banner = lbl.setText.call_args[0][0]
+    assert "re-register" in banner.lower() and "2026-07-15" in banner    # the visible banner
+    btn.setEnabled.assert_called_with(False)                             # export disabled
+    ns._preview_plan.assert_not_called()                                # short-circuits before the plan
+
+
 def test_export_block_guards_a_reopened_committed_well_even_when_calibrated():
     # The session-guard must win over the ordinary calibrated/RMS gate: a committed well reopened with
     # an invalidated calibration is blocked with the "re-register" reason, not exported.

@@ -452,7 +452,7 @@ excludes measured cells, randomises selection, warns on a disjoint region.
 > `pytest src/test_no_dangling_globals.py src/test_self_attrs_exist.py` when extracting a helper or
 > converting a closure to a method. Each task ends in a commit.
 
-### Task 3.1: Safe-state-default on reopen + export session-guard (spec P1-1)
+### Task 3.1: Safe-state-default on reopen + export session-guard (spec P1-1) — ✅ DONE (commits 1b211cc + <step2>)
 
 - **Files:** `targeting_session.py` (restore), `targeting_registration.py` (`_refresh_fit_accuracy`, `um_per_px`), `targeting_export.py` (`export_block_reason`).
 - **Behavior:** on load, if `len(acquisition_sessions) ≥ 1`, auto-enter the draft state — keep landmark **pixels**, and **`self._state["um_per_px"] = None`** (routed AppState key — `del`/`pop` raises `KeyError`; see `targeting_registration.py:156` for the set-None pattern), clear per-landmark stage µm + Z by **resetting the fields**, not deleting keys; `export_block_reason` returns non-None until a fresh LOO-gated fit passes; export refuses when the active transform's `session_id ≠ draft round`.

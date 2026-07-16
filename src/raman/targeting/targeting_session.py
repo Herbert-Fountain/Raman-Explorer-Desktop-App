@@ -737,6 +737,28 @@ class SessionMixin(_Base):
             _tb_lm.print_exc()
             _logger.warning(f"[session] landmark restore skipped: {_lme}")
 
+    def _restore_acquisition_sessions(self, bundle, manifest, names, path):
+        """3b. Cross-session re-acquisition (P1-1): restore the per-round AcquisitionSession list and,
+        for a COMMITTED well (≥1 round), enter the safe-state-default — invalidate the day-0
+        calibration (um_per_px None) + reduce landmarks to pixels-only — so export stays blocked and
+        the operator must re-register the re-mounted slide before starting a new round. Guarded: a bad
+        record never aborts the rest of the restore. Runs right AFTER _restore_landmarks so the
+        landmarks are in state before they are reduced."""
+        from raman.targeting import targeting_export as _tex
+        try:
+            self._state["acquisition_sessions"] = bundle.get("acquisition_sessions") or []
+            if _tex.apply_reopen_safe_state(self._state):
+                _dates = [s.get("acq_date") for s in self._state["acquisition_sessions"]
+                          if isinstance(s, dict)]
+                _latest = next((d for d in reversed(_dates) if d), "a prior date")
+                self._log(f"Reopened a committed well (calibration from {_latest}); re-register "
+                          f"the re-mounted slide to start a new acquisition round.", color="orange")
+                self._rebuild_landmark_table()
+                self._redraw_corners()
+                self._refresh_fit_accuracy()
+        except Exception as _ase:
+            _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
+
     def _restore_params(self, bundle, manifest, names, path):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:
@@ -858,6 +880,7 @@ class SessionMixin(_Base):
         # Each is guarded; a bad one never aborts the rest.
         self._restore_bf(bundle, manifest, names, path)
         self._restore_landmarks(bundle, manifest, names, path)
+        self._restore_acquisition_sessions(bundle, manifest, names, path)
         self._restore_params(bundle, manifest, names, path)
         self._restore_labels(bundle, manifest, names, path)
         self._restore_point_list(bundle, manifest, names, path)

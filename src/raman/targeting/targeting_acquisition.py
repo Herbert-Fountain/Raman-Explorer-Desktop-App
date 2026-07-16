@@ -749,6 +749,16 @@ class AcquisitionMixin(_Base):
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:
             return
+        # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
+        # the preview label + disable export, short-circuiting the (now meaningless) plan preview.
+        _reopen = _tex.reopen_export_block_reason(self._state)
+        if _reopen is not None:
+            lbl.setText(_reopen)
+            _btn0 = getattr(self, "_export_btn", None)
+            if _btn0 is not None:
+                _btn0.setEnabled(False)
+                _btn0.setToolTip(_reopen)
+            return
         prev = self._preview_plan()
         _eb = prev.get("_empty_band")
         if _eb is not None:

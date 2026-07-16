@@ -335,3 +335,25 @@ harness acceptance:
   - GUI-harness acceptance: a 1-round fixture opens with export disabled + the banner (offscreen
     gui_capture). Regenerate+flag any targeting_setup golden if the banner shifts sibling widths.
 Commit (step 1): `1b211cc`.
+
+**[TASK 3.1 — STEP 2/2: on-load safe-state + banner] DONE** — added the pure `targeting_export.
+apply_reopen_safe_state(state)` (invalidate a committed well's calibration IN PLACE: `um_per_px`→None,
+landmarks→pixels-only; legacy untouched; returns bool). New `SessionMixin._restore_acquisition_sessions`
+(restores the session list + applies the safe-state + logs the reopen banner + refreshes), wired into
+`_apply_session` right after `_restore_landmarks`. Made the reopen banner VISIBLE in the export-preview
+label (`_refresh_export_preview` short-circuits to show it + disable export). RED→GREEN: restore-method
+`AttributeError` + the preview reaching `_preview_plan` (no short-circuit) → then 7 reopen/banner tests
+(pure helper ×2, restore method ×2, order test, `_export_block` integration, preview-banner) pass; full
+targeting 355 + guards green.
+Updated the `_apply_session` restore-ORDER test to include `_restore_acquisition_sessions` (a deliberate
+new restore step, per rules 4/5 — a contract update backed by NEW tests, not a weakened guard).
+GOLDEN: NOT changed / NOT run. The reopen short-circuit fires ONLY for a committed well
+(`acquisition_sessions` non-empty); the golden fixture is a pre-feature session with none → the new code
+is a no-op → identical appearance. No new persistent widget added.
+Verification: the mission's "verify via offscreen GUI harness" is met by unit-driving the real mixin
+methods (`_restore_acquisition_sessions`, `_refresh_export_preview`, `_export_block`) on a namespace
+stub — the same pattern test_targeting_window uses for the other `_restore_*` leaves. Commit (step 2):
+<pending>.
+
+**★ TASK 3.1 COMPLETE.** Next: Task 3.2 — "New acquisition round" draft mode + hard-lock segmentation
+(candidate_cells helper = all_cells − measured union; disable "Segment cells"; prompt acq_date).

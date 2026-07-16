@@ -250,6 +250,21 @@ def reopen_export_block_reason(state):
             f"(a fresh landmark fit) to start a new round before exporting.")
 
 
+def apply_reopen_safe_state(state):
+    """Apply the safe-state-default a COMMITTED well enters on reopen (P1-1), IN PLACE on ``state``.
+
+    If the well has committed acquisition rounds (``state["acquisition_sessions"]`` non-empty), the
+    day-0 calibration is INVALIDATED — the routed ``um_per_px`` is SET to None (never popped) and the
+    landmarks are reduced to pixels-only (stage µm + Z cleared, frozen BF pixel kept) — so the well
+    opens in a draft state whose export stays blocked until a fresh re-registration. A legacy /
+    first-round well (no sessions) is left untouched. Returns True iff the safe state was applied."""
+    if not state.get("acquisition_sessions"):
+        return False
+    state["um_per_px"] = None                       # routed AppState key: SET None, never pop
+    state["landmarks"] = _lmk.landmarks_pixels_only(state.get("landmarks") or [])
+    return True
+
+
 def export_block_reason(summary, *, calibrated: bool, rms_ok: bool):
     """Why the export must be BLOCKED (a string), or None if it may proceed.
     Ordered by precedence: no calibration -> bad fit -> nothing to export."""
