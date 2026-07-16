@@ -308,5 +308,30 @@ the inverse-transform round-trip. Left as-is — inherent to float + Delaunay, C
 refocus, never emits wrong Z), and cells are clipped strictly inside the hull before banding.
 guards + imaging + analysis + targeting = 834 passed. Commit: `1c16d45`.
 
-**Next: Phase 3 (Task 3.1 — safe-state-default on reopen + export session-guard). UI phase — extract
-Qt-free helpers + TDD, verify wiring via the offscreen GUI harness, regenerate+flag any golden.**
+---
+
+## Phase 3 — UI workflow
+
+**[TASK 3.1 — STEP 1/2: Qt-free decision helpers + export guard] (P1-1)** — added two pure helpers
+(mission-mandated "extract decision logic into a Qt-free helper + TDD"):
+- `targeting_export.reopen_export_block_reason(state)` → the session-guard block reason (or None): a
+  committed well (`acquisition_sessions` non-empty) with an invalidated calibration (`um_per_px is
+  None`) is blocked with a "Calibration from <date> — re-register to start a new round" message;
+  returns None once a fresh fit re-establishes `um_per_px`, and None for legacy/first-round wells.
+- `landmarks.landmarks_pixels_only(landmarks)` → the safe-state-default landmark transform: reset stage
+  µm + Z to None, KEEP the frozen BF pixel (non-mutating).
+Wired `_export_block` to call the reopen guard FIRST (wins over the ordinary calibrated/RMS gate).
+RED→GREEN: reopen tests ImportError + the integration test hit the summary check on a committed well
+first; then 4 new (incl. `_StubWindow._export_block` integration) + `landmarks_pixels_only` pass. Full
+targeting (351) + guards green. Handles dict-form AND object-form sessions defensively.
+
+**TASK 3.1 — STEP 2/2 REMAINING (next turn):** the safe-state-default applied on LOAD +
+harness acceptance:
+  - `targeting_session` restore: set `state["acquisition_sessions"]` from `bundle["acquisition_sessions"]`
+    (Task 1.6 decodes it); if non-empty → `state["um_per_px"] = None` (SET None, routed key — see
+    targeting_registration.py:156) + `state["landmarks"] = landmarks_pixels_only(landmarks)`.
+  - The reopen BANNER (the "calibration from <date> — start a new round" label) — likely the
+    `_lbl_fit_accuracy` / export-preview label; wire it to `reopen_export_block_reason`.
+  - GUI-harness acceptance: a 1-round fixture opens with export disabled + the banner (offscreen
+    gui_capture). Regenerate+flag any targeting_setup golden if the banner shifts sibling widths.
+Commit (step 1): <pending>.

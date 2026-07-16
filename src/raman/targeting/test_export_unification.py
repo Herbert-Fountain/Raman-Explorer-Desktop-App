@@ -126,6 +126,42 @@ def _run_gated(tmp_path, state=None, **kw):
     return win, out, msg
 
 
+# --- Task 3.1: safe-state-default on reopen + export session-guard ---------- #
+
+def test_reopen_export_block_reason_blocks_a_committed_well_with_invalidated_calibration():
+    from raman.targeting.targeting_export import reopen_export_block_reason
+    state = {"acquisition_sessions": [
+                {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+             "um_per_px": None}                                # invalidated on reopen
+    r = reopen_export_block_reason(state)
+    assert r is not None and "re-register" in r.lower() and "2026-07-15" in r
+
+
+def test_reopen_export_block_reason_clears_after_a_fresh_fit_reestablishes_scale():
+    from raman.targeting.targeting_export import reopen_export_block_reason
+    state = {"acquisition_sessions": [
+                {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+             "um_per_px": 0.5}                                 # a fresh re-registration set the scale
+    assert reopen_export_block_reason(state) is None
+
+
+def test_reopen_export_block_reason_is_none_for_a_legacy_or_first_round_well():
+    from raman.targeting.targeting_export import reopen_export_block_reason
+    assert reopen_export_block_reason({"acquisition_sessions": [], "um_per_px": None}) is None
+    assert reopen_export_block_reason({"um_per_px": None}) is None
+
+
+def test_export_block_guards_a_reopened_committed_well_even_when_calibrated():
+    # The session-guard must win over the ordinary calibrated/RMS gate: a committed well reopened with
+    # an invalidated calibration is blocked with the "re-register" reason, not exported.
+    win = _StubWindow(_state(), "unused")
+    win._state["acquisition_sessions"] = [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]
+    win._state["um_per_px"] = None
+    reason = win._export_block({"summary": None, "calibrated": True, "rms_ok": True})
+    assert reason is not None and "re-register" in reason.lower()
+
+
 # --- Task 2.5b: the band-plan focus surface is now BF-pixel-frame ----------- #
 
 def test_focus_surface_is_pixel_frame_and_predicts_via_this_visit_transform():

@@ -728,6 +728,12 @@ class AcquisitionMixin(_Base):
         """The reason the export is blocked (a string) or None — the pure
         calibration/RMS/empty checks plus the band-selection gate."""
         from raman.targeting import targeting_export as _tex
+        # Cross-session re-acquisition (P1-1): a reopened committed well is blocked FIRST (before the
+        # ordinary calibration/RMS gate) until the re-mounted slide is re-registered — with a message
+        # that says to start a new round, not the generic "place landmarks".
+        _reopen = _tex.reopen_export_block_reason(self._state)
+        if _reopen is not None:
+            return _reopen
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."

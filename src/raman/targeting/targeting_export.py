@@ -228,6 +228,28 @@ def export_needs_confirm(summary) -> bool:
     return summary.n_dropped_outside_hull > 0
 
 
+def reopen_export_block_reason(state):
+    """Session-guard block reason for a REOPENED committed well (P1-1), or None.
+
+    A well with committed acquisition rounds (``state["acquisition_sessions"]`` non-empty) has its day-0
+    calibration INVALIDATED on reopen — a re-mounted slide's pixel→stage map is unknown until the
+    operator re-registers, so the safe-state-default sets ``um_per_px`` to None. Export must stay blocked
+    until a fresh landmark fit re-establishes the scale, and with a message that says WHY (start a new
+    round) rather than the generic "place landmarks". Returns None for a legacy / first-round well (no
+    committed sessions) — that path follows the ordinary calibrated/RMS gate."""
+    sessions = state.get("acquisition_sessions") or []
+    if not sessions:
+        return None
+    if state.get("um_per_px") is not None:      # a fresh re-registration already re-established the scale
+        return None
+    dates = [s.get("acq_date") if isinstance(s, dict) else getattr(s, "acq_date", None)
+             for s in sessions]
+    latest = next((d for d in reversed(dates) if d), "a prior date")
+    return (f"Calibration from {latest} — this well has {len(sessions)} committed acquisition "
+            f"round(s); its calibration was invalidated on reopen. Re-register the re-mounted slide "
+            f"(a fresh landmark fit) to start a new round before exporting.")
+
+
 def export_block_reason(summary, *, calibrated: bool, rms_ok: bool):
     """Why the export must be BLOCKED (a string), or None if it may proceed.
     Ordered by precedence: no calibration -> bad fit -> nothing to export."""
