@@ -34,7 +34,7 @@ right" signal) + `KeyError: 'round_id'` first, then 2/2 pass; full ingest suite 
 `raman/analysis` + `raman/session` = 425 passed. Also fixed the stale docstring
 `preprocess.Preprocessor` → `RamanPreprocessor` (real class is `raman.imaging.preprocess`).
 Note: `from_art` reads only known keys via `.get`, so the extra `round_id` key is safely ignored
-until Task 1.3 routes it. Commit: <pending>.
+until Task 1.3 routes it. Commit: `aeaf363`.
 
 **Next unchecked task:** Task 1.3 — `RamanDataset.obs` gains `round_id` (12→13-key contract);
 update `_KEY_TO_ATTR`, `ALL_KEYS`, `from_art` (`.get`), `validate_or_raise` length check, and the
