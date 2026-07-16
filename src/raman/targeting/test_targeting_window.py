@@ -1246,6 +1246,56 @@ def test_restore_acquisition_sessions_applies_safe_state_default_on_a_committed_
     assert ns._state["landmarks"][0]["pixel"] == [1, 2]            # frozen pixel kept
 
 
+def test_commit_draft_round_unions_stamps_and_saves(_app):
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    # The LIVE incremental union: prior cell 5 (round r1) + draft cell 6 (unstamped this round).
+    union = merge_band_results(
+        ["b.txt"], reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn))
+    union2 = merge_band_results(
+        ["b2.txt"], reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn), seed=union)
+    union2.cell_round[5] = "r1"                                # cell 5 already committed to r1
+    ns = MagicMock()
+    ns._state = {"band_results": union2, "draft_round": AcquisitionSession("r2", "2026-07-17", []),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-07-15",
+                                           "measured_cell_ids": [5]}],
+                 "calibration_records": [], "round_backgrounds": {}, "_loaded_revision": 1}
+    targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert set(int(c) for c in ns._state["band_results"].cell_ids) == {5, 6}   # UNION preserved
+    assert ns._state["acquisition_sessions"][-1]["measured_cell_ids"] == [6]   # draft stamped w/ new cell
+    assert ns._state["draft_round"] is None                                    # draft cleared
+    assert ns._state["_session_revision"] == 2 and ns._state["_expected_revision"] == 1
+    ns._save_session.assert_called_once()                                      # commit persists
+
+
+def test_discard_draft_round_reverts_to_prior_and_never_saves(_app):
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    prior = merge_band_results(["b.txt"], reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn))
+    withdraft = merge_band_results(["b2.txt"], reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+                                   seed=prior)
+    ns = MagicMock()
+    ns._state = {"band_results": withdraft, "_loaded_band_results": prior,
+                 "draft_round": AcquisitionSession("r2", "2026-07-17", [])}
+    targeting_window.TargetingWindow._discard_draft_round(ns)
+    assert ns._state["draft_round"] is None                                    # draft cleared
+    assert set(int(c) for c in ns._state["band_results"].cell_ids) == {5}      # reverted to prior only
+    ns._save_session.assert_not_called()                                       # Discard = never write
+
+
+def test_commit_draft_round_is_a_noop_without_a_draft(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {"draft_round": None}
+    targeting_window.TargetingWindow._commit_draft_round(ns)
+    ns._save_session.assert_not_called()
+
+
 def test_refresh_segment_lock_disables_segment_for_a_committed_well(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

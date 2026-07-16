@@ -461,3 +461,21 @@ handlers (TDD via stub) + persist the re-acq metadata in `_save_session`'s data 
 (acquisition_sessions / calibration_records / round_backgrounds / expected_revision from state, +
 `manifest["revision"]` bump); the "New acquisition round" + Commit/Discard BUTTON widgets (from 3.2) +
 grey-measured-union overlay → regenerate + FLAG the targeting_setup golden. Then the Phase-3 Opus review.
+
+**[TASK 3.3 — STEP 3b: commit/discard handlers + metadata persistence] DONE** — `SessionMixin.
+_commit_draft_round` (assemble_committed_round on the live union + draft_paths=[] → UNION preserved,
+draft cells stamped with rid, sessions/records/backgrounds appended, revision bumped + expected_revision
+armed → `_save_session`) and `_discard_draft_round` (revert band_results to the loaded prior snapshot,
+clear draft, NEVER save). `_save_session` now persists acquisition_sessions / calibration_records /
+round_backgrounds / expected_revision + `manifest["revision"]` from state; the load path snapshots
+`_loaded_band_results` (for Discard revert) + `_loaded_revision` (for the guard) +
+calibration_records/round_backgrounds. RED→GREEN (AttributeError → 3 handler tests; full targeting +
+session + guards = 514). Discard reverts the IN-MEMORY union to the on-disk prior so a later plain Save
+can't persist the abandoned round — the subtle correctness point beyond "just don't save".
+
+**TASK 3.3 — STEP 3c REMAINING (golden-affecting, do with the Phase-3 review batch):** the three BUTTON
+widgets ("New acquisition round" → `_on_new_acquisition_round`; "Commit round" → `_commit_draft_round`;
+"Discard round" → `_discard_draft_round`) in the targeting panel + the grey-measured-union BF overlay →
+regenerate + FLAG the targeting_setup golden (GOLDEN CHANGED). All Task-3.3 LOGIC (P0-2 union, crit-5
+guard, commit/discard, persistence) is built + TDD'd + mutation-proven; only the golden-affecting
+widgets remain.

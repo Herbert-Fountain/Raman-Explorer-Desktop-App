@@ -211,6 +211,10 @@ class SessionMixin(_Base):
             ),
             "fluorescence": fl_manifest,
             "display": display_manifest,
+            # Cross-session re-acquisition: the monotonic session revision (bumped on a round commit;
+            # 0 for a fresh well). read_session exposes it so a later commit can arm the concurrent-
+            # write guard (crit-5).
+            "revision": int(self._state.get("_session_revision") or 0),
         }
 
         # Per-cell table → CSV string (fast, pure data; done on main thread).
@@ -300,6 +304,13 @@ class SessionMixin(_Base):
             # merged_per_cell_spectra.npz was moved/deleted. Was previously only
             # referenced by external path, which silently lost the data.
             "band_results": self._state.get("band_results"),
+            # Cross-session re-acquisition metadata (persisted alongside the band results).
+            "acquisition_sessions": self._state.get("acquisition_sessions") or [],
+            "calibration_records": self._state.get("calibration_records") or [],
+            "round_backgrounds": self._state.get("round_backgrounds") or {},
+            # A round commit passes the loaded revision so write_session_zip refuses a stale overwrite
+            # (crit-5). None on an ordinary save → no guard.
+            "expected_revision": self._state.get("_expected_revision"),
         }
 
         # ---- Write the zip on a worker thread behind the busy dialog ------
@@ -453,6 +464,9 @@ class SessionMixin(_Base):
                 except Exception as _bre:
                     _logger.warning(f"[session] external band-results rehydrate skipped: "
                           f"{_bre}")
+        # Snapshot the loaded (prior-round) band results so Discard can revert the in-memory union
+        # back to exactly what is on disk (P1-1 draft-then-commit) — set on both branches.
+        self._state["_loaded_band_results"] = _res_r
         if _res_r is not None:
             self._state["band_results"] = _res_r
             self._state["band_results_token"] = _br_tok
@@ -746,7 +760,10 @@ class SessionMixin(_Base):
         landmarks are in state before they are reduced."""
         from raman.targeting import targeting_export as _tex
         try:
+            self._state["_loaded_revision"] = int(manifest.get("revision", 0) or 0)   # arms crit-5
             self._state["acquisition_sessions"] = bundle.get("acquisition_sessions") or []
+            self._state["calibration_records"] = bundle.get("calibration_records") or []
+            self._state["round_backgrounds"] = bundle.get("round_backgrounds") or {}
             if _tex.apply_reopen_safe_state(self._state):
                 _dates = [s.get("acq_date") for s in self._state["acquisition_sessions"]
                           if isinstance(s, dict)]
@@ -761,6 +778,49 @@ class SessionMixin(_Base):
             self._refresh_segment_lock()
         except Exception as _ase:
             _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
+
+    def _commit_draft_round(self):
+        """Commit the in-memory draft round (P0-2, crit-5): assemble the UNION of prior + draft into
+        band_results (stamping the draft's cells with its round_id), append the draft AcquisitionSession
+        / CalibrationRecord / background, arm the concurrent-write guard, then save. No draft → no-op."""
+        draft = self._state.get("draft_round")
+        if draft is None:
+            return
+        from raman.session.session_io import assemble_committed_round
+        upd = assemble_committed_round(
+            loaded_band_results=self._state.get("band_results"),
+            draft_band_paths=[],                         # bands already merged in-memory (incremental)
+            reader=None, draft_session=draft,
+            calibration_record=self._state.get("draft_calibration_record"),
+            round_background=self._state.get("draft_round_background"),
+            prior_sessions=self._state.get("acquisition_sessions") or [],
+            prior_calibration_records=self._state.get("calibration_records") or [],
+            prior_round_backgrounds=self._state.get("round_backgrounds") or {},
+            loaded_revision=int(self._state.get("_loaded_revision") or 0))
+        self._state["band_results"] = upd["band_results"]
+        self._state["acquisition_sessions"] = upd["acquisition_sessions"]
+        self._state["calibration_records"] = upd["calibration_records"]
+        self._state["round_backgrounds"] = upd["round_backgrounds"]
+        self._state["_session_revision"] = upd["revision"]
+        self._state["_expected_revision"] = upd["expected_revision"]
+        self._state["draft_round"] = None
+        self._log(f"Committing round {draft.session_id} ({draft.acq_date}) — "
+                  f"{len(set(int(c) for c in upd['band_results'].cell_ids))} cells total.",
+                  color="green")
+        self._save_session()
+
+    def _discard_draft_round(self):
+        """Discard the in-memory draft round: revert band_results to the loaded prior (so a later Save
+        does not persist the abandoned round) and clear the draft. NEVER writes — the on-disk session's
+        prior round is untouched because nothing is saved."""
+        if self._state.get("draft_round") is None:
+            return
+        _prior = self._state.get("_loaded_band_results")
+        if _prior is not None:
+            self._state["band_results"] = _prior
+        self._state["draft_round"] = None
+        self._log("Discarded the draft acquisition round — the prior round is unchanged (nothing "
+                  "written).", color="orange")
 
     def _restore_params(self, bundle, manifest, names, path):
         # 4. Params
