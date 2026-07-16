@@ -334,4 +334,4 @@ harness acceptance:
     `_lbl_fit_accuracy` / export-preview label; wire it to `reopen_export_block_reason`.
   - GUI-harness acceptance: a 1-round fixture opens with export disabled + the banner (offscreen
     gui_capture). Regenerate+flag any targeting_setup golden if the banner shifts sibling widths.
-Commit (step 1): <pending>.
+Commit (step 1): `1b211cc`.
