@@ -393,3 +393,29 @@ regenerated ONCE alongside 3.3's full draft-commit UI rather than twice. All of 
 (candidate_cells, hard-lock, draft-session, handler, visible lock) is built + TDD'd now; only the two
 golden-affecting/consumer-dependent widgets move to 3.3.
 Commit (step 2): `2b51480`.
+
+---
+
+**[TASK 3.3 — STEP 1/3: revision guard (crit-5)] DONE** — `session_incremental.read_manifest_revision`
+(monotonic `manifest["revision"]`, 0 if absent) + `refuse_if_revision_advanced(expected, ondisk)`
+(raises `ConcurrentWriteError` iff on-disk advanced) + `write_zip_incremental(..., expected_revision=
+None)` which, just before the atomic `os.replace`, re-reads the target's revision and REFUSES (binning
+the verified .tmp) if another process saved since we loaded — so a commit can never silently clobber a
+concurrent write. RED→GREEN (missing fns / kwarg TypeError → then 5 new + 13/13 session_incremental;
+full session + guards = 197). MUTATION-CHECK: neutered the guard (`if False and ...`) → the stale-write
+test flipped to "DID NOT RAISE"; restored → GREEN (load-bearing). Commit (step 1): <pending>.
+
+**TASK 3.3 — STEPS 2/3 + 3/3 REMAINING:**
+  - **STEP 2 (P0-2 union-at-commit — THE MUST-FIX):** the commit sets `data["band_results"] =
+    merge_band_results(draft_paths, seed=loaded_merged).with_round(draft_rid)` (the UNION of prior +
+    draft; Task 1.4 built the merge) — NOT the draft-only result, which session_incremental's CRC/
+    entry-set verify would happily commit, silently dropping the irreplaceable prior round. Attach the
+    draft's CalibrationRecord (`inherited_from = source session_id`, Task 2.4) + the round's background
+    to the new AcquisitionSession; stamp `manifest["revision"] = loaded_rev + 1` + pass
+    `expected_revision=loaded_rev`. Extract a Qt-free `assemble_committed_round(...)` and TDD the
+    union round-trip (write r1 cell5; commit r2 cell6; reopen; assert read_merged_npz has BOTH; mutate
+    RED against draft-only) + the calib-record round-trip.
+  - **STEP 3 (GUI):** the commit/discard handlers (`targeting_session`), the "New acquisition round"
+    BUTTON widget (from Task 3.2) + connect to `_on_new_acquisition_round`, the grey-measured-union
+    overlay; regenerate + FLAG the targeting_setup golden. Run the Phase-3 code-review hard here.
+Commit (step 1): <pending>.
