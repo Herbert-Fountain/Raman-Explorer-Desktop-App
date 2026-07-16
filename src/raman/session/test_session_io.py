@@ -348,6 +348,79 @@ def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
     assert produce() == b"GIF89a-one"
 
 
+# ---- Task 3.3: union-at-commit — a new round must NOT drop the prior round (P0-2) ----
+
+def test_committing_a_second_round_unions_and_preserves_the_first(tmp_path):
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results, read_merged_npz
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"],
+                            reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn)).with_round("r1")
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+    labels = np.array([[5, 6]], dtype=np.int32)
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": labels, "zip_path": str(out),
+        "band_results": r1,
+        "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-07-15",
+                                  "measured_cell_ids": [5]}]})
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    loaded = read_merged_npz(bundle["band_results_npz_path"])          # the seed, as the app reloads it
+
+    upd = assemble_committed_round(                                    # COMMIT round r2 (cell 6)
+        loaded_band_results=loaded, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=None, round_background=None,
+        prior_sessions=bundle["acquisition_sessions"], prior_calibration_records=[],
+        prior_round_backgrounds={}, loaded_revision=0)
+    assert set(int(c) for c in upd["band_results"].cell_ids) == {5, 6}   # UNION, not draft-only
+    assert upd["acquisition_sessions"][-1]["measured_cell_ids"] == [6]   # draft stamped with NEW cells
+    assert upd["revision"] == 1 and upd["expected_revision"] == 0
+
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]},
+                     "revision": upd["revision"]},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": labels, "zip_path": str(out),
+        "band_results": upd["band_results"], "acquisition_sessions": upd["acquisition_sessions"]})
+    merged2 = read_merged_npz(session_io.read_session(
+        str(out), **_read_helpers(tmp_path))["band_results_npz_path"])
+    assert ("cell", 5) in merged2.point_spectra                       # PRIOR round survives the commit
+    assert ("cell", 6) in merged2.point_spectra                       # new round present
+
+
+def test_assemble_committed_round_attaches_the_calibration_record(tmp_path):
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.analysis.calibration_record import CalibrationRecord, resolve_inherited_from
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"],
+                            reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn)).with_round("r1")
+    calib = CalibrationRecord(session_id="r2", timestamp="2026-07-17T09:00", operator="hdf25",
+                              inherited_from="r1")
+    upd = assemble_committed_round(
+        loaded_band_results=r1, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=calib, round_background=np.array([0.1, 0.2]),
+        prior_sessions=[{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [5]}],
+        prior_calibration_records=[], prior_round_backgrounds={"r1": np.array([0.0, 0.0])},
+        loaded_revision=3)
+    assert len(upd["calibration_records"]) == 1 and upd["calibration_records"][0]["session_id"] == "r2"
+    assert "r2" in upd["round_backgrounds"] and "r1" in upd["round_backgrounds"]   # per-round bg carried
+    assert upd["revision"] == 4
+    # the attached record's inherited_from resolves to a real prior session
+    from raman.core.acquisition_session import sessions_from_jsonable
+    from raman.analysis.calibration_record import records_from_jsonable
+    recs = records_from_jsonable(upd["calibration_records"])
+    sess = sessions_from_jsonable(upd["acquisition_sessions"])
+    assert resolve_inherited_from(recs, sess)["r2"].session_id == "r1"
+
+
 # ---- Task 1.7: frozen-labels invariant for COMMITTED wells only ----
 
 def _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions):

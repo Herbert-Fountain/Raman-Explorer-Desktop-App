@@ -241,6 +241,54 @@ def read_tsne_gifs_meta(zip_path):
     return meta, reader
 
 
+def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, draft_session,
+                             calibration_record, round_background, prior_sessions,
+                             prior_calibration_records, prior_round_backgrounds, loaded_revision):
+    """Assemble the persistence updates for committing a NEW acquisition round as the UNION of the
+    prior rounds + the freshly-acquired draft (P0-2 — the MUST-FIX).
+
+    ``band_results`` is ``merge_band_results(draft_paths, seed=loaded).with_round(rid)`` — the UNION,
+    never the draft-only result: ``session_incremental``'s verify only checks CRC + entry-set +
+    manifest-parse, so a draft-only ``band_results`` would commit cleanly while silently dropping the
+    irreplaceable prior round. The draft ``AcquisitionSession`` is stamped with the cells this round
+    actually added (those the union assigns to ``rid``); the draft's ``CalibrationRecord`` (with its
+    ``inherited_from``) and per-round background are appended; ``revision`` is bumped and
+    ``expected_revision`` is the loaded revision (the concurrent-write guard, crit-5).
+
+    Returns a dict of keys to merge into the ``write_session_zip`` ``data`` (+ ``manifest["revision"]``):
+    ``band_results, acquisition_sessions, calibration_records, round_backgrounds, revision,
+    expected_revision``. Pure (no Qt/IO beyond reading the draft band files via ``reader``)."""
+    import dataclasses as _dc
+    from raman.session.pointlist_results import merge_band_results as _mbr
+    from raman.core.acquisition_session import sessions_to_jsonable as _s2j
+    from raman.analysis.calibration_record import records_to_jsonable as _r2j
+
+    rid = draft_session.session_id
+    union = _mbr(list(draft_band_paths or []), reader=reader,
+                 seed=loaded_band_results).with_round(rid)
+    # Cells this round ADDED = those the union assigns to rid (the seed's cells keep their own round
+    # via with_round's setdefault). This is what the draft session records as measured.
+    new_cells = sorted(int(c) for c, r in (union.cell_round or {}).items() if r == rid)
+    draft_stamped = _dc.replace(draft_session, measured_cell_ids=new_cells)
+
+    sessions_out = list(prior_sessions or []) + _s2j([draft_stamped])
+    records_out = list(prior_calibration_records or [])
+    if calibration_record is not None:
+        records_out = records_out + _r2j([calibration_record])
+    backgrounds_out = dict(prior_round_backgrounds or {})
+    if round_background is not None:
+        backgrounds_out[rid] = round_background
+
+    return {
+        "band_results": union,
+        "acquisition_sessions": sessions_out,
+        "calibration_records": records_out,
+        "round_backgrounds": backgrounds_out,
+        "revision": int(loaded_revision) + 1,
+        "expected_revision": int(loaded_revision),
+    }
+
+
 def labels_sha256(labels) -> str:
     """Canonical content hash of a segmentation-label array — the ONE recipe used at both the
     ``labels.npz`` member ``source_hash`` (copy-forward) and the top-level ``manifest["labels_sha256"]``

@@ -419,3 +419,23 @@ test flipped to "DID NOT RAISE"; restored → GREEN (load-bearing). Commit (step
     BUTTON widget (from Task 3.2) + connect to `_on_new_acquisition_round`, the grey-measured-union
     overlay; regenerate + FLAG the targeting_setup golden. Run the Phase-3 code-review hard here.
 Commit (step 1): `998477a`.
+
+**[TASK 3.3 — STEP 2/3: P0-2 union-at-commit — THE MUST-FIX] DONE** — `session_io.
+assemble_committed_round(...)` (Qt-free): `band_results = merge_band_results(draft_paths,
+seed=loaded).with_round(rid)` (the UNION of prior + draft), stamps the draft AcquisitionSession with
+the cells THIS round added (union cells assigned to rid), appends the draft CalibrationRecord
+(inherited_from) + per-round background, bumps `revision` and returns `expected_revision` for the
+crit-5 guard. RED→GREEN (ImportError → then 2 new: an end-to-end union ROUND-TRIP through
+write_session_zip/read_session/read_merged_npz proving BOTH ('cell',5) prior and ('cell',6) new
+survive a commit, + a calib-record/background/inherited_from round-trip). Full session + analysis +
+guards = 451.
+MUTATION-CHECK (the plan's required RED-against-draft-only): replaced `seed=loaded` with a draft-only
+merge → the round-trip test FAILED (`{6} != {5,6}` — the prior round silently dropped, exactly the
+P0-2 bug); restored → GREEN. Proves the union is load-bearing.
+
+**TASK 3.3 — STEP 3/3 REMAINING (GUI):** the commit/discard handlers in `targeting_session` (Commit =
+build data via assemble_committed_round → `write_session_zip` threading `expected_revision`; Discard =
+never write); thread `data["expected_revision"]` through `write_session_zip` → `write_zip_incremental`
++ stamp `manifest["revision"]`; the "New acquisition round" BUTTON widget (Task 3.2) + connect; the
+grey-measured-union overlay; regenerate + FLAG the targeting_setup golden. Then the Phase-3 Opus review.
+Commit (step 2): <pending>.
