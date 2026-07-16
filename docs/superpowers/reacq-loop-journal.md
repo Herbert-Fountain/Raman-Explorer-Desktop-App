@@ -833,11 +833,35 @@ reconcile prompt) → ONE targeting_setup golden regen (FLAG "GOLDEN CHANGED") �
 batch also WIRES Phase 2's gates and Phase 4's storage_days, so it is the single unblocker for Herb
 testing any of this end-to-end.
 
-★ TOOL BUG FOUND (spawned as task_82513da3, NOT fixed here — out of scope): **`gui_capture.py` leaves a
-spinning orphan process.** It printed "4/4 captured", wrote all 4 PNGs, and the shell returned — but the
-Python process stayed ALIVE at ~100% CPU (1162 CPU-seconds, 815 MB, 35 min later). Impact is not
-cosmetic: with the orphan alive `pytest src -q` TIMED OUT at 10 min; after killing it the identical
-command ran in 60.5s (1398 passed). **The symptom (a hanging suite) looks nothing like the cause (a
-leftover capture process), so anyone who runs the documented harness command before tests will chase a
-phantom regression.** Likely a QApplication event loop / napari worker / Qt timer never torn down after
-the patched no-op `napari.run`. If a suite suddenly hangs, CHECK FOR STRAY PYTHON PROCESSES FIRST.
+★ ~~TOOL BUG FOUND~~ **RETRACTED — I WAS WRONG. `gui_capture.py` is NOT broken.** (Originally spawned
+as task_82513da3; premise falsified 2026-07-16.) I reported that gui_capture leaves a spinning orphan
+process, based on PID 39628 (born 15:35:58, 1162 CPU-s, 815 MB, alive ~35 min) appearing at the same
+time as my capture (which logged 15:36:35 — a plausible 37 s of import time). That attribution was a
+TIMESTAMP COINCIDENCE and it does not survive checking:
+
+  - **Not reproducible: 6/6 clean exits.** Both branches (main + feat/reacq-build), a 5.5 MB session, a
+    1.6 MB-cell 1.6 GB session, no session at all, and the EXACT original `timeout 900 python … | tail
+    -18` invocation. Every run terminated normally in ~70 s; no lingering process after any of them.
+  - **Structurally it cannot hang on a thread:** a probe at end-of-run reports `nondaemon=[]` — only
+    MainThread plus a DAEMON `_prewarm_analysis_imports`. There is no non-daemon thread for
+    `Py_FinalizeEx` to join. An armed `faulthandler.dump_traceback_later(45)` never fired.
+  - **The timeline CONTRADICTS my own story.** The original capture wrote its PNGs 15:37:07→15:37:44 and
+    my next commit is stamped 15:39:34, so the pipeline had returned by then. That pipeline was
+    `python … | tail`: `tail` sees EOF only when every writer closes the pipe, and a live python holds
+    the write end. So the capture process HAD ALREADY EXITED by ~15:38 — yet 39628 lived until 16:12.
+    They cannot be the same process.
+
+What 39628 actually was: **unidentified.** It was real, and killing it did coincide with the full suite
+returning from a 10-min timeout to 60 s — but that causal claim is also weak: a 487-test subset ran fine
+(50 s) WITH the orphan alive, so it was not simply starving CPU. Recorded here as an unexplained
+one-off. **If a suite suddenly hangs, still check for stray python processes first — but do not blame
+gui_capture without reproducing.**
+
+LESSON (the reason this correction is longer than the original claim): I had two independent tells and
+used neither. I never re-ran the capture before reporting, and I never checked whether my story was
+internally consistent — a pipeline that returns proves the writer exited, which alone falsifies the
+attribution. Per [[feedback-check-the-artifact-you-cite]] and [[feedback-guards-check-bindings-not-values]]
+(run the CONTROL before believing a before/after): I observed a real anomaly, reached for the nearest
+plausible cause, and shipped it as a diagnosis. A "found a bug in your tool" claim needs a reproduction,
+not a correlation.
+
