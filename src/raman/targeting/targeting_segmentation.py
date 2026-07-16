@@ -128,6 +128,16 @@ class SegmentationMixin(_Base):
             _acb()
 
     def _on_segment_mosaic(self):
+        # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
+        # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
+        # orphan EVERY prior round's Raman across the whole well — unrecoverable and un-auditable — so
+        # refuse outright, not merely with a confirm. (The within-session confirm below still handles a
+        # not-yet-committed run that has measured_ids/band_results.)
+        if self._state.get("acquisition_sessions"):
+            self._log("Segmentation is locked — this well has committed acquisition rounds; its cell "
+                      "masks are frozen. Re-segmenting would orphan every measured round. Start a new "
+                      "round instead of re-segmenting.", color="red")
+            return
         # Guard: re-segmenting renumbers every cell, so it BREAKS the link between
         # already-acquired Raman and cells (spectra are keyed to this run's label
         # ids). If Raman has been collected, require an explicit confirmation —

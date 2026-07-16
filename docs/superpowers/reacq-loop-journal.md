@@ -354,5 +354,24 @@ Verification: the mission's "verify via offscreen GUI harness" is met by unit-dr
 methods (`_restore_acquisition_sessions`, `_refresh_export_preview`, `_export_block`) on a namespace
 stub — the same pattern test_targeting_window uses for the other `_restore_*` leaves. Commit (step 2): `a14e160`.
 
-**★ TASK 3.1 COMPLETE.** Next: Task 3.2 — "New acquisition round" draft mode + hard-lock segmentation
-(candidate_cells helper = all_cells − measured union; disable "Segment cells"; prompt acq_date).
+**★ TASK 3.1 COMPLETE.**
+
+**[TASK 3.2 — STEP 1/2: candidate_cells helper + segmentation hard-lock] (P1-1)** — added the
+mission-mandated Qt-free decision logic + the frozen-labels UI enforcement:
+- `core/acquisition_session.measured_cell_union(sessions)` (frozen union across rounds; accepts
+  objects OR jsonable dicts; plain union, never raises unlike round_of_cell) +
+  `candidate_cells(all_cells, sessions)` (all cells − measured union, in input order — the pool a new
+  round may target). RED→GREEN (ImportError → 6/6 acquisition_session).
+- HARD-LOCK in `_on_segment_mosaic`: a well with committed `acquisition_sessions` REFUSES to
+  re-segment outright (not just the existing within-session confirm) — re-segmenting renumbers every
+  cell and would orphan EVERY prior round's Raman (Task 1.7 frozen-labels). RED→GREEN via a namespace
+  stub (was falling through to "load a Bright Field image first"; now logs the lock message + returns
+  before any segmentation). Full core + targeting + guards = 541 passed.
+
+**TASK 3.2 — STEP 2/2 REMAINING (next turn):** the "New acquisition round" BUTTON (panel builder +
+`_on_new_acquisition_round` handler): prompt the operator for `acq_date` (operator-supplied — NOT
+invented), open a draft `AcquisitionSession`, grey the measured union (use `candidate_cells`), and
+disable the "Segment cells" button in the UI (mirror the `_on_segment_mosaic` hard-lock as a visible
+setEnabled(False)). This draft-round state is the entry point to Task 3.3's draft-then-commit, so the
+two may fold together. GUI-harness acceptance + golden check for the new button. Commit (step 1):
+<pending>.

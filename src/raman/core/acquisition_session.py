@@ -48,6 +48,26 @@ def round_of_cell(sessions):
     return out
 
 
+def measured_cell_union(sessions):
+    """Set of every cell_id measured in ANY round — the FROZEN union. A cell measured in an earlier
+    round is one-cell-one-round and cannot be re-targeted. Accepts AcquisitionSession objects or their
+    jsonable dicts. Unlike :func:`round_of_cell`, this never raises on a cross-round duplicate — it is
+    a plain union, used to decide which cells are still eligible for a NEW round."""
+    out = set()
+    for s in sessions or []:
+        ids = s.get("measured_cell_ids") if isinstance(s, dict) else getattr(s, "measured_cell_ids", [])
+        out.update(int(i) for i in (ids or []))
+    return out
+
+
+def candidate_cells(all_cells, sessions):
+    """Cells eligible for a NEW acquisition round: every cell whose id is NOT in the measured union of
+    prior rounds. ``all_cells`` is the segmentation's cell dicts (each with an ``"id"``); returns the
+    subset never measured, in input order — the pool the 'New acquisition round' draft may target."""
+    measured = measured_cell_union(sessions)
+    return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
+
+
 def storage_days(sessions):
     """{session_id: whole-day offset from the earliest round}. `session_id` strings ARE the
     values of the `round_id` obs column and the keys of `round_backgrounds` — one keyspace."""
