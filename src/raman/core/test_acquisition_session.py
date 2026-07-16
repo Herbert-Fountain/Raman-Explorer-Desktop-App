@@ -118,3 +118,26 @@ def test_storage_days_refuses_a_duplicate_session_id_even_when_the_dates_agree()
     dup = AcquisitionSession("r1", "2026-01-01", [1])
     with pytest.raises(ValueError, match="r1"):
         storage_days([a, dup])
+
+
+# --- Task 4.5: a FL gate is valid only for the round its FL image was taken in (spec stat-5) ---
+
+def test_fl_gate_applies_only_to_the_round_the_fl_was_imaged_in():
+    from raman.core.acquisition_session import fl_gate_applies
+    assert fl_gate_applies("r1", "r1")                      # gated and measured in the same visit
+    assert not fl_gate_applies("r2", "r1")                  # day-0 label on a later-round cell
+    assert not fl_gate_applies("r3", "r1")
+
+
+def test_fl_gate_applies_is_permissive_when_no_fl_round_is_known():
+    # Legacy / single-round wells carry no fl_round. There is only one visit, so the gate cannot be
+    # stale; refusing here would break every pre-re-acquisition session.
+    from raman.core.acquisition_session import fl_gate_applies
+    assert fl_gate_applies("session0", None)
+    assert fl_gate_applies(None, None)
+
+
+def test_fl_gate_applies_compares_by_string_not_identity():
+    from raman.core.acquisition_session import fl_gate_applies
+    import numpy as _np
+    assert fl_gate_applies(_np.str_("r1"), "r1")            # round_id is an object array of numpy strs

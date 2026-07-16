@@ -70,6 +70,24 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def fl_gate_applies(cell_round, fl_round):
+    """True iff an FL gate label imaged in ``fl_round`` may be applied to a cell measured in
+    ``cell_round`` (spec stat-5).
+
+    An FL image labels every SEGMENTED cell, including ones not measured until a later visit — so a
+    day-0 gate has a label waiting for a cell whose Raman is not collected until day 21. Applying it
+    is a TIME-CORRELATED mislabeling: the cell's state may have changed over storage, and the
+    fluorophore itself bleaches/degrades, so the error grows with exactly the variable under study.
+    To label later rounds, re-image FL that visit (and record it as its own round's gate).
+
+    ``fl_round=None`` (legacy / single-round wells, where there is only one visit and the gate cannot
+    be stale) is permissive — refusing there would break every pre-re-acquisition session. Compared as
+    strings: ``round_id`` is an object array that may hold ``numpy.str_``."""
+    if fl_round is None:
+        return True
+    return str(cell_round) == str(fl_round)
+
+
 def storage_days_for_ids(ids, round_id, sessions):
     """Per-cell storage_days for the Ask tab's continuous storage-time variable (Task 4.1).
 

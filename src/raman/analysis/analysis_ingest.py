@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import numpy as np
 
+# aliased: `round_of_cell` is a PARAMETER name in this module, so a bare import would shadow
+from raman.core.acquisition_session import fl_gate_applies as _fl_gate_applies
+
 # Store-float32 / compute-float64. The preprocessed spectra are the analysis
 # engine's largest in-RAM arrays (per-cell means + every per-point sub-spectrum),
 # held eagerly for the app's lifetime; float32 halves that footprint. Precision is
@@ -37,7 +40,8 @@ _STORE_DTYPE = np.float32
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                           labels, um_per_px, preprocessor, background=None,
-                          excluded_ids=None, round_of_cell=None, committed=False):
+                          excluded_ids=None, round_of_cell=None, committed=False,
+                          fl_round=None):
     """Build analysis ``art`` arrays from a merged banded result.
 
     ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
@@ -66,6 +70,10 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     committed : bool — True for a committed re-acquisition well (a real acquisition-session list).
         Turns ``n_unmatched > 0`` from a soft status into a hard :class:`DataModelError` (an orphaned
         measured cell means the labels were re-segmented after acquisition). Default False = legacy.
+    fl_round : session_id or None — the round whose FL image produced ``groups`` (spec stat-5). Gate
+        labels are then applied ONLY to cells measured in that round; a stale label on a later-round
+        cell is dropped and counted in ``n_gate_out_of_round``. ``None`` (default) is exactly the
+        prior behavior — every label applies, which is correct for legacy single-round wells.
 
     Returns
     -------
@@ -164,11 +172,28 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     gate_group = {int(k): v for k, v in (groups or {}).items() if int(k) in kept_ids}
 
+    # stat-5: an FL gate is only valid for the round its FL image was taken in. A day-0 image labels
+    # every SEGMENTED cell, including ones not measured until a later visit, so a stale label would
+    # otherwise ride along with a day-21 spectrum — a mislabeling whose error grows with exactly the
+    # variable under study (the cell may have changed over storage; the fluorophore itself bleaches).
+    # Dropped labels are COUNTED, never silently discarded. fl_round=None → prior behavior exactly.
+    n_gate_out_of_round = 0
+    if fl_round is not None:
+        _round_by_id = {int(i): r for i, r in zip(ids, round_id)}
+        scoped = {}
+        for _cid, _label in gate_group.items():
+            if _fl_gate_applies(_round_by_id.get(int(_cid)), fl_round):
+                scoped[_cid] = _label
+            else:
+                n_gate_out_of_round += 1
+        gate_group = scoped
+
     result = {
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
         "point_spectra": pspec, "gate_group": gate_group, "round_id": round_id,
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
+        "n_gate_out_of_round": n_gate_out_of_round,
     }
     # Enforce the data-model alignment invariants at the single analysis choke-point: a misaligned
     # dataset (rows != #cells, fl length mismatch, point layer referencing a missing cell) REFUSES to

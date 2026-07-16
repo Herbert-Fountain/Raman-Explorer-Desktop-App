@@ -525,7 +525,7 @@ permutation; day-0 FL gates are not applied to later-round cells.
 - **TDD:** (i) `jonckheere_terpstra(x_by_group)` matches a hand value on a tiny ordered example; (ii) the standardised statistic is **null-centred** (a decreasing trend is as significant as an increasing one); (iii) the joint reshuffle makes a planted single-wn trend FWER-significant while a flat spectrum is not. Seed-deterministic. RED→GREEN.
 - **Commit:** `feat(analysis): Jonckheere-Terpstra trend, centred, joint-permutation FWER/FDR (stat-4)`.
 
-### Task 4.5: Day-0 FL gates are day-0-only (spec stat-5)
+### Task 4.5: Day-0 FL gates are day-0-only (spec stat-5) — ✅ DONE
 
 - **Files:** the FL-gate application path (grep `gate_group`).
 - **Qt-free helper:** `fl_gate_applies(cell_round, fl_round)` — TDD. Applying a day-0 gate to a later-round cell is refused/warned. **Commit:** `feat(analysis): scope day-0 FL gates to the FL-imaged round (stat-5)`.

@@ -376,3 +376,50 @@ def test_build_art_round_id_defaults_to_session0():
         point_spectra={}, groups={}, labels=np.array([[1]], dtype=np.int32),
         um_per_px=1.0, preprocessor=_StubPre())                 # round_of_cell omitted
     assert list(art["round_id"]) == ["session0"]
+
+
+# --- Task 4.5: day-0 FL gates are day-0-only (spec stat-5) ---
+
+def test_build_art_drops_gate_labels_for_cells_measured_outside_the_fl_round():
+    # An FL image taken on day 0 labels every segmented cell, including ones not measured until a
+    # later visit. Applying that stale label to a day-21 Raman spectrum is a TIME-CORRELATED
+    # mislabeling: the cell's state may have changed over storage, and the fluorophore itself
+    # bleaches/degrades. The label is scoped to the round its FL was imaged in.
+    from raman.analysis.analysis_ingest import build_art_from_merged
+    art = build_art_from_merged(
+        cell_ids=[1, 2], wavenumbers=np.array([1.0, 2.0]),
+        spectra=np.array([[1., 1.], [2., 2.]]), point_spectra={},
+        groups={1: "live", 2: "live"},                      # BOTH carry a day-0 FL gate label
+        labels=np.array([[1, 2]], dtype=np.int32),
+        um_per_px=None, preprocessor=_StubPre(),
+        round_of_cell={1: "r1", 2: "r2"},                   # cell 2 was measured on a LATER visit
+        fl_round="r1")                                      # ...but the FL was imaged at day 0
+    assert art["gate_group"] == {1: "live"}                 # cell 2's stale label is not applied
+    assert art["n_gate_out_of_round"] == 1                  # surfaced, not silently dropped
+
+
+def test_build_art_without_fl_round_is_exactly_the_prior_behavior():
+    # THE invariant: fl_round=None (the default) must leave the choke-point byte-identical, so every
+    # legacy single-round well and every existing caller is untouched.
+    from raman.analysis.analysis_ingest import build_art_from_merged
+    kw = dict(cell_ids=[1, 2], wavenumbers=np.array([1.0, 2.0]),
+              spectra=np.array([[1., 1.], [2., 2.]]), point_spectra={},
+              groups={1: "live", 2: "dead"}, labels=np.array([[1, 2]], dtype=np.int32),
+              um_per_px=None, preprocessor=_StubPre(), round_of_cell={1: "r1", 2: "r2"})
+    art = build_art_from_merged(**kw)
+    assert art["gate_group"] == {1: "live", 2: "dead"}      # both labels survive, as before
+    assert art["n_gate_out_of_round"] == 0
+    explicit_none = build_art_from_merged(**kw, fl_round=None)
+    assert explicit_none["gate_group"] == art["gate_group"]
+
+
+def test_build_art_fl_round_keeps_every_label_when_all_cells_are_from_that_round():
+    from raman.analysis.analysis_ingest import build_art_from_merged
+    art = build_art_from_merged(
+        cell_ids=[1, 2], wavenumbers=np.array([1.0, 2.0]),
+        spectra=np.array([[1., 1.], [2., 2.]]), point_spectra={},
+        groups={1: "live", 2: "dead"}, labels=np.array([[1, 2]], dtype=np.int32),
+        um_per_px=None, preprocessor=_StubPre(),
+        round_of_cell={1: "r1", 2: "r1"}, fl_round="r1")
+    assert art["gate_group"] == {1: "live", 2: "dead"}
+    assert art["n_gate_out_of_round"] == 0

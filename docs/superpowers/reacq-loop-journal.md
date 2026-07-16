@@ -668,3 +668,32 @@ The loop verified with SUBSETS (journal: "full targeting + session + guards = 51
 lives at src/ level, OUTSIDE them. Fixed `0f45d29`. **LESSON: run `pytest src -q` (the WHOLE tree), not
 a named list of guard files — I nearly repeated the same mistake.** Full suite now 1376 passed, 42
 skipped.
+
+**[TASK 4.5] Day-0 FL gates are day-0-only (stat-5) — DONE** — `acquisition_session.fl_gate_applies(
+cell_round, fl_round)` (Qt-free): an FL gate labels every SEGMENTED cell, including ones not measured
+until a later visit, so a day-0 label sits waiting for a day-21 spectrum. Applying it is a
+TIME-CORRELATED mislabeling — the cell may have changed over storage AND the fluorophore itself
+bleaches, so the error grows with exactly the variable under study. `fl_round=None` (legacy/single-round:
+one visit, gate cannot be stale) is permissive, else compares as STRINGS (round_id is an object array
+that may hold numpy.str_). Wired at the ingest CHOKE-POINT: `build_art_from_merged(..., fl_round=None)`
+scopes gate_group to the FL round and COUNTS drops in a new `n_gate_out_of_round` result key
+(alongside n_unmatched/n_excluded — these are diagnostics, NOT part of RamanDataset's 13-key ALL_KEYS
+obs contract, which is untouched). RED→GREEN (6 tests). Mutation-proven: `fl_gate_applies`→always-True
+turns 2 tests RED. Choke-point INVARIANT pinned by `test_build_art_without_fl_round_is_exactly_the_
+prior_behavior` (default → every label survives, byte-identical). Full suite 1382. Commit: PENDING.
+
+GOTCHA: `round_of_cell` is a PARAMETER name in analysis_ingest, so the helper is imported aliased
+(`fl_gate_applies as _fl_gate_applies`) — a bare import would shadow.
+
+NEAR-MISS worth recording: my first mutation check ran `-k "out_of_round"`, which matched NOTHING
+("25 deselected", 0 selected) and LOOKED like a pass. Zero-selected is not green. Re-ran with the real
+test name and it correctly went RED. Per [[feedback-check-the-artifact-you-cite]] — check the artifact
+you cite, including that your test filter selected anything at all.
+
+NOT DONE (needs Herb / a UI decision): nothing CALLS build_art_from_merged with fl_round yet — the
+model has no record of WHICH round the FL was imaged in (AcquisitionSession has no fl_imaged field).
+Wiring it needs that provenance + a UI affordance ("FL re-imaged this visit?"). The helper + choke-point
+are ready; the default keeps every existing caller byte-identical. Flagged rather than invented.
+
+**Next: Task 4.6 (variance components + per-timepoint sufficiency), then 4.1 step 2 (ask_panel), then
+the Phase-3 GUI batch.**
