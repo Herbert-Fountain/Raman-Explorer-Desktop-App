@@ -13,17 +13,17 @@ def test_render_frames_shapes_and_dpi():
     assert big.shape[0] > imgs[0].shape[0]                    # higher dpi -> more pixels
 
 
-def test_render_frames_axes_rescale_per_frame():
-    # Per-frame axes: frame 0 auto-fits ITS OWN points identically whether or not a much larger frame
-    # follows it. Under the old GLOBAL axes, the following big frame blew up the shared limits and
-    # rendered frame 0 as a tiny cluster -> different pixels. This matches the live pyqtgraph view,
-    # which auto-ranges every frame.
+def test_render_frames_uses_fixed_whole_sweep_axes():
+    # Fixed axes = whole-sweep extent, identical on every frame. So frame 0 rendered ALONE (axes fit
+    # its small extent) differs from frame 0 rendered as part of [small, big] (axes grow to include
+    # the big frame, shrinking the small cluster). If the axes ever went per-frame this would be equal
+    # -> the inequality guards the fixed-global-axes contract, matching the pinned live view.
     small = np.array([[0.0, 0.0], [1.0, 1.0], [0.5, 0.2]])
     big = np.array([[0.0, 0.0], [100.0, 100.0], [50.0, 20.0]])
     colors = np.tile([0.2, 0.4, 0.6, 1.0], (3, 1))
     solo = sg.render_frames(small[None], colors, dpi=60, perplexities=[5])[0]
     pair0 = sg.render_frames(np.stack([small, big]), colors, dpi=60, perplexities=[5, 6])[0]
-    assert np.array_equal(solo, pair0)             # frame 0 identical -> its axes ignore the big frame
+    assert not np.array_equal(solo, pair0)         # the big frame widened frame 0's (shared) axes
 
 
 def test_render_label_toggle_changes_pixels():
@@ -117,12 +117,12 @@ def test_grid_off_leaves_no_gridlines():
 
 
 def test_render_gif_bytes_is_a_gif(tmp_path):
-    # Two frames with DIFFERENT point configurations. Pillow collapses byte-identical consecutive
-    # frames into one, so n_frames would drop to 1 if the frames render the same. Note: because the
-    # axes now auto-fit each frame, a mere translation or uniform scale between frames normalizes to
-    # identical pixels — the frames must differ in SHAPE, as an independent-inits sweep does.
-    frames = np.random.default_rng(1).normal(0, 1, (2, 8, 2))
-    colors = np.tile([1.0, 0.0, 0.0, 1.0], (8, 1))
+    # Two DISTINCT frames: Pillow collapses byte-identical consecutive frames into one, so a
+    # degenerate all-zeros input would yield a 1-frame GIF. A real perplexity sweep always moves
+    # the points between frames; mirror that so n_frames stays 2. (Axes are fixed to the whole-sweep
+    # extent, so the two positions render in different corners of the same frame.)
+    frames = np.zeros((2, 5, 2)); frames[1] = 1.0
+    colors = np.tile([1.0, 0.0, 0.0, 1.0], (5, 1))
     data = sg.render_gif_bytes(frames, colors, dpi=70, fps=10, perplexities=[4, 6])
     assert isinstance(data, (bytes, bytearray)) and bytes(data[:6]) in (b"GIF87a", b"GIF89a")
     from PIL import Image

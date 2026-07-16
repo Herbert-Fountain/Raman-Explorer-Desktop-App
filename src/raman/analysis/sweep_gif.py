@@ -1,9 +1,10 @@
 """sweep_gif.py — pure frame rendering (matplotlib Agg) + looping-GIF assembly (Pillow).
 
-Renders each (N,2) frame of the perplexity animation as an RGBA image with PER-FRAME axes (each
-frame's view re-fits its own extent, matching the live pyqtgraph view), fixed point colors, and an
-optional perplexity label; assembles them into an infinitely-looping GIF. Headless (Agg) so it is
-unit-testable and runs off the UI thread.
+Renders each (N,2) frame of the perplexity animation as an RGBA image with FIXED axes sized to the
+whole sweep (so the view never rescales and every frame fits inside one stable frame), fixed point
+colors, and an optional perplexity label; assembles them into an infinitely-looping GIF. The live
+pyqtgraph view is pinned to the SAME whole-sweep extent while animating, so the two match. Headless
+(Agg) so it is unit-testable and runs off the UI thread.
 """
 from __future__ import annotations
 
@@ -44,8 +45,9 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                   perplexities=None, show_label: bool = False, colorbar=None,
                   show_axes: bool = False, show_grid: bool = False, highlight=None,
                   title=None, caption=None, point_size: float = 18.0, size_in: float = 5.0) -> list:
-    """Render each frame to an RGBA uint8 array. Axes re-fit each frame's own extent (matching the
-    live view — so the animation rescales like the on-screen plot); `colors` is a fixed (N,4) RGBA. `show_label` burns 'Perplexity = P' top-left; `colorbar` (a dict from the
+    """Render each frame to an RGBA uint8 array. FIXED axes across all frames, sized to the whole
+    sweep so every frame fits (matches the live view, which is pinned to the same extent while
+    animating); `colors` is a fixed (N,4) RGBA. `show_label` burns 'Perplexity = P' top-left; `colorbar` (a dict from the
     panel) draws the matching color scale / threshold legend in a reserved right column so nothing
     clips; `show_axes` shows t-SNE axis labels + ticks; `show_grid` shows grid lines.
 
@@ -59,6 +61,7 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     frames = np.asarray(frames, float)
+    (x0, x1), (y0, y1) = _axis_limits(frames)   # fixed axes = whole-sweep extent, identical every frame
     hi = None
     if highlight is not None:
         hi = np.asarray(highlight, bool)
@@ -83,8 +86,7 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                    else fig.add_axes(_inset([0.71, 0.06, 0.27, 0.88])))
         else:
             ax = fig.add_axes(_inset([0.14, 0.09, 0.83, 0.88] if show_axes else [0, 0, 1, 1])); cax = None
-        (x0, x1), (y0, y1) = _axis_limits(frames[k])   # per-frame extent: axes re-fit each frame,
-        ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.set_axisbelow(True)   # matching the live view
+        ax.set_xlim(x0, x1); ax.set_ylim(y0, y1); ax.set_axisbelow(True)
         if show_grid:                                 # pass line props ONLY when enabling — else
             ax.grid(True, color="0.85", linewidth=0.6)  # matplotlib spuriously turns the grid ON
         else:

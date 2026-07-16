@@ -480,10 +480,9 @@ def test_gif_viewer_no_size_shift_across_loop(_app):
         get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
         cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
         get_gif_store=lambda: ZipGifStore())
-    # 4 frames with DISTINCT point SHAPES: the axes auto-fit each frame, so frames that differ only
-    # by translation/scale would render identically and Pillow would collapse them — independent
-    # random clouds render as 4 distinct (but same-pixel-size) frames, which is what the loop test needs.
-    fr = np.random.default_rng(2).normal(0, 1, (4, 5, 2))
+    fr = np.zeros((4, 5, 2))                                  # 4 DISTINCT same-size frames
+    for i in range(4):
+        fr[i] = float(i)
     data = sg.render_gif_bytes(fr, np.tile([1.0, 0, 0, 1], (5, 1)), dpi=40, fps=20,
                                perplexities=[2, 3, 4, 5])
     dlg, mv = panel._build_gif_movie_dialog(data, "t")
@@ -570,6 +569,33 @@ def test_export_saved_gif_cancel_writes_nothing(_app, tmp_path, monkeypatch):
                         staticmethod(lambda *a, **k: ("", "")))   # user cancelled
     panel._export_saved_gif("g1", "one")
     assert list(tmp_path.glob("*.gif")) == []               # nothing written on cancel
+
+
+def test_live_view_pins_axes_to_whole_sweep_extent(_app):
+    """When a sweep becomes ready the live scatter's view is pinned to the WHOLE-sweep extent (the
+    same limits the GIF uses) with auto-ranging OFF, so the animation plays inside one fixed frame
+    instead of rescaling per frame; stopping it restores auto-range for the static scatter."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    from raman.analysis.sweep_gif import _axis_limits
+    dots = MagicMock(); vb = MagicMock(); dots.getViewBox.return_value = vb   # stable ViewBox to assert on
+    panel = PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": dots, "ids": np.arange(5)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: ZipGifStore())
+    frames = np.random.default_rng(3).normal(0, 1, (4, 5, 2))
+    panel._on_ready({"frames": frames, "colors": np.tile([1.0, 0, 0, 1], (5, 1)),
+                     "perplexities": [2, 3, 4, 5], "colorbar": None, "highlight": None})
+    (x0, x1), (y0, y1) = _axis_limits(frames)
+    assert vb.disableAutoRange.called                              # per-frame auto-range turned OFF
+    vb.setRange.assert_called_once_with(xRange=(x0, x1), yRange=(y0, y1), padding=0)  # whole-sweep extent
+    panel.deactivate()
+    assert vb.enableAutoRange.called                              # static scatter gets auto-range back
 
 
 def test_sessions_dir_hint_prefers_loaded_session_folder(_app, tmp_path):

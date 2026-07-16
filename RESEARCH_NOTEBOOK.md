@@ -13,7 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
-## 2026-07-15 — Exported GIF now rescales its axes per frame (matches the live view)
+## 2026-07-15 — Both live view and GIF now use one FIXED whole-sweep frame (reversed the per-frame decision)
+
+**Motivation.** Having seen both behaviours side by side, Herb reversed the earlier call: instead of
+per-frame rescaling he wants **both the live viewer and the GIF to use fixed axes, sized big enough to
+contain every frame of the sweep**. A stable frame makes the point cloud's motion read honestly
+(no meaningless "breathing") — the standard choice for an animation.
+
+**What changed.** (1) `sweep_gif.render_frames` went back to computing `_axis_limits(frames)` once over
+the whole sweep and fixing those limits on every frame. (2) The live pyqtgraph view no longer relies on
+its default per-frame auto-ranging: on sweep-ready the panel calls a new `_fix_view_range()` that
+`disableAutoRange()`s the ViewBox and `setRange()`s it to the SAME `_axis_limits(self._frames)` extent
+the GIF uses, so the two are pinned to identical limits; a matching `_restore_view_range()` re-enables
+auto-range when the animation stops so the static scatter fits itself again. Sharing `sweep_gif._axis_limits`
+between both paths guarantees the live view and the export can't drift apart. This is a display choice
+only — embedding coordinates and all quantitative outputs are unchanged.
+
+**Verification.** End-to-end through the offscreen `perplexity_live` capture on `Save_Session_21`: the
+live ViewBox range is byte-identical across frames 0/15/30 (`distinct ranges: 1`), spanning the full
+sweep extent (x −73…89, y −91…71). Unit tests: `test_render_frames_uses_fixed_whole_sweep_axes` (frame
+0 rendered alone differs from frame 0 inside `[small, big]`, proving the shared global frame) and
+`test_live_view_pins_axes_to_whole_sweep_extent` (the ViewBox gets `disableAutoRange` + `setRange` at
+the `_axis_limits` extent, and `enableAutoRange` again on stop). The two degenerate-frame tests reverted
+to their simpler originals, which render distinctly under fixed axes. Full GIF/panel/clustering/metrics
+suites green.
+
+---
+
+## 2026-07-15 — Exported GIF rescaled its axes per frame (SUPERSEDED same day — see entry above)
 
 **Motivation.** Herb noticed the on-screen t-SNE animation rescales its axes each frame while the
 exported GIF kept a fixed frame — a live/GIF discrepancy.

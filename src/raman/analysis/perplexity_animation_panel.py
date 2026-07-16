@@ -608,6 +608,7 @@ class PerplexityAnimationPanel:
         _hl = res.get("highlight")
         self._highlight = None if _hl is None else np.asarray(_hl, bool)
         self._activate(True)                 # the animation now owns the scatter
+        self._fix_view_range()               # pin the view to the whole-sweep extent (matches the GIF)
         self._idx = 0
         self._render_frame(0)
         self._update_live_cbar()
@@ -630,6 +631,7 @@ class PerplexityAnimationPanel:
         except Exception:
             _logger.debug("perp on_active callback failed", exc_info=True)
         if not active:
+            self._restore_view_range()         # hand the view back to auto-range for the static scatter
             self._hide_live_cbar()             # clear the side colorbar when the animation stops
             self._hide_live_texts()            # and the live title + caption
 
@@ -673,6 +675,32 @@ class PerplexityAnimationPanel:
         except Exception:
             _logger.debug("scatter setData failed during animation", exc_info=True)
         self._update_live_label(k)
+
+    def _fix_view_range(self):
+        """Pin the live scatter's view to the WHOLE-sweep extent (the SAME limits as the exported GIF)
+        and turn OFF per-frame auto-ranging, so the animation plays inside one stable frame big enough
+        for every frame instead of rescaling each frame. No-op without a real ViewBox (bare/test ctx)."""
+        if self._frames is None:
+            return
+        try:
+            from raman.analysis.sweep_gif import _axis_limits
+            vb = self.dots_item.getViewBox()
+            if vb is None:
+                return
+            (x0, x1), (y0, y1) = _axis_limits(self._frames)
+            vb.disableAutoRange()
+            vb.setRange(xRange=(x0, x1), yRange=(y0, y1), padding=0)
+        except Exception:
+            _logger.debug("fix live view range failed", exc_info=True)
+
+    def _restore_view_range(self):
+        """Re-enable auto-ranging so the static scatter fits itself again once the animation stops."""
+        try:
+            vb = self.dots_item.getViewBox()
+            if vb is not None:
+                vb.enableAutoRange()
+        except Exception:
+            _logger.debug("restore live view range failed", exc_info=True)
 
     def _update_live_label(self, k):
         if self._perps is None:
