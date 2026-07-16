@@ -178,6 +178,6 @@ passed. VERIFIED the fixture regime before trusting asserts (per plan's executor
 (the true 10µm mis-click magnitude, because point 2 didn't participate in the fit predicting it) = max.
 Decision: subset refits use `min_landmarks=2` (each all-but-one subset of an N≥3 fit is a valid
 ≥2-point similarity) and thread `source_size`/`auto_flip` so the flip choice stays consistent per
-subset. Commit: <pending>.
+subset. Commit: `994b328`.
 
 **Next: Task 2.2 — similarity-vs-affine adequacy report (`affine_gain_um` + fitted 2×2 linear part L).**
