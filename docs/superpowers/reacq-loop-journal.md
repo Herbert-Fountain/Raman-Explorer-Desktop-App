@@ -392,4 +392,4 @@ flow is speculative; (2) adding the button widget changes the targeting_setup a1
 regenerated ONCE alongside 3.3's full draft-commit UI rather than twice. All of 3.2's DECISION LOGIC
 (candidate_cells, hard-lock, draft-session, handler, visible lock) is built + TDD'd now; only the two
 golden-affecting/consumer-dependent widgets move to 3.3.
-Commit (step 2): <pending>.
+Commit (step 2): `2b51480`.
