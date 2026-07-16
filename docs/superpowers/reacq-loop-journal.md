@@ -251,4 +251,4 @@ the adapter IS the seam. Kept this turn to the pure, fully-testable mechanism.
   - THEN retire `imaging/focus_surface.py` (grep-confirm zero remaining importers) + its test.
   Behavior-preserving on day 1 (pixel-frame surface through the day-1 transform == the old stage-frame
   surface); correct on day 2. Note: needs a landmark PIXEL+Z accessor (check `core/landmarks.py`
-  landmark_xyz_arrays — it returns STAGE xy; may need a pixel-frame sibling). Commit (step 1): <pending>.
+  landmark_xyz_arrays — it returns STAGE xy; may need a pixel-frame sibling). Commit (step 1): `9696a77`.
