@@ -348,6 +348,48 @@ def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
     assert produce() == b"GIF89a-one"
 
 
+# ---- Task 1.6: canonical labels_sha256 + persist sessions/backgrounds/calib records ----
+
+def test_sessions_backgrounds_and_labels_hash_roundtrip(tmp_path):
+    from raman.session.session_io import labels_sha256
+    from raman.core.acquisition_session import AcquisitionSession, sessions_to_jsonable
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+    labels = np.array([[1, 2]], dtype=np.int32)
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": labels, "zip_path": str(out),
+        "acquisition_sessions": sessions_to_jsonable([
+            AcquisitionSession("r1", "2026-07-15", [1]), AcquisitionSession("r2", "2026-07-17", [2])]),
+        "round_backgrounds": {"r1": np.array([0.1, 0.2]), "r2": np.array([0.3, 0.4])},
+    })
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    assert [s["session_id"] for s in bundle["acquisition_sessions"]] == ["r1", "r2"]
+    assert np.allclose(bundle["round_backgrounds"]["r2"], [0.3, 0.4])
+    assert bundle["manifest"]["labels_sha256"] == labels_sha256(labels)   # canonical, both sides
+
+
+def test_labels_sha256_matches_the_inline_labels_npz_member_hash(tmp_path):
+    # The extracted helper must equal the recipe still used for the labels.npz member source_hash,
+    # so the top-level invariant field and the member hash never disagree.
+    from raman.session.session_io import labels_sha256
+    labels = np.array([[3, 0, 5], [5, 2, 0]], dtype=np.int32)
+    import hashlib
+    lab = np.ascontiguousarray(labels)
+    expected = hashlib.sha256(lab.tobytes() + repr(lab.shape).encode()
+                              + repr(lab.dtype).encode()).hexdigest()
+    assert labels_sha256(labels) == expected
+
+
+def test_legacy_session_without_new_members_loads_defaults(tmp_path):
+    # Backward compat: an old session with none of the new members loads with empty defaults.
+    zp = tmp_path / "legacy.zip"
+    _minimal_session_zip(zp, labels=np.array([[1, 2]], dtype=np.int32))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["acquisition_sessions"] == []
+    assert bundle["round_backgrounds"] == {}
+    assert bundle["calibration_records"] == []
+
+
 def test_read_tsne_gifs_meta_reader_rejects_corrupt_member(tmp_path):
     # The reader from read_tsne_gifs_meta is what cross-session Import/View use; its sha256 guard
     # protects against a tampered/corrupt foreign session. Corrupt one member (leaving the manifest

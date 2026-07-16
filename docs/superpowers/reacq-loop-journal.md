@@ -77,6 +77,25 @@ Decisions (persona A + B agreed):
   unchanged; defensive scalar-only fallback retained.
 Commit: `dc409ba`.
 
-**Next unchecked task:** Task 1.6 — one canonical `labels_sha256()` extracted in `session_io.py`;
-persist `AcquisitionSession`s + per-round backgrounds + `CalibrationRecord`s; stamp top-level
-`manifest["labels_sha256"]`. (Task 1.5 is folded into 1.1 — no work.)
+**[TASK 1.6] canonical labels_sha256 + persist sessions/backgrounds/calib** — extracted the historical
+inline labels-hash recipe into `session_io.labels_sha256(labels)` (ONE recipe), used it at the
+`labels.npz` member `source_hash` AND stamped the NEW top-level `manifest["labels_sha256"]` (the
+frozen-labels invariant field for Task 1.7). Persist `acquisition_sessions.json` +
+`calibration_records.json` (via the existing JSON-member loop) + `round_backgrounds.npz` (ids array +
+per-index bg arrays). Read decodes all three with empty-default fallbacks (legacy loads). RED→GREEN
+confirmed: `ImportError` (labels_sha256) + `KeyError: 'acquisition_sessions'` first, then 3/3 new pass;
+full session_io 22/22; guards + `raman/session` + `raman/analysis` = 434 passed.
+
+Decisions (persona A + B agreed):
+- **round_backgrounds npz = ids-array + `bg_{i}` arrays**, NOT `savez(**{round_id: arr})`. Robust to
+  ANY round_id string (dates, "session0") AND to per-round length differences; a second test
+  (`labels_sha256_matches_the_inline_labels_npz_member_hash`) pins the helper == the historical recipe
+  so the member hash and invariant field can never disagree.
+- Reused the existing JSON-member loop for the two `.json` files (same absent→default semantics as
+  every other sub-dataset), rather than bespoke add-sites — matches the module's pattern.
+Commit: <pending>.
+
+**Next unchecked task:** Task 1.7 — enforce the frozen-labels invariant for COMMITTED wells only
+(gate on `committed = bool(acquisition_sessions)`); legacy (empty list) keeps today's soft
+`n_unmatched` status line. Files: `session_io.py` (post-decode raise) + `analysis_ingest.py`
+(`committed` flag). MUTATION-CHECK both new RED tests.

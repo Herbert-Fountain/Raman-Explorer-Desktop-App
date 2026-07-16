@@ -289,7 +289,7 @@ never from the band index (spec crit-3).
 > `source_hash`. Extract it verbatim into `labels_sha256(labels)` and call it at BOTH sites. The new
 > **top-level** `manifest["labels_sha256"]` is the invariant field — the member `source_hash` is NOT.
 
-- [ ] **Step 1: Failing test** — round-trip `AcquisitionSession`s + per-round backgrounds + `CalibrationRecord`s + a top-level `labels_sha256` that equals `labels_sha256(labels)`.
+- [x] **Step 1: Failing test** — round-trip `AcquisitionSession`s + per-round backgrounds + `CalibrationRecord`s + a top-level `labels_sha256` that equals `labels_sha256(labels)`.
 
 ```python
 def test_sessions_backgrounds_and_labels_hash_roundtrip(tmp_path):
@@ -312,7 +312,7 @@ def test_sessions_backgrounds_and_labels_hash_roundtrip(tmp_path):
     assert bundle["manifest"]["labels_sha256"] == labels_sha256(labels)   # canonical, both sides
 ```
 
-- [ ] **Step 2:** Run → FAIL. **Step 3:** extract `labels_sha256()`; stamp `manifest["labels_sha256"]` on save; add `acquisition_sessions.json`, `round_backgrounds.npz`, `calibration_records.json`; decode them on read (absent → `[]`/`{}`). **Step 4:** PASS. **Step 5:** full `session/` suite + the carryover-clear test pass. **Step 6:** Commit `feat(session): persist sessions/backgrounds/calib + canonical labels_sha256`.
+- [x] **Step 2:** Run → FAIL. **Step 3:** extract `labels_sha256()`; stamp `manifest["labels_sha256"]` on save; add `acquisition_sessions.json`, `round_backgrounds.npz`, `calibration_records.json`; decode them on read (absent → `[]`/`{}`). **Step 4:** PASS. **Step 5:** full `session/` suite + the carryover-clear test pass. **Step 6:** Commit `feat(session): persist sessions/backgrounds/calib + canonical labels_sha256`.
 
 ### Task 1.7: Enforce the frozen-labels invariant — for **committed** wells only (spec P1-4, P1-6)
 

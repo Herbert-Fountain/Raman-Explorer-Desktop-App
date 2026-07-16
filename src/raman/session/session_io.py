@@ -241,6 +241,17 @@ def read_tsne_gifs_meta(zip_path):
     return meta, reader
 
 
+def labels_sha256(labels) -> str:
+    """Canonical content hash of a segmentation-label array — the ONE recipe used at both the
+    ``labels.npz`` member ``source_hash`` (copy-forward) and the top-level ``manifest["labels_sha256"]``
+    frozen-labels invariant (Task 1.7). Covers the raw bytes plus shape+dtype so a reshape/retype
+    changes the hash. Kept identical to the historical inline recipe."""
+    import hashlib as _hashlib
+    _lab = _np.ascontiguousarray(labels)
+    return _hashlib.sha256(
+        _lab.tobytes() + repr(_lab.shape).encode() + repr(_lab.dtype).encode()).hexdigest()
+
+
 def write_session_zip(data):
     """Heavy, Qt-free half of a session save. Assembles the artifact list and
     writes the zip via session_incremental: unchanged big artifacts are
@@ -282,9 +293,10 @@ def write_session_zip(data):
     # expensive np.savez_compressed only when the labels actually changed.
     if data.get("labels") is not None:
         _lab = _np.ascontiguousarray(data["labels"])
-        _lab_h = _hashlib.sha256(
-            _lab.tobytes() + repr(_lab.shape).encode()
-            + repr(_lab.dtype).encode()).hexdigest()
+        _lab_h = labels_sha256(_lab)             # ONE canonical recipe (member hash == invariant hash)
+        # Top-level invariant field: the frozen-labels check (Task 1.7) compares THIS against a
+        # recompute on load. Distinct from the member `source_hash`, which only drives copy-forward.
+        manifest["labels_sha256"] = _lab_h
 
         def _produce_labels(_l=_lab):
             _lb = _io.BytesIO(); _np.savez_compressed(_lb, labels=_l)
@@ -374,7 +386,11 @@ def write_session_zip(data):
                           ("layer_display.json", "layer_display"),
                           ("nucleus_cell_status.json", "nucleus_cell_status"),
                           ("scale_bar.json", "scale_bar"),
-                          ("tsne_animation.json", "tsne_animation")):
+                          ("tsne_animation.json", "tsne_animation"),
+                          # Cross-session re-acquisition: the per-round session list + append-only
+                          # calibration records travel as plain JSON alongside the other sub-datasets.
+                          ("acquisition_sessions.json", "acquisition_sessions"),
+                          ("calibration_records.json", "calibration_records")):
         if data.get(_jkey):
             _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
             _add(_jname, (lambda _b=_jb: _b))
@@ -447,6 +463,17 @@ def write_session_zip(data):
                  stored=True, copyforward=True)
         except Exception as _bre:
             _log.warning("band-results bundle skipped: %s", _bre)
+
+    # Per-round measured backgrounds: {round_id: (n_wn,) spectrum}. Stored as an ids array + one array
+    # per round (keyed by index) so ANY round_id string round-trips and rounds may differ in length.
+    _rbg = data.get("round_backgrounds")
+    if _rbg:
+        _rb_ids = [str(k) for k in _rbg.keys()]
+        _rb_kw = {"_ids": _np.asarray(_rb_ids)}
+        for _i, _k in enumerate(_rbg):
+            _rb_kw[f"bg_{_i}"] = _np.asarray(_rbg[_k], dtype=float)
+        _rbb = _io.BytesIO(); _np.savez_compressed(_rbb, **_rb_kw)
+        _add("round_backgrounds.npz", (lambda _b=_rbb.getvalue(): _b), stored=True)
 
     _si.write_zip_incremental(data["zip_path"], manifest, entries,
                               prior_path=data["zip_path"])
@@ -828,6 +855,37 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _ge:
                 bundle["skipped"].append("tsne_gifs")
                 _log.warning("tsne_gifs manifest parse skipped: %s", _ge)
+
+        # Cross-session re-acquisition: per-round session list, per-round backgrounds, and the
+        # append-only calibration records. All optional — absent → empty defaults (legacy loads).
+        bundle["acquisition_sessions"] = []
+        if "acquisition_sessions.json" in names:
+            try:
+                bundle["acquisition_sessions"] = _json.loads(
+                    z.read("acquisition_sessions.json").decode())
+            except Exception as _ase:
+                bundle["skipped"].append("acquisition sessions")
+                _log.warning("acquisition_sessions parse skipped: %s", _ase)
+        bundle["calibration_records"] = []
+        if "calibration_records.json" in names:
+            try:
+                bundle["calibration_records"] = _json.loads(
+                    z.read("calibration_records.json").decode())
+            except Exception as _cre:
+                bundle["skipped"].append("calibration records")
+                _log.warning("calibration_records parse skipped: %s", _cre)
+        bundle["round_backgrounds"] = {}
+        if "round_backgrounds.npz" in names:
+            try:
+                with _io.BytesIO(z.read("round_backgrounds.npz")) as _rbbuf:
+                    _rbd = _np.load(_rbbuf)
+                    _rb_ids = [str(x) for x in _rbd["_ids"]]
+                    bundle["round_backgrounds"] = {
+                        _rid: _np.asarray(_rbd[f"bg_{_i}"], dtype=float)
+                        for _i, _rid in enumerate(_rb_ids)}
+            except Exception as _rbe:
+                bundle["skipped"].append("round backgrounds")
+                _log.warning("round_backgrounds read skipped: %s", _rbe)
 
         # ---- Join the parallel image decodes + finalize the bundle ----
         _t_bf.join()
