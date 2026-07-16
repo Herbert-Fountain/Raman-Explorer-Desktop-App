@@ -70,3 +70,25 @@ def test_new_draft_session_rejects_a_bad_date():
     from raman.core.acquisition_session import new_draft_session
     with pytest.raises(ValueError):
         new_draft_session("not-a-date", [])
+
+
+# ---- Task 4.1: storage_days_for_ids (per-cell storage-time variable + missing-timestamp count) ----
+
+def test_storage_days_for_ids_maps_rounds_and_counts_missing():
+    import numpy as np
+    from raman.core.acquisition_session import storage_days_for_ids
+    sessions = [AcquisitionSession("r1", "2026-07-15", [1, 2]),
+                AcquisitionSession("r2", "2026-07-17", [3])]
+    ids = np.array([1, 2, 3, 9])
+    round_id = np.array(["r1", "r1", "r2", "rX"], dtype=object)   # cell 9's round rX has no session
+    days, n_dropped = storage_days_for_ids(ids, round_id, sessions)
+    assert list(days[:3]) == [0.0, 0.0, 2.0]                       # r1=0, r2=+2 days
+    assert np.isnan(days[3]) and n_dropped == 1                    # unknown round → NaN, surfaced
+
+
+def test_storage_days_for_ids_accepts_jsonable_dicts():
+    import numpy as np
+    from raman.core.acquisition_session import storage_days_for_ids
+    sessions = [{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]
+    days, nd = storage_days_for_ids(np.array([1]), np.array(["r1"], dtype=object), sessions)
+    assert list(days) == [0.0] and nd == 0

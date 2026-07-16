@@ -516,3 +516,21 @@ DECISION (persona A + B): defer the golden-affecting widgets to a single batch (
 per [[feedback_golden_discipline]]) and advance to Phase 4 next (independent of Phase 3, needs only
 Phase 1 — the actual storage-QC analysis: JT trend, per-round background, variance components).
 Commit (step 1): `99a22dd`.
+
+---
+
+## Phase 4 — within-sample storage-QC analysis
+
+**[TASK 4.1 — STEP 1/2: storage_days_for_ids + missing-timestamp surfacing] (crit-1 UI, stat-8)** —
+`acquisition_session.storage_days_for_ids(ids, round_id, sessions) → (days (N,) float, n_dropped)`:
+per-cell whole-day offset from the earliest round (keyed by the per-cell round_id obs column), NaN +
+counted where a cell's round has no dated session (accepts session objects OR jsonable dicts). And
+`correlation.CorrResult` gains `n_dropped` (default 0) + `spearman_perm` computes it from the finite
+mask — surfacing the dropped-row count instead of silently dropping non-finite x/spectra rows.
+RED→GREEN (ImportError + AttributeError → 2 new; added `import numpy` to acquisition_session; full core
++ analysis + guards = 493). Existing spearman stats unchanged (additive field, default 0).
+**TASK 4.1 — STEP 2/2 REMAINING (ask_panel GUI):** add "storage_days" to the Ask-tab variable list;
+`_ask_variable_values("storage_days")` computes via `storage_days_for_ids(ids, art["round_id"],
+explore_source.get_acquisition_sessions())` (Task 1.8 op — CONVERT dicts via sessions_from_jsonable,
+already handled inside the helper); display `CorrResult.n_dropped` in the status line. Golden-neutral
+(new combo entry + a status string), batchable with the Phase-3 GUI step. Commit (step 1): PENDING.

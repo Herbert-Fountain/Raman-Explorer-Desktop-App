@@ -13,6 +13,8 @@ from __future__ import annotations
 import datetime as _dt
 from dataclasses import dataclass, field, asdict
 
+import numpy as np
+
 
 @dataclass
 class AcquisitionSession:
@@ -66,6 +68,21 @@ def candidate_cells(all_cells, sessions):
     subset never measured, in input order — the pool the 'New acquisition round' draft may target."""
     measured = measured_cell_union(sessions)
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
+
+
+def storage_days_for_ids(ids, round_id, sessions):
+    """Per-cell storage_days for the Ask tab's continuous storage-time variable (Task 4.1).
+
+    ``ids`` (N,) cell ids, ``round_id`` (N,) the per-cell round obs column, ``sessions`` the
+    AcquisitionSession list (objects or jsonable dicts). Returns ``(days (N,) float, n_dropped)`` where
+    ``days[i]`` is the whole-day offset of cell i's round from the earliest round, and NaN where the
+    cell's round has no dated session. ``n_dropped`` = how many cells got NaN — SURFACED so a caller
+    can report the missing-timestamp count instead of silently dropping those rows."""
+    _sess = (sessions_from_jsonable(sessions)
+             if (sessions and isinstance(sessions[0], dict)) else list(sessions or []))
+    day_by_round = storage_days(_sess)                 # {session_id: whole-day offset}
+    days = np.array([day_by_round.get(str(r), np.nan) for r in round_id], dtype=float)
+    return days, int(np.isnan(days).sum())
 
 
 def new_draft_session(acq_date, existing_sessions):

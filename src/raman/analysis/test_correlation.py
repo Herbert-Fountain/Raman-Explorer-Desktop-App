@@ -4,6 +4,16 @@ from scipy.stats import spearmanr
 from raman.analysis import correlation as corr
 
 
+def test_spearman_perm_surfaces_the_dropped_nonfinite_count():
+    rng = np.random.default_rng(0)
+    spectra = rng.normal(size=(10, 5))
+    x = np.arange(10, dtype=float); x[2] = np.nan; x[7] = np.nan   # 2 non-finite rows
+    res = corr.spearman_perm(spectra, x, n_perm=50, seed=0)
+    assert res.n_dropped == 2 and res.n == 8                        # surfaced, not silent
+    clean = corr.spearman_perm(rng.normal(size=(8, 5)), np.arange(8, dtype=float), n_perm=50, seed=0)
+    assert clean.n_dropped == 0
+
+
 def test_rho_matches_scipy():
     rng = np.random.default_rng(0)
     x = rng.normal(size=40)
