@@ -228,6 +228,27 @@ def export_needs_confirm(summary) -> bool:
     return summary.n_dropped_outside_hull > 0
 
 
+def reconcile_action(draft_meta):
+    """Decide how to reconcile an INTERRUPTED draft round on reopen (P2-1).
+
+    A draft that exported targeting coordinates but was never committed (the app closed mid-round) must
+    reconcile on reopen: the operator chooses Recover (resume) or Discard-but-keep-excluded. The
+    load-bearing invariant is ``measured == has point spectra`` — a cell that was merely TARGETED
+    (its coordinates exported) but whose Raman was never collected must NOT be persisted as measured,
+    or it would be frozen out of every future round for no data.
+
+    ``draft_meta``: ``{"exported": bool, "committed": bool, "measured_ids": [...], "targeted_ids":
+    [...]}``. Returns ``{"action": "reconcile"|"none", "measured": set, "targeted_not_measured":
+    set}``. ``action`` is ``"reconcile"`` only for an uncommitted draft that actually exported."""
+    m = draft_meta or {}
+    measured = {int(c) for c in (m.get("measured_ids") or [])}
+    targeted = {int(c) for c in (m.get("targeted_ids") or [])}
+    if m.get("committed") or not m.get("exported"):
+        return {"action": "none", "measured": measured, "targeted_not_measured": set()}
+    return {"action": "reconcile", "measured": measured,
+            "targeted_not_measured": targeted - measured}
+
+
 def reopen_export_block_reason(state):
     """Session-guard block reason for a REOPENED committed well (P1-1), or None.
 

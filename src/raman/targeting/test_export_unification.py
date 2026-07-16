@@ -126,6 +126,25 @@ def _run_gated(tmp_path, state=None, **kw):
     return win, out, msg
 
 
+# --- Task 3.5: reconcile-on-reopen for an interrupted round ------------------ #
+
+def test_reconcile_action_flags_an_interrupted_exported_draft():
+    from raman.targeting.targeting_export import reconcile_action
+    r = reconcile_action({"exported": True, "committed": False,
+                          "measured_ids": [5], "targeted_ids": [5, 6, 7]})
+    assert r["action"] == "reconcile"
+    assert r["measured"] == {5}                                 # only cells with spectra are measured
+    assert r["targeted_not_measured"] == {6, 7}                # exported-but-unmeasured → NEVER measured
+
+
+def test_reconcile_action_none_for_committed_or_unexported_or_absent():
+    from raman.targeting.targeting_export import reconcile_action
+    assert reconcile_action({"exported": True, "committed": True})["action"] == "none"   # already committed
+    assert reconcile_action({"exported": False, "committed": False})["action"] == "none" # nothing exported
+    assert reconcile_action(None)["action"] == "none"
+    assert reconcile_action({})["action"] == "none"
+
+
 # --- Task 3.2: "New acquisition round" draft handler ------------------------ #
 
 def test_on_new_acquisition_round_prompts_and_creates_a_draft(monkeypatch):

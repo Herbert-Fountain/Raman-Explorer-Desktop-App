@@ -492,3 +492,27 @@ targeting + guards = 366).
 export/targeting path); persist `AcquisitionSession.coverslip_region`; overlay prior rounds' regions
 on the BF + show the `is_disjoint` warning (golden-affecting → batch with the Phase-3 widget step).
 Commit (step 1): `eec676a`.
+
+**[TASK 3.5 — STEP 1/2: reconcile_action helper] (P2-1)** — Qt-free `targeting_export.reconcile_action(
+draft_meta)`: an uncommitted draft that EXPORTED coordinates but was interrupted returns
+`action="reconcile"` (prompt Recover / Discard-but-keep-excluded); committed / unexported / absent →
+`"none"`. The load-bearing invariant: `measured == has point spectra` — `targeted_not_measured` =
+exported-but-unmeasured cells that must NEVER be persisted as measured (else they're frozen out of
+future rounds for no data). RED→GREEN (ImportError → 2 new; full targeting + guards = 368).
+**TASK 3.5 — STEP 2/2 REMAINING:** wire the reopen reconcile PROMPT (targeting_session reopen path) +
+apply the chosen action (Recover keeps draft; Discard clears it but keeps user exclusions). Golden-
+neutral (a dialog), so buildable without a golden regen — do with the Phase-3 GUI batch.
+
+**★ PHASE-3 STATUS: all Qt-free DECISION LOGIC for 3.1–3.5 is built + TDD'd.** Remaining Phase-3 work is
+GUI-only + golden-affecting, to BATCH into one step before the Phase-3 review:
+  - 3.2 "New acquisition round" button widget (→ `_on_new_acquisition_round`).
+  - 3.3 "Commit round"/"Discard round" button widgets (→ `_commit_draft_round`/`_discard_draft_round`)
+    + grey-measured-union BF overlay.
+  - 3.4 wire `seeded_shuffle` into the export/targeting selection ORDER; persist `coverslip_region`;
+    prior-round region overlay + `is_disjoint` warning.
+  - 3.5 the reopen reconcile prompt (dialog).
+  → then REGENERATE the targeting_setup golden ONCE + journal GOLDEN CHANGED, then the Phase-3 Opus review.
+DECISION (persona A + B): defer the golden-affecting widgets to a single batch (fewer golden regens,
+per [[feedback_golden_discipline]]) and advance to Phase 4 next (independent of Phase 3, needs only
+Phase 1 — the actual storage-QC analysis: JT trend, per-round background, variance components).
+Commit (step 1): PENDING.
