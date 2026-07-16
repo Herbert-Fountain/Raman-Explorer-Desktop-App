@@ -79,3 +79,39 @@ class HeightMap:
         else:
             out = self._hull.find_simplex(xy) < 0        # <0 == outside the hull
         return bool(out[0]) if xy.shape[0] == 1 else out
+
+
+@dataclass
+class _StageMappedSurface:
+    """A pixel-frame :class:`HeightMap` presented in STAGE µm coordinates via a per-visit pixel→stage
+    transform. Exposes the duck-typed focus-surface interface (``predict_one``/``contains`` +
+    vectorised ``predict_many``/``contains_many``) that :mod:`raman.imaging.focal_bands` consumes, so a
+    pixel-frame surface drops straight into the existing band-assignment path."""
+    _hm: HeightMap
+    _pixel_to_stage: object        # registration.Similarity mapping pixel → stage
+
+    def _to_pixel(self, xy):
+        from raman.imaging.registration import apply_inverse_similarity
+        return apply_inverse_similarity(self._pixel_to_stage,
+                                        np.asarray(xy, dtype=float).reshape(-1, 2))
+
+    def predict_one(self, x: float, y: float) -> float:
+        return float(np.asarray(self._hm.predict_pixel(self._to_pixel([[x, y]]))).reshape(-1)[0])
+
+    def contains(self, x: float, y: float) -> bool:
+        return not bool(np.asarray(self._hm.needs_refocus(self._to_pixel([[x, y]]))).reshape(-1)[0])
+
+    def predict_many(self, xy) -> np.ndarray:
+        return np.asarray(self._hm.predict_pixel(self._to_pixel(xy)), dtype=float).reshape(-1)
+
+    def contains_many(self, xy) -> np.ndarray:
+        return ~np.asarray(self._hm.needs_refocus(self._to_pixel(xy)), dtype=bool).reshape(-1)
+
+
+def stage_surface(height_map: HeightMap, pixel_to_stage) -> _StageMappedSurface:
+    """Wrap a pixel-frame :class:`HeightMap` so it evaluates in STAGE µm through ``pixel_to_stage``
+    (a :class:`registration.Similarity`). THIS is the P1-6b re-focus mechanism: a re-visit maps each
+    day-N stage position back to its FROZEN BF pixel (via this visit's transform inverse) and reads the
+    stored pixel-frame surface there — so a re-mounted slide gets correct Z, instead of the stale bug of
+    evaluating a day-0 stage-frame surface at day-N stage coordinates."""
+    return _StageMappedSurface(height_map, pixel_to_stage)

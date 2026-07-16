@@ -228,6 +228,27 @@ the clear, threshold-free criterion); the Z-tolerance for "surface too noisy eve
 value → I exposed `rms_residual_um` (LOO-CV) for the caller/Herb to threshold rather than invent one.
 Did NOT retire focus_surface.py yet — that's Task 2.5b (the rewire). Commit: `536df9d`.
 
-**Next: Task 2.5b — rewire acquisition Z to the pixel-frame surface (targeting_acquisition,
-focal_bands, acquire_cli, pointlist_export); map pixel→stage with THIS visit's transform; retire
-focus_surface.py. This one touches the acquisition path — read all consumers first.**
+**[TASK 2.5b — STEP 1/2: the pixel-frame re-focus MECHANISM] (P1-6b)** — added `stage_surface(hm,
+pixel_to_stage)` + `_StageMappedSurface` to `height_map.py`: wraps a pixel-frame HeightMap and presents
+the duck-typed focus-surface interface `focal_bands` consumes (`predict_one`/`contains` +
+vectorised `predict_many`/`contains_many`) in STAGE µm, mapping stage→pixel via
+`apply_inverse_similarity(this_visit_transform)`. RED→GREEN (ImportError first, then 7/7 height_map;
+guards + `raman/imaging` = 285). The KEY test proves the plan's invariant: a day-2 target's stage
+position, re-mapped through THIS visit's (T2) transform, reads the correct frozen pixel-frame Z (5.0),
+whereas using the day-1 (T1) transform on the same day-2 coords gives a wildly wrong 35.0 — the
+stale-coordinate bug 2.5b closes. Second test drives it through the REAL `focal_bands.predict_cell_z`
++ `band_index_field` (both the per-point and vectorised paths) → identical bins, proving drop-in
+compatibility.
+Scope decision (persona A + B): `focal_bands` is fully duck-typed + Qt-free, so it needs NO change —
+the adapter IS the seam. Kept this turn to the pure, fully-testable mechanism.
+
+**Task 2.5b — STEP 2/2 REMAINING (next turn):** rewire the CONSUMERS to build a pixel-frame HeightMap +
+`stage_surface(hm, cal.transform)` instead of the stage-frame `fit_focus_surface`:
+  - `targeting_acquisition._focus_surface_or_none` (:307) — needs landmark PIXEL xy+z (not stage) +
+    the current `cal.transform`; today it fits `fit_focus_surface(stage_xy, z)`.
+  - `targeting/acquire_cli.py` (:74 make_focus_grid, :97 fit_focus_surface, :115 predict_one/contains).
+  - `targeting/pointlist_export.py:129` (verify its surface use).
+  - THEN retire `imaging/focus_surface.py` (grep-confirm zero remaining importers) + its test.
+  Behavior-preserving on day 1 (pixel-frame surface through the day-1 transform == the old stage-frame
+  surface); correct on day 2. Note: needs a landmark PIXEL+Z accessor (check `core/landmarks.py`
+  landmark_xyz_arrays — it returns STAGE xy; may need a pixel-frame sibling). Commit (step 1): <pending>.
