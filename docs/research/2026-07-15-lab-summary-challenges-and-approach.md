@@ -81,28 +81,31 @@ not mistaken for a change in the sample.
 
 1. Ambroise C, McLachlan GJ. "Selection bias in gene extraction on the basis of microarray
    gene-expression data." *PNAS* 99(10):6562-6566 (2002).
-   https://www.pnas.org/doi/10.1073/pnas.102102699
+   DOI: [10.1073/pnas.102102699](https://doi.org/10.1073/pnas.102102699)
 2. Baek SJ, Park A, Ahn YJ, Choo J. "Baseline correction using asymmetrically reweighted penalized
    least squares smoothing." *Analyst* 140(1):250-257 (2015).
-   https://pubs.rsc.org/en/content/articlelanding/2015/an/c4an01061b
+   DOI: [10.1039/C4AN01061B](https://doi.org/10.1039/C4AN01061B)
 3. Ganin Y, Ustinova E, Ajakan H, et al. "Domain-adversarial training of neural networks." *Journal
-   of Machine Learning Research* 17(59):1-35 (2016). https://jmlr.org/papers/v17/15-239.html
+   of Machine Learning Research* 17(59):1-35 (2016).
+   DOI: [10.5555/2946645.2946704](https://doi.org/10.5555/2946645.2946704)
 4. Lakens D. "Equivalence tests: a practical primer for t tests, correlations, and meta-analyses."
    *Social Psychological and Personality Science* 8(4):355-362 (2017).
-   https://journals.sagepub.com/doi/10.1177/1948550617697177
+   DOI: [10.1177/1948550617697177](https://doi.org/10.1177/1948550617697177)
 5. Lazic SE, Clarke-Williams CJ, Munafò MR. "What exactly is 'N' in cell culture and animal
    experiments?" *PLoS Biology* 16(4):e2005282 (2018).
-   https://journals.plos.org/plosbiology/article?id=10.1371/journal.pbio.2005282
+   DOI: [10.1371/journal.pbio.2005282](https://doi.org/10.1371/journal.pbio.2005282)
 6. Leek JT, Scharpf RB, Bravo HC, et al. "Tackling the widespread and critical impact of batch
    effects in high-throughput data." *Nature Reviews Genetics* 11(10):733-739 (2010).
-   https://www.nature.com/articles/nrg2825
+   DOI: [10.1038/nrg2825](https://doi.org/10.1038/nrg2825)
 7. Lundberg SM, Lee SI. "A unified approach to interpreting model predictions." *Advances in Neural
-   Information Processing Systems (NeurIPS)* 30 (2017). https://neurips.cc/virtual/2017/oral/10008
+   Information Processing Systems (NeurIPS)* 30 (2017); arXiv preprint (NeurIPS proceedings assign no
+   DOI). DOI: [10.48550/arXiv.1705.07874](https://doi.org/10.48550/arXiv.1705.07874)
 8. Nichols TE, Holmes AP. "Nonparametric permutation tests for functional neuroimaging: a primer
    with examples." *Human Brain Mapping* 15(1):1-25 (2002).
-   https://onlinelibrary.wiley.com/doi/abs/10.1002/hbm.1058
+   DOI: [10.1002/hbm.1058](https://doi.org/10.1002/hbm.1058)
 9. Rivenson Y, Wang H, Wei Z, et al. "Virtual histological staining of unlabelled
    tissue-autofluorescence images via deep learning." *Nature Biomedical Engineering* 3(6):466-477
-   (2019). https://www.nature.com/articles/s41551-019-0362-y
+   (2019). DOI: [10.1038/s41551-019-0362-y](https://doi.org/10.1038/s41551-019-0362-y)
 10. Shafer G, Vovk V. "A tutorial on conformal prediction." *Journal of Machine Learning Research*
-    9:371-421 (2008). https://jmlr.org/papers/v9/shafer08a.html
+    9:371-421 (2008); arXiv preprint (JMLR assigns no DOI).
+    DOI: [10.48550/arXiv.0706.3188](https://doi.org/10.48550/arXiv.0706.3188)
