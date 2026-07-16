@@ -534,3 +534,18 @@ RED→GREEN (ImportError + AttributeError → 2 new; added `import numpy` to acq
 explore_source.get_acquisition_sessions())` (Task 1.8 op — CONVERT dicts via sessions_from_jsonable,
 already handled inside the helper); display `CorrResult.n_dropped` in the status line. Golden-neutral
 (new combo entry + a status string), batchable with the Phase-3 GUI step. Commit (step 1): `186bbf0`.
+
+**[TASK 4.2] per-round background-normalised storage readout — DONE** — new `analysis/storage_qc.py`
+(pure numpy, no Qt): `normalise_by_round_background(spectra, round_id, backgrounds)` subtracts each
+cell's OWN round background (§4.4) — a per-visit additive drift shared by cells + background CANCELS,
+a cell-only change survives; a round with no background of its own RAISES (refuses to pool across
+visits, which would reintroduce the very drift the per-round subtraction removes).
+`background_vs_cell_drift(round_backgrounds, cell_means_by_round)` → {background_drift, cell_drift,
+ratio} (L2 of per-wn peak-to-peak across rounds); ratio≈1 ⇒ likely inconclusive. RED→GREEN
+(ModuleNotFoundError → 3/3; guards + analysis = 306).
+Decision (persona B rigor): did NOT bake a conclusive-ratio THRESHOLD (a scientific/domain value → not
+inventable per the rules) — exposed the ratio for Herb/the caller to threshold. Subtractive
+normalisation matches the pipeline; multiplicative/ratio is documented as a future refinement.
+Commit: PENDING.
+
+**Next: Task 4.3 — region/selection balance diagnostics (storage_qc.balance_report).**

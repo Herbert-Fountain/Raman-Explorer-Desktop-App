@@ -506,7 +506,7 @@ permutation; day-0 FL gates are not applied to later-round cells.
 - **Qt-free helper:** `storage_days_for_ids(ids, round_id, sessions) -> (array, n_dropped)` — TDD.
 - **Commit:** `feat(analysis): storage_days variable + missing-timestamp guard`.
 
-### Task 4.2: Background-normalised readout (spec §4.4, §10.2)
+### Task 4.2: Background-normalised readout (spec §4.4, §10.2) — ✅ DONE
 
 - **Files:** Create `src/raman/analysis/storage_qc.py` (+ test).
 - **Behavior:** each round's cells are read **net of that round's OWN background** (`round_backgrounds[round_id]`), never pooled/day-0. The existing pipeline already *subtracts* background pre-preprocess; here (a) ensure per-round (not pooled) background is used, and (b) expose the background's cross-visit drift as a diagnostic — if background drift ≈ cell drift, flag the readout inconclusive. (A multiplicative/ratio normalisation is a future refinement; document subtract-as-current.)
