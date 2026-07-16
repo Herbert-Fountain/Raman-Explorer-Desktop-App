@@ -75,7 +75,7 @@ Decisions (persona A + B agreed):
   `setdefault` so earlier cells keep their own round. More robust; directly sets up 3.3. Backward-
   compatible: a seed with `round_id=None` (all existing callers) carries no rounds → first-wins
   unchanged; defensive scalar-only fallback retained.
-Commit: <pending>.
+Commit: `dc409ba`.
 
 **Next unchecked task:** Task 1.6 — one canonical `labels_sha256()` extracted in `session_io.py`;
 persist `AcquisitionSession`s + per-round backgrounds + `CalibrationRecord`s; stamp top-level
