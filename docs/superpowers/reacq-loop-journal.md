@@ -36,6 +36,25 @@ right" signal) + `KeyError: 'round_id'` first, then 2/2 pass; full ingest suite 
 Note: `from_art` reads only known keys via `.get`, so the extra `round_id` key is safely ignored
 until Task 1.3 routes it. Commit: `aeaf363`.
 
-**Next unchecked task:** Task 1.3 — `RamanDataset.obs` gains `round_id` (12→13-key contract);
-update `_KEY_TO_ATTR`, `ALL_KEYS`, `from_art` (`.get`), `validate_or_raise` length check, and the
-"exactly 12 keys" docstrings/fixtures.
+**[TASK 1.3] RamanDataset.obs gains round_id (12→13-key contract)** — added a `round_id` field +
+`_KEY_TO_ATTR` routing; `from_art` reads it via `.get` (legacy → None); `validate()` folds it into
+the per-obs length loop (checked WHEN PRESENT, None skipped). RED→GREEN confirmed: saw `ImportError`
+(ALL_KEYS not exported) + `TypeError: unexpected keyword argument 'round_id'` first, then 2/2 new pass;
+full dataset suite 17/17; guards + `raman/session` + `raman/analysis` = 427 passed.
+
+Decisions (persona A senior-dev + B data-scientist agreed):
+- `ALL_KEYS` now lives in the MODULE as `frozenset(RamanDataset._KEY_TO_ATTR)` (derived → cannot drift);
+  the test file imports it instead of hand-maintaining a second copy. `set(art)==ALL_KEYS` still works
+  (set==frozenset by membership).
+- Did NOT add a mutating "fill session0" inside `validate()` — that would break validate's documented
+  non-mutating (ok, problems) contract and is untested here. The build choke-point already defaults to
+  "session0" (Task 1.2); legacy-load fill is Task 1.7's job at the load path. Rationale: keep the pure
+  dataset validate side-effect-free; provenance-fill belongs at ingest/load, not in the model.
+- Contract change is plan-sanctioned (12→13, "update the contract, don't fight the golden") + backed by
+  a NEW survival+mismatch test, per rules 4/5. Updated `_full_art` fixture (+round_id), the 12-key
+  docstrings (module header, `as_art`, test header), and a stale `explore_window.py:2101` comment.
+Commit: <pending>.
+
+**Next unchecked task:** Task 1.4 — multi-session merge: `MergedResult` gains `round_id` +
+`with_round`; `merge_band_results(seed=...)` refuses a CROSS-round `(kind,cell_id)` re-claim while
+within-round duplicates stay first-wins. In `src/raman/session/pointlist_results.py`.

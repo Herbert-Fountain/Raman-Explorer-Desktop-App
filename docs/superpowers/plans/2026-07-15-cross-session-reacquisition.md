@@ -214,7 +214,7 @@ round_id = np.array([_rmap.get(int(i), "session0") for i in ids], dtype=object)
 > `ALL_KEYS` list + a `test_*` that asserts the count). Adding `round_id` is a **deliberate 12→13
 > change** — update the contract, don't fight the golden.
 
-- [ ] **Step 1: Failing test** — `round_id` survives `from_art`/`as_art`, `validate_or_raise` rejects a length mismatch, and the key-count contract is 13.
+- [x] **Step 1: Failing test** — `round_id` survives `from_art`/`as_art`, `validate_or_raise` rejects a length mismatch, and the key-count contract is 13.
 
 ```python
 def test_round_id_survives_roundtrip_and_validates():
@@ -228,9 +228,9 @@ def test_round_id_survives_roundtrip_and_validates():
     assert list(ds.as_art()["round_id"]) == ["r1", "r2"]
 ```
 
-- [ ] **Step 2:** Run → FAIL (round_id dropped; ALL_KEYS==12).
-- [ ] **Step 3:** (a) add `"round_id": "round_id"` to `_KEY_TO_ATTR` + a `round_id` field defaulting to `None`; (b) bump `ALL_KEYS` 12→13; (c) `from_art` reads `round_id=art.get("round_id")` (**`.get`**, not subscript — legacy art lacks it → `validate` fills `"session0"` per-obs); (d) `validate_or_raise` checks `len(round_id)==n_obs` when present; (e) update the "exactly 12 keys" docstrings to 13 and the `_full_art()`/`_skeleton_art()` fixtures.
-- [ ] **Step 4:** Run → PASS. **Step 5:** `PYTHONPATH=src python -m pytest src/raman/session -q` passes. **Step 6:** Commit `feat(dataset): round_id obs column (12→13-key contract)`.
+- [x] **Step 2:** Run → FAIL (round_id dropped; ALL_KEYS==12).
+- [x] **Step 3:** (a) add `"round_id": "round_id"` to `_KEY_TO_ATTR` + a `round_id` field defaulting to `None`; (b) bump `ALL_KEYS` 12→13; (c) `from_art` reads `round_id=art.get("round_id")` (**`.get`**, not subscript — legacy art lacks it → `validate` fills `"session0"` per-obs); (d) `validate_or_raise` checks `len(round_id)==n_obs` when present; (e) update the "exactly 12 keys" docstrings to 13 and the `_full_art()`/`_skeleton_art()` fixtures.
+- [x] **Step 4:** Run → PASS. **Step 5:** `PYTHONPATH=src python -m pytest src/raman/session -q` passes. **Step 6:** Commit `feat(dataset): round_id obs column (12→13-key contract)`.
 
 ### Task 1.4: Multi-session merge — refuse a **cross-round** cell re-claim (spec crit-2, P1)
 

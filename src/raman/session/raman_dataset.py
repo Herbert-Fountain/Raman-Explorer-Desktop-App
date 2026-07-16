@@ -6,10 +6,11 @@ name-keyed FL readouts, with ``area_label``/``built_from`` as metadata. The stra
 ``from_art``/``as_art`` — a LOSSLESS round-trip so the ~15 existing ``art`` consumers migrate one at a
 time. Pure numpy; no Qt.
 
-The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 12 keys —
+The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 13 keys —
 9 skeleton keys present-with-``None`` (``ids, wn, spectra, xs, ys, area, built_from, point_spectra,
 gate_group``) + 3 post-build keys read with ``.get`` defaults (``area_label``→``"Cell Area"``,
-``fl``→``{}``, ``fl_cid``→``{}``). ``as_art`` always emits all 12.
+``fl``→``{}``, ``fl_cid``→``{}``) + ``round_id`` (the cross-session re-acquisition obs column, ``None``
+for legacy single-round wells). ``as_art`` always emits all 13. Canonical set: module ``ALL_KEYS``.
 
 Phase 1 is behaviour-preserving: ``fl`` stays name-keyed (NOT re-keyed by cid — that fix, and the
 content-hash ``built_from`` and enforced row-alignment, are deferred behaviour-CHANGES) and
@@ -43,15 +44,17 @@ class RamanDataset(MutableMapping):
     fl_cid: dict = field(default_factory=dict)   # {name: cid}
     area_label: str = "Cell Area"
     built_from: object = None     # str | None (verbatim — feeds staleness equality checks)
+    round_id: object = None       # (N,) object — per-cell acquisition-round id | None (legacy)
     _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
 
-    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 12-key
-    # art contract; every other key falls through to `_extra`.
+    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 13-key
+    # art contract (12 + round_id, the cross-session re-acquisition obs column); every other key falls
+    # through to `_extra`.
     _KEY_TO_ATTR = {
         "ids": "ids", "wn": "wn", "spectra": "X", "xs": "xs", "ys": "ys", "area": "area",
         "area_label": "area_label", "built_from": "built_from",
         "point_spectra": "point_spectra", "gate_group": "gate_group",
-        "fl": "fl", "fl_cid": "fl_cid",
+        "fl": "fl", "fl_cid": "fl_cid", "round_id": "round_id",
     }
 
     # --- MutableMapping surface: makes an instance the live `art` (E17 Phase 4). Only the 4 ops the
@@ -103,12 +106,13 @@ class RamanDataset(MutableMapping):
             fl=dict(art.get("fl") or {}), fl_cid=dict(art.get("fl_cid") or {}),
             area_label=art.get("area_label", "Cell Area"),
             built_from=art.get("built_from"),
+            round_id=art.get("round_id"),      # .get: legacy art lacks it → None (surfaced by as_art)
         )
 
     def as_art(self) -> dict:
-        """Reconstruct the art dict — always all 12 keys (the 9 skeleton keys present-with-``None``-
-        or-value + the 3 post-build keys with their defaults), a real dict so ``bool()`` / ``or {}``
-        behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
+        """Reconstruct the art dict — always all 13 keys (the 9 skeleton keys present-with-``None``-
+        or-value + the 3 post-build keys with their defaults + ``round_id``), a real dict so ``bool()``
+        / ``or {}`` behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
         ``art.get("post_build_key", default)`` and no consumer compares/iterates the whole dict."""
         d = {key: getattr(self, attr) for key, attr in self._KEY_TO_ATTR.items()}
         d.update(self._extra)     # normally empty; defensive round-trip of any un-routed key
@@ -129,7 +133,9 @@ class RamanDataset(MutableMapping):
         behaviour-preserving so wrapping current (possibly latently-misaligned) art never raises."""
         problems = []
         n = self.n_obs
-        for name, v in (("xs", self.xs), ("ys", self.ys), ("area", self.area)):
+        # round_id (cross-session obs column) is length-checked WHEN PRESENT; None (legacy) is skipped.
+        for name, v in (("xs", self.xs), ("ys", self.ys), ("area", self.area),
+                        ("round_id", self.round_id)):
             if v is not None and len(v) != n:
                 problems.append(f"{name} length {len(v)} != n_obs {n}")
         if self.X is not None and getattr(self.X, "shape", (0,))[0] != n:
@@ -186,3 +192,8 @@ class RamanDataset(MutableMapping):
             raise DataModelError(
                 f"data-model integrity check failed{where}: " + "; ".join(problems))
         return self
+
+
+# The canonical art-key contract, derived from the routing table so the count can never drift out of
+# sync with the dataclass. 13 keys = the original 12 + `round_id` (cross-session re-acquisition).
+ALL_KEYS = frozenset(RamanDataset._KEY_TO_ATTR)
