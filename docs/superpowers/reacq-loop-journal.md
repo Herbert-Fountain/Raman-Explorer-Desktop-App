@@ -615,3 +615,56 @@ and BF-pixel-frame Z; the draft/commit round workflow). The raw material is in t
 
 **Next: Task 4.1 step 2 (ask_panel: storage_days variable + n_dropped in the status line), then 4.5
 (day-0 FL gates day-0-only), 4.6 (variance components + sufficiency), then the Phase-3 GUI batch.**
+
+**[TASK 4.4 — ADVERSARIAL REVIEW] 3 lenses (stats / correctness / edge), 6 claimed → 2 CONFIRMED, 4
+refuted.** Per [[feedback-adversarial-workflow-catches-real-bugs]]. Every claim re-verified BY
+EXECUTION before acceptance. Commits: `5f5b67e` (batch 1), `4d62262` (tp_days).
+
+CONFIRMED + FIXED:
+1. **MAJOR (PRE-EXISTING, Task 1.1 — not the JT code): duplicate `session_id` INVERTED the trend.**
+   `storage_days` built `{session_id: date}` by dict comprehension → LAST-WINS → the surviving date
+   reshuffles every day offset, and since that ordering IS the trend direction, cells get relabelled
+   onto the wrong timepoints. Measured: z=+5.704 → z=-1.901 (SIGN FLIP), and the answer depended on
+   session LIST ORDER. `round_of_cell` does NOT catch it (enforces one-CELL-one-round; two sessions
+   sharing an id can hold disjoint cells). Now raises, per the crit-2 fail-loud principle.
+2. **stale `tp_days`** — derived BEFORE the finite mask → a timepoint whose cells were all dropped
+   stranded in the set → n_by_tp==0 → aborted a WELL-DEFINED readout. I had argued raising was "more
+   honest"; the reviewer's control refuted me: identical 20 cells SUCCEED via the NaN-days route and
+   CRASH via the NaN-spectra route — two routes my own docstring calls equivalent in one sentence.
+   Fixed by computing tp_days AFTER the mask; the n_by_tp zero-guard is now unreachable + removed.
+   REACHABILITY (worse than alleged): this module's OWN `normalise_by_round_background` turns ONE NaN
+   background bin into an entirely non-finite round → one dead pixel denied the whole readout.
+3. (minor) generator input to `jonckheere_terpstra` silently returned only wavenumber 0 (x_by_group
+   consumed twice; a generator is exhausted by the first pass → all([]) is True → scalar path).
+4. (minor) negative variance −7.1e-15 on an all-tied column (exact-zero cancellation of O(10²–10³)
+   terms) → sqrt→NaN → RuntimeWarning; z was correct ONLY because NaN>0 is False. Clamped to ≥0.
+5. (minor) n_perm=0 → cryptic numpy IndexError → now a clear ValueError.
+
+REFUTED (recorded, NOT "fixed" — do not re-litigate): the remaining 4 were unreachable-by-any-code-path
+or out-of-contract ergonomic warts.
+
+★ INDEPENDENTLY VALIDATED THE SCIENCE (the reviewer's own checks, not mine): null moments exact by
+enumeration AND by Monte Carlo at N=300; the permutation-invariance claim (signed z has E=0/Var=1
+exactly under an enumerated null); `_finalize` folding/thr consistency; the tau bound; and **FWER
+calibration = 0.033 type-I over 300 null datasets**. No defect producing a false positive or a wrong
+scientific conclusion. That is the strongest evidence we have that stat-4 is sound.
+
+★ DEFERRED FOR HERB (do NOT unilaterally change a choke-point): a 3rd lens flagged that `fwer_sig`
+can over-reject and contradict `p_raw` when n_perm is too small to support alpha (min p_raw =
+1/(n_perm+1), so alpha=0.05 needs n_perm≥19). This is a property of `group_stats._finalize` shared by
+`permutation_test` — PROJECT-WIDE and PRE-EXISTING, not JT-specific. Fixing it belongs in _finalize
+and would touch every test in the project, so it is Herb's call. JT only added an n_perm>=1 guard.
+
+★ PROCESS GOTCHA (cost a verifier a wrong verdict): I edited storage_qc.py mid-review, so a skeptic's
+post-edit runs looked like a refutation of a real bug. They caught it by testing HEAD in isolation via
+`git show` + importlib without touching the working tree. **Do not edit files under review while a
+review workflow is running**, or pin reviewers to a commit.
+
+**[BRANCH WAS RED — found by running the FULL suite]** `test_targeting_surface` had been failing since
+`2b51480`: Phase-3 added cross-mixin calls to `_refresh_segment_lock` (targeting_acquisition.py:749,
+targeting_session.py:778) while it is defined on SegmentationMixin, without declaring it on
+`_TargetingSurface`. Works at RUNTIME (mixins compose into TargetingWindow) → invisible to subset runs.
+The loop verified with SUBSETS (journal: "full targeting + session + guards = 514") and this guard
+lives at src/ level, OUTSIDE them. Fixed `0f45d29`. **LESSON: run `pytest src -q` (the WHOLE tree), not
+a named list of guard files — I nearly repeated the same mistake.** Full suite now 1376 passed, 42
+skipped.
