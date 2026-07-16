@@ -444,8 +444,7 @@ Commit (step 2): `46bc1d2`.
 passes `expected_revision=data.get("expected_revision")` to `write_zip_incremental`, so a re-acquisition
 commit (which sets it to the loaded revision) refuses if the on-disk revision advanced meanwhile. The
 manifest already carries `revision` (the caller stamps it). RED→GREEN ("DID NOT RAISE" → then a stale-
-commit refusal test; on-disk session untouched at rev 5). Full session suite = 150. Commit (step 3a):
-<pending>.
+commit refusal test; on-disk session untouched at rev 5). Full session suite = 150. Commit (step 3a): `402a173`.
 
 CORRECTION to the earlier "GUI blocked" worry — the commit/discard GUI is NOT blocked on an
 acquisition-flow redesign. The app ALREADY merges acquired bands incrementally with `seed=existing`
