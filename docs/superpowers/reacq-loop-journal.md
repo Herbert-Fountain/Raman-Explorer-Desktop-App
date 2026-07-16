@@ -697,3 +697,40 @@ are ready; the default keeps every existing caller byte-identical. Flagged rathe
 
 **Next: Task 4.6 (variance components + per-timepoint sufficiency), then 4.1 step 2 (ask_panel), then
 the Phase-3 GUI batch.**
+
+**[TASK 4.6] variance components + per-timepoint sufficiency (stat-7) — DONE** —
+`storage_qc.variance_components(spectra, cell_id, round_id)` → {within_cell, between_cell,
+between_timepoint} per wavenumber (+ n_points/n_cells/n_timepoints), and `timepoint_sufficiency(...,
+min_cells=None)` → {round: {n_cells, se_of_mean, sufficient}}. RED→GREEN (7 tests). Full suite 1389.
+
+ESTIMATOR (the scientific core): ANOVA method of moments with SEARLE's coefficients for an UNBALANCED
+nested design (points in cells in timepoints). The naive read — "variance of the cell means" — is
+biased UPWARD: it estimates var_cell + var_err/n_pts, letting within-cell noise leak up a level and
+UNDERSTATING how large a storage effect is next to cell-to-cell spread. Each level subtracts its
+expected contamination from the level below. On a balanced design the general coefficients collapse
+EXACTLY to the textbook var_cell=(MS_C−MS_E)/n, var_tp=(MS_T−MS_C)/(b·n) — an algebraic identity, so
+that test is exact, the same style of guard as the JT tie-correction collapsing to its no-tie form.
+
+MUTATION CHECK — and it exposed a WEAK TEST OF MY OWN, which is the point of doing it:
+  - naive estimator (drop the −ms_e) → the balanced-identity test goes RED ✓
+  - ...but my RECOVERY test PASSED under the mutant! With var_err=0.25 / 5 points the naive bias is
+    only 0.05 on a true 1.0 — INSIDE its 15% tolerance. A guard that cannot see the bias the estimator
+    exists to remove. Added `test_..._between_cell_is_not_inflated_by_within_cell_noise` with NOISY
+    sparse points (var_err=4.0, n_pts=2): naive → 2.9935 vs true 1.0 (predicted 1.0+4.0/2=3.0, matched
+    to the digit). RED on mutant, GREEN on restore. LESSON: a passing recovery test proves nothing if
+    its tolerance exceeds the effect it is meant to detect — pick fixtures where the bug is LOUD.
+
+DECISIONS (persona B):
+  - a NEGATIVE moment estimate is clamped to 0 = "no variance detectable at this level" — a standard,
+    documented property of ANOVA variance components when a true component is ~0. NOTE this is a
+    DIFFERENT clamp from jt_null_moments' (that one fixes float cancellation error); both documented
+    so the distinction is not lost.
+  - a cell spanning two rounds RAISES (the design must be NESTED = one-cell-one-round; otherwise
+    cross-round drift is silently attributed to between-cell variance).
+  - NO sufficiency threshold invented (consistent with 4.2's ratio and 4.3's std_diff): `min_cells` has
+    no default and `sufficient` is None without it. Instead report `se_of_mean =
+    sqrt(between_cell_var / n_cells)` — the precision of THAT timepoint's mean, which is what "are
+    there enough cells?" actually asks, answered without a fabricated cutoff.
+
+**PHASE 4 STATUS: 4.2, 4.3, 4.4, 4.5, 4.6 DONE + 4.1 step 1. Remaining: 4.1 step 2 (ask_panel GUI:
+storage_days variable + CorrResult.n_dropped in the status line) — batch with the Phase-3 GUI work.**

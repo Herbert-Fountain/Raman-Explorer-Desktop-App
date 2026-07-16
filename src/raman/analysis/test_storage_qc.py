@@ -363,3 +363,120 @@ def test_jt_trend_test_reports_the_right_error_when_only_one_timepoint_survives_
                      ("r3", "2026-01-21", range(20, 30)))
     with pytest.raises(ValueError, match="at least 2 dated timepoints"):
         sq.jt_trend_test(spectra, round_id, sess, n_perm=10, seed=0)
+
+
+# ---------------------------------------------------------------------------------------------
+# Task 4.6 — variance components + per-timepoint sufficiency (stat-7)
+# ---------------------------------------------------------------------------------------------
+
+def _nested_design(n_tp, n_cells, n_pts, var_tp, var_cell, var_err, seed=0, n_wn=1):
+    """Points nested in cells nested in timepoints, with KNOWN variance components."""
+    rng = np.random.default_rng(seed)
+    rows, cid, rid = [], [], []
+    cell = 0
+    for t in range(n_tp):
+        t_eff = rng.normal(0.0, np.sqrt(var_tp), size=n_wn)
+        for _ in range(n_cells):
+            c_eff = rng.normal(0.0, np.sqrt(var_cell), size=n_wn)
+            for _ in range(n_pts):
+                rows.append(t_eff + c_eff + rng.normal(0.0, np.sqrt(var_err), size=n_wn))
+                cid.append(cell)
+                rid.append(f"r{t + 1}")
+            cell += 1
+    return np.array(rows), np.array(cid), np.array(rid, dtype=object)
+
+
+def test_variance_components_recovers_known_within_between_and_timepoint_variance():
+    # A QC diagnostic must not mistake noise for signal. The naive read — "variance of the cell means"
+    # — is biased UPWARD by within-cell noise (it estimates var_cell + var_err/n_pts), which would
+    # understate how large a storage effect is relative to cell-to-cell spread.
+    spectra, cid, rid = _nested_design(n_tp=60, n_cells=12, n_pts=5,
+                                       var_tp=4.0, var_cell=1.0, var_err=0.25, seed=1)
+    vc = sq.variance_components(spectra, cid, rid)
+    assert vc["within_cell"][0] == pytest.approx(0.25, rel=0.10)
+    assert vc["between_cell"][0] == pytest.approx(1.0, rel=0.15)
+    assert vc["between_timepoint"][0] == pytest.approx(4.0, rel=0.35)   # only 59 df on this term
+
+
+def test_variance_components_general_estimator_reduces_to_the_textbook_balanced_formula():
+    # The unbalanced (Searle) coefficients must collapse EXACTLY to the balanced result:
+    #   var_err = MS_E,  var_cell = (MS_C - MS_E)/n,  var_tp = (MS_T - MS_C)/(b*n).
+    # An algebraic identity, so this is exact rather than a tolerance — the same style of guard as the
+    # JT tie-correction collapsing to its no-tie form.
+    n_tp, n_cells, n_pts = 5, 4, 3
+    spectra, cid, rid = _nested_design(n_tp, n_cells, n_pts, 3.0, 2.0, 0.5, seed=2)
+    vc = sq.variance_components(spectra, cid, rid)
+
+    y = spectra[:, 0]
+    cell_mean = {c: y[cid == c].mean() for c in np.unique(cid)}
+    tp_mean = {r: y[rid == r].mean() for r in np.unique(rid)}
+    grand = y.mean()
+    ss_e = sum((y[cid == c] - cell_mean[c]).sum() * 0 + ((y[cid == c] - cell_mean[c]) ** 2).sum()
+               for c in np.unique(cid))
+    ss_c = sum(n_pts * (cell_mean[c] - tp_mean[rid[cid == c][0]]) ** 2 for c in np.unique(cid))
+    ss_t = sum(n_cells * n_pts * (tp_mean[r] - grand) ** 2 for r in np.unique(rid))
+    ms_e = ss_e / (n_tp * n_cells * (n_pts - 1))
+    ms_c = ss_c / (n_tp * (n_cells - 1))
+    ms_t = ss_t / (n_tp - 1)
+
+    assert vc["within_cell"][0] == pytest.approx(ms_e)
+    assert vc["between_cell"][0] == pytest.approx((ms_c - ms_e) / n_pts)
+    assert vc["between_timepoint"][0] == pytest.approx((ms_t - ms_c) / (n_cells * n_pts))
+
+
+def test_variance_components_refuses_a_cell_that_spans_two_timepoints():
+    # The design is NESTED: a cell belongs to exactly one round (one-cell-one-round). A cell measured
+    # in two rounds is not a nesting the decomposition can describe, and would silently attribute
+    # cross-round drift to between-cell variance.
+    spectra = np.zeros((4, 1))
+    cid = np.array([1, 1, 2, 2])
+    rid = np.array(["r1", "r2", "r2", "r2"], dtype=object)      # cell 1 spans r1 AND r2
+    with pytest.raises(ValueError, match="nested|more than one|two"):
+        sq.variance_components(spectra, cid, rid)
+
+
+def test_variance_components_clamps_a_negative_moment_estimate_to_zero():
+    # ANOVA method-of-moments estimates can go negative when a level's true variance is ~0 (MS_C dips
+    # below MS_E by chance). A negative variance is not interpretable; report 0 = "no variance
+    # detectable at this level". Distinct from the JT clamp, which fixed float error, not estimation.
+    spectra, cid, rid = _nested_design(n_tp=3, n_cells=3, n_pts=4,
+                                       var_tp=0.0, var_cell=0.0, var_err=1.0, seed=7)
+    vc = sq.variance_components(spectra, cid, rid)
+    assert vc["between_cell"][0] >= 0.0
+    assert vc["between_timepoint"][0] >= 0.0
+    assert vc["within_cell"][0] > 0.0                            # the only real component
+
+
+def test_timepoint_sufficiency_reports_n_and_the_precision_of_each_timepoint_mean():
+    # "Enough cells?" is answerable without inventing a threshold: report each timepoint's cell count
+    # and the resulting standard error of its mean, se = sqrt(between_cell_var / n_cells). The caller
+    # supplies min_cells if they want a flag; there is no default, because that IS a domain value.
+    spectra, cid, rid = _nested_design(n_tp=3, n_cells=16, n_pts=4,
+                                       var_tp=1.0, var_cell=4.0, var_err=0.5, seed=3)
+    suf = sq.timepoint_sufficiency(spectra, cid, rid)
+    assert set(suf) == {"r1", "r2", "r3"}
+    assert suf["r1"]["n_cells"] == 16
+    assert suf["r1"]["se_of_mean"][0] == pytest.approx(np.sqrt(4.0 / 16), rel=0.35)
+    assert suf["r1"]["sufficient"] is None                       # no min_cells → no verdict invented
+
+
+def test_timepoint_sufficiency_flags_only_when_the_caller_supplies_min_cells():
+    spectra, cid, rid = _nested_design(n_tp=2, n_cells=6, n_pts=2, var_tp=1.0, var_cell=1.0,
+                                       var_err=0.5, seed=4)
+    suf = sq.timepoint_sufficiency(spectra, cid, rid, min_cells=10)
+    assert suf["r1"]["sufficient"] is False                      # 6 < 10
+    assert sq.timepoint_sufficiency(spectra, cid, rid, min_cells=5)["r1"]["sufficient"] is True
+
+
+def test_variance_components_between_cell_is_not_inflated_by_within_cell_noise():
+    # Sharpened guard. The recovery test above uses quiet points (var_err=0.25, 5 per cell), where the
+    # naive estimator's bias is only var_err/n_pts = 0.05 on a true 1.0 — inside its tolerance, so it
+    # does NOT discriminate. Here the points are NOISY and sparse (var_err=4.0, 2 per cell), so the
+    # naive "variance of the cell means" reads ~1.0 + 4.0/2 = 3.0 against a true 1.0: a 3x overstatement
+    # of cell-to-cell spread, which would make a real storage effect look negligible beside it.
+    spectra, cid, rid = _nested_design(n_tp=80, n_cells=15, n_pts=2,
+                                       var_tp=1.0, var_cell=1.0, var_err=4.0, seed=11)
+    vc = sq.variance_components(spectra, cid, rid)
+    assert vc["between_cell"][0] == pytest.approx(1.0, rel=0.25)   # the naive ~3.0 fails this
+    assert vc["between_cell"][0] < 2.0                             # nowhere near the biased value
+    assert vc["within_cell"][0] == pytest.approx(4.0, rel=0.10)

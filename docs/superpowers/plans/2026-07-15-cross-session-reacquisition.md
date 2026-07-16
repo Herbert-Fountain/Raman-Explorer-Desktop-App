@@ -530,7 +530,7 @@ permutation; day-0 FL gates are not applied to later-round cells.
 - **Files:** the FL-gate application path (grep `gate_group`).
 - **Qt-free helper:** `fl_gate_applies(cell_round, fl_round)` — TDD. Applying a day-0 gate to a later-round cell is refused/warned. **Commit:** `feat(analysis): scope day-0 FL gates to the FL-imaged round (stat-5)`.
 
-### Task 4.6: Variance components + per-timepoint sufficiency (spec stat-7)
+### Task 4.6: Variance components + per-timepoint sufficiency (spec stat-7) — ✅ DONE
 
 - **Files:** `storage_qc.py`.
 - **TDD:** `variance_components(spectra, cell_id, round_id) -> {within_cell, between_cell, between_timepoint}` + a per-timepoint-n sufficiency flag, on a synthetic nested design. **Commit:** `feat(analysis): variance components + sufficiency (stat-7)`.

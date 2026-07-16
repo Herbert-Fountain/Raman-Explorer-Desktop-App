@@ -344,6 +344,122 @@ def balance_report(features_by_round):
     return out
 
 
+def _nested_layout(cell_id, round_id):
+    """Validate + index the nested design. Returns ``(cell_idx, tp_idx, cell_of_tp)``: each row's cell
+    index, each row's timepoint index, and each cell's timepoint index.
+
+    A cell spanning two rounds RAISES: the design is nested (one-cell-one-round), and a cell measured
+    in two rounds is not a nesting this decomposition can describe — it would silently attribute
+    cross-round drift to between-cell variance."""
+    cell_id = np.asarray(cell_id).reshape(-1)
+    round_id = np.asarray(round_id, dtype=object).reshape(-1)
+    cells, cell_idx = np.unique(cell_id, return_inverse=True)
+    tps, tp_idx = np.unique(round_id.astype(str), return_inverse=True)
+    cell_of_tp = np.full(cells.size, -1, dtype=int)
+    for row in range(cell_idx.size):
+        c, t = int(cell_idx[row]), int(tp_idx[row])
+        if cell_of_tp[c] == -1:
+            cell_of_tp[c] = t
+        elif cell_of_tp[c] != t:
+            raise ValueError(
+                f"cell {cells[c]!r} appears in more than one round ({tps[cell_of_tp[c]]!r} and "
+                f"{tps[t]!r}) — the variance decomposition requires a NESTED design "
+                f"(one cell, one round)")
+    return cell_idx, tp_idx, cell_of_tp, cells, tps
+
+
+def variance_components(spectra, cell_id, round_id):
+    """Nested variance decomposition (stat-7), per wavenumber — a QC diagnostic, not a test.
+
+    Points nested in cells nested in timepoints: ``y = mu + T_t + C_tc + e_tcp``. ``spectra``
+    ``(n_points, n_wn)`` PER-POINT spectra (several rows per cell), ``cell_id`` / ``round_id``
+    ``(n_points,)``. Returns ``{"within_cell", "between_cell", "between_timepoint"}``, each
+    ``(n_wn,)``, plus ``n_points`` / ``n_cells`` / ``n_timepoints``.
+
+    Read it as: is the spread ACROSS timepoints large next to the spread across cells and within a
+    cell? If between_timepoint is small relative to between_cell, this sample's storage signal is
+    buried in ordinary cell-to-cell heterogeneity.
+
+    ESTIMATOR — ANOVA method of moments, with Searle's coefficients for an UNBALANCED design. The
+    naive read ("the variance of the cell means") is biased UPWARD: it estimates
+    ``var_cell + var_err/n_points``, letting within-cell noise leak up a level and understating how
+    large a storage effect is relative to cell-to-cell spread. Each level therefore has its expected
+    contamination from the level below subtracted. On a balanced design these coefficients collapse
+    EXACTLY to the textbook ``var_cell = (MS_C − MS_E)/n``, ``var_tp = (MS_T − MS_C)/(b·n)`` (guarded
+    by a test).
+
+    A NEGATIVE moment estimate is clamped to 0 and means "no variance detectable at this level" — a
+    known, standard property of ANOVA-based variance components when a true component is near zero,
+    NOT a float-error artifact (contrast :func:`jt_null_moments`, whose clamp fixes cancellation
+    error). Assumes each cell's points are exchangeable within it."""
+    spectra = _as_2d(spectra)
+    cell_idx, tp_idx, cell_of_tp, cells, tps = _nested_layout(cell_id, round_id)
+    if spectra.shape[0] != cell_idx.size:
+        raise ValueError("spectra must have one row per point, aligned with cell_id/round_id")
+    n_cells, n_tp, n_wn = cells.size, tps.size, spectra.shape[1]
+    if n_cells <= n_tp or n_tp < 2:
+        raise ValueError(f"need >= 2 timepoints and more cells than timepoints "
+                         f"(got {n_tp} timepoints, {n_cells} cells)")
+    n_total = spectra.shape[0]
+
+    n_per_cell = np.bincount(cell_idx, minlength=n_cells).astype(float)      # n_ij
+    n_per_tp = np.bincount(tp_idx, minlength=n_tp).astype(float)            # N_i
+    cell_sum = np.zeros((n_cells, n_wn))
+    np.add.at(cell_sum, cell_idx, spectra)
+    cell_mean = cell_sum / n_per_cell[:, None]
+    tp_sum = np.zeros((n_tp, n_wn))
+    np.add.at(tp_sum, tp_idx, spectra)
+    tp_mean = tp_sum / n_per_tp[:, None]
+    grand = spectra.sum(0) / float(n_total)
+
+    ss_e = ((spectra - cell_mean[cell_idx]) ** 2).sum(0)                     # within cells
+    ss_c = (n_per_cell[:, None] * (cell_mean - tp_mean[cell_of_tp]) ** 2).sum(0)
+    ss_t = (n_per_tp[:, None] * (tp_mean - grand) ** 2).sum(0)
+    df_e, df_c, df_t = n_total - n_cells, n_cells - n_tp, n_tp - 1
+    ms_e = ss_e / df_e if df_e > 0 else np.zeros(n_wn)
+    ms_c = ss_c / df_c
+    ms_t = ss_t / df_t
+
+    # Searle's coefficients (E[MS_C] = s2_e + k1*s2_C ; E[MS_T] = s2_e + k2*s2_C + k3*s2_T).
+    sum_nsq_per_tp = np.bincount(cell_of_tp, weights=n_per_cell ** 2, minlength=n_tp)
+    k1 = (n_total - float((sum_nsq_per_tp / n_per_tp).sum())) / df_c
+    k2 = (float((sum_nsq_per_tp / n_per_tp).sum())
+          - float((n_per_cell ** 2).sum()) / n_total) / df_t
+    k3 = (n_total - float((n_per_tp ** 2).sum()) / n_total) / df_t
+
+    var_e = ms_e
+    var_c = (ms_c - ms_e) / k1 if k1 > 0 else np.zeros(n_wn)
+    var_t = (ms_t - ms_e - k2 * var_c) / k3 if k3 > 0 else np.zeros(n_wn)
+    return {"within_cell": np.maximum(var_e, 0.0),
+            "between_cell": np.maximum(var_c, 0.0),
+            "between_timepoint": np.maximum(var_t, 0.0),
+            "n_points": int(n_total), "n_cells": int(n_cells), "n_timepoints": int(n_tp)}
+
+
+def timepoint_sufficiency(spectra, cell_id, round_id, min_cells=None):
+    """Per-timepoint cells-per-timepoint sufficiency (stat-7).
+
+    Returns ``{round_id: {"n_cells", "se_of_mean" (n_wn,), "sufficient"}}``. ``se_of_mean =
+    sqrt(between_cell_variance / n_cells)`` — how precisely THAT timepoint's mean is pinned, which is
+    the question "are there enough cells?" actually asks, answered without inventing a cutoff.
+
+    ``sufficient`` is ``None`` unless the caller passes ``min_cells``: a sufficiency THRESHOLD is a
+    scientific call for the experimenter, not a value to bake in (same stance as
+    :func:`balance_report`'s std_diff and :func:`background_vs_cell_drift`'s ratio)."""
+    vc = variance_components(spectra, cell_id, round_id)
+    _, tp_idx, cell_of_tp, _, tps = _nested_layout(cell_id, round_id)
+    cells_per_tp = np.bincount(cell_of_tp, minlength=tps.size)
+    out = {}
+    for t, name in enumerate(tps):
+        n_c = int(cells_per_tp[t])
+        out[str(name)] = {
+            "n_cells": n_c,
+            "se_of_mean": np.sqrt(vc["between_cell"] / n_c) if n_c > 0 else None,
+            "sufficient": None if min_cells is None else bool(n_c >= int(min_cells)),
+        }
+    return out
+
+
 def background_vs_cell_drift(round_backgrounds, cell_means_by_round):
     """Compare the cross-visit drift of the BACKGROUND to that of the per-round CELL means — a
     diagnostic for whether an apparent storage-time change is real or an instrument/substrate drift.
