@@ -71,7 +71,7 @@ legacy sessions still load.
 
 **Files:** Create `src/raman/core/acquisition_session.py` (+ test).
 
-- [ ] **Step 1: Failing test**
+- [x] **Step 1: Failing test**
 
 ```python
 # test_acquisition_session.py
@@ -104,9 +104,9 @@ def test_round_of_cell_refuses_a_cell_claimed_by_two_rounds():
         round_of_cell([a, b])
 ```
 
-- [ ] **Step 2:** Run → FAIL (`ModuleNotFoundError`).
+- [x] **Step 2:** Run → FAIL (`ModuleNotFoundError`).
   `PYTHONPATH=src python -m pytest src/raman/core/test_acquisition_session.py -v`
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```python
 # acquisition_session.py
@@ -159,7 +159,7 @@ def storage_days(sessions):
     return {sid: (d - d0).days for sid, d in dates.items()}
 ```
 
-- [ ] **Step 4:** Run → PASS. **Step 5:** Commit `feat(session): AcquisitionSession + round_of_cell + storage_days`.
+- [x] **Step 4:** Run → PASS. **Step 5:** Commit `feat(session): AcquisitionSession + round_of_cell + storage_days`.
 
 ### Task 1.2: `round_id` obs column at the ingest choke-point (spec crit-1, P0)
 
