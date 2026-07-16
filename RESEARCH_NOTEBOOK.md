@@ -13,6 +13,38 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Exported GIF now rescales its axes per frame (matches the live view)
+
+**Motivation.** Herb noticed the on-screen t-SNE animation rescales its axes each frame while the
+exported GIF kept a fixed frame — a live/GIF discrepancy.
+
+**Root cause.** The live pyqtgraph scatter auto-ranges on every `setData`, so its axes re-fit each
+frame's extent. `sweep_gif.render_frames`, by contrast, computed one **global** min/max over *all*
+frames (`_axis_limits(frames)`) and fixed `set_xlim/set_ylim` for every frame — it was deliberately
+built with fixed axes.
+
+**Methodological decision (asked, not assumed).** Fixed-vs-per-frame axes is a genuine presentation
+fork: a stable global frame makes motion read as honest morphing, whereas per-frame rescaling makes
+every frame fill the canvas but the cloud's apparent size "breathes" (t-SNE's absolute scale is
+arbitrary, so that size change is not meaningful). I put the trade-off to Herb and he chose **per-frame
+rescaling to match the live view**. This is a display choice only — it changes neither the embedding
+coordinates nor any quantitative output.
+
+**What changed.** `render_frames` now computes `_axis_limits(frames[k])` inside the per-frame loop
+(each frame re-fits its own extent, 6 % padding as before) instead of once globally; docstrings
+updated from "FIXED axes" to per-frame. A caveat surfaced while fixing two collateral tests and is
+worth recording: **under per-frame auto-ranging, frames that differ only by a translation or uniform
+scale normalize to identical pixels** — so degenerate all-coincident test frames (which previously
+looked different only because the global frame placed them in different corners) now collapse. Both
+affected tests were switched to independent random point *shapes*, which is what actually differs
+across an independent-inits sweep.
+
+**Verification.** New `test_render_frames_axes_rescale_per_frame`: frame 0 rendered alone is pixel-
+identical to frame 0 followed by a 100×-larger frame — impossible under global axes (confirmed RED
+before the fix, GREEN after). Full `sweep_gif`, perplexity-panel, and codebase-metrics suites green.
+
+---
+
 ## 2026-07-15 — Fix t-SNE panel horizontal-scroll overflow on HiDPI (side colorbar too wide for the pane)
 
 **Motivation.** After opening a session, the live t-SNE figure grew wider than the Results pane and

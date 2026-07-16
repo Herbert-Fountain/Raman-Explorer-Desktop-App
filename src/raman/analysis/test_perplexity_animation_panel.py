@@ -480,9 +480,10 @@ def test_gif_viewer_no_size_shift_across_loop(_app):
         get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
         cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
         get_gif_store=lambda: ZipGifStore())
-    fr = np.zeros((4, 5, 2))                                  # 4 DISTINCT same-size frames
-    for i in range(4):
-        fr[i] = float(i)
+    # 4 frames with DISTINCT point SHAPES: the axes auto-fit each frame, so frames that differ only
+    # by translation/scale would render identically and Pillow would collapse them — independent
+    # random clouds render as 4 distinct (but same-pixel-size) frames, which is what the loop test needs.
+    fr = np.random.default_rng(2).normal(0, 1, (4, 5, 2))
     data = sg.render_gif_bytes(fr, np.tile([1.0, 0, 0, 1], (5, 1)), dpi=40, fps=20,
                                perplexities=[2, 3, 4, 5])
     dlg, mv = panel._build_gif_movie_dialog(data, "t")
