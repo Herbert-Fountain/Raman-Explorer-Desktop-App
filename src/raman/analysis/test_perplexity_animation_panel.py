@@ -605,3 +605,24 @@ def test_sessions_dir_hint_prefers_loaded_session_folder(_app, tmp_path):
     store = ZipGifStore(source_zip=str(sess / "S1.zip"))     # file need not exist; the dir does
     panel = _mk_panel(store)
     assert os.path.normpath(panel._sessions_dir_hint()) == os.path.normpath(str(sess))
+
+
+def test_status_long_path_does_not_widen_panel(_app):
+    """Regression: exporting sets the status line to a full file path. It must WRAP inside the panel
+    and never widen it into a horizontal scroll bar (the Export button brought the scroll bar back).
+    The panel is placed in a widgetResizable scroll area at the ~615 px pane width the real HiDPI
+    Results pane has, and given a no-space path — the worst case, an unbreakable token word-wrap alone
+    can't split — so the guard exercises the Ignored size-policy half of the fix. (Without the fix the
+    panel's minimum jumps to ~940 px and this scroll bar appears — verified out of band.)"""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QScrollArea
+    from raman.session.gif_store import ZipGifStore
+    panel = _mk_panel(ZipGifStore())
+    sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(panel.root)
+    sa.setAttribute(Qt.WA_DontShowOnScreen, True); sa.resize(615, 700); sa.show()
+    panel._status.setText("Exported GIF (14683 KB): /home/user/code/RamanExplorer/data/targeting/"
+                          "sessions/tsne_area_top-bottom-25pct_p2-10_10fps.gif")
+    panel._status.updateGeometry(); panel.root.updateGeometry()
+    for _ in range(6):
+        _app.processEvents()
+    assert sa.horizontalScrollBar().maximum() == 0    # the long path wrapped; the panel did not widen

@@ -347,7 +347,7 @@ class PerplexityAnimationPanel:
         return form
 
     def _build_buttons(self):
-        from qtpy.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+        from qtpy.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSizePolicy
         box = QWidget(); lay = QVBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         self._btn_gen = QPushButton("Generate")
@@ -361,6 +361,12 @@ class PerplexityAnimationPanel:
         row.addWidget(self._btn_gen); row.addWidget(self._btn_play)
         row.addWidget(self._btn_export); row.addWidget(self._btn_save_sess); row.addStretch(1)
         self._status = QLabel(""); self._status.setStyleSheet("color: gray;")
+        # A status line can hold a full file path. Wrap it AND let the layout ignore its width, so no
+        # message (a long export path, spaces or not) can ever widen the panel / bring back the
+        # horizontal scroll bar — it wraps within the panel instead. Ignored is what makes it robust
+        # for no-space paths, where word-wrap alone can't break the single long token.
+        self._status.setWordWrap(True)
+        self._status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lay.addLayout(row); lay.addWidget(self._status)
         return box
 

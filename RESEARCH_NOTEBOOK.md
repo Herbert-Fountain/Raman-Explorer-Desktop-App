@@ -13,6 +13,34 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-16 — Fix: long export-path status line widened the animation panel (scroll bar returned)
+
+**Motivation.** Clicking a saved animation's **Export** button brought back the horizontal scroll bar
+Herb had just had removed — the panel grew wider after export. No quantitative impact; a layout bug.
+
+**Root cause.** On export the panel writes a status message containing the **full absolute file path**
+(e.g. `Exported GIF (14683 KB): C:/…/sessions/tsne_area_top-bottom-25pct_p2-10_10fps.gif`). The status
+`QLabel` had no word-wrap and a default size policy, so its `minimumSizeHint` width became the whole
+path (~940 px measured) and drove the panel's minimum past the ~615 px Results pane → horizontal
+scroll. Reproduced headlessly: a status label in a 615 px `widgetResizable` scroll area gave
+`hbar_max=326` with a long path, `0` once fixed. A subtlety worth recording: **word-wrap alone is not
+enough** — this user's project path contains spaces so it happened to wrap, but a no-space path (a
+typical Linux path, or a spaceless Windows path) is a single unbreakable token that word-wrap can't
+split and would still overflow.
+
+**Fix.** The `_status` label is now built with `setWordWrap(True)` **and**
+`setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)`. Ignored is the load-bearing half: the
+layout disregards the label's preferred width, so any message — path with spaces or not — wraps within
+the panel and can never widen it. One place, covering every status message (export, save-to-session,
+errors, busy text).
+
+**Verification.** New `test_status_long_path_does_not_widen_panel` puts the real panel in a 615 px
+scroll area, sets a no-space long path, and asserts no horizontal scroll bar; a mutation check
+(stripping the wrap + size policy) reproduced the overflow (`hbar_max` 0 → 326, panel min 498 → 939),
+confirming the guard bites. Panel/clustering/metrics suites green.
+
+---
+
 ## 2026-07-15 — Both live view and GIF now use one FIXED whole-sweep frame (reversed the per-frame decision)
 
 **Motivation.** Having seen both behaviours side by side, Herb reversed the earlier call: instead of
