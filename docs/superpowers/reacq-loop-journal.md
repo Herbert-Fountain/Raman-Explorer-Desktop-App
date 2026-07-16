@@ -24,4 +24,8 @@ Confirmed repo state before starting:
 `ModuleNotFoundError` first, then 3/3 pass. Guards (no_bare_prints, no_dangling_globals,
 self_attrs_exist, codebase_metrics) + full `raman/core` suite = 230 passed. `one-cell-one-round`
 enforced in `round_of_cell`; `coverslip_region` (not `region`) to avoid the point_provenance
-collision. Commit: <pending>.
+collision. Commit: `0b08cbd`.
+
+**Next unchecked task:** Task 1.2 — `round_id` obs column at the ingest choke-point
+(`analysis_ingest.build_art_from_merged`). Reuse the module's existing `_StubPre` identity stub;
+expect the RED to be a `TypeError` (unexpected kwarg), NOT an import error.
