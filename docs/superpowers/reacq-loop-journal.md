@@ -154,7 +154,7 @@ both returns, committed labels-hash raise, worker-thread snapshot, str(np.array)
   categories in root.attrs), mirroring the existing gate_group pattern (zarr v3 has no stable
   unicode-array spec). RED→GREEN confirmed (round_id came back None → then survives). Also folded
   round_id into the shared `_full_dataset` fixture + `_assert_equal` so every round-trip test covers
-  it. zarr suite 12/12; guards + session + analysis = 439 passed. Commit: <pending>.
+  it. zarr suite 12/12; guards + session + analysis = 439 passed. Commit: `dc46fe8`.
 
 **Non-bug observations noted for later (no action now):**
 - `explore_window.get_acquisition_sessions()` returns raw jsonable DICTS. **Task 4.1 MUST convert them
