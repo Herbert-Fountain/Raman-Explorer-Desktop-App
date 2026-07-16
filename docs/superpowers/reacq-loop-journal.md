@@ -187,7 +187,7 @@ fitted 2×2 linear part `L` (`stage ≈ L @ pixel + t`). RED→GREEN confirmed (
 (`[[1,0.1],[0,1]]`) → gain 3.162µm, L recovered exactly; a clean similarity → gain ~1e-14. Note: a
 general affine subsumes mirror flips, so a similarity that merely needs a flip reports ~0 gain (not a
 false shear) — the `gain>0` signal is specifically shear/anisotropic-scale, which is what Task 2.3 will
-carry as an inherited invariant. Commit: <pending>.
+carry as an inherited invariant. Commit: `1c932fd`.
 
 **Next: Task 2.3 — lock-and-verify scale + refit θ+t with the inherited linear part
 (`verify_inherited_scale`, `fit_rotation_translation_given_linear`).**
