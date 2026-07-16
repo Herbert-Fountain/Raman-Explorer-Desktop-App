@@ -55,6 +55,28 @@ Decisions (persona A senior-dev + B data-scientist agreed):
   docstrings (module header, `as_art`, test header), and a stale `explore_window.py:2101` comment.
 Commit: `fa1da22`.
 
-**Next unchecked task:** Task 1.4 — multi-session merge: `MergedResult` gains `round_id` +
-`with_round`; `merge_band_results(seed=...)` refuses a CROSS-round `(kind,cell_id)` re-claim while
-within-round duplicates stay first-wins. In `src/raman/session/pointlist_results.py`.
+**[TASK 1.4] refuse a cross-round cell re-claim; carry round_id (crit-2)** — `MergedResult` gains a
+scalar `round_id` + per-cell `cell_round` map + `with_round(rid)`; `merge_band_results` raises when a
+newly-read CELL is already claimed by the seed's round(s), placed BEFORE the seed-cell merge (that's
+the exact silent-pooling path being closed); npz round-trips both fields. RED→GREEN confirmed: saw
+`AttributeError: no attribute 'with_round'` first, then 4 new + 32/32 pointlist pass; guards +
+`raman/session` + `raman/analysis` = 431 passed.
+MUTATION CHECK: neutered the raise (`if False and ...`) → reclaim test flipped to "DID NOT RAISE"
+(FAIL), restored → GREEN. Proves the raise is load-bearing (the initial RED was only the missing
+`with_round`).
+
+Decisions (persona A + B agreed):
+- **Cell-only raise** (not blanks). Blanks/backgrounds legitimately recur every round (per-round
+  background is the whole Phase-4 design), so refusing on blank re-claim would break that. The plan's
+  `seen` is built from `seed.cell_ids` (cells) → cell-only is faithful. Rationale: rigor — don't
+  conflate the per-round background points with frozen cells.
+- **Per-cell `cell_round` map** (not just the scalar the plan's illustration used). A unioned seed
+  spans multiple rounds (Task 3.3 commits union); a scalar can't express that. `with_round` uses
+  `setdefault` so earlier cells keep their own round. More robust; directly sets up 3.3. Backward-
+  compatible: a seed with `round_id=None` (all existing callers) carries no rounds → first-wins
+  unchanged; defensive scalar-only fallback retained.
+Commit: <pending>.
+
+**Next unchecked task:** Task 1.6 — one canonical `labels_sha256()` extracted in `session_io.py`;
+persist `AcquisitionSession`s + per-round backgrounds + `CalibrationRecord`s; stamp top-level
+`manifest["labels_sha256"]`. (Task 1.5 is folded into 1.1 — no work.)

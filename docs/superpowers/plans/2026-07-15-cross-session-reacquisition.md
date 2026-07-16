@@ -242,7 +242,7 @@ def test_round_id_survives_roundtrip_and_validates():
 > re-claim (a `cell_id` already in `seed` under a different round) must RAISE. So the collision check
 > lives on the **seed** path.
 
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```python
 def _round_result(cell_id, round_id, reader_out):
@@ -270,9 +270,9 @@ def test_merge_keeps_distinct_cells_across_rounds():
     assert set(merged.cell_ids) == {5, 6}
 ```
 
-- [ ] **Step 2:** Run → FAIL (no `round_id`/`with_round`, no cross-round raise). Write `_reader_for`/`_reader_two_bands_cell5` stubs returning the reader's `(names_spec, wn)` shape.
-- [ ] **Step 3:** (a) add a `round_id: str | None` field to `MergedResult` + a `with_round(rid)` helper + a per-cell `round_id` persisted in `to/from_merged_npz`; (b) in `merge_band_results`, when `seed` is present, seed `seen = {cid: seed.round_id for cid in seed.cell_ids}`; when a newly-read `cell_id` is already in `seen` under a different round, `raise ValueError(f"cell {cid} measured in more than one round ({seen[cid]} and this round)")`; keep the existing within-call first-wins dedup untouched.
-- [ ] **Step 4:** Run → PASS (all four). **Step 5:** Full `pointlist_results` + `analysis_ingest` suites pass. **Step 6:** Commit `fix(merge): refuse cross-round cell re-claim; carry round_id (crit-2)`.
+- [x] **Step 2:** Run → FAIL (no `round_id`/`with_round`, no cross-round raise). Write `_reader_for`/`_reader_two_bands_cell5` stubs returning the reader's `(names_spec, wn)` shape.
+- [x] **Step 3:** (a) add a `round_id: str | None` field to `MergedResult` + a `with_round(rid)` helper + a per-cell `round_id` persisted in `to/from_merged_npz`; (b) in `merge_band_results`, when `seed` is present, seed `seen = {cid: seed.round_id for cid in seed.cell_ids}`; when a newly-read `cell_id` is already in `seen` under a different round, `raise ValueError(f"cell {cid} measured in more than one round ({seen[cid]} and this round)")`; keep the existing within-call first-wins dedup untouched.
+- [x] **Step 4:** Run → PASS (all four). **Step 5:** Full `pointlist_results` + `analysis_ingest` suites pass. **Step 6:** Commit `fix(merge): refuse cross-round cell re-claim; carry round_id (crit-2)`.
 
 ### Task 1.5: (folded into 1.1) operator `acq_date` + `storage_days`
 
