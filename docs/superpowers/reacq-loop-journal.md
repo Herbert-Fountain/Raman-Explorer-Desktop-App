@@ -110,7 +110,7 @@ gate):
   gate correctly scopes the raise to committed wells (without it, legacy loads wrongly refuse).
 Both restored → all green. Used the SAME mismatch fixture for the committed vs legacy read_session
 tests (only the session-list presence differs) so the gate is the sole isolated variable.
-Commit: <pending>.
+Commit: `cd6b0ff`.
 
 **Phase 1 COMPLETE after this commit** (1.1–1.4, 1.6, 1.7 done; 1.5 folded into 1.1). Next: Task 1.8
 — wire `round_of_cell` (and `committed`) into the REAL ingest call at `explore_window.py:1584` so the
