@@ -178,6 +178,226 @@ readable, definition-matching implementation, and the finding recorded for any f
 
 ---
 
+## 2026-07-16 — Re-acquisition Phase 3: the reopen/commit workflow engine (data-integrity decisions)
+
+**Motivation.** Phase 1 gave every cell a round tag and Phase 2 gave a re-mounted slide a verified
+re-registration. Phase 3 answers the operational question those raise: when we re-open a well weeks
+later to measure new cells on the same glued coverslip, what is the app allowed to do *before* the
+operator has proven the slide is where it was? Every hazard here is a silent-corruption hazard — none
+produces an error, each produces plausible-looking wrong data.
+
+**Scope — read this before citing Phase 3 in a methods section.** Only the Qt-free *decision logic* is
+built. The buttons are not. Concretely: the guards on the reopen / export / segment paths are live and
+protecting sessions today, but the draft→commit round workflow **is not reachable from the app** and
+must not be described as available. Verified by booting the real app headlessly against
+`Save_Session_21`: all four modes render and the Targeting Setup panel has no acquisition-round
+controls; `_on_new_acquisition_round`, `_commit_draft_round` and `_discard_draft_round` exist and have
+no callers.
+
+**Methodological decisions.**
+
+*1. Re-opening a committed well invalidates the day-0 calibration rather than restoring it (P1-1, the
+spec's "#1 hazard").* The previous restore path repopulated day-0 landmark stage µm, refit, published
+`um_per_px`, and enabled export — so on a re-mounted slide the app looked fully green while holding the
+*previous mount's* pixel→stage transform. The laser would then visit coordinates wrong by the
+re-seating error while every downstream label, gate and round tag claimed otherwise. The safe state now
+costs zero clicks, and re-registration is the deliberate act.
+
+*2. Segmentation is hard-locked — refused, not confirm-gated — once a well has committed rounds.* Cell
+ids *are* cellpose label ids, so re-segmenting renumbers every cell and each prior round's committed
+Raman silently re-attaches to a different cell, across the whole well, unrecoverably and with no record
+that it happened. Two structural backstops enforce the same invariant beneath the UI: `read_session`
+raises when a committed well's `labels_sha256` no longer matches, while a legacy well with the same
+mismatch still loads.
+
+*3. Commit unions the draft into the loaded result; it never overwrites (P0-2).* `band_results.npz` is
+re-serialized on every save rather than copy-forwarded, and the incremental verify only checks CRC,
+entry set and manifest parse. A naive draft-only commit therefore writes cleanly, verifies cleanly, and
+**permanently drops the prior round** — destroying the earlier timepoint, the one measurement in this
+experiment that can never be re-made. The union is what makes a storage-time comparison possible at all.
+
+*4. Discard reverts the in-memory union; it does not merely skip saving.* "Discard = don't save" holds
+only until the operator's next ordinary Save. Because the acquisition path merges bands into the live
+`band_results` incrementally, an abandoned round sits in the in-memory union, and a later plain Save
+would persist discarded data as a committed round with no draft record to mark it.
+
+*5. The durable definition is measured == has point spectra; targeted is not measured (P2-1).* The
+`measured_cell_ids` union is the auto-exclude pool, so any cell in it is frozen out of every future
+round. Persisting a merely *targeted* set as measured would burn cells permanently while holding zero
+spectra for them — silently shrinking an already-scarce single-coverslip sample and biasing which cells
+later timepoints can draw from. The WITec files remain the source of truth for what was actually
+measured.
+
+*6. A monotonic manifest revision guards concurrent writes (crit-5),* re-read at the last moment before
+the atomic replace. A well file now lives for weeks and is opened repeatedly, so two stale copies
+overwriting each other is a realistic way to lose a round. The check is deliberately one-directional
+(only a higher on-disk revision refuses), and placing it immediately before the replace minimises the
+race rather than pretending to close it.
+
+**Honest gaps recorded rather than papered over.** The interleave/disjoint-region warning (P2-2) is
+decided but has **no data source**: `AcquisitionSession.coverslip_region` is never set or read in
+production code and `is_disjoint` has no caller, so no warning can fire today. This matters
+scientifically — a round targeted at a patch of coverslip disjoint from every prior round makes storage
+time inseparable from position, and any difference found could be the location rather than the storage.
+The predicate is correct and tested; the persistence and the overlay are not built.
+
+**Verification.** All Phase 3 work was test-first, and the two guards protecting irreplaceable data were
+additionally mutation-checked rather than trusted to a green suite. Replacing the union's `seed=loaded`
+with a draft-only merge made the union test fail with `{6} != {5, 6}` — the prior round silently
+dropped, exactly the P0-2 bug — and restoring it returned green. Neutering the revision guard likewise
+turned its test red.
+
+---
+
+## 2026-07-16 — Re-acquisition Phase 2: re-registration and re-focus metrology
+
+**Motivation.** Re-acquisition returns to the same glued coverslip weeks later. Between visits exactly
+two quantities drift — the pixel→stage transform and the focal Z. Everything in the bright-field pixel
+frame (cell identity, outlines, nucleus masks, exclusions, the images themselves) is invariant, because
+the same pre-stitched BF `.tiff` is reused every visit and is bit-identical. This is metrology, not
+bookkeeping: a wrong transform does not produce a visible error, it produces spectra confidently
+labelled with the wrong cell. And because storage time is the study's independent variable, **any
+registration error that grows across visits is collinear with the effect being measured** — a
+mis-registered day-14 round manufactures a "storage effect" out of geometry.
+
+**Scope — this is the sentence that matters for methods.** The mathematics below is implemented and
+validated, but as of this commit **none of it runs on a real acquisition**. Verified directly:
+`gate_ok`, `verify_inherited_scale` and `fit_rotation_translation_given_linear` have zero non-test
+callers; `loo_residuals_um`'s only real call site is inside `gate_ok` itself, and `affine_gain_um`'s is
+a docstring mention; nothing in `targeting/` or `app/` reaches any of them; nothing constructs a
+`CalibrationRecord` outside its own deserializer; and `AcquisitionSession` has no `stage_transform` or
+`height_map` field, so no per-round transform or surface is persisted. Only the BF-pixel-frame height
+map is live. **"Re-registration was gated on leave-one-out residuals" would therefore be a false claim
+for any data acquired at this commit.** What the code supports is: "a leave-one-out gate was implemented
+and validated; wiring is Phase 3."
+
+**Methodological decisions.**
+
+*1. Gate re-registration on leave-one-out (PRESS) residuals, not in-sample RMS.* This is the
+quantitative core. Least squares has a breakdown point of zero, and re-registration runs at N = 4–6
+landmarks — exactly the regime where one mis-click bends the fit toward itself, shrinking its own
+residual and smearing the error across the others. On the committed 5-landmark fixture carrying a
+deliberate 10 µm mis-click: in-sample **RMS = 3.814 µm, which passes the legacy ≤5 µm gate**, while
+leave-one-out gives **[4.685, 4.685, 10.0, 2.46, 2.46]** — the held-out residual recovers the true
+10 µm mis-click exactly, because that point took no part in the fit that predicts it. In-sample RMS
+reports the fit's agreement with data it has already absorbed; that is not an accuracy estimate.
+
+*2. Report similarity-vs-affine adequacy; never auto-switch to an affine.* A similarity cannot express
+stage shear or anisotropic per-axis scale. Day-0's ~90 spread landmarks average such an error out; a
+re-visit's 4–6 clustered landmarks instead absorb it into a **biased rotation** — a spatially-structured
+position error that grows with distance from the landmark cluster, which is precisely where the new
+target cells are. Measured: a `[[1, 0.1], [0, 1]]` shear stage gives an affine gain of **3.1623 µm**
+with the linear part recovered exactly, against **3.65e-14** for a clean similarity.
+
+*3. Carry the day-0 2×2 linear part as an invariant; refit only rotation and translation.* The physical
+classification drives the mathematics: stage non-orthogonality is a property of the *instrument* and
+does not change when a coverslip is re-mounted, whereas rotation and translation are properties of the
+*mount* and change every visit. Fitting them together lets the re-mount rotation silently re-absorb or
+re-introduce shear, so the geometry drifts visit to visit — and that drift is time-ordered, therefore
+collinear with storage time. The negative control was run rather than trusting a small residual: on
+sheared re-visit data the constrained fit gives **RMS = 0.0000**, recovering θ = 15.0000° and
+t = [12, −7] exactly, while a naive similarity on the same data gives **RMS = 2.99**.
+
+*4. Scale is locked-and-verified — neither blind-locked nor freely fitted.* µm/pixel is an optical
+constant of the objective and of the same bit-identical BF file; it is not a property of how the
+coverslip was re-mounted. Letting a 4–6-landmark re-visit re-estimate it hands a known constant to a
+noisy estimator, where click noise becomes a scale error growing linearly across the field. But
+blind-locking would suppress the one signal that reveals the optics changed or the landmarks are bad.
+Verification spends the residual degree of freedom on a check rather than on a parameter already known.
+
+*5. Anchor the focus height map in the BF-pixel frame, not the stage frame.* The superseded focus
+surface was parameterised in stage µm — but translation and rotation are refit every visit, so the same
+physical point has a *different* stage coordinate on day 14 than on day 0. Inheriting a stage-frame
+surface evaluates the old warp at physically wrong locations, and it fails silently by returning a
+plausible number. Reproduced end-to-end: for a target at frozen pixel (50, 50), reading the surface
+through *this* visit's transform gives the correct Z = 5.0 µm, while reading the same stage coordinates
+through the stale frame does not.
+
+*6. The Z surface is a 3-parameter plane (offset + tilt), not an RBF,* requiring ≥4 points. The
+coverslip is optically near-planar over a well, so a plane is the physically-motivated model, and with
+the sparse hand-typed landmark Z of a re-visit it is robust where an RBF would interpolate noise into
+fake topography. The fourth point is deliberate: it leaves a residual degree of freedom, so the fit can
+be *verified* rather than merely performed.
+
+*7. No Z reliability threshold was invented.* `needs_refocus` is hull-only — strictly outside the fit's
+convex hull is a threshold-free criterion for "do not trust this prediction". A "surface too noisy"
+tolerance is a genuine domain quantity (depth of field, objective, coverslip), so the leave-one-out CV
+metric is exposed for the experimenter to threshold rather than a number being fabricated and presented
+as a validated limit.
+
+*8. `acquire_cli` was deliberately left on the stage-frame surface,* a reasoned deviation from the plan,
+which had called for rewiring it and retiring the old module. It autofocuses at stage grid points with
+the live instrument and has no BF image or pixel frame at all — a dense autofocus grid is exactly the
+regime where a stage-frame RBF is the *right* model. Forcing it onto the pixel-frame plane to satisfy a
+checklist item would have degraded a correct path.
+
+---
+
+## 2026-07-16 — Re-acquisition Phase 1: giving storage time a home in the data model
+
+**Motivation.** The experiment is a within-sample storage-QC study: cells are segmented once on a glued
+coverslip, and later visits measure *new* cells from that same frozen segmentation, so the sample's
+single-cell Raman distribution can be compared across storage timepoints. That makes storage time the
+study's independent variable — and the audit opening this work found it had **no home in the data model
+at all**: `obs` was hard-coded to `(ids, xs, ys, area)` and the ingest choke-point emitted no round or
+time field. The dependent variable of the experiment was literally unreachable by the tools meant to
+test it. Phase 1 gives storage time a first-class, persisted, verified per-cell home, and closes the
+silent-corruption paths that a multi-round append opens on a data model that had only ever seen one
+round.
+
+**What was built.** `AcquisitionSession(session_id, acq_date, measured_cell_ids, coverslip_region)`
+models one round, with `round_of_cell` enforcing one-cell-one-round and `storage_days` deriving
+whole-day offsets from the earliest round. One keyspace ties the feature together: `session_id` strings
+*are* the values of the per-cell `round_id` column and the keys of `round_backgrounds`. That column was
+threaded through the ingest choke-point, the dataset contract (12 → 13 keys), the band-results merge,
+and session persistence.
+
+**Methodological decisions.**
+
+*1. Storage time is a first-class per-cell column, never derived from the band index (crit-3).* The
+tempting shortcut was the existing `band_timestamps` map, which already records a time per collected
+band and superficially looks like a free time axis. It is not, and the reason is concrete: it is keyed
+by band *index*, its value is the load-time wall clock (`datetime.now()`), and when the band layout
+changes **the app clears the entire map** — logged as "band layout changed — CLEARED tracking". So a
+purely operational act, re-planning the focal bands, would silently destroy or renumber the study's time
+axis. A round tag stamped per cell survives any re-planning because it is not a function of the plan.
+Relatedly, the acquisition date is **operator-confirmed, never inferred** from a file-load clock (P1-5).
+
+*2. A cross-round cell re-claim fails loudly rather than dropping or mean-pooling (crit-2).* The
+pre-existing merge keyed on `(kind, cell_id)` with no round dimension, dedup was first-wins, and
+sub-points were meaned. Both silent outcomes are quantitatively catastrophic and invisible.
+Mean-pooling blends two storage times into one spectrum that belongs to neither while the round tag
+claims one of them — manufacturing a cell whose Raman is a day-0/day-21 mixture, which is precisely the
+contrast the study measures. First-wins-drop freezes the cell at the stale date, so a re-measured cell
+reports its *old* spectrum against its *new* timepoint. Neither raises; both produce a plausible number.
+
+*3. The cross-round refusal is cell-only; blanks and backgrounds are exempt.* A per-visit background
+recurring every round is not a collision — it *is* the reference design. Each round's cells are
+normalised against their own visit's background, never a pooled or day-0 one, because the background's
+cross-visit drift is itself the instrument-drift monitor. A blanket refusal would have made the
+reference methodology impossible to execute.
+
+*4. The frozen-labels hash is enforced for committed wells only (P1-4).* A committed well whose current
+label hash no longer matches the stored one raises, because re-segmentation after acquisition orphans
+every prior round's spectra and makes every round-to-cell binding unreliable. Legacy wells with the same
+mismatch still load with a warning — the invariant applies where there is prior data to protect, not
+retroactively to every session already on disk.
+
+*5. A duplicate `session_id` raises* (added later, from the adversarial review of the trend test).
+`storage_days` built its date map by dict comprehension, making a duplicate id **last-wins**: the
+surviving date reshuffled every day offset and, since that ordering *is* the trend direction, inverted a
+measured Jonckheere–Terpstra result from z = +5.704 to −1.901, with the answer depending on the order
+the sessions happened to be listed in. `round_of_cell` does not catch this — it enforces
+one-*cell*-one-round, and two sessions sharing an id can hold disjoint cells.
+
+**Verification.** Test-first throughout. The Phase-1 adversarial review additionally found and fixed one
+confirmed correctness bug worth recording: the zarr session writer silently dropped the `round_id`
+column on a round-trip — its column list was never updated for the 12 → 13 contract — while its
+docstring claimed losslessness. Latent today, but zarr is the decided session format, so it would have
+corrupted the feature's core provenance column the moment it went live.
+
+---
+
 ## 2026-07-15 — Both live view and GIF now use one FIXED whole-sweep frame (reversed the per-frame decision)
 
 **Motivation.** Having seen both behaviours side by side, Herb reversed the earlier call: instead of

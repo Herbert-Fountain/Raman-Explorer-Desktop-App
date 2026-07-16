@@ -793,3 +793,42 @@ unreachable through the widget. Tests construct `_AskPanel` directly to exercise
 target seed + coverslip_region; prior-region overlay + is_disjoint warning); 3.5 the reopen reconcile
 prompt → then ONE targeting_setup golden regen (FLAG "GOLDEN CHANGED") → then the Phase-3 review.
 Plus the RESEARCH_NOTEBOOK entries still OWED for Phases 1–3 before merge.
+
+**[NOTEBOOK DEBT PAID] RESEARCH_NOTEBOOK entries written for Phases 1, 2 and 3** — the gap flagged
+earlier (the loop wrote none across 32 commits, though CLAUDE.md requires a dated prose entry per
+significant change). The notebook now carries five 2026-07-16 entries: Phase 1 (data model), Phase 2
+(re-registration/re-focus metrology), Phase 3 (workflow engine), plus the two Phase-4 statistics
+entries. Harvested via a 3-agent workflow over the commits + this journal + the spec, then EVERY
+load-bearing claim re-verified against the code before writing (per
+[[feedback-check-the-artifact-you-cite]] — a notebook feeds paper methods, so an unverified claim here
+becomes a false sentence in a paper).
+
+★★ THE MOST IMPORTANT THING THE HARVEST FOUND — **PHASE 2's CALIBRATION GATES ARE NOT WIRED.** Verified
+by grep, not taken on trust:
+  - `gate_ok`, `verify_inherited_scale`, `fit_rotation_translation_given_linear` → **0 non-test callers**
+  - `loo_residuals_um` → its only real call site is INSIDE `gate_ok` itself (landmark_fit.py:184)
+  - `affine_gain_um` → its only "call site" is a DOCSTRING mention (landmark_fit.py:295)
+  - nothing in `targeting/` or `app/` reaches ANY of them
+  - nothing constructs a `CalibrationRecord` outside its own `from_jsonable` deserializer
+  - `AcquisitionSession` has NO `stage_transform` / `height_map` field → no per-round transform or
+    surface is persisted; only the BF-pixel-frame height map is live.
+→ **A methods claim "re-registration was gated on leave-one-out residuals" would be FALSE for any data
+acquired at this commit.** What the code supports: "implemented + validated; wiring is Phase 3." This is
+now stated verbatim in the Phase-2 notebook entry. It also means Phase 2 is not protecting anything yet
+— the LOO gate that catches the 10 µm mis-click (in-sample RMS 3.814 PASSES the legacy ≤5 gate while
+LOO recovers 10.0) does not run. The Phase-3 GUI batch is what wires it.
+
+Also verified before citing (both exact): `band_timestamps` is keyed by BAND INDEX with
+`datetime.now()` (targeting_acquisition.py:1308) and the whole map is CLEARED on a band-layout change
+(targeting_acquisition.py:500, "band layout changed — CLEARED tracking") → the concrete justification
+for crit-3 (never derive storage time from the band index) + P1-5 (operator-confirmed date).
+
+Other honest gaps now recorded in the notebook rather than papered over: P2-2's interleave/disjoint
+warning has NO data source (`coverslip_region` never set or read; `is_disjoint` has no caller), and the
+Phase-3 draft→commit workflow is unreachable (handlers exist, no buttons).
+
+**REMAINING BEFORE MERGE: the Phase-3 GUI batch only** (round buttons; grey measured-union overlay;
+persist a per-round target seed + coverslip_region; prior-region overlay + is_disjoint warning; reopen
+reconcile prompt) → ONE targeting_setup golden regen (FLAG "GOLDEN CHANGED") → the Phase-3 review. That
+batch also WIRES Phase 2's gates and Phase 4's storage_days, so it is the single unblocker for Herb
+testing any of this end-to-end.
