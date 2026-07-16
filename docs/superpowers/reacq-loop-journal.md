@@ -491,4 +491,4 @@ targeting + guards = 366).
 **TASK 3.4 — STEP 2/2 REMAINING:** wire `seeded_shuffle` into the within-visit selection ORDER (the
 export/targeting path); persist `AcquisitionSession.coverslip_region`; overlay prior rounds' regions
 on the BF + show the `is_disjoint` warning (golden-affecting → batch with the Phase-3 widget step).
-Commit (step 1): PENDING.
+Commit (step 1): `eec676a`.
