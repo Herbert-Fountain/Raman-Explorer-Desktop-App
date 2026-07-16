@@ -47,3 +47,26 @@ def test_candidate_cells_with_no_sessions_returns_all_cells():
 def test_measured_cell_union_accepts_jsonable_dicts():
     from raman.core.acquisition_session import measured_cell_union
     assert measured_cell_union([{"session_id": "r1", "measured_cell_ids": [7, 8]}]) == {7, 8}
+
+
+# ---- Task 3.2: new_draft_session (a validated draft round with a unique id) ----
+
+def test_new_draft_session_creates_a_validated_unique_round():
+    from raman.core.acquisition_session import new_draft_session
+    existing = [{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]
+    d = new_draft_session("2026-07-17", existing)
+    assert d.session_id == "r2" and d.acq_date == "2026-07-17" and d.measured_cell_ids == []
+
+
+def test_new_draft_session_first_round_is_r1_and_id_is_unique():
+    from raman.core.acquisition_session import new_draft_session
+    assert new_draft_session("2026-07-15", []).session_id == "r1"
+    # id collision (a gap in numbering) is skipped to the next free r{n}
+    existing = [{"session_id": "r2", "acq_date": "2026-07-15", "measured_cell_ids": []}]
+    assert new_draft_session("2026-07-17", existing).session_id != "r2"
+
+
+def test_new_draft_session_rejects_a_bad_date():
+    from raman.core.acquisition_session import new_draft_session
+    with pytest.raises(ValueError):
+        new_draft_session("not-a-date", [])

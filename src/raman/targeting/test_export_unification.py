@@ -126,6 +126,41 @@ def _run_gated(tmp_path, state=None, **kw):
     return win, out, msg
 
 
+# --- Task 3.2: "New acquisition round" draft handler ------------------------ #
+
+def test_on_new_acquisition_round_prompts_and_creates_a_draft(monkeypatch):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("2026-07-17", True)))
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    AcquisitionMixin._on_new_acquisition_round(ns)
+    draft = ns._state["draft_round"]
+    assert draft.session_id == "r2" and draft.acq_date == "2026-07-17"
+    assert draft.measured_cell_ids == []                       # stamped at commit, not now
+    ns._refresh_segment_lock.assert_called()                   # draft keeps segmentation locked
+
+
+def test_on_new_acquisition_round_cancel_creates_no_draft(monkeypatch):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("", False)))
+    ns = MagicMock(); ns._state = {"acquisition_sessions": []}
+    AcquisitionMixin._on_new_acquisition_round(ns)
+    assert "draft_round" not in ns._state
+
+
+def test_on_new_acquisition_round_rejects_a_bad_date(monkeypatch):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("garbage", True)))
+    ns = MagicMock(); ns._state = {"acquisition_sessions": []}
+    AcquisitionMixin._on_new_acquisition_round(ns)
+    assert "draft_round" not in ns._state
+    ns._log.assert_called()                                    # bad date is surfaced, not silently dropped
+
+
 # --- Task 3.1: safe-state-default on reopen + export session-guard ---------- #
 
 def test_reopen_export_block_reason_blocks_a_committed_well_with_invalidated_calibration():

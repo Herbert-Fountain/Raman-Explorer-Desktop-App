@@ -756,6 +756,9 @@ class SessionMixin(_Base):
                 self._rebuild_landmark_table()
                 self._redraw_corners()
                 self._refresh_fit_accuracy()
+            # Reflect the frozen-labels lock on the Segment button whether committed or not (a fresh
+            # legacy load must re-ENABLE it), so a prior committed session doesn't leave it disabled.
+            self._refresh_segment_lock()
         except Exception as _ase:
             _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
 

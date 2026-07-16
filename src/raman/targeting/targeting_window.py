@@ -1142,6 +1142,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
         btn_segment_mosaic = QPushButton("Segment cells")
+        self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
             "Run Cellpose over the loaded Bright Field image to detect cells "
             "(tiled, with a progress bar). Does NOT need the stage calibration — "

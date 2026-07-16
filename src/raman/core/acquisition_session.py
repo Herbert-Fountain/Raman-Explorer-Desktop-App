@@ -68,6 +68,21 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def new_draft_session(acq_date, existing_sessions):
+    """Create a validated DRAFT :class:`AcquisitionSession` for a NEW round: a fresh unique
+    ``session_id`` (``r{k}`` skipping any already in use), the operator-confirmed ``acq_date``
+    (validated ISO — raises ``ValueError`` on a bad date), and an empty ``measured_cell_ids`` (cells
+    are stamped at commit, Task 3.3). The date is OPERATOR-supplied; it is never inferred."""
+    existing = existing_sessions or []
+    existing_ids = {s.get("session_id") if isinstance(s, dict) else getattr(s, "session_id", None)
+                    for s in existing}
+    k = len(existing) + 1
+    while f"r{k}" in existing_ids:
+        k += 1
+    return AcquisitionSession(session_id=f"r{k}", acq_date=acq_date,
+                              measured_cell_ids=[]).validate()
+
+
 def storage_days(sessions):
     """{session_id: whole-day offset from the earliest round}. `session_id` strings ARE the
     values of the `round_id` obs column and the keys of `round_backgrounds` — one keyspace."""

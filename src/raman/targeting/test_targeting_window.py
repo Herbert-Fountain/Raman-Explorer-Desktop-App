@@ -1246,6 +1246,25 @@ def test_restore_acquisition_sessions_applies_safe_state_default_on_a_committed_
     assert ns._state["landmarks"][0]["pixel"] == [1, 2]            # frozen pixel kept
 
 
+def test_refresh_segment_lock_disables_segment_for_a_committed_well(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    btn = MagicMock(); ns._btn_segment_mosaic = btn
+    targeting_window.TargetingWindow._refresh_segment_lock(ns)
+    btn.setEnabled.assert_called_with(False)                     # committed → segment disabled
+
+
+def test_refresh_segment_lock_enables_segment_for_a_legacy_well(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}                                              # no acquisition_sessions (legacy)
+    btn = MagicMock(); ns._btn_segment_mosaic = btn
+    targeting_window.TargetingWindow._refresh_segment_lock(ns)
+    btn.setEnabled.assert_called_with(True)
+
+
 def test_on_segment_mosaic_is_hard_locked_for_a_committed_well(_app):
     # A committed well's cell masks/IDs are frozen (Task 1.7): re-segmenting would renumber every cell
     # and orphan ALL prior rounds' Raman. 'Segment cells' must REFUSE outright (not just confirm),

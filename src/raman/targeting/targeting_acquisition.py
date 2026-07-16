@@ -724,6 +724,30 @@ class AcquisitionMixin(_Base):
                    rms_ok=(rms <= max_rms))
         return out
 
+    def _on_new_acquisition_round(self):
+        """Start a NEW acquisition round on a reopened well (P1-1): prompt the operator for the
+        storage-time date, open a draft ``AcquisitionSession`` (unique id, empty measured set — cells
+        are stamped at commit, Task 3.3), and keep the frozen-labels lock in force. The date is
+        OPERATOR-supplied and never inferred; a bad date is surfaced, not silently dropped."""
+        from qtpy.QtWidgets import QInputDialog
+        from raman.core.acquisition_session import new_draft_session
+        _sessions = self._state.get("acquisition_sessions") or []
+        _date, _ok = QInputDialog.getText(
+            getattr(self, "_central", None), "New acquisition round",
+            "Storage-time date for this round (YYYY-MM-DD):")
+        if not _ok or not str(_date).strip():
+            return
+        try:
+            draft = new_draft_session(str(_date).strip(), _sessions)
+        except ValueError:
+            self._log(f"Invalid date {_date!r} — use an ISO date (YYYY-MM-DD).", color="red")
+            return
+        self._state["draft_round"] = draft
+        self._log(f"Started draft acquisition round {draft.session_id} (date {draft.acq_date}). "
+                  f"Re-register the re-mounted slide, then target the un-measured cells.",
+                  color="green")
+        self._refresh_segment_lock()
+
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the pure
         calibration/RMS/empty checks plus the band-selection gate."""

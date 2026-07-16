@@ -374,3 +374,22 @@ invented), open a draft `AcquisitionSession`, grey the measured union (use `cand
 disable the "Segment cells" button in the UI (mirror the `_on_segment_mosaic` hard-lock as a visible
 setEnabled(False)). This draft-round state is the entry point to Task 3.3's draft-then-commit, so the
 two may fold together. GUI-harness acceptance + golden check for the new button. Commit (step 1): `3bb0fb6`.
+
+**[TASK 3.2 — STEP 2/2: draft handler + helper + visible lock] LOGIC DONE** — `new_draft_session(
+acq_date, existing)` Qt-free helper (unique r{k} id, validated ISO date, empty measured set — cells
+stamped at commit; RED→GREEN, 9/9 acquisition_session). `AcquisitionMixin._on_new_acquisition_round`
+handler: prompts the operator for the storage-time date (QInputDialog — operator-supplied, NEVER
+inferred), creates the draft into `state["draft_round"]`, logs, keeps segmentation locked; a bad date
+is surfaced, cancel is a no-op (RED→GREEN via monkeypatched getText, 3 tests). `_refresh_segment_lock`
+makes the frozen-labels lock VISIBLE (disable the Segment button for a committed well; re-enable for a
+legacy load), stored `self._btn_segment_mosaic`, called from `_restore_acquisition_sessions` (RED→GREEN,
+2 tests). Full core + targeting + guards = 549.
+
+REASONED SCOPING (persona A + B): the "New acquisition round" BUTTON WIDGET (panel placement + connect)
+and the grey-measured-union OVERLAY are FOLDED INTO TASK 3.3. Why: (1) the draft `state["draft_round"]`
+this handler creates has NO consumer until 3.3's commit — shipping a button that leads to an unfinished
+flow is speculative; (2) adding the button widget changes the targeting_setup a11y/pixmap GOLDEN, best
+regenerated ONCE alongside 3.3's full draft-commit UI rather than twice. All of 3.2's DECISION LOGIC
+(candidate_cells, hard-lock, draft-session, handler, visible lock) is built + TDD'd now; only the two
+golden-affecting/consumer-dependent widgets move to 3.3.
+Commit (step 2): <pending>.

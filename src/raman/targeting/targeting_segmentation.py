@@ -127,6 +127,20 @@ class SegmentationMixin(_Base):
         if _acb:
             _acb()
 
+    def _refresh_segment_lock(self):
+        """Reflect the cross-session HARD-LOCK in the UI (P1-1): disable 'Segment cells' for a
+        COMMITTED well (its masks/IDs are frozen; re-segmenting would orphan every prior round's
+        Raman). The `_on_segment_mosaic` handler refuses regardless, but disabling the button makes the
+        lock visible. No-op if the button isn't built yet (early construction / stubs)."""
+        btn = getattr(self, "_btn_segment_mosaic", None)
+        if btn is None:
+            return
+        _locked = bool(self._state.get("acquisition_sessions"))
+        btn.setEnabled(not _locked)
+        if _locked:
+            btn.setToolTip("Locked — this well has committed acquisition rounds; its cell masks are "
+                           "frozen. Start a new acquisition round instead of re-segmenting.")
+
     def _on_segment_mosaic(self):
         # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
         # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
