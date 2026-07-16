@@ -112,6 +112,31 @@ Both restored → all green. Used the SAME mismatch fixture for the committed vs
 tests (only the session-list presence differs) so the gate is the sole isolated variable.
 Commit: `cd6b0ff`.
 
-**Phase 1 COMPLETE after this commit** (1.1–1.4, 1.6, 1.7 done; 1.5 folded into 1.1). Next: Task 1.8
-— wire `round_of_cell` (and `committed`) into the REAL ingest call at `explore_window.py:1584` so the
-running app actually carries round_id. Then the Phase-1 code-review subagent.
+**[TASK 1.8] wire round_of_cell into the real ingest call (P0-1, crit-1)** — `_build_from_band_results`
+now threads a per-cell round map + `committed` flag into `build_art_from_merged`, and `_apply`
+propagates `out["round_id"]` into the live `_art`. Added the `get_acquisition_sessions()` Explore-source
+op for Task 4.1. RED→GREEN confirmed via the offscreen GUI harness: integration test first hit
+`TypeError: 'NoneType' ... round_id` (not propagated), then GREEN; `get_acquisition_sessions` first
+`KeyError`, then GREEN. Guards + explore_window + `raman/session` + `raman/analysis` = 452 passed.
+
+SYSTEMATIC-DEBUGGING catch: the integration test at first failed with `crop_range (370,3100) keeps no
+points` — a FIXTURE bug (toy 3-pt axis cropped to empty by the REAL preprocessor), not a wiring bug.
+Root-caused via a one-off harness script printing the status line; fixed the fixture to a realistic
+64-pt 600–1800 axis. The wiring (`cell_round={1:'r1',2:'r2'}`) was correct all along.
+
+DEVIATION FROM PLAN (persona A + B agreed; robust-over-fast):
+- Source of the round map = `res.cell_round` (band-results' own provenance, stamped by
+  `with_round` in Task 1.4 — travels WITH the spectra, can't desync), fallback to
+  `round_of_cell(sessions)`. The plan-literal `self._state.get("acquisition_sessions")` would be
+  permanently empty because acquisition_sessions→state wiring is Task 3.3's job (not built).
+  Verified: nothing in app/targeting/session currently loads acquisition_sessions into state.
+- Had to also ADD the `_apply` round_id propagation (build output carried it; _apply copied only the
+  other 9 keys) — without it the running app's `_art["round_id"]` stayed None.
+- `committed = bool(acquisition_sessions)` per plan (empty today → legacy soft path preserved).
+No GUI-golden change expected: round_id is a data column, not rendered; single-round sessions still
+get "session0" + the soft n_unmatched status (appearance unchanged). Did NOT run the 7-min golden.
+Commit: <pending>.
+
+**★ PHASE 1 COMPLETE** (1.1, 1.2, 1.3, 1.4, 1.6, 1.7, 1.8 all green + committed; 1.5 folded into 1.1).
+**Next turn: the Phase-1 Opus code-review subagent** over the full Phase-1 diff (per the mission's
+AFTER-EACH-PHASE rule), fix any CONFIRMED bug via TDD, THEN start Phase 2 (Task 2.1 LOO gate).

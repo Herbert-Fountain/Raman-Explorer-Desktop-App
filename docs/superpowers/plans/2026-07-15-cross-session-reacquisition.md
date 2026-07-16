@@ -348,7 +348,7 @@ def test_legacy_well_with_unmatched_still_loads(tmp_path):
 > is inert while every unit test stays green. There is exactly **one** call site (`:1584`); the sync
 > path reuses it.
 
-- [ ] **Step 1: Failing integration test** — a 2-round session fixture, driven through the real
+- [x] **Step 1: Failing integration test** — a 2-round session fixture, driven through the real
   `_build_from_band_results`, yields `art["round_id"]` with two distinct values.
 
 ```python
@@ -357,8 +357,9 @@ def test_two_round_session_yields_distinct_round_ids_through_real_build(two_roun
     assert set(art["round_id"]) == {"r1", "r2"}       # not all "session0"
 ```
 
-- [ ] **Step 2:** Run → FAIL (all `"session0"`). **Step 3:** at `explore_window.py:1584`, before the call, `from raman.core.acquisition_session import round_of_cell` and
+- [x] **Step 2:** Run → FAIL (all `"session0"`). **Step 3:** at `explore_window.py:1584`, before the call, `from raman.core.acquisition_session import round_of_cell` and
   `_roc = round_of_cell(self._state.get("acquisition_sessions") or [])`; pass `round_of_cell=_roc` into `build_art_from_merged(...)`. Also expose the session list to the analysis source (`get_acquisition_sessions()` on the Explore source) so Task 4.1 can reach the dates. **Step 4:** PASS. **Step 5:** Commit `fix(explore): wire round_of_cell into ingest (P0-1)`.
+  > **Executor deviation (journaled):** the round map is sourced from `res.cell_round` (the band-results' own per-cell provenance, stamped by `merge_band_results.with_round` in Task 1.4 — it travels WITH the spectra and can't desync), falling back to `round_of_cell(sessions)` only if `cell_round` is empty. `acquisition_sessions` is not yet in running-app state (that wiring is Task 3.3's commit path), so the plan-literal `self._state.get("acquisition_sessions")` would have been permanently empty. Also had to ADD `_apply`'s `self._art["round_id"] = out["round_id"]` propagation (the build output carried it but `_apply` copied only the other keys) and use a realistic wavenumber axis in the fixture (the real preprocessor crops to 370–3100).
 
 ---
 

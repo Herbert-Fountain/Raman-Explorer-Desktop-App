@@ -85,6 +85,47 @@ def test_open_builds_shell_and_reuses_singleton(_app):
     assert again is central                       # singleton reuse (guard hit)
 
 
+# --- Task 1.8: round_id flows THROUGH the real app build (not the "session0" default) ------------
+
+def _two_round_state():
+    import numpy as np
+    from raman.session.pointlist_results import merge_band_results
+    # A realistic Raman axis INSIDE the app preprocessor's crop_range (370–3100) with enough points
+    # for Savitzky–Golay smoothing — a 3-point toy axis crops to empty (the real-preprocessor hazard).
+    wn = np.linspace(600.0, 1800.0, 64)
+    r1 = merge_band_results(
+        ["A"], reader=lambda p: ({"c1_p0": np.ones(64)}, wn)).with_round("r1")
+    merged = merge_band_results(                    # cell 2 measured in a DISTINCT round r2
+        ["B"], reader=lambda p: ({"c2_p0": np.full(64, 2.0)}, wn),
+        seed=r1).with_round("r2")
+    return {
+        "band_results": merged, "bf_img": np.zeros((2, 2), dtype=float),
+        "labels": np.array([[1, 2], [0, 0]], dtype=np.int32),
+        "um_per_px": 1.0, "mosaic_cells": [], "band_results_token": "tok-2round",
+        "subtract_background": False,
+    }
+
+
+def test_two_round_session_yields_distinct_round_ids_through_real_build(_app):
+    ew, _, _ = _mk(_two_round_state())
+    ew.open()                                       # build the offscreen shell
+    ew._build_from_band_results(sync=True)          # exercises the REAL ingest wiring
+    assert set(ew._art["round_id"]) == {"r1", "r2"}     # not all "session0"
+
+
+def test_get_acquisition_sessions_exposes_the_state_list(_app):
+    # Task 4.1's storage-QC analysis reaches each round's acq_date through this Explore-source op.
+    sessions = [{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]},
+                {"session_id": "r2", "acq_date": "2026-07-17", "measured_cell_ids": [2]}]
+    ew, explore_ops, _ = _mk({"acquisition_sessions": sessions})
+    ew.open()
+    assert explore_ops["get_acquisition_sessions"]() == sessions
+    # absent → empty list, never None
+    ew2, ops2, _ = _mk({})
+    ew2.open()
+    assert ops2["get_acquisition_sessions"]() == []
+
+
 # --- P0 integrity choke-points (2026-07-10) -------------------------------------------------------
 #
 # `art` is where a Raman row and a fluorescence value are married. The FL gate thresholds on that

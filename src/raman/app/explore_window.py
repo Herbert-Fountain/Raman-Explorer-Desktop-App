@@ -1469,6 +1469,9 @@ class ExploreWindow:
         _umpp = st.get("um_per_px")
         _mcells = st.get("mosaic_cells") or []
         _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
+        # Cross-session re-acquisition (Task 1.8): snapshot the acquisition-session list on the MAIN
+        # thread; the worker derives the per-cell round map + committed flag from it and the band data.
+        _acq_sessions = st.get("acquisition_sessions") or []
         self._ex_show_busy("Processing Raman spectra…")
 
         def _apply(payload):
@@ -1504,6 +1507,7 @@ class ExploreWindow:
             self._art["area"] = out["area"]; self._art["area_label"] = out["area_label"]
             self._art["point_spectra"] = out["point_spectra"]   # per-point retained
             self._art["gate_group"] = out["gate_group"]
+            self._art["round_id"] = out["round_id"]              # per-cell acquisition round (crit-1)
             self._art["built_from"] = _token
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.
@@ -1581,10 +1585,23 @@ class ExploreWindow:
                 # viewer/statistic — even if it was already acquired.
                 _excl_ids = {int(_c["id"]) for _c in _mcells
                              if _c.get("excluded") and _c.get("id") is not None}
+                # Per-cell acquisition-round map (crit-1). The band_results' OWN cell_round is the
+                # source of truth — it travels with the merged spectra and is stamped at merge/commit
+                # (pointlist_results.with_round). Fall back to deriving it from the acquisition-session
+                # list when a re-stamp hasn't happened. `committed` marks a real re-acquisition well
+                # (a genuine session list), which turns an orphaned (unmatched) cell into a hard error.
+                from raman.core.acquisition_session import (
+                    round_of_cell as _round_of_cell, sessions_from_jsonable as _sfj)
+                _roc = dict(getattr(res, "cell_round", None) or {})
+                if not _roc and _acq_sessions:
+                    _sess = (_sfj(_acq_sessions) if isinstance(_acq_sessions[0], dict)
+                             else _acq_sessions)          # accept jsonable dicts OR objects
+                    _roc = _round_of_cell(_sess)
                 out = _ai.build_art_from_merged(
                     res.cell_ids, res.wavenumbers, res.spectra,
                     res.point_spectra, res.groups, labels, _umpp, _pre,
-                    background=_bg, excluded_ids=_excl_ids)
+                    background=_bg, excluded_ids=_excl_ids,
+                    round_of_cell=_roc, committed=bool(_acq_sessions))
                 H, W = int(bf.shape[0]), int(bf.shape[1])
                 ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
                 ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
@@ -2244,6 +2261,11 @@ class ExploreWindow:
         # Acquisition FL-gate label per cell {cell_id: label} (or None) — the group
         # variable for the Group Stats tab (live/dead).
         _explore_ops["get_gate_group"] = lambda: art.get("gate_group")
+        # The loaded per-round AcquisitionSession list (jsonable dicts), so the Ask / storage-QC
+        # analysis (Task 4.1) can reach each round's acq_date for storage_days. Reads live state;
+        # absent → [] (never None).
+        _explore_ops["get_acquisition_sessions"] = lambda: (
+            (self._targeting_bridge.state or {}).get("acquisition_sessions") or [])
 
         _explore_ops["set_selection"] = self._set_external_selection
 
