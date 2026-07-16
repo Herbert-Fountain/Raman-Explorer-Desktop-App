@@ -33,6 +33,22 @@ def test_normalise_by_round_background_refuses_a_missing_round_background():
         sq.normalise_by_round_background(np.zeros((1, 3)), np.array(["r1"], dtype=object), {})
 
 
+def test_balance_report_flags_a_feature_that_differs_across_rounds():
+    # "area": r1 cells small, r2 cells large → imbalanced (storage-time confounded with size).
+    # "fl": same distribution both rounds → balanced.
+    fbr = {"r1": {"area": np.array([10., 11., 9., 10.]), "fl": np.array([1., 1.1, 0.9, 1.0])},
+           "r2": {"area": np.array([50., 51., 49., 50.]), "fl": np.array([1., 1.1, 0.9, 1.0])}}
+    rep = sq.balance_report(fbr)
+    assert rep["area"]["std_diff"] > 5.0                      # large standardized diff → imbalanced
+    assert rep["fl"]["std_diff"] < 0.5                        # balanced
+    assert set(rep["area"]["round_means"]) == {"r1", "r2"}
+
+
+def test_balance_report_single_round_is_balanced_by_construction():
+    rep = sq.balance_report({"r1": {"area": np.array([1., 2., 3.])}})
+    assert rep["area"]["std_diff"] == 0.0                     # one round → no cross-round difference
+
+
 def test_background_vs_cell_drift_flags_when_background_tracks_cells():
     # Background drift == cell drift → ratio ≈ 1 (apparent storage change may be instrument drift).
     r_bg = {"r1": np.array([0., 0., 0.]), "r2": np.array([3., 3., 3.])}

@@ -513,7 +513,7 @@ permutation; day-0 FL gates are not applied to later-round cells.
 - **TDD:** `normalise_by_round_background(spectra, round_id, backgrounds)` — a synthetic drift added to both background and cells divides/subtracts out; a cell-only change survives; a pooled background is rejected. RED→GREEN.
 - **Commit:** `feat(analysis): per-round background-normalised storage readout`.
 
-### Task 4.3: Region/selection balance diagnostics (spec stat-6)
+### Task 4.3: Region/selection balance diagnostics (spec stat-6) — ✅ DONE
 
 - **Files:** `storage_qc.py`.
 - **TDD:** `balance_report(features_by_round)` → per-feature standardized diffs across timepoints; imbalanced input flags. **Commit:** `feat(analysis): timepoint balance diagnostics (stat-6)`.

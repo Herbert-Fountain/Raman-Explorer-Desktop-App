@@ -549,3 +549,14 @@ normalisation matches the pipeline; multiplicative/ratio is documented as a futu
 Commit: `a1e4680`.
 
 **Next: Task 4.3 — region/selection balance diagnostics (storage_qc.balance_report).**
+
+**[TASK 4.3] timepoint balance diagnostics (stat-6) — DONE** — `storage_qc.balance_report(
+features_by_round)`: per-feature covariate balance across rounds = `(max round-mean − min round-mean)
+/ pooled within-round SD` (a standardized-difference / Cohen's-d-style metric). A large value flags
+storage-time confounded with that feature (e.g. later rounds measured bigger cells → the readout for
+that feature is suspect). Ignores non-finite; single round → 0; returns per-feature std_diff +
+round_means. RED→GREEN (AttributeError → 2 new; storage_qc 5/5; guards + analysis = 308).
+Decision (persona B): pass/fail THRESHOLD on std_diff left to the caller (domain value, not inventable).
+Commit: PENDING.
+
+**Next: Task 4.4 — Jonckheere–Terpstra per-wavenumber trend into the existing FWER/FDR (stat-4, P1-7).**

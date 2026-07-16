@@ -43,6 +43,40 @@ def _drift_magnitude(vectors_by_round):
     return float(np.linalg.norm(np.ptp(stack, axis=0)))
 
 
+def balance_report(features_by_round):
+    """Per-feature covariate BALANCE across timepoints/rounds (stat-6). For each feature, the
+    STANDARDIZED difference across rounds — ``(max round-mean − min round-mean) / pooled within-round
+    SD`` — flags whether the rounds' cell populations differ systematically in that feature. A large
+    standardized diff means storage-time is confounded with the feature (e.g. later rounds measured
+    bigger cells), so the readout for that feature is suspect and should be adjusted for.
+
+    ``features_by_round``: ``{round_id: {feature: (n_cells,) values}}`` (non-finite values ignored).
+    Returns ``{feature: {"std_diff": float, "round_means": {round_id: mean}}}``. A single round → 0.
+    The pass/fail THRESHOLD on ``std_diff`` is a scientific call left to the caller, not baked in."""
+    features = set()
+    for feats in (features_by_round or {}).values():
+        features.update((feats or {}).keys())
+    out = {}
+    for f in sorted(features):
+        round_means, within_vars = {}, []
+        for r, feats in (features_by_round or {}).items():
+            v = np.asarray((feats or {}).get(f, []), dtype=float)
+            v = v[np.isfinite(v)]
+            if v.size == 0:
+                continue
+            round_means[r] = float(v.mean())
+            within_vars.append(float(v.var(ddof=1)) if v.size > 1 else 0.0)
+        if len(round_means) < 2:
+            out[f] = {"std_diff": 0.0, "round_means": round_means}
+            continue
+        pooled_sd = float(np.sqrt(np.mean(within_vars)))
+        means = np.array(list(round_means.values()), dtype=float)
+        spread = float(means.max() - means.min())
+        std_diff = (spread / pooled_sd) if pooled_sd > 0 else (0.0 if spread == 0 else float("inf"))
+        out[f] = {"std_diff": std_diff, "round_means": round_means}
+    return out
+
+
 def background_vs_cell_drift(round_backgrounds, cell_means_by_round):
     """Compare the cross-visit drift of the BACKGROUND to that of the per-round CELL means — a
     diagnostic for whether an apparent storage-time change is real or an instrument/substrate drift.
