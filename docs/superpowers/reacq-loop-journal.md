@@ -53,7 +53,7 @@ Decisions (persona A senior-dev + B data-scientist agreed):
 - Contract change is plan-sanctioned (12→13, "update the contract, don't fight the golden") + backed by
   a NEW survival+mismatch test, per rules 4/5. Updated `_full_art` fixture (+round_id), the 12-key
   docstrings (module header, `as_art`, test header), and a stale `explore_window.py:2101` comment.
-Commit: <pending>.
+Commit: `fa1da22`.
 
 **Next unchecked task:** Task 1.4 — multi-session merge: `MergedResult` gains `round_id` +
 `with_round`; `merge_band_results(seed=...)` refuses a CROSS-round `(kind,cell_id)` re-claim while
