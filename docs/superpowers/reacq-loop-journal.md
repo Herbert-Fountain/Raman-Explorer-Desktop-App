@@ -373,5 +373,4 @@ mission-mandated Qt-free decision logic + the frozen-labels UI enforcement:
 invented), open a draft `AcquisitionSession`, grey the measured union (use `candidate_cells`), and
 disable the "Segment cells" button in the UI (mirror the `_on_segment_mosaic` hard-lock as a visible
 setEnabled(False)). This draft-round state is the entry point to Task 3.3's draft-then-commit, so the
-two may fold together. GUI-harness acceptance + golden check for the new button. Commit (step 1):
-<pending>.
+two may fold together. GUI-harness acceptance + golden check for the new button. Commit (step 1): `3bb0fb6`.
