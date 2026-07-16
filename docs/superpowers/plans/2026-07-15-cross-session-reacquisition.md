@@ -413,7 +413,7 @@ def test_loo_flags_a_masked_misclick():
 
 **Files:** Create `src/raman/imaging/height_map.py` (+ test). Grep `focus_surface`/`FocusSurface`/`rbf` first — this supersedes the stage-frame parameterisation.
 
-- [ ] **Step 1: Failing test**
+- [x] **Step 1: Failing test**
 
 ```python
 def test_height_map_predicts_in_pixel_frame_and_flags_out_of_hull():
@@ -425,7 +425,7 @@ def test_height_map_predicts_in_pixel_frame_and_flags_out_of_hull():
     assert hm.needs_refocus([1000, 1000])                                 # outside the fit hull
 ```
 
-- [ ] **Steps 2-4:** `fit_pixel_frame` (offset+tilt plane; ≥4 pts), `predict_pixel`, `needs_refocus` (hull / LOOCV). RED→GREEN. **Step 5:** Commit `feat(focus): BF-pixel-frame HeightMap (P1-6a)`.
+- [x] **Steps 2-4:** `fit_pixel_frame` (offset+tilt plane; ≥4 pts), `predict_pixel`, `needs_refocus` (hull / LOOCV). RED→GREEN. **Step 5:** Commit `feat(focus): BF-pixel-frame HeightMap (P1-6a)`.
 
 ### Task 2.5b: Rewire acquisition Z to the pixel-frame surface (spec P1-6; MUST-FIX-before-Phase-2-ships)
 

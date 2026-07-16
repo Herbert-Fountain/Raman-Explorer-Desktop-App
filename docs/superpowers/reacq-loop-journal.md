@@ -216,4 +216,18 @@ failed once in the full-analysis run but PASSES in isolation (x2) and has 0 refe
 — it's the known UMAP+random_state numerical flakiness (its own warning says so). My change only adds
 an isolated module; not my bug. Commit: `35cba8c`.
 
-**Next: Task 2.5a — BF-pixel-frame HeightMap (new imaging/height_map.py); grep focus_surface first.**
+**[TASK 2.5a] BF-pixel-frame HeightMap (P1-6a)** — new `imaging/height_map.py`: an offset+tilt plane
+`z = a·x + b·y + c` fit to `(pixel, z)` autofocus samples in the BF PIXEL frame (vs the stage-frame
+`FocusSurface` it supersedes). `fit_pixel_frame` (lstsq, ≥4 pts), `predict_pixel` (scalar/vectorised),
+`needs_refocus` (Delaunay convex-hull extrapolation check, scalar/mask), `rms_residual_um` = LOO-CV.
+RED→GREEN (ModuleNotFoundError first, then 5/5). Guards + full `raman/imaging` = 283 passed.
+Decisions (persona A + B): (1) a PLANE not RBF — the coverslip is optically near-planar over a well and
+a 3-param plane is robust with few landmarks (the plan says "offset+tilt plane"); the stage-frame
+FocusSurface keeps its RBF for the dense-grid case. (2) `needs_refocus` is HULL-only (extrapolation is
+the clear, threshold-free criterion); the Z-tolerance for "surface too noisy everywhere" is a domain
+value → I exposed `rms_residual_um` (LOO-CV) for the caller/Herb to threshold rather than invent one.
+Did NOT retire focus_surface.py yet — that's Task 2.5b (the rewire). Commit: <pending>.
+
+**Next: Task 2.5b — rewire acquisition Z to the pixel-frame surface (targeting_acquisition,
+focal_bands, acquire_cli, pointlist_export); map pixel→stage with THIS visit's transform; retire
+focus_surface.py. This one touches the acquisition path — read all consumers first.**
