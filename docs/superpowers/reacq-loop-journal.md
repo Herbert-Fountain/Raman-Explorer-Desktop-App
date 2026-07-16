@@ -226,7 +226,7 @@ a 3-param plane is robust with few landmarks (the plan says "offset+tilt plane")
 FocusSurface keeps its RBF for the dense-grid case. (2) `needs_refocus` is HULL-only (extrapolation is
 the clear, threshold-free criterion); the Z-tolerance for "surface too noisy everywhere" is a domain
 value → I exposed `rms_residual_um` (LOO-CV) for the caller/Herb to threshold rather than invent one.
-Did NOT retire focus_surface.py yet — that's Task 2.5b (the rewire). Commit: <pending>.
+Did NOT retire focus_surface.py yet — that's Task 2.5b (the rewire). Commit: `536df9d`.
 
 **Next: Task 2.5b — rewire acquisition Z to the pixel-frame surface (targeting_acquisition,
 focal_bands, acquire_cli, pointlist_export); map pixel→stage with THIS visit's transform; retire
