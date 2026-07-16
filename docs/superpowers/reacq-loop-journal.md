@@ -214,6 +214,6 @@ append-only/pure-no-IO SPIRIT, not its CSV schema.
 FLAKY-TEST NOTE (not a regression): `test_embedding_cache::test_embedding_fit_umap_shape_if_available`
 failed once in the full-analysis run but PASSES in isolation (x2) and has 0 references to my new module
 — it's the known UMAP+random_state numerical flakiness (its own warning says so). My change only adds
-an isolated module; not my bug. Commit: <pending>.
+an isolated module; not my bug. Commit: `35cba8c`.
 
 **Next: Task 2.5a — BF-pixel-frame HeightMap (new imaging/height_map.py); grep focus_surface first.**
