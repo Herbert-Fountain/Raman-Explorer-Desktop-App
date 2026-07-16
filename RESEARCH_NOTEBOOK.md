@@ -13,6 +13,41 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Saved-GIF Export button, sessions-folder dialogs, large-GIF Photos advisory
+
+Three usability fixes on the perplexity-animation GIF gallery (no change to any quantitative or
+scientific output — GIF pixels are unaffected). **Motivation:** Herb could re-save animations into a
+session but not easily get a saved one back out to a file; the "Open from another session…" dialog
+opened at the home directory rather than where sessions live; and a 600-DPI exported GIF failed to
+open in Windows Photos with a confusing message.
+
+**What was implemented.** (1) An **Export** button on every saved-animation row (between View and
+Apply settings), handled by `_export_saved_gif`, which reads the GIF bytes lazily from the store and
+writes them byte-for-byte to a user-chosen path — no re-render, so it also works for imported/foreign
+GIFs. (2) A `_sessions_dir_hint()` helper that anchors the open/save dialogs at the folder where
+sessions actually live: it prefers the directory of the currently loaded/saved session (exposed via a
+new read-only `ZipGifStore.source_zip` property), falls back to `<repo>/data/targeting/sessions`
+derived from the package location, and finally the home directory — it never raises, so a dialog
+always opens somewhere. "Open from another session…" now uses it. (3) A `_large_gif_note` advisory:
+after an export the status line warns, only when the file is ≥25 MB, that a GIF this large is valid
+but may not open in Windows Photos and suggests a web browser or a lower DPI. This is advisory only —
+it does not block or alter high-DPI exports.
+
+**Methodological decisions.** Empirically confirmed the 600-DPI export is a *well-formed* animated
+GIF (Pillow reopens it, correct frame count, `loop=0`) at 3000×3000 px per frame; a full ~240-frame
+sweep is on the order of 15 MB+. The Windows Photos failure is therefore a viewer limitation on large
+animated GIFs, not file corruption — hence an advisory rather than a change to the GIF writer. For an
+*animation*, ≈150–200 DPI is ample (GIF is an 8-bit-palette format); the 600-DPI path is retained for
+those who want it.
+
+**Verification.** Six new unit tests in `test_perplexity_animation_panel.py`
+(`source_zip` property incl. `retarget`; `_large_gif_note` thresholds; the gallery row carries an
+Export button alongside the existing three; `_export_saved_gif` writes byte-exact store bytes and
+writes nothing on cancel; `_sessions_dir_hint` prefers the loaded session's folder). Full panel +
+gif-store + clustering-panel + codebase-metrics suites green (`MPLBACKEND=Agg`).
+
+---
+
 ## 2026-07-15 — Review round 2: viewer loop-glitch, live/GIF parity, colorbar spacing, title de-dup
 
 Four review fixes on the perplexity animation. (1) **Viewer loop glitch** — the saved-GIF viewer

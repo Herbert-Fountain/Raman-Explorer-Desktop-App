@@ -34,6 +34,12 @@ class ZipGifStore:
         self._meta = [dict(m) for m in (meta or [])]
         self._staged = {}                       # id -> scratch file path (put this session)
 
+    @property
+    def source_zip(self):
+        """On-disk session zip these entries lazily read from (None until saved/loaded). Its
+        directory is the sessions folder — used to anchor 'open from another session' dialogs."""
+        return self._source_zip
+
     # ---- metadata -----------------------------------------------------
     def list_entries(self) -> list:
         return [dict(m) for m in self._meta]

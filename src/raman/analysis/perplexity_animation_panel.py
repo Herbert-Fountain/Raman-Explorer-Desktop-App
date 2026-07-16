@@ -847,7 +847,24 @@ class PerplexityAnimationPanel:
             self._status.setText("GIF export failed — see log.")
             _logger.warning("perplexity GIF export failed: %r", res)
             return
-        self._status.setText(f"Saved GIF: {res}")
+        import os as _os
+        try:
+            n = _os.path.getsize(res)
+        except OSError:
+            n = 0
+        self._status.setText(f"Saved GIF: {res}" + self._large_gif_note(n))
+
+    @staticmethod
+    def _large_gif_note(n_bytes):
+        """Advisory suffix for large animated GIFs. A high-DPI sweep is a valid GIF but can run to
+        tens of MB / thousands of px per frame; Windows Photos (and some viewers) fail to open GIFs
+        that big even though the file is fine, while a web browser opens them reliably. Empty for
+        normal-size exports so the common case stays quiet."""
+        mb = n_bytes / 1e6
+        if mb >= 25:
+            return (f"  —  {mb:.0f} MB is large; if Windows Photos won't open it, drag it into a "
+                    f"web browser, or re-export at a lower DPI (≈150–200 is plenty for an animation).")
+        return ""
 
     # ---- save to session -----------------------------------------------
     def _on_save_to_session(self):
@@ -917,6 +934,7 @@ class PerplexityAnimationPanel:
             kb = max(1, int(m.get("n_bytes", 0)) // 1024)
             rl.addWidget(QLabel(f"{m['name']}  ({kb} KB)")); rl.addStretch(1)
             for label, slot in (("View", lambda _c, i=m["id"]: self._view_gif(i)),
+                                ("Export", lambda _c, i=m["id"], nm=m["name"]: self._export_saved_gif(i, nm)),
                                 ("Apply settings", lambda _c, e=m: self._apply_entry_settings(e)),
                                 ("Delete", lambda _c, i=m["id"]: self._delete_entry(i))):
                 b = QPushButton(label); b.clicked.connect(slot); rl.addWidget(b)
@@ -930,6 +948,59 @@ class PerplexityAnimationPanel:
     def _delete_entry(self, gif_id):
         self._get_gif_store().delete(gif_id)
         self._refresh_gallery()
+
+    # ---- file-dialog anchoring -----------------------------------------
+    def _sessions_dir_hint(self):
+        """Best folder to anchor GIF open/save dialogs. Prefer the directory of the
+        currently loaded/saved session (that IS the sessions folder in use); fall back to
+        the project's ``data/targeting/sessions`` derived from this package's location;
+        finally the home directory. Never raises — dialogs must always open somewhere."""
+        import os as _os
+        try:                                       # 1) folder of the live session zip
+            src = getattr(self._get_gif_store(), "source_zip", None)
+            if src:
+                d = _os.path.dirname(src)
+                if _os.path.isdir(d):
+                    return d
+        except Exception:
+            _logger.debug("sessions-dir hint: store source_zip unavailable", exc_info=True)
+        try:                                       # 2) <repo>/data/targeting/sessions
+            # .../src/raman/analysis/<this file> -> four dirnames up == repo root
+            root = _os.path.dirname(_os.path.dirname(_os.path.dirname(
+                _os.path.dirname(_os.path.abspath(__file__)))))
+            d = _os.path.join(root, "data", "targeting", "sessions")
+            if _os.path.isdir(d):
+                return d
+        except Exception:
+            _logger.debug("sessions-dir hint: repo-relative fallback failed", exc_info=True)
+        return _os.path.expanduser("~")            # 3) home
+
+    def _export_saved_gif(self, gif_id, name):
+        """Export a session-bundled GIF to a user-chosen file. Reads the bytes lazily from the
+        store (no re-render), so this works for imported/foreign GIFs too. Defaults the filename
+        from the saved animation's name and de-duplicates it against the target folder."""
+        from qtpy.QtWidgets import QFileDialog
+        from raman.analysis import sweep_gif as _sg0
+        _default = _sg0.unique_gif_path(self._sessions_dir_hint(), name or "animation")
+        path, _sel = QFileDialog.getSaveFileName(
+            self.root, "Export saved GIF", _default, "GIF image (*.gif)")
+        if not path:
+            return
+        try:
+            data = self._get_gif_store().get_bytes(gif_id)
+        except Exception as e:
+            self._status.setText("Could not read GIF — see log.")
+            _logger.warning("export saved gif read: %r", e)
+            return
+        try:
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            self._status.setText("Could not write GIF — see log.")
+            _logger.warning("export saved gif write: %r", e)
+            return
+        kb = max(1, len(data) // 1024)
+        self._status.setText(f"Exported GIF ({kb} KB): {path}" + self._large_gif_note(len(data)))
 
     def _build_gif_movie_dialog(self, data, title):
         """Build a FREELY-RESIZABLE modal dialog that plays `data` (GIF bytes) via QMovie and scales
@@ -1074,7 +1145,7 @@ class PerplexityAnimationPanel:
         from qtpy.QtWidgets import (QFileDialog, QDialog, QVBoxLayout, QHBoxLayout,
                                     QWidget, QLabel, QPushButton)
         path, _sel = QFileDialog.getOpenFileName(
-            self.root, "Open session file", "", "Session (*.zip)")
+            self.root, "Open session file", self._sessions_dir_hint(), "Session (*.zip)")
         if not path:
             return
         from raman.session import session_io as _sio

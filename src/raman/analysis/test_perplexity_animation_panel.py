@@ -494,3 +494,87 @@ def test_gif_viewer_no_size_shift_across_loop(_app):
     valid = [s for s in sizes if s[0] > 0 and s[1] > 0]
     assert len(valid) >= 5, f"movie should advance through a loop, got {len(valid)} frames"
     assert len(set(valid)) == 1, f"displayed frame size shifted across the loop: {set(valid)}"
+
+
+# --- exporting a saved gif + sessions-folder anchoring (gallery Export button) -----------------
+
+def _mk_panel(store):
+    """Build a headless PerplexityAnimationPanel wired to `store` (matches the fixtures above)."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy as np
+    from raman.core import tsne_animation as ta
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel
+    return PerplexityAnimationPanel(
+        ctx=SimpleNamespace(), entry={"dots": MagicMock(), "ids": np.arange(6)},
+        get_settings=lambda: ta.default_settings(), set_settings=lambda d: None,
+        cluster_palette=[(200, 0, 0, 255)], run_task=lambda *a, **k: MagicMock(),
+        get_gif_store=lambda: store)
+
+
+def test_gif_store_source_zip_property():
+    from raman.session.gif_store import ZipGifStore
+    assert ZipGifStore().source_zip is None
+    s = ZipGifStore(source_zip="X.zip")
+    assert s.source_zip == "X.zip"
+    s.retarget("Y.zip")                        # retarget must keep the accessor honest
+    assert s.source_zip == "Y.zip"
+
+
+def test_large_gif_note_only_warns_when_large():
+    from raman.analysis.perplexity_animation_panel import PerplexityAnimationPanel as P
+    assert P._large_gif_note(0) == ""
+    assert P._large_gif_note(5 * 10**6) == ""             # 5 MB stays quiet (common case)
+    note = P._large_gif_note(60 * 10**6)                  # 60 MB warns about Photos
+    assert "browser" in note and "DPI" in note
+
+
+def test_gallery_row_has_export_button(_app):
+    from qtpy.QtWidgets import QPushButton
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    store = ZipGifStore()
+    store.put({"id": "g1", "name": "one", "settings": ta.default_settings()}, b"GIF89a-x")
+    panel = _mk_panel(store)
+    panel._refresh_gallery()
+    labels = [b.text() for b in panel._gallery_box.findChildren(QPushButton)]
+    assert "Export" in labels                             # the newly added per-row action
+    for kept in ("View", "Apply settings", "Delete"):     # alongside, not replacing, the rest
+        assert kept in labels
+
+
+def test_export_saved_gif_writes_exact_store_bytes(_app, tmp_path, monkeypatch):
+    import qtpy.QtWidgets as QtW
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    store = ZipGifStore(scratch_dir=str(tmp_path / "store"))
+    payload = b"GIF89a-real-bytes-\x00\x01\x02"
+    store.put({"id": "g1", "name": "one", "settings": ta.default_settings()}, payload)
+    panel = _mk_panel(store)
+    dest = tmp_path / "exported.gif"
+    monkeypatch.setattr(QtW.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(dest), "GIF image (*.gif)")))
+    panel._export_saved_gif("g1", "one")
+    assert dest.exists() and dest.read_bytes() == payload   # lazy read -> byte-exact copy, no re-render
+
+
+def test_export_saved_gif_cancel_writes_nothing(_app, tmp_path, monkeypatch):
+    import qtpy.QtWidgets as QtW
+    from raman.core import tsne_animation as ta
+    from raman.session.gif_store import ZipGifStore
+    store = ZipGifStore(scratch_dir=str(tmp_path / "store"))
+    store.put({"id": "g1", "name": "one", "settings": ta.default_settings()}, b"GIF89a-x")
+    panel = _mk_panel(store)
+    monkeypatch.setattr(QtW.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: ("", "")))   # user cancelled
+    panel._export_saved_gif("g1", "one")
+    assert list(tmp_path.glob("*.gif")) == []               # nothing written on cancel
+
+
+def test_sessions_dir_hint_prefers_loaded_session_folder(_app, tmp_path):
+    import os
+    from raman.session.gif_store import ZipGifStore
+    sess = tmp_path / "sessions"; sess.mkdir()
+    store = ZipGifStore(source_zip=str(sess / "S1.zip"))     # file need not exist; the dir does
+    panel = _mk_panel(store)
+    assert os.path.normpath(panel._sessions_dir_hint()) == os.path.normpath(str(sess))
