@@ -13,6 +13,97 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-16 — Storage-time trend test: Jonckheere–Terpstra, null-centred, joint permutation (stat-4)
+
+**Motivation.** The cross-session re-acquisition feature measures *new* cells from the same glued
+coverslip on later dates, which raises the question the whole within-sample storage-QC readout exists
+to answer: does this sample's single-cell Raman distribution change with storage time, net of its own
+background? With three or more visits the scientifically appropriate question is not "do any two
+timepoints differ" but "is there a monotone **trend** across ordered timepoints". Jonckheere–Terpstra
+is the standard ordinal-trend test and, unlike a Kruskal–Wallis, spends its power on exactly the
+ordered alternative we care about. Two timepoints do not need it (JT reduces to Mann–Whitney there);
+the project's established two-group path, `group_stats.permutation_test`, remains correct for that.
+
+**What was implemented.** `raman/analysis/storage_qc.py` gains `jonckheere_terpstra` (the statistic for
+ordered groups, vectorised to one JT per wavenumber), `jt_null_moments` (the exact permutation-null
+mean and tie-corrected variance), `jt_standardised` (the null-centred z), and `jt_trend_test` — the
+per-wavenumber trend test that feeds the project's established max-statistic FWER / permutation-FDR
+finalizer (`group_stats._finalize`), never Benjamini–Hochberg, consistent with the dependence-safe
+correction policy used throughout. Its result type `JTResult` subclasses `PermResult`, so `group_stats`
+— an integrity choke-point — is untouched while callers read `fwer_sig` / `fdr_sig` / `p_raw` exactly
+as they do for every other test in the project. As with every test here, RAW and preprocessed spectra
+are **co-primary**: the caller runs it on each.
+
+**Methodological decisions — these affect the quantitative result.**
+
+*1. The statistic must be null-centred, and this is not cosmetic.* `_finalize` folds the observed
+statistic with `abs()` to make it two-tailed. That is a valid device only if the statistic is centred
+on zero under the null. Raw JT is not: its null mean is `E[JT] = (N² − Σn_k²)/4`, which is large and
+positive, so `abs()` would be a **no-op** and the "two-tailed" test would silently degrade into a
+one-sided *increasing-trend-only* test — a decrease in a band with storage would simply go undetected —
+while the FWER threshold would read the 95th percentile of the max *offset* rather than of any
+evidence. We therefore feed `_finalize` the standardised `z = (JT − E)/sd`. Centring additionally puts
+every wavenumber on a common scale, without which the max-statistic FWER (a maximum *across*
+wavenumbers) would be governed by whichever wavenumber happens to have the widest null rather than by
+the strongest evidence.
+
+*2. The standardisation is exact, not approximate, and involves no double-dipping.* Permuting the
+timepoint labels changes neither the group sizes nor the multiset of values at a wavenumber, so both
+null moments are permutation-**invariant** constants. They are computed once and applied as the same
+fixed affine map to the observed statistic and to every permuted one. We use the analytic moments (with
+the Kendall-tau-style tie correction) rather than an empirical null, so the centring cannot borrow
+information from the very null it is used to assess.
+
+*3. The permutation null is joint and cell-level.* Each iteration reshuffles the per-cell timepoint
+labels **once** and recomputes z at **every** wavenumber under that single reshuffle. This preserves
+the cross-wavenumber dependence that the max-statistic FWER and permutation-FDR corrections exist to
+handle; permuting each wavenumber independently would destroy it. Cell-level is the valid unit for the
+within-sample question (no cross-sample generalisation is claimed).
+
+*4. Rounds measured on the same calendar date pool into one timepoint.* The ordinal variable is
+storage **time**, not round identity. Two rounds from one date represent the same storage duration, so
+ordering them against each other would fabricate a trend direction the data cannot support. Pooling by
+day-offset is the only handling that does not invent information. (The plan did not specify this; it
+was decided here.)
+
+*5. The reported effect size is a bounded tau, not the z.* `tau = 2·JT/Σ_{i<j} n_i n_j − 1` lies in
+[−1, 1] — zero under no trend, ±1 at a perfect monotone separation. The z grows with √N and therefore
+measures detectability, not magnitude; reporting it as an effect size would let a large cell count
+masquerade as a large effect. Tau is additive reporting only and enters no correction, matching the
+existing `cohens_d` / `rank_biserial` convention.
+
+*6. Missing timestamps and non-finite spectra are dropped and counted, never dropped silently.* Cells
+whose round has no dated session, or whose spectrum carries any non-finite value, are excluded and
+surfaced in `n_dropped`. This is not merely tidiness: a NaN never increments `count_ge` (NaN
+comparisons are False), which would manufacture a false-positive p ≈ 1/(n_perm+1) at that wavenumber,
+and it would poison the max-statistic null through `d.max()`.
+
+**Verification.** Test-first throughout; every test was watched fail for the right reason before the
+implementation existed. The statistic is pinned against an independent brute-force oracle written from
+the definition (including heavy-tie fixtures, where ties score one half) and to hand-computed values on
+tiny ordered examples. The null moments are proven against the **exact** permutation null by
+enumerating every distinct label assignment — a proof rather than a sampling approximation — on both
+untied and tied fixtures; the tie-corrected variance is separately proven to collapse to the textbook
+no-tie formula `[N²(2N+3) − Σn_k²(2n_k+3)]/72`.
+
+Two guards were mutation-proven rather than merely observed to pass. Replacing the standardised z with
+the raw uncentred JT makes the decreasing-trend test go red — confirming empirically that the
+degradation described in decision (1) is real and that the guard catches it. Replacing the joint
+reshuffle with an independent per-wavenumber shuffle inflates the FWER threshold from 1.979 to 2.395 on
+perfectly correlated wavenumbers (over-conservative), and the jointness guard catches that too. A
+planted single-wavenumber trend is FWER-significant while flat wavenumbers are not; results are
+seed-deterministic. Analysis + core suites 462 passed, structural guards 50 passed.
+
+**Cost, measured.** ~37 ms per permutation at 300 cells × 1000 wavenumbers — roughly 35 s at
+`n_perm=1000` and ~6 min at the `n_perm=10000` default; it must run off the UI thread, as every other
+permutation test here does. Rank-based trend work is inherently heavier than a mean difference. A
+sort-free fast path (hoisting the permutation-invariant sort out of the loop via a prefix-sum
+reformulation) was built and measured at 1.35× at N=300, rising to 2.1× at N=1800; since that changes
+no user-visible outcome class in either the ~35 s or the ~6 min regime, it was dropped in favour of the
+readable, definition-matching implementation, and the finding recorded for any future profiling.
+
+---
+
 ## 2026-07-15 — Both live view and GIF now use one FIXED whole-sweep frame (reversed the per-frame decision)
 
 **Motivation.** Having seen both behaviours side by side, Herb reversed the earlier call: instead of

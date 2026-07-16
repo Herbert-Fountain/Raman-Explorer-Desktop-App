@@ -518,7 +518,7 @@ permutation; day-0 FL gates are not applied to later-round cells.
 - **Files:** `storage_qc.py`.
 - **TDD:** `balance_report(features_by_round)` → per-feature standardized diffs across timepoints; imbalanced input flags. **Commit:** `feat(analysis): timepoint balance diagnostics (stat-6)`.
 
-### Task 4.4: Jonckheere–Terpstra per-wavenumber into the existing FWER/FDR (spec stat-4; P1-7)
+### Task 4.4: Jonckheere–Terpstra per-wavenumber into the existing FWER/FDR (spec stat-4; P1-7) — ✅ DONE
 
 - **Files:** `storage_qc.py` (JT), reuse `group_stats._finalize`.
 - **Behavior:** a per-wavenumber JT statistic across ordered timepoints, **null-centred/standardised** (so `_finalize`'s two-tailed `|obs|` is valid), with a **cell-level joint permutation**: for each of `n_perm` iterations, permute the per-cell round-order labels **once**, recompute the standardised JT z at **every** wavenumber under that single reshuffle, accumulate `count_ge` + `null_max = max_w|z|` + `null_exceed`, then call `_finalize` (RAW + preprocessed co-primary, per [[project-spectral-stats-methodology]]). For 2 timepoints, reuse `permutation_test`.

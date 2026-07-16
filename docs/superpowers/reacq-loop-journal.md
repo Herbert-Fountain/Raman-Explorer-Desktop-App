@@ -560,3 +560,58 @@ Decision (persona B): pass/fail THRESHOLD on std_diff left to the caller (domain
 Commit: PENDING.
 
 **Next: Task 4.4 — Jonckheere–Terpstra per-wavenumber trend into the existing FWER/FDR (stat-4, P1-7).**
+
+**[TASK 4.4] Jonckheere–Terpstra trend, centred, joint-permutation FWER/FDR (stat-4) — DONE** —
+`storage_qc.jonckheere_terpstra` (statistic, ordered groups, vectorised per-wavenumber via the
+Mann-Whitney rank-sum identity), `jt_null_moments` (EXACT permutation-null mean + tie-corrected
+variance), `jt_standardised` (z), `jt_trend_test` (the test → `group_stats._finalize`). `JTResult`
+SUBCLASSES `PermResult` (+ timepoint_days / n_by_timepoint / n_dropped) so group_stats — a choke-point
+— is untouched. RED→GREEN throughout (6 + 7 tests, AttributeError first). Analysis+core 462, guards 50.
+Commits: `bf08d8e` (step 1: statistic + moments), `a42c6e0` (step 2: the test).
+
+THE load-bearing point: `_finalize` folds with `abs()`, valid ONLY for a null-centred statistic. Raw JT
+has E[JT]=(N²−Σn_k²)/4 ≫ 0 → abs() is a NO-OP → the "two-tailed" test silently degrades to
+one-sided-INCREASING (a decrease with storage would go undetected) and fwer_threshold reads the 95th
+pct of the max OFFSET, not of evidence. Hence z=(JT−E)/sd. Note `correlation.spearman_perm` does NOT
+call `_finalize` — it duplicates it inline for its one-sided option; `_finalize` was factored out of the
+two-tailed callers only, and rho is already null-centred. That is the codebase confirming the hazard.
+
+Why the analytic moments (not an empirical null): relabelling changes neither n_k nor the per-wn value
+multiset → BOTH moments are permutation-INVARIANT constants → computed ONCE, applied as the same fixed
+affine map to obs and every permutation. Exact, no double-dipping. PROVEN against the exact null by
+full enumeration of every distinct label assignment (incl. tied fixtures); tie-corrected variance proven
+to collapse to the textbook no-tie formula.
+
+MUTATION-PROVEN guards (per [[feedback_verify_guards_by_mutation]]) — both were checked, not assumed:
+  - raw uncentred JT → `test_..._detects_a_decreasing_trend_too` goes RED (fwer_sig[2] False). Confirms
+    the one-sided degradation is real.
+  - independent per-wn shuffle → the jointness guard goes RED: FWER threshold 1.979 → 2.395 on
+    perfectly-correlated wavenumbers (over-conservative, not anti-conservative — worth knowing).
+
+DECISIONS (persona A + B; not specified by the plan):
+  - SAME-DATE ROUNDS POOL into one timepoint. The ordinal variable is storage TIME, not round identity;
+    two same-day rounds are one storage duration and ordering them would FABRICATE a trend direction.
+    Ordering source is `storage_days(sessions)` ← operator `acq_date`, NOT the r1/r2/r3 session_id.
+  - effect_size = bounded tau = 2*JT/max_pairs − 1 ∈ [−1,1] (effect_kind="jt_tau"), NOT the z (grows
+    with √N → detectability, not magnitude). Additive; enters no correction.
+  - n_dropped surfaces undated-round AND non-finite drops (a NaN never increments count_ge → would
+    manufacture p ≈ 1/(n_perm+1); also poisons d.max()).
+
+PERF (measured, not guessed): ~37 ms/perm at N=300/W=1000 → ~35 s at n_perm=1000, ~6 min at the
+n_perm=10000 default → MUST run off the UI thread (qt_worker). Profiling showed argsort = 42% / 
+_midrank_cols = 93% cumulative. A sort-free fast path (hoist the permutation-invariant sort; prefix-sum
++ gather reformulation, JT = Σ_p Σ_{i<g(p)} A_i[p] with A_k[p] = ½(count_k before run start + count_k
+through run end)) WAS built + proven exactly equal to the reference under heavy ties, measured at
+1.35× (N=300) / 1.59× (N=900) / 2.10× (N=1800) — NOT a UX-class change in either regime — and DROPPED
+for the readable definition-matching version. Recorded here so it is not rediscovered from scratch;
+revisit only if profiling shows JT dominating at much larger N.
+
+★ RESEARCH_NOTEBOOK GAP FOUND (needs Herb's eyes): the loop NEVER touched RESEARCH_NOTEBOOK.md across
+all 32 branch commits, though CLAUDE.md REQUIRES a dated prose entry per significant change, committed
+WITH the code (it is the source for paper methods). This journal is engineering memory, not that.
+Wrote the 2026-07-16 entry for Task 4.4. STILL OWED before merge: entries covering Phases 1–3
+(data model + append engine; re-registration/re-focus calibration incl. the LOO gate, affine-adequacy
+and BF-pixel-frame Z; the draft/commit round workflow). The raw material is in this journal.
+
+**Next: Task 4.1 step 2 (ask_panel: storage_days variable + n_dropped in the status line), then 4.5
+(day-0 FL gates day-0-only), 4.6 (variance components + sufficiency), then the Phase-3 GUI batch.**
