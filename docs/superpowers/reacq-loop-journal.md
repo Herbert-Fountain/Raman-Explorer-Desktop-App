@@ -135,7 +135,7 @@ DEVIATION FROM PLAN (persona A + B agreed; robust-over-fast):
 - `committed = bool(acquisition_sessions)` per plan (empty today → legacy soft path preserved).
 No GUI-golden change expected: round_id is a data column, not rendered; single-round sessions still
 get "session0" + the soft n_unmatched status (appearance unchanged). Did NOT run the 7-min golden.
-Commit: <pending>.
+Commit: `9fa3f82`.
 
 **★ PHASE 1 COMPLETE** (1.1, 1.2, 1.3, 1.4, 1.6, 1.7, 1.8 all green + committed; 1.5 folded into 1.1).
 **Next turn: the Phase-1 Opus code-review subagent** over the full Phase-1 diff (per the mission's
