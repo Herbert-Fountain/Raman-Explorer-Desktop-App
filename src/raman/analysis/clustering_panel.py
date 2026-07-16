@@ -10,6 +10,15 @@ from raman.core.app_logging import get_logger as _get_logger
 
 _logger = _get_logger("clustering")
 
+# The t-SNE scatter uniquely shares its row with a fixed-width side colorbar (~258 px, shown once an
+# animation is generated). PCA/UMAP scatters keep the default 420 px minimum, but for t-SNE that would
+# push the whole tab's minimum width to ~736 px (scatter 420 + colorbar 258 + box/stack margins ~58)
+# and force a horizontal scroll bar the moment the colorbar appears on any pane narrower than that —
+# exactly what happens on a 150%-scaled HiDPI display where the Results pane is only ~615 logical px.
+# The tab's minimum width is scatter_min + 316, so 240 keeps it at ~556 px, comfortably inside that
+# pane (and shrinking to ~556 px panes) while the scatter still Expands to fill wide panels.
+_TSNE_SCATTER_MIN_W = 240
+
 
 def tsne_anim_accessors(ctx):
     """Return (get, set) closures that bridge the perplexity-animation panel's settings to the
@@ -355,6 +364,7 @@ class _ClusteringPanel:
                 return _placeholder("t-SNE needs scikit-learn")
             _cache_save_embedding("tsne", params_str, spec, coords, ctx)
         scatter = _embedding_widget(coords, ids, "t-SNE 1", "t-SNE 2", ctx=ctx)
+        scatter.setMinimumWidth(_TSNE_SCATTER_MIN_W)   # shrink to fit the side colorbar on narrow panels
         entry = reg[-1]
         info = QLabel(f"Perplexity: {perplexity}")
         info.setStyleSheet("color: gray;")

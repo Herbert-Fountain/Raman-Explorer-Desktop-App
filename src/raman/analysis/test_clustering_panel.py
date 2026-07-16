@@ -241,3 +241,43 @@ def test_tsne_gifs_accessor_falls_back_without_app_state():
     store = tsne_gifs_accessors(ctx)()
     assert isinstance(store, ZipGifStore)
     assert getattr(ctx, "tsne_gif_store") is store
+
+
+def test_tsne_figure_box_fits_narrow_pane_without_hscroll(_app):
+    """Regression: the t-SNE figure (scatter + fixed ~258 px side colorbar + wrapped caption) must fit
+    a narrow Results pane WITHOUT a horizontal scroll bar. On a 150 %-scaled HiDPI display the pane is
+    only ~615 logical px; the old hard 420 px scatter minimum pushed the figure's minimum to ~694 px
+    and forced a horizontal scroll bar (colorbar clipped off the right) the moment the animation's
+    colorbar appeared. This faithfully rebuilds clustering_panel._build_tsne's white_box and checks
+    scroll behaviour at a 600 px viewport, using the REAL _TSNE_SCATTER_MIN_W so the guard tracks the
+    code — and proves, inline, that the pre-fix 420 px minimum overflowed the same pane."""
+    import pyqtgraph as pg
+    from qtpy.QtCore import Qt, QSize
+    from qtpy.QtGui import QPixmap
+    from qtpy.QtWidgets import QScrollArea, QWidget, QVBoxLayout, QHBoxLayout, QLabel
+    from raman.analysis.clustering_panel import _TSNE_SCATTER_MIN_W
+    from raman.analysis.perplexity_animation_panel import figure_texts
+    from raman.core import tsne_animation as ta
+
+    def _hbar_max(scatter_min_w):
+        scatter = pg.PlotWidget(); scatter.setMinimumSize(QSize(420, 420))
+        scatter.setMinimumWidth(scatter_min_w)                 # mirrors _build_tsne's override
+        cbar = QLabel(); pm = QPixmap(258, 380); pm.fill(Qt.white)
+        cbar.setPixmap(pm); cbar.setFixedWidth(258)            # ~2.35in * 110dpi live colorbar
+        title = QLabel("Single-Cell Raman t-SNE"); title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cap = QLabel(); cap.setWordWrap(True); cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cap.setText(figure_texts(ta.default_settings(), 2044)[1])
+        box = QWidget(); wb = QVBoxLayout(box); wb.setContentsMargins(8, 6, 8, 6); wb.setSpacing(4)
+        wb.addWidget(title)
+        mid = QHBoxLayout(); mid.setContentsMargins(0, 0, 0, 0); mid.setSpacing(0)
+        mid.addWidget(scatter); mid.addWidget(cbar); wb.addLayout(mid); wb.addWidget(cap)
+        content = QWidget(); outer = QVBoxLayout(content)
+        row = QHBoxLayout(); row.addStretch(1); row.addWidget(box); row.addStretch(1); outer.addLayout(row)
+        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(content)
+        sa.setAttribute(Qt.WA_DontShowOnScreen, True); sa.resize(600, 820); sa.show()
+        for _ in range(6):
+            _app.processEvents()
+        return sa.horizontalScrollBar().maximum()
+
+    assert _hbar_max(_TSNE_SCATTER_MIN_W) == 0            # fixed: fits a 600 px pane, no hscroll
+    assert _hbar_max(420) > 0                             # mutation proof: the old minimum overflowed

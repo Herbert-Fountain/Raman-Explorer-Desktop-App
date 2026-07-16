@@ -13,6 +13,40 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-15 — Fix t-SNE panel horizontal-scroll overflow on HiDPI (side colorbar too wide for the pane)
+
+**Motivation.** After opening a session, the live t-SNE figure grew wider than the Results pane and
+gained an unexpected horizontal scroll bar, with the side colorbar clipped off the right edge. No
+quantitative output is affected — this is purely the on-screen layout of the t-SNE view.
+
+**Root cause (measured, not guessed).** The colorbar sits in a fixed ~258 px column to the *right* of
+the scatter (a layout Herb requested). The shared embedding scatter carries a hard 420 px minimum
+width. Once an animation is generated the colorbar appears, so the figure's minimum width jumps to
+scatter 420 + colorbar 258 + box/stack margins ≈ **736 px**. I instrumented the real app through the
+offscreen `perplexity_live` capture on `Save_Session_21` and read the live geometry: the display runs
+at **devicePixelRatio 1.5**, so the Results pane is only ~**615 logical px** — narrower than 736, which
+forces the horizontal scroll bar. A standalone reproduction with the real `pyqtgraph` widget matched
+the app's white-box minimum (694 px) exactly and showed the overflow appear/disappear as the scatter
+minimum crossed the pane width, confirming the mechanism. An earlier hypothesis (the long caption
+driving the width) was **falsified** by measurement — the word-wrapped caption's `sizeHint` is only
+~280 px.
+
+**What changed.** `clustering_panel` now overrides just the **t-SNE** scatter's minimum width to a new
+documented constant `_TSNE_SCATTER_MIN_W = 240` (PCA/UMAP keep 420 — they have no side colorbar). The
+tab's minimum width is `scatter_min + 316`, so this lands at ~**556 px**, comfortably inside the
+~615 px pane (≈59 px headroom, and it shrinks down to ~556 px panes). The scatter keeps its Expanding
+policy, so on wide panels it still fills the space and only shrinks to make room for the colorbar when
+the pane is narrow. Verified end-to-end in the harness: the t-SNE tab minimum dropped 736 → 556 px and
+no horizontal scroll bar appears.
+
+**Verification.** A new regression test (`test_tsne_figure_box_fits_narrow_pane_without_hscroll`)
+rebuilds the real white-box layout with a `pyqtgraph` scatter and the real caption at a 600 px
+viewport and asserts no horizontal scroll bar at `_TSNE_SCATTER_MIN_W`, plus an inline mutation proof
+that the old 420 px minimum *did* overflow the same pane. Clustering-panel, perplexity-panel,
+gui-capture-registry, and codebase-metrics suites all green.
+
+---
+
 ## 2026-07-15 — Saved-GIF Export button, sessions-folder dialogs, large-GIF Photos advisory
 
 Three usability fixes on the perplexity-animation GIF gallery (no change to any quantitative or
