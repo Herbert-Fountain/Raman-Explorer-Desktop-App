@@ -102,9 +102,23 @@ def new_draft_session(acq_date, existing_sessions):
 
 def storage_days(sessions):
     """{session_id: whole-day offset from the earliest round}. `session_id` strings ARE the
-    values of the `round_id` obs column and the keys of `round_backgrounds` — one keyspace."""
+    values of the `round_id` obs column and the keys of `round_backgrounds` — one keyspace.
+
+    A DUPLICATE session_id raises. This map is the ordering source for the storage-time trend, and a
+    plain dict comprehension would silently be LAST-WINS: the surviving date reshuffles every day
+    offset, so a duplicate could invert a Jonckheere-Terpstra result and make the answer depend on the
+    order the sessions happen to be listed in. One round is one session; a repeated id is a modelling
+    error even when the dates agree. Fails loudly, as crit-2 requires of a cross-round collision."""
     if not sessions:
         return {}
-    dates = {s.session_id: _dt.date.fromisoformat(s.acq_date) for s in sessions}
+    dates = {}
+    for s in sessions:
+        sid = s.session_id
+        if sid in dates:
+            raise ValueError(
+                f"session_id {sid!r} is claimed by more than one AcquisitionSession — session_id is "
+                f"the round keyspace (round_id obs values / round_backgrounds keys), so a duplicate "
+                f"would silently make the storage-time ordering depend on session list order")
+        dates[sid] = _dt.date.fromisoformat(s.acq_date)
     d0 = min(dates.values())
     return {sid: (d - d0).days for sid, d in dates.items()}

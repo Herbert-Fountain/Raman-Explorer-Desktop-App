@@ -83,6 +83,9 @@ def jonckheere_terpstra(x_by_group):
 
     NOTE the raw statistic is NOT null-centred (``E[JT] = (N²−Σn_k²)/4 ≫ 0``) — see
     :func:`jt_standardised` before feeding it to any two-tailed ``abs()``-folding finalizer."""
+    x_by_group = list(x_by_group)      # materialise ONCE: consumed twice below, and a generator would
+                                       # be exhausted by the first pass → all([]) is True → the result
+                                       # would silently collapse to wavenumber 0 as a scalar
     groups = [_as_2d(g) for g in x_by_group]
     if len(groups) < 2:
         raise ValueError("Jonckheere-Terpstra needs at least 2 ordered groups")
@@ -135,7 +138,12 @@ def jt_null_moments(n_by_group, pooled):
               / (36.0 * n_total * (n_total - 1) * (n_total - 2)))
         t3 = s_nk_2 * float(np.sum(d * (d - 1))) / (8.0 * n_total * (n_total - 1))
         var[w] = t1 + t2 + t3
-    return mean, var
+    # An all-tied column's true variance is exactly 0, but the formula REACHES that zero by cancelling
+    # terms of order 10²–10³, so float error can land it just below (n_k=(5,8,12) gives -7.1e-15).
+    # sqrt() of that is NaN, and the standardised z then survives only because NaN > 0 is False —
+    # correctness resting on NaN comparison semantics, plus a RuntimeWarning in otherwise-clean output.
+    # Clamping restores the true value (a variance cannot be negative), it does not paper over one.
+    return mean, np.maximum(var, 0.0)
 
 
 def jt_standardised(x_by_group):
@@ -221,6 +229,8 @@ def jt_trend_test(spectra, round_id, sessions, n_perm: int = 10000, alpha: float
     round_id = np.asarray(round_id, dtype=object).reshape(-1)
     if spectra.ndim != 2 or spectra.shape[0] != round_id.shape[0]:
         raise ValueError("spectra must be (n_cells, n_wn) aligned with round_id")
+    if int(n_perm) < 1:
+        raise ValueError(f"n_perm must be >= 1 (got {n_perm}); an empty null has no quantile")
     days, tp_days = _timepoint_labels(round_id, sessions)
     # Drop undated rounds AND non-finite spectra BEFORE grouping. A single NaN otherwise makes the
     # observed z NaN, where `count_ge += d >= abs_obs` never increments (NaN comparisons are False) —

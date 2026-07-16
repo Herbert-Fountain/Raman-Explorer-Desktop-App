@@ -1,4 +1,6 @@
 """Tests for storage_qc.py — within-sample storage-time QC readout (Qt-free)."""
+import warnings
+
 import numpy as np
 import pytest
 
@@ -267,3 +269,56 @@ def test_jt_trend_test_permutation_is_JOINT_across_wavenumbers_not_independent_p
     r_many = sq.jt_trend_test(many, round_id, sess, n_perm=200, seed=5)
     r_one = sq.jt_trend_test(one, round_id, sess, n_perm=200, seed=5)
     assert r_many.fwer_threshold == pytest.approx(r_one.fwer_threshold)
+
+
+def test_jonckheere_terpstra_accepts_a_generator_without_silently_collapsing_to_one_wavenumber():
+    # x_by_group was consumed TWICE (once to build the groups, once to detect 1-D input). A generator
+    # is exhausted by the first pass, so the second saw an EMPTY sequence, all([]) is True, and the
+    # function returned only wavenumber 0 as a scalar — a silent wrong answer, not an error.
+    groups = [np.array([[1., 9.], [2., 8.]]), np.array([[3., 5.], [4., 4.]]), np.array([[5., 1.], [6., 0.]])]
+    from_list = sq.jonckheere_terpstra(groups)
+    from_gen = sq.jonckheere_terpstra(g for g in groups)
+    np.testing.assert_array_equal(np.atleast_1d(from_gen), np.atleast_1d(from_list))
+    assert np.asarray(from_gen).shape == (2,)                  # both wavenumbers, not just the first
+
+
+def test_jt_null_moments_never_returns_a_negative_variance_for_an_all_tied_column():
+    # The variance of an all-tied column is exactly 0, but the formula reaches it by cancelling
+    # O(10^2..10^3)-sized terms, so float error can land just below zero (n_k=(5,8,12) gives -7.1e-15).
+    # sqrt() of that is NaN, and the standardised z then survives only because NaN > 0 is False —
+    # correctness resting on NaN comparison semantics, plus a RuntimeWarning in otherwise clean output.
+    for n_k in [(5, 8, 12), (10, 10, 10), (3, 3, 3), (7, 11, 2, 5)]:
+        pooled = np.full((sum(n_k), 1), 7.0)                   # every value identical → true var == 0
+        _, var = sq.jt_null_moments(list(n_k), pooled)
+        assert var[0] >= 0.0, f"n_k={n_k} gave a negative variance {var[0]!r}"
+        assert var[0] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_jt_standardised_on_a_constant_column_is_zero_with_no_warning():
+    const = np.full((25, 1), 3.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                          # any RuntimeWarning becomes a failure
+        z = sq.jt_standardised([const[:5], const[5:13], const[13:]])   # n_k=(5,8,12) — the cancelling shape
+    assert z[0] == 0.0
+
+
+def test_jt_trend_test_tolerates_a_constant_wavenumber_without_warning_or_significance():
+    rng = np.random.default_rng(0)
+    spectra = rng.normal(size=(25, 3))
+    spectra[:, 1] = 4.0                                        # a dead/constant wavenumber
+    round_id = np.array(["r1"] * 5 + ["r2"] * 8 + ["r3"] * 12, dtype=object)
+    sess = _sessions(("r1", "2026-01-01", range(5)), ("r2", "2026-01-11", range(5, 13)),
+                     ("r3", "2026-01-21", range(13, 25)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = sq.jt_trend_test(spectra, round_id, sess, n_perm=50, seed=0)
+    assert res.delta[1] == 0.0                                 # no information → z exactly 0
+    assert not res.fwer_sig[1]                                 # and never significant
+
+
+def test_jt_trend_test_refuses_n_perm_below_one_with_a_clear_message():
+    # n_perm=0 previously surfaced as "IndexError: index -1 is out of bounds for axis 0 with size 0"
+    # from np.quantile on the empty max-null — a cryptic failure far from its cause.
+    spectra, round_id, sess = _trend_fixture()
+    with pytest.raises(ValueError, match="n_perm"):
+        sq.jt_trend_test(spectra, round_id, sess, n_perm=0, seed=0)

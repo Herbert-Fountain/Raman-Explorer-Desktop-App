@@ -92,3 +92,29 @@ def test_storage_days_for_ids_accepts_jsonable_dicts():
     sessions = [{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]
     days, nd = storage_days_for_ids(np.array([1]), np.array(["r1"], dtype=object), sessions)
     assert list(days) == [0.0] and nd == 0
+
+
+def test_storage_days_refuses_a_duplicate_session_id_instead_of_last_wins():
+    # session_id is THE keyspace: it supplies the round_id obs values and the round_backgrounds keys.
+    # storage_days built {session_id: date} by dict comprehension, so a duplicate id was LAST-WINS —
+    # the surviving date silently reshuffled the day-offset ordering. Because that ordering IS the
+    # storage-time trend direction, a duplicate could INVERT a Jonckheere-Terpstra result (measured:
+    # z=+5.70 -> z=-1.90) and make the answer depend on the session LIST ORDER. Fail loudly instead,
+    # exactly as crit-2 requires of a cross-round cell collision.
+    a = AcquisitionSession("r1", "2026-01-01", [0, 1])
+    b = AcquisitionSession("r1", "2026-02-01", [2, 3])          # SAME id, different date
+    c = AcquisitionSession("r2", "2026-03-01", [4, 5])
+    with pytest.raises(ValueError, match="r1"):
+        storage_days([a, b, c])
+    with pytest.raises(ValueError, match="more than one|duplicate"):
+        storage_days([b, a, c])                                 # order must not decide the outcome
+    assert storage_days([a, c]) == {"r1": 0, "r2": 59}          # unique ids still fine (Jan 31 + Feb 28)
+
+
+def test_storage_days_refuses_a_duplicate_session_id_even_when_the_dates_agree():
+    # One round IS one session. A repeated id is a modelling error regardless of whether the dates
+    # happen to match — accepting it would silently merge two rounds into one keyspace slot.
+    a = AcquisitionSession("r1", "2026-01-01", [0])
+    dup = AcquisitionSession("r1", "2026-01-01", [1])
+    with pytest.raises(ValueError, match="r1"):
+        storage_days([a, dup])
