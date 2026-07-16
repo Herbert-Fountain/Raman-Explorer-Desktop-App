@@ -95,7 +95,23 @@ Decisions (persona A + B agreed):
   every other sub-dataset), rather than bespoke add-sites — matches the module's pattern.
 Commit: `abad482`.
 
-**Next unchecked task:** Task 1.7 — enforce the frozen-labels invariant for COMMITTED wells only
-(gate on `committed = bool(acquisition_sessions)`); legacy (empty list) keeps today's soft
-`n_unmatched` status line. Files: `session_io.py` (post-decode raise) + `analysis_ingest.py`
-(`committed` flag). MUTATION-CHECK both new RED tests.
+**[TASK 1.7] frozen-labels invariant for COMMITTED wells only (P1-4/P1-6)** — two coordinated guards
+gated on `committed = bool(acquisition_sessions)`: (1) `session_io.read_session` recomputes
+`labels_sha256(labels)` and raises `DataModelError` if it ≠ the stored `manifest["labels_sha256"]`;
+(2) `build_art_from_merged(committed=...)` turns `n_unmatched>0` into a `DataModelError`. Legacy wells
+(empty session list) keep today's soft behaviour → old sessions still open. RED→GREEN confirmed:
+committed tests "DID NOT RAISE" / `TypeError: unexpected kwarg 'committed'` first, then 4/4 pass;
+guards + `raman/session` + `raman/analysis` = 438 passed.
+DOUBLE MUTATION CHECK (per [[feedback_guards_check_bindings_not_values]] — probe both the raise AND the
+gate):
+- Mutation 1 (neuter both raises → `if False and ...`): both COMMITTED tests flipped RED. Proves the
+  raise is load-bearing.
+- Mutation 2 (drop the `committed` gate → always-raise): both LEGACY tests flipped RED. Proves the
+  gate correctly scopes the raise to committed wells (without it, legacy loads wrongly refuse).
+Both restored → all green. Used the SAME mismatch fixture for the committed vs legacy read_session
+tests (only the session-list presence differs) so the gate is the sole isolated variable.
+Commit: <pending>.
+
+**Phase 1 COMPLETE after this commit** (1.1–1.4, 1.6, 1.7 done; 1.5 folded into 1.1). Next: Task 1.8
+— wire `round_of_cell` (and `committed`) into the REAL ingest call at `explore_window.py:1584` so the
+running app actually carries round_id. Then the Phase-1 code-review subagent.

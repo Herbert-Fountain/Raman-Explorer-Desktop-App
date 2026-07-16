@@ -348,6 +348,40 @@ def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
     assert produce() == b"GIF89a-one"
 
 
+# ---- Task 1.7: frozen-labels invariant for COMMITTED wells only ----
+
+def _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions):
+    """A zip whose manifest labels_sha256 does NOT match its labels.npz. `acquisition_sessions`
+    (a list) is written only when non-empty, so [] models a legacy (un-committed) well."""
+    labels = np.array([[1, 2]], dtype=np.int32)
+    wrong = session_io.labels_sha256(np.array([[9, 9]], dtype=np.int32))   # deliberately != labels
+    zp = tmp_path / "mismatch.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]},
+            "labels_sha256": wrong}))
+        z.writestr("bf.png", b"BF")
+        buf = io.BytesIO(); np.savez_compressed(buf, labels=labels)
+        z.writestr("labels.npz", buf.getvalue())
+        if acquisition_sessions:
+            z.writestr("acquisition_sessions.json", json.dumps(acquisition_sessions))
+    return zp
+
+
+def test_committed_well_labels_hash_mismatch_raises(tmp_path):
+    zp = _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions=["r1"])
+    with pytest.raises(Exception, match="labels.*changed|orphan"):
+        session_io.read_session(str(zp), **_read_helpers(tmp_path))
+
+
+def test_legacy_well_with_mismatched_hash_still_loads(tmp_path):
+    # Same mismatch, but NO acquisition-session list → legacy well → must NOT raise (controlled
+    # comparison isolates the `committed` gate as the only difference from the test above).
+    zp = _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions=[])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))   # must NOT raise
+    assert bundle["labels"] is not None
+
+
 # ---- Task 1.6: canonical labels_sha256 + persist sessions/backgrounds/calib records ----
 
 def test_sessions_backgrounds_and_labels_hash_roundtrip(tmp_path):

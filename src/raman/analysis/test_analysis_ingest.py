@@ -348,6 +348,28 @@ def test_build_art_emits_round_id_aligned_to_ids():
     assert list(art["round_id"]) == ["r1", "r2"]
 
 
+# --- Task 1.7: committed-well n_unmatched is a hard error; legacy stays a soft status ---
+
+def test_build_art_committed_well_unmatched_cell_raises():
+    from raman.analysis.analysis_ingest import build_art_from_merged
+    from raman.session.raman_dataset import DataModelError
+    with pytest.raises(DataModelError, match="orphan|no matching|unmatched"):
+        build_art_from_merged(
+            cell_ids=[1, 3], wavenumbers=np.array([1.0, 2.0]),
+            spectra=np.array([[1., 1.], [3., 3.]]), point_spectra={}, groups={},
+            labels=np.array([[1]], dtype=np.int32),        # only cell 1 in mask; cell 3 unmatched
+            um_per_px=1.0, preprocessor=_StubPre(), committed=True)
+
+
+def test_build_art_legacy_unmatched_cell_is_soft_status_not_raise():
+    from raman.analysis.analysis_ingest import build_art_from_merged
+    art = build_art_from_merged(                            # committed defaults to False (legacy)
+        cell_ids=[1, 3], wavenumbers=np.array([1.0, 2.0]),
+        spectra=np.array([[1., 1.], [3., 3.]]), point_spectra={}, groups={},
+        labels=np.array([[1]], dtype=np.int32), um_per_px=1.0, preprocessor=_StubPre())
+    assert art["n_unmatched"] == 1 and list(art["ids"]) == [1]   # counted, not raised
+
+
 def test_build_art_round_id_defaults_to_session0():
     art = ai.build_art_from_merged(
         cell_ids=[1], wavenumbers=np.array([100.0, 101.0]), spectra=np.array([[1., 2.]]),

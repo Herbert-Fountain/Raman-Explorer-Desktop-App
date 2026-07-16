@@ -323,7 +323,7 @@ def test_sessions_backgrounds_and_labels_hash_roundtrip(tmp_path):
 > `committed` flag** = `bool(bundle["acquisition_sessions"])` (a really-committed session list, not
 > `round_id=="session0"`). Legacy (empty list) keeps today's soft `n_unmatched` status line.
 
-- [ ] **Step 1: Failing tests** — (a) a committed multi-round well whose current labels hash ≠ stored raises; (b) a **legacy** fixture (empty `acquisition_sessions`) with `n_unmatched>0` still loads with a warning.
+- [x] **Step 1: Failing tests** — (a) a committed multi-round well whose current labels hash ≠ stored raises; (b) a **legacy** fixture (empty `acquisition_sessions`) with `n_unmatched>0` still loads with a warning.
 
 ```python
 def test_committed_well_labels_hash_mismatch_raises(tmp_path):
@@ -338,7 +338,7 @@ def test_legacy_well_with_unmatched_still_loads(tmp_path):
     assert bundle["labels"] is not None
 ```
 
-- [ ] **Step 2:** Run → FAIL. Mutation-check both go RED against the current soft-skip. **Step 3:** on load, if `manifest.get("labels_sha256")` present AND `acquisition_sessions` non-empty AND recomputed hash differs → raise; thread `committed=bool(acquisition_sessions)` into `build_art_from_merged` and make `n_unmatched>0` an error only when `committed`. **Step 4:** PASS. **Step 5:** Commit `feat(session): frozen-labels invariant for committed wells; legacy loads intact (P1-4/P1-6)`.
+- [x] **Step 2:** Run → FAIL. Mutation-check both go RED against the current soft-skip. **Step 3:** on load, if `manifest.get("labels_sha256")` present AND `acquisition_sessions` non-empty AND recomputed hash differs → raise; thread `committed=bool(acquisition_sessions)` into `build_art_from_merged` and make `n_unmatched>0` an error only when `committed`. **Step 4:** PASS. **Step 5:** Commit `feat(session): frozen-labels invariant for committed wells; legacy loads intact (P1-4/P1-6)`.
 
 ### Task 1.8: Wire `round_of_cell` into the real ingest call (spec crit-1; MUST-FIX P0-1)
 

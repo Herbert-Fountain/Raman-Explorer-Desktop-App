@@ -887,6 +887,23 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                 bundle["skipped"].append("round backgrounds")
                 _log.warning("round_backgrounds read skipped: %s", _rbe)
 
+        # Frozen-labels invariant (Task 1.7): a COMMITTED well (a real acquisition-session list) must
+        # present labels whose hash matches the one stamped at save. A mismatch means the masks/IDs
+        # were re-segmented after cells were measured — every round_id↔cell binding is now unreliable
+        # and prior spectra would be orphaned — so REFUSE the load. Legacy wells (no session list) keep
+        # today's permissive behaviour, so old sessions still open.
+        _committed = bool(bundle["acquisition_sessions"])
+        _stored_lh = manifest.get("labels_sha256")
+        if _committed and _stored_lh and bundle["labels"] is not None:
+            _cur_lh = labels_sha256(bundle["labels"])
+            if _cur_lh != _stored_lh:
+                from raman.session.raman_dataset import DataModelError
+                raise DataModelError(
+                    "segmentation labels changed since this committed well was saved "
+                    f"(stored {_stored_lh[:12]}…, current {_cur_lh[:12]}…): the cell "
+                    "masks/IDs are frozen after acquisition — re-segmentation would orphan measured "
+                    "spectra")
+
         # ---- Join the parallel image decodes + finalize the bundle ----
         _t_bf.join()
         if "bf_err" in _dec:

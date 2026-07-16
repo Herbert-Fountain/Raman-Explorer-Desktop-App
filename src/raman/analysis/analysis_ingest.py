@@ -37,7 +37,7 @@ _STORE_DTYPE = np.float32
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                           labels, um_per_px, preprocessor, background=None,
-                          excluded_ids=None, round_of_cell=None):
+                          excluded_ids=None, round_of_cell=None, committed=False):
     """Build analysis ``art`` arrays from a merged banded result.
 
     ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
@@ -63,6 +63,9 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         ``wavenumbers_`` attribute (the app's ``preprocess.RamanPreprocessor``).
     round_of_cell : {cell_id: session_id} or None — per-cell acquisition-round map. Cells
         absent from the map (legacy / single-round wells) default to ``"session0"``.
+    committed : bool — True for a committed re-acquisition well (a real acquisition-session list).
+        Turns ``n_unmatched > 0`` from a soft status into a hard :class:`DataModelError` (an orphaned
+        measured cell means the labels were re-segmented after acquisition). Default False = legacy.
 
     Returns
     -------
@@ -85,6 +88,17 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     keep = in_present & ~is_excluded
     n_unmatched = int((~in_present).sum())         # id not in this segmentation
     n_excluded = int((in_present & is_excluded).sum())   # dropped BY exclusion
+
+    # Frozen-labels invariant (Task 1.7): for a COMMITTED well (a real acquisition-session list), a
+    # measured cell with no matching label means the masks/IDs were re-segmented after acquisition —
+    # its acquired spectra are now orphaned and every round_id↔cell binding is unreliable. Refuse
+    # rather than silently drop it. Legacy wells (committed=False, the default) keep the soft
+    # `n_unmatched` status line — behaviour-preserving for every existing caller.
+    if committed and n_unmatched > 0:
+        from raman.session.raman_dataset import DataModelError
+        raise DataModelError(
+            f"committed well has {n_unmatched} measured cell(s) with no matching segmentation label "
+            "— re-segmentation orphaned acquired spectra (analysis_ingest)")
 
     ids = cell_ids[keep].astype(int)
     # Per-cell round_id (crit-1), aligned to the kept, ordered `ids`. `round_of_cell` maps
