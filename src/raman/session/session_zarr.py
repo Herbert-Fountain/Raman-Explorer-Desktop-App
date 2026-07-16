@@ -20,6 +20,7 @@ Layout (group `/`):
     X                    (n_obs, n_var) float  — preprocessed per-cell spectra
     wn                   (n_var,)              — wavenumber (var) axis
     obs/{ids,xs,ys,area} (n_obs,)              — per-cell columns (only those present)
+    obs/round_id_codes   (n_obs,)              — acquisition-round categorical codes (cats in root.attrs)
     fl/<name>            (n_obs,)              — one array per FL channel; fl_cid carried in root.attrs
     point_spectra/values (n_points, n_var)     — CSR-flattened point spectra
     point_spectra/cell_ids, /subs  (n_points,) — parallel index columns
@@ -89,6 +90,16 @@ def write_dataset_zarr(ds, path) -> None:
                 v = getattr(ds, col)
                 if v is not None:
                     _new_array(obs, col, np.asarray(v))
+            # round_id (per-cell acquisition round, object strings; 12->13-key contract) —
+            # categorical-encoded like gate_group below, since zarr v3 has no stable unicode-array
+            # spec. Codes live under obs/, the small categories list in root.attrs.
+            if ds.round_id is not None:
+                _rids = [str(r) for r in np.asarray(ds.round_id)]
+                _rcats = sorted(set(_rids))
+                _rcode = {c: i for i, c in enumerate(_rcats)}
+                _new_array(obs, "round_id_codes",
+                           np.asarray([_rcode[r] for r in _rids], dtype="int64"))
+                root.attrs["round_id_categories"] = _rcats
 
             if ds.fl:
                 flg = root.create_group("fl")
@@ -147,6 +158,13 @@ def read_dataset_zarr(path):
             built_from=(attrs.get("built_from") if attrs.get("has_built_from") else None),
         )
 
+        # round_id: decode the categorical codes + categories back to the object string column.
+        round_id = None
+        _rid_codes = _get("obs/round_id_codes")
+        if _rid_codes is not None:
+            _rcats = list(attrs.get("round_id_categories", []))
+            round_id = np.array([str(_rcats[int(c)]) for c in _rid_codes], dtype=object)
+
         fl, fl_cid = {}, {}
         for name in attrs.get("fl_names", []):
             v = _get(f"fl/{name}")
@@ -171,7 +189,7 @@ def read_dataset_zarr(path):
             gate_group = {int(gg_ids[i]): str(cats[int(codes[i])]) for i in range(len(gg_ids))}
 
         return _rd.RamanDataset(point_spectra=point_spectra, gate_group=gate_group,
-                                fl=fl, fl_cid=fl_cid, **kw)
+                                fl=fl, fl_cid=fl_cid, round_id=round_id, **kw)
     finally:
         store.close()
 

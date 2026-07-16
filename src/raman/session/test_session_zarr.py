@@ -33,6 +33,7 @@ def _full_dataset(seed=0):
             4: {0: rng.normal(size=n_var), 1: rng.normal(size=n_var), 2: rng.normal(size=n_var)},
         },
         gate_group={1: "GroupA", 2: "GroupB", 4: "GroupA"},
+        round_id=np.array(["r1", "r1", "r2", "r2", "r2"], dtype=object),
         area_label="Cell Area",
         built_from="sig123|bg=1",
     )
@@ -54,6 +55,10 @@ def _assert_equal(a: rd.RamanDataset, b: rd.RamanDataset):
         assert np.array_equal(a.fl[k], b.fl[k]), f"fl[{k}] differs"
     assert a.fl_cid == b.fl_cid
     assert (a.gate_group or {}) == (b.gate_group or {})
+    ra, rb = a.round_id, b.round_id
+    assert (ra is None) == (rb is None), "round_id presence differs"
+    if ra is not None:
+        assert list(ra) == list(rb), "round_id differs"
     # point_spectra: same cells, same sub-points, bit-identical spectra
     pa, pb = a.point_spectra or {}, b.point_spectra or {}
     assert set(pa) == set(pb)
@@ -90,6 +95,19 @@ def test_minimal_dataset_with_none_fields(tmp_path):
     assert back.xs is None and back.ys is None and back.area is None
     assert back.point_spectra is None and back.gate_group is None
     assert back.fl == {} and back.fl_cid == {}
+
+
+def test_round_id_obs_column_round_trips(tmp_path):
+    # The 12->13-key contract added round_id (cross-session acquisition round). The zarr store must
+    # carry it or the core obs column silently vanishes on a round-trip (session_zarr is the DECIDED
+    # session format). Strings are categorical-encoded (zarr v3 has no stable unicode-array spec).
+    ds = rd.RamanDataset(ids=np.array([1, 2, 3]), wn=np.arange(4.0), X=np.zeros((3, 4)),
+                         round_id=np.array(["r1", "r1", "r2"], dtype=object))
+    p = tmp_path / "rid.rmz"
+    sz.write_dataset_zarr(ds, p)
+    back = sz.read_dataset_zarr(p)
+    assert list(back.round_id) == ["r1", "r1", "r2"]
+    back.validate_or_raise()                       # still length-aligned to ids after the round-trip
 
 
 def test_the_store_is_a_single_file(tmp_path):

@@ -138,5 +138,30 @@ get "session0" + the soft n_unmatched status (appearance unchanged). Did NOT run
 Commit: `9fa3f82`.
 
 **★ PHASE 1 COMPLETE** (1.1, 1.2, 1.3, 1.4, 1.6, 1.7, 1.8 all green + committed; 1.5 folded into 1.1).
-**Next turn: the Phase-1 Opus code-review subagent** over the full Phase-1 diff (per the mission's
-AFTER-EACH-PHASE rule), fix any CONFIRMED bug via TDD, THEN start Phase 2 (Task 2.1 LOO gate).
+
+## Phase-1 Opus code-review (2026-07-16)
+Dispatched ONE adversarial Opus subagent over the full Phase-1 source diff (`ac1dbf0..HEAD -- src/`,
+~517 lines). It empirically tested the 3 highest-risk mechanisms and validated all 6 of my scrutiny
+points CLEAN (round_backgrounds index alignment, cross-round raise placement, round_id alignment on
+both returns, committed labels-hash raise, worker-thread snapshot, str(np.array) round-trips).
+
+**1 CONFIRMED correctness bug — FIXED via TDD:**
+- `session_zarr.py` silently dropped `round_id` on a zarr round-trip: `_OBS_COLS` wasn't updated for
+  the 12→13 contract and `read_dataset_zarr` reconstructed without it, while the docstring claims
+  losslessness. LATENT today (session_zarr has no live callers — the .zip path re-derives round_id on
+  load), but zarr is the DECIDED session format ([[project_session_format_zarr]]) so it would corrupt
+  the core obs column the moment it goes live. Fix: categorical-encode round_id (codes under obs/ +
+  categories in root.attrs), mirroring the existing gate_group pattern (zarr v3 has no stable
+  unicode-array spec). RED→GREEN confirmed (round_id came back None → then survives). Also folded
+  round_id into the shared `_full_dataset` fixture + `_assert_equal` so every round-trip test covers
+  it. zarr suite 12/12; guards + session + analysis = 439 passed. Commit: <pending>.
+
+**Non-bug observations noted for later (no action now):**
+- `explore_window.get_acquisition_sessions()` returns raw jsonable DICTS. **Task 4.1 MUST convert them
+  via `sessions_from_jsonable(...)` before calling `storage_days`/`round_of_cell`** (those expect
+  AcquisitionSession objects with attribute access). Flagged so Task 4.1 handles the seam.
+- The load-time frozen-labels check is really an external tamper/corruption detector (a self-consistent
+  save always re-stamps a matching hash); the in-app re-segmentation guard is the build-time
+  `committed`+`n_unmatched` check. Comment is optimistic but not wrong — left as-is.
+
+**Next: Phase 2 (Task 2.1 — LOO/PRESS residual gate in landmark_fit.py).**
