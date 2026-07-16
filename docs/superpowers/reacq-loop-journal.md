@@ -180,4 +180,14 @@ Decision: subset refits use `min_landmarks=2` (each all-but-one subset of an N�
 ≥2-point similarity) and thread `source_size`/`auto_flip` so the flip choice stays consistent per
 subset. Commit: `994b328`.
 
-**Next: Task 2.2 — similarity-vs-affine adequacy report (`affine_gain_um` + fitted 2×2 linear part L).**
+**[TASK 2.2] similarity-vs-affine adequacy report (metrology-4)** — added `AffineAdequacy` dataclass +
+`_fit_affine` (lstsq `[x,y,1]→[X,Y]`) + `affine_gain_um` returning `similarity_rms − affine_rms` AND the
+fitted 2×2 linear part `L` (`stage ≈ L @ pixel + t`). RED→GREEN confirmed (ImportError first, then 2 new
++ 9/9 landmark_fit). Guards + full `raman/imaging` = 276 passed. VERIFIED regime: a shear stage
+(`[[1,0.1],[0,1]]`) → gain 3.162µm, L recovered exactly; a clean similarity → gain ~1e-14. Note: a
+general affine subsumes mirror flips, so a similarity that merely needs a flip reports ~0 gain (not a
+false shear) — the `gain>0` signal is specifically shear/anisotropic-scale, which is what Task 2.3 will
+carry as an inherited invariant. Commit: <pending>.
+
+**Next: Task 2.3 — lock-and-verify scale + refit θ+t with the inherited linear part
+(`verify_inherited_scale`, `fit_rotation_translation_given_linear`).**

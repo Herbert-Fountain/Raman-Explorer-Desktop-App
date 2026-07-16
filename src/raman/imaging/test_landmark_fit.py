@@ -28,6 +28,27 @@ def test_gate_ok_passes_clean_fails_masked_misclick():
     assert gate_ok(px, masked, max_loo_um=5.0, source_size=(200, 200)) is False
 
 
+# ---- Task 2.2: similarity-vs-affine adequacy report ----
+
+def test_affine_gain_flags_shear_and_recovers_linear_part():
+    from raman.imaging.landmark_fit import affine_gain_um
+    px = np.array([[0, 0], [100, 0], [0, 100], [100, 100], [50, 50]], float)
+    shear = np.array([[1.0, 0.1], [0.0, 1.0]])             # stage = shear @ [x,y]; a similarity CAN'T
+    stage = px @ shear.T
+    rep = affine_gain_um(px, stage, source_size=(200, 200))
+    assert rep.gain_um > 1.0                                # a full affine materially beats a similarity
+    assert rep.linear_2x2.shape == (2, 2)
+    np.testing.assert_allclose(rep.linear_2x2, shear, atol=1e-6)   # the shear is recovered
+
+
+def test_affine_gain_near_zero_for_a_clean_similarity():
+    from raman.imaging.landmark_fit import affine_gain_um
+    px = np.array([[0, 0], [100, 0], [0, 100], [100, 100], [50, 50]], float)
+    stage = px * 0.5 + np.array([10.0, 20.0])              # pure similarity → affine adds nothing
+    rep = affine_gain_um(px, stage, source_size=(200, 200))
+    assert abs(rep.gain_um) < 1e-6
+
+
 def test_perfect_fit_zero_residual():
     """4 landmarks with a known similarity transform: pixel * 0.5 µm/px → stage µm."""
     pixel_pts = np.array([[0, 0], [1000, 0], [0, 1000], [1000, 1000]], dtype=float)

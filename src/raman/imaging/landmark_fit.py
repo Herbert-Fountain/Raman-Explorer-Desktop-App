@@ -178,3 +178,56 @@ def gate_ok(
     so a bad re-registration aborts before any acquisition burns instrument time."""
     loo = loo_residuals_um(pixel_pts, stage_pts_um, source_size=source_size, auto_flip=auto_flip)
     return bool(np.max(loo) <= float(max_loo_um))
+
+
+@dataclass
+class AffineAdequacy:
+    """How much a full 2-D AFFINE improves the pixel→stage fit over the 4-DOF similarity.
+
+    A similarity (scale·rotation + translation) cannot express shear or an anisotropic (per-axis)
+    scale. A physically real stage non-orthogonality shows up as a materially lower affine residual;
+    a clean stage shows ~0 gain. ``linear_2x2`` is the fitted affine linear part ``L`` (``stage ≈ L @
+    pixel + t``) — Task 2.3 carries it as an inherited invariant instead of re-absorbing the shear
+    into a fresh per-visit fit.
+    """
+    similarity_rms_um: float
+    affine_rms_um: float
+    gain_um: float                 # similarity_rms − affine_rms (≥ 0; how much affine helps)
+    linear_2x2: np.ndarray         # (2, 2) L with stage ≈ L @ [x, y] + t
+
+
+def _fit_affine(pixel_pts: np.ndarray, stage_pts_um: np.ndarray):
+    """Least-squares 2-D affine ``[x, y, 1] → [X, Y]``. Returns ``(L, t, rms_um)`` where ``L`` is the
+    2×2 linear part, ``t`` the translation, and ``rms_um`` the per-point Euclidean RMS residual."""
+    A = np.column_stack([pixel_pts, np.ones(len(pixel_pts))])   # (N, 3): [x, y, 1]
+    M, *_ = np.linalg.lstsq(A, stage_pts_um, rcond=None)        # (3, 2): rows scale x, y, 1
+    pred = A @ M
+    err = pred - stage_pts_um
+    rms = float(np.sqrt(np.mean(np.sum(err ** 2, axis=1))))
+    L = M[:2, :].T                                              # stage = L @ [x, y] + t
+    t = M[2, :]
+    return L, t, rms
+
+
+def affine_gain_um(
+    pixel_pts: np.ndarray,
+    stage_pts_um: np.ndarray,
+    *,
+    source_size: tuple[int, int] | None = None,
+    auto_flip: bool = True,
+) -> AffineAdequacy:
+    """Report how much a full affine beats the similarity fit (``similarity_rms − affine_rms``, in µm)
+    and return the fitted affine linear part ``L``. ``gain_um`` materially > 0 means the stage has a
+    real shear / anisotropic scale the similarity cannot capture; ~0 means a similarity is adequate.
+    A general affine already subsumes mirror flips, so a similarity that merely needs a flip (handled
+    by ``fit_pixel_to_stage``'s ``auto_flip``) reports ~0 gain, not a false shear."""
+    pixel_pts = np.asarray(pixel_pts, dtype=float)
+    stage_pts_um = np.asarray(stage_pts_um, dtype=float)
+    sim = fit_pixel_to_stage(pixel_pts, stage_pts_um, source_size=source_size, auto_flip=auto_flip)
+    L, _t, affine_rms = _fit_affine(pixel_pts, stage_pts_um)
+    return AffineAdequacy(
+        similarity_rms_um=sim.rms_residual_um,
+        affine_rms_um=affine_rms,
+        gain_um=float(sim.rms_residual_um - affine_rms),
+        linear_2x2=L,
+    )

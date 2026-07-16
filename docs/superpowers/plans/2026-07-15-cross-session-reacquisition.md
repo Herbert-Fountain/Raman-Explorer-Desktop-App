@@ -394,7 +394,7 @@ def test_loo_flags_a_masked_misclick():
 
 **Files:** `landmark_fit.py` (`affine_gain_um` returning `similarity_rms − affine_rms` **and** the fitted 2×2 linear part `L`); Test.
 
-- [ ] **Steps 1-4:** RED test — a shear-distorted stage gives `affine_gain_um` materially > 0 and returns `L`; a clean similarity gives ~0. Implement via `np.linalg.lstsq` on `[x,y,1]→[X,Y]`. **Step 5:** Commit `feat(calib): affine-adequacy report + linear part (metrology-4)`.
+- [x] **Steps 1-4:** RED test — a shear-distorted stage gives `affine_gain_um` materially > 0 and returns `L`; a clean similarity gives ~0. Implement via `np.linalg.lstsq` on `[x,y,1]→[X,Y]`. **Step 5:** Commit `feat(calib): affine-adequacy report + linear part (metrology-4)`. — VERIFIED regime: shear gain=3.162, L recovered = [[1,0.1],[0,1]]; clean gain ~1e-14.
 
 ### Task 2.3: Lock-and-verify scale + carry the affine linear part (spec §3, metrology-4)
 
