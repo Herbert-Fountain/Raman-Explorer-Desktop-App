@@ -403,7 +403,7 @@ None)` which, just before the atomic `os.replace`, re-reads the target's revisio
 the verified .tmp) if another process saved since we loaded — so a commit can never silently clobber a
 concurrent write. RED→GREEN (missing fns / kwarg TypeError → then 5 new + 13/13 session_incremental;
 full session + guards = 197). MUTATION-CHECK: neutered the guard (`if False and ...`) → the stale-write
-test flipped to "DID NOT RAISE"; restored → GREEN (load-bearing). Commit (step 1): <pending>.
+test flipped to "DID NOT RAISE"; restored → GREEN (load-bearing). Commit (step 1): `998477a`.
 
 **TASK 3.3 — STEPS 2/3 + 3/3 REMAINING:**
   - **STEP 2 (P0-2 union-at-commit — THE MUST-FIX):** the commit sets `data["band_results"] =
@@ -418,4 +418,4 @@ test flipped to "DID NOT RAISE"; restored → GREEN (load-bearing). Commit (step
   - **STEP 3 (GUI):** the commit/discard handlers (`targeting_session`), the "New acquisition round"
     BUTTON widget (from Task 3.2) + connect to `_on_new_acquisition_round`, the grey-measured-union
     overlay; regenerate + FLAG the targeting_setup golden. Run the Phase-3 code-review hard here.
-Commit (step 1): <pending>.
+Commit (step 1): `998477a`.
