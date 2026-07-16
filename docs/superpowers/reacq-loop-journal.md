@@ -906,3 +906,31 @@ end-to-end focal Z of a real session. The GOLDEN is the only artifact that does.
 [[feedback-golden-discipline]] we rightly run fewer goldens, but "fewer" must not become "never on a
 branch that changes acquisition geometry". **Run the golden suite before merging anything that touches
 the focus surface / transform / band plan.**
+
+**[TASK 3.5 — reconcile-on-reopen] NOT BUILT — BLOCKED ON A DESIGN FORK THAT IS HERB'S, NOT MINE.**
+`reconcile_action(draft_meta)` is built + TDD'd, but it has **no data source and cannot ever fire**:
+`draft_round` lives ONLY in `_state` and is never persisted (grep: no `draft_round` in session_io / the
+save path). On reopen there is never a draft, so the prompt would be UI for data that cannot exist.
+
+The obvious fix — persist the draft — **breaks Discard**, and that is the fork:
+  - `_discard_draft_round`'s guarantee is that it NEVER writes (that is precisely what makes it safe:
+    the on-disk prior round cannot be touched by abandoning a draft).
+  - But a PERSISTED draft would then RESURRECT on the next reopen, because nothing removed it from disk.
+  - Making Discard write (to delete the persisted draft) contradicts the property that makes it safe,
+    and re-opens the crit-5 concurrent-write question on a path that currently cannot lose data.
+So "is a draft durable across a crash, and what does Discard mean if it is?" is a genuine design
+decision with data-safety consequences. P2-1 is explicitly scoped in the plan as "design in if scope
+allows; else document as a known limitation" → DOCUMENTED, not invented.
+
+Worth noting the hazard reconcile_action guards may be narrower than it appears: the invariant
+`measured == has point spectra` already holds BY CONSTRUCTION on the commit path, because
+`assemble_committed_round` stamps only cells present in `band_results` (which exist only if measured).
+A cell that was exported-but-never-measured is therefore already never persisted as measured. What a
+persisted draft would actually preserve is the round's ID + operator DATE + targeted set across a
+crash — real but modest, since the date is operator-supplied and can simply be re-entered.
+
+**RECOMMENDATION for Herb:** treat P2-1 as a known limitation unless a crash mid-round is common in
+practice. If it is, the cheap version is to persist ONLY `{session_id, acq_date, exported, targeted_ids}`
+as a separate "interrupted round" record that Commit clears and Discard explicitly deletes — i.e. make
+the draft's durability a first-class, separately-written artifact rather than smuggling it into the
+session's main state, so Discard's never-writes-the-session guarantee survives intact.
