@@ -407,7 +407,7 @@ def test_loo_flags_a_masked_misclick():
 
 **Files:** Create `src/raman/analysis/calibration_record.py` (+ test), mirroring `core/exclusion_log.py`.
 
-- [ ] **Steps 1-4:** RED test — a record captures landmarks (pixel+stage+z), per-landmark + LOO residuals, RMS, scale, rotation, `flip_axis`, the **day-0 2×2 linear part**, per-parameter inherited-vs-fitted flags, `inherited_from` session_id, gate sub-results + thresholds, operator, timestamp; round-trips; `resolve_inherited_from(records, sessions)` resolves to a real prior session id. **Step 5:** Commit `feat(calib): append-only CalibrationRecord (P1-3)`.
+- [x] **Steps 1-4:** RED test — a record captures landmarks (pixel+stage+z), per-landmark + LOO residuals, RMS, scale, rotation, `flip_axis`, the **day-0 2×2 linear part**, per-parameter inherited-vs-fitted flags, `inherited_from` session_id, gate sub-results + thresholds, operator, timestamp; round-trips; `resolve_inherited_from(records, sessions)` resolves to a real prior session id. **Step 5:** Commit `feat(calib): append-only CalibrationRecord (P1-3)`.
 
 ### Task 2.5a: BF-pixel-frame `HeightMap` (build) (spec P1-6)
 

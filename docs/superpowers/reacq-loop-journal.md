@@ -202,5 +202,18 @@ sheared re-visit = 2.99 RMS. Proves the ~0 residual comes from correctly inherit
 a trivially-fittable problem — the similarity would silently re-absorb the shear into rotation.
 Commit: `87428f9`.
 
-**Next: Task 2.4 — append-only CalibrationRecord (new file analysis/calibration_record.py) mirroring
-core/exclusion_log.py, incl. the day-0 2×2 linear part + inherited_from + resolve_inherited_from.**
+**[TASK 2.4] append-only CalibrationRecord (P1-3)** — new `analysis/calibration_record.py`: a
+`CalibrationRecord` dataclass capturing landmarks (px+stage+z), per-landmark + LOO residuals, RMS,
+scale, rotation, flip_axis, the day-0 2×2 linear part, per-parameter inherited-vs-fitted flags,
+`inherited_from`, gate sub-results+thresholds, operator, timestamp. `records_to_jsonable`
+(numpy-coercing) / `records_from_jsonable` round-trip through `calibration_records.json` (Task 1.6);
+`resolve_inherited_from(records, sessions)` → {session_id: AcquisitionSession}, RAISES on a dangling
+link. RED→GREEN (ModuleNotFoundError first, then 5/5). Chose JSON (not exclusion_log's CSV) because the
+record is nested/array-shaped and Task 1.6 already persists it as JSON — mirrored exclusion_log's
+append-only/pure-no-IO SPIRIT, not its CSV schema.
+FLAKY-TEST NOTE (not a regression): `test_embedding_cache::test_embedding_fit_umap_shape_if_available`
+failed once in the full-analysis run but PASSES in isolation (x2) and has 0 references to my new module
+— it's the known UMAP+random_state numerical flakiness (its own warning says so). My change only adds
+an isolated module; not my bug. Commit: <pending>.
+
+**Next: Task 2.5a — BF-pixel-frame HeightMap (new imaging/height_map.py); grep focus_surface first.**
