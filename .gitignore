@@ -60,7 +60,7 @@ htmlcov/
 .pytest_cache/
 
 # Ralph loop transient state (per-machine; the hook no-ops without it)
-.claude/ralph-loop.local.md
+.claude/ralph-loop.local.md*
 .claude/reacq-ralph.ready.md
 .claude/faketranscript.jsonl
 
