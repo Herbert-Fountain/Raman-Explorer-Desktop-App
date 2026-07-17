@@ -5,7 +5,10 @@ TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve
 Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
 from __future__ import annotations
 
+import getpass as _getpass
+
 from raman.targeting.targeting_common import (
+    _landmark_z_list,
     _logger,
     _acq_fit_table,
     _band_of_index,
@@ -1122,6 +1125,28 @@ class AcquisitionMixin(_Base):
         # (never inside it), so Discard can remove it without rewriting the session.
         _draft2 = self._state.get("draft_round")
         if _draft2 is not None:
+            # P1-3: record HOW this round's coordinates were calibrated — the landmarks clicked, the
+            # stage coords read for them, the in-sample AND held-out residuals, the gate verdict and its
+            # threshold, what was inherited vs fit fresh, and who/when. Built HERE because this is the
+            # calibration the round's coordinates are actually placed with. Without it a marginal round
+            # is unauditable: a subtly-bad earlier fit propagates into every round that carried its
+            # linear part, with no way to tell which are contaminated.
+            try:
+                from raman.analysis.calibration_record import build_calibration_record as _bcr
+                _prior_sessions = self._state.get("acquisition_sessions") or []
+                _inh = None
+                if _prior_sessions:
+                    _last = _prior_sessions[-1]
+                    _inh = (_last.get("session_id") if isinstance(_last, dict)
+                            else getattr(_last, "session_id", None))
+                self._state["draft_calibration_record"] = _bcr(
+                    session_id=_draft2.session_id, operator=_getpass.getuser(),
+                    pixel_pts=_np.array(self._corner_pts(), dtype=float),
+                    stage_pts_um=_np.array(stage_pairs, dtype=float), cal=cal2,
+                    max_loo_um=_max_loo, source_size=self._state["bf_img"].shape,
+                    z_um=_landmark_z_list(self._state), inherited_from=_inh)
+            except Exception as _cre:
+                _logger.warning(f"[round] calibration record not built: {_cre}")
             # P2-2: warn (do not block) if this round's patch is disjoint from every prior round's —
             # surfaced HERE, at the export, because that is the last moment it is actionable and before
             # any instrument time is spent. Advisory: a disjoint patch is sometimes unavoidable once

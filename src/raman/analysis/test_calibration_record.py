@@ -84,3 +84,85 @@ def test_resolve_inherited_from_raises_on_a_dangling_link():
     recs = [CalibrationRecord(session_id="r2", timestamp="t", operator="op", inherited_from="r1")]
     with pytest.raises(ValueError, match="unknown session"):
         resolve_inherited_from(recs, sessions)
+
+
+# --- P1-3: BUILDING a record from a real fit (the dataclass existed; nothing constructed one) ---
+
+def _fit_5_landmarks(misclick=False):
+    import numpy as np
+    from raman.imaging.landmark_fit import fit_pixel_to_stage
+    px = np.array([[10., 10.], [90., 10.], [50., 50.], [10., 90.], [90., 90.]])
+    stage = px.copy()
+    if misclick:
+        stage[2] = [60., 50.]            # a ~10 um mistyped stage coordinate
+    cal = fit_pixel_to_stage(px, stage, min_landmarks=3, source_size=(100, 100), auto_flip=True)
+    return px, stage, cal
+
+
+def test_build_calibration_record_captures_the_landmarks_and_the_fit():
+    from raman.analysis.calibration_record import build_calibration_record
+    px, stage, cal = _fit_5_landmarks()
+    rec = build_calibration_record(session_id="r2", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, z_um=[0., 1., 2., 3., 4.],
+                                   max_loo_um=5.0, source_size=(100, 100))
+    assert rec.session_id == "r2" and rec.operator == "herb"
+    assert len(rec.landmarks_px) == 5 and len(rec.landmarks_stage_um) == 5
+    assert rec.landmarks_z_um == [0., 1., 2., 3., 4.]        # per-landmark focus Z is recorded
+    assert len(rec.residuals_um) == 5 and len(rec.loo_residuals_um) == 5
+    assert rec.rms_residual_um >= 0.0 and rec.scale > 0.0
+    assert rec.timestamp                                     # WHEN this calibration was made
+
+
+def test_build_calibration_record_records_the_gate_verdict_and_its_threshold():
+    # The audit must say not just what the fit was, but whether it PASSED and against what limit --
+    # otherwise a later reader cannot tell if a marginal round was accepted deliberately.
+    from raman.analysis.calibration_record import build_calibration_record
+    px, stage, cal = _fit_5_landmarks(misclick=True)
+    rec = build_calibration_record(session_id="r2", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, max_loo_um=5.0,
+                                   source_size=(100, 100))
+    assert rec.gate_results["max_loo_um"] == 5.0             # the threshold in force
+    assert rec.gate_results["loo_ok"] is False               # ...and the verdict
+    assert rec.gate_results["worst_loo_um"] > 5.0
+    assert max(rec.loo_residuals_um) > 5.0
+
+
+def test_build_calibration_record_links_a_reround_back_to_what_it_inherited():
+    # THE provenance chain (P1-3): a subtly-bad day-0 fit propagates to every later round that carried
+    # its linear part. Without inherited_from, a marginal round is unauditable and you cannot tell WHICH
+    # downstream rounds are contaminated.
+    from raman.analysis.calibration_record import build_calibration_record
+    px, stage, cal = _fit_5_landmarks()
+    rec = build_calibration_record(session_id="r2", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, max_loo_um=5.0,
+                                   source_size=(100, 100), inherited_from="r1",
+                                   linear_2x2=[[1.0, 0.1], [0.0, 1.0]])
+    assert rec.inherited_from == "r1"
+    assert rec.linear_2x2 == [[1.0, 0.1], [0.0, 1.0]]
+    assert rec.inherited_flags["linear_2x2"] is True         # carried, not re-fit
+    assert rec.inherited_flags["rotation_deg"] is False      # rotation is fit fresh every visit
+    assert rec.inherited_flags["translation"] is False       # ...as is translation
+
+
+def test_a_day0_record_inherits_nothing_and_says_so():
+    from raman.analysis.calibration_record import build_calibration_record
+    px, stage, cal = _fit_5_landmarks()
+    rec = build_calibration_record(session_id="r1", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, max_loo_um=5.0,
+                                   source_size=(100, 100))
+    assert rec.inherited_from is None
+    assert rec.inherited_flags["linear_2x2"] is False        # day 0 fits everything fresh
+
+
+def test_the_built_record_survives_the_json_round_trip():
+    # It is persisted as calibration_records.json, so numpy from the fit must not choke json.dumps.
+    import json
+    from raman.analysis.calibration_record import (build_calibration_record, records_to_jsonable,
+                                                   records_from_jsonable)
+    px, stage, cal = _fit_5_landmarks()
+    rec = build_calibration_record(session_id="r2", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, max_loo_um=5.0,
+                                   source_size=(100, 100))
+    blob = json.dumps(records_to_jsonable([rec]))            # must not raise on numpy
+    back = records_from_jsonable(json.loads(blob))
+    assert back[0].session_id == "r2" and len(back[0].loo_residuals_um) == 5

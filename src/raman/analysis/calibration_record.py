@@ -37,6 +37,77 @@ class CalibrationRecord:
     gate_results: dict = field(default_factory=dict)        # gate sub-results + thresholds
 
 
+def build_calibration_record(*, session_id, operator, pixel_pts, stage_pts_um, cal,
+                             max_loo_um, source_size=None, z_um=None,
+                             inherited_from=None, linear_2x2=None, auto_flip=True):
+    """Build the audit record for ONE round's re-registration, from a real fit (P1-3).
+
+    This is what makes a round's calibration auditable AFTER the fact: which landmarks were clicked and
+    what stage coordinates were read for them, what the fit produced, how far each landmark was from the
+    fit both in-sample AND held-out, whether the go/no-go gate passed and against WHICH threshold, what
+    was inherited from an earlier round versus fit fresh, and who did it when.
+
+    ``inherited_from`` is the load-bearing field. A subtly-bad day-0 fit propagates silently into every
+    later round that carries its 2×2 linear part, so without the link a marginal round is unauditable
+    and there is no way to tell which downstream rounds are contaminated by it.
+
+    The held-out (leave-one-out) residuals are recorded alongside the in-sample ones deliberately: the
+    in-sample numbers are what a mis-click hides inside, so a record holding only those could not later
+    show that a round's calibration was actually bad.
+
+    Best-effort on the LOO refit (a fit too small for subsets records an empty list + a "not assessed"
+    gate) — an un-assessable gate must not stop the record existing, since a record that is never
+    written is exactly the gap this closes."""
+    import datetime as _dt
+
+    from raman.imaging.landmark_fit import loo_residuals_um as _loo
+
+    pixel_pts = np.asarray(pixel_pts, dtype=float)
+    stage_pts_um = np.asarray(stage_pts_um, dtype=float)
+    try:
+        loo = np.asarray(_loo(pixel_pts, stage_pts_um, source_size=source_size,
+                              auto_flip=auto_flip), dtype=float)
+        worst = float(np.max(loo)) if loo.size else None
+    except Exception:
+        loo, worst = np.array([]), None
+    gate = {"max_loo_um": float(max_loo_um),
+            "worst_loo_um": worst,
+            "loo_ok": (None if worst is None else bool(worst <= float(max_loo_um))),
+            "rms_residual_um": float(getattr(cal, "rms_residual_um", 0.0)),
+            "n_landmarks": int(getattr(cal, "n_landmarks", len(pixel_pts)))}
+    _t = getattr(cal, "transform", None)
+    _a = getattr(_t, "a", None)
+    scale = float(abs(_a)) if _a is not None else 0.0
+    rotation = float(np.degrees(np.angle(_a))) if _a is not None else 0.0
+    # Which parameters were CARRIED from an earlier round rather than fit fresh. Stage
+    # non-orthogonality (the 2x2 linear part) is a property of the INSTRUMENT and does not change when
+    # a coverslip is re-mounted; rotation and translation are properties of the MOUNT and change every
+    # visit, so they are always fit fresh. Recording the distinction is what lets a later reader tell an
+    # inherited error from a fresh one.
+    inherited_flags = {"linear_2x2": bool(inherited_from is not None and linear_2x2 is not None),
+                       "scale": bool(inherited_from is not None),
+                       "rotation_deg": False,
+                       "translation": False}
+    return CalibrationRecord(
+        session_id=str(session_id),
+        timestamp=_dt.datetime.now().isoformat(timespec="seconds"),
+        operator=str(operator),
+        landmarks_px=[[float(x), float(y)] for x, y in pixel_pts],
+        landmarks_stage_um=[[float(x), float(y)] for x, y in stage_pts_um],
+        landmarks_z_um=[float(z) for z in (z_um or [])],
+        residuals_um=[float(r) for r in np.asarray(getattr(cal, "residuals_um", []), dtype=float)],
+        loo_residuals_um=[float(r) for r in loo],
+        rms_residual_um=float(getattr(cal, "rms_residual_um", 0.0)),
+        scale=scale,
+        rotation_deg=rotation,
+        flip_axis=getattr(cal, "flip_axis", None),
+        linear_2x2=([[float(v) for v in row] for row in linear_2x2] if linear_2x2 else []),
+        inherited_flags=inherited_flags,
+        inherited_from=inherited_from,
+        gate_results=gate,
+    )
+
+
 def _jsonable(v):
     """Coerce a value to a JSON-native form (numpy arrays → nested lists, numpy scalars → python)."""
     if isinstance(v, np.ndarray):

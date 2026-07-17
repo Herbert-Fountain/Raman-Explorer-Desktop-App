@@ -193,3 +193,16 @@ def _sample_points_for_cell(cell, n):
                                       (cell["x"], cell["y"]), n)
     except Exception:
         return [(float(cell["x"]), float(cell["y"]))]
+
+
+def _landmark_z_list(state):
+    """Per-landmark focus Z (µm) for the COMPLETE landmarks, in the SAME order as `_corner_pts` /
+    `_read_stage_pairs` — so a calibration record's landmarks_px / _stage_um / _z_um line up row for
+    row. A landmark with no Z typed yet contributes NaN rather than being dropped, which would silently
+    shift every later row against the pixel/stage lists."""
+    from raman.core import landmarks as _lmk
+    out = []
+    for lm in _lmk.complete_landmarks((state or {}).get("landmarks") or []):
+        _z = lm.get("z")
+        out.append(float("nan") if _z is None else float(_z))
+    return out

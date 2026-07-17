@@ -3220,3 +3220,77 @@ def test_WORKFLOW_reopen_recalibrate_and_acquire_only_uncaptured_cells(_app):
     ns._save_session.assert_called()
     # ...and the round was stamped with the patch of coverslip it covered (P2-2 data source)
     assert _asm.call_args.kwargs["draft_session"].coverslip_region is not None
+
+
+# --- P1-3: the calibration record must actually be BUILT and reach the commit ---
+
+def test_export_in_a_draft_round_records_the_calibration_used(_app):
+    # The record must capture the calibration the round's coordinates were ACTUALLY placed with, so it
+    # is built at the export -- the moment that calibration is committed to instrument time.
+    from unittest.mock import MagicMock, patch
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"mosaic_cells": [{"id": 3, "x": 40.0, "y": 40.0}], "stitch": {}, "fl": {},
+                 "blank_px": [], "bf_img": _np.zeros((100, 100)),
+                 "draft_round": types.SimpleNamespace(session_id="r2", acq_date="2026-01-21"),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                           "measured_cell_ids": [1]}]}
+    ns._corner_pts.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._read_stage_pairs.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._corner_count.return_value = 4
+    ns._out_csv_edit.text.return_value = "C:/tmp/points.csv"
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    targeting_window.TargetingWindow._export_gated_targets(ns)
+    rec = ns._state.get("draft_calibration_record")
+    assert rec is not None, "the calibration a round is acquired with must be recorded"
+    assert rec.session_id == "r2"
+    assert len(rec.landmarks_px) == 4 and len(rec.loo_residuals_um) == 4
+    assert rec.gate_results["max_loo_um"] == 5.0
+    assert rec.inherited_from == "r1"          # links back to the round it followed
+
+
+def test_export_on_a_legacy_well_records_nothing(_app):
+    # No draft round -> no round to audit -> unchanged behavior for an ordinary single-visit export.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 40.0, "y": 40.0}], "stitch": {}, "fl": {},
+                 "blank_px": [], "bf_img": _np.zeros((100, 100))}
+    ns._corner_pts.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._read_stage_pairs.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._corner_count.return_value = 4
+    ns._out_csv_edit.text.return_value = "C:/tmp/points.csv"
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    targeting_window.TargetingWindow._export_gated_targets(ns)
+    assert ns._state.get("draft_calibration_record") is None
+
+
+def test_the_calibration_record_reaches_the_commit_and_is_persisted(_app):
+    # The record only has value if it lands in the SESSION. _commit_draft_round already threaded
+    # draft_calibration_record into assemble_committed_round -- it was just never set. Prove the
+    # whole chain: export builds it -> commit passes it -> it is in the persisted list.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.analysis.calibration_record import CalibrationRecord
+    _rec = CalibrationRecord(session_id="r2", timestamp="2026-01-21T10:00:00", operator="herb",
+                             inherited_from="r1")
+    ns = MagicMock()
+    _live = MagicMock(); _live.cell_ids = [1, 2, 3]
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-21", []),
+                 "draft_calibration_record": _rec,          # built at export
+                 "band_results": _live, "_loaded_band_results": None, "_loaded_revision": 1,
+                 "mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 9.0, "y": 0.0},
+                                  {"id": 3, "x": 5.0, "y": 9.0}],
+                 "calibration_records": []}
+    _upd = {"band_results": _live, "acquisition_sessions": [{"session_id": "r2"}],
+            "calibration_records": [_rec], "round_backgrounds": {}, "revision": 2,
+            "expected_revision": 1}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd) as _asm:
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert _asm.call_args.kwargs["calibration_record"] is _rec       # handed to the assembler
+    assert ns._state["calibration_records"] == [_rec]                # ...and kept in state to persist
+    ns._save_session.assert_called()
