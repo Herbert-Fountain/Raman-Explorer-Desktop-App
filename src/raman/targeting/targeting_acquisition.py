@@ -683,13 +683,18 @@ class AcquisitionMixin(_Base):
         from raman.targeting.targeting_export import plan_gated_targets as _pgt
         tcfg = self._cfg.get("targeting", {})
         max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
+        # The leave-one-out gate reuses the operator's EXISTING accuracy requirement by default —
+        # inventing a second, tighter number would be fabricating a domain value. An installation
+        # that wants a stricter held-out bound can set landmark_max_loo_residual_um explicitly.
+        max_loo = float(tcfg.get("landmark_max_loo_residual_um", max_rms))
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         bp = self._state.get("band_plan")
         sel = self._state.get("selected_band")
         out = dict(calibrated=False, summary=None, plan=None, rms_um=None,
                    rms_ok=True, blanks_placed=len(self._state.get("blank_px") or []),
                    scope="all gated cells", gate_desc=self._gate_desc_text(),
-                   max_rms=max_rms, needs_band=False, band_idx=None)
+                   max_rms=max_rms, needs_band=False, band_idx=None,
+                   loo_ok=True, loo_max_um=None, max_loo=max_loo)
 
         def _dummy_blanks(n):    # right COUNT, no _state side effect (positions unused)
             return [_TPp(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0,
@@ -742,8 +747,23 @@ class AcquisitionMixin(_Base):
         plan = self._plan_targets(cal.transform,
                                   _dummy_blanks(len(self._state.get("blank_px") or [])))
         rms = float(cal.rms_residual_um)
+        # P1-2: the leave-one-out (PRESS) gate — the honest accuracy estimate, judged against the SAME
+        # operator threshold as the in-sample RMS. In-sample RMS reports the fit's agreement with data
+        # it already absorbed, and least squares has a breakdown point of zero, so at 4-6 landmarks one
+        # mis-click hides inside it. Best-effort: if the LOO refit cannot run (too few landmarks for a
+        # subset fit), report "not assessed" rather than blocking a legitimate export.
+        _loo_max = None
+        try:
+            from raman.imaging.landmark_fit import loo_residuals_um as _loo
+            _loo_vals = _loo(_np.array(self._corner_pts(), dtype=float),
+                             _np.array(stage_pairs, dtype=float),
+                             source_size=bf.shape, auto_flip=True)
+            _loo_max = float(_np.max(_loo_vals)) if len(_loo_vals) else None
+        except Exception as _le:
+            _logger.debug(f"[export] leave-one-out gate not assessed: {_le}")
         out.update(calibrated=True, summary=plan.summary, plan=plan, rms_um=rms,
-                   rms_ok=(rms <= max_rms))
+                   rms_ok=(rms <= max_rms), loo_max_um=_loo_max,
+                   loo_ok=(True if _loo_max is None else _loo_max <= max_loo))
         return out
 
     def _refresh_round_ui(self):
@@ -825,7 +845,9 @@ class AcquisitionMixin(_Base):
         if prev.get("needs_band"):
             return "Select a focal band in the list to export."
         return _tex.export_block_reason(prev["summary"], calibrated=prev["calibrated"],
-                                        rms_ok=prev["rms_ok"])
+                                        rms_ok=prev["rms_ok"],
+                                        loo_ok=prev.get("loo_ok", True),
+                                        loo_max_um=prev.get("loo_max_um"))
 
     def _refresh_export_preview(self):
         """Re-render the export preview + enable/disable the export button, from
@@ -991,6 +1013,27 @@ class AcquisitionMixin(_Base):
             return (f"ERROR: fit RMS {cal2.rms_residual_um:.2f} µm exceeds "
                     f"{max_rms:.1f} µm — recheck the landmark or stage "
                     f"coordinate with the largest residual before exporting.")
+        # P1-2: the same abort on the HELD-OUT (leave-one-out) residual. The in-sample RMS above cannot
+        # see a mis-click at the 4-6 landmarks of a re-registration — least squares bends the fit toward
+        # the bad point, so its own residual shrinks and the RMS reports agreement with data the fit
+        # already absorbed (measured: RMS 3.8 µm passes ≤5 while the held-out residual is 10.0 µm).
+        # Same operator threshold by default; no new domain value invented. Not assessable → not blocked.
+        _max_loo = float(tcfg.get("landmark_max_loo_residual_um", max_rms))
+        try:
+            from raman.imaging.landmark_fit import loo_residuals_um as _loo2
+            _lv = _loo2(_np.array(self._corner_pts(), dtype=float),
+                        _np.array(stage_pairs, dtype=float),
+                        source_size=self._state["bf_img"].shape, auto_flip=True)
+            _lmax = float(_np.max(_lv)) if len(_lv) else None
+        except Exception as _le2:
+            _logger.debug(f"[export] leave-one-out abort not assessed: {_le2}")
+            _lmax = None
+        if _lmax is not None and _lmax > _max_loo:
+            _worst = int(_np.argmax(_lv))
+            return (f"ERROR: landmark accuracy fails the leave-one-out check — the worst held-out "
+                    f"residual is {_lmax:.2f} µm (limit {_max_loo:.1f} µm), at landmark #{_worst + 1}. "
+                    f"The in-sample fit RMS ({cal2.rms_residual_um:.2f} µm) looks fine because that "
+                    f"landmark pulls the fit toward itself. Recheck its stage coordinate.")
         # Probe with NO blanks first: only build blanks (which mutate _state)
         # once we know a cell will be exported, so the error returns below stay
         # side-effect-free — behavior-preserving with the pre-refactor code.

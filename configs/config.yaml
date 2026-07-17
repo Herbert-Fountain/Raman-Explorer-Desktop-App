@@ -151,6 +151,12 @@ targeting:
   # --- Landmark fit (landmark_fit.py) ---
   landmark_min_count: 3                  # minimum number of landmark pairs (4 grid corners is normal)
   landmark_max_rms_residual_um: 5.0      # abort the pipeline if fit RMS > this (calibration is too noisy)
+  # Leave-one-out (PRESS) accuracy gate: the worst residual when each landmark is predicted by a
+  # fit that did NOT see it. Blank/absent = reuse landmark_max_rms_residual_um above, i.e. the SAME
+  # accuracy requirement judged by an estimator that does not flatter itself. In-sample RMS hides a
+  # mis-click at the 4-6 landmarks of a re-registration (measured: RMS 3.8 um passes <=5 while the
+  # held-out residual is 10.0 um), because least squares bends the fit toward the bad point.
+  # landmark_max_loo_residual_um: 5.0
 
   # --- Cell + blank target list (targeting.py) ---
   min_cell_area_um2: 40.0                # debris cutoff — drops cellpose labels smaller than this

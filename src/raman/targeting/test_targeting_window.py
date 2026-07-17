@@ -2967,3 +2967,28 @@ def test_show_mosaic_cells_on_a_legacy_well_paints_no_prior_round_cells(_app):
     targeting_window.TargetingWindow._show_mosaic_cells(ns)
     assert list(ns._mosaic_measured_dots_item.setData.call_args[0][0]) == []
     assert list(ns._mosaic_cells_item.setData.call_args[0][0]) == [1.0]           # unchanged
+
+
+def test_preview_plan_computes_the_loo_gate_from_the_real_landmarks(_app):
+    # End-to-end: the REAL preview path must compute a held-out residual and gate on it. This is the
+    # wiring that was missing -- gate_ok/loo_residuals_um had zero non-test callers, so a bad
+    # re-registration was never caught before an acquisition burned instrument time.
+    from unittest.mock import MagicMock, patch
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 50.0, "y": 50.0}], "stitch": {}, "fl": {},
+                 "blank_px": [], "bf_img": _np.zeros((100, 100)),
+                 "band_plan": None, "selected_band": None}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    ns._corner_count.return_value = 5
+    # 5 landmarks; index 2 carries a deliberate ~10 um stage mis-click (the Phase-2 fixture regime)
+    _px = [(10.0, 10.0), (90.0, 10.0), (50.0, 50.0), (10.0, 90.0), (90.0, 90.0)]
+    _stage = [(10.0, 10.0), (90.0, 10.0), (60.0, 50.0), (10.0, 90.0), (90.0, 90.0)]
+    ns._corner_pts.return_value = _px
+    ns._read_stage_pairs.return_value = _stage
+    out = targeting_window.TargetingWindow._preview_plan(ns)
+    assert out.get("loo_max_um") is not None, "the held-out residual must be computed, not skipped"
+    assert out["loo_max_um"] > 5.0                 # the mis-click is caught by the honest estimator
+    assert out["loo_ok"] is False                  # ...and it blocks

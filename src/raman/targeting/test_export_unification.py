@@ -14,6 +14,7 @@ window) and read back the written CSV + provenance manifest, asserting:
 import csv
 import json
 import os
+import types
 
 import numpy as np
 import pytest
@@ -491,4 +492,35 @@ def test_preview_plan_builds_no_blanks_and_writes_nothing(tmp_path):
     assert prev["summary"].n_cells_exported == 2
     assert win.blank_builds == 0, "preview must not build blanks (no _state side effects)"
     assert not os.path.exists(os.path.join(str(tmp_path), "gated.csv"))
+
+
+
+# --- Phase 2 wiring: the leave-one-out gate must actually BLOCK an export (it had no caller) ---
+
+def test_export_block_reason_refuses_a_masked_misclick_that_the_in_sample_rms_passes():
+    # THE Phase-2 gate, finally reachable. Least squares has a breakdown point of zero, so at the 4-6
+    # landmarks of a re-registration one bad click bends the fit toward itself: its own residual shrinks
+    # and the error smears across the others. The in-sample RMS then reports the fit's agreement with
+    # data it already absorbed -- not accuracy. Same operator threshold, honest estimator.
+    from raman.targeting.targeting_export import export_block_reason
+    _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
+    # in-sample RMS passes (3.814 <= 5) but the worst held-out landmark is 10.0 um -> must block
+    r = export_block_reason(_summary, calibrated=True, rms_ok=True, loo_ok=False, loo_max_um=10.0)
+    assert r is not None
+    assert "10.0" in r and ("leave-one-out" in r or "held-out" in r)
+
+
+def test_export_block_reason_allows_a_clean_fit_that_passes_both_gates():
+    from raman.targeting.targeting_export import export_block_reason
+    _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
+    assert export_block_reason(_summary, calibrated=True, rms_ok=True,
+                               loo_ok=True, loo_max_um=1.2) is None
+
+
+def test_export_block_reason_loo_defaults_keep_existing_callers_working():
+    # Every pre-existing caller passes only calibrated/rms_ok; the new gate must default to "not
+    # assessed" rather than blocking them.
+    from raman.targeting.targeting_export import export_block_reason
+    _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
+    assert export_block_reason(_summary, calibrated=True, rms_ok=True) is None
 

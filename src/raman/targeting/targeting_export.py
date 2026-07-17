@@ -303,15 +303,34 @@ def apply_reopen_safe_state(state):
     return True
 
 
-def export_block_reason(summary, *, calibrated: bool, rms_ok: bool):
+def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
+                        loo_ok: bool = True, loo_max_um=None):
     """Why the export must be BLOCKED (a string), or None if it may proceed.
-    Ordered by precedence: no calibration -> bad fit -> nothing to export."""
+    Ordered by precedence: no calibration -> bad fit -> bad HELD-OUT fit -> nothing to export.
+
+    ``loo_ok`` is the leave-one-out (PRESS) gate (spec P1-2): the worst residual when each landmark is
+    predicted by a fit that did NOT see it. It is the honest accuracy estimate, and it is checked
+    against the SAME operator threshold as the in-sample RMS (``landmark_max_rms_residual_um``) — no new
+    domain value is invented, the existing accuracy requirement is simply applied to an estimator that
+    does not flatter itself. Least squares has a breakdown point of zero, so at the 4-6 landmarks of a
+    re-registration one bad click bends the fit toward itself: its own residual shrinks and the error
+    smears across the others, and the in-sample RMS then reports the fit's agreement with data it has
+    already absorbed. Measured on the Phase-2 fixture: in-sample RMS 3.814 um PASSES <=5 while the
+    held-out residual for the mis-clicked landmark is 10.0 um.
+
+    Defaults to ``True`` = "not assessed", so a caller that cannot compute it (or predates it) is
+    unaffected rather than blocked."""
     if not calibrated:
         return ("Place ≥3 complete landmarks (pixel + stage) to calibrate "
                 "before exporting.")
     if not rms_ok:
         return ("Fit RMS exceeds the threshold — recheck the landmark or stage "
                 "coordinate with the largest residual before exporting.")
+    if not loo_ok:
+        _w = f"{float(loo_max_um):.1f} µm" if loo_max_um is not None else "over the threshold"
+        return (f"Landmark accuracy fails the leave-one-out check ({_w} for the worst held-out "
+                f"landmark). The in-sample fit RMS looks fine because the bad landmark pulls the fit "
+                f"toward itself — recheck that landmark's stage coordinate before exporting.")
     if not summary.n_cells_exported:
         if summary.n_matched and summary.n_dropped_outside_hull == summary.n_matched:
             return ("No cells fall inside the landmark convex hull — add "
