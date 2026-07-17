@@ -876,6 +876,55 @@ class AcquisitionMixin(_Base):
                       f"hold no spectra, so they remain available for a future round.", color="orange")
         self._refresh_round_ui()
 
+    def _record_outgoing_calibration(self, session_id):
+        """Capture the calibration currently loaded as ``session_id``'s audit record, before Append
+        clears it. Returns the record, or ``None`` if the landmarks cannot support an honest fit.
+
+        This is the scientific-audit half of Append. The landmarks a saved session restores are the
+        ones that round's targets were actually placed with, so they are that round's evidence: which
+        points were used, what stage coordinates were read for them, how well the fit agreed, and how
+        far each landmark was when held out. Appending clears them (they belong to a mount that no
+        longer exists), so they are captured here first — otherwise adding round 2 would destroy the
+        provenance of round 1.
+
+        Records NOTHING rather than a fabricated entry when the landmarks are too few/incomplete to
+        fit: an audit trail containing an invented row is worse than one with a gap, because a reader
+        cannot tell which rows are real."""
+        try:
+            import numpy as _np
+            from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps3
+            from raman.analysis.calibration_record import build_calibration_record as _bcr2
+            from raman.core.landmarks import complete_landmarks as _cl
+            _tcfg = self._cfg.get("targeting", {})
+            # ONE traversal of ONE source: pixel, stage and Z are read from the same complete-landmark
+            # list in the same order, so the record's three lists cannot drift out of alignment with
+            # each other (three separate readers could only stay aligned by luck).
+            _comp = _cl(self._state.get("landmarks") or [])
+            if len(_comp) < int(_tcfg.get("landmark_min_count", 3)):
+                return None
+            _px = _np.array([[float(lm["pixel"][0]), float(lm["pixel"][1])] for lm in _comp],
+                            dtype=float)
+            _st = [[float(lm["stage"][0]), float(lm["stage"][1])] for lm in _comp]
+            _zs = [(float("nan") if lm.get("z") is None else float(lm["z"])) for lm in _comp]
+            _bf = self._state.get("bf_img")
+            _cal = _fps3(_px, _np.array(_st, dtype=float),
+                         min_landmarks=int(_tcfg.get("landmark_min_count", 3)),
+                         source_size=(_bf.shape if _bf is not None else None), auto_flip=True)
+            _mr = float(_tcfg.get("landmark_max_rms_residual_um", 5.0))
+            rec = _bcr2(session_id=session_id, operator=_getpass.getuser(),
+                        pixel_pts=_px, stage_pts_um=_np.array(_st, dtype=float), cal=_cal,
+                        max_loo_um=float(_tcfg.get("landmark_max_loo_residual_um", _mr)),
+                        source_size=(_bf.shape if _bf is not None else None),
+                        z_um=_zs, inherited_from=None)
+            self._state["calibration_records"] = list(
+                self._state.get("calibration_records") or []) + [rec]
+            self._log(f"Preserved round {session_id}'s calibration ({len(_px)} landmarks) for the "
+                      f"audit trail before clearing it.", color="gray")
+            return rec
+        except Exception as _oce:
+            _logger.warning(f"[round] outgoing calibration not preserved: {_oce}")
+            return None
+
     def _on_append_acquisition(self):
         """APPEND a new acquisition to a well that has already been measured — the whole point of the
         feature, from the operator's seat.
@@ -957,7 +1006,21 @@ class AcquisitionMixin(_Base):
             self._log(f"Invalid date {_d2!r} — use an ISO date (YYYY-MM-DD).", color="red")
             return
 
-        # 4. Commit to it: record the rounds, then clear the previous mount's calibration.
+        # 4. PRESERVE the outgoing round's calibration BEFORE clearing it. The landmarks a saved
+        # session restores ARE the ones that round's coordinates were placed with, so wiping them
+        # without capture would destroy the only record of how that acquisition was derived — the audit
+        # trail would be broken by the very act of extending the experiment. Recorded only if the
+        # landmarks actually support a fit: an invented entry is worse than a gap, because a reader
+        # cannot then tell which entries are real.
+        _prior_id = None
+        if _sessions:
+            _p = _sessions[-1]
+            _prior_id = (_p.get("session_id") if isinstance(_p, dict)
+                         else getattr(_p, "session_id", None))
+        if _prior_id and not (self._state.get("calibration_records") or []):
+            self._record_outgoing_calibration(_prior_id)
+
+        # 5. Commit to it: record the rounds, then clear the previous mount's calibration.
         self._state["acquisition_sessions"] = _sessions
         self._state["draft_round"] = _draft
         # um_per_px is a ROUTED AppState field — set it to None, never pop it.

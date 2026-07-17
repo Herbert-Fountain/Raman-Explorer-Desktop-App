@@ -3417,3 +3417,73 @@ def test_append_acquisition_cancelling_the_date_leaves_no_half_started_round(_ap
     assert ns._state.get("draft_round") is None
     assert len(ns._state["landmarks"]) == 40             # untouched
     assert ns._state["um_per_px"] == 0.5                 # untouched
+
+
+def test_append_preserves_round_1s_calibration_before_clearing_its_landmarks(_app):
+    # Scientific audit: the landmarks a saved session restores ARE the ones the ORIGINAL acquisition
+    # was placed with. Appending clears them (they belong to a mount that no longer exists), so they
+    # must be captured FIRST -- otherwise adding round 2 destroys the only record of how round 1's
+    # coordinates were derived. (_record_outgoing_calibration is stubbed here because self is a
+    # MagicMock; the REAL method is exercised by the test below.)
+    from unittest.mock import patch, call
+    ns = _appendable_ns(measured=(1, 2, 3))
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES),          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    ns._record_outgoing_calibration.assert_called_with("r1")   # round 1's calibration is captured
+    # ...and the capture happens BEFORE the wipe, which is the whole point
+    _order = [c for c in ns.method_calls
+              if c[0] in ("_record_outgoing_calibration", "_clear_all_landmarks")]
+    assert [c[0] for c in _order] == ["_record_outgoing_calibration", "_clear_all_landmarks"]
+
+
+def test_record_outgoing_calibration_captures_the_real_landmarks(_app):
+    # The REAL method, no stubbing of the thing under test: the outgoing mount's pixel + stage + focus
+    # Z must all survive into the audit record, read in ONE traversal so they cannot drift apart.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"bf_img": _np.zeros((100, 100)), "calibration_records": [],
+                 "landmarks": [{"label": "P1", "pixel": [10., 10.], "stage": [10., 10.], "z": 0.0},
+                               {"label": "P2", "pixel": [90., 10.], "stage": [90., 10.], "z": 1.0},
+                               {"label": "P3", "pixel": [90., 90.], "stage": [90., 90.], "z": 2.0},
+                               {"label": "P4", "pixel": [10., 90.], "stage": [10., 90.], "z": 3.0}]}
+    rec = targeting_window.TargetingWindow._record_outgoing_calibration(ns, "r1")
+    assert rec is not None and rec.session_id == "r1"
+    assert rec.landmarks_stage_um[0] == [10., 10.]        # the ORIGINAL mount's stage coords, kept
+    assert rec.landmarks_z_um == [0.0, 1.0, 2.0, 3.0]     # aligned with them, same traversal
+    assert len(rec.loo_residuals_um) == 4                 # held-out accuracy, not just in-sample
+    assert rec.inherited_from is None                     # day 0 inherited nothing
+    assert ns._state["calibration_records"] == [rec]      # appended to the audit list
+
+
+def test_record_outgoing_calibration_records_nothing_rather_than_a_fabricated_entry(_app):
+    # Too few complete landmarks to fit -> no honest record is possible. An audit trail with an
+    # invented row is worse than one with a gap: a reader cannot tell which rows are real.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"bf_img": _np.zeros((100, 100)), "calibration_records": [],
+                 "landmarks": [{"label": "P1", "pixel": [10., 10.], "stage": None, "z": None}]}
+    assert targeting_window.TargetingWindow._record_outgoing_calibration(ns, "r1") is None
+    assert ns._state["calibration_records"] == []
+
+
+def test_append_does_not_fabricate_a_record_when_the_old_landmarks_are_incomplete(_app):
+    # A session with too few complete landmarks to fit cannot yield an honest calibration record.
+    # Record nothing rather than a fabricated one -- an audit trail with an invented entry is worse
+    # than a gap, because a reader cannot tell which entries are real.
+    from unittest.mock import patch
+    import numpy as _np
+    ns = _appendable_ns(measured=(1, 2, 3))
+    ns._state["bf_img"] = _np.zeros((100, 100))
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state["landmarks"] = [{"label": "P1", "pixel": [10., 10.], "stage": None, "z": None}]
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert not (ns._state.get("calibration_records") or [])   # nothing invented
+    assert ns._state["draft_round"].session_id == "r2"        # ...but the append still proceeds
