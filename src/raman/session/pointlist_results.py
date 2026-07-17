@@ -62,6 +62,11 @@ class MergedResult:
     n_blanks: int = 0
     round_id: "str | None" = None                     # the round this merge was stamped with (newest)
     cell_round: dict = field(default_factory=dict)     # {cell_id: round_id} per-cell provenance
+    blank_round: dict = field(default_factory=dict)    # {blank_id: round_id} per-BLANK provenance —
+    # the same rule as cells, because a blank is measured in a round just as a cell is. §4.4 reads each
+    # round's cells net of THAT round's OWN background, so a blank with no round cannot be assigned to
+    # the background it belongs to, and the mean would silently pool across visits — destroying the
+    # cross-visit drift signal that distinguishes a real storage effect from instrument drift.
 
     def with_round(self, rid):
         """Return a copy stamped with acquisition round ``rid``: set the scalar ``round_id`` and
@@ -72,7 +77,11 @@ class MergedResult:
         cr = dict(self.cell_round)
         for c in self.cell_ids:
             cr.setdefault(int(c), rid)
-        return _dc.replace(self, round_id=rid, cell_round=cr)
+        br = dict(self.blank_round)
+        for _kind, _bid in (self.point_spectra or {}):
+            if _kind == "blank":
+                br.setdefault(int(_bid), rid)    # same rule as cells: only the unstamped
+        return _dc.replace(self, round_id=rid, cell_round=cr, blank_round=br)
 
 
 def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
@@ -109,6 +118,7 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
     # incremental accumulation) carries no rounds → today's first-wins behavior is unchanged.
     seen_round: dict = {}
     carried_cell_round: dict = {}
+    carried_blank_round: dict = {}
     if seed is not None:
         _swn = np.asarray(seed.wavenumbers, dtype=float)
         wn_ref = _swn if _swn.size else None
@@ -117,6 +127,7 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
                        for _s, _v in _subs.items()}
         groups.update(seed.groups or {})
         carried_cell_round = {int(c): r for c, r in (seed.cell_round or {}).items()}
+        carried_blank_round = {int(b): r for b, r in (seed.blank_round or {}).items()}
         seen_round = dict(carried_cell_round)
         if not seen_round and seed.round_id is not None:      # scalar-only seed (defensive)
             seen_round = {int(c): seed.round_id for c in seed.cell_ids}
@@ -160,7 +171,7 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
         n_duplicates=n_dup, n_blanks=n_blanks,
         # scalar round_id stays None until the caller stamps THIS round via .with_round; the seed's
         # per-cell provenance is carried forward so a unioned result keeps each cell's own round.
-        cell_round=carried_cell_round,
+        cell_round=carried_cell_round, blank_round=carried_blank_round,
     )
 
 
@@ -323,6 +334,9 @@ def write_merged_npz(res: MergedResult, path) -> None:
     if res.cell_round:
         kw["round_cell_ids"] = np.asarray([int(c) for c in res.cell_round], dtype=int)
         kw["round_labels"] = np.asarray([str(res.cell_round[c]) for c in res.cell_round])
+    if res.blank_round:
+        kw["round_blank_ids"] = np.asarray([int(b) for b in res.blank_round], dtype=int)
+        kw["round_blank_labels"] = np.asarray([str(res.blank_round[b]) for b in res.blank_round])
     if prows:
         kw["point_cell_ids"] = np.asarray(pc, dtype=int)
         kw["point_sub"] = np.asarray(psub, dtype=int)
@@ -378,6 +392,9 @@ def read_merged_npz(path) -> MergedResult:
     n_blanks = sum(1 for k in point_spectra if k[0] == "blank")
     round_id = str(d["round_id"]) if "round_id" in d else None
     cell_round = {}
+    blank_round = {}
+    if "round_blank_ids" in d:          # absent on a session written before blanks carried a round
+        blank_round = {int(b): str(l) for b, l in zip(d["round_blank_ids"], d["round_blank_labels"])}
     if "round_cell_ids" in d and "round_labels" in d:
         cell_round = {int(c): str(l) for c, l in zip(d["round_cell_ids"], d["round_labels"])}
     return MergedResult(
@@ -385,4 +402,4 @@ def read_merged_npz(path) -> MergedResult:
         wavenumbers=np.asarray(d["wavenumbers"], dtype=float),
         cell_ids=np.asarray(d["cell_ids"], dtype=int),
         groups=groups, point_spectra=point_spectra, n_blanks=n_blanks,
-        round_id=round_id, cell_round=cell_round)
+        round_id=round_id, cell_round=cell_round, blank_round=blank_round)

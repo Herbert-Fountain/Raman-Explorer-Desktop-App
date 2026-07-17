@@ -242,8 +242,8 @@ def read_tsne_gifs_meta(zip_path):
 
 
 def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, draft_session,
-                             calibration_record, round_background, prior_sessions,
-                             prior_calibration_records, prior_round_backgrounds, loaded_revision):
+                             calibration_record, prior_sessions, prior_calibration_records,
+                             prior_round_backgrounds, loaded_revision, round_background=None):
     """Assemble the persistence updates for committing a NEW acquisition round as the UNION of the
     prior rounds + the freshly-acquired draft (P0-2 — the MUST-FIX).
 
@@ -262,6 +262,7 @@ def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, d
     from raman.session.pointlist_results import merge_band_results as _mbr
     from raman.core.acquisition_session import sessions_to_jsonable as _s2j
     from raman.analysis.calibration_record import records_to_jsonable as _r2j
+    from raman.imaging.background import mean_blank_spectrum as _blank_mean
 
     rid = draft_session.session_id
     union = _mbr(list(draft_band_paths or []), reader=reader,
@@ -276,8 +277,18 @@ def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, d
     if calibration_record is not None:
         records_out = records_out + _r2j([calibration_record])
     backgrounds_out = dict(prior_round_backgrounds or {})
-    if round_background is not None:
-        backgrounds_out[rid] = round_background
+    # This round's background comes from the blanks THIS round measured (§4.4). Derived here, from the
+    # union that was just built, rather than supplied by the caller: the draft's blanks are already the
+    # definitive answer, so deriving removes both the chance of forgetting to pass one (which left
+    # round_backgrounds permanently empty) and the chance of passing one that disagrees with the blanks
+    # on record. An explicit round_background still wins — a blank acquired outside the point list
+    # cannot be derived from it. A round with no blanks of its own records NOTHING rather than
+    # inheriting a neighbour's: see mean_blank_spectrum on why borrowing one is worse than having none.
+    _bg = round_background
+    if _bg is None:
+        _bg = _blank_mean(union.point_spectra, union.blank_round, rid)
+    if _bg is not None:
+        backgrounds_out[rid] = _bg
 
     return {
         "band_results": union,

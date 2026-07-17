@@ -825,7 +825,8 @@ class SessionMixin(_Base):
             draft_band_paths=[],                         # bands already merged in-memory (incremental)
             reader=None, draft_session=draft,
             calibration_record=self._state.get("draft_calibration_record"),
-            round_background=self._state.get("draft_round_background"),
+            # round_background is NOT passed: it is derived from the blanks this round measured. It
+            # used to read a state key nothing ever wrote, so round_backgrounds stayed empty forever.
             prior_sessions=self._state.get("acquisition_sessions") or [],
             prior_calibration_records=self._state.get("calibration_records") or [],
             prior_round_backgrounds=self._state.get("round_backgrounds") or {},

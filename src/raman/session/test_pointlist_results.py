@@ -379,3 +379,51 @@ def test_write_merged_npz_to_bytesio_roundtrips(tmp_path):
     assert set(r.point_spectra.keys()) == {("cell", 10), ("cell", 20), ("blank", 3)}
     assert r.point_spectra[("blank", 3)][0].tolist() == [7., 7, 7, 7]
     assert r.point_spectra[("cell", 10)][1].tolist() == [2., 2, 2, 2]
+
+
+# --- blanks carry a round, exactly like cells ---
+
+def _blank_reader(names):
+    from raman.session.pointlist_results import merge_band_results  # noqa: F401
+    import numpy as _np
+    return lambda p: ({n: _np.array([1.0, 1.0]) for n in names}, _np.array([1.0, 2.0]))
+
+
+def test_with_round_stamps_blanks_the_same_way_it_stamps_cells():
+    from raman.session.pointlist_results import merge_band_results
+    # A blank is measured in a round just as a cell is. §4.4 reads each round's cells net of THAT
+    # round's OWN background, so a blank without a round cannot be assigned to the background it
+    # belongs to.
+    r = merge_band_results(["b.txt"], reader=_blank_reader(["c5_p0", "blank_000"])).with_round("r1")
+    assert r.cell_round == {5: "r1"}
+    assert r.blank_round == {0: "r1"}
+
+
+def test_a_union_keeps_each_blanks_own_round_and_stamps_only_the_new_ones():
+    from raman.session.pointlist_results import merge_band_results
+    # The same setdefault rule as cells: an earlier round's blank is never re-stamped.
+    r1 = merge_band_results(["b1.txt"],
+                            reader=_blank_reader(["c5_p0", "blank_000"])).with_round("r1")
+    live = merge_band_results(["b2.txt"], reader=_blank_reader(["c6_p0", "blank_001"]), seed=r1)
+    assert live.blank_round == {0: "r1"}                  # blank 1 not yet stamped
+    out = live.with_round("r2")
+    assert out.blank_round == {0: "r1", 1: "r2"}          # blank 0 keeps r1; blank 1 inherits r2
+    assert out.cell_round == {5: "r1", 6: "r2"}           # cells behave identically
+
+
+def test_blank_round_survives_the_npz_round_trip(tmp_path):
+    from raman.session.pointlist_results import merge_band_results, write_merged_npz, read_merged_npz
+    import numpy as np
+    r = merge_band_results(["b.txt"],
+                           reader=_blank_reader(["c5_p0", "blank_000", "blank_001"])).with_round("r1")
+    p = str(tmp_path / "m.npz")
+    write_merged_npz(r, p)
+    back = read_merged_npz(p)
+    assert back.blank_round == {0: "r1", 1: "r1"}
+
+
+def test_a_legacy_npz_without_blank_rounds_loads_as_empty():
+    from raman.session.pointlist_results import MergedResult
+    # Sessions written before this must load, with no fabricated provenance.
+    r = MergedResult(spectra=np.zeros((0, 2)), wavenumbers=np.zeros(2), cell_ids=np.zeros(0, int))
+    assert r.blank_round == {}

@@ -574,3 +574,101 @@ def test_validate_acquisition_sessions_accepts_session_objects_not_only_dicts():
     with pytest.raises(DataModelError, match="r1"):
         validate_acquisition_sessions([AcquisitionSession("r1", "2026-01-01", [1]),
                                        AcquisitionSession("r1", "2026-02-01", [2])])
+
+
+def test_a_rounds_background_is_derived_from_the_blanks_that_round_measured(tmp_path):
+    # THE fix for "built but never fed": the caller passed a state key nobody ever set, so
+    # round_backgrounds stayed empty forever and §4.4's per-round normalisation had nothing to run on.
+    # The blanks in the draft ARE this round's blanks, so the background is derived here rather than
+    # supplied -- there is no way for the caller to forget it, and no way for it to disagree with the
+    # blanks actually measured.
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"], reader=lambda p: (
+        {"c5_p0": np.array([1., 1.]), "blank_1": np.array([1., 1.])}, wn)).with_round("r1")
+    upd = assemble_committed_round(
+        loaded_band_results=r1, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.]), "blank_2": np.array([5., 5.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=None, round_background=None,      # <- NOT supplied: derived
+        prior_sessions=[{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [5]}],
+        prior_calibration_records=[], prior_round_backgrounds={}, loaded_revision=0)
+    # r2's background is r2's OWN blank (5.0), not the pooled mean of both rounds' blanks (3.0)
+    np.testing.assert_allclose(upd["round_backgrounds"]["r2"], [5.0, 5.0])
+    assert upd["band_results"].blank_round[2] == "r2"          # the blank is traceable to its round
+    assert upd["band_results"].blank_round[1] == "r1"          # ...and r1's keeps r1
+
+
+def test_an_explicit_background_still_wins_over_the_derived_one(tmp_path):
+    # The derivation is a default, not a lock: a caller with a better background (a dedicated blank
+    # acquisition outside the point list) can still supply it.
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"], reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn)).with_round("r1")
+    upd = assemble_committed_round(
+        loaded_band_results=r1, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.]), "blank_9": np.array([5., 5.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=None, round_background=np.array([0.7, 0.7]),
+        prior_sessions=[{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [5]}],
+        prior_calibration_records=[], prior_round_backgrounds={}, loaded_revision=0)
+    np.testing.assert_allclose(upd["round_backgrounds"]["r2"], [0.7, 0.7])
+
+
+def test_a_round_that_measured_no_blanks_records_no_background_rather_than_a_borrowed_one(tmp_path):
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"], reader=lambda p: (
+        {"c5_p0": np.array([1., 1.]), "blank_1": np.array([1., 1.])}, wn)).with_round("r1")
+    upd = assemble_committed_round(          # r2 has cells but NO blanks of its own
+        loaded_band_results=r1, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=None, round_background=None,
+        prior_sessions=[{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [5]}],
+        prior_calibration_records=[], prior_round_backgrounds={"r1": np.array([1.0, 1.0])},
+        loaded_revision=0)
+    assert "r2" not in upd["round_backgrounds"]        # absent, NOT silently r1's
+    assert "r1" in upd["round_backgrounds"]            # the prior round's is carried forward untouched
+
+
+def test_a_blank_is_traceable_to_its_round_and_that_rounds_date_across_a_save_and_reload(tmp_path):
+    # The whole point, end to end: after appending a round and saving, any blank can be asked
+    # "which visit measured you, and when" -- and the answer survives the file.
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results, read_merged_npz
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"], reader=lambda p: (
+        {"c5_p0": np.array([1., 1.]), "blank_1": np.array([1., 1.])}, wn)).with_round("r1")
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+    upd = assemble_committed_round(
+        loaded_band_results=r1, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.]), "blank_2": np.array([5., 5.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []), calibration_record=None,
+        prior_sessions=[{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [5]}],
+        prior_calibration_records=[], prior_round_backgrounds={}, loaded_revision=0)
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": np.array([[5, 6]], dtype=np.int32),
+        "zip_path": str(out), "band_results": upd["band_results"],
+        "acquisition_sessions": upd["acquisition_sessions"],
+        "round_backgrounds": upd["round_backgrounds"]})
+
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    merged = read_merged_npz(bundle["band_results_npz_path"])
+    dates = {s["session_id"]: s["acq_date"] for s in bundle["acquisition_sessions"]}
+    assert merged.blank_round[2] == "r2"                     # blank 2 -> round r2 ...
+    assert dates[merged.blank_round[2]] == "2026-07-17"      # ... measured on 2026-07-17
+    assert dates[merged.blank_round[1]] == "2026-07-15"      # the round-1 blank keeps its own date
+    np.testing.assert_allclose(bundle["round_backgrounds"]["r2"], [5.0, 5.0])   # r2's own background

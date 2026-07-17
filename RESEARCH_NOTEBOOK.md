@@ -13,6 +13,64 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-17 — Per-round blank provenance: each visit's background is its own (spec §4.4)
+
+**Motivation.** Re-acquisition asks a question of the blanks that a single-visit
+experiment never had to: *which visit measured this blank, and when?* Cells already
+carried that provenance (`cell_round`), but blanks did not. A blank is measured in a
+round exactly as a cell is, and the operator will be placing new blanks on each return
+visit, so the asymmetry was a gap in the audit trail rather than a simplification.
+
+The deeper problem was quantitative. `mean_blank_spectrum` averaged **every** blank in
+the dataset regardless of round, and the `round_backgrounds` map — the structure meant
+to hold each visit's own background — was read at commit time from a state key that
+nothing in the application ever wrote. It was therefore permanently empty: the feature
+was built but never fed, and the per-round normalisation it exists to support had
+nothing to run on.
+
+**What was implemented.**
+
+- `MergedResult.blank_round` (`{blank_id: round_id}`), mirroring `cell_round`: stamped
+  by `with_round` via the same `setdefault` rule (only unstamped blanks inherit the new
+  round, so a union never re-labels an earlier visit's blanks), carried through merges,
+  and persisted in the npz as `round_blank_ids`/`round_blank_labels`.
+- `mean_blank_spectrum(point_spectra, blank_round=None, round_id=None)` — restricted to
+  one round's blanks when a round is named; unchanged pooled behaviour when it is not.
+- `backgrounds_by_round` — the whole `{round_id: background}` map for a session.
+- `assemble_committed_round` now **derives** each round's background from the blanks that
+  round measured, instead of accepting one from a caller that never supplied it.
+
+**Methodological decisions — these affect the quantitative data.**
+
+*A round's background is the mean of that round's own blanks, never a pooled mean.* Each
+visit re-mounts the well and re-warms the instrument, so the background is a property of
+a visit. A pooled mean belongs to no visit: subtracting it over-corrects the
+low-background rounds and under-corrects the high ones by equal and opposite amounts,
+manufacturing a between-round difference **out of the correction itself** — along
+precisely the axis (storage time) the study is measuring. The blank's cross-visit drift
+*is* the instrument-drift monitor, so averaging it away destroys the signal that
+distinguishes instrument drift from biological change.
+
+*A round with no blanks of its own records no background, rather than borrowing one.*
+Falling back to a neighbouring round's background would silently reintroduce exactly the
+cross-visit drift the per-round separation removes. Absent is recoverable; wrong is not.
+
+*The background is derived at fold time, not at read time.* A background derived lazily
+would be computed from whatever blanks exist at the moment of the query, so round 1's
+background would silently change the day round 2's blanks landed. Freezing it with the
+round that measured it makes it an audit record rather than a moving quantity.
+
+*Legacy and single-visit sessions are unaffected by construction.* With no round named,
+the pooled mean is the whole dataset and the prior behaviour is exact.
+
+**Verification.** Eleven new unit tests across `test_background.py`,
+`test_pointlist_results.py` and `test_session_io.py`, including an end-to-end case that
+appends a round, saves, reloads, and asserts a blank resolves to its round *and* that
+round's acquisition date. Each guard was **mutation-tested**: re-introducing the pooled
+average (deleting the round filter) turns six tests red, including the end-to-end one, so
+the tests fail on the bug they exist to catch rather than merely passing alongside the
+fix. Full fast suite green (1523 passed, 41 skipped).
+
 ## 2026-07-16 — Storage-QC: FL gates scoped to their imaging round, and a variance-components readout (stat-5, stat-7)
 
 **Motivation.** Two remaining pieces of the within-sample storage-QC readout, both of which exist to
