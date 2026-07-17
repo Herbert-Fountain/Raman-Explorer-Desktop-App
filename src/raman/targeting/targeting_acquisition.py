@@ -804,6 +804,33 @@ class AcquisitionMixin(_Base):
             lbl.setText("No acquisition rounds — this well's Raman is tagged session0, which is fine "
                         "for a single visit. Start a round to compare across storage time.")
 
+    def _interleave_warning(self, cell_ids):
+        """The interleave warning (P2-2), or ``None``: is this round's patch of coverslip disjoint from
+        every prior round's?
+
+        A round measured somewhere no earlier round touched makes storage-time inseparable from
+        POSITION — any difference found could be the location rather than the storage. The remedy is to
+        interleave: target cells among the prior rounds' regions, not in a fresh corner.
+
+        Advisory, deliberately: a disjoint region is sometimes unavoidable (the earlier rounds may have
+        consumed a patch entirely), and the caller who owns the science should decide, not a hard block.
+        A first round has nothing to be disjoint FROM → no warning."""
+        from raman.core.acquisition_session import region_for_cells
+        from raman.targeting.targeting import is_disjoint
+        _sessions = self._state.get("acquisition_sessions") or []
+        _priors = [s.get("coverslip_region") if isinstance(s, dict)
+                   else getattr(s, "coverslip_region", None) for s in _sessions]
+        _priors = [p for p in _priors if p]
+        if not _priors:
+            return None
+        region = region_for_cells(self._state.get("mosaic_cells") or [], cell_ids)
+        if region is None or not is_disjoint(region, _priors):
+            return None
+        return ("This round's cells sit in a patch of coverslip DISJOINT from every earlier round, so "
+                "storage-time would be confounded with position — a difference you find could be the "
+                "location rather than the storage. Interleave with the earlier rounds' regions if you "
+                "can.")
+
     def _reconcile_interrupted_round(self):
         """On reopen, offer to recover a round that exported coordinates but never committed (P2-1).
 
@@ -1095,6 +1122,15 @@ class AcquisitionMixin(_Base):
         # (never inside it), so Discard can remove it without rewriting the session.
         _draft2 = self._state.get("draft_round")
         if _draft2 is not None:
+            # P2-2: warn (do not block) if this round's patch is disjoint from every prior round's —
+            # surfaced HERE, at the export, because that is the last moment it is actionable and before
+            # any instrument time is spent. Advisory: a disjoint patch is sometimes unavoidable once
+            # earlier rounds have consumed a region, and the science call is the operator's.
+            _tgt_now = sorted({int(t.source_label) for f in plan.files for t in f.targets
+                               if t.kind == "cell"})
+            _warn = self._interleave_warning(_tgt_now)
+            if _warn:
+                self._log(f"WARNING: {_warn}", color="orange")
             from raman.session import interrupted_round as _ir2
             _tgt_ids = sorted({int(t.source_label) for f in plan.files for t in f.targets
                                if t.kind == "cell"})

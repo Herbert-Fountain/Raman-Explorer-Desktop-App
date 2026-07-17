@@ -71,6 +71,29 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def region_for_cells(all_cells, cell_ids):
+    """The coverslip REGION a round covered: the convex hull of the cells it measured (P2-2).
+
+    DERIVED, not drawn. The region a round covered simply IS where its cells are, so asking the
+    operator to draw it would add a step AND admit a disagreement between the drawn region and where
+    the laser actually went. A hull cannot be mis-drawn.
+
+    Feeds :func:`raman.targeting.targeting.is_disjoint`, the interleave warning: a round whose cells
+    sit in a patch disjoint from every prior round confounds storage-time with POSITION — any
+    difference found could be the location rather than the storage.
+
+    Returns a ``[[x, y], ...]`` polygon, or ``None`` when fewer than 3 cells are named (two points
+    bound no area, so there is no region to compare)."""
+    from raman.core.landmarks import convex_hull_polygon
+    want = {int(c) for c in (cell_ids or [])}
+    pts = [(float(c["x"]), float(c["y"])) for c in (all_cells or [])
+           if int(c.get("id", -1)) in want and c.get("x") is not None]
+    if len(pts) < 3:
+        return None
+    hull = convex_hull_polygon(pts)
+    return None if hull is None or len(hull) < 3 else [[float(x), float(y)] for x, y in hull]
+
+
 def round_target_seed(session_id):
     """The deterministic target-ORDER seed for a round (stat-6), DERIVED from its ``session_id``.
 

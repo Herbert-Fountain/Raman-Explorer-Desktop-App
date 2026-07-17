@@ -3089,3 +3089,59 @@ def test_reopen_with_no_interrupted_round_asks_nothing(_app, tmp_path):
         targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
     assert not _q.called                                    # the ordinary case must be silent
     assert ns._state.get("draft_round") is None
+
+
+# --- P2-2: the interleave warning, finally with a data source ---
+
+def test_commit_stamps_the_round_with_the_region_its_cells_covered(_app):
+    # The region is DERIVED at commit from the cells the round actually measured -- so is_disjoint has
+    # real data without the operator drawing anything (and without a drawn region being able to
+    # disagree with where the laser went).
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    draft = AcquisitionSession("r2", "2026-01-11", [])
+    ns = MagicMock()
+    _live = MagicMock(); _live.cell_ids = [1, 2, 3]      # the live union after this round's bands
+    ns._state = {"draft_round": draft, "band_results": _live, "_loaded_band_results": None,
+                 "_loaded_revision": 0,
+                 "mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 10.0, "y": 0.0},
+                                  {"id": 3, "x": 10.0, "y": 10.0}, {"id": 9, "x": 99.0, "y": 99.0}]}
+    _br = MagicMock(); _br.cell_ids = [1, 2, 3]          # this round measured 1,2,3 -- NOT 9
+    _upd = {"band_results": _br, "acquisition_sessions": [{"session_id": "r2"}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 1, "expected_revision": 0}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert draft.coverslip_region is not None
+    assert max(p[0] for p in draft.coverslip_region) <= 10.0      # cell 9 was not in this round
+
+
+def test_interleave_warning_fires_for_a_round_disjoint_from_every_prior_one(_app):
+    # A round measured in a patch that never overlaps a prior round confounds storage-time with
+    # POSITION: any difference found could be the location, not the storage.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": i, "x": float(x), "y": float(y)} for i, (x, y) in
+                                  enumerate([(100, 100), (110, 100), (110, 110)])],
+                 "acquisition_sessions": [
+                     {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [90, 91, 92],
+                      "coverslip_region": [[0, 0], [10, 0], [10, 10]]}]}
+    msg = targeting_window.TargetingWindow._interleave_warning(ns, [0, 1, 2])
+    assert msg is not None and ("disjoint" in msg.lower() or "position" in msg.lower())
+
+
+def test_no_interleave_warning_when_the_round_overlaps_a_prior_region(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": i, "x": float(x), "y": float(y)} for i, (x, y) in
+                                  enumerate([(1, 1), (9, 1), (5, 9)])],
+                 "acquisition_sessions": [
+                     {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [90],
+                      "coverslip_region": [[0, 0], [10, 0], [10, 10], [0, 10]]}]}
+    assert targeting_window.TargetingWindow._interleave_warning(ns, [0, 1, 2]) is None
+
+
+def test_no_interleave_warning_on_a_first_round(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}], "acquisition_sessions": []}
+    assert targeting_window.TargetingWindow._interleave_warning(ns, [1]) is None

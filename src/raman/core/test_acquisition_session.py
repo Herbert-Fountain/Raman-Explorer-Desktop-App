@@ -165,3 +165,49 @@ def test_round_target_seed_is_stable_across_processes_not_pythons_salted_hash():
 def test_round_target_seed_accepts_none_for_a_well_with_no_round():
     from raman.core.acquisition_session import round_target_seed
     assert round_target_seed(None) is None          # no round → no seeded shuffle → prior behavior
+
+
+# --- P2-2: a round's coverslip region is DERIVED from the cells it measured ---
+
+def test_region_for_cells_is_the_hull_of_the_measured_cells():
+    from raman.core.acquisition_session import region_for_cells
+    cells = [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 10.0, "y": 0.0},
+             {"id": 3, "x": 10.0, "y": 10.0}, {"id": 4, "x": 0.0, "y": 10.0},
+             {"id": 5, "x": 5.0, "y": 5.0}]                       # interior point: not a hull vertex
+    poly = region_for_cells(cells, [1, 2, 3, 4, 5])
+    assert poly is not None
+    xs = [p[0] for p in poly]; ys = [p[1] for p in poly]
+    assert min(xs) == 0.0 and max(xs) == 10.0 and min(ys) == 0.0 and max(ys) == 10.0
+
+
+def test_region_for_cells_uses_only_the_named_cells():
+    from raman.core.acquisition_session import region_for_cells
+    cells = [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 1.0, "y": 0.0},
+             {"id": 3, "x": 0.0, "y": 1.0},                       # 3 named cells -> a real hull
+             {"id": 9, "x": 100.0, "y": 100.0}]                   # far away, NOT in this round
+    poly = region_for_cells(cells, [1, 2, 3])
+    assert max(p[0] for p in poly) <= 1.0                         # cell 9 must not stretch the region
+
+
+def test_region_for_cells_needs_three_points_to_bound_an_area():
+    from raman.core.acquisition_session import region_for_cells
+    cells = [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 1.0, "y": 1.0}]
+    assert region_for_cells(cells, [1, 2]) is None                # 2 cells bound no area → no region
+    assert region_for_cells(cells, []) is None
+    assert region_for_cells([], [1]) is None
+
+
+def test_derived_regions_drive_the_interleave_warning():
+    # The point of deriving it: is_disjoint finally has real data. A round measured in a far corner of
+    # the coverslip is spatially disjoint from round 1 -> storage-time is confounded with POSITION.
+    from raman.core.acquisition_session import region_for_cells
+    from raman.targeting.targeting import is_disjoint
+    cells = [{"id": i, "x": float(x), "y": float(y)} for i, (x, y) in enumerate(
+        [(0, 0), (10, 0), (10, 10), (0, 10),          # r1's patch: ids 0-3
+         (100, 100), (110, 100), (110, 110), (100, 110),   # a FAR patch: ids 4-7
+         (5, 5), (8, 2)])]                            # overlapping r1's patch: ids 8-9
+    r1 = region_for_cells(cells, [0, 1, 2, 3])
+    far = region_for_cells(cells, [4, 5, 6, 7])
+    near = region_for_cells(cells, [0, 8, 9])
+    assert is_disjoint(far, [r1]) is True             # far corner -> WARN: confounded with position
+    assert is_disjoint(near, [r1]) is False           # overlaps r1 -> interleaved -> no warning

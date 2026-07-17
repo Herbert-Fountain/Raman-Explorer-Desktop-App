@@ -791,6 +791,21 @@ class SessionMixin(_Base):
         draft = self._state.get("draft_round")
         if draft is None:
             return
+        # P2-2: stamp the region this round COVERED, derived from the cells it actually measured (the
+        # region a round covered simply IS where its cells are). This is what gives the interleave
+        # warning real data — asking the operator to draw it would add a step and admit a disagreement
+        # between the drawn region and where the laser went.
+        try:
+            from raman.core.acquisition_session import region_for_cells as _rfc
+            _br_now = self._state.get("band_results")
+            _prior_br = self._state.get("_loaded_band_results")
+            _now_ids = {int(c) for c in getattr(_br_now, "cell_ids", [])} if _br_now else set()
+            _prior_ids = {int(c) for c in getattr(_prior_br, "cell_ids", [])} if _prior_br else set()
+            _round_ids = sorted(_now_ids - _prior_ids)   # THIS round's NEW cells, not the whole union
+            if _round_ids:
+                draft.coverslip_region = _rfc(self._state.get("mosaic_cells") or [], _round_ids)
+        except Exception as _rge:
+            _logger.warning(f"[round] coverslip region not derived: {_rge}")
         from raman.session.session_io import assemble_committed_round
         upd = assemble_committed_round(
             loaded_band_results=self._state.get("band_results"),
