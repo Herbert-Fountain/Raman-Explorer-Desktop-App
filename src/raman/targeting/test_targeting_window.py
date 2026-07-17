@@ -2940,3 +2940,30 @@ def test_plan_targets_on_a_legacy_well_targets_every_cell(_app):
     with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
         targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
     assert [c["id"] for c in _pgt.call_args[0][0]] == [1, 2]
+
+
+def test_show_mosaic_cells_paints_prior_round_cells_separately(_app):
+    # The measured union is this coverslip's completed work: a new round can never re-target it, so it
+    # must be visible as its OWN category — not mixed into the included (green) cells, which would
+    # imply they are still targetable, and not into the grey region-excluded artifacts either.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 1.0, "y": 1.0}, {"id": 2, "x": 2.0, "y": 2.0},
+                                  {"id": 3, "x": 3.0, "y": 3.0}],
+                 "stitch": {},
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                           "measured_cell_ids": [1, 3]}]}
+    targeting_window.TargetingWindow._show_mosaic_cells(ns)
+    _measured_xs = ns._mosaic_measured_dots_item.setData.call_args[0][0]
+    assert sorted(_measured_xs) == [1.0, 3.0]                 # cells 1 + 3 painted as prior-round
+    _included_xs = ns._mosaic_cells_item.setData.call_args[0][0]
+    assert list(_included_xs) == [2.0]                        # only cell 2 is still targetable
+
+
+def test_show_mosaic_cells_on_a_legacy_well_paints_no_prior_round_cells(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 1.0, "y": 1.0}], "stitch": {}}   # no rounds
+    targeting_window.TargetingWindow._show_mosaic_cells(ns)
+    assert list(ns._mosaic_measured_dots_item.setData.call_args[0][0]) == []
+    assert list(ns._mosaic_cells_item.setData.call_args[0][0]) == [1.0]           # unchanged

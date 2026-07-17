@@ -12,6 +12,7 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _DOT_TARGET_SCREEN_PX,
     _DOT_CELL_FRACTION_CAP,
     _EXCL_PURPLE,
+    _MEASURED_ROUND_STEEL,
     _REGION_GREY,
     _FL_COLORS,
     _SESSION_SCHEMA_VERSION,
@@ -1418,6 +1419,20 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             pen=_pg_setup.mkPen(_REGION_GREY, width=1), connect='finite')
         _mosaic_region_outlines_item.setZValue(5)
         plot.addItem(_mosaic_region_outlines_item)
+        # Cells measured in an EARLIER round render STEEL BLUE — this coverslip's completed work, which
+        # a new round can never re-target. Deliberately not _REGION_GREY: they are not excluded
+        # artifacts, and conflating the two would hide whether a round has candidates left.
+        _mosaic_measured_dots_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(*_MEASURED_ROUND_STEEL, 200),
+            size=6, symbol='o', pxMode=True)
+        _mosaic_measured_dots_item.setZValue(6)
+        plot.addItem(_mosaic_measured_dots_item)
+        _mosaic_measured_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen(_MEASURED_ROUND_STEEL, width=1), connect='finite')
+        _mosaic_measured_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_measured_outlines_item)
+        self._mosaic_measured_dots_item = _mosaic_measured_dots_item
+        self._mosaic_measured_outlines_item = _mosaic_measured_outlines_item
         # Phase-B: expose the mosaic overlay items so the _show_mosaic_cells / _on_segment_mosaic
         # methods can reach them (locals kept for the many closures still using them).
         self._mosaic_cells_item = _mosaic_cells_item

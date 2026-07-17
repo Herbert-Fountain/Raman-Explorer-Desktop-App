@@ -25,6 +25,11 @@ _DOT_CELL_FRACTION_CAP = 0.5
 # Overlay colours shared by the layer-display + exclusion overlays (Phase-B constant lift out of open()).
 _EXCL_PURPLE = (170, 40, 220)     # user-excluded cells
 _REGION_GREY = (150, 150, 150)    # region-of-interest outlines
+# Cells measured in an EARLIER acquisition round: frozen out of every later round (re-hitting one
+# records laser dose, not storage time). A distinct STEEL BLUE, not _REGION_GREY — these are not
+# excluded artifacts, they are this coverslip's completed work, and conflating the two would hide
+# whether a round has candidates left.
+_MEASURED_ROUND_STEEL = (70, 130, 180)
 # FL overlay colour map (name -> RGB); the LUT ramps alpha with intensity. Pure constant.
 _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
               "magenta": (230, 0, 230), "cyan": (0, 210, 210),

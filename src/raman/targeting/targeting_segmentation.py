@@ -73,6 +73,8 @@ class SegmentationMixin(_Base):
             self._mosaic_outlines_item.setData([], [])
             self._mosaic_excl_dots_item.setData([], [])
             self._mosaic_excl_outlines_item.setData([], [])
+            self._mosaic_measured_dots_item.setData([], [])
+            self._mosaic_measured_outlines_item.setData([], [])
             self._mosaic_region_dots_item.setData([], [])
             self._mosaic_region_outlines_item.setData([], [])
             self._sample_pts_item.setData([], [])   # clear any stale point preview
@@ -84,7 +86,14 @@ class SegmentationMixin(_Base):
             return
         step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
         shown = cells[::step]
-        inc = [c for c in shown if not c.get("excluded")]
+        # Cells measured in an EARLIER round are this coverslip's completed work — frozen out of every
+        # later round. They get their own STEEL BLUE category rather than being drawn as included
+        # (green implies still-targetable) or lumped with the grey region-excluded artifacts.
+        from raman.core.acquisition_session import measured_cell_union as _mcu
+        _measured = _mcu(self._state.get("acquisition_sessions") or [])
+        meas = [c for c in shown if int(c.get("id", -1)) in _measured] if _measured else []
+        inc = [c for c in shown
+               if not c.get("excluded") and int(c.get("id", -1)) not in _measured]
         exc = [c for c in shown if c.get("excluded")           # purple = manual
                and c.get("excl_reason") == "manual"]
         exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
@@ -110,12 +119,15 @@ class SegmentationMixin(_Base):
                                        [c["y"] / fac for c in exc])
         self._mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
                                          [c["y"] / fac for c in exr])
+        self._mosaic_measured_dots_item.setData([c["x"] / fac for c in meas],
+                                                [c["y"] / fac for c in meas])
         _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
         _inc_man = [c for c in inc if c.get("provenance") == "manual"]
         self._mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
         self._mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
         self._mosaic_excl_outlines_item.setData(*_outline_xy(exc))
         self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
+        self._mosaic_measured_outlines_item.setData(*_outline_xy(meas))
         _n_exc = sum(1 for c in cells if c.get("excluded"))
         self._lbl_seg_count.setText(
             f"{len(cells)} cells segmented"
