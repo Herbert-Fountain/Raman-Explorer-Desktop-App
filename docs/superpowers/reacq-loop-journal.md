@@ -1034,3 +1034,35 @@ delta instead of comparing it to his own tolerance.**
 `height_map` fields, so no per-round transform or surface is persisted and nothing constructs a
 `CalibrationRecord`. The LOO GATE now runs on every export (so the P1-2 methods claim is TRUE), but the
 per-round calibration PROVENANCE chain (P1-3, `inherited_from`) is still not recorded.
+
+**[P1-3 — CALIBRATION RECORD NOW BUILT]** (`1472c7f`). Herb was right that this should already have
+been done. The dataclass existed, `session_io` already persisted `calibration_records.json`, and
+`_commit_draft_round` ALREADY threaded `draft_calibration_record` into `assemble_committed_round` —
+every piece was in place except the one that CONSTRUCTS a record, so nothing was ever recorded. Same
+failure shape as the LOO gate: a complete-looking feature with a missing constructor.
+`build_calibration_record()` builds it from a real fit; the EXPORT wires it (that is the calibration
+the round's coordinates are actually placed with). Captures landmarks px/stage/Z, in-sample AND
+held-out residuals, scale/rotation/flip, the gate verdict + its threshold, inherited-vs-fitted flags,
+`inherited_from`, operator + timestamp. Legacy well → records nothing (pinned).
+GOTCHA: I invented `_read_landmark_z()`, which does not exist. Real source is `lm["z"]` on the complete
+landmarks → added `_landmark_z_list`, which keeps z aligned ROW FOR ROW with landmarks_px/_stage_um (a
+missing Z is NaN, never dropped — dropping would shift every later row against the pixel/stage lists).
+Full suite 1452.
+
+**[★ HERB'S WORKFLOW IS NOW REACHABLE END-TO-END]** (`05fc32c` pins it as a regression test). Reopen an
+imaged slide → export BLOCKED (day-0 calibration invalidated) → New round + operator date → re-measure
+different landmarks → re-calibrate, LOO gate passes, export unblocks → targets ONLY the never-measured
+cells (order seeded) → Commit unions the round in, r1 survives, region stamped, session saved. Every
+step drives a REAL handler, not a stub.
+CAVEAT to state honestly: verified at the HANDLER level (every real function, wired together). NOT yet
+clicked through live on a physically re-mounted coverslip with a real WITec run — that loop is Herb's.
+
+**REMAINING GAPS (honest list):**
+  - `AcquisitionSession` still has no `stage_transform` / `height_map` fields, so a round's TRANSFORM
+    and focus SURFACE are not persisted — only the CalibrationRecord describing how the transform was
+    obtained. Re-deriving a prior round's exact transform therefore means re-fitting from the recorded
+    landmarks. Acceptable (the record has everything needed to do so) but not the same as storing it.
+  - `verify_inherited_scale` / `fit_rotation_translation_given_linear` still have no callers: the
+    linear part is RECORDED (`linear_2x2` / `inherited_flags`) but not yet CARRIED into a re-visit's
+    fit — a re-registration still fits a fresh similarity. Matters only for a stage with real shear;
+    `affine_gain_um` is the diagnostic that would say whether Herb's does.
