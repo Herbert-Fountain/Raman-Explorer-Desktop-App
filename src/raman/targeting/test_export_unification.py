@@ -491,3 +491,4 @@ def test_preview_plan_builds_no_blanks_and_writes_nothing(tmp_path):
     assert prev["summary"].n_cells_exported == 2
     assert win.blank_builds == 0, "preview must not build blanks (no _state side effects)"
     assert not os.path.exists(os.path.join(str(tmp_path), "gated.csv"))
+

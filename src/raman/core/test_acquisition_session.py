@@ -141,3 +141,27 @@ def test_fl_gate_applies_compares_by_string_not_identity():
     from raman.core.acquisition_session import fl_gate_applies
     import numpy as _np
     assert fl_gate_applies(_np.str_("r1"), "r1")            # round_id is an object array of numpy strs
+
+
+# --- Task 3.4: a per-round target-order seed, derived (not stored) ---
+
+def test_round_target_seed_is_deterministic_and_distinct_per_round():
+    from raman.core.acquisition_session import round_target_seed
+    a1 = round_target_seed("r1")
+    assert a1 == round_target_seed("r1")            # same round → same order, every run
+    assert a1 != round_target_seed("r2")            # different rounds shuffle differently
+
+
+def test_round_target_seed_is_stable_across_processes_not_pythons_salted_hash():
+    # Python's built-in hash() is SALTED per process (PYTHONHASHSEED), so a seed derived from it would
+    # give a DIFFERENT target order every launch — a resumed export would not reproduce, defeating the
+    # point of seeding. Pin the actual value so a switch to hash() cannot slip in.
+    import hashlib
+    from raman.core.acquisition_session import round_target_seed
+    expected = int.from_bytes(hashlib.sha256(b"r1").digest()[:4], "big")
+    assert round_target_seed("r1") == expected
+
+
+def test_round_target_seed_accepts_none_for_a_well_with_no_round():
+    from raman.core.acquisition_session import round_target_seed
+    assert round_target_seed(None) is None          # no round → no seeded shuffle → prior behavior

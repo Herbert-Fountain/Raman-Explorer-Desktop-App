@@ -2875,3 +2875,33 @@ def test_discard_draft_round_refreshes_the_round_ui(_app):
     assert ns._state["draft_round"] is None
     assert ns._state["band_results"] is _prior          # reverted to the loaded prior
     ns._refresh_round_ui.assert_called()
+
+
+# --- Task 3.4 step 2b: a DRAFT round seeds the target order through the REAL _plan_targets ---
+
+def test_plan_targets_seeds_the_order_from_the_draft_round(_app):
+    # stat-6 end-to-end: with a draft round open, the real _plan_targets seeds plan_gated_targets from
+    # the round id, so an INTERRUPTED round's measured subset is unbiased by cell size/position.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import round_target_seed
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [], "stitch": {}, "fl": {},
+                 "draft_round": types.SimpleNamespace(session_id="r2")}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    assert _pgt.call_args.kwargs["order_seed"] == round_target_seed("r2")
+
+
+def test_plan_targets_without_a_draft_round_keeps_the_input_order(_app):
+    # A legacy / single-visit well has no draft: order_seed must be None = exactly the prior behavior,
+    # so no existing export changes.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [], "stitch": {}, "fl": {}}     # no draft_round
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    assert _pgt.call_args.kwargs["order_seed"] is None

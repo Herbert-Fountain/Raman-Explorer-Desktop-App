@@ -529,6 +529,7 @@ class AcquisitionMixin(_Base):
         whether anything will export BEFORE paying the blank build's _state side
         effects — the pre-refactor code built blanks only after its error checks."""
         from raman.core import landmarks as _lmk
+        from raman.core import acquisition_session as _ras
         from raman.targeting.targeting_export import plan_gated_targets as _pgt
         cells_all = self._state.get("mosaic_cells") or []
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
@@ -537,10 +538,17 @@ class AcquisitionMixin(_Base):
         npts = int(self._pts_per_cell_spin.value())
         tile_um = float(self._focal_tile_spin.value())
         combine = bool((self._state.get("fl") or {}).get("combine_export", True))
+        # stat-6: inside a DRAFT round, randomise the target ORDER, seeded from the round's id. Cells
+        # arrive in segmentation-label order, which correlates with size and position, so an interrupted
+        # round would otherwise measure a subset biased by exactly the properties under study. Derived
+        # from session_id → reproducible, so a re-export replays the same order. No draft (a legacy /
+        # single-visit well) → None → input order, exactly the prior behavior.
+        _draft = self._state.get("draft_round")
+        _seed = _ras.round_target_seed(getattr(_draft, "session_id", None) if _draft else None)
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
-                    sampler=self._cached_sample_points)
+                    sampler=self._cached_sample_points, order_seed=_seed)
 
     def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named

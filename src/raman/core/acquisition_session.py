@@ -11,6 +11,7 @@ per-cell ``round_id`` obs column and the keys of ``round_backgrounds``. Keep it 
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib as _hashlib
 from dataclasses import dataclass, field, asdict
 
 import numpy as np
@@ -68,6 +69,22 @@ def candidate_cells(all_cells, sessions):
     subset never measured, in input order — the pool the 'New acquisition round' draft may target."""
     measured = measured_cell_union(sessions)
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
+
+
+def round_target_seed(session_id):
+    """The deterministic target-ORDER seed for a round (stat-6), DERIVED from its ``session_id``.
+
+    Derived rather than stored: ``session_id`` is already persisted and unique per round, so the seed
+    needs no new model field, no migration, and reproduces on any machine — a re-export or a resumed
+    partial round replays the same order for free.
+
+    Uses sha256, NOT Python's built-in ``hash()``, which is salted per process (``PYTHONHASHSEED``): a
+    hash()-derived seed would reshuffle the targets on every launch, which is exactly the reproducibility
+    the seeding exists to provide. ``None`` (a well with no round) → ``None`` = no seeded shuffle =
+    prior behavior."""
+    if session_id is None:
+        return None
+    return int.from_bytes(_hashlib.sha256(str(session_id).encode()).digest()[:4], "big")
 
 
 def fl_gate_applies(cell_round, fl_round):
