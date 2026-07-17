@@ -177,31 +177,28 @@ class RegistrationMixin(_Base):
             self._lbl_fit_accuracy.setStyleSheet("color: #b00;")
             return
         umpp = abs(cal.transform.a)
-        # LOCK-AND-VERIFY the scale (spec §3). µm/pixel is an optical constant of the objective and of
-        # the same bit-identical BF image — it cannot change because the coverslip was re-seated. Day 0
-        # measured it with ~40 landmarks; a re-visit has 4-6, so adopting the re-visit's estimate hands
-        # a known constant to a much noisier one, and any wobble silently moves EVERY cell's reported
-        # area (area_px × scale²) — the same cell would change size between visits.
-        # Not blind-locked: a genuine optics change (or bad landmarks) is the one signal a lock would
-        # hide, so the fresh fit is still CHECKED against the inherited value and a disagreement is
-        # announced loudly. The locked value stands either way; the operator decides what it means.
+        # Compare this visit's fitted scale against the FIRST acquisition's and WARN on a material
+        # difference — but do not override it. The operator's fresh fit is what drives the laser; if
+        # they placed a full spread of landmarks it is a perfectly good estimate, and second-guessing
+        # it would substitute this code's assumption for their measurement. The comparison is recorded
+        # in the round's CalibrationRecord either way, so a later reader can see what was accepted.
         _locked = _ras_r.locked_scale(self._state.get("calibration_records"))
+        self._state["_scale_check"] = None
         if _locked and umpp:
             from raman.imaging.landmark_fit import verify_inherited_scale as _vis
             _tol = float(self._cfg.get("targeting", {}).get("landmark_scale_tol", 0.02))
-            # verify_inherited_scale takes a transform-like, not a bare number: a uniform scale s IS
-            # the 2x2 diag(s, s), and sqrt|det| recovers exactly s.
             _v = _vis(_np.array([[_locked, 0.0], [0.0, _locked]]),
                       _np.array([[umpp, 0.0], [0.0, umpp]]), _tol)
+            self._state["_scale_check"] = {"ok": bool(_v.ok), "scale_ref": float(_v.scale_ref),
+                                           "scale_new": float(_v.scale_new),
+                                           "rel_change": float(_v.rel_change), "tol": float(_tol)}
             if not _v.ok:
                 self._log(
                     f"WARNING: this fit's scale ({_v.scale_new:.5f} µm/px) differs from the first "
-                    f"acquisition's locked scale ({_v.scale_ref:.5f} µm/px) by {_v.rel_change * 100:+.1f}% "
-                    f"(tolerance ±{_tol * 100:.0f}%). The locked scale is still being used — µm/px "
-                    f"cannot change from re-mounting. Recheck the landmark stage coordinates; if the "
-                    f"OBJECTIVE really changed, this well's earlier rounds are not comparable.",
+                    f"acquisition's ({_v.scale_ref:.5f} µm/px) by {_v.rel_change * 100:+.1f}% "
+                    f"(warn above ±{_tol * 100:.0f}%). Proceeding with THIS fit — it is recorded in "
+                    f"the round's calibration record. Worth a look at the landmark coordinates.",
                     color="red")
-            umpp = _locked                          # inherit; never re-derive a known constant
         if umpp:
             self._state["um_per_px"] = umpp        # calibrate early (Explore axis)
         rms_um = float(cal.rms_residual_um)

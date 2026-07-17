@@ -1375,7 +1375,8 @@ class AcquisitionMixin(_Base):
                     pixel_pts=_np.array(self._corner_pts(), dtype=float),
                     stage_pts_um=_np.array(stage_pairs, dtype=float), cal=cal2,
                     max_loo_um=_max_loo, source_size=self._state["bf_img"].shape,
-                    z_um=_landmark_z_list(self._state), inherited_from=_inh)
+                    z_um=_landmark_z_list(self._state), inherited_from=_inh,
+                    scale_check=self._state.get("_scale_check"))
             except Exception as _cre:
                 _logger.warning(f"[round] calibration record not built: {_cre}")
             # P2-2: warn (do not block) if this round's patch is disjoint from every prior round's —

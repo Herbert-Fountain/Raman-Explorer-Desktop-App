@@ -87,9 +87,9 @@ def locked_scale(calibration_records):
     estimation noise, and it would silently move every cell's reported area (``area_px × scale²``) —
     the SAME cell would change size between visits, making an area un-reproducible across the study.
 
-    So the first round's value is the reference, and a re-visit VERIFIES against it rather than
-    replacing it (see :func:`raman.imaging.landmark_fit.verify_inherited_scale`). Records with no
-    usable scale (a failed fit stores 0.0) are skipped — inheriting a zero would blank every area."""
+    Used as the REFERENCE a later visit's fit is compared against, not as an override: the operator's
+    fresh fit drives the laser, a material difference is warned about and recorded, and they decide.
+    Records with no usable scale (a failed fit stores 0.0) are skipped."""
     for r in (calibration_records or []):
         _s = r.get("scale") if isinstance(r, dict) else getattr(r, "scale", None)
         if _s:                      # skips None and 0.0 (a failed fit)

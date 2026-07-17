@@ -39,7 +39,8 @@ class CalibrationRecord:
 
 def build_calibration_record(*, session_id, operator, pixel_pts, stage_pts_um, cal,
                              max_loo_um, source_size=None, z_um=None,
-                             inherited_from=None, linear_2x2=None, auto_flip=True):
+                             inherited_from=None, linear_2x2=None, auto_flip=True,
+                             scale_check=None):
     """Build the audit record for ONE round's re-registration, from a real fit (P1-3).
 
     This is what makes a round's calibration auditable AFTER the fact: which landmarks were clicked and
@@ -74,7 +75,13 @@ def build_calibration_record(*, session_id, operator, pixel_pts, stage_pts_um, c
             "worst_loo_um": worst,
             "loo_ok": (None if worst is None else bool(worst <= float(max_loo_um))),
             "rms_residual_um": float(getattr(cal, "rms_residual_um", 0.0)),
-            "n_landmarks": int(getattr(cal, "n_landmarks", len(pixel_pts)))}
+            "n_landmarks": int(getattr(cal, "n_landmarks", len(pixel_pts))),
+            # How this visit's fitted scale compared to the FIRST acquisition's, and whether it was
+            # flagged. The operator may proceed past a flag — this is the record of what they accepted,
+            # so a later reader can see it rather than having to re-derive it. None (not False) on a
+            # first acquisition: there was nothing to compare against, and absent must never read as
+            # "checked and fine".
+            "scale_check": (dict(scale_check) if scale_check else None)}
     _t = getattr(cal, "transform", None)
     _a = getattr(_t, "a", None)
     scale = float(abs(_a)) if _a is not None else 0.0

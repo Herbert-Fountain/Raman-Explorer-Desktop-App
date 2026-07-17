@@ -410,6 +410,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp2_layout.addWidget(_lm_btn_row)
         cov_layout.insertWidget(0, grp2)
 
+        self._build_acquisition_rounds_section(cov_layout)
         self._build_fit_accuracy_section(cfg, cov_layout)
 
         pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn = \
@@ -585,8 +586,6 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_seg_count.setStyleSheet("color: gray;")
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
-
-        self._build_acquisition_rounds_section(left_layout)
 
         chk_show_nuclei, chk_show_nuc_points = \
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
@@ -1121,14 +1120,15 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         left_layout.addWidget(grp4)
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 
-    def _build_acquisition_rounds_section(self, left_layout):
+    def _build_acquisition_rounds_section(self, cov_layout):
         """Build the 'Acquisition rounds' group — the UI that reaches the cross-session re-acquisition
         handlers (Tasks 3.2/3.3), which until now existed with no caller.
 
+        Sits in the RIGHT panel directly above "Fit accuracy & laser spot", because appending is a
+        calibration act: it clears the previous mount's landmarks and you immediately re-register.
+
         A well ACCUMULATES rounds: return to the same glued coverslip on a later date and measure NEW,
-        previously-unmeasured cells. The section is always present because the FIRST round has to be
-        startable too — but its status makes clear that a single-visit well needs no round at all, so an
-        ordinary experiment is not pushed into a workflow it does not want.
+        previously-unmeasured cells. Always present, since the FIRST round must be startable too.
 
         Commit/Discard start disabled (no draft); ``_refresh_round_ui`` owns every enabled state from
         here on, and is called on load / new / commit / discard."""
@@ -1159,13 +1159,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_new_round = QPushButton("Append Acquisition")
         self._btn_new_round = btn_new_round
         btn_new_round.setToolTip(
-            "Return to a well you have already measured and acquire cells the earlier visit did NOT "
-            "capture. Warns first, then: records the existing data as round 1 if it was measured "
-            "before rounds existed (asking when), opens the new round with its own date, and CLEARS "
-            "the previous mount's landmarks + scale — the slide has been re-seated, so those "
-            "coordinates no longer point where they did. You then pick a fresh set of landmarks and "
-            "enter their stage coordinates. Cells already measured are excluded automatically: "
-            "re-measuring one records laser dose, not storage time.")
+            "Measure more cells on a well you have already acquired. Asks for the date, then clears "
+            "the previous mount's landmarks so you can re-calibrate the re-seated slide.")
         btn_new_round.clicked.connect(self._on_append_acquisition)
         _l.addWidget(btn_new_round)
 
@@ -1187,7 +1182,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_discard_round.setEnabled(False)
         _l.addWidget(btn_discard_round)
 
-        left_layout.addWidget(grp_round)
+        cov_layout.addWidget(grp_round)
         self._refresh_round_ui()                      # deterministic initial state
         return grp_round
 

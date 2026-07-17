@@ -166,3 +166,29 @@ def test_the_built_record_survives_the_json_round_trip():
     blob = json.dumps(records_to_jsonable([rec]))            # must not raise on numpy
     back = records_from_jsonable(json.loads(blob))
     assert back[0].session_id == "r2" and len(back[0].loo_residuals_um) == 5
+
+
+def test_the_record_keeps_the_scale_comparison_the_operator_accepted():
+    # Herb: warn if the fit differs from the first run, but let the user proceed -- "and that just be
+    # recorded and tracible". So the comparison itself is part of the audit: what the first run said,
+    # what this run fitted, whether it was flagged, and that it was used anyway.
+    from raman.analysis.calibration_record import build_calibration_record
+    px, stage, cal = _fit_5_landmarks()
+    rec = build_calibration_record(session_id="r2", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, max_loo_um=5.0,
+                                   source_size=(100, 100),
+                                   scale_check={"ok": False, "scale_ref": 0.5, "scale_new": 1.0,
+                                                "rel_change": 1.0, "tol": 0.02})
+    assert rec.gate_results["scale_check"]["ok"] is False
+    assert rec.gate_results["scale_check"]["scale_ref"] == 0.5
+    assert rec.gate_results["scale_check"]["rel_change"] == 1.0
+
+
+def test_a_record_with_no_scale_comparison_says_so_rather_than_implying_agreement():
+    # A first acquisition has nothing to compare against. Absent must not read as "checked and fine".
+    from raman.analysis.calibration_record import build_calibration_record
+    px, stage, cal = _fit_5_landmarks()
+    rec = build_calibration_record(session_id="r1", operator="herb", pixel_pts=px,
+                                   stage_pts_um=stage, cal=cal, max_loo_um=5.0,
+                                   source_size=(100, 100))
+    assert rec.gate_results["scale_check"] is None

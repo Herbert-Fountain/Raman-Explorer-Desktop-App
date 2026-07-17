@@ -3642,13 +3642,13 @@ def _fit_ns(locked=None, tol=0.02):
     return ns
 
 
-def test_a_revisit_INHERITS_the_first_acquisitions_scale_instead_of_its_own_fit(_app):
-    # The fresh 4-landmark fit here yields scale 1.0, but round 1 measured 0.5 with ~40 landmarks.
-    # um/pixel cannot change when the slide is re-seated, so the day-0 value wins and the cell areas
-    # stay reproducible across visits.
-    ns = _fit_ns(locked=0.5, tol=10.0)          # tol wide enough that the check passes
+def test_the_operators_own_fit_drives_the_laser_never_overridden(_app):
+    # The operator's fresh fit IS the calibration for this mount -- they placed the landmarks, and if
+    # they placed a full spread it is a perfectly good estimate. The app must not substitute its own
+    # assumption for their measurement.
+    ns = _fit_ns(locked=0.5, tol=0.02)          # first acquisition says 0.5; this fit says 1.0
     targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
-    assert ns._state["um_per_px"] == 0.5, "the re-visit must inherit day-0's scale, not re-derive it"
+    assert ns._state["um_per_px"] == pytest.approx(1.0), "this visit's own fit must drive the laser"
 
 
 def test_a_legacy_well_still_uses_its_own_fit(_app):
@@ -3658,15 +3658,26 @@ def test_a_legacy_well_still_uses_its_own_fit(_app):
     assert ns._state["um_per_px"] == pytest.approx(1.0)      # this fixture's own fit
 
 
-def test_a_scale_that_disagrees_beyond_tolerance_is_announced_loudly(_app):
-    # A real optics change, or bad landmarks. Either way the new scale must not be silently adopted --
-    # but the operator must be TOLD, because blind-locking would hide the one signal that reveals it.
-    ns = _fit_ns(locked=0.5, tol=0.02)          # fit gives 1.0 vs locked 0.5 -> 100% off
+def test_a_scale_that_differs_from_the_first_run_warns_and_is_RECORDED(_app):
+    # Warn, record, proceed. A difference is worth a look -- it can mean bad landmark coords -- but the
+    # operator decides, and the comparison is kept so a later reader can see what was accepted.
+    ns = _fit_ns(locked=0.5, tol=0.02)
     targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
-    assert ns._state["um_per_px"] == 0.5, "still not adopted -- the locked value stands"
     _msgs = " ".join(str(c) for c in ns._log.call_args_list)
-    assert "scale" in _msgs.lower()
-    assert "red" in _msgs.lower(), "a scale disagreement must be surfaced loudly, not logged quietly"
+    assert "scale" in _msgs.lower() and "red" in _msgs.lower()      # warned, visibly
+    _chk = ns._state["_scale_check"]                                # ...and recorded
+    assert _chk["ok"] is False
+    assert _chk["scale_ref"] == pytest.approx(0.5)
+    assert _chk["scale_new"] == pytest.approx(1.0)
+    assert _chk["rel_change"] == pytest.approx(1.0)                 # +100%
+
+
+def test_a_scale_that_agrees_records_the_check_without_warning(_app):
+    ns = _fit_ns(locked=1.0, tol=0.02)          # the fixture's fit gives 1.0 -> agrees
+    targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
+    assert ns._state["_scale_check"]["ok"] is True
+    _msgs = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "differs from the first" not in _msgs
 
 
 def test_the_round_status_discloses_the_locked_pixel_scale(_app):
