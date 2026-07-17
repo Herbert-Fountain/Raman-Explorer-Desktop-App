@@ -540,3 +540,37 @@ def test_read_tsne_gifs_meta_reader_rejects_corrupt_member(tmp_path):
     import pytest
     with pytest.raises(ValueError):                        # integrity guard fires
         reader("g1")
+
+
+# --- duplicate session_id must fail at LOAD, not later as a silently inverted trend ---
+
+def test_validate_acquisition_sessions_refuses_duplicate_ids():
+    from raman.session.session_io import validate_acquisition_sessions
+    from raman.session.raman_dataset import DataModelError
+    good = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]},
+            {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [2]}]
+    validate_acquisition_sessions(good)                       # unique ids → fine
+    validate_acquisition_sessions([])                         # legacy / no rounds → fine
+    dup = good + [{"session_id": "r1", "acq_date": "2026-02-01", "measured_cell_ids": [3]}]
+    with pytest.raises(DataModelError, match="r1"):
+        validate_acquisition_sessions(dup)
+
+
+def test_validate_acquisition_sessions_refuses_a_duplicate_even_when_dates_agree():
+    # One round IS one session; a repeated id is a modelling error regardless of the dates, and would
+    # silently merge two rounds into one keyspace slot (session_id keys round_id AND round_backgrounds).
+    from raman.session.session_io import validate_acquisition_sessions
+    from raman.session.raman_dataset import DataModelError
+    with pytest.raises(DataModelError, match="r1"):
+        validate_acquisition_sessions([{"session_id": "r1", "acq_date": "2026-01-01"},
+                                       {"session_id": "r1", "acq_date": "2026-01-01"}])
+
+
+def test_validate_acquisition_sessions_accepts_session_objects_not_only_dicts():
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session.session_io import validate_acquisition_sessions
+    from raman.session.raman_dataset import DataModelError
+    validate_acquisition_sessions([AcquisitionSession("r1", "2026-01-01", [1])])
+    with pytest.raises(DataModelError, match="r1"):
+        validate_acquisition_sessions([AcquisitionSession("r1", "2026-01-01", [1]),
+                                       AcquisitionSession("r1", "2026-02-01", [2])])

@@ -289,6 +289,32 @@ def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, d
     }
 
 
+def validate_acquisition_sessions(sessions):
+    """Refuse a duplicate ``session_id`` in an acquisition-session list. Accepts objects or dicts.
+
+    ``session_id`` is the round KEYSPACE: it supplies the per-cell ``round_id`` obs values and the
+    ``round_backgrounds`` keys. A duplicate silently makes the storage-time ordering depend on the order
+    the sessions happen to be listed in — measured to INVERT a Jonckheere-Terpstra trend (z = +5.70 to
+    -1.90) — so it is refused at the session boundary, where it is still a file problem rather than a
+    wrong number in an analysis.
+
+    Defence in depth, not duplication: ``new_draft_session`` already cannot MINT a duplicate (it skips
+    ids in use) and ``storage_days`` refuses one at the point of USE. This closes the gap between them —
+    a hand-edited, merged, or corrupt file previously loaded silently and only bit later."""
+    from raman.session.raman_dataset import DataModelError   # local: module-level would cycle
+    seen = set()
+    for s in sessions or []:
+        sid = s.get("session_id") if isinstance(s, dict) else getattr(s, "session_id", None)
+        if sid in seen:
+            raise DataModelError(
+                f"session_id {sid!r} appears more than once in this session's acquisition rounds — "
+                f"session_id is the round keyspace (it keys the per-cell round_id and the per-round "
+                f"backgrounds), so a duplicate would make the storage-time ordering depend on list "
+                f"order. The file is inconsistent; it has not been loaded.")
+        seen.add(sid)
+    return sessions
+
+
 def labels_sha256(labels) -> str:
     """Canonical content hash of a segmentation-label array — the ONE recipe used at both the
     ``labels.npz`` member ``source_hash`` (copy-forward) and the top-level ``manifest["labels_sha256"]``
@@ -425,6 +451,9 @@ def write_session_zip(data):
         if isinstance(_mcb, str):
             _mcb = _mcb.encode("utf-8")
         _add("mosaic_cells.csv", (lambda _b=_mcb: _b))
+    # Refuse to WRITE a duplicate round id too — catching it only on load would mean the corrupt file
+    # already exists and the operator's rounds are already ambiguous.
+    validate_acquisition_sessions(data.get("acquisition_sessions"))
     for _jname, _jkey in (("fl_gates.json", "gates"),
                           ("region_polys.json", "region_polys"),
                           ("include_polys.json", "include_polys"),
@@ -917,6 +946,10 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _ase:
                 bundle["skipped"].append("acquisition sessions")
                 _log.warning("acquisition_sessions parse skipped: %s", _ase)
+            # A duplicate round id is a FILE inconsistency, not a parse problem: let it raise out of
+            # the load rather than be swallowed as a "skipped" section above. Loading with a duplicate
+            # would silently make storage-time ordering depend on list order.
+            validate_acquisition_sessions(bundle["acquisition_sessions"])
         bundle["calibration_records"] = []
         if "calibration_records.json" in names:
             try:
