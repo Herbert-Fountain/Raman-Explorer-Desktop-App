@@ -13,6 +13,79 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-17 — The stage is square: measuring the instrument instead of arguing about it
+
+**Motivation.** A constrained landmark fit (`fit_rotation_translation_given_linear`) had sat in
+`landmark_fit.py` since 2026-07-16 with zero callers, waiting on a design decision. It implements one
+side of a real question: on a return visit, should the app re-fit the whole pixel→stage map from that
+day's landmarks, or inherit day 0's stretch/skew and solve only the re-mount rotation and shift?
+
+The question had been argued twice from *assumed* premises — first that a re-visit gets ~5 landmarks
+(built a scale lock on it), then that it might get 40 (reverted the lock, `d5947cf`). Neither number
+came from the instrument. Both were invented. The question is not a matter of taste; it is a
+measurement, and the data to settle it had been sitting in the session file the whole time.
+
+**What was measured.** The day-0 landmarks from the first acquisition session (4 corner landmarks over
+a 1790×2000 px bright field, session created 2026-06-02), via `fit_pixel_to_stage` (the live similarity
+fit) and `affine_gain_um` (which fits a full affine and reports how much it beats the similarity):
+
+| quantity | value | reference |
+|---|---|---|
+| fitted scale | 1.2014 µm/px | stored nominal was 0.5 (a default, not a fit) |
+| similarity fit RMS | 1.18 µm | gate is 5 µm |
+| stage axis orthogonality | **89.974°** (0.026° off square) | — |
+| axis anisotropy (\|x\| vs \|y\|) | **0.17%** | warn threshold 2% |
+| affine gain over similarity | 0.82 µm RMS | ≈ 0.026° × 1800 µm half-field — self-consistent |
+
+Then, by perturbation (600 draws, ±1 px click noise and ±1.2 µm stage-readout noise, matching the
+observed residual), how much the fitted µm/px wobbles between visits — and hence cell area, which goes
+as µm/px²:
+
+| landmarks | spread | µm/px SD | **cell-area SD** |
+|---|---|---|---|
+| 4 | corners (the real case) | 0.068% | **0.14%** |
+| 4 | corners, doubled noise | 0.127% | 0.25% |
+| 5 | clustered in one quadrant | 0.445% | 0.89% |
+| 8 | full field | 0.080% | 0.16% |
+| 40 | full field | 0.036% | 0.07% |
+
+Leave-one-out agreed: dropping any single corner moves the scale by ≤0.024%.
+
+**Methodological decisions — this is the part that matters for methods.**
+
+*The re-visit fit is not a noisy estimator on this instrument, and the count of landmarks was never the
+variable — their spread is.* Day 0 used **4** landmarks, not 40, and the fresh-fit scale is still
+reproducible to 0.07%, because those 4 are the field corners: the lever arm, not the sample size, is
+what pins down a scale. Five landmarks *clustered in one quadrant* are six times worse than four spread
+to the corners. The practical rule this yields for a re-visit is "spread your landmarks to the corners",
+which is a rule about placement, not about how many to place.
+
+*A fresh per-visit fit cannot meaningfully move a cell area.* 0.14% area SD sits against ~30–50%
+biological spread in cell area — roughly 200× larger — and against the 2% scale-drift warning. The
+concern that motivated inheriting day-0's scale is real in principle and negligible in this instrument.
+
+*The stage has no shear worth carrying.* 0.026° off orthogonal. The 0.82 µm affine gain is consistent
+with exactly that non-orthogonality at the field corner, but with 4 points and 6 affine parameters it
+is not separable from overfitting (2 residual DOF vs the similarity's 4). Either reading leaves it
+below the 5 µm registration gate and irrelevant to area, which depends on scale, not skew.
+
+**What changed in the code.** `fit_rotation_translation_given_linear` and its `InheritedFit` dataclass
+are **deleted**, with their one test (restorable from `87428f9`). They corrected a distortion this
+stage does not have and guarded against a noise level ~200× below what matters. `verify_inherited_scale`
+stays and is live, but its docstring was rewritten: it had still described the *reverted* lock ("a
+re-visit should INHERIT day-0's scale", "do not trust the new scale") rather than what the app does,
+which is compare, warn past 2%, record the comparison in the round's `CalibrationRecord`, and let the
+operator's own fit drive the laser. That stale docstring — not the unused function — was the real
+hazard: a methods section written from it would have described behaviour the software does not have.
+
+**Verification.** Measurements above are from the real session file, not a fixture. Full fast suite
+green after the deletion (1523 passed, 41 skipped); zero remaining references to either symbol in
+`src/`; the module's live exports (`fit_pixel_to_stage`, `loo_residuals_um`, `affine_gain_um`,
+`verify_inherited_scale`, `gate_ok`) import and pass unchanged.
+
+**Left open.** `gate_ok` also has zero non-test callers — the same "built but never fed" pattern,
+untouched here and still to be decided.
+
 ## 2026-07-17 — Per-round blank provenance: each visit's background is its own (spec §4.4)
 
 **Motivation.** Re-acquisition asks a question of the blanks that a single-visit

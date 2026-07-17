@@ -398,7 +398,18 @@ def test_loo_flags_a_masked_misclick():
 
 ### Task 2.3: Lock-and-verify scale + carry the affine linear part (spec §3, metrology-4)
 
-**Files:** `landmark_fit.py` (`verify_inherited_scale`, `fit_rotation_translation_given_linear`); Test.
+> **PARTLY SUPERSEDED (2026-07-17) — do not rebuild the constrained fit.**
+> `verify_inherited_scale` shipped and is live, but as a **comparison that warns**, not a lock: the
+> operator's own fit drives the laser (`d5947cf`). `fit_rotation_translation_given_linear` was built,
+> never wired, and has now been **deleted** — restorable from `87428f9` if ever needed.
+> It was justified by an assumed-noisy re-visit fit. That assumption was measured against the real
+> instrument and is false: the stage is square to **0.026°**, anisotropy is **0.17%**, and the fitted
+> µm/px varies **~0.07%** between visits → **~0.14%** on cell area, against a 2% warn threshold and
+> ~30–50% biological spread. It corrected a distortion this stage does not have. If a future stage
+> genuinely shears, the tool is `affine_gain_um` (live), not a fit that inherits day-0's `L`.
+> See the 2026-07-17 notebook entry for the measurement.
+
+**Files:** `landmark_fit.py` (`verify_inherited_scale`, ~~`fit_rotation_translation_given_linear`~~); Test.
 
 - [x] **Step 1: Failing tests** — (a) `verify_inherited_scale(T1, T2, tol)` ok iff `|scale(T2)/scale(T1)−1|≤tol`; (b) on a sheared-stage fixture, `fit_rotation_translation_given_linear(px, stage, L)` recovers θ+translation **without** re-absorbing the shear (residual ≈ noise), given the day-0 `L`.
 - [x] **Steps 2-4:** implement the drift-transform scale check + a constrained fit that fixes the 2×2 `L` and solves only rotation+translation. RED→GREEN. **Step 5:** Commit `feat(calib): lock-and-verify scale; refit θ+t with inherited linear part`. — CONTROL verified: constrained fit RMS 0.0000 (θ=15°, t=[12,-7] recovered) vs naive similarity RMS 2.99 (proves the shear is genuinely carried, not trivially fittable).

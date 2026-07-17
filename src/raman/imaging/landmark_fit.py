@@ -262,62 +262,21 @@ def _scale_of(t) -> float:
 
 
 def verify_inherited_scale(t_ref, t_new, tol: float) -> ScaleVerification:
-    """Lock-and-verify the pixel→stage SCALE across visits (spec §3). The µm/pixel scale is an optical
-    constant of the objective, not a property of how the coverslip was re-mounted, so a re-visit should
-    INHERIT day-0's scale rather than re-fit it. This checks that a fresh fit's scale has not drifted:
-    ``ok`` iff ``|scale(t_new)/scale(t_ref) − 1| ≤ tol``. A failure means either the optics changed or
-    the re-registration landmarks are bad — either way, do not trust the new scale."""
+    """Compare a re-visit's fitted pixel→stage SCALE against the first acquisition's: ``ok`` iff
+    ``|scale(t_new)/scale(t_ref) − 1| ≤ tol``.
+
+    A COMPARISON, not a lock. The operator's fresh fit is what drives the laser; this reports whether it
+    agrees with day 0, and the answer is recorded in the round's CalibrationRecord either way. An
+    earlier design inherited day-0's scale outright and was reverted (d5947cf) — the operator may place
+    a full spread of landmarks, which fits the scale perfectly well, and the app should not substitute
+    its assumption for their measurement.
+
+    Not-ok means the optics changed or a landmark/coordinate is wrong — worth a look, not a block. For
+    scale: on this instrument the fitted µm/px varies ~0.07% between visits (4 corner landmarks over a
+    2000 px field), which moves a cell area by ~0.14%; the default tol is 2%, so a trip means something
+    real happened rather than ordinary fit noise."""
     s_ref = _scale_of(t_ref)
     s_new = _scale_of(t_new)
     rel = float(s_new / s_ref - 1.0)
     return ScaleVerification(ok=bool(abs(rel) <= float(tol)), scale_ref=s_ref,
                              scale_new=s_new, rel_change=rel, tol=float(tol))
-
-
-@dataclass
-class InheritedFit:
-    """A re-visit pose fit that FIXES the inherited day-0 linear part ``L`` and solves only the
-    re-mount rotation + translation (``stage ≈ R(θ) · L · pixel + t``)."""
-    linear_2x2: np.ndarray         # total linear part R · L (maps pixel → stage before translation)
-    rotation_deg: float            # the fitted re-mount rotation θ ON TOP of L
-    translation_um: np.ndarray     # (2,) t
-    residuals_um: np.ndarray       # (N,) per-landmark Euclidean residual
-    rms_residual_um: float
-
-
-def fit_rotation_translation_given_linear(
-    pixel_pts: np.ndarray,
-    stage_pts_um: np.ndarray,
-    linear_2x2: np.ndarray,
-) -> InheritedFit:
-    """Constrained re-visit fit that CARRIES the day-0 stage shear/scale as an invariant.
-
-    The stage's intrinsic non-orthogonality (the affine linear part ``L`` from :func:`affine_gain_um`)
-    is a property of the instrument, not of how the slide was re-mounted — so on a re-visit it must be
-    INHERITED, not re-fit. Re-fitting a fresh similarity/affine every visit would let the re-mount
-    rotation silently re-absorb (or re-introduce) shear, drifting the geometry. Here ``L`` is fixed and
-    only a rigid rotation ``R(θ)`` + translation ``t`` are solved (orthogonal Procrustes / Kabsch on
-    ``u = L · pixel → stage``), so ``stage ≈ R(θ) · L · pixel + t`` with the shear untouched.
-    """
-    px = np.asarray(pixel_pts, dtype=float)
-    stage = np.asarray(stage_pts_um, dtype=float)
-    L = np.asarray(linear_2x2, dtype=float)
-    u = (L @ px.T).T                                   # inherited-linear-transformed pixels
-    u_c, s_c = u.mean(axis=0), stage.mean(axis=0)
-    U, S = u - u_c, stage - s_c
-    H = U.T @ S                                        # 2×2 cross-covariance
-    A_svd, _sv, Bt_svd = np.linalg.svd(H)
-    dsign = np.sign(np.linalg.det(Bt_svd.T @ A_svd.T))   # reflection guard → proper rotation (det +1)
-    R = Bt_svd.T @ np.diag([1.0, dsign]) @ A_svd.T
-    t = s_c - R @ u_c
-    total_L = R @ L
-    pred = (total_L @ px.T).T + t
-    err = pred - stage
-    res = np.sqrt(np.sum(err ** 2, axis=1))
-    return InheritedFit(
-        linear_2x2=total_L,
-        rotation_deg=float(np.degrees(np.arctan2(R[1, 0], R[0, 0]))),
-        translation_um=t,
-        residuals_um=res,
-        rms_residual_um=float(np.sqrt(np.mean(res ** 2))),
-    )

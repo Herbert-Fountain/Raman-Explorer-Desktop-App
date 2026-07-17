@@ -75,21 +75,6 @@ def test_verify_inherited_scale_within_and_beyond_tolerance():
     np.testing.assert_allclose(verify_inherited_scale(T1, T3, tol=0.01).rel_change, 0.1, atol=1e-9)
 
 
-def test_fit_rotation_translation_given_linear_recovers_pose_without_reabsorbing_shear():
-    from raman.imaging.landmark_fit import fit_rotation_translation_given_linear
-    px = np.array([[0, 0], [100, 0], [0, 100], [100, 100], [50, 50], [20, 80]], float)
-    L = np.array([[1.0, 0.1], [0.0, 1.0]])                     # day-0 stage shear (inherited, fixed)
-    theta = np.deg2rad(15.0)
-    R = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
-    t = np.array([12.0, -7.0])
-    stage = (R @ (L @ px.T)).T + t                            # re-visit: rotation ∘ inherited-L + translation
-    fit = fit_rotation_translation_given_linear(px, stage, L)
-    assert fit.rms_residual_um < 1e-6                          # ~0: shear NOT re-absorbed, pose recovered
-    np.testing.assert_allclose(fit.rotation_deg, 15.0, atol=1e-4)
-    np.testing.assert_allclose(fit.translation_um, t, atol=1e-6)
-    np.testing.assert_allclose(fit.linear_2x2, R @ L, atol=1e-6)
-
-
 def test_perfect_fit_zero_residual():
     """4 landmarks with a known similarity transform: pixel * 0.5 µm/px → stage µm."""
     pixel_pts = np.array([[0, 0], [1000, 0], [0, 1000], [1000, 1000]], dtype=float)
