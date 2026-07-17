@@ -170,19 +170,10 @@ def loo_residuals_um(
     return out
 
 
-def gate_ok(
-    pixel_pts: np.ndarray,
-    stage_pts_um: np.ndarray,
-    max_loo_um: float,
-    *,
-    source_size: tuple[int, int] | None = None,
-    auto_flip: bool = True,
-) -> bool:
-    """Go / no-go re-registration gate: ``True`` iff the WORST leave-one-out residual is within
-    ``max_loo_um``. A single masked mis-click that slips past the in-sample RMS check is caught here,
-    so a bad re-registration aborts before any acquisition burns instrument time."""
-    loo = loo_residuals_um(pixel_pts, stage_pts_um, source_size=source_size, auto_flip=auto_flip)
-    return bool(np.max(loo) <= float(max_loo_um))
+# NB: the go/no-go gate itself lives in the export path (targeting_acquisition._preview_plan /
+# _export_error), which thresholds max(loo_residuals_um) against `landmark_max_loo_residual_um`. It
+# calls this function directly rather than through a bool wrapper, because a plain pass/fail cannot
+# name WHICH landmark is bad — and "recheck landmark #3" is the whole value of a held-out residual.
 
 
 @dataclass

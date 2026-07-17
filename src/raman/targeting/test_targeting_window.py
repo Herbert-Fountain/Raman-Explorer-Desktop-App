@@ -2935,8 +2935,9 @@ def test_show_mosaic_cells_on_a_legacy_well_paints_no_prior_round_cells(_app):
 
 def test_preview_plan_computes_the_loo_gate_from_the_real_landmarks(_app):
     # End-to-end: the REAL preview path must compute a held-out residual and gate on it. This is the
-    # wiring that was missing -- gate_ok/loo_residuals_um had zero non-test callers, so a bad
-    # re-registration was never caught before an acquisition burned instrument time.
+    # wiring that was once missing -- loo_residuals_um had zero non-test callers, so a bad
+    # re-registration was never caught before an acquisition burned instrument time. THIS test is what
+    # holds the gate in place: it lives in the export path, not behind a named gate function.
     from unittest.mock import MagicMock, patch
     import numpy as _np
     ns = MagicMock()

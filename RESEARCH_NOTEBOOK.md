@@ -83,8 +83,28 @@ green after the deletion (1523 passed, 41 skipped); zero remaining references to
 `src/`; the module's live exports (`fit_pixel_to_stage`, `loo_residuals_um`, `affine_gain_um`,
 `verify_inherited_scale`, `gate_ok`) import and pass unchanged.
 
-**Left open.** `gate_ok` also has zero non-test callers — the same "built but never fed" pattern,
-untouched here and still to be decided.
+**`gate_ok`, also deleted — but for the opposite reason, and the distinction matters.** It had zero
+callers too, which made it *look* like the same "built but never fed" pattern. It was not. `gate_ok`
+was a three-line bool wrapper (`max(loo) <= threshold`) around `loo_residuals_um`, and the gate it
+names is **live**: the export path in `targeting_acquisition` computes the held-out residuals itself,
+aborts above `landmark_max_loo_residual_um`, names the offending landmark, and files the result in the
+round's `CalibrationRecord`. It calls `loo_residuals_um` directly precisely because a pass/fail bool
+cannot say *which* landmark is bad — and "recheck landmark #3" is the entire value of a held-out
+residual. So no protection was missing and nothing changed behaviourally; the wrapper was deleted only
+because a function named `gate_ok` implies the gate lives in `landmark_fit`, when it lives in the
+export path. A comment there now says so.
+
+The methodological content was preserved rather than dropped with the wrapper: its two tests were
+re-expressed against `loo_residuals_um` directly, keeping the **control** that a flawless calibration
+does *not* trip the check (without it, a gate that simply always failed would look correct). Both
+re-written tests were mutation-tested — breaking the leave-one-out flip inheritance fails the first,
+and stubbing the residuals to zero fails the second — so they still fail on the bugs they guard.
+
+**The general lesson, for the next audit.** "Zero non-test callers" is a *symptom*, not a diagnosis. It
+covered two opposite conditions here: a real capability that never ran (the constrained fit — delete,
+the premise was false) and a redundant alias for a capability that does run (`gate_ok` — delete, it was
+never needed). Reporting the count without tracing what it wrapped implied a missing safety check that
+was never missing.
 
 ## 2026-07-17 — Per-round blank provenance: each visit's background is its own (spec §4.4)
 

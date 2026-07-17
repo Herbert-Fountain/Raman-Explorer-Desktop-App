@@ -20,25 +20,27 @@ def test_loo_flags_a_masked_misclick():
 
 
 def test_loo_inherits_the_full_fits_flip_so_a_3_landmark_mirror_fit_is_not_falsely_failed():
-    from raman.imaging.landmark_fit import loo_residuals_um, gate_ok
+    from raman.imaging.landmark_fit import loo_residuals_um
     # A PERFECT 3-landmark fit that needs a mirror flip: stage = [0.5·x+10, −0.5·y+20]. Each LOO
     # subset has only 2 points and cannot disambiguate the mirror on its own, so the LOO refit must
-    # INHERIT the full fit's flip — otherwise it falsely reports a huge held-out residual (and the gate
-    # wrongly aborts) for a flawless calibration.
+    # INHERIT the full fit's flip — otherwise it falsely reports a huge held-out residual (and the
+    # export wrongly aborts) for a flawless calibration.
     px = np.array([[0, 0], [100, 0], [0, 100]], float)
     stage = np.column_stack([0.5 * px[:, 0] + 10, -0.5 * px[:, 1] + 20])
     loo = loo_residuals_um(px, stage, source_size=(200, 200))
     assert float(np.max(loo)) < 1e-6                        # perfect fit → LOO ~0 (was 70.7 before)
-    assert gate_ok(px, stage, 5.0, source_size=(200, 200)) is True
 
 
-def test_gate_ok_passes_clean_fails_masked_misclick():
-    from raman.imaging.landmark_fit import gate_ok
+def test_loo_passes_a_clean_fit_and_fails_a_masked_misclick():
+    # The CONTROL for the abort in targeting_acquisition's export path (which thresholds the worst
+    # LOO residual against landmark_max_loo_residual_um): a flawless calibration must not trip it.
+    # Without this half, a check that simply always failed would look correct.
+    from raman.imaging.landmark_fit import loo_residuals_um
     px = np.array([[0, 0], [100, 0], [50, 0], [0, 100], [100, 100]], float)
     clean = px * 0.5 + np.array([3.0, 7.0])                 # exact similarity → LOO ~0
-    assert gate_ok(px, clean, max_loo_um=5.0, source_size=(200, 200)) is True
+    assert float(np.max(loo_residuals_um(px, clean, source_size=(200, 200)))) <= 5.0
     masked = px.copy(); masked[2] += [10.0, 0.0]
-    assert gate_ok(px, masked, max_loo_um=5.0, source_size=(200, 200)) is False
+    assert float(np.max(loo_residuals_um(px, masked, source_size=(200, 200)))) > 5.0
 
 
 # ---- Task 2.2: similarity-vs-affine adequacy report ----
