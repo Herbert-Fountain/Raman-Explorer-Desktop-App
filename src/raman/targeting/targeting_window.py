@@ -1164,20 +1164,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_new_round.clicked.connect(self._on_append_acquisition)
         _l.addWidget(btn_new_round)
 
-        btn_commit_round = QPushButton("Commit round")
-        self._btn_commit_round = btn_commit_round
-        btn_commit_round.setToolTip(
-            "Fold this round's measured cells into the well, stamped with its round id and date, and "
-            "SAVE. Prior rounds are preserved (the draft is unioned into them, never overwritten).")
-        btn_commit_round.clicked.connect(self._commit_draft_round)
-        btn_commit_round.setEnabled(False)
-        _l.addWidget(btn_commit_round)
-
         btn_discard_round = QPushButton("Discard round")
         self._btn_discard_round = btn_discard_round
         btn_discard_round.setToolTip(
-            "Abandon the draft round. Nothing is written and the prior rounds are unchanged — the "
-            "in-memory results revert to what was loaded, so a later Save cannot persist it.")
+            "Abandon this round. Nothing is written, and the in-memory results revert to what was "
+            "loaded, so a later Save cannot bring it back.")
         btn_discard_round.clicked.connect(self._discard_draft_round)
         btn_discard_round.setEnabled(False)
         _l.addWidget(btn_discard_round)

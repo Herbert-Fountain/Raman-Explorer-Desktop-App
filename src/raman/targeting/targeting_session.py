@@ -259,6 +259,9 @@ class SessionMixin(_Base):
         except Exception:
             results_emb_path = None
 
+        # Saving IS committing: fold an open round in BEFORE the data dict is built, so its cells and
+        # its round tag reach disk together. No draft -> no-op.
+        self._fold_draft_round()
         _plp = self._state.get("point_list_path")
         _sp = self._state.get("scan_path")
         _bpx = self._state.get("blank_px")
@@ -784,17 +787,27 @@ class SessionMixin(_Base):
         except Exception as _ase:
             _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
 
-    def _commit_draft_round(self):
-        """Commit the in-memory draft round (P0-2, crit-5): assemble the UNION of prior + draft into
-        band_results (stamping the draft's cells with its round_id), append the draft AcquisitionSession
-        / CalibrationRecord / background, arm the concurrent-write guard, then save. No draft → no-op."""
+    def _fold_draft_round(self):
+        """Fold an open acquisition round into the well — called BY the save, so saving IS committing.
+
+        Why this is not a separate button: an ordinary Save writes ``band_results`` (the live union, in
+        which the round's measured bands are ALREADY merged) but wrote ``acquisition_sessions`` from
+        state, which did not contain the draft. So a plain Save persisted the new cells WITHOUT their
+        round, and on reload analysis_ingest tagged them ``session0`` — silently mixing the new round
+        into the first one. That is crit-1 (storage time has no home) reachable by an ordinary Save.
+        Folding here makes it unrepresentable: the cells and their round reach disk together or not at
+        all.
+
+        Committing is not really a decision to be prompted for, either — ``measured == has point
+        spectra``. If the cells have spectra they WERE measured; recording that is bookkeeping, not a
+        choice. The choice the operator does have is whether to save at all, and Discard (which reverts
+        the in-memory union) is how they back out without it.
+
+        No draft → no-op, so every ordinary save on every ordinary well is untouched (P0-2, crit-5)."""
         draft = self._state.get("draft_round")
         if draft is None:
             return
-        # P2-2: stamp the region this round COVERED, derived from the cells it actually measured (the
-        # region a round covered simply IS where its cells are). This is what gives the interleave
-        # warning real data — asking the operator to draw it would add a step and admit a disagreement
-        # between the drawn region and where the laser went.
+        # P2-2: stamp the region this round COVERED, derived from the cells it actually measured.
         try:
             from raman.core.acquisition_session import region_for_cells as _rfc
             _br_now = self._state.get("band_results")
@@ -824,19 +837,14 @@ class SessionMixin(_Base):
         self._state["_session_revision"] = upd["revision"]
         self._state["_expected_revision"] = upd["expected_revision"]
         self._state["draft_round"] = None
-        self._log(f"Committing round {draft.session_id} ({draft.acq_date}) — "
+        self._log(f"Round {draft.session_id} ({draft.acq_date}) folded into this well — "
                   f"{len(set(int(c) for c in upd['band_results'].cell_ids))} cells total.",
                   color="green")
-        # This commit is the moment the well BECOMES committed, so the frozen-labels hard lock applies
-        # from here: refresh the segment lock too, or 'Segment cells' stays enabled on a well whose cell
-        # ids can no longer safely change (re-segmenting would orphan this round's Raman).
-        self._refresh_round_ui()
-        self._refresh_segment_lock()
-        # The round now lives IN the session, so the pending-round record must go — otherwise the next
-        # reopen would offer to recover a round that is already committed (P2-1).
+        # The round now lives IN the session, so the pending-round record must go (P2-1).
         from raman.session import interrupted_round as _ir
         _ir.clear_record(self._state.get("session_path"))
-        self._save_session()
+        self._refresh_round_ui()
+        self._refresh_segment_lock()
 
     def _discard_draft_round(self):
         """Discard the in-memory draft round: revert band_results to the loaded prior (so a later Save

@@ -2,7 +2,7 @@ _DropWidget [1709x986]
   QSplitter [1709x986]
     QScrollArea [390x986]
       QWidget#qt_scrollarea_viewport [376x984]
-        QWidget [376x3834]
+        QWidget [376x3800]
           QGroupBox [356x141]
             QPushButton [334x26]  = {'text': 'Load Raman scan file…'}
             QLabel [334x20]  = {'text': "<span style='color:#00b400'>■</span> measured&nbsp;&nbsp;<span style='color:#e02828'>■</span> remaining&nbsp;&nbsp;<span…"}
@@ -382,13 +382,12 @@ _DropWidget [1709x986]
               QPushButton [99x26]  = {'text': 'Add landmark'}
               QPushButton [125x26]  = {'text': 'Quick-add 4 corners'}
               QPushButton [98x26]  = {'text': 'Clear all'}
-          QGroupBox [356x185]
+          QGroupBox [356x151]
             QComboBox [640x480] (hidden)  = {'current': '', 'items': []}
               QFrame [100x30] (hidden)
                 QListView [100x30]
             QLabel [334x56]  = {'text': "No acquisition rounds — this well's Raman is tagged session0, which is fine for a single visit. Start a round to compare…"}
             QPushButton [334x26]  = {'text': 'Append Acquisition'}
-            QPushButton [334x28]  = {'text': 'Commit round'}
             QPushButton [334x28]  = {'text': 'Discard round'}
           QGroupBox [356x215]
             QCheckBox [334x20]  = {'text': 'Fill test defaults (temp)', 'checked': False}
