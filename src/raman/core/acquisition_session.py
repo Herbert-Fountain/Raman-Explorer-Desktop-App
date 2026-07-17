@@ -24,6 +24,13 @@ class AcquisitionSession:
     measured_cell_ids: list = field(default_factory=list)
     coverslip_region: object = None        # polygon/bbox on the BF (Phase 3). NOT `region`
                                            # (point_provenance.region == nucleus/cytoplasm).
+    opened_at: object = None               # ISO datetime the round was opened — AUDIT ONLY.
+    # opened_at is provenance, never science. It answers "which set was measured at 09:14 and which at
+    # 17:40" for an audit; `acq_date` alone answers the storage-time question. They are deliberately
+    # separate: two rounds hours apart on one day are the SAME storage duration, so if this leaked into
+    # `storage_days` it would invent sub-day storage differences the experiment does not claim. It is
+    # machine-stamped and never operator-edited (the opposite of acq_date, which is operator-confirmed
+    # precisely because the machine cannot know it). None on any session written before it existed.
 
     def validate(self):
         _dt.date.fromisoformat(self.acq_date)   # raises ValueError on a bad date
@@ -207,7 +214,10 @@ def new_draft_session(acq_date, existing_sessions):
     while f"r{k}" in existing_ids:
         k += 1
     return AcquisitionSession(session_id=f"r{k}", acq_date=acq_date,
-                              measured_cell_ids=[]).validate()
+                              measured_cell_ids=[],
+                              # machine-stamped audit provenance: WHEN this round was opened, to the
+                              # second. Never touches storage time (see the field's note).
+                              opened_at=_dt.datetime.now().isoformat(timespec="seconds")).validate()
 
 
 def storage_days(sessions):

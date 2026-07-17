@@ -266,3 +266,39 @@ def test_locked_scale_ignores_a_record_with_no_usable_scale():
     recs = [CalibrationRecord(session_id="r1", timestamp="t", operator="h", scale=0.0),
             CalibrationRecord(session_id="r2", timestamp="t", operator="h", scale=0.5)]
     assert locked_scale(recs) == 0.5        # falls through to the first USABLE one
+
+
+# --- audit-only timestamp: provenance, never the science ---
+
+def test_a_round_records_when_it_was_opened_to_the_second():
+    # Herb: finer resolution is useful for AUDITING when a set was measured on a day -- but NOT for the
+    # storage axis, where hours are noise over weeks. So the timestamp is provenance only.
+    import datetime
+    from raman.core.acquisition_session import new_draft_session
+    d = new_draft_session("2026-07-17", [])
+    assert d.opened_at, "a round must record when it was opened"
+    _t = datetime.datetime.fromisoformat(d.opened_at)      # a real ISO datetime, to the second
+    assert abs((datetime.datetime.now() - _t).total_seconds()) < 60
+
+
+def test_the_audit_timestamp_never_touches_storage_time():
+    # THE separation: two rounds opened hours apart on the SAME day are still the same storage
+    # duration. If the timestamp leaked into storage_days it would invent sub-day storage differences
+    # that the science does not claim.
+    from raman.core.acquisition_session import AcquisitionSession, storage_days
+    a = AcquisitionSession("r1", "2026-07-07", [1], opened_at="2026-07-07T09:14:02")
+    b = AcquisitionSession("r2", "2026-07-07", [2], opened_at="2026-07-07T17:40:55")
+    assert storage_days([a, b]) == {"r1": 0, "r2": 0}      # same day = same storage time, as before
+    assert a.opened_at != b.opened_at                      # ...but WHEN is still auditable
+
+
+def test_the_audit_timestamp_round_trips_and_is_optional():
+    # Old sessions have no timestamp; they must still load.
+    from raman.core.acquisition_session import (AcquisitionSession, sessions_to_jsonable,
+                                                sessions_from_jsonable)
+    s = AcquisitionSession("r1", "2026-07-07", [1], opened_at="2026-07-07T09:14:02")
+    back = sessions_from_jsonable(sessions_to_jsonable([s]))
+    assert back[0].opened_at == "2026-07-07T09:14:02"
+    legacy = sessions_from_jsonable([{"session_id": "r1", "acq_date": "2026-07-07",
+                                      "measured_cell_ids": [1]}])
+    assert legacy[0].opened_at is None                     # absent -> None, never a fabricated time
