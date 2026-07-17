@@ -17,7 +17,11 @@ import pytest
 
 from qtpy.QtWidgets import QApplication, QWidget
 
+from qtpy.QtWidgets import QMessageBox as _QMB
 from raman.targeting import targeting_window
+
+_YES = _QMB.StandardButton.Yes
+_NO = _QMB.StandardButton.No
 
 
 @pytest.fixture(scope="module")
@@ -2992,3 +2996,96 @@ def test_preview_plan_computes_the_loo_gate_from_the_real_landmarks(_app):
     assert out.get("loo_max_um") is not None, "the held-out residual must be computed, not skipped"
     assert out["loo_max_um"] > 5.0                 # the mis-click is caught by the honest estimator
     assert out["loo_ok"] is False                  # ...and it blocks
+
+
+# --- Task 3.5: the interrupted-round record's lifecycle (Commit/Discard/reopen) ---
+
+def test_session_path_is_remembered_on_read_so_the_sidecar_has_somewhere_to_live(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    with patch("raman.session.session_io.read_session", return_value={"x": 1}):
+        targeting_window.TargetingWindow._read_session(ns, "C:/wells/w1.zip")
+    assert ns._state["session_path"] == "C:/wells/w1.zip"
+
+
+def test_commit_clears_the_interrupted_round_record(_app, tmp_path):
+    # After a commit the round lives IN the session, so the pending-round record must go -- otherwise
+    # the next reopen would offer to recover a round that is already committed.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session import interrupted_round as ir
+    sess = str(tmp_path / "w.zip")
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[1])
+    ns = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
+                 "band_results": None, "_loaded_revision": 0, "session_path": sess}
+    _upd = {"band_results": MagicMock(cell_ids=[1]), "acquisition_sessions": [{"session_id": "r2"}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 1, "expected_revision": 0}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert ir.read_record(sess) is None
+
+
+def test_discard_clears_the_record_and_still_writes_no_session(_app, tmp_path):
+    # Discard's ONLY write is removing its own sidecar. The session file must be byte-identical -- that
+    # is exactly why the record is a sidecar and not a field inside the session.
+    from unittest.mock import MagicMock
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session import interrupted_round as ir
+    sessf = tmp_path / "w.zip"
+    sessf.write_bytes(b"original-session-bytes")
+    sess = str(sessf)
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[1])
+    ns = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
+                 "band_results": MagicMock(), "_loaded_band_results": MagicMock(),
+                 "session_path": sess}
+    targeting_window.TargetingWindow._discard_draft_round(ns)
+    assert ir.read_record(sess) is None                     # the pending round is gone
+    assert sessf.read_bytes() == b"original-session-bytes"  # ...and the session was NOT rewritten
+    ns._save_session.assert_not_called()
+
+
+def test_reopen_offers_to_recover_an_interrupted_round(_app, tmp_path):
+    # THE scenario 3.5 exists for: coordinates exported, the app died before Commit. Previously
+    # IMPOSSIBLE to detect -- drafts were in-memory only, so a reopen found nothing. The sidecar makes
+    # it detectable, and Recover restores the round's identity + operator date rather than losing them.
+    from unittest.mock import MagicMock, patch
+    from raman.session import interrupted_round as ir
+    sess = str(tmp_path / "w.zip")
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[5, 6])
+    ns = MagicMock()
+    ns._state = {"session_path": sess}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES) as _q:
+        targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
+    assert _q.called, "the operator must be ASKED, not silently recovered or silently dropped"
+    _draft = ns._state.get("draft_round")
+    assert _draft is not None and _draft.session_id == "r2" and _draft.acq_date == "2026-01-11"
+    assert ir.read_record(sess) is not None                 # still pending until Commit/Discard
+
+
+def test_reopen_declining_recovery_clears_the_record_and_keeps_exclusions(_app, tmp_path):
+    # Discard-but-keep-excluded: the round is abandoned, but the cells it TARGETED are never recorded
+    # as measured (measured == has point spectra), so they stay eligible for a future round.
+    from unittest.mock import MagicMock, patch
+    from raman.session import interrupted_round as ir
+    sess = str(tmp_path / "w.zip")
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[5, 6])
+    ns = MagicMock()
+    ns._state = {"session_path": sess}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_NO):
+        targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
+    assert ns._state.get("draft_round") is None
+    assert ir.read_record(sess) is None                     # the pending round is cleared
+    assert "measured_ids" not in ns._state                  # targeted != measured; nothing burned
+
+
+def test_reopen_with_no_interrupted_round_asks_nothing(_app, tmp_path):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {"session_path": str(tmp_path / "w.zip")}
+    with patch("qtpy.QtWidgets.QMessageBox.question") as _q:
+        targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
+    assert not _q.called                                    # the ordinary case must be silent
+    assert ns._state.get("draft_round") is None

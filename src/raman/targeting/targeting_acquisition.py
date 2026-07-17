@@ -804,6 +804,48 @@ class AcquisitionMixin(_Base):
             lbl.setText("No acquisition rounds — this well's Raman is tagged session0, which is fine "
                         "for a single visit. Start a round to compare across storage time.")
 
+    def _reconcile_interrupted_round(self):
+        """On reopen, offer to recover a round that exported coordinates but never committed (P2-1).
+
+        The scenario: the operator started a round, exported its coordinates, the WITec measured some
+        cells, and the app closed before Commit. The draft itself lives only in memory, so what survives
+        is the sidecar record beside the session file (see :mod:`raman.session.interrupted_round`).
+        Recovering restores the round's identity and its OPERATOR-CONFIRMED date, which is the part that
+        cannot be reconstructed — the date is not inferable from anything on disk.
+
+        Declining discards the round but keeps the operator's exclusions, and — the load-bearing part —
+        does NOT record the targeted cells as measured. ``measured == has point spectra``: cells the
+        laser was merely SENT to have no data, and writing them into the measured union would freeze
+        them out of every future round for nothing, silently shrinking a single-coverslip sample.
+
+        No record (the ordinary case: the last round was committed or discarded) → silent no-op."""
+        from qtpy.QtWidgets import QMessageBox
+        from raman.session import interrupted_round as _ir
+        from raman.core.acquisition_session import AcquisitionSession
+        rec = _ir.read_record(self._state.get("session_path"))
+        if not rec:
+            return
+        _n = len(rec.get("targeted_ids") or [])
+        _resp = QMessageBox.question(
+            getattr(self, "_central", None), "Interrupted acquisition round",
+            f"Round {rec.get('session_id')} ({rec.get('acq_date')}) exported coordinates for {_n} "
+            f"cell(s) but was never committed — the app may have closed mid-round.\n\n"
+            f"Recover it, so any spectra you collected can be committed under that round's date?\n\n"
+            f"Choosing No discards the round. Your exclusions are kept, and the cells it targeted stay "
+            f"available for a future round (they hold no data, so they are not marked measured).")
+        if _resp == QMessageBox.StandardButton.Yes:
+            self._state["draft_round"] = AcquisitionSession(
+                session_id=str(rec.get("session_id")), acq_date=str(rec.get("acq_date")),
+                measured_cell_ids=[])
+            self._log(f"Recovered the interrupted round {rec.get('session_id')} "
+                      f"({rec.get('acq_date')}). Load its band results, then Commit.", color="green")
+        else:
+            _ir.clear_record(self._state.get("session_path"))
+            self._state["draft_round"] = None
+            self._log(f"Discarded the interrupted round {rec.get('session_id')}. Its targeted cells "
+                      f"hold no spectra, so they remain available for a future round.", color="orange")
+        self._refresh_round_ui()
+
     def _on_new_acquisition_round(self):
         """Start a NEW acquisition round on a reopened well (P1-1): prompt the operator for the
         storage-time date, open a draft ``AcquisitionSession`` (unique id, empty measured set — cells
@@ -1048,6 +1090,17 @@ class AcquisitionMixin(_Base):
         blanks = self._build_blank_targets(cal2.transform)
         plan = self._plan_targets(cal2.transform, blanks)
         self._write_plan(plan, out_path)
+        # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
+        # so a crash before Commit does not lose its id + operator date. Written beside the session
+        # (never inside it), so Discard can remove it without rewriting the session.
+        _draft2 = self._state.get("draft_round")
+        if _draft2 is not None:
+            from raman.session import interrupted_round as _ir2
+            _tgt_ids = sorted({int(t.source_label) for f in plan.files for t in f.targets
+                               if t.kind == "cell"})
+            _ir2.write_record(self._state.get("session_path"),
+                              session_id=_draft2.session_id, acq_date=_draft2.acq_date,
+                              targeted_ids=_tgt_ids)
         return self._plan_summary_text(plan, out_path)
 
     def _export_one_band(self, band_idx):

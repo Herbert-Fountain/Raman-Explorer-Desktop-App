@@ -777,6 +777,10 @@ class SessionMixin(_Base):
             # legacy load must re-ENABLE it), so a prior committed session doesn't leave it disabled.
             self._refresh_segment_lock()
             self._refresh_round_ui()   # same reason: a load must re-state the round controls/status
+            # P2-1: a round that exported coordinates but never committed (the app closed mid-round)
+            # is offered for recovery here — the ONLY moment its operator-confirmed date is still
+            # recoverable, since nothing else on disk records it.
+            self._reconcile_interrupted_round()
         except Exception as _ase:
             _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
 
@@ -813,6 +817,10 @@ class SessionMixin(_Base):
         # ids can no longer safely change (re-segmenting would orphan this round's Raman).
         self._refresh_round_ui()
         self._refresh_segment_lock()
+        # The round now lives IN the session, so the pending-round record must go — otherwise the next
+        # reopen would offer to recover a round that is already committed (P2-1).
+        from raman.session import interrupted_round as _ir
+        _ir.clear_record(self._state.get("session_path"))
         self._save_session()
 
     def _discard_draft_round(self):
@@ -825,6 +833,10 @@ class SessionMixin(_Base):
         if _prior is not None:
             self._state["band_results"] = _prior
         self._state["draft_round"] = None
+        # Removing the sidecar is Discard's ONLY write. It touches no session data, so the
+        # never-rewrites-the-session guarantee — the reason Discard is safe — still holds (P2-1).
+        from raman.session import interrupted_round as _ir
+        _ir.clear_record(self._state.get("session_path"))
         self._log("Discarded the draft acquisition round — the prior round is unchanged (nothing "
                   "written).", color="orange")
         self._refresh_round_ui()
@@ -885,8 +897,11 @@ class SessionMixin(_Base):
                 _logger.warning(f"[session] FL image apply skipped: {_fe}")
 
     def _read_session(self, path):
-        """Thin delegator to session_io.read_session (roadmap E6)."""
+        """Thin delegator to session_io.read_session (roadmap E6). Also remembers the session's path:
+        the interrupted-round record (P2-1) lives beside the session file, so Commit/Discard/reopen
+        need to know where 'beside' is."""
         from raman.session import session_io as _sio
+        self._state["session_path"] = path
         return _sio.read_session(
             path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
             exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path)
