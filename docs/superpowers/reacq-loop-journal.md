@@ -983,3 +983,54 @@ declared.
     This is the LARGEST remaining gap and it is what makes "re-registration was gated on LOO residuals"
     a FALSE methods claim today. It needs the re-registration UI flow (per-round transform +
     CalibrationRecord persistence), which `AcquisitionSession` has no fields for.
+
+**[2026-07-16 — HERB'S FIX LIST: ALL DONE]** Full suite 1443 passed, 42 skipped; targeting_setup
+golden unchanged.
+
+1. **"Zero non-test callers" FIXED — the LOO gate now BLOCKS a real export** (`d511949`). Wired at BOTH
+   paths: `_preview_plan`→`export_block_reason` (advisory preview + disabled button) AND
+   `_export_gated_targets` (the path that actually WRITES coordinates — the one that matters). **NO NEW
+   DOMAIN VALUE INVENTED**, per Herb's steer that the operator sets tolerances: it reuses the EXISTING
+   `landmark_max_rms_residual_um` (5.0) and applies it to an estimator that does not flatter itself.
+   Optional `landmark_max_loo_residual_um` documented in config for a stricter bound.
+   ★ The dangling-globals guard caught a NASTY one: I wrote `source_size=bf.shape` where `bf` does not
+   exist in that method → the NameError would have been SWALLOWED BY MY OWN try/except, silently
+   marking the gate "not assessed" FOREVER — a gate that looks wired and never fires, i.e. exactly the
+   bug class the commit exists to fix. Mutation-proven after the fix.
+
+2. **Duplicate session_id: PREVENTED at the boundary** (`b7562dd`, earlier) — generation was already
+   safe, USE already raised; load+save was the gap and now refuses.
+
+3. **Task 3.5 BUILT** (`2eacfa3`) — the design fork resolved as recommended: the interrupted-round
+   record is a SIDECAR beside the session (`<session>.interrupted-round.json`), never inside it.
+   Export arms it; Commit deletes it; **Discard deletes it and that is Discard's ONLY write — the
+   session file is byte-identical afterwards (pinned by a test)**, so its never-rewrites guarantee
+   survives. A crash leaves it → reopen ASKS (never silent either way). Recover restores the round's id
+   + OPERATOR-CONFIRMED date — the one thing not reconstructible from disk. Declining keeps exclusions
+   and does NOT mark targeted cells measured (`measured == has point spectra`; the record has no
+   measured_cell_ids field AT ALL, pinned by a test). Corrupt record → None, never blocks a load.
+
+4. **P2-2 interleave warning BUILT — and it needed NO new UI concept** (`d730164`). I had said drawing
+   a region was required; wrong. `region_for_cells()` DERIVES it as the convex hull of the cells the
+   round actually measured — better than drawing, not just cheaper: a hand-drawn region can disagree
+   with where the laser went, a hull cannot. Commit stamps it from THIS round's NEW cells (live union
+   MINUS loaded prior — using the whole union would grow it every round until everything overlapped and
+   the warning could never fire). Export warns (advisory, not a block — a disjoint patch is sometimes
+   unavoidable once earlier rounds consume a region; that science call is Herb's).
+
+★★ **THE FOCAL-SHIFT "PROBLEM" WAS MY ERROR — RETRACTED.** Herb was right that I overcomplicated it.
+`focal_bands` bins cells into bands of width **2 × tolerance** with each band's set-Z at the bin
+CENTRE, which GUARANTEES BY CONSTRUCTION that every in-band target is within ±tolerance of its Z. The
+real session's `tolerance_um = 2.0` (confirmed in band_compute_fingerprint.json). So the +2.10 µm
+band-centre shift is **NOT a defocus**: the bands are recomputed FROM the new surface, so every cell is
+still within ±2.0 µm of its band Z. I read a RE-ANCHORED GRID as if it were a focus error. The only
+question that mattered — is the surface model accurate to within the operator's tolerance? — is
+answered by the numbers already in hand: plane residual **1.54 µm < 2.0 µm tolerance**. Within.
+**LESSON: before escalating a number to the scientist, check whether the app already has a SETTING that
+defines what "good enough" means. The acceptance criterion existed; I asked Herb to eyeball a raw
+delta instead of comparing it to his own tolerance.**
+
+**REMAINING (unchanged, genuinely design work):** `AcquisitionSession` still has NO `stage_transform` /
+`height_map` fields, so no per-round transform or surface is persisted and nothing constructs a
+`CalibrationRecord`. The LOO GATE now runs on every export (so the P1-2 methods claim is TRUE), but the
+per-round calibration PROVENANCE chain (P1-3, `inherited_from`) is still not recorded.
