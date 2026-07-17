@@ -24,6 +24,7 @@ class CorrResult:
     n_perm: int
     alpha: float
     direction: str
+    n_dropped: int = 0         # cells dropped for a non-finite x or spectrum (surfaced, not silent)
 
 
 def _rankdata_1d(a):
@@ -69,6 +70,7 @@ def spearman_perm(spectra, x, direction="either", n_perm: int = 10000,
     if spectra.ndim != 2 or spectra.shape[0] != x.shape[0]:
         raise ValueError("spectra must be (n_cells, n_wn) aligned with x")
     finite = np.isfinite(x) & np.isfinite(spectra).all(axis=1)
+    n_dropped = int((~finite).sum())      # surfaced on the result — do NOT drop these silently
     spectra = spectra[finite]; x = x[finite]
     n = x.shape[0]
     if n < 3:
@@ -134,4 +136,4 @@ def spearman_perm(spectra, x, direction="either", n_perm: int = 10000,
     return CorrResult(rho=obs, p_raw=p_raw, fwer_sig=fwer_sig,
                       fwer_threshold=thr_report, fdr_sig=fdr_sig,
                       n=int(n), n_perm=int(n_perm), alpha=float(alpha),
-                      direction=direction)
+                      direction=direction, n_dropped=n_dropped)

@@ -1,18 +1,15 @@
 """Tests for raman_dataset.py — typed model of the analysis `art` dict (E17 Phase 1).
 
 The core golden is the LOSSLESS from_art -> as_art round-trip (the migration is done without GUI
-verification, so as_art must reproduce exactly what consumers read). Verified 12-key contract:
-9 skeleton-nullable + 3 post-build-default (area_label/fl/fl_cid).
+verification, so as_art must reproduce exactly what consumers read). Verified 13-key contract:
+9 skeleton-nullable + 3 post-build-default (area_label/fl/fl_cid) + round_id (cross-session obs).
 """
 import collections.abc as _abc
 
 import numpy as np
 
 from raman.session import raman_dataset as rd
-
-
-ALL_KEYS = {"ids", "wn", "spectra", "xs", "ys", "area", "area_label",
-            "built_from", "point_spectra", "gate_group", "fl", "fl_cid"}
+from raman.session.raman_dataset import ALL_KEYS          # canonical 13-key contract (incl. round_id)
 
 
 def _art_equal(a, b):
@@ -51,6 +48,7 @@ def _full_art():
         "gate_group": {1: "live", 2: "dead", 3: "live"},
         "fl": {"Live/Dead": np.array([0.1, 0.2, 0.3])},
         "fl_cid": {"Live/Dead": "0"},
+        "round_id": np.array(["r1", "r1", "r2"], dtype=object),
     }
 
 
@@ -147,8 +145,8 @@ def test_get_with_default_and_skeleton_presence():
     assert (ds.get("fl") or {}) == {}            # the `or {}` idiom
     assert ds.get("missing") is None
     for k in ("ids", "wn", "spectra", "xs", "ys", "area", "built_from",
-              "point_spectra", "gate_group", "area_label", "fl", "fl_cid"):
-        assert k in ds                           # all 12 keys present (routed)
+              "point_spectra", "gate_group", "area_label", "fl", "fl_cid", "round_id"):
+        assert k in ds                           # all 13 keys present (routed)
     assert "missing" not in ds
 
 
@@ -214,3 +212,26 @@ def test_validate_flags_duplicate_and_nonfinite_ids():
     nonfin = rd.RamanDataset(ids=np.array([1.0, np.nan]))
     ok2, problems2 = nonfin.validate()
     assert ok2 is False and any("non-finite" in p for p in problems2)
+
+
+# ---- Task 1.3: round_id obs column (12→13-key contract) ----
+
+def test_round_id_survives_roundtrip_and_validates():
+    from raman.session.raman_dataset import RamanDataset, ALL_KEYS
+    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 13
+    art = {"ids": np.array([1, 2]), "wn": np.array([1.0]), "spectra": np.array([[1.], [2.]]),
+           "xs": np.array([0, 1]), "ys": np.array([0, 0]), "area": np.array([1, 1]),
+           "round_id": np.array(["r1", "r2"], dtype=object)}
+    ds = RamanDataset.from_art(art); ds.validate_or_raise()
+    assert list(ds.as_art()["round_id"]) == ["r1", "r2"]
+
+
+def test_round_id_length_mismatch_raises():
+    import pytest
+    # round_id must be aligned to obs: a wrong length is genuine corruption → refuse.
+    bad = rd.RamanDataset(ids=np.array([1, 2, 3]),
+                          round_id=np.array(["r1", "r2"], dtype=object))   # 2 != 3
+    ok, problems = bad.validate()
+    assert ok is False and any("round_id" in p for p in problems)
+    with pytest.raises(rd.DataModelError):
+        bad.validate_or_raise("ingest")

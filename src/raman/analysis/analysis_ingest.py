@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import numpy as np
 
+# aliased: `round_of_cell` is a PARAMETER name in this module, so a bare import would shadow
+from raman.core.acquisition_session import fl_gate_applies as _fl_gate_applies
+
 # Store-float32 / compute-float64. The preprocessed spectra are the analysis
 # engine's largest in-RAM arrays (per-cell means + every per-point sub-spectrum),
 # held eagerly for the app's lifetime; float32 halves that footprint. Precision is
@@ -37,7 +40,8 @@ _STORE_DTYPE = np.float32
 
 def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                           labels, um_per_px, preprocessor, background=None,
-                          excluded_ids=None):
+                          excluded_ids=None, round_of_cell=None, committed=False,
+                          fl_round=None):
     """Build analysis ``art`` arrays from a merged banded result.
 
     ``background`` (optional, ``(n_wn,)`` on the raw axis) is subtracted from every raw
@@ -60,12 +64,22 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     labels : (H, W) int — segmentation label mask.
     um_per_px : float or None — pixel scale; None → area reported in px².
     preprocessor : object with ``fit_transform(X, wn)``, ``transform(X)`` and a
-        ``wavenumbers_`` attribute (the app's ``preprocess.Preprocessor``).
+        ``wavenumbers_`` attribute (the app's ``preprocess.RamanPreprocessor``).
+    round_of_cell : {cell_id: session_id} or None — per-cell acquisition-round map. Cells
+        absent from the map (legacy / single-round wells) default to ``"session0"``.
+    committed : bool — True for a committed re-acquisition well (a real acquisition-session list).
+        Turns ``n_unmatched > 0`` from a soft status into a hard :class:`DataModelError` (an orphaned
+        measured cell means the labels were re-segmented after acquisition). Default False = legacy.
+    fl_round : session_id or None — the round whose FL image produced ``groups`` (spec stat-5). Gate
+        labels are then applied ONLY to cells measured in that round; a stale label on a later-round
+        cell is dropped and counted in ``n_gate_out_of_round``. ``None`` (default) is exactly the
+        prior behavior — every label applies, which is correct for legacy single-round wells.
 
     Returns
     -------
     dict with keys ``ids, wn, spectra, xs, ys, area, area_label, point_spectra,
-    gate_group, n_unmatched``. ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
+    gate_group, round_id, n_unmatched``. ``round_id`` is a ``(N,) object`` array of
+    session_id strings aligned to ``ids``. ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
     (cells only), preprocessed identically to the per-cell means.
     """
     from scipy import ndimage as _ndi
@@ -83,7 +97,23 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     n_unmatched = int((~in_present).sum())         # id not in this segmentation
     n_excluded = int((in_present & is_excluded).sum())   # dropped BY exclusion
 
+    # Frozen-labels invariant (Task 1.7): for a COMMITTED well (a real acquisition-session list), a
+    # measured cell with no matching label means the masks/IDs were re-segmented after acquisition —
+    # its acquired spectra are now orphaned and every round_id↔cell binding is unreliable. Refuse
+    # rather than silently drop it. Legacy wells (committed=False, the default) keep the soft
+    # `n_unmatched` status line — behaviour-preserving for every existing caller.
+    if committed and n_unmatched > 0:
+        from raman.session.raman_dataset import DataModelError
+        raise DataModelError(
+            f"committed well has {n_unmatched} measured cell(s) with no matching segmentation label "
+            "— re-segmentation orphaned acquired spectra (analysis_ingest)")
+
     ids = cell_ids[keep].astype(int)
+    # Per-cell round_id (crit-1), aligned to the kept, ordered `ids`. `round_of_cell` maps
+    # {cell_id: session_id}; a cell with no explicit round (legacy / single-round wells) defaults
+    # to "session0". session_id strings are the shared keyspace with round_backgrounds.
+    _rmap = {int(k): str(v) for k, v in (round_of_cell or {}).items()}
+    round_id = np.array([_rmap.get(int(i), "session0") for i in ids], dtype=object)
     means_raw = spectra[keep]
     # Measured-background removal (from the collected blanks), on the RAW spectra
     # before preprocessing. No-op when background is None (default). Applied to the
@@ -96,8 +126,8 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         return {"ids": ids, "wn": wn0, "spectra": np.zeros((0, wn0.size), dtype=_STORE_DTYPE),
                 "xs": np.zeros(0), "ys": np.zeros(0), "area": np.zeros(0),
                 "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
-                "point_spectra": {}, "gate_group": {}, "n_unmatched": n_unmatched,
-                "n_excluded": n_excluded}
+                "point_spectra": {}, "gate_group": {}, "round_id": round_id,
+                "n_unmatched": n_unmatched, "n_excluded": n_excluded}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
     # fitted instance to transform per-point spectra so both share crop + params.
@@ -142,11 +172,28 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     gate_group = {int(k): v for k, v in (groups or {}).items() if int(k) in kept_ids}
 
+    # stat-5: an FL gate is only valid for the round its FL image was taken in. A day-0 image labels
+    # every SEGMENTED cell, including ones not measured until a later visit, so a stale label would
+    # otherwise ride along with a day-21 spectrum — a mislabeling whose error grows with exactly the
+    # variable under study (the cell may have changed over storage; the fluorophore itself bleaches).
+    # Dropped labels are COUNTED, never silently discarded. fl_round=None → prior behavior exactly.
+    n_gate_out_of_round = 0
+    if fl_round is not None:
+        _round_by_id = {int(i): r for i, r in zip(ids, round_id)}
+        scoped = {}
+        for _cid, _label in gate_group.items():
+            if _fl_gate_applies(_round_by_id.get(int(_cid)), fl_round):
+                scoped[_cid] = _label
+            else:
+                n_gate_out_of_round += 1
+        gate_group = scoped
+
     result = {
         "ids": ids, "wn": wn, "spectra": proc, "xs": xs, "ys": ys,
         "area": area, "area_label": area_label,
-        "point_spectra": pspec, "gate_group": gate_group,
+        "point_spectra": pspec, "gate_group": gate_group, "round_id": round_id,
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
+        "n_gate_out_of_round": n_gate_out_of_round,
     }
     # Enforce the data-model alignment invariants at the single analysis choke-point: a misaligned
     # dataset (rows != #cells, fl length mismatch, point layer referencing a missing cell) REFUSES to

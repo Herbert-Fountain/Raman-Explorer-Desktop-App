@@ -73,6 +73,8 @@ class SegmentationMixin(_Base):
             self._mosaic_outlines_item.setData([], [])
             self._mosaic_excl_dots_item.setData([], [])
             self._mosaic_excl_outlines_item.setData([], [])
+            self._mosaic_measured_dots_item.setData([], [])
+            self._mosaic_measured_outlines_item.setData([], [])
             self._mosaic_region_dots_item.setData([], [])
             self._mosaic_region_outlines_item.setData([], [])
             self._sample_pts_item.setData([], [])   # clear any stale point preview
@@ -84,7 +86,14 @@ class SegmentationMixin(_Base):
             return
         step = max(1, len(cells) // 100000)   # cap displayed dots ~100k
         shown = cells[::step]
-        inc = [c for c in shown if not c.get("excluded")]
+        # Cells measured in an EARLIER round are this coverslip's completed work — frozen out of every
+        # later round. They get their own STEEL BLUE category rather than being drawn as included
+        # (green implies still-targetable) or lumped with the grey region-excluded artifacts.
+        from raman.core.acquisition_session import measured_cell_union as _mcu
+        _measured = _mcu(self._state.get("acquisition_sessions") or [])
+        meas = [c for c in shown if int(c.get("id", -1)) in _measured] if _measured else []
+        inc = [c for c in shown
+               if not c.get("excluded") and int(c.get("id", -1)) not in _measured]
         exc = [c for c in shown if c.get("excluded")           # purple = manual
                and c.get("excl_reason") == "manual"]
         exr = [c for c in shown if c.get("excluded")           # grey = region / outside-include
@@ -110,12 +119,15 @@ class SegmentationMixin(_Base):
                                        [c["y"] / fac for c in exc])
         self._mosaic_region_dots_item.setData([c["x"] / fac for c in exr],
                                          [c["y"] / fac for c in exr])
+        self._mosaic_measured_dots_item.setData([c["x"] / fac for c in meas],
+                                                [c["y"] / fac for c in meas])
         _inc_auto = [c for c in inc if c.get("provenance") != "manual"]
         _inc_man = [c for c in inc if c.get("provenance") == "manual"]
         self._mosaic_outlines_item.setData(*_outline_xy(_inc_auto))
         self._mosaic_manual_outlines_item.setData(*_outline_xy(_inc_man))
         self._mosaic_excl_outlines_item.setData(*_outline_xy(exc))
         self._mosaic_region_outlines_item.setData(*_outline_xy(exr))
+        self._mosaic_measured_outlines_item.setData(*_outline_xy(meas))
         _n_exc = sum(1 for c in cells if c.get("excluded"))
         self._lbl_seg_count.setText(
             f"{len(cells)} cells segmented"
@@ -127,7 +139,31 @@ class SegmentationMixin(_Base):
         if _acb:
             _acb()
 
+    def _refresh_segment_lock(self):
+        """Reflect the cross-session HARD-LOCK in the UI (P1-1): disable 'Segment cells' for a
+        COMMITTED well (its masks/IDs are frozen; re-segmenting would orphan every prior round's
+        Raman). The `_on_segment_mosaic` handler refuses regardless, but disabling the button makes the
+        lock visible. No-op if the button isn't built yet (early construction / stubs)."""
+        btn = getattr(self, "_btn_segment_mosaic", None)
+        if btn is None:
+            return
+        _locked = bool(self._state.get("acquisition_sessions"))
+        btn.setEnabled(not _locked)
+        if _locked:
+            btn.setToolTip("Locked — this well has committed acquisition rounds; its cell masks are "
+                           "frozen. Start a new acquisition round instead of re-segmenting.")
+
     def _on_segment_mosaic(self):
+        # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
+        # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
+        # orphan EVERY prior round's Raman across the whole well — unrecoverable and un-auditable — so
+        # refuse outright, not merely with a confirm. (The within-session confirm below still handles a
+        # not-yet-committed run that has measured_ids/band_results.)
+        if self._state.get("acquisition_sessions"):
+            self._log("Segmentation is locked — this well has committed acquisition rounds; its cell "
+                      "masks are frozen. Re-segmenting would orphan every measured round. Start a new "
+                      "round instead of re-segmenting.", color="red")
+            return
         # Guard: re-segmenting renumbers every cell, so it BREAKS the link between
         # already-acquired Raman and cells (spectra are keyed to this run's label
         # ids). If Raman has been collected, require an explicit confirmation —

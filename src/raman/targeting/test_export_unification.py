@@ -14,6 +14,7 @@ window) and read back the written CSV + provenance manifest, asserting:
 import csv
 import json
 import os
+import types
 
 import numpy as np
 import pytest
@@ -124,6 +125,152 @@ def _run_gated(tmp_path, state=None, **kw):
     win = _StubWindow(state if state is not None else _state(), out, **kw)
     msg = win._export_gated_targets()
     return win, out, msg
+
+
+# --- Task 3.5: reconcile-on-reopen for an interrupted round ------------------ #
+
+def test_reconcile_action_flags_an_interrupted_exported_draft():
+    from raman.targeting.targeting_export import reconcile_action
+    r = reconcile_action({"exported": True, "committed": False,
+                          "measured_ids": [5], "targeted_ids": [5, 6, 7]})
+    assert r["action"] == "reconcile"
+    assert r["measured"] == {5}                                 # only cells with spectra are measured
+    assert r["targeted_not_measured"] == {6, 7}                # exported-but-unmeasured → NEVER measured
+
+
+def test_reconcile_action_none_for_committed_or_unexported_or_absent():
+    from raman.targeting.targeting_export import reconcile_action
+    assert reconcile_action({"exported": True, "committed": True})["action"] == "none"   # already committed
+    assert reconcile_action({"exported": False, "committed": False})["action"] == "none" # nothing exported
+    assert reconcile_action(None)["action"] == "none"
+    assert reconcile_action({})["action"] == "none"
+
+
+# --- Task 3.2: "New acquisition round" draft handler ------------------------ #
+
+def test_on_new_acquisition_round_prompts_and_creates_a_draft(monkeypatch):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("2026-07-17", True)))
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    AcquisitionMixin._on_new_acquisition_round(ns)
+    draft = ns._state["draft_round"]
+    assert draft.session_id == "r2" and draft.acq_date == "2026-07-17"
+    assert draft.measured_cell_ids == []                       # stamped at commit, not now
+    ns._refresh_segment_lock.assert_called()                   # draft keeps segmentation locked
+
+
+def test_on_new_acquisition_round_cancel_creates_no_draft(monkeypatch):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("", False)))
+    ns = MagicMock(); ns._state = {"acquisition_sessions": []}
+    AcquisitionMixin._on_new_acquisition_round(ns)
+    assert "draft_round" not in ns._state
+
+
+def test_on_new_acquisition_round_rejects_a_bad_date(monkeypatch):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("garbage", True)))
+    ns = MagicMock(); ns._state = {"acquisition_sessions": []}
+    AcquisitionMixin._on_new_acquisition_round(ns)
+    assert "draft_round" not in ns._state
+    ns._log.assert_called()                                    # bad date is surfaced, not silently dropped
+
+
+# --- Task 3.1: safe-state-default on reopen + export session-guard ---------- #
+
+def test_reopen_export_block_reason_blocks_a_committed_well_with_invalidated_calibration():
+    from raman.targeting.targeting_export import reopen_export_block_reason
+    state = {"acquisition_sessions": [
+                {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+             "um_per_px": None}                                # invalidated on reopen
+    r = reopen_export_block_reason(state)
+    assert r is not None and "re-register" in r.lower() and "2026-07-15" in r
+
+
+def test_reopen_export_block_reason_clears_after_a_fresh_fit_reestablishes_scale():
+    from raman.targeting.targeting_export import reopen_export_block_reason
+    state = {"acquisition_sessions": [
+                {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+             "um_per_px": 0.5}                                 # a fresh re-registration set the scale
+    assert reopen_export_block_reason(state) is None
+
+
+def test_reopen_export_block_reason_is_none_for_a_legacy_or_first_round_well():
+    from raman.targeting.targeting_export import reopen_export_block_reason
+    assert reopen_export_block_reason({"acquisition_sessions": [], "um_per_px": None}) is None
+    assert reopen_export_block_reason({"um_per_px": None}) is None
+
+
+def test_apply_reopen_safe_state_invalidates_a_committed_well():
+    from raman.targeting.targeting_export import apply_reopen_safe_state
+    state = {"acquisition_sessions": [
+                {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+             "um_per_px": 0.5,
+             "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    assert apply_reopen_safe_state(state) is True
+    assert state["um_per_px"] is None                          # calibration invalidated (set None, not popped)
+    assert state["landmarks"][0]["pixel"] == [1, 2]            # frozen pixel kept
+    assert state["landmarks"][0]["stage"] is None and state["landmarks"][0]["z"] is None
+
+
+def test_apply_reopen_safe_state_leaves_a_legacy_well_untouched():
+    from raman.targeting.targeting_export import apply_reopen_safe_state
+    state = {"acquisition_sessions": [], "um_per_px": 0.5,
+             "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    assert apply_reopen_safe_state(state) is False
+    assert state["um_per_px"] == 0.5 and state["landmarks"][0]["stage"] == [10, 20]
+
+
+def test_refresh_export_preview_shows_the_reopen_banner_and_disables_export():
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+                    {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}],
+                 "um_per_px": None}
+    lbl = MagicMock(); btn = MagicMock()
+    ns._export_preview_lbl = lbl; ns._export_btn = btn
+    AcquisitionMixin._refresh_export_preview(ns)
+    banner = lbl.setText.call_args[0][0]
+    assert "re-register" in banner.lower() and "2026-07-15" in banner    # the visible banner
+    btn.setEnabled.assert_called_with(False)                             # export disabled
+    ns._preview_plan.assert_not_called()                                # short-circuits before the plan
+
+
+def test_export_block_guards_a_reopened_committed_well_even_when_calibrated():
+    # The session-guard must win over the ordinary calibrated/RMS gate: a committed well reopened with
+    # an invalidated calibration is blocked with the "re-register" reason, not exported.
+    win = _StubWindow(_state(), "unused")
+    win._state["acquisition_sessions"] = [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]
+    win._state["um_per_px"] = None
+    reason = win._export_block({"summary": None, "calibrated": True, "rms_ok": True})
+    assert reason is not None and "re-register" in reason.lower()
+
+
+# --- Task 2.5b: the band-plan focus surface is now BF-pixel-frame ----------- #
+
+def test_focus_surface_is_pixel_frame_and_predicts_via_this_visit_transform():
+    from raman.imaging.landmark_fit import fit_pixel_to_stage
+    from raman.imaging.registration import apply_similarity
+    # 6 Z-complete landmarks on a plane that tilts in PIXEL space: z = 0.1 * y_px.
+    quad = [(0, 0), (100, 0), (0, 100), (100, 100), (50, 50), (20, 80)]
+    lms = [{"label": f"L{i}", "pixel": [px, py], "stage": [2.0 * px + 1000.0, 2.0 * py + 2000.0],
+            "z": 0.1 * py} for i, (px, py) in enumerate(quad)]
+    T = fit_pixel_to_stage(
+        np.array([[px, py] for px, py in quad], float),
+        np.array([[2.0 * px + 1000.0, 2.0 * py + 2000.0] for px, py in quad], float),
+        source_size=(256, 256)).transform
+    win = _StubWindow(_state(landmarks=lms), "unused")
+    surf, note = win._focus_surface_or_none(T)               # rewired: takes THIS visit's transform
+    assert surf is not None, note
+    assert "pixel" in note.lower()
+    s = apply_similarity(T, np.array([[50, 50]], float))[0]  # a target's stage pos
+    assert abs(surf.predict_one(s[0], s[1]) - 5.0) < 1e-6    # z = 0.1*50 = 5.0, read via the transform
 
 
 # --- the single export path: names, hull clip, parseability ----------------- #
@@ -345,3 +492,35 @@ def test_preview_plan_builds_no_blanks_and_writes_nothing(tmp_path):
     assert prev["summary"].n_cells_exported == 2
     assert win.blank_builds == 0, "preview must not build blanks (no _state side effects)"
     assert not os.path.exists(os.path.join(str(tmp_path), "gated.csv"))
+
+
+
+# --- Phase 2 wiring: the leave-one-out gate must actually BLOCK an export (it had no caller) ---
+
+def test_export_block_reason_refuses_a_masked_misclick_that_the_in_sample_rms_passes():
+    # THE Phase-2 gate, finally reachable. Least squares has a breakdown point of zero, so at the 4-6
+    # landmarks of a re-registration one bad click bends the fit toward itself: its own residual shrinks
+    # and the error smears across the others. The in-sample RMS then reports the fit's agreement with
+    # data it already absorbed -- not accuracy. Same operator threshold, honest estimator.
+    from raman.targeting.targeting_export import export_block_reason
+    _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
+    # in-sample RMS passes (3.814 <= 5) but the worst held-out landmark is 10.0 um -> must block
+    r = export_block_reason(_summary, calibrated=True, rms_ok=True, loo_ok=False, loo_max_um=10.0)
+    assert r is not None
+    assert "10.0" in r and ("leave-one-out" in r or "held-out" in r)
+
+
+def test_export_block_reason_allows_a_clean_fit_that_passes_both_gates():
+    from raman.targeting.targeting_export import export_block_reason
+    _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
+    assert export_block_reason(_summary, calibrated=True, rms_ok=True,
+                               loo_ok=True, loo_max_um=1.2) is None
+
+
+def test_export_block_reason_loo_defaults_keep_existing_callers_working():
+    # Every pre-existing caller passes only calibrated/rms_ok; the new gate must default to "not
+    # assessed" rather than blocking them.
+    from raman.targeting.targeting_export import export_block_reason
+    _summary = types.SimpleNamespace(n_cells_exported=5, n_total_spectra=5)
+    assert export_block_reason(_summary, calibrated=True, rms_ok=True) is None
+

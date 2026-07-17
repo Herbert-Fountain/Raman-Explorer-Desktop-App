@@ -348,6 +348,174 @@ def test_gif_store_rebuilt_from_loaded_session_reads_lazily(tmp_path):
     assert produce() == b"GIF89a-one"
 
 
+# ---- Task 3.3: write_session_zip threads the concurrent-write guard (crit-5) ----
+
+def test_write_session_zip_refuses_a_stale_commit(tmp_path):
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+
+    def _data(rev, **extra):
+        d = {"manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 1]},
+                          "revision": rev},
+             "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out)}
+        d.update(extra); return d
+
+    session_io.write_session_zip(_data(1))                        # on-disk revision 1
+    session_io.write_session_zip(_data(5))                        # a concurrent process advances to 5
+    with pytest.raises(Exception, match="revision|concurrent"):   # we loaded rev 1 → commit refused
+        session_io.write_session_zip(_data(2, expected_revision=1))
+    with zipfile.ZipFile(out) as z:                              # on-disk session untouched (still 5)
+        assert json.loads(z.read("manifest.json"))["revision"] == 5
+
+
+# ---- Task 3.3: union-at-commit — a new round must NOT drop the prior round (P0-2) ----
+
+def test_committing_a_second_round_unions_and_preserves_the_first(tmp_path):
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results, read_merged_npz
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"],
+                            reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn)).with_round("r1")
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+    labels = np.array([[5, 6]], dtype=np.int32)
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": labels, "zip_path": str(out),
+        "band_results": r1,
+        "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-07-15",
+                                  "measured_cell_ids": [5]}]})
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    loaded = read_merged_npz(bundle["band_results_npz_path"])          # the seed, as the app reloads it
+
+    upd = assemble_committed_round(                                    # COMMIT round r2 (cell 6)
+        loaded_band_results=loaded, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=None, round_background=None,
+        prior_sessions=bundle["acquisition_sessions"], prior_calibration_records=[],
+        prior_round_backgrounds={}, loaded_revision=0)
+    assert set(int(c) for c in upd["band_results"].cell_ids) == {5, 6}   # UNION, not draft-only
+    assert upd["acquisition_sessions"][-1]["measured_cell_ids"] == [6]   # draft stamped with NEW cells
+    assert upd["revision"] == 1 and upd["expected_revision"] == 0
+
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]},
+                     "revision": upd["revision"]},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": labels, "zip_path": str(out),
+        "band_results": upd["band_results"], "acquisition_sessions": upd["acquisition_sessions"]})
+    merged2 = read_merged_npz(session_io.read_session(
+        str(out), **_read_helpers(tmp_path))["band_results_npz_path"])
+    assert ("cell", 5) in merged2.point_spectra                       # PRIOR round survives the commit
+    assert ("cell", 6) in merged2.point_spectra                       # new round present
+
+
+def test_assemble_committed_round_attaches_the_calibration_record(tmp_path):
+    import numpy as np
+    from raman.session.session_io import assemble_committed_round
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.analysis.calibration_record import CalibrationRecord, resolve_inherited_from
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["r1.txt"],
+                            reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn)).with_round("r1")
+    calib = CalibrationRecord(session_id="r2", timestamp="2026-07-17T09:00", operator="hdf25",
+                              inherited_from="r1")
+    upd = assemble_committed_round(
+        loaded_band_results=r1, draft_band_paths=["r2.txt"],
+        reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+        draft_session=AcquisitionSession("r2", "2026-07-17", []),
+        calibration_record=calib, round_background=np.array([0.1, 0.2]),
+        prior_sessions=[{"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [5]}],
+        prior_calibration_records=[], prior_round_backgrounds={"r1": np.array([0.0, 0.0])},
+        loaded_revision=3)
+    assert len(upd["calibration_records"]) == 1 and upd["calibration_records"][0]["session_id"] == "r2"
+    assert "r2" in upd["round_backgrounds"] and "r1" in upd["round_backgrounds"]   # per-round bg carried
+    assert upd["revision"] == 4
+    # the attached record's inherited_from resolves to a real prior session
+    from raman.core.acquisition_session import sessions_from_jsonable
+    from raman.analysis.calibration_record import records_from_jsonable
+    recs = records_from_jsonable(upd["calibration_records"])
+    sess = sessions_from_jsonable(upd["acquisition_sessions"])
+    assert resolve_inherited_from(recs, sess)["r2"].session_id == "r1"
+
+
+# ---- Task 1.7: frozen-labels invariant for COMMITTED wells only ----
+
+def _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions):
+    """A zip whose manifest labels_sha256 does NOT match its labels.npz. `acquisition_sessions`
+    (a list) is written only when non-empty, so [] models a legacy (un-committed) well."""
+    labels = np.array([[1, 2]], dtype=np.int32)
+    wrong = session_io.labels_sha256(np.array([[9, 9]], dtype=np.int32))   # deliberately != labels
+    zp = tmp_path / "mismatch.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]},
+            "labels_sha256": wrong}))
+        z.writestr("bf.png", b"BF")
+        buf = io.BytesIO(); np.savez_compressed(buf, labels=labels)
+        z.writestr("labels.npz", buf.getvalue())
+        if acquisition_sessions:
+            z.writestr("acquisition_sessions.json", json.dumps(acquisition_sessions))
+    return zp
+
+
+def test_committed_well_labels_hash_mismatch_raises(tmp_path):
+    zp = _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions=["r1"])
+    with pytest.raises(Exception, match="labels.*changed|orphan"):
+        session_io.read_session(str(zp), **_read_helpers(tmp_path))
+
+
+def test_legacy_well_with_mismatched_hash_still_loads(tmp_path):
+    # Same mismatch, but NO acquisition-session list → legacy well → must NOT raise (controlled
+    # comparison isolates the `committed` gate as the only difference from the test above).
+    zp = _session_with_mismatched_labels_hash(tmp_path, acquisition_sessions=[])
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))   # must NOT raise
+    assert bundle["labels"] is not None
+
+
+# ---- Task 1.6: canonical labels_sha256 + persist sessions/backgrounds/calib records ----
+
+def test_sessions_backgrounds_and_labels_hash_roundtrip(tmp_path):
+    from raman.session.session_io import labels_sha256
+    from raman.core.acquisition_session import AcquisitionSession, sessions_to_jsonable
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF"); out = tmp_path / "s.zip"
+    labels = np.array([[1, 2]], dtype=np.int32)
+    session_io.write_session_zip({
+        "manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [1, 2]}},
+        "bf_path": str(bf), "bf_stored": "bf.png", "labels": labels, "zip_path": str(out),
+        "acquisition_sessions": sessions_to_jsonable([
+            AcquisitionSession("r1", "2026-07-15", [1]), AcquisitionSession("r2", "2026-07-17", [2])]),
+        "round_backgrounds": {"r1": np.array([0.1, 0.2]), "r2": np.array([0.3, 0.4])},
+    })
+    bundle = session_io.read_session(str(out), **_read_helpers(tmp_path))
+    assert [s["session_id"] for s in bundle["acquisition_sessions"]] == ["r1", "r2"]
+    assert np.allclose(bundle["round_backgrounds"]["r2"], [0.3, 0.4])
+    assert bundle["manifest"]["labels_sha256"] == labels_sha256(labels)   # canonical, both sides
+
+
+def test_labels_sha256_matches_the_inline_labels_npz_member_hash(tmp_path):
+    # The extracted helper must equal the recipe still used for the labels.npz member source_hash,
+    # so the top-level invariant field and the member hash never disagree.
+    from raman.session.session_io import labels_sha256
+    labels = np.array([[3, 0, 5], [5, 2, 0]], dtype=np.int32)
+    import hashlib
+    lab = np.ascontiguousarray(labels)
+    expected = hashlib.sha256(lab.tobytes() + repr(lab.shape).encode()
+                              + repr(lab.dtype).encode()).hexdigest()
+    assert labels_sha256(labels) == expected
+
+
+def test_legacy_session_without_new_members_loads_defaults(tmp_path):
+    # Backward compat: an old session with none of the new members loads with empty defaults.
+    zp = tmp_path / "legacy.zip"
+    _minimal_session_zip(zp, labels=np.array([[1, 2]], dtype=np.int32))
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+    assert bundle["acquisition_sessions"] == []
+    assert bundle["round_backgrounds"] == {}
+    assert bundle["calibration_records"] == []
+
+
 def test_read_tsne_gifs_meta_reader_rejects_corrupt_member(tmp_path):
     # The reader from read_tsne_gifs_meta is what cross-session Import/View use; its sha256 guard
     # protects against a tampered/corrupt foreign session. Corrupt one member (leaving the manifest
@@ -372,3 +540,37 @@ def test_read_tsne_gifs_meta_reader_rejects_corrupt_member(tmp_path):
     import pytest
     with pytest.raises(ValueError):                        # integrity guard fires
         reader("g1")
+
+
+# --- duplicate session_id must fail at LOAD, not later as a silently inverted trend ---
+
+def test_validate_acquisition_sessions_refuses_duplicate_ids():
+    from raman.session.session_io import validate_acquisition_sessions
+    from raman.session.raman_dataset import DataModelError
+    good = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]},
+            {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [2]}]
+    validate_acquisition_sessions(good)                       # unique ids → fine
+    validate_acquisition_sessions([])                         # legacy / no rounds → fine
+    dup = good + [{"session_id": "r1", "acq_date": "2026-02-01", "measured_cell_ids": [3]}]
+    with pytest.raises(DataModelError, match="r1"):
+        validate_acquisition_sessions(dup)
+
+
+def test_validate_acquisition_sessions_refuses_a_duplicate_even_when_dates_agree():
+    # One round IS one session; a repeated id is a modelling error regardless of the dates, and would
+    # silently merge two rounds into one keyspace slot (session_id keys round_id AND round_backgrounds).
+    from raman.session.session_io import validate_acquisition_sessions
+    from raman.session.raman_dataset import DataModelError
+    with pytest.raises(DataModelError, match="r1"):
+        validate_acquisition_sessions([{"session_id": "r1", "acq_date": "2026-01-01"},
+                                       {"session_id": "r1", "acq_date": "2026-01-01"}])
+
+
+def test_validate_acquisition_sessions_accepts_session_objects_not_only_dicts():
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session.session_io import validate_acquisition_sessions
+    from raman.session.raman_dataset import DataModelError
+    validate_acquisition_sessions([AcquisitionSession("r1", "2026-01-01", [1])])
+    with pytest.raises(DataModelError, match="r1"):
+        validate_acquisition_sessions([AcquisitionSession("r1", "2026-01-01", [1]),
+                                       AcquisitionSession("r1", "2026-02-01", [2])])

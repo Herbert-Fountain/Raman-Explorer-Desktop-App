@@ -241,6 +241,91 @@ def read_tsne_gifs_meta(zip_path):
     return meta, reader
 
 
+def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, draft_session,
+                             calibration_record, round_background, prior_sessions,
+                             prior_calibration_records, prior_round_backgrounds, loaded_revision):
+    """Assemble the persistence updates for committing a NEW acquisition round as the UNION of the
+    prior rounds + the freshly-acquired draft (P0-2 — the MUST-FIX).
+
+    ``band_results`` is ``merge_band_results(draft_paths, seed=loaded).with_round(rid)`` — the UNION,
+    never the draft-only result: ``session_incremental``'s verify only checks CRC + entry-set +
+    manifest-parse, so a draft-only ``band_results`` would commit cleanly while silently dropping the
+    irreplaceable prior round. The draft ``AcquisitionSession`` is stamped with the cells this round
+    actually added (those the union assigns to ``rid``); the draft's ``CalibrationRecord`` (with its
+    ``inherited_from``) and per-round background are appended; ``revision`` is bumped and
+    ``expected_revision`` is the loaded revision (the concurrent-write guard, crit-5).
+
+    Returns a dict of keys to merge into the ``write_session_zip`` ``data`` (+ ``manifest["revision"]``):
+    ``band_results, acquisition_sessions, calibration_records, round_backgrounds, revision,
+    expected_revision``. Pure (no Qt/IO beyond reading the draft band files via ``reader``)."""
+    import dataclasses as _dc
+    from raman.session.pointlist_results import merge_band_results as _mbr
+    from raman.core.acquisition_session import sessions_to_jsonable as _s2j
+    from raman.analysis.calibration_record import records_to_jsonable as _r2j
+
+    rid = draft_session.session_id
+    union = _mbr(list(draft_band_paths or []), reader=reader,
+                 seed=loaded_band_results).with_round(rid)
+    # Cells this round ADDED = those the union assigns to rid (the seed's cells keep their own round
+    # via with_round's setdefault). This is what the draft session records as measured.
+    new_cells = sorted(int(c) for c, r in (union.cell_round or {}).items() if r == rid)
+    draft_stamped = _dc.replace(draft_session, measured_cell_ids=new_cells)
+
+    sessions_out = list(prior_sessions or []) + _s2j([draft_stamped])
+    records_out = list(prior_calibration_records or [])
+    if calibration_record is not None:
+        records_out = records_out + _r2j([calibration_record])
+    backgrounds_out = dict(prior_round_backgrounds or {})
+    if round_background is not None:
+        backgrounds_out[rid] = round_background
+
+    return {
+        "band_results": union,
+        "acquisition_sessions": sessions_out,
+        "calibration_records": records_out,
+        "round_backgrounds": backgrounds_out,
+        "revision": int(loaded_revision) + 1,
+        "expected_revision": int(loaded_revision),
+    }
+
+
+def validate_acquisition_sessions(sessions):
+    """Refuse a duplicate ``session_id`` in an acquisition-session list. Accepts objects or dicts.
+
+    ``session_id`` is the round KEYSPACE: it supplies the per-cell ``round_id`` obs values and the
+    ``round_backgrounds`` keys. A duplicate silently makes the storage-time ordering depend on the order
+    the sessions happen to be listed in — measured to INVERT a Jonckheere-Terpstra trend (z = +5.70 to
+    -1.90) — so it is refused at the session boundary, where it is still a file problem rather than a
+    wrong number in an analysis.
+
+    Defence in depth, not duplication: ``new_draft_session`` already cannot MINT a duplicate (it skips
+    ids in use) and ``storage_days`` refuses one at the point of USE. This closes the gap between them —
+    a hand-edited, merged, or corrupt file previously loaded silently and only bit later."""
+    from raman.session.raman_dataset import DataModelError   # local: module-level would cycle
+    seen = set()
+    for s in sessions or []:
+        sid = s.get("session_id") if isinstance(s, dict) else getattr(s, "session_id", None)
+        if sid in seen:
+            raise DataModelError(
+                f"session_id {sid!r} appears more than once in this session's acquisition rounds — "
+                f"session_id is the round keyspace (it keys the per-cell round_id and the per-round "
+                f"backgrounds), so a duplicate would make the storage-time ordering depend on list "
+                f"order. The file is inconsistent; it has not been loaded.")
+        seen.add(sid)
+    return sessions
+
+
+def labels_sha256(labels) -> str:
+    """Canonical content hash of a segmentation-label array — the ONE recipe used at both the
+    ``labels.npz`` member ``source_hash`` (copy-forward) and the top-level ``manifest["labels_sha256"]``
+    frozen-labels invariant (Task 1.7). Covers the raw bytes plus shape+dtype so a reshape/retype
+    changes the hash. Kept identical to the historical inline recipe."""
+    import hashlib as _hashlib
+    _lab = _np.ascontiguousarray(labels)
+    return _hashlib.sha256(
+        _lab.tobytes() + repr(_lab.shape).encode() + repr(_lab.dtype).encode()).hexdigest()
+
+
 def write_session_zip(data):
     """Heavy, Qt-free half of a session save. Assembles the artifact list and
     writes the zip via session_incremental: unchanged big artifacts are
@@ -282,9 +367,10 @@ def write_session_zip(data):
     # expensive np.savez_compressed only when the labels actually changed.
     if data.get("labels") is not None:
         _lab = _np.ascontiguousarray(data["labels"])
-        _lab_h = _hashlib.sha256(
-            _lab.tobytes() + repr(_lab.shape).encode()
-            + repr(_lab.dtype).encode()).hexdigest()
+        _lab_h = labels_sha256(_lab)             # ONE canonical recipe (member hash == invariant hash)
+        # Top-level invariant field: the frozen-labels check (Task 1.7) compares THIS against a
+        # recompute on load. Distinct from the member `source_hash`, which only drives copy-forward.
+        manifest["labels_sha256"] = _lab_h
 
         def _produce_labels(_l=_lab):
             _lb = _io.BytesIO(); _np.savez_compressed(_lb, labels=_l)
@@ -365,6 +451,9 @@ def write_session_zip(data):
         if isinstance(_mcb, str):
             _mcb = _mcb.encode("utf-8")
         _add("mosaic_cells.csv", (lambda _b=_mcb: _b))
+    # Refuse to WRITE a duplicate round id too — catching it only on load would mean the corrupt file
+    # already exists and the operator's rounds are already ambiguous.
+    validate_acquisition_sessions(data.get("acquisition_sessions"))
     for _jname, _jkey in (("fl_gates.json", "gates"),
                           ("region_polys.json", "region_polys"),
                           ("include_polys.json", "include_polys"),
@@ -374,7 +463,11 @@ def write_session_zip(data):
                           ("layer_display.json", "layer_display"),
                           ("nucleus_cell_status.json", "nucleus_cell_status"),
                           ("scale_bar.json", "scale_bar"),
-                          ("tsne_animation.json", "tsne_animation")):
+                          ("tsne_animation.json", "tsne_animation"),
+                          # Cross-session re-acquisition: the per-round session list + append-only
+                          # calibration records travel as plain JSON alongside the other sub-datasets.
+                          ("acquisition_sessions.json", "acquisition_sessions"),
+                          ("calibration_records.json", "calibration_records")):
         if data.get(_jkey):
             _jb = _json.dumps(data[_jkey], indent=2).encode("utf-8")
             _add(_jname, (lambda _b=_jb: _b))
@@ -448,8 +541,22 @@ def write_session_zip(data):
         except Exception as _bre:
             _log.warning("band-results bundle skipped: %s", _bre)
 
+    # Per-round measured backgrounds: {round_id: (n_wn,) spectrum}. Stored as an ids array + one array
+    # per round (keyed by index) so ANY round_id string round-trips and rounds may differ in length.
+    _rbg = data.get("round_backgrounds")
+    if _rbg:
+        _rb_ids = [str(k) for k in _rbg.keys()]
+        _rb_kw = {"_ids": _np.asarray(_rb_ids)}
+        for _i, _k in enumerate(_rbg):
+            _rb_kw[f"bg_{_i}"] = _np.asarray(_rbg[_k], dtype=float)
+        _rbb = _io.BytesIO(); _np.savez_compressed(_rbb, **_rb_kw)
+        _add("round_backgrounds.npz", (lambda _b=_rbb.getvalue(): _b), stored=True)
+
+    # `expected_revision` (a re-acquisition commit passes the revision the session was LOADED at) arms
+    # the concurrent-write guard (crit-5): the write refuses if the on-disk revision advanced meanwhile.
     _si.write_zip_incremental(data["zip_path"], manifest, entries,
-                              prior_path=data["zip_path"])
+                              prior_path=data["zip_path"],
+                              expected_revision=data.get("expected_revision"))
 
 
 def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path):
@@ -828,6 +935,58 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _ge:
                 bundle["skipped"].append("tsne_gifs")
                 _log.warning("tsne_gifs manifest parse skipped: %s", _ge)
+
+        # Cross-session re-acquisition: per-round session list, per-round backgrounds, and the
+        # append-only calibration records. All optional — absent → empty defaults (legacy loads).
+        bundle["acquisition_sessions"] = []
+        if "acquisition_sessions.json" in names:
+            try:
+                bundle["acquisition_sessions"] = _json.loads(
+                    z.read("acquisition_sessions.json").decode())
+            except Exception as _ase:
+                bundle["skipped"].append("acquisition sessions")
+                _log.warning("acquisition_sessions parse skipped: %s", _ase)
+            # A duplicate round id is a FILE inconsistency, not a parse problem: let it raise out of
+            # the load rather than be swallowed as a "skipped" section above. Loading with a duplicate
+            # would silently make storage-time ordering depend on list order.
+            validate_acquisition_sessions(bundle["acquisition_sessions"])
+        bundle["calibration_records"] = []
+        if "calibration_records.json" in names:
+            try:
+                bundle["calibration_records"] = _json.loads(
+                    z.read("calibration_records.json").decode())
+            except Exception as _cre:
+                bundle["skipped"].append("calibration records")
+                _log.warning("calibration_records parse skipped: %s", _cre)
+        bundle["round_backgrounds"] = {}
+        if "round_backgrounds.npz" in names:
+            try:
+                with _io.BytesIO(z.read("round_backgrounds.npz")) as _rbbuf:
+                    _rbd = _np.load(_rbbuf)
+                    _rb_ids = [str(x) for x in _rbd["_ids"]]
+                    bundle["round_backgrounds"] = {
+                        _rid: _np.asarray(_rbd[f"bg_{_i}"], dtype=float)
+                        for _i, _rid in enumerate(_rb_ids)}
+            except Exception as _rbe:
+                bundle["skipped"].append("round backgrounds")
+                _log.warning("round_backgrounds read skipped: %s", _rbe)
+
+        # Frozen-labels invariant (Task 1.7): a COMMITTED well (a real acquisition-session list) must
+        # present labels whose hash matches the one stamped at save. A mismatch means the masks/IDs
+        # were re-segmented after cells were measured — every round_id↔cell binding is now unreliable
+        # and prior spectra would be orphaned — so REFUSE the load. Legacy wells (no session list) keep
+        # today's permissive behaviour, so old sessions still open.
+        _committed = bool(bundle["acquisition_sessions"])
+        _stored_lh = manifest.get("labels_sha256")
+        if _committed and _stored_lh and bundle["labels"] is not None:
+            _cur_lh = labels_sha256(bundle["labels"])
+            if _cur_lh != _stored_lh:
+                from raman.session.raman_dataset import DataModelError
+                raise DataModelError(
+                    "segmentation labels changed since this committed well was saved "
+                    f"(stored {_stored_lh[:12]}…, current {_cur_lh[:12]}…): the cell "
+                    "masks/IDs are frozen after acquisition — re-segmentation would orphan measured "
+                    "spectra")
 
         # ---- Join the parallel image decodes + finalize the bundle ----
         _t_bf.join()

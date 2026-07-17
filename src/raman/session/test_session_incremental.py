@@ -128,3 +128,41 @@ def test_read_manifest_hashes(tmp_path):
     si.write_zip_incremental(out, {"v": 1}, [_entry("a.bin", b"A", "ha")])
     assert si.read_manifest_hashes(out) == {"a.bin": "ha"}
     assert si.read_manifest_hashes(str(tmp_path / "nope.zip")) == {}
+
+
+# ---- Task 3.3: monotonic revision + concurrent-write guard (crit-5) ----
+
+def test_refuse_if_revision_advanced():
+    si.refuse_if_revision_advanced(3, 3)                    # unchanged → ok
+    si.refuse_if_revision_advanced(3, 2)                    # on-disk older → ok (no false alarm)
+    with pytest.raises(Exception, match="revision|concurrent"):
+        si.refuse_if_revision_advanced(3, 4)               # on-disk advanced → refuse
+
+
+def test_read_manifest_revision(tmp_path):
+    zp = str(tmp_path / "s.zip")
+    si.write_zip_incremental(zp, {"revision": 7}, [])
+    assert si.read_manifest_revision(zp) == 7
+    si.write_zip_incremental(str(tmp_path / "s2.zip"), {"v": 1}, [])   # no revision key
+    assert si.read_manifest_revision(str(tmp_path / "s2.zip")) == 0
+    assert si.read_manifest_revision(str(tmp_path / "nope.zip")) == 0  # missing file → 0
+
+
+def test_write_zip_incremental_refuses_a_stale_write(tmp_path):
+    out = str(tmp_path / "sess.zip")
+    si.write_zip_incremental(out, {"revision": 1}, [])                 # initial, revision 1
+    # a concurrent process advances the on-disk revision to 5 after we loaded rev 1
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("manifest.json", json.dumps({"revision": 5, "entry_hashes": {}}))
+    with pytest.raises(Exception, match="revision|concurrent"):
+        si.write_zip_incremental(out, {"revision": 2}, [], expected_revision=1)
+    assert not os.path.exists(out + ".tmp")                           # tmp cleaned on refusal
+    with zipfile.ZipFile(out) as z:                                   # on-disk session untouched
+        assert json.loads(z.read("manifest.json"))["revision"] == 5
+
+
+def test_write_zip_incremental_allows_a_non_stale_write(tmp_path):
+    out = str(tmp_path / "sess.zip")
+    si.write_zip_incremental(out, {"revision": 1}, [])
+    si.write_zip_incremental(out, {"revision": 2}, [], expected_revision=1)   # on-disk still 1 → ok
+    assert si.read_manifest_revision(out) == 2

@@ -56,7 +56,10 @@ def _find_button(w, text):
 def _make_ask():
     spec, ids, wn, groups = _toy()
     ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
-    explore_source = SimpleNamespace(get_groups=lambda: dict(groups), get_art=lambda: {})
+    # Mirrors the REAL ExploreDataSource surface: a stand-in that omits an op the panel calls only
+    # proves the stand-in is wrong. [] = a legacy single-round well → no "Storage days" variable.
+    explore_source = SimpleNamespace(get_groups=lambda: dict(groups), get_art=lambda: {},
+                                     get_acquisition_sessions=lambda: [])
     bridge = SimpleNamespace(state={"band_results": None},
                              show_nucleus_points=lambda *_a: None)
     from raman.core import app_config
@@ -115,3 +118,83 @@ def test_ask_compare_off_thread_completes_and_matches(_app):
         _assert_saved_matches(bridge, spec, ids, 300, alpha)
     finally:
         qt_worker.set_synchronous(prev)
+
+
+# --- Task 4.1 step 2: "Storage days" as a selectable continuous variable (crit-1 UI, stat-8) ---
+
+def _make_ask_with_sessions(sessions, round_id=None):
+    """The real Ask panel, driven with an explore source that HAS dated acquisition rounds."""
+    spec, ids, wn, groups = _toy()
+    art = {"ids": ids, "round_id": round_id}
+    ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
+    explore_source = SimpleNamespace(get_groups=lambda: dict(groups), get_art=lambda: art,
+                                     get_acquisition_sessions=lambda: sessions)
+    bridge = SimpleNamespace(state={"band_results": None}, show_nucleus_points=lambda *_a: None)
+    from raman.core import app_config
+    _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
+    cfg = app_config.load_config(_cfg_path)
+    w = build_ask_widget(ctx, _explore_source=explore_source, _targeting_bridge=bridge,
+                         _targeting_shared={}, cfg=cfg, _label_css={"color": "k"},
+                         _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+    return w
+
+
+def _panel_with_sessions(sessions, round_id=None):
+    """The REAL _AskPanel controller (the factory returns .root, so the controller is unreachable
+    through the widget) — so _ask_variable_values is exercised as the app calls it, not re-implemented."""
+    from raman.analysis.ask_panel import _AskPanel
+    from raman.core import app_config
+    spec, ids, wn, groups = _toy()
+    art = {"ids": ids, "round_id": round_id}
+    ctx = SimpleNamespace(get_data=lambda: (spec, ids), wavenumbers=wn, gate_group=None)
+    explore_source = SimpleNamespace(get_groups=lambda: dict(groups), get_art=lambda: art,
+                                     get_acquisition_sessions=lambda: sessions)
+    bridge = SimpleNamespace(state={"band_results": None}, show_nucleus_points=lambda *_a: None)
+    _cfg_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))), "configs", "config.yaml")
+    return _AskPanel(ctx, _explore_source=explore_source, _targeting_bridge=bridge,
+                     _targeting_shared={}, cfg=app_config.load_config(_cfg_path),
+                     _label_css={"color": "k"}, _draw_diff_on=_draw_diff_on,
+                     _gs_sig_mask=_gs_sig_mask)
+
+
+def _var_items(w):
+    from qtpy.QtWidgets import QComboBox
+    for cb in w.findChildren(QComboBox):
+        items = [cb.itemText(i) for i in range(cb.count())]
+        if "Cell Area" in items:
+            return items
+    raise AssertionError("variable combo not found")
+
+
+def test_ask_offers_storage_days_only_when_the_well_has_dated_rounds(_app):
+    # On a legacy single-round well the variable would be 0 for every cell — correlating Raman
+    # against a constant, which is not a question worth offering (and it keeps the legacy goldens
+    # byte-identical).
+    assert "Storage days" not in _var_items(_make_ask_with_sessions([]))
+    sessions = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": list(range(6))},
+                {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": list(range(6, 12))}]
+    assert "Storage days" in _var_items(_make_ask_with_sessions(sessions))
+
+
+def test_ask_storage_days_values_come_from_each_cells_own_round_date(_app):
+    # crit-1: storage time is read from the cell's OWN round_id, never from the band index.
+    sessions = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": list(range(6))},
+                {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": list(range(6, 12))}]
+    round_id = np.array(["r1"] * 6 + ["r2"] * 6, dtype=object)
+    panel = _panel_with_sessions(sessions, round_id=round_id)   # the REAL controller, not a stub
+    vals = panel._ask_variable_values("Storage days")
+    assert list(vals[:6]) == [0.0] * 6                # r1 → day 0
+    assert list(vals[6:]) == [10.0] * 6               # r2 → +10 days
+
+
+def test_ask_storage_days_is_nan_for_a_cell_whose_round_has_no_date(_app):
+    # stat-8 / the missing-timestamp guard: an undated round yields NaN, which spearman_perm counts
+    # into CorrResult.n_dropped and the status line reports — never a silent drop.
+    sessions = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": list(range(6))}]
+    round_id = np.array(["r1"] * 6 + ["rX"] * 6, dtype=object)   # rX has no dated session
+    panel = _panel_with_sessions(sessions, round_id=round_id)
+    vals = panel._ask_variable_values("Storage days")
+    assert list(vals[:6]) == [0.0] * 6
+    assert np.isnan(vals[6:]).all()

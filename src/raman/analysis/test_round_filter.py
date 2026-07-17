@@ -1,0 +1,156 @@
+"""Tests for round_filter.py — viewing one acquisition round or all combined (Qt-free)."""
+import numpy as np
+
+from raman.analysis import round_filter as rf
+
+
+def _art(n_r1=2, n_r2=3):
+    n = n_r1 + n_r2
+    ids = np.arange(1, n + 1)
+    return {
+        "ids": ids,
+        "wn": np.linspace(400.0, 1800.0, 4),                 # SHARED axis: never filtered
+        "spectra": np.arange(n * 4, dtype=float).reshape(n, 4),
+        "xs": np.arange(n, dtype=float),
+        "ys": np.arange(n, dtype=float),
+        "area": np.arange(n, dtype=float),
+        "area_label": "Area (px²)",                          # a label, not per-cell
+        "round_id": np.array(["r1"] * n_r1 + ["r2"] * n_r2, dtype=object),
+        "gate_group": {int(i): "live" for i in ids},         # keyed BY CELL ID
+        "point_spectra": {int(i): {0: np.zeros(4)} for i in ids},
+        "fl": {"Live&Dead": np.arange(n, dtype=float)},      # per-channel, per-cell
+    }
+
+
+def test_rounds_in_lists_the_rounds_in_order():
+    assert rf.rounds_in(_art()) == ["r1", "r2"]
+    assert rf.rounds_in({"ids": np.arange(3)}) == []          # legacy well: no round column
+
+
+def test_all_rounds_is_the_default_and_returns_the_art_untouched():
+    # The default must be every round COMBINED, and must cost nothing: a filter that quietly showed
+    # one round would answer a different question than the one asked.
+    a = _art()
+    assert rf.filter_art(a, rf.ALL_ROUNDS) is a               # same object, not a copy
+    assert rf.round_mask(a, rf.ALL_ROUNDS).all()
+
+
+def test_filtering_to_one_round_subsets_every_per_cell_array():
+    a = _art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    assert list(out["ids"]) == [3, 4, 5]                      # only r2's cells
+    assert out["spectra"].shape == (3, 4)
+    assert list(out["xs"]) == [2.0, 3.0, 4.0]
+    assert list(out["area"]) == [2.0, 3.0, 4.0]
+    assert list(out["round_id"]) == ["r2", "r2", "r2"]
+
+
+def test_the_shared_wavenumber_axis_is_never_filtered():
+    # wn is the spectral axis, not a per-cell array. Masking it would silently corrupt every spectrum.
+    a = _art()
+    out = rf.filter_art(a, "r1")
+    assert np.array_equal(out["wn"], a["wn"])
+    assert out["spectra"].shape[1] == len(out["wn"])          # spectra stay aligned to the axis
+    assert out["area_label"] == "Area (px²)"                  # a label passes through
+
+
+def test_per_cell_dicts_are_filtered_by_CELL_ID_not_by_position():
+    # point_spectra / gate_group are keyed by cell id, so a positional mask would keep the WRONG cells.
+    a = _art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    assert sorted(out["gate_group"]) == [3, 4, 5]
+    assert sorted(out["point_spectra"]) == [3, 4, 5]
+
+
+def test_fl_channels_are_filtered_per_channel():
+    a = _art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    assert list(out["fl"]["Live&Dead"]) == [2.0, 3.0, 4.0]
+
+
+def test_several_rounds_can_be_combined():
+    a = _art()
+    out = rf.filter_art(a, ["r1", "r2"])
+    assert len(out["ids"]) == 5                               # selecting all of them == everything
+
+
+def test_a_legacy_well_has_nothing_to_filter():
+    # No round column -> one implicit round -> filtering is meaningless, not empty. Returning an empty
+    # view here would blank the plots of every pre-re-acquisition session.
+    a = {"ids": np.arange(3), "spectra": np.zeros((3, 4)), "wn": np.zeros(4)}
+    assert rf.round_mask(a, "r1").all()
+    assert rf.filter_art(a, "r1") is a
+
+
+def test_filtering_does_not_mutate_the_source_art():
+    # The live art is shared by identity with the Explore window; a filtered VIEW must not touch it.
+    a = _art()
+    before_ids = list(a["ids"])
+    out = rf.filter_art(a, "r1")
+    assert list(a["ids"]) == before_ids
+    assert len(out["ids"]) == 2 and a is not out
+
+
+def test_describe_names_the_combined_count_so_it_is_not_mistaken_for_one_visit():
+    a = _art()
+    sess = [{"session_id": "r2", "acq_date": "2026-01-11"}]
+    assert rf.describe(a, rf.ALL_ROUNDS) == "All rounds (2)"
+    assert rf.describe(a, "r2", sess) == "Round r2 (2026-01-11)"
+    assert rf.describe(a, "r2") == "Round r2"                 # no session list -> no invented date
+
+
+# --- the Results choke-point: ONE filter, every tab inherits it ---
+
+def test_apply_round_view_filters_the_art_every_results_tab_reads():
+    # results_window builds ONE ctx.get_data() from ONE art, and Ask / Clustering / Heatmap / Group
+    # Stats all read through it. Filtering there gives every Results feature the round selector with no
+    # per-tab wiring -- and makes it impossible for one tab to disagree with another about which cells
+    # it is showing.
+    from raman.analysis.round_filter import apply_round_view
+    a = _art(n_r1=2, n_r2=3)
+    assert apply_round_view(a, rf.ALL_ROUNDS) is a          # default: combined, zero cost
+    v = apply_round_view(a, "r2")
+    assert list(v["ids"]) == [3, 4, 5]
+    assert v["spectra"].shape == (3, 4)
+
+
+def test_round_choices_offers_all_plus_each_round_with_all_first():
+    # The combo's entries. "All rounds" must be FIRST so it is the default landing state, and each
+    # round is labelled with its date so a reader knows which visit they are looking at.
+    from raman.analysis.round_filter import round_choices
+    a = _art()
+    sess = [{"session_id": "r1", "acq_date": "2026-01-01"},
+            {"session_id": "r2", "acq_date": "2026-01-11"}]
+    ch = round_choices(a, sess)
+    assert ch[0] == ("All rounds (2)", rf.ALL_ROUNDS)       # combined, first = the default
+    assert ch[1] == ("Round r1 (2026-01-01)", "r1")
+    assert ch[2] == ("Round r2 (2026-01-11)", "r2")
+
+
+def test_round_choices_is_empty_for_a_legacy_well_so_no_pointless_combo_appears():
+    # One implicit round -> nothing to choose. Offering a combo with a single entry would imply a
+    # choice that does not exist.
+    from raman.analysis.round_filter import round_choices
+    assert round_choices({"ids": np.arange(3)}, []) == []
+    single = {"ids": np.arange(2), "round_id": np.array(["r1", "r1"], dtype=object)}
+    assert round_choices(single, []) == []
+
+
+def test_view_banner_states_what_is_on_screen():
+    # Herb: each input-taker gets "a small message ... that notes the data is in aggregate of session
+    # 1-3 for example or just Session N". A figure or a stats result read off the wrong subset is a
+    # silent error, so the window must SAY which cells it is showing.
+    from raman.analysis.round_filter import view_banner
+    a = _art()
+    sess = [{"session_id": "r1", "acq_date": "2026-01-01"},
+            {"session_id": "r2", "acq_date": "2026-01-11"}]
+    assert view_banner(a, rf.ALL_ROUNDS, sess) == "Showing: all rounds combined (r1, r2)"
+    assert view_banner(a, "r2", sess) == "Showing: Round r2 (2026-01-11) only"
+
+
+def test_view_banner_is_silent_on_a_single_round_well():
+    # Nothing to disambiguate -> no banner. A message on every legacy session would be noise.
+    from raman.analysis.round_filter import view_banner
+    assert view_banner({"ids": np.arange(3)}, rf.ALL_ROUNDS, []) == ""
+    single = {"ids": np.arange(2), "round_id": np.array(["r1", "r1"], dtype=object)}
+    assert view_banner(single, rf.ALL_ROUNDS, []) == ""

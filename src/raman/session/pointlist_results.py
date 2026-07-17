@@ -60,6 +60,19 @@ class MergedResult:
     point_spectra: dict = field(default_factory=dict)  # (kind,cell_id) -> {sub: spec}
     n_duplicates: int = 0
     n_blanks: int = 0
+    round_id: "str | None" = None                     # the round this merge was stamped with (newest)
+    cell_round: dict = field(default_factory=dict)     # {cell_id: round_id} per-cell provenance
+
+    def with_round(self, rid):
+        """Return a copy stamped with acquisition round ``rid``: set the scalar ``round_id`` and
+        assign ``rid`` to every cell that does not already carry a round (i.e. the cells measured in
+        THIS round). A unioned result keeps each earlier cell's own round, so cross-round provenance
+        survives across commits (Task 3.3 relies on this)."""
+        import dataclasses as _dc
+        cr = dict(self.cell_round)
+        for c in self.cell_ids:
+            cr.setdefault(int(c), rid)
+        return _dc.replace(self, round_id=rid, cell_round=cr)
 
 
 def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
@@ -88,6 +101,14 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
     acc: dict = {}
     groups: dict = {}
     n_dup = 0
+    # Per-cell round provenance carried from a prior (committed) round via `seed`. Cross-round
+    # collision detection (crit-2) hangs off this: any cell already claimed by the seed's round(s)
+    # that a NEW band re-reads is a re-measurement of a frozen cell → refuse, rather than silently
+    # pooling two rounds' spectra into one mean. Blanks/backgrounds are NOT cells and legitimately
+    # recur every round, so the check is cell-only. A seed with no `round_id` (legacy / same-round
+    # incremental accumulation) carries no rounds → today's first-wins behavior is unchanged.
+    seen_round: dict = {}
+    carried_cell_round: dict = {}
     if seed is not None:
         _swn = np.asarray(seed.wavenumbers, dtype=float)
         wn_ref = _swn if _swn.size else None
@@ -95,6 +116,10 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
             acc[_k] = {int(_s): np.asarray(_v, dtype=float)
                        for _s, _v in _subs.items()}
         groups.update(seed.groups or {})
+        carried_cell_round = {int(c): r for c, r in (seed.cell_round or {}).items()}
+        seen_round = dict(carried_cell_round)
+        if not seen_round and seed.round_id is not None:      # scalar-only seed (defensive)
+            seen_round = {int(c): seed.round_id for c in seed.cell_ids}
     for path in paths:
         names_spec, wn = reader(path)
         wn = np.asarray(wn, dtype=float)
@@ -105,6 +130,10 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
                 f"wavenumber axis mismatch in {path!r}: bands must share one axis")
         for name, spec in names_spec.items():
             p = parse_point_name(name)
+            if p.kind == "cell" and int(p.cell_id) in seen_round:
+                raise ValueError(
+                    f"cell {p.cell_id} measured in more than one round "
+                    f"({seen_round[int(p.cell_id)]} and this round)")
             key = (p.kind, p.cell_id)
             sub = acc.setdefault(key, {})
             if p.sub_point in sub:
@@ -129,6 +158,9 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
                                       else np.zeros(0)),
         cell_ids=cell_ids, groups=groups, point_spectra=acc,
         n_duplicates=n_dup, n_blanks=n_blanks,
+        # scalar round_id stays None until the caller stamps THIS round via .with_round; the seed's
+        # per-cell provenance is carried forward so a unioned result keeps each cell's own round.
+        cell_round=carried_cell_round,
     )
 
 
@@ -284,6 +316,13 @@ def write_merged_npz(res: MergedResult, path) -> None:
     if res.groups:
         kw["group_cell_ids"] = np.asarray([int(c) for c in res.groups], dtype=int)
         kw["group_labels"] = np.asarray([str(res.groups[c]) for c in res.groups])
+    # Cross-session round provenance (crit-2). Stored only when present so old readers/writers stay
+    # backward-compatible; the scalar round_id is the newest round, cell_round is per-cell.
+    if res.round_id is not None:
+        kw["round_id"] = np.asarray(str(res.round_id))
+    if res.cell_round:
+        kw["round_cell_ids"] = np.asarray([int(c) for c in res.cell_round], dtype=int)
+        kw["round_labels"] = np.asarray([str(res.cell_round[c]) for c in res.cell_round])
     if prows:
         kw["point_cell_ids"] = np.asarray(pc, dtype=int)
         kw["point_sub"] = np.asarray(psub, dtype=int)
@@ -337,8 +376,13 @@ def read_merged_npz(path) -> MergedResult:
             point_spectra.setdefault((kind, int(cid)), {})[int(sub)] = \
                 np.asarray(row, dtype=float)
     n_blanks = sum(1 for k in point_spectra if k[0] == "blank")
+    round_id = str(d["round_id"]) if "round_id" in d else None
+    cell_round = {}
+    if "round_cell_ids" in d and "round_labels" in d:
+        cell_round = {int(c): str(l) for c, l in zip(d["round_cell_ids"], d["round_labels"])}
     return MergedResult(
         spectra=np.asarray(d["spectra"], dtype=float),
         wavenumbers=np.asarray(d["wavenumbers"], dtype=float),
         cell_ids=np.asarray(d["cell_ids"], dtype=int),
-        groups=groups, point_spectra=point_spectra, n_blanks=n_blanks)
+        groups=groups, point_spectra=point_spectra, n_blanks=n_blanks,
+        round_id=round_id, cell_round=cell_round)

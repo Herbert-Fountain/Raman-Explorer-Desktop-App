@@ -23,6 +23,8 @@ the SAME dict backing ``main()``'s ``ExploreDataSource`` bridge, so that wiring 
 """
 from __future__ import annotations
 
+from raman.analysis import round_filter as _rf
+
 from typing import TYPE_CHECKING, Any, Callable
 
 from raman.core.app_logging import get_logger as _get_logger
@@ -1416,6 +1418,18 @@ class ExploreWindow:
         self._gate["line"].setData(vx, vy)
         ev.accept()
 
+    def _refresh_round_view_banner(self, art, state):
+        """Say which acquisition round(s) this window is showing. Silent when there is nothing to
+        disambiguate (a legacy well / one round) — a banner on every pre-re-acquisition session would
+        be noise. Tolerant of being called before the widget exists (early build)."""
+        lbl = getattr(self, "_lbl_round_view", None)
+        if lbl is None:
+            return
+        _txt = _rf.view_banner(art, (state or {}).get("round_view"),
+                               (state or {}).get("acquisition_sessions"))
+        lbl.setText(_txt)
+        lbl.setVisible(bool(_txt))
+
     def _build_from_band_results(self, sync=False):
         """Build `art` from the loaded banded multi-point results — the ACTIVE
         analysis source once band results are loaded. Mirrors _build but sources
@@ -1469,6 +1483,9 @@ class ExploreWindow:
         _umpp = st.get("um_per_px")
         _mcells = st.get("mosaic_cells") or []
         _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
+        # Cross-session re-acquisition (Task 1.8): snapshot the acquisition-session list on the MAIN
+        # thread; the worker derives the per-cell round map + committed flag from it and the band data.
+        _acq_sessions = st.get("acquisition_sessions") or []
         self._ex_show_busy("Processing Raman spectra…")
 
         def _apply(payload):
@@ -1499,11 +1516,20 @@ class ExploreWindow:
                                        float(payload["H"])))
             self._bf_plot.getViewBox().setRange(
                 xRange=(0, payload["W"]), yRange=(0, payload["H"]), padding=0.02)
+            # ONE round selector, in Targeting Setup, decides which acquisition round's data is FED to
+            # Explore and Results. Applied HERE, where the art is built, rather than at the bridge:
+            # Explore's own plots read self._art directly while Results/Ask/Clustering pull through
+            # get_art(), so filtering at the bridge would let the two disagree about which round is on
+            # screen. One source of truth. Unset (the default) = every round combined, and returns the
+            # same object, so a legacy well pays nothing.
+            out = _rf.apply_round_view(out, st.get("round_view"))
+            self._refresh_round_view_banner(out, st)
             self._art["ids"] = out["ids"]; self._art["spectra"] = out["spectra"]
             self._art["wn"] = out["wn"]; self._art["xs"] = out["xs"]; self._art["ys"] = out["ys"]
             self._art["area"] = out["area"]; self._art["area_label"] = out["area_label"]
             self._art["point_spectra"] = out["point_spectra"]   # per-point retained
             self._art["gate_group"] = out["gate_group"]
+            self._art["round_id"] = out["round_id"]              # per-cell acquisition round (crit-1)
             self._art["built_from"] = _token
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.
@@ -1581,10 +1607,23 @@ class ExploreWindow:
                 # viewer/statistic — even if it was already acquired.
                 _excl_ids = {int(_c["id"]) for _c in _mcells
                              if _c.get("excluded") and _c.get("id") is not None}
+                # Per-cell acquisition-round map (crit-1). The band_results' OWN cell_round is the
+                # source of truth — it travels with the merged spectra and is stamped at merge/commit
+                # (pointlist_results.with_round). Fall back to deriving it from the acquisition-session
+                # list when a re-stamp hasn't happened. `committed` marks a real re-acquisition well
+                # (a genuine session list), which turns an orphaned (unmatched) cell into a hard error.
+                from raman.core.acquisition_session import (
+                    round_of_cell as _round_of_cell, sessions_from_jsonable as _sfj)
+                _roc = dict(getattr(res, "cell_round", None) or {})
+                if not _roc and _acq_sessions:
+                    _sess = (_sfj(_acq_sessions) if isinstance(_acq_sessions[0], dict)
+                             else _acq_sessions)          # accept jsonable dicts OR objects
+                    _roc = _round_of_cell(_sess)
                 out = _ai.build_art_from_merged(
                     res.cell_ids, res.wavenumbers, res.spectra,
                     res.point_spectra, res.groups, labels, _umpp, _pre,
-                    background=_bg, excluded_ids=_excl_ids)
+                    background=_bg, excluded_ids=_excl_ids,
+                    round_of_cell=_roc, committed=bool(_acq_sessions))
                 H, W = int(bf.shape[0]), int(bf.shape[1])
                 ds = max(1, int(_np.ceil(max(H, W) / 5000.0)))
                 ov = _np.ascontiguousarray(bf[::ds, ::ds]) if ds > 1 else bf
@@ -1836,6 +1875,15 @@ class ExploreWindow:
         right_l.addWidget(hdr)
         btn_build = QPushButton("Refresh from current scan")
         right_l.addWidget(btn_build)
+        # Which acquisition round(s) this window is fed (set by the ONE selector in Targeting Setup).
+        # Shown because a plot read off the wrong subset is a SILENT error: it looks normal, it just
+        # answers a different question. Hidden when there is nothing to disambiguate.
+        lbl_round_view = QLabel("")
+        self._lbl_round_view = lbl_round_view
+        lbl_round_view.setWordWrap(True)
+        lbl_round_view.setStyleSheet("color: #2a6099; font-weight: bold;")
+        lbl_round_view.setVisible(False)
+        right_l.addWidget(lbl_round_view)
         lbl_status = QLabel("Load a session + Raman scan in Targeting Setup, "
                             "then click Build.")
         self._lbl_status = lbl_status   # Phase-B batch promotion
@@ -2098,7 +2146,7 @@ class ExploreWindow:
 
         # ---- data + interactions -------------------------------------------
         # The live analysis state (roadmap E17 Phase 4): a RamanDataset that behaves like the legacy
-        # `art` dict for every art[...] / .get / truthiness access, but routes the 12 keys onto typed
+        # `art` dict for every art[...] / .get / truthiness access, but routes the 13 keys onto typed
         # fields. Created ONCE and published by identity (get_art + the Results ctx capture this same
         # object), so it is never reassigned. Its fresh state reads exactly like the old 9-key
         # skeleton for consumers (skeleton keys None; area_label/fl/fl_cid default via .get).
@@ -2244,6 +2292,11 @@ class ExploreWindow:
         # Acquisition FL-gate label per cell {cell_id: label} (or None) — the group
         # variable for the Group Stats tab (live/dead).
         _explore_ops["get_gate_group"] = lambda: art.get("gate_group")
+        # The loaded per-round AcquisitionSession list (jsonable dicts), so the Ask / storage-QC
+        # analysis (Task 4.1) can reach each round's acq_date for storage_days. Reads live state;
+        # absent → [] (never None).
+        _explore_ops["get_acquisition_sessions"] = lambda: (
+            (self._targeting_bridge.state or {}).get("acquisition_sessions") or [])
 
         _explore_ops["set_selection"] = self._set_external_selection
 

@@ -102,6 +102,54 @@ def test_merge_preserves_group_label():
     assert res.groups[3] == "HighFL"
 
 
+# ---- Task 1.4: refuse a cross-round cell re-claim; carry round_id (crit-2) ----
+
+def test_merge_refuses_a_cross_round_cell_reclaim():
+    wn = np.array([1.0, 2.0])
+    r1 = plr.merge_band_results(
+        ["A"], reader=_fake_reader_factory({"A": ({"c5_p0": np.array([1., 1.])}, wn)})
+    ).with_round("r1")                                          # round r1, cell 5
+    with pytest.raises(ValueError, match="more than one round"):
+        plr.merge_band_results(                                # r2 re-claims cell 5
+            ["B"], reader=_fake_reader_factory({"B": ({"c5_p0": np.array([2., 2.])}, wn)}),
+            seed=r1)
+
+
+def test_merge_negative_control_within_round_duplicate_does_not_raise():
+    wn = np.array([1.0, 2.0])
+    # SAME round (one call, two focal-band files), (cell 5, p0) appears twice → first-wins, NOT a raise.
+    reader = _fake_reader_factory({
+        "bandA": ({"c5_p0": np.array([1., 1.])}, wn),
+        "bandB": ({"c5_p0": np.array([9., 9.])}, wn)})
+    merged = plr.merge_band_results(["bandA", "bandB"], reader=reader)   # no seed
+    assert 5 in set(merged.cell_ids.tolist())
+    assert merged.n_duplicates == 1                             # first-wins dedup preserved
+    np.testing.assert_allclose(merged.spectra[0], [1., 1.])
+
+
+def test_merge_keeps_distinct_cells_across_rounds():
+    wn = np.array([1.0, 2.0])
+    r1 = plr.merge_band_results(
+        ["A"], reader=_fake_reader_factory({"A": ({"c5_p0": np.array([1., 1.])}, wn)})
+    ).with_round("r1")
+    merged = plr.merge_band_results(
+        ["B"], reader=_fake_reader_factory({"B": ({"c6_p0": np.array([2., 2.])}, wn)}),
+        seed=r1)                                                # r2 measures a DISTINCT cell 6
+    assert set(merged.cell_ids.tolist()) == {5, 6}
+
+
+def test_merged_npz_round_trips_round_id(tmp_path):
+    wn = np.array([1.0, 2.0])
+    r1 = plr.merge_band_results(
+        ["A"], reader=_fake_reader_factory({"A": ({"c5_p0": np.array([1., 1.])}, wn)})
+    ).with_round("r1")
+    p = tmp_path / "m.npz"
+    plr.write_merged_npz(r1, str(p))
+    back = plr.read_merged_npz(str(p))
+    assert back.round_id == "r1"
+    assert back.cell_round == {5: "r1"}                         # per-cell provenance survives
+
+
 def _fixture_path():
     return os.path.join(os.path.dirname(__file__), "testdata",
                         "pointlist_sample.csv")

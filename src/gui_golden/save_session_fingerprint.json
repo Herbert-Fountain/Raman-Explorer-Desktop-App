@@ -1,5 +1,6 @@
 {
   "artifacts": {
+    "acquisition_sessions": [],
     "band_results": {
       "__dataclass__": "MergedResult",
       "cell_ids": {
@@ -9,6 +10,7 @@
           2051
         ]
       },
+      "cell_round": {},
       "groups": {},
       "n_blanks": 0,
       "n_duplicates": 0,
@@ -16,6 +18,7 @@
         "n": 2051,
         "sha256": "5e564586385a0b78fe1766f7351f6622"
       },
+      "round_id": null,
       "spectra": {
         "dtype": "float64",
         "sha256": "934823bddc749d05a700e23ccc90ee55",
@@ -43,7 +46,9 @@
       "sha256": "e09176ddf090f49235a48bd98a8327d4"
     },
     "blank_seq": 40,
+    "calibration_records": [],
     "exclusions_log_path": "<present>",
+    "expected_revision": null,
     "fl_path": "<present>",
     "fl_stored": "fluorescence.tif",
     "gates": {
@@ -388,6 +393,7 @@
       ]
     ],
     "results_emb_path": "<present>",
+    "round_backgrounds": {},
     "scale_bar": {
       "angle": 0.0,
       "font_size": 12,
@@ -406,13 +412,16 @@
     "zip_path": "<present>"
   },
   "data_keys": [
+    "acquisition_sessions",
     "band_results",
     "bf_path",
     "bf_stored",
     "blank_ids",
     "blank_px",
     "blank_seq",
+    "calibration_records",
     "exclusions_log_path",
+    "expected_revision",
     "fl_path",
     "fl_stored",
     "gates",
@@ -429,6 +438,7 @@
     "results_csv",
     "results_emb_path",
     "results_snapshot",
+    "round_backgrounds",
     "scale_bar",
     "scan_path",
     "stitch_plan",
@@ -609,6 +619,7 @@
     "output_csv": "output/point_list.csv",
     "pixel_size_um": 0.363,
     "points_per_cell": 5,
+    "revision": 0,
     "roi_source": "polygon",
     "scan": null,
     "schema_version": 3

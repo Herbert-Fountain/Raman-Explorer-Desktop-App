@@ -34,6 +34,7 @@ from raman.imaging import fl_channels as _flc
 from raman.imaging.registration import apply_similarity as _apply_similarity
 from raman.targeting.targeting import (
     TargetPoint,
+    seeded_shuffle as _seeded_shuffle,
     _interleave_cells_and_blanks as _interleave,
 )
 from raman.targeting.pointlist_export import assign_focal_tiles as _assign_focal_tiles
@@ -118,7 +119,7 @@ def _tile_files(cell_tgts, blanks, suffix, tile_um):
 def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
                        blanks=None, fac=1.0, combine=True,
                        label_to_name: Optional[Callable[[str], str]] = None,
-                       sampler: Optional[Callable] = None):
+                       sampler: Optional[Callable] = None, order_seed=None):
     """Plan the WITec targets for `cells` under `gates`, in the canonical order.
 
     Parameters
@@ -137,6 +138,20 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
         file per target group.
     label_to_name : maps a ``'{cid}:{group}'`` gate label to a display name for
         the file prefix/suffix (defaults to identity).
+    order_seed : int or None — randomise the within-visit target ORDER (spec stat-6).
+        Cells arrive in segmentation-label order, which correlates with size and
+        position, so an INTERRUPTED round would measure a subset biased by exactly
+        the cell properties under study. A seeded shuffle makes the measured/
+        un-measured split random with respect to them, and reproducibly so, which a
+        resumed export needs. ``None`` (default) keeps the input order — exactly the
+        prior behavior.
+
+        LIMIT (deliberate): with ``tile_um > 0`` this randomises the order WITHIN each
+        focal tile only. Tile membership and traversal order are derived from position
+        so one focus serves a whole tile, and this shuffle cannot repack them. An
+        interrupted TILED round is therefore still spatially clustered. Randomising the
+        tile traversal order too would fix that and keep one-focus-per-tile, at the cost
+        of stage travel — a workflow trade-off for Herb, not one to make here.
 
     Returns a :class:`TargetPlan`.
     """
@@ -153,6 +168,8 @@ def plan_gated_targets(cells, hull, gates, transform, *, npts=1, tile_um=0.0,
     kept = [c for c in cells if not c.get("excluded")]
     n_excluded_manual = n_input - len(kept)
     n_matched = len(kept)
+    if order_seed is not None:                       # stat-6: randomise the within-visit order
+        kept = _seeded_shuffle(kept, order_seed)
 
     # 2. hull clip
     n_dropped_outside_hull = 0
@@ -228,15 +245,92 @@ def export_needs_confirm(summary) -> bool:
     return summary.n_dropped_outside_hull > 0
 
 
-def export_block_reason(summary, *, calibrated: bool, rms_ok: bool):
+def reconcile_action(draft_meta):
+    """Decide how to reconcile an INTERRUPTED draft round on reopen (P2-1).
+
+    A draft that exported targeting coordinates but was never committed (the app closed mid-round) must
+    reconcile on reopen: the operator chooses Recover (resume) or Discard-but-keep-excluded. The
+    load-bearing invariant is ``measured == has point spectra`` — a cell that was merely TARGETED
+    (its coordinates exported) but whose Raman was never collected must NOT be persisted as measured,
+    or it would be frozen out of every future round for no data.
+
+    ``draft_meta``: ``{"exported": bool, "committed": bool, "measured_ids": [...], "targeted_ids":
+    [...]}``. Returns ``{"action": "reconcile"|"none", "measured": set, "targeted_not_measured":
+    set}``. ``action`` is ``"reconcile"`` only for an uncommitted draft that actually exported."""
+    m = draft_meta or {}
+    measured = {int(c) for c in (m.get("measured_ids") or [])}
+    targeted = {int(c) for c in (m.get("targeted_ids") or [])}
+    if m.get("committed") or not m.get("exported"):
+        return {"action": "none", "measured": measured, "targeted_not_measured": set()}
+    return {"action": "reconcile", "measured": measured,
+            "targeted_not_measured": targeted - measured}
+
+
+def reopen_export_block_reason(state):
+    """Session-guard block reason for a REOPENED committed well (P1-1), or None.
+
+    A well with committed acquisition rounds (``state["acquisition_sessions"]`` non-empty) has its day-0
+    calibration INVALIDATED on reopen — a re-mounted slide's pixel→stage map is unknown until the
+    operator re-registers, so the safe-state-default sets ``um_per_px`` to None. Export must stay blocked
+    until a fresh landmark fit re-establishes the scale, and with a message that says WHY (start a new
+    round) rather than the generic "place landmarks". Returns None for a legacy / first-round well (no
+    committed sessions) — that path follows the ordinary calibrated/RMS gate."""
+    sessions = state.get("acquisition_sessions") or []
+    if not sessions:
+        return None
+    if state.get("um_per_px") is not None:      # a fresh re-registration already re-established the scale
+        return None
+    dates = [s.get("acq_date") if isinstance(s, dict) else getattr(s, "acq_date", None)
+             for s in sessions]
+    latest = next((d for d in reversed(dates) if d), "a prior date")
+    return (f"Calibration from {latest} — this well has {len(sessions)} committed acquisition "
+            f"round(s); its calibration was invalidated on reopen. Re-register the re-mounted slide "
+            f"(a fresh landmark fit) to start a new round before exporting.")
+
+
+def apply_reopen_safe_state(state):
+    """Apply the safe-state-default a COMMITTED well enters on reopen (P1-1), IN PLACE on ``state``.
+
+    If the well has committed acquisition rounds (``state["acquisition_sessions"]`` non-empty), the
+    day-0 calibration is INVALIDATED — the routed ``um_per_px`` is SET to None (never popped) and the
+    landmarks are reduced to pixels-only (stage µm + Z cleared, frozen BF pixel kept) — so the well
+    opens in a draft state whose export stays blocked until a fresh re-registration. A legacy /
+    first-round well (no sessions) is left untouched. Returns True iff the safe state was applied."""
+    if not state.get("acquisition_sessions"):
+        return False
+    state["um_per_px"] = None                       # routed AppState key: SET None, never pop
+    state["landmarks"] = _lmk.landmarks_pixels_only(state.get("landmarks") or [])
+    return True
+
+
+def export_block_reason(summary, *, calibrated: bool, rms_ok: bool,
+                        loo_ok: bool = True, loo_max_um=None):
     """Why the export must be BLOCKED (a string), or None if it may proceed.
-    Ordered by precedence: no calibration -> bad fit -> nothing to export."""
+    Ordered by precedence: no calibration -> bad fit -> bad HELD-OUT fit -> nothing to export.
+
+    ``loo_ok`` is the leave-one-out (PRESS) gate (spec P1-2): the worst residual when each landmark is
+    predicted by a fit that did NOT see it. It is the honest accuracy estimate, and it is checked
+    against the SAME operator threshold as the in-sample RMS (``landmark_max_rms_residual_um``) — no new
+    domain value is invented, the existing accuracy requirement is simply applied to an estimator that
+    does not flatter itself. Least squares has a breakdown point of zero, so at the 4-6 landmarks of a
+    re-registration one bad click bends the fit toward itself: its own residual shrinks and the error
+    smears across the others, and the in-sample RMS then reports the fit's agreement with data it has
+    already absorbed. Measured on the Phase-2 fixture: in-sample RMS 3.814 um PASSES <=5 while the
+    held-out residual for the mis-clicked landmark is 10.0 um.
+
+    Defaults to ``True`` = "not assessed", so a caller that cannot compute it (or predates it) is
+    unaffected rather than blocked."""
     if not calibrated:
         return ("Place ≥3 complete landmarks (pixel + stage) to calibrate "
                 "before exporting.")
     if not rms_ok:
         return ("Fit RMS exceeds the threshold — recheck the landmark or stage "
                 "coordinate with the largest residual before exporting.")
+    if not loo_ok:
+        _w = f"{float(loo_max_um):.1f} µm" if loo_max_um is not None else "over the threshold"
+        return (f"Landmark accuracy fails the leave-one-out check ({_w} for the worst held-out "
+                f"landmark). The in-sample fit RMS looks fine because the bad landmark pulls the fit "
+                f"toward itself — recheck that landmark's stage coordinate before exporting.")
     if not summary.n_cells_exported:
         if summary.n_matched and summary.n_dropped_outside_hull == summary.n_matched:
             return ("No cells fall inside the landmark convex hull — add "

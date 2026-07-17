@@ -178,3 +178,23 @@ def landmark_xyz_arrays(landmarks):
                   dtype=float).reshape(-1, 2)
     z = np.array([float(l["z"]) for l in zc], dtype=float).reshape(-1)
     return xy, z
+
+
+def landmarks_pixels_only(landmarks):
+    """Return the landmarks with stage µm + focus Z reset to None, PIXEL kept — the safe-state-default a
+    committed well enters on reopen (P1-1). The BF pixel positions are frozen with the cell masks and
+    still valid; the stage coords + Z belong to the prior mount and must be re-measured after re-mount.
+    Non-mutating (returns fresh dicts)."""
+    return [{**lm, "stage": None, "z": None} for lm in (landmarks or [])]
+
+
+def landmark_pixel_z_arrays(landmarks):
+    """``(xy_pixel (N,2), z (N,))`` float arrays over the Z-complete landmarks, in order — the BF-PIXEL
+    frame sibling of :func:`landmark_xyz_arrays`. Feed to ``height_map.HeightMap.fit_pixel_frame`` so
+    the focus surface is anchored to the frozen pixel frame (and can be re-mapped through a re-visit's
+    transform), not to re-mount-invalidated stage coordinates. Z-complete landmarks have pixel set."""
+    zc = z_complete_landmarks(landmarks)
+    px = np.array([[float(l["pixel"][0]), float(l["pixel"][1])] for l in zc],
+                  dtype=float).reshape(-1, 2)
+    z = np.array([float(l["z"]) for l in zc], dtype=float).reshape(-1)
+    return px, z

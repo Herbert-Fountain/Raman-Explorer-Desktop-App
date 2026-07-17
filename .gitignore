@@ -16,6 +16,8 @@ Single Cell Area Scan */
 !/data/targeting/fixtures/
 reports/
 output/
+# the GUI harness's documented --out dir (docs/GUI_HARNESS.md writes contact sheets here)
+out/
 
 # --- Logs & run reports (generated) ---
 *.log

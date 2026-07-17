@@ -17,7 +17,11 @@ import pytest
 
 from qtpy.QtWidgets import QApplication, QWidget
 
+from qtpy.QtWidgets import QMessageBox as _QMB
 from raman.targeting import targeting_window
+
+_YES = _QMB.StandardButton.Yes
+_NO = _QMB.StandardButton.No
 
 
 @pytest.fixture(scope="module")
@@ -1222,10 +1226,123 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     bundle = {"manifest": {"m": 1}, "names": ["n"], "path": "p", "warnings": [], "skipped": []}
     targeting_window.TargetingWindow._apply_session(ns, bundle)
     order = [c[0] for c in ns.mock_calls if c[0].startswith("_restore_")]
-    assert order == ["_restore_bf", "_restore_landmarks", "_restore_params", "_restore_labels",
+    assert order == ["_restore_bf", "_restore_landmarks", "_restore_acquisition_sessions",
+                     "_restore_params", "_restore_labels",
                      "_restore_point_list", "_restore_scan", "_restore_stitch", "_restore_cells",
                      "_restore_gates_and_overlays", "_restore_fl", "_restore_display"], "documented restore order"
     _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore
+
+
+def test_restore_acquisition_sessions_applies_safe_state_default_on_a_committed_well(_app):
+    # Reopening a COMMITTED well restores its session list AND enters the safe-state-default:
+    # invalidate the day-0 calibration (um_per_px None) + reduce landmarks to pixels-only, so export
+    # stays blocked until the re-mounted slide is re-registered.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"um_per_px": 0.5,
+                 "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    bundle = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    targeting_window.TargetingWindow._restore_acquisition_sessions(ns, bundle, {}, set(), "p.zip")
+    assert ns._state["acquisition_sessions"] == bundle["acquisition_sessions"]
+    assert ns._state["um_per_px"] is None                          # calibration invalidated
+    assert ns._state["landmarks"][0]["stage"] is None              # prior-mount stage cleared
+    assert ns._state["landmarks"][0]["pixel"] == [1, 2]            # frozen pixel kept
+
+
+def test_commit_draft_round_unions_stamps_and_saves(_app):
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    # The LIVE incremental union: prior cell 5 (round r1) + draft cell 6 (unstamped this round).
+    union = merge_band_results(
+        ["b.txt"], reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn))
+    union2 = merge_band_results(
+        ["b2.txt"], reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn), seed=union)
+    union2.cell_round[5] = "r1"                                # cell 5 already committed to r1
+    ns = MagicMock()
+    ns._state = {"band_results": union2, "draft_round": AcquisitionSession("r2", "2026-07-17", []),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-07-15",
+                                           "measured_cell_ids": [5]}],
+                 "calibration_records": [], "round_backgrounds": {}, "_loaded_revision": 1}
+    targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert set(int(c) for c in ns._state["band_results"].cell_ids) == {5, 6}   # UNION preserved
+    assert ns._state["acquisition_sessions"][-1]["measured_cell_ids"] == [6]   # draft stamped w/ new cell
+    assert ns._state["draft_round"] is None                                    # draft cleared
+    assert ns._state["_session_revision"] == 2 and ns._state["_expected_revision"] == 1
+    ns._save_session.assert_called_once()                                      # commit persists
+
+
+def test_discard_draft_round_reverts_to_prior_and_never_saves(_app):
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.session.pointlist_results import merge_band_results
+    from raman.core.acquisition_session import AcquisitionSession
+    wn = np.array([1.0, 2.0])
+    prior = merge_band_results(["b.txt"], reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn))
+    withdraft = merge_band_results(["b2.txt"], reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
+                                   seed=prior)
+    ns = MagicMock()
+    ns._state = {"band_results": withdraft, "_loaded_band_results": prior,
+                 "draft_round": AcquisitionSession("r2", "2026-07-17", [])}
+    targeting_window.TargetingWindow._discard_draft_round(ns)
+    assert ns._state["draft_round"] is None                                    # draft cleared
+    assert set(int(c) for c in ns._state["band_results"].cell_ids) == {5}      # reverted to prior only
+    ns._save_session.assert_not_called()                                       # Discard = never write
+
+
+def test_commit_draft_round_is_a_noop_without_a_draft(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock(); ns._state = {"draft_round": None}
+    targeting_window.TargetingWindow._commit_draft_round(ns)
+    ns._save_session.assert_not_called()
+
+
+def test_refresh_segment_lock_disables_segment_for_a_committed_well(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    btn = MagicMock(); ns._btn_segment_mosaic = btn
+    targeting_window.TargetingWindow._refresh_segment_lock(ns)
+    btn.setEnabled.assert_called_with(False)                     # committed → segment disabled
+
+
+def test_refresh_segment_lock_enables_segment_for_a_legacy_well(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}                                              # no acquisition_sessions (legacy)
+    btn = MagicMock(); ns._btn_segment_mosaic = btn
+    targeting_window.TargetingWindow._refresh_segment_lock(ns)
+    btn.setEnabled.assert_called_with(True)
+
+
+def test_on_segment_mosaic_is_hard_locked_for_a_committed_well(_app):
+    # A committed well's cell masks/IDs are frozen (Task 1.7): re-segmenting would renumber every cell
+    # and orphan ALL prior rounds' Raman. 'Segment cells' must REFUSE outright (not just confirm),
+    # before any segmentation work.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-07-15", "measured_cell_ids": [1]}]}
+    targeting_window.TargetingWindow._on_segment_mosaic(ns)
+    ns._log.assert_called()
+    assert "lock" in ns._log.call_args[0][0].lower()             # the hard-lock message
+    assert not ns._show_mosaic_cells.called                     # refused before segmentation
+
+
+def test_restore_acquisition_sessions_legacy_well_keeps_calibration(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"um_per_px": 0.5,
+                 "landmarks": [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0}]}
+    bundle = {}                                                     # no acquisition_sessions (legacy)
+    targeting_window.TargetingWindow._restore_acquisition_sessions(ns, bundle, {}, set(), "p.zip")
+    assert ns._state["acquisition_sessions"] == []
+    assert ns._state["um_per_px"] == 0.5                           # untouched
+    assert ns._state["landmarks"][0]["stage"] == [10, 20]          # untouched
 
 
 def test_restore_clears_stale_gif_store_when_new_session_has_no_gifs(_app):
@@ -2649,3 +2766,855 @@ def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monke
     with pytest.raises(RuntimeError):
         targeting_window.TargetingWindow._apply_session(ns, bundle)
     assert not _sio.commit_session_scratch.called, "a failed restore must not commit the session scratch"
+
+
+# --- Task 3.2/3.3: the acquisition-round controls (the UI that reaches the handlers) ---
+
+def _round_ns(state):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = state
+    ns._btn_new_round = MagicMock()
+    ns._btn_commit_round = MagicMock()
+    ns._btn_discard_round = MagicMock()
+    ns._lbl_round_status = MagicMock()
+    return ns
+
+
+def test_refresh_round_ui_with_no_rounds_offers_new_and_disables_commit_discard(_app):
+    # A fresh / legacy well: starting a round is available, but there is nothing to commit or discard.
+    # The status must SAY the Raman is tagged session0, so a single-visit well is not silently treated
+    # as a storage-time experiment.
+    ns = _round_ns({})
+    targeting_window.TargetingWindow._refresh_round_ui(ns)
+    ns._btn_new_round.setEnabled.assert_called_with(True)
+    ns._btn_commit_round.setEnabled.assert_called_with(False)
+    ns._btn_discard_round.setEnabled.assert_called_with(False)
+    _txt = ns._lbl_round_status.setText.call_args[0][0]
+    assert "session0" in _txt
+
+
+def test_refresh_round_ui_with_a_draft_enables_commit_and_discard_and_blocks_a_second_new(_app):
+    from raman.core.acquisition_session import AcquisitionSession
+    draft = AcquisitionSession("r2", "2026-01-11", [])
+    ns = _round_ns({"draft_round": draft,
+                    "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                              "measured_cell_ids": [1]}]})
+    targeting_window.TargetingWindow._refresh_round_ui(ns)
+    ns._btn_new_round.setEnabled.assert_called_with(False)      # one draft at a time
+    ns._btn_commit_round.setEnabled.assert_called_with(True)
+    ns._btn_discard_round.setEnabled.assert_called_with(True)
+    _txt = ns._lbl_round_status.setText.call_args[0][0]
+    assert "r2" in _txt and "2026-01-11" in _txt                # the draft is named, with its date
+
+
+def test_refresh_round_ui_with_committed_rounds_and_no_draft_reports_the_count(_app):
+    ns = _round_ns({"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1, 2]},
+        {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [3]}]})
+    targeting_window.TargetingWindow._refresh_round_ui(ns)
+    ns._btn_new_round.setEnabled.assert_called_with(True)       # a further round is allowed
+    ns._btn_commit_round.setEnabled.assert_called_with(False)
+    ns._btn_discard_round.setEnabled.assert_called_with(False)
+    _txt = ns._lbl_round_status.setText.call_args[0][0]
+    assert "2" in _txt                                          # 2 committed rounds reported
+
+
+def test_refresh_round_ui_is_a_noop_before_the_widgets_exist(_app):
+    # Mirrors _refresh_segment_lock: callable during early construction / from stubs without raising.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._btn_new_round = None
+    targeting_window.TargetingWindow._refresh_round_ui(ns)      # must not raise
+
+
+def test_new_acquisition_round_refreshes_the_round_ui(_app):
+    # Without this the Commit/Discard buttons stay disabled after starting a draft — the workflow
+    # would be unreachable even with the buttons present.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    with patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-01-11", True)):
+        targeting_window.TargetingWindow._on_new_acquisition_round(ns)
+    assert ns._state["draft_round"].session_id == "r1"
+    ns._refresh_round_ui.assert_called()
+
+
+def test_new_acquisition_round_cancelled_leaves_no_draft_and_still_refreshes_nothing(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    with patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("", False)):   # operator cancelled
+        targeting_window.TargetingWindow._on_new_acquisition_round(ns)
+    assert ns._state.get("draft_round") is None
+
+
+def test_commit_draft_round_refreshes_the_round_ui_AND_the_segment_lock(_app):
+    # Committing is the moment the well BECOMES committed, which is exactly when segmentation must
+    # hard-lock (its cell masks are now frozen for every prior round). Refreshing only the round UI
+    # would leave 'Segment cells' enabled on a well whose ids can no longer safely change.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    ns = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r1", "2026-01-01", []),
+                 "band_results": None, "_loaded_revision": 0}
+    _upd = {"band_results": MagicMock(cell_ids=[1, 2]), "acquisition_sessions": [{"session_id": "r1"}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 1, "expected_revision": 0}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert ns._state["draft_round"] is None
+    ns._refresh_round_ui.assert_called()
+    ns._refresh_segment_lock.assert_called()
+
+
+def test_discard_draft_round_refreshes_the_round_ui(_app):
+    from unittest.mock import MagicMock
+    from raman.core.acquisition_session import AcquisitionSession
+    ns = MagicMock()
+    _prior = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
+                 "band_results": MagicMock(), "_loaded_band_results": _prior}
+    targeting_window.TargetingWindow._discard_draft_round(ns)
+    assert ns._state["draft_round"] is None
+    assert ns._state["band_results"] is _prior          # reverted to the loaded prior
+    ns._refresh_round_ui.assert_called()
+
+
+# --- Task 3.4 step 2b: a DRAFT round seeds the target order through the REAL _plan_targets ---
+
+def test_plan_targets_seeds_the_order_from_the_draft_round(_app):
+    # stat-6 end-to-end: with a draft round open, the real _plan_targets seeds plan_gated_targets from
+    # the round id, so an INTERRUPTED round's measured subset is unbiased by cell size/position.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import round_target_seed
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [], "stitch": {}, "fl": {},
+                 "draft_round": types.SimpleNamespace(session_id="r2")}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    assert _pgt.call_args.kwargs["order_seed"] == round_target_seed("r2")
+
+
+def test_plan_targets_without_a_draft_round_keeps_the_input_order(_app):
+    # A legacy / single-visit well has no draft: order_seed must be None = exactly the prior behavior,
+    # so no existing export changes.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [], "stitch": {}, "fl": {}}     # no draft_round
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    assert _pgt.call_args.kwargs["order_seed"] is None
+
+
+def test_plan_targets_in_a_draft_round_drops_cells_measured_in_prior_rounds(_app):
+    # A cell measured in an earlier round must NEVER be re-targeted: re-hitting it records LASER DOSE,
+    # not storage time. The pre-existing measured_ids is a WITHIN-session mechanism (populated by
+    # loading a scan file), so on a well reopened weeks later it is empty and would let every prior
+    # cell be re-targeted. Without this the mistake only surfaces at COMMIT, where merge_band_results
+    # raises on the cross-round re-claim -- after the instrument time is already spent.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    _cells = [{"id": 1, "x": 1.0, "y": 1.0}, {"id": 2, "x": 2.0, "y": 2.0},
+              {"id": 3, "x": 3.0, "y": 3.0}]
+    ns._state = {"mosaic_cells": _cells, "stitch": {}, "fl": {},
+                 "draft_round": types.SimpleNamespace(session_id="r2"),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                           "measured_cell_ids": [1, 3]}]}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    _passed = _pgt.call_args[0][0]
+    assert [c["id"] for c in _passed] == [2]        # cells 1 and 3 were measured in r1 → not candidates
+
+
+def test_plan_targets_on_a_legacy_well_targets_every_cell(_app):
+    # No committed rounds → nothing to auto-exclude → byte-identical to the prior behavior.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    _cells = [{"id": 1, "x": 1.0, "y": 1.0}, {"id": 2, "x": 2.0, "y": 2.0}]
+    ns._state = {"mosaic_cells": _cells, "stitch": {}, "fl": {}}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    assert [c["id"] for c in _pgt.call_args[0][0]] == [1, 2]
+
+
+def test_show_mosaic_cells_paints_prior_round_cells_separately(_app):
+    # The measured union is this coverslip's completed work: a new round can never re-target it, so it
+    # must be visible as its OWN category — not mixed into the included (green) cells, which would
+    # imply they are still targetable, and not into the grey region-excluded artifacts either.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 1.0, "y": 1.0}, {"id": 2, "x": 2.0, "y": 2.0},
+                                  {"id": 3, "x": 3.0, "y": 3.0}],
+                 "stitch": {},
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                           "measured_cell_ids": [1, 3]}]}
+    targeting_window.TargetingWindow._show_mosaic_cells(ns)
+    _measured_xs = ns._mosaic_measured_dots_item.setData.call_args[0][0]
+    assert sorted(_measured_xs) == [1.0, 3.0]                 # cells 1 + 3 painted as prior-round
+    _included_xs = ns._mosaic_cells_item.setData.call_args[0][0]
+    assert list(_included_xs) == [2.0]                        # only cell 2 is still targetable
+
+
+def test_show_mosaic_cells_on_a_legacy_well_paints_no_prior_round_cells(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 1.0, "y": 1.0}], "stitch": {}}   # no rounds
+    targeting_window.TargetingWindow._show_mosaic_cells(ns)
+    assert list(ns._mosaic_measured_dots_item.setData.call_args[0][0]) == []
+    assert list(ns._mosaic_cells_item.setData.call_args[0][0]) == [1.0]           # unchanged
+
+
+def test_preview_plan_computes_the_loo_gate_from_the_real_landmarks(_app):
+    # End-to-end: the REAL preview path must compute a held-out residual and gate on it. This is the
+    # wiring that was missing -- gate_ok/loo_residuals_um had zero non-test callers, so a bad
+    # re-registration was never caught before an acquisition burned instrument time.
+    from unittest.mock import MagicMock, patch
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 50.0, "y": 50.0}], "stitch": {}, "fl": {},
+                 "blank_px": [], "bf_img": _np.zeros((100, 100)),
+                 "band_plan": None, "selected_band": None}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    ns._corner_count.return_value = 5
+    # 5 landmarks; index 2 carries a deliberate ~10 um stage mis-click (the Phase-2 fixture regime)
+    _px = [(10.0, 10.0), (90.0, 10.0), (50.0, 50.0), (10.0, 90.0), (90.0, 90.0)]
+    _stage = [(10.0, 10.0), (90.0, 10.0), (60.0, 50.0), (10.0, 90.0), (90.0, 90.0)]
+    ns._corner_pts.return_value = _px
+    ns._read_stage_pairs.return_value = _stage
+    out = targeting_window.TargetingWindow._preview_plan(ns)
+    assert out.get("loo_max_um") is not None, "the held-out residual must be computed, not skipped"
+    assert out["loo_max_um"] > 5.0                 # the mis-click is caught by the honest estimator
+    assert out["loo_ok"] is False                  # ...and it blocks
+
+
+# --- Task 3.5: the interrupted-round record's lifecycle (Commit/Discard/reopen) ---
+
+def test_session_path_is_remembered_on_read_so_the_sidecar_has_somewhere_to_live(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    with patch("raman.session.session_io.read_session", return_value={"x": 1}):
+        targeting_window.TargetingWindow._read_session(ns, "C:/wells/w1.zip")
+    assert ns._state["session_path"] == "C:/wells/w1.zip"
+
+
+def test_commit_clears_the_interrupted_round_record(_app, tmp_path):
+    # After a commit the round lives IN the session, so the pending-round record must go -- otherwise
+    # the next reopen would offer to recover a round that is already committed.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session import interrupted_round as ir
+    sess = str(tmp_path / "w.zip")
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[1])
+    ns = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
+                 "band_results": None, "_loaded_revision": 0, "session_path": sess}
+    _upd = {"band_results": MagicMock(cell_ids=[1]), "acquisition_sessions": [{"session_id": "r2"}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 1, "expected_revision": 0}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert ir.read_record(sess) is None
+
+
+def test_discard_clears_the_record_and_still_writes_no_session(_app, tmp_path):
+    # Discard's ONLY write is removing its own sidecar. The session file must be byte-identical -- that
+    # is exactly why the record is a sidecar and not a field inside the session.
+    from unittest.mock import MagicMock
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session import interrupted_round as ir
+    sessf = tmp_path / "w.zip"
+    sessf.write_bytes(b"original-session-bytes")
+    sess = str(sessf)
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[1])
+    ns = MagicMock()
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
+                 "band_results": MagicMock(), "_loaded_band_results": MagicMock(),
+                 "session_path": sess}
+    targeting_window.TargetingWindow._discard_draft_round(ns)
+    assert ir.read_record(sess) is None                     # the pending round is gone
+    assert sessf.read_bytes() == b"original-session-bytes"  # ...and the session was NOT rewritten
+    ns._save_session.assert_not_called()
+
+
+def test_reopen_offers_to_recover_an_interrupted_round(_app, tmp_path):
+    # THE scenario 3.5 exists for: coordinates exported, the app died before Commit. Previously
+    # IMPOSSIBLE to detect -- drafts were in-memory only, so a reopen found nothing. The sidecar makes
+    # it detectable, and Recover restores the round's identity + operator date rather than losing them.
+    from unittest.mock import MagicMock, patch
+    from raman.session import interrupted_round as ir
+    sess = str(tmp_path / "w.zip")
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[5, 6])
+    ns = MagicMock()
+    ns._state = {"session_path": sess}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES) as _q:
+        targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
+    assert _q.called, "the operator must be ASKED, not silently recovered or silently dropped"
+    _draft = ns._state.get("draft_round")
+    assert _draft is not None and _draft.session_id == "r2" and _draft.acq_date == "2026-01-11"
+    assert ir.read_record(sess) is not None                 # still pending until Commit/Discard
+
+
+def test_reopen_declining_recovery_clears_the_record_and_keeps_exclusions(_app, tmp_path):
+    # Discard-but-keep-excluded: the round is abandoned, but the cells it TARGETED are never recorded
+    # as measured (measured == has point spectra), so they stay eligible for a future round.
+    from unittest.mock import MagicMock, patch
+    from raman.session import interrupted_round as ir
+    sess = str(tmp_path / "w.zip")
+    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[5, 6])
+    ns = MagicMock()
+    ns._state = {"session_path": sess}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_NO):
+        targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
+    assert ns._state.get("draft_round") is None
+    assert ir.read_record(sess) is None                     # the pending round is cleared
+    assert "measured_ids" not in ns._state                  # targeted != measured; nothing burned
+
+
+def test_reopen_with_no_interrupted_round_asks_nothing(_app, tmp_path):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {"session_path": str(tmp_path / "w.zip")}
+    with patch("qtpy.QtWidgets.QMessageBox.question") as _q:
+        targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
+    assert not _q.called                                    # the ordinary case must be silent
+    assert ns._state.get("draft_round") is None
+
+
+# --- P2-2: the interleave warning, finally with a data source ---
+
+def test_commit_stamps_the_round_with_the_region_its_cells_covered(_app):
+    # The region is DERIVED at commit from the cells the round actually measured -- so is_disjoint has
+    # real data without the operator drawing anything (and without a drawn region being able to
+    # disagree with where the laser went).
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    draft = AcquisitionSession("r2", "2026-01-11", [])
+    ns = MagicMock()
+    _live = MagicMock(); _live.cell_ids = [1, 2, 3]      # the live union after this round's bands
+    ns._state = {"draft_round": draft, "band_results": _live, "_loaded_band_results": None,
+                 "_loaded_revision": 0,
+                 "mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 10.0, "y": 0.0},
+                                  {"id": 3, "x": 10.0, "y": 10.0}, {"id": 9, "x": 99.0, "y": 99.0}]}
+    _br = MagicMock(); _br.cell_ids = [1, 2, 3]          # this round measured 1,2,3 -- NOT 9
+    _upd = {"band_results": _br, "acquisition_sessions": [{"session_id": "r2"}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 1, "expected_revision": 0}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert draft.coverslip_region is not None
+    assert max(p[0] for p in draft.coverslip_region) <= 10.0      # cell 9 was not in this round
+
+
+def test_interleave_warning_fires_for_a_round_disjoint_from_every_prior_one(_app):
+    # A round measured in a patch that never overlaps a prior round confounds storage-time with
+    # POSITION: any difference found could be the location, not the storage.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": i, "x": float(x), "y": float(y)} for i, (x, y) in
+                                  enumerate([(100, 100), (110, 100), (110, 110)])],
+                 "acquisition_sessions": [
+                     {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [90, 91, 92],
+                      "coverslip_region": [[0, 0], [10, 0], [10, 10]]}]}
+    msg = targeting_window.TargetingWindow._interleave_warning(ns, [0, 1, 2])
+    assert msg is not None and ("disjoint" in msg.lower() or "position" in msg.lower())
+
+
+def test_no_interleave_warning_when_the_round_overlaps_a_prior_region(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": i, "x": float(x), "y": float(y)} for i, (x, y) in
+                                  enumerate([(1, 1), (9, 1), (5, 9)])],
+                 "acquisition_sessions": [
+                     {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [90],
+                      "coverslip_region": [[0, 0], [10, 0], [10, 10], [0, 10]]}]}
+    assert targeting_window.TargetingWindow._interleave_warning(ns, [0, 1, 2]) is None
+
+
+def test_no_interleave_warning_on_a_first_round(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}], "acquisition_sessions": []}
+    assert targeting_window.TargetingWindow._interleave_warning(ns, [1]) is None
+
+
+# =====================================================================================
+# HERB'S WORKFLOW, end to end: reopen an imaged slide -> re-calibrate -> measure the
+# cells the first round did NOT capture -> commit. Drives the REAL handlers.
+# =====================================================================================
+
+def test_WORKFLOW_reopen_recalibrate_and_acquire_only_uncaptured_cells(_app):
+    from unittest.mock import MagicMock, patch
+    import numpy as _np
+    from raman.targeting import targeting_export as _tex
+
+    _W = targeting_window.TargetingWindow
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    # A well already imaged: round r1 captured cells 1 and 2. Cells 3 and 4 were never measured.
+    # cells 1,2 captured by r1; 3,4,5 never measured (>=3 so the round bounds a real region)
+    cells = [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 5.0, "y": 0.0},
+             {"id": 3, "x": 40.0, "y": 40.0}, {"id": 4, "x": 60.0, "y": 40.0},
+             {"id": 5, "x": 50.0, "y": 60.0}]
+    ns._state = {
+        "mosaic_cells": cells, "stitch": {}, "fl": {}, "blank_px": [],
+        "bf_img": _np.zeros((100, 100)), "band_plan": None, "selected_band": None,
+        "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                  "measured_cell_ids": [1, 2]}],
+        "um_per_px": None,          # STEP 1: reopen invalidates the day-0 calibration (P1-1)
+    }
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    ns._corner_count.return_value = 4
+
+    # STEP 1 — reopening the imaged slide BLOCKS export until the stage is re-registered.
+    assert _tex.reopen_export_block_reason(ns._state) is not None
+
+    # STEP 2 — start a new round, giving the operator-confirmed date.
+    with patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-01-21", True)):
+        _W._on_new_acquisition_round(ns)
+    assert ns._state["draft_round"].session_id == "r2"
+    assert ns._state["draft_round"].acq_date == "2026-01-21"
+
+    # STEP 3 — re-measure DIFFERENT landmark points to re-calibrate the stage.
+    ns._corner_pts.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._read_stage_pairs.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    prev = _W._preview_plan(ns)
+    assert prev["calibrated"] is True
+    assert prev["loo_ok"] is True, "a clean re-registration must pass the leave-one-out gate"
+    ns._state["um_per_px"] = 1.0                      # the fresh fit re-establishes the scale
+    assert _tex.reopen_export_block_reason(ns._state) is None      # export is unblocked
+
+    # STEP 4 — the targets are ONLY the cells the first round did not capture.
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        _W._plan_targets(ns, transform=MagicMock())
+    assert [c["id"] for c in _pgt.call_args[0][0]] == [3, 4, 5], \
+        "cells 1 and 2 were measured in r1 and must never be re-targeted"
+    assert _pgt.call_args.kwargs["order_seed"] is not None, "the within-round order is randomised"
+
+    # STEP 5 — commit: the new round is unioned in, never overwriting r1.
+    _live = MagicMock(); _live.cell_ids = [1, 2, 3, 4, 5]  # prior r1 + this round's new cells
+    _prior = MagicMock(); _prior.cell_ids = [1, 2]
+    ns._state["band_results"] = _live
+    ns._state["_loaded_band_results"] = _prior
+    ns._state["_loaded_revision"] = 1
+    _upd = {"band_results": _live,
+            "acquisition_sessions": [{"session_id": "r1", "measured_cell_ids": [1, 2]},
+                                     {"session_id": "r2", "measured_cell_ids": [3, 4, 5]}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 2,
+            "expected_revision": 1}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd) as _asm:
+        _W._commit_draft_round(ns)
+    # the draft went in as a NEW round; r1 survives
+    assert [s["session_id"] for s in ns._state["acquisition_sessions"]] == ["r1", "r2"]
+    assert ns._state["draft_round"] is None
+    ns._save_session.assert_called()
+    # ...and the round was stamped with the patch of coverslip it covered (P2-2 data source)
+    assert _asm.call_args.kwargs["draft_session"].coverslip_region is not None
+
+
+# --- P1-3: the calibration record must actually be BUILT and reach the commit ---
+
+def test_export_in_a_draft_round_records_the_calibration_used(_app):
+    # The record must capture the calibration the round's coordinates were ACTUALLY placed with, so it
+    # is built at the export -- the moment that calibration is committed to instrument time.
+    from unittest.mock import MagicMock, patch
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"mosaic_cells": [{"id": 3, "x": 40.0, "y": 40.0}], "stitch": {}, "fl": {},
+                 "blank_px": [], "bf_img": _np.zeros((100, 100)),
+                 "draft_round": types.SimpleNamespace(session_id="r2", acq_date="2026-01-21"),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                           "measured_cell_ids": [1]}]}
+    ns._corner_pts.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._read_stage_pairs.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._corner_count.return_value = 4
+    ns._out_csv_edit.text.return_value = "C:/tmp/points.csv"
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    targeting_window.TargetingWindow._export_gated_targets(ns)
+    rec = ns._state.get("draft_calibration_record")
+    assert rec is not None, "the calibration a round is acquired with must be recorded"
+    assert rec.session_id == "r2"
+    assert len(rec.landmarks_px) == 4 and len(rec.loo_residuals_um) == 4
+    assert rec.gate_results["max_loo_um"] == 5.0
+    assert rec.inherited_from == "r1"          # links back to the round it followed
+
+
+def test_export_on_a_legacy_well_records_nothing(_app):
+    # No draft round -> no round to audit -> unchanged behavior for an ordinary single-visit export.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"mosaic_cells": [{"id": 1, "x": 40.0, "y": 40.0}], "stitch": {}, "fl": {},
+                 "blank_px": [], "bf_img": _np.zeros((100, 100))}
+    ns._corner_pts.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._read_stage_pairs.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._corner_count.return_value = 4
+    ns._out_csv_edit.text.return_value = "C:/tmp/points.csv"
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    targeting_window.TargetingWindow._export_gated_targets(ns)
+    assert ns._state.get("draft_calibration_record") is None
+
+
+def test_the_calibration_record_reaches_the_commit_and_is_persisted(_app):
+    # The record only has value if it lands in the SESSION. _commit_draft_round already threaded
+    # draft_calibration_record into assemble_committed_round -- it was just never set. Prove the
+    # whole chain: export builds it -> commit passes it -> it is in the persisted list.
+    from unittest.mock import MagicMock, patch
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.analysis.calibration_record import CalibrationRecord
+    _rec = CalibrationRecord(session_id="r2", timestamp="2026-01-21T10:00:00", operator="herb",
+                             inherited_from="r1")
+    ns = MagicMock()
+    _live = MagicMock(); _live.cell_ids = [1, 2, 3]
+    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-21", []),
+                 "draft_calibration_record": _rec,          # built at export
+                 "band_results": _live, "_loaded_band_results": None, "_loaded_revision": 1,
+                 "mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 9.0, "y": 0.0},
+                                  {"id": 3, "x": 5.0, "y": 9.0}],
+                 "calibration_records": []}
+    _upd = {"band_results": _live, "acquisition_sessions": [{"session_id": "r2"}],
+            "calibration_records": [_rec], "round_backgrounds": {}, "revision": 2,
+            "expected_revision": 1}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd) as _asm:
+        targeting_window.TargetingWindow._commit_draft_round(ns)
+    assert _asm.call_args.kwargs["calibration_record"] is _rec       # handed to the assembler
+    assert ns._state["calibration_records"] == [_rec]                # ...and kept in state to persist
+    ns._save_session.assert_called()
+
+
+# =====================================================================================
+# "Append Acquisition" — Herb's button. Load an already-imaged session, confirm a
+# warning, then pick a FRESH set of landmarks for the re-mounted slide.
+# =====================================================================================
+
+def _appendable_ns(measured=(1, 2), sessions=None, n_landmarks=40):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    _br = MagicMock(); _br.cell_ids = list(measured)
+    ns._state = {
+        "band_results": _br,
+        "acquisition_sessions": list(sessions or []),
+        # the stale landmarks the saved session restored -- their stage coords are from the OLD mount
+        "landmarks": [{"label": f"P{i}", "pixel": [i, i], "stage": [i * 10.0, i * 10.0], "z": 0.0}
+                      for i in range(1, n_landmarks + 1)],
+        "um_per_px": 0.5,                       # the OLD mount's scale, restored on load
+        "mosaic_cells": [{"id": i, "x": float(i), "y": float(i)} for i in range(1, 6)],
+    }
+    return ns
+
+
+def test_append_acquisition_asks_for_confirmation_before_touching_anything(_app):
+    # Herb: "I want there to be a warning and have to click yes to confirm."
+    from unittest.mock import patch
+    ns = _appendable_ns()
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_NO) as _q:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _q.called, "appending must WARN and require an explicit Yes"
+    # declining changes NOTHING
+    assert ns._state.get("draft_round") is None
+    assert len(ns._state["landmarks"]) == 40
+    assert ns._state["um_per_px"] == 0.5
+
+
+def test_append_acquisition_clears_the_stale_landmarks_so_a_fresh_set_can_be_picked(_app):
+    # THE point. A saved session restores the landmarks of the PREVIOUS mount -- 40 rows whose stage
+    # coords are now wrong, because the slide has been re-seated. Appending must wipe them so the
+    # operator can pick a new set, and must invalidate the calibration they produced.
+    from unittest.mock import patch
+    ns = _appendable_ns()
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    # _clear_all_landmarks is the real clearing path; it is stubbed here (self is a MagicMock, so it
+    # cannot mutate state), which makes asserting the CALL the honest check. That it genuinely empties
+    # the table is verified against the real method separately, below.
+    ns._clear_all_landmarks.assert_called()
+    assert ns._state["um_per_px"] is None, "the previous mount's scale must be invalidated"
+
+
+def test_clear_all_landmarks_really_empties_the_table(_app):
+    # Backs the assert_called above with the real method: appending is only safe if this actually wipes
+    # the previous mount's rows rather than leaving stage coords that no longer point where they did.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"landmarks": [{"label": f"P{i}", "pixel": [i, i], "stage": [i, i]}
+                               for i in range(40)],
+                 "active_landmark": 3}
+    targeting_window.TargetingWindow._clear_all_landmarks(ns)
+    assert ns._state["landmarks"] == []
+    assert ns._state["active_landmark"] is None
+    ns._rebuild_landmark_table.assert_called()       # the UI table follows the state
+
+
+def test_append_acquisition_on_a_LEGACY_session_records_the_existing_data_as_round_1(_app):
+    # Herb's real file: 2051 cells measured, NO acquisition round recorded. Without backfilling round 1
+    # the auto-exclude has nothing to key off and the new round would re-target every cell he already
+    # measured. The original date must come from the operator -- it is not inferable from the file.
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2, 3))
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    _sessions = ns._state["acquisition_sessions"]
+    assert [s.session_id for s in _sessions] == ["r1"]
+    assert _sessions[0].acq_date == "2026-01-01"          # the operator's ORIGINAL date
+    assert sorted(_sessions[0].measured_cell_ids) == [1, 2, 3]   # the cells that already have spectra
+    assert ns._state["draft_round"].session_id == "r2"    # ...and the NEW round is open
+    assert ns._state["draft_round"].acq_date == "2026-01-21"
+
+
+def test_append_acquisition_on_a_well_that_already_has_rounds_skips_the_backfill(_app):
+    # A well appended to before already HAS its rounds: only the new round's date is asked for.
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2),
+                        sessions=[{"session_id": "r1", "acq_date": "2026-01-01",
+                                   "measured_cell_ids": [1, 2]}])
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-02-01", True)]) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _g.call_count == 1, "an already-rounded well must not re-ask for the original date"
+    assert ns._state["draft_round"].session_id == "r2"
+    assert ns._state["draft_round"].acq_date == "2026-02-01"
+
+
+def test_append_acquisition_refuses_a_well_with_nothing_measured_yet(_app):
+    # Nothing to append TO: this is a first acquisition, not an append.
+    from unittest.mock import patch, MagicMock
+    ns = _appendable_ns()
+    ns._state["band_results"] = None
+    ns._state["acquisition_sessions"] = []
+    with patch("qtpy.QtWidgets.QMessageBox.question") as _q:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert not _q.called
+    assert ns._state.get("draft_round") is None
+    ns._log.assert_called()
+
+
+def test_append_acquisition_cancelling_the_date_leaves_no_half_started_round(_app):
+    # Backing out at the date prompt must not leave the well half-converted (landmarks wiped but no
+    # round open would strand the operator with no calibration AND no round).
+    from unittest.mock import patch
+    ns = _appendable_ns()
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("", False)):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert ns._state.get("draft_round") is None
+    assert len(ns._state["landmarks"]) == 40             # untouched
+    assert ns._state["um_per_px"] == 0.5                 # untouched
+
+
+def test_append_preserves_round_1s_calibration_before_clearing_its_landmarks(_app):
+    # Scientific audit: the landmarks a saved session restores ARE the ones the ORIGINAL acquisition
+    # was placed with. Appending clears them (they belong to a mount that no longer exists), so they
+    # must be captured FIRST -- otherwise adding round 2 destroys the only record of how round 1's
+    # coordinates were derived. (_record_outgoing_calibration is stubbed here because self is a
+    # MagicMock; the REAL method is exercised by the test below.)
+    from unittest.mock import patch, call
+    ns = _appendable_ns(measured=(1, 2, 3))
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES),          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    ns._record_outgoing_calibration.assert_called_with("r1")   # round 1's calibration is captured
+    # ...and the capture happens BEFORE the wipe, which is the whole point
+    _order = [c for c in ns.method_calls
+              if c[0] in ("_record_outgoing_calibration", "_clear_all_landmarks")]
+    assert [c[0] for c in _order] == ["_record_outgoing_calibration", "_clear_all_landmarks"]
+
+
+def test_record_outgoing_calibration_captures_the_real_landmarks(_app):
+    # The REAL method, no stubbing of the thing under test: the outgoing mount's pixel + stage + focus
+    # Z must all survive into the audit record, read in ONE traversal so they cannot drift apart.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"bf_img": _np.zeros((100, 100)), "calibration_records": [],
+                 "landmarks": [{"label": "P1", "pixel": [10., 10.], "stage": [10., 10.], "z": 0.0},
+                               {"label": "P2", "pixel": [90., 10.], "stage": [90., 10.], "z": 1.0},
+                               {"label": "P3", "pixel": [90., 90.], "stage": [90., 90.], "z": 2.0},
+                               {"label": "P4", "pixel": [10., 90.], "stage": [10., 90.], "z": 3.0}]}
+    rec = targeting_window.TargetingWindow._record_outgoing_calibration(ns, "r1")
+    assert rec is not None and rec.session_id == "r1"
+    assert rec.landmarks_stage_um[0] == [10., 10.]        # the ORIGINAL mount's stage coords, kept
+    assert rec.landmarks_z_um == [0.0, 1.0, 2.0, 3.0]     # aligned with them, same traversal
+    assert len(rec.loo_residuals_um) == 4                 # held-out accuracy, not just in-sample
+    assert rec.inherited_from is None                     # day 0 inherited nothing
+    assert ns._state["calibration_records"] == [rec]      # appended to the audit list
+
+
+def test_record_outgoing_calibration_records_nothing_rather_than_a_fabricated_entry(_app):
+    # Too few complete landmarks to fit -> no honest record is possible. An audit trail with an
+    # invented row is worse than one with a gap: a reader cannot tell which rows are real.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state = {"bf_img": _np.zeros((100, 100)), "calibration_records": [],
+                 "landmarks": [{"label": "P1", "pixel": [10., 10.], "stage": None, "z": None}]}
+    assert targeting_window.TargetingWindow._record_outgoing_calibration(ns, "r1") is None
+    assert ns._state["calibration_records"] == []
+
+
+def test_append_does_not_fabricate_a_record_when_the_old_landmarks_are_incomplete(_app):
+    # A session with too few complete landmarks to fit cannot yield an honest calibration record.
+    # Record nothing rather than a fabricated one -- an audit trail with an invented entry is worse
+    # than a gap, because a reader cannot tell which entries are real.
+    from unittest.mock import patch
+    import numpy as _np
+    ns = _appendable_ns(measured=(1, 2, 3))
+    ns._state["bf_img"] = _np.zeros((100, 100))
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    ns._state["landmarks"] = [{"label": "P1", "pixel": [10., 10.], "stage": None, "z": None}]
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert not (ns._state.get("calibration_records") or [])   # nothing invented
+    assert ns._state["draft_round"].session_id == "r2"        # ...but the append still proceeds
+
+
+# --- the ONE round selector, in Targeting Setup, feeding Explore + Results ---
+
+def test_round_view_combo_offers_all_first_then_each_round(_app):
+    # The REAL populate method (it is stubbed out when self is a MagicMock, so drive it directly).
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]},
+        {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [2]}],
+        "round_view": None}
+    ns._explore_source.get_art.return_value = {
+        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object)}
+    ns._round_view_combo.findData.return_value = -1        # no prior selection to restore
+    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
+    _items = [c[0][0] for c in ns._round_view_combo.addItem.call_args_list]
+    assert _items[0].startswith("All rounds"), "combined must be first -- it is the default"
+    assert "Round r1 (2026-01-01)" in _items and "Round r2 (2026-01-11)" in _items
+    ns._round_view_combo.setVisible.assert_called_with(True)
+
+
+def test_round_view_combo_is_hidden_when_there_is_nothing_to_choose(_app):
+    # One implicit round -> a one-entry combo would imply a choice that does not exist.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._state = {}
+    ns._explore_source.get_art.return_value = {"ids": _np.array([1, 2])}   # legacy: no round column
+    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
+    ns._round_view_combo.setVisible.assert_called_with(False)
+    ns._round_view_combo.addItem.assert_not_called()
+
+
+def test_round_view_combo_keeps_the_operators_selection_across_a_refresh(_app):
+    # A refresh must not silently reset the view the operator chose.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01"},
+                                          {"session_id": "r2", "acq_date": "2026-01-11"}],
+                 "round_view": "r2"}
+    ns._explore_source.get_art.return_value = {
+        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object)}
+    ns._round_view_combo.findData.return_value = 2
+    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
+    ns._round_view_combo.findData.assert_called_with("r2")
+    ns._round_view_combo.setCurrentIndex.assert_called_with(2)
+
+
+def test_choosing_a_round_sets_the_state_and_rebuilds_what_explore_is_fed(_app):
+    # The selection must actually re-feed the downstream windows, not just sit in state.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._round_view_combo.currentData.return_value = "r2"
+    targeting_window.TargetingWindow._on_round_view_changed(ns)
+    assert ns._state["round_view"] == "r2"
+    ns._explore_source.autobuild.assert_called()      # Explore + Results are re-fed
+
+
+def test_choosing_all_rounds_clears_the_filter(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"round_view": "r2"}
+    ns._round_view_combo.currentData.return_value = None    # "All rounds"
+    targeting_window.TargetingWindow._on_round_view_changed(ns)
+    assert ns._state["round_view"] is None
+
+
+# --- auto-logged dates: prefill from the right source, operator still confirms ---
+
+def test_append_prefills_the_new_rounds_date_with_todays_computer_date(_app):
+    # You click Append at the instrument on the day you measure, so the machine clock IS the date.
+    # Prefilled, so it is one keypress -- but still editable, because a draft opened Monday for a
+    # Tuesday run is the operator's to correct and the app cannot know.
+    import datetime
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2),
+                        sessions=[{"session_id": "r1", "acq_date": "2026-01-01",
+                                   "measured_cell_ids": [1, 2]}])
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-02-01", True)) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _g.call_args.kwargs.get("text") == datetime.date.today().isoformat()
+
+
+def test_append_prefills_the_LEGACY_backfill_from_the_sessions_save_date_not_today(_app):
+    # THE case where auto-grabbing the clock would corrupt the science: the existing data was measured
+    # in the PAST. Today's date would claim both rounds happened on the same day -- storage time
+    # between them would read 0, and every trend computed against that axis would be wrong, silently.
+    # The session's own save stamp is a real signal and lands far closer to the truth.
+    import datetime
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2, 3))                      # legacy: no sessions
+    ns._state["session_manifest"] = {"created": "2026-07-07T15:52:23"}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-07-07", True),
+                                                                   ("2026-07-17", True)]) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    _first = _g.call_args_list[0]
+    assert _first.kwargs.get("text") == "2026-07-07"             # the SAVE date, not today
+    assert _first.kwargs.get("text") != datetime.date.today().isoformat()
+
+
+def test_append_backfill_prefill_is_blank_when_the_session_has_no_save_stamp(_app):
+    # No real signal -> prefill NOTHING rather than a guess. A fabricated acquisition date is exactly
+    # the failure the operator-confirmed rule exists to prevent.
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2, 3))
+    ns._state["session_manifest"] = {}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _g.call_args_list[0].kwargs.get("text") in ("", None)
+
+
+def test_loading_a_session_keeps_its_manifest_reachable_for_the_backfill_prefill(_app):
+    # Without this the legacy prefill silently never fires -- the same "built but never fed" trap that
+    # left the calibration gate and the CalibrationRecord dormant.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    _bundle = {"manifest": {"created": "2026-07-07T15:52:23"}, "names": [], "path": "C:/w.zip"}
+    try:
+        targeting_window.TargetingWindow._apply_session(ns, _bundle)
+    except Exception:
+        pass                     # the rest of the restore needs a real window; the stash is line 1
+    assert ns._state.get("session_manifest") == {"created": "2026-07-07T15:52:23"}

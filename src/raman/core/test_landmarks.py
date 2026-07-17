@@ -177,6 +177,27 @@ def test_landmark_xyz_arrays_shapes_and_order():
     np.testing.assert_allclose(z, [5.0, 6.0])
 
 
+def test_landmarks_pixels_only_keeps_pixel_clears_stage_and_z():
+    lms = [{"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0},
+           {"label": "B", "pixel": [3, 4], "stage": [30, 40], "z": 6.0}]
+    out = lm.landmarks_pixels_only(lms)
+    assert [o["pixel"] for o in out] == [[1, 2], [3, 4]]      # frozen BF pixels kept
+    assert all(o["stage"] is None and o["z"] is None for o in out)   # prior-mount stage + Z cleared
+    assert lms[0]["stage"] == [10, 20]                        # input NOT mutated
+
+
+def test_landmark_pixel_z_arrays_returns_pixel_not_stage():
+    import numpy as np
+    lms = [
+        {"label": "A", "pixel": [1, 2], "stage": [10, 20], "z": 5.0},
+        {"label": "B", "pixel": [3, 4], "stage": [30, 40], "z": 6.0},
+    ]
+    px, z = lm.landmark_pixel_z_arrays(lms)
+    assert px.shape == (2, 2) and z.shape == (2,)
+    np.testing.assert_allclose(px, [[1, 2], [3, 4]])          # PIXEL frame (for the BF-anchored HeightMap)
+    np.testing.assert_allclose(z, [5.0, 6.0])
+
+
 # ---- cells_inside_hull: the export "no targets beyond the fiducials" filter (E1b) ----
 
 def _cell(cid, x, y):

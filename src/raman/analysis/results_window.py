@@ -221,6 +221,14 @@ class ResultsWindow:
         panel_holder.setMinimumWidth(720)
 
         central = QWidget()
+        # Which acquisition round(s) these results cover. Every Results tab (Ask / Clustering /
+        # Heatmap / Group Stats) reads the ONE ctx built from the ONE art above, so this banner
+        # describes all of them at once. Shown because a statistic computed on the wrong subset is a
+        # SILENT error -- the numbers look perfectly normal, they just answer a different question.
+        from qtpy.QtWidgets import QVBoxLayout as _QVBr, QLabel as _QLr
+        from raman.analysis.round_filter import view_banner as _vb
+        _round_txt = _vb(art, (self._targeting_bridge.state or {}).get("round_view"),
+                         (self._targeting_bridge.state or {}).get("acquisition_sessions"))
         outer = QHBoxLayout(central); outer.setContentsMargins(0, 0, 0, 0)
         splitter = QSplitter(Qt.Horizontal)
         splitter.addWidget(bf_plot)
@@ -228,7 +236,15 @@ class ResultsWindow:
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         splitter.setSizes([1300, 820])
-        outer.addWidget(splitter)
+        if _round_txt:
+            _wrap = QWidget(); _wl = _QVBr(_wrap)
+            _wl.setContentsMargins(0, 0, 0, 0); _wl.setSpacing(2)
+            _rl = _QLr(_round_txt)
+            _rl.setStyleSheet("color: #2a6099; font-weight: bold;")
+            _wl.addWidget(_rl); _wl.addWidget(splitter)
+            outer.addWidget(_wrap)
+        else:
+            outer.addWidget(splitter)
 
         self._results_state["holder"] = panel_holder
         self._results_state["ctx"] = self._ctx

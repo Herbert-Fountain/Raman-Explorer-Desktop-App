@@ -13,6 +13,427 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-16 — Storage-QC: FL gates scoped to their imaging round, and a variance-components readout (stat-5, stat-7)
+
+**Motivation.** Two remaining pieces of the within-sample storage-QC readout, both of which exist to
+stop us drawing a confident conclusion from a confounded number.
+
+**FL gates are valid only for the round their FL image was taken in (stat-5).** A fluorescence image
+labels every *segmented* cell in the well, including cells we will not measure with Raman until a
+later visit. So a day-0 gate quietly has a label waiting for a cell whose spectrum is not collected
+until day 21, and nothing in the data model previously stopped that label from riding along into the
+analysis. Applying it is a **time-correlated mislabeling**, which is the worst kind here: the cell's
+own state may have changed over three weeks of storage, and the fluorophore itself bleaches and
+degrades — so the labelling error grows with *exactly the variable under study*, and would masquerade
+as a storage effect. `fl_gate_applies(cell_round, fl_round)` now decides this, and the ingest
+choke-point `build_art_from_merged(..., fl_round=...)` applies gate labels only to cells measured in
+the FL-imaged round, counting any dropped label in `n_gate_out_of_round` rather than discarding it
+silently. To label later rounds legitimately, the FL must be re-imaged that visit. Legacy and
+single-round wells pass `fl_round=None` and are byte-identical to before — there is only one visit
+there, so the gate cannot be stale, and refusing would break every pre-re-acquisition session. The
+helper is built and the choke-point is ready, but nothing calls it with a real `fl_round` yet: the
+data model has no record of *which* round the FL was imaged in, and inventing that provenance (plus
+the UI that asks "was FL re-imaged this visit?") is a design decision left for Herb rather than
+guessed at.
+
+**A variance-components readout (stat-7).** Before believing any storage-time result, we should know
+whether the timepoint-to-timepoint spread is even large compared with the spread between cells and
+within a single cell. `variance_components(spectra, cell_id, round_id)` decomposes the nested design
+(points within cells within timepoints) into `within_cell` / `between_cell` / `between_timepoint` per
+wavenumber, and `timepoint_sufficiency` reports how precisely each timepoint's mean is pinned.
+
+**Methodological decisions — these affect the quantitative result.**
+
+*1. The variance components use the ANOVA method of moments, not the naive read.* The obvious
+calculation — take the variance of the cell means — is **biased upward**: it estimates
+`var_cell + var_err/n_points`, because within-cell measurement noise leaks up a level. The
+consequence is not academic. It inflates apparent cell-to-cell heterogeneity, which is the very yard-
+stick the storage effect is measured against, so a real storage signal would look smaller than it is.
+Each level therefore has its expected contamination from the level below subtracted. We use Searle's
+coefficients for an unbalanced design, since cells-per-visit will not be equal in practice; on a
+balanced design they collapse exactly to the textbook `(MS_C − MS_E)/n` and `(MS_T − MS_C)/(b·n)`,
+which is checked as an exact algebraic identity rather than a tolerance.
+
+*2. A negative variance estimate is reported as zero, meaning "no variance detectable at this level".*
+This is a known and standard property of ANOVA-based variance components when a true component is near
+zero — the mean square for a level can dip below the one beneath it by chance. It is worth recording
+that this is a *different* clamp from the one in the Jonckheere–Terpstra null variance, which corrects
+floating-point cancellation rather than an estimation artifact; both are documented in place so the
+distinction is not lost by a later reader.
+
+*3. A cell measured in two rounds is refused.* The decomposition presumes a nested design — one cell,
+one round. A cell spanning rounds is not a nesting it can describe, and would silently attribute
+cross-round drift to between-cell variance.
+
+*4. No sufficiency threshold is invented.* "Are there enough cells at this timepoint?" needs a cutoff,
+and a cutoff is a scientific judgement, not a value to bake into a library. So `min_cells` has no
+default and the `sufficient` flag stays `None` unless the caller supplies one. What we report instead
+is `se_of_mean = sqrt(between_cell_variance / n_cells)` — how tightly that timepoint's mean is
+actually pinned, which is what the question is really asking, and it needs no invented number. This
+follows the same stance already taken for the background/cell drift ratio and the balance
+standardized difference.
+
+**Verification.** Test-first; each test watched fail for the right reason first. Beyond that, both
+features were **mutation-proven** — and in one case the mutation exposed a weak test of ours, which is
+the reason for doing it. Forcing `fl_gate_applies` to always return true turns two tests red, so the
+scoping is genuinely guarded. Replacing the moment estimator with the naive one turns the
+balanced-identity test red — but our *recovery* test still passed, because with quiet points
+(`var_err=0.25`, 5 per cell) the naive bias is only 0.05 against a true 1.0, inside its tolerance. A
+guard that cannot see the bias the estimator exists to remove is not a guard, so we added a
+discriminating fixture with noisy, sparse points (`var_err=4.0`, 2 per cell), where the naive
+estimator reads 2.9935 against a true 1.0 — a threefold overstatement, and now loudly caught. The
+choke-point invariant is pinned separately: `fl_round=None` leaves `build_art_from_merged`
+byte-identical, so no legacy well is affected. Full suite 1389 passed, 42 skipped.
+
+---
+
+## 2026-07-16 — Storage-time trend test: Jonckheere–Terpstra, null-centred, joint permutation (stat-4)
+
+**Motivation.** The cross-session re-acquisition feature measures *new* cells from the same glued
+coverslip on later dates, which raises the question the whole within-sample storage-QC readout exists
+to answer: does this sample's single-cell Raman distribution change with storage time, net of its own
+background? With three or more visits the scientifically appropriate question is not "do any two
+timepoints differ" but "is there a monotone **trend** across ordered timepoints". Jonckheere–Terpstra
+is the standard ordinal-trend test and, unlike a Kruskal–Wallis, spends its power on exactly the
+ordered alternative we care about. Two timepoints do not need it (JT reduces to Mann–Whitney there);
+the project's established two-group path, `group_stats.permutation_test`, remains correct for that.
+
+**What was implemented.** `raman/analysis/storage_qc.py` gains `jonckheere_terpstra` (the statistic for
+ordered groups, vectorised to one JT per wavenumber), `jt_null_moments` (the exact permutation-null
+mean and tie-corrected variance), `jt_standardised` (the null-centred z), and `jt_trend_test` — the
+per-wavenumber trend test that feeds the project's established max-statistic FWER / permutation-FDR
+finalizer (`group_stats._finalize`), never Benjamini–Hochberg, consistent with the dependence-safe
+correction policy used throughout. Its result type `JTResult` subclasses `PermResult`, so `group_stats`
+— an integrity choke-point — is untouched while callers read `fwer_sig` / `fdr_sig` / `p_raw` exactly
+as they do for every other test in the project. As with every test here, RAW and preprocessed spectra
+are **co-primary**: the caller runs it on each.
+
+**Methodological decisions — these affect the quantitative result.**
+
+*1. The statistic must be null-centred, and this is not cosmetic.* `_finalize` folds the observed
+statistic with `abs()` to make it two-tailed. That is a valid device only if the statistic is centred
+on zero under the null. Raw JT is not: its null mean is `E[JT] = (N² − Σn_k²)/4`, which is large and
+positive, so `abs()` would be a **no-op** and the "two-tailed" test would silently degrade into a
+one-sided *increasing-trend-only* test — a decrease in a band with storage would simply go undetected —
+while the FWER threshold would read the 95th percentile of the max *offset* rather than of any
+evidence. We therefore feed `_finalize` the standardised `z = (JT − E)/sd`. Centring additionally puts
+every wavenumber on a common scale, without which the max-statistic FWER (a maximum *across*
+wavenumbers) would be governed by whichever wavenumber happens to have the widest null rather than by
+the strongest evidence.
+
+*2. The standardisation is exact, not approximate, and involves no double-dipping.* Permuting the
+timepoint labels changes neither the group sizes nor the multiset of values at a wavenumber, so both
+null moments are permutation-**invariant** constants. They are computed once and applied as the same
+fixed affine map to the observed statistic and to every permuted one. We use the analytic moments (with
+the Kendall-tau-style tie correction) rather than an empirical null, so the centring cannot borrow
+information from the very null it is used to assess.
+
+*3. The permutation null is joint and cell-level.* Each iteration reshuffles the per-cell timepoint
+labels **once** and recomputes z at **every** wavenumber under that single reshuffle. This preserves
+the cross-wavenumber dependence that the max-statistic FWER and permutation-FDR corrections exist to
+handle; permuting each wavenumber independently would destroy it. Cell-level is the valid unit for the
+within-sample question (no cross-sample generalisation is claimed).
+
+*4. Rounds measured on the same calendar date pool into one timepoint.* The ordinal variable is
+storage **time**, not round identity. Two rounds from one date represent the same storage duration, so
+ordering them against each other would fabricate a trend direction the data cannot support. Pooling by
+day-offset is the only handling that does not invent information. (The plan did not specify this; it
+was decided here.)
+
+*5. The reported effect size is a bounded tau, not the z.* `tau = 2·JT/Σ_{i<j} n_i n_j − 1` lies in
+[−1, 1] — zero under no trend, ±1 at a perfect monotone separation. The z grows with √N and therefore
+measures detectability, not magnitude; reporting it as an effect size would let a large cell count
+masquerade as a large effect. Tau is additive reporting only and enters no correction, matching the
+existing `cohens_d` / `rank_biserial` convention.
+
+*6. Missing timestamps and non-finite spectra are dropped and counted, never dropped silently.* Cells
+whose round has no dated session, or whose spectrum carries any non-finite value, are excluded and
+surfaced in `n_dropped`. This is not merely tidiness: a NaN never increments `count_ge` (NaN
+comparisons are False), which would manufacture a false-positive p ≈ 1/(n_perm+1) at that wavenumber,
+and it would poison the max-statistic null through `d.max()`.
+
+**Verification.** Test-first throughout; every test was watched fail for the right reason before the
+implementation existed. The statistic is pinned against an independent brute-force oracle written from
+the definition (including heavy-tie fixtures, where ties score one half) and to hand-computed values on
+tiny ordered examples. The null moments are proven against the **exact** permutation null by
+enumerating every distinct label assignment — a proof rather than a sampling approximation — on both
+untied and tied fixtures; the tie-corrected variance is separately proven to collapse to the textbook
+no-tie formula `[N²(2N+3) − Σn_k²(2n_k+3)]/72`.
+
+Two guards were mutation-proven rather than merely observed to pass. Replacing the standardised z with
+the raw uncentred JT makes the decreasing-trend test go red — confirming empirically that the
+degradation described in decision (1) is real and that the guard catches it. Replacing the joint
+reshuffle with an independent per-wavenumber shuffle inflates the FWER threshold from 1.979 to 2.395 on
+perfectly correlated wavenumbers (over-conservative), and the jointness guard catches that too. A
+planted single-wavenumber trend is FWER-significant while flat wavenumbers are not; results are
+seed-deterministic. Analysis + core suites 462 passed, structural guards 50 passed.
+
+**Cost, measured.** ~37 ms per permutation at 300 cells × 1000 wavenumbers — roughly 35 s at
+`n_perm=1000` and ~6 min at the `n_perm=10000` default; it must run off the UI thread, as every other
+permutation test here does. Rank-based trend work is inherently heavier than a mean difference. A
+sort-free fast path (hoisting the permutation-invariant sort out of the loop via a prefix-sum
+reformulation) was built and measured at 1.35× at N=300, rising to 2.1× at N=1800; since that changes
+no user-visible outcome class in either the ~35 s or the ~6 min regime, it was dropped in favour of the
+readable, definition-matching implementation, and the finding recorded for any future profiling.
+
+---
+
+## 2026-07-16 — Re-acquisition Phase 3: the reopen/commit workflow engine (data-integrity decisions)
+
+**Motivation.** Phase 1 gave every cell a round tag and Phase 2 gave a re-mounted slide a verified
+re-registration. Phase 3 answers the operational question those raise: when we re-open a well weeks
+later to measure new cells on the same glued coverslip, what is the app allowed to do *before* the
+operator has proven the slide is where it was? Every hazard here is a silent-corruption hazard — none
+produces an error, each produces plausible-looking wrong data.
+
+**Scope — read this before citing Phase 3 in a methods section.** Only the Qt-free *decision logic* is
+built. The buttons are not. Concretely: the guards on the reopen / export / segment paths are live and
+protecting sessions today, but the draft→commit round workflow **is not reachable from the app** and
+must not be described as available. Verified by booting the real app headlessly against
+`Save_Session_21`: all four modes render and the Targeting Setup panel has no acquisition-round
+controls; `_on_new_acquisition_round`, `_commit_draft_round` and `_discard_draft_round` exist and have
+no callers.
+
+**Methodological decisions.**
+
+*1. Re-opening a committed well invalidates the day-0 calibration rather than restoring it (P1-1, the
+spec's "#1 hazard").* The previous restore path repopulated day-0 landmark stage µm, refit, published
+`um_per_px`, and enabled export — so on a re-mounted slide the app looked fully green while holding the
+*previous mount's* pixel→stage transform. The laser would then visit coordinates wrong by the
+re-seating error while every downstream label, gate and round tag claimed otherwise. The safe state now
+costs zero clicks, and re-registration is the deliberate act.
+
+*2. Segmentation is hard-locked — refused, not confirm-gated — once a well has committed rounds.* Cell
+ids *are* cellpose label ids, so re-segmenting renumbers every cell and each prior round's committed
+Raman silently re-attaches to a different cell, across the whole well, unrecoverably and with no record
+that it happened. Two structural backstops enforce the same invariant beneath the UI: `read_session`
+raises when a committed well's `labels_sha256` no longer matches, while a legacy well with the same
+mismatch still loads.
+
+*3. Commit unions the draft into the loaded result; it never overwrites (P0-2).* `band_results.npz` is
+re-serialized on every save rather than copy-forwarded, and the incremental verify only checks CRC,
+entry set and manifest parse. A naive draft-only commit therefore writes cleanly, verifies cleanly, and
+**permanently drops the prior round** — destroying the earlier timepoint, the one measurement in this
+experiment that can never be re-made. The union is what makes a storage-time comparison possible at all.
+
+*4. Discard reverts the in-memory union; it does not merely skip saving.* "Discard = don't save" holds
+only until the operator's next ordinary Save. Because the acquisition path merges bands into the live
+`band_results` incrementally, an abandoned round sits in the in-memory union, and a later plain Save
+would persist discarded data as a committed round with no draft record to mark it.
+
+*5. The durable definition is measured == has point spectra; targeted is not measured (P2-1).* The
+`measured_cell_ids` union is the auto-exclude pool, so any cell in it is frozen out of every future
+round. Persisting a merely *targeted* set as measured would burn cells permanently while holding zero
+spectra for them — silently shrinking an already-scarce single-coverslip sample and biasing which cells
+later timepoints can draw from. The WITec files remain the source of truth for what was actually
+measured.
+
+*6. A monotonic manifest revision guards concurrent writes (crit-5),* re-read at the last moment before
+the atomic replace. A well file now lives for weeks and is opened repeatedly, so two stale copies
+overwriting each other is a realistic way to lose a round. The check is deliberately one-directional
+(only a higher on-disk revision refuses), and placing it immediately before the replace minimises the
+race rather than pretending to close it.
+
+**Honest gaps recorded rather than papered over.** The interleave/disjoint-region warning (P2-2) is
+decided but has **no data source**: `AcquisitionSession.coverslip_region` is never set or read in
+production code and `is_disjoint` has no caller, so no warning can fire today. This matters
+scientifically — a round targeted at a patch of coverslip disjoint from every prior round makes storage
+time inseparable from position, and any difference found could be the location rather than the storage.
+The predicate is correct and tested; the persistence and the overlay are not built.
+
+**Verification.** All Phase 3 work was test-first, and the two guards protecting irreplaceable data were
+additionally mutation-checked rather than trusted to a green suite. Replacing the union's `seed=loaded`
+with a draft-only merge made the union test fail with `{6} != {5, 6}` — the prior round silently
+dropped, exactly the P0-2 bug — and restoring it returned green. Neutering the revision guard likewise
+turned its test red.
+
+---
+
+## 2026-07-16 — Re-acquisition Phase 2: re-registration and re-focus metrology
+
+**Motivation.** Re-acquisition returns to the same glued coverslip weeks later. Between visits exactly
+two quantities drift — the pixel→stage transform and the focal Z. Everything in the bright-field pixel
+frame (cell identity, outlines, nucleus masks, exclusions, the images themselves) is invariant, because
+the same pre-stitched BF `.tiff` is reused every visit and is bit-identical. This is metrology, not
+bookkeeping: a wrong transform does not produce a visible error, it produces spectra confidently
+labelled with the wrong cell. And because storage time is the study's independent variable, **any
+registration error that grows across visits is collinear with the effect being measured** — a
+mis-registered day-14 round manufactures a "storage effect" out of geometry.
+
+**Scope — this is the sentence that matters for methods.** The mathematics below is implemented and
+validated, but as of this commit **none of it runs on a real acquisition**. Verified directly:
+`gate_ok`, `verify_inherited_scale` and `fit_rotation_translation_given_linear` have zero non-test
+callers; `loo_residuals_um`'s only real call site is inside `gate_ok` itself, and `affine_gain_um`'s is
+a docstring mention; nothing in `targeting/` or `app/` reaches any of them; nothing constructs a
+`CalibrationRecord` outside its own deserializer; and `AcquisitionSession` has no `stage_transform` or
+`height_map` field, so no per-round transform or surface is persisted. Only the BF-pixel-frame height
+map is live. **"Re-registration was gated on leave-one-out residuals" would therefore be a false claim
+for any data acquired at this commit.** What the code supports is: "a leave-one-out gate was implemented
+and validated; wiring is Phase 3."
+
+**Methodological decisions.**
+
+*1. Gate re-registration on leave-one-out (PRESS) residuals, not in-sample RMS.* This is the
+quantitative core. Least squares has a breakdown point of zero, and re-registration runs at N = 4–6
+landmarks — exactly the regime where one mis-click bends the fit toward itself, shrinking its own
+residual and smearing the error across the others. On the committed 5-landmark fixture carrying a
+deliberate 10 µm mis-click: in-sample **RMS = 3.814 µm, which passes the legacy ≤5 µm gate**, while
+leave-one-out gives **[4.685, 4.685, 10.0, 2.46, 2.46]** — the held-out residual recovers the true
+10 µm mis-click exactly, because that point took no part in the fit that predicts it. In-sample RMS
+reports the fit's agreement with data it has already absorbed; that is not an accuracy estimate.
+
+*2. Report similarity-vs-affine adequacy; never auto-switch to an affine.* A similarity cannot express
+stage shear or anisotropic per-axis scale. Day-0's ~90 spread landmarks average such an error out; a
+re-visit's 4–6 clustered landmarks instead absorb it into a **biased rotation** — a spatially-structured
+position error that grows with distance from the landmark cluster, which is precisely where the new
+target cells are. Measured: a `[[1, 0.1], [0, 1]]` shear stage gives an affine gain of **3.1623 µm**
+with the linear part recovered exactly, against **3.65e-14** for a clean similarity.
+
+*3. Carry the day-0 2×2 linear part as an invariant; refit only rotation and translation.* The physical
+classification drives the mathematics: stage non-orthogonality is a property of the *instrument* and
+does not change when a coverslip is re-mounted, whereas rotation and translation are properties of the
+*mount* and change every visit. Fitting them together lets the re-mount rotation silently re-absorb or
+re-introduce shear, so the geometry drifts visit to visit — and that drift is time-ordered, therefore
+collinear with storage time. The negative control was run rather than trusting a small residual: on
+sheared re-visit data the constrained fit gives **RMS = 0.0000**, recovering θ = 15.0000° and
+t = [12, −7] exactly, while a naive similarity on the same data gives **RMS = 2.99**.
+
+*4. Scale is locked-and-verified — neither blind-locked nor freely fitted.* µm/pixel is an optical
+constant of the objective and of the same bit-identical BF file; it is not a property of how the
+coverslip was re-mounted. Letting a 4–6-landmark re-visit re-estimate it hands a known constant to a
+noisy estimator, where click noise becomes a scale error growing linearly across the field. But
+blind-locking would suppress the one signal that reveals the optics changed or the landmarks are bad.
+Verification spends the residual degree of freedom on a check rather than on a parameter already known.
+
+*5. Anchor the focus height map in the BF-pixel frame, not the stage frame.* The superseded focus
+surface was parameterised in stage µm — but translation and rotation are refit every visit, so the same
+physical point has a *different* stage coordinate on day 14 than on day 0. Inheriting a stage-frame
+surface evaluates the old warp at physically wrong locations, and it fails silently by returning a
+plausible number. Reproduced end-to-end: for a target at frozen pixel (50, 50), reading the surface
+through *this* visit's transform gives the correct Z = 5.0 µm, while reading the same stage coordinates
+through the stale frame does not.
+
+*6. The Z surface is a 3-parameter plane (offset + tilt), not an RBF,* requiring ≥4 points. The
+coverslip is optically near-planar over a well, so a plane is the physically-motivated model, and with
+the sparse hand-typed landmark Z of a re-visit it is robust where an RBF would interpolate noise into
+fake topography. The fourth point is deliberate: it leaves a residual degree of freedom, so the fit can
+be *verified* rather than merely performed.
+
+*7. No Z reliability threshold was invented.* `needs_refocus` is hull-only — strictly outside the fit's
+convex hull is a threshold-free criterion for "do not trust this prediction". A "surface too noisy"
+tolerance is a genuine domain quantity (depth of field, objective, coverslip), so the leave-one-out CV
+metric is exposed for the experimenter to threshold rather than a number being fabricated and presented
+as a validated limit.
+
+*8. `acquire_cli` was deliberately left on the stage-frame surface,* a reasoned deviation from the plan,
+which had called for rewiring it and retiring the old module. It autofocuses at stage grid points with
+the live instrument and has no BF image or pixel frame at all — a dense autofocus grid is exactly the
+regime where a stage-frame RBF is the *right* model. Forcing it onto the pixel-frame plane to satisfy a
+checklist item would have degraded a correct path.
+
+**MEASURED CONSEQUENCE ON REAL DATA — the plane replaces the RBF, and the focus moves (2026-07-16,
+flagged for Herb, NOT self-blessed).** The decisions above are not free: running the GUI golden suite on
+`Save_Session_21` (6422 cells, 40 landmarks) against the pre-Phase-2 baseline shows exactly what the
+rewire does to an export.
+
+- **Every one of the 20 exported focal-band Z values moved +2.10 µm**, uniformly. The uniformity is
+  explained rather than mysterious: the band grid is anchored at the minimum predicted Z, and that
+  minimum moved 2.10 µm, so every band centre carries the same offset.
+- **Band spacing (4.0 µm) and the total exported point count (23468) are unchanged** — no cell was
+  gained or lost, and no coordinate in the pixel frame moved.
+- **Cells redistributed substantially between bands** (band 00: 441 → 658 points; band 13: 1667 → 1384;
+  band 19: 176 → 47). So the surface's *shape* changed, not merely its offset.
+- **The surface fit went from `40/40 landmarks used, RMS 0.92 µm` to `40 landmarks used, RMS 1.54 µm
+  (BF-pixel frame)`** — the same 40 landmarks, a different model.
+
+The RMS increase is *expected and honest*: an RBF near-interpolates its own samples, so its in-sample
+residual understates its accuracy for the same reason in-sample landmark RMS understates registration
+error (decision 1 above). A 3-parameter plane cannot chase each landmark, so its residual reports
+something closer to real disagreement.
+
+The **+2.10 µm offset is the part that needs a microscopy judgement, and it is deliberately left open.**
+It is on the order of the depth of field of a high-NA Raman objective, so it is not a rounding detail —
+it changes where the laser actually focuses on every band. If the coverslip really is near-planar over a
+well (the premise of choosing a plane), the plane and the RBF should agree closely over the cell region;
+a systematic 2.10 µm difference is evidence that the RBF was tracking something — either real topography
+the plane averages away, or noise it was overfitting. Which of those it is cannot be decided from the
+code, only from the sample. **Recorded here rather than blessed:** the goldens were regenerated so the
+suite is usable, but the change is flagged for Herb's decision before this branch merges.
+
+Worth noting how this surfaced at all, because it is a methodological point about our own process: the
+GUI golden suite is opt-in (`RAMAN_GUI_GOLDEN=1`) and needs a real desktop, so the autonomous overnight
+run never executed it. Phase 2 therefore changed the quantitative export and *nothing said so* for a
+day. The unit suite was green throughout — 1406 tests — because no unit test pins the end-to-end focal
+Z of a real session. The golden is the only artifact that would ever have caught it.
+
+
+---
+
+## 2026-07-16 — Re-acquisition Phase 1: giving storage time a home in the data model
+
+**Motivation.** The experiment is a within-sample storage-QC study: cells are segmented once on a glued
+coverslip, and later visits measure *new* cells from that same frozen segmentation, so the sample's
+single-cell Raman distribution can be compared across storage timepoints. That makes storage time the
+study's independent variable — and the audit opening this work found it had **no home in the data model
+at all**: `obs` was hard-coded to `(ids, xs, ys, area)` and the ingest choke-point emitted no round or
+time field. The dependent variable of the experiment was literally unreachable by the tools meant to
+test it. Phase 1 gives storage time a first-class, persisted, verified per-cell home, and closes the
+silent-corruption paths that a multi-round append opens on a data model that had only ever seen one
+round.
+
+**What was built.** `AcquisitionSession(session_id, acq_date, measured_cell_ids, coverslip_region)`
+models one round, with `round_of_cell` enforcing one-cell-one-round and `storage_days` deriving
+whole-day offsets from the earliest round. One keyspace ties the feature together: `session_id` strings
+*are* the values of the per-cell `round_id` column and the keys of `round_backgrounds`. That column was
+threaded through the ingest choke-point, the dataset contract (12 → 13 keys), the band-results merge,
+and session persistence.
+
+**Methodological decisions.**
+
+*1. Storage time is a first-class per-cell column, never derived from the band index (crit-3).* The
+tempting shortcut was the existing `band_timestamps` map, which already records a time per collected
+band and superficially looks like a free time axis. It is not, and the reason is concrete: it is keyed
+by band *index*, its value is the load-time wall clock (`datetime.now()`), and when the band layout
+changes **the app clears the entire map** — logged as "band layout changed — CLEARED tracking". So a
+purely operational act, re-planning the focal bands, would silently destroy or renumber the study's time
+axis. A round tag stamped per cell survives any re-planning because it is not a function of the plan.
+Relatedly, the acquisition date is **operator-confirmed, never inferred** from a file-load clock (P1-5).
+
+*2. A cross-round cell re-claim fails loudly rather than dropping or mean-pooling (crit-2).* The
+pre-existing merge keyed on `(kind, cell_id)` with no round dimension, dedup was first-wins, and
+sub-points were meaned. Both silent outcomes are quantitatively catastrophic and invisible.
+Mean-pooling blends two storage times into one spectrum that belongs to neither while the round tag
+claims one of them — manufacturing a cell whose Raman is a day-0/day-21 mixture, which is precisely the
+contrast the study measures. First-wins-drop freezes the cell at the stale date, so a re-measured cell
+reports its *old* spectrum against its *new* timepoint. Neither raises; both produce a plausible number.
+
+*3. The cross-round refusal is cell-only; blanks and backgrounds are exempt.* A per-visit background
+recurring every round is not a collision — it *is* the reference design. Each round's cells are
+normalised against their own visit's background, never a pooled or day-0 one, because the background's
+cross-visit drift is itself the instrument-drift monitor. A blanket refusal would have made the
+reference methodology impossible to execute.
+
+*4. The frozen-labels hash is enforced for committed wells only (P1-4).* A committed well whose current
+label hash no longer matches the stored one raises, because re-segmentation after acquisition orphans
+every prior round's spectra and makes every round-to-cell binding unreliable. Legacy wells with the same
+mismatch still load with a warning — the invariant applies where there is prior data to protect, not
+retroactively to every session already on disk.
+
+*5. A duplicate `session_id` raises* (added later, from the adversarial review of the trend test).
+`storage_days` built its date map by dict comprehension, making a duplicate id **last-wins**: the
+surviving date reshuffled every day offset and, since that ordering *is* the trend direction, inverted a
+measured Jonckheere–Terpstra result from z = +5.704 to −1.901, with the answer depending on the order
+the sessions happened to be listed in. `round_of_cell` does not catch this — it enforces
+one-*cell*-one-round, and two sessions sharing an id can hold disjoint cells.
+
+**Verification.** Test-first throughout. The Phase-1 adversarial review additionally found and fixed one
+confirmed correctness bug worth recording: the zarr session writer silently dropped the `round_id`
+column on a round-trip — its column list was never updated for the 12 → 13 contract — while its
+docstring claimed losslessness. Latent today, but zarr is the decided session format, so it would have
+corrupted the feature's core provenance column the moment it went live.
+
+---
+
 ## 2026-07-16 — Fix: long export-path status line widened the animation panel (scroll bar returned)
 
 **Motivation.** Clicking a saved animation's **Export** button brought back the horizontal scroll bar
@@ -1756,85 +2177,6 @@ passed.
 
 ---
 
-## 2026-07-10 — The automatic blank-picking became methods + gained tests (B2.66)
-
-**Motivation / what.** Continuing the blanks work, the two-closure auto-pick cluster was lifted out of `open()`
-into `TargetingWindow` methods (leaf-first): `_blank_roi` (rasterizes the 4-corner selection polygon to a bool
-ROI mask, falling back to the whole image) and `_auto_pick_blanks` (asks `targeting.pick_blank_pixels` for N
-blank spots inside that ROI and replaces the blank target set).
-
-**Methodological note (acquisition targets).** Auto-picked blanks are WITEc acquisition targets, same as
-manually placed ones — they replace the current set (with all-new ids). The conversion changes none of that:
-the pixel picker lives in the separately-tested `targeting` module and the id assignment in `blank_ids`; the
-handler's own guards (a segmentation must exist, the Blanks count must be > 0) and the replace-with-fresh-ids
-logic are byte-for-byte unchanged. The only edits are `_state → self._state`, the `blank_spin` widget rewritten
-to its already-promoted `self.` attribute, and `numpy` moved to an in-method import for `_blank_roi` (the
-skimage/targeting/blank_ids imports were already in-body).
-
-**Verification.** Both conversions emitted `[body-identity PROVED]` (2 call sites rewired). Since auto-pick is a
-button click no golden performs, I added three behavioural tests: with a stubbed picker, a valid run sets the
-picked spots as targets and assigns a fresh id per blank; a run without a segmentation places nothing and does
-not even call the picker; a Blanks count of 0 places nothing. Both guards were mutation-proved (breaking the
-segmentation guard reddens the no-segmentation test; weakening the count guard reddens the zero-count test).
-`open()` dropped 2,670 → 2,632 lines; `_state[`/`art[` subscripts held at 422; dangling-globals and
-self-attrs-exist guards pass. Full non-golden suite 829 passed; full GUI golden 31 passed.
-
----
-
-## 2026-07-10 — The manual blank-spot placement became a method + gained tests (B2.65)
-
-**Motivation / what.** Continuing the decomposition, the two-closure blank-placement cluster was lifted out of
-`open()` into `TargetingWindow` methods (leaf-first): `_update_blank_count_label` (the "blanks: N / target"
-readout) and `_place_or_remove_blank` (the click handler that places or removes a blank background-reference
-spot).
-
-**Methodological note (acquisition targets).** Blanks are the background/reference measurement points the
-operator places by clicking empty areas of the mosaic; they are exported alongside the cell point list as
-WITEc acquisition targets, so which blanks exist and how many changes what the instrument collects. The
-conversion changes none of that: the id bookkeeping lives in the separately-tested `blank_ids` module, and the
-handler's decision logic — remove when clicking near an existing blank (a zoom-aware pixel tolerance), reject a
-click that lands on a cell, cap the count at the "Blanks" spinbox value, otherwise place — is byte-for-byte
-unchanged. The only edits are `_state → self._state`, the `plot` / `blank_spin` widgets rewritten to their
-already-promoted `self.` attributes, the newly-promoted `lbl_blank_count` label, and the `blank_ids` module
-kept as its in-method import.
-
-**Verification.** Both conversions emitted `[body-identity PROVED]` (7 call sites rewired total). Since a blank
-is placed by a canvas click that no golden performs, I added four behavioural tests of the handler's own logic:
-an empty-spot click appends a blank (with an id) and refreshes the count; a click on a cell places nothing; a
-click at the Blanks cap places nothing; and a click near an existing blank removes it and drops its id. All
-were mutation-proved (breaking the cap guard reddens the cap test; breaking the on-cell reject reddens the
-on-cell test). `open()` dropped 2,715 → 2,670 lines; `_state[`/`art[` subscripts held at 422; dangling-globals
-and self-attrs-exist guards pass. Full non-golden suite 826 passed; full GUI golden 31 passed.
-
----
-
-## 2026-07-10 — Behavioural guards for the post-edit resync orchestrators (dual-review MINOR fix)
-
-**Motivation.** The dual review of the cell/nucleus-edit family noted that the two orchestrators run after every
-manual edit — `_resync_after_cell_edit` and `_resync_after_nuc_edit` — were exercised under body-identity only:
-every existing test stubbed them and asserted merely that they were called. Their own wiring, which is
-science-adjacent, had no guard.
-
-**Why it matters.** `_resync_after_cell_edit` rebuilds the label mask from the current cell outlines (which
-pixels belong to which cell, and therefore what the FL readouts and coverage tally see) and re-runs the
-spatial-gate recompute so the exclusion set stays consistent with the edited cell population; it also resets
-`acquired_points_disp` to force a Raman-point relabel. `_resync_after_nuc_edit` repaints the nucleus overlay
-and forces the same relabel. A future edit that dropped the label rebuild or the gate recompute would silently
-desynchronise the analysis from the edited cells.
-
-**What was implemented (test-only; production unchanged).** Four behavioural tests drive the real methods with
-a mock `self` over a real `_state`, patching `fl_channels.outlines_to_labels` to a spy: the cell resync rebuilds
-`labels` from the current outlines and BF shape, forces the relabel, and calls `_recompute_spatial_gates`; it
-skips the label rebuild when there is no BF image but still re-gates; the nucleus resync repaints the overlay
-(and skips it when there is no mask) and forces the relabel. All four were mutation-proved — dropping the gate
-recompute reddens the cell tests, and skipping the overlay repaint reddens the nucleus test.
-
-**Verification.** Full non-golden suite 822 passed; GUI golden unaffected (no application source changed). This
-closes the MINOR guard gap the review raised; the separate MAJOR finding (a hand-drawn nucleus not refreshing
-the no-nucleus status) remains flagged for a dedicated fix — see the known-issue entry below.
-
----
-
 ## 2026-07-11 — The "export all remaining bands" batch handler became a method + gained tests (B2.69)
 
 **Motivation / what.** Continuing the `open()` decomposition, the "Export all remaining bands" click handler
@@ -1911,6 +2253,85 @@ none→"manual" on a new draw; has→"none" on erase; auto/relaxed preserved). I
 two-cell scene excludes only the genuinely-empty cell while keeping the hand-annotated one. Mutation-proved:
 disabling the recompute makes the annotated cell wrongly excluded again (both tests go red). Full non-golden
 suite 835 passed; full GUI golden 31 passed. The old flagged task (task_365e4cfd) is now resolved.
+
+---
+
+## 2026-07-10 — The automatic blank-picking became methods + gained tests (B2.66)
+
+**Motivation / what.** Continuing the blanks work, the two-closure auto-pick cluster was lifted out of `open()`
+into `TargetingWindow` methods (leaf-first): `_blank_roi` (rasterizes the 4-corner selection polygon to a bool
+ROI mask, falling back to the whole image) and `_auto_pick_blanks` (asks `targeting.pick_blank_pixels` for N
+blank spots inside that ROI and replaces the blank target set).
+
+**Methodological note (acquisition targets).** Auto-picked blanks are WITEc acquisition targets, same as
+manually placed ones — they replace the current set (with all-new ids). The conversion changes none of that:
+the pixel picker lives in the separately-tested `targeting` module and the id assignment in `blank_ids`; the
+handler's own guards (a segmentation must exist, the Blanks count must be > 0) and the replace-with-fresh-ids
+logic are byte-for-byte unchanged. The only edits are `_state → self._state`, the `blank_spin` widget rewritten
+to its already-promoted `self.` attribute, and `numpy` moved to an in-method import for `_blank_roi` (the
+skimage/targeting/blank_ids imports were already in-body).
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (2 call sites rewired). Since auto-pick is a
+button click no golden performs, I added three behavioural tests: with a stubbed picker, a valid run sets the
+picked spots as targets and assigns a fresh id per blank; a run without a segmentation places nothing and does
+not even call the picker; a Blanks count of 0 places nothing. Both guards were mutation-proved (breaking the
+segmentation guard reddens the no-segmentation test; weakening the count guard reddens the zero-count test).
+`open()` dropped 2,670 → 2,632 lines; `_state[`/`art[` subscripts held at 422; dangling-globals and
+self-attrs-exist guards pass. Full non-golden suite 829 passed; full GUI golden 31 passed.
+
+---
+
+## 2026-07-10 — The manual blank-spot placement became a method + gained tests (B2.65)
+
+**Motivation / what.** Continuing the decomposition, the two-closure blank-placement cluster was lifted out of
+`open()` into `TargetingWindow` methods (leaf-first): `_update_blank_count_label` (the "blanks: N / target"
+readout) and `_place_or_remove_blank` (the click handler that places or removes a blank background-reference
+spot).
+
+**Methodological note (acquisition targets).** Blanks are the background/reference measurement points the
+operator places by clicking empty areas of the mosaic; they are exported alongside the cell point list as
+WITEc acquisition targets, so which blanks exist and how many changes what the instrument collects. The
+conversion changes none of that: the id bookkeeping lives in the separately-tested `blank_ids` module, and the
+handler's decision logic — remove when clicking near an existing blank (a zoom-aware pixel tolerance), reject a
+click that lands on a cell, cap the count at the "Blanks" spinbox value, otherwise place — is byte-for-byte
+unchanged. The only edits are `_state → self._state`, the `plot` / `blank_spin` widgets rewritten to their
+already-promoted `self.` attributes, the newly-promoted `lbl_blank_count` label, and the `blank_ids` module
+kept as its in-method import.
+
+**Verification.** Both conversions emitted `[body-identity PROVED]` (7 call sites rewired total). Since a blank
+is placed by a canvas click that no golden performs, I added four behavioural tests of the handler's own logic:
+an empty-spot click appends a blank (with an id) and refreshes the count; a click on a cell places nothing; a
+click at the Blanks cap places nothing; and a click near an existing blank removes it and drops its id. All
+were mutation-proved (breaking the cap guard reddens the cap test; breaking the on-cell reject reddens the
+on-cell test). `open()` dropped 2,715 → 2,670 lines; `_state[`/`art[` subscripts held at 422; dangling-globals
+and self-attrs-exist guards pass. Full non-golden suite 826 passed; full GUI golden 31 passed.
+
+---
+
+## 2026-07-10 — Behavioural guards for the post-edit resync orchestrators (dual-review MINOR fix)
+
+**Motivation.** The dual review of the cell/nucleus-edit family noted that the two orchestrators run after every
+manual edit — `_resync_after_cell_edit` and `_resync_after_nuc_edit` — were exercised under body-identity only:
+every existing test stubbed them and asserted merely that they were called. Their own wiring, which is
+science-adjacent, had no guard.
+
+**Why it matters.** `_resync_after_cell_edit` rebuilds the label mask from the current cell outlines (which
+pixels belong to which cell, and therefore what the FL readouts and coverage tally see) and re-runs the
+spatial-gate recompute so the exclusion set stays consistent with the edited cell population; it also resets
+`acquired_points_disp` to force a Raman-point relabel. `_resync_after_nuc_edit` repaints the nucleus overlay
+and forces the same relabel. A future edit that dropped the label rebuild or the gate recompute would silently
+desynchronise the analysis from the edited cells.
+
+**What was implemented (test-only; production unchanged).** Four behavioural tests drive the real methods with
+a mock `self` over a real `_state`, patching `fl_channels.outlines_to_labels` to a spy: the cell resync rebuilds
+`labels` from the current outlines and BF shape, forces the relabel, and calls `_recompute_spatial_gates`; it
+skips the label rebuild when there is no BF image but still re-gates; the nucleus resync repaints the overlay
+(and skips it when there is no mask) and forces the relabel. All four were mutation-proved — dropping the gate
+recompute reddens the cell tests, and skipping the overlay repaint reddens the nucleus test.
+
+**Verification.** Full non-golden suite 822 passed; GUI golden unaffected (no application source changed). This
+closes the MINOR guard gap the review raised; the separate MAJOR finding (a hand-drawn nucleus not refreshing
+the no-nucleus status) remains flagged for a dedicated fix — see the known-issue entry below.
 
 ---
 
@@ -4982,6 +5403,49 @@ still loads — `nucleus_mask.npz` is simply absent and the mask stays `None`.
 
 ---
 
+## 2026-07-06 — Explore two-band scatter: smooth again at ~2000 cells (brush caching)
+
+**Motivation.** With ~2000 cells the Explore two-band scatter (and dragging the FL threshold
+line, selecting, gating) had become noticeably less smooth.
+
+**Root cause (measured, not guessed).** An offscreen micro-benchmark of the 2000-point
+scatter isolated the cost: rebuilding the per-point colors — `_point_brushes` called
+`pg.mkBrush(...)` once per cell — cost **~6.7 ms of pure Python per refresh**, larger than
+the ~3.5 ms repaint itself. Every FL-threshold-line drag fires `sigPositionChanged` →
+`_recompute_scatter` on *each* pixel (the code comment even called the recolor "cheap"), so
+each drag pixel rebuilt 2000 QBrush objects → ~10 ms/pixel → visible lag. The benchmark also
+showed per-point brushes cost ~1.2 ms/frame in paint vs a single brush, and that a cached
+brush lookup is ~0.08 ms (≈ 80× cheaper than fresh `mkBrush`).
+
+**What changed.** (1) `_point_brushes` now reuses one `QBrush` object per distinct color via
+a small cache (`_brush` helper) — colors are stable (base grey/green, per-group colors, red
+= selected), so the cache stays tiny and pyqtgraph's symbol atlas dedupes on it. Recolor
+cost drops ~6.7 ms → ~0.08 ms per refresh. (2) `antialias=False` on the `_scat` cloud (the
+8-px dots look the same; line plots keep the global antialias) trims per-frame paint so
+pan/zoom stays smooth. No debounce was needed — the recompute is now light enough to stay
+live during a threshold drag.
+
+**Methodological note.** None — rendering performance only; identical data, colors, and
+positions. No change to any analysis.
+
+**Verification.** Micro-benchmark quantified each lever (brush build 6.7→0.08 ms; single vs
+per-point paint 2.3 vs 3.5 ms). `py_compile` + offscreen import clean; full suite run.
+Needs Herb's interactive confirmation (drag the threshold, pan/zoom the scatter with ~2000
+cells → smooth).
+
+**Follow-up (same day) — the FL-threshold drag specifically.** A second benchmark isolated
+the post-fix costs: pure pan/zoom repaint 1.9 ms (fine), a full `setData` refresh 3.4 ms,
+recolor-only 2.9 ms. But `_apply_threshold(False)` also ran on EVERY drag pixel and, beyond
+the recolor, rebuilt the FL-gate-config dict (`_write_fl_gate_config`) and refreshed the
+export summary (`_refresh_export_summary`) — non-visual work with no per-pixel benefit. Two
+changes: (1) those two calls now run only on RELEASE (`finalize`), not per pixel; (2) the
+live recolor is THROTTLED to ~60 fps (a 16 ms single-shot timer coalesces the
+`sigPositionChanged` burst; the line still follows the cursor natively; the full split — BF
+recolor, groups, gate config — applies once on `sigPositionChangeFinished`). So dragging the
+threshold on ~2000 cells can no longer pile recolors up behind the cursor.
+
+---
+
 ## 2026-07-05 — Blanks vanished on session reload ("No blanks collected") — npz round-trip dropped them
 
 **Motivation.** Herb collected blank points but the Explore panel reported "No blanks
@@ -5056,49 +5520,6 @@ window can re-expose in stages); (3) added a **guaranteed manual F5 "refresh dis
 shortcut (`QShortcut`) that force-repaints immediately — so if a ghost ever slips past the
 automatic triggers the user clears it with one key. F5 also diagnoses the failure mode: if
 it clears the ghost, it is a stale-buffer paint issue (not a leaked duplicate widget).
-
----
-
-## 2026-07-06 — Explore two-band scatter: smooth again at ~2000 cells (brush caching)
-
-**Motivation.** With ~2000 cells the Explore two-band scatter (and dragging the FL threshold
-line, selecting, gating) had become noticeably less smooth.
-
-**Root cause (measured, not guessed).** An offscreen micro-benchmark of the 2000-point
-scatter isolated the cost: rebuilding the per-point colors — `_point_brushes` called
-`pg.mkBrush(...)` once per cell — cost **~6.7 ms of pure Python per refresh**, larger than
-the ~3.5 ms repaint itself. Every FL-threshold-line drag fires `sigPositionChanged` →
-`_recompute_scatter` on *each* pixel (the code comment even called the recolor "cheap"), so
-each drag pixel rebuilt 2000 QBrush objects → ~10 ms/pixel → visible lag. The benchmark also
-showed per-point brushes cost ~1.2 ms/frame in paint vs a single brush, and that a cached
-brush lookup is ~0.08 ms (≈ 80× cheaper than fresh `mkBrush`).
-
-**What changed.** (1) `_point_brushes` now reuses one `QBrush` object per distinct color via
-a small cache (`_brush` helper) — colors are stable (base grey/green, per-group colors, red
-= selected), so the cache stays tiny and pyqtgraph's symbol atlas dedupes on it. Recolor
-cost drops ~6.7 ms → ~0.08 ms per refresh. (2) `antialias=False` on the `_scat` cloud (the
-8-px dots look the same; line plots keep the global antialias) trims per-frame paint so
-pan/zoom stays smooth. No debounce was needed — the recompute is now light enough to stay
-live during a threshold drag.
-
-**Methodological note.** None — rendering performance only; identical data, colors, and
-positions. No change to any analysis.
-
-**Verification.** Micro-benchmark quantified each lever (brush build 6.7→0.08 ms; single vs
-per-point paint 2.3 vs 3.5 ms). `py_compile` + offscreen import clean; full suite run.
-Needs Herb's interactive confirmation (drag the threshold, pan/zoom the scatter with ~2000
-cells → smooth).
-
-**Follow-up (same day) — the FL-threshold drag specifically.** A second benchmark isolated
-the post-fix costs: pure pan/zoom repaint 1.9 ms (fine), a full `setData` refresh 3.4 ms,
-recolor-only 2.9 ms. But `_apply_threshold(False)` also ran on EVERY drag pixel and, beyond
-the recolor, rebuilt the FL-gate-config dict (`_write_fl_gate_config`) and refreshed the
-export summary (`_refresh_export_summary`) — non-visual work with no per-pixel benefit. Two
-changes: (1) those two calls now run only on RELEASE (`finalize`), not per pixel; (2) the
-live recolor is THROTTLED to ~60 fps (a 16 ms single-shot timer coalesces the
-`sigPositionChanged` burst; the line still follows the cursor natively; the full split — BF
-recolor, groups, gate config — applies once on `sigPositionChangeFinished`). So dragging the
-threshold on ~2000 cells can no longer pile recolors up behind the cursor.
 
 ---
 

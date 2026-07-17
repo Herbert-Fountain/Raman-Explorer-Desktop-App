@@ -12,6 +12,7 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _DOT_TARGET_SCREEN_PX,
     _DOT_CELL_FRACTION_CAP,
     _EXCL_PURPLE,
+    _MEASURED_ROUND_STEEL,
     _REGION_GREY,
     _FL_COLORS,
     _SESSION_SCHEMA_VERSION,
@@ -585,6 +586,8 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp_seg_layout.addWidget(lbl_seg_count)
         left_layout.addWidget(grp_seg)
 
+        self._build_acquisition_rounds_section(left_layout)
+
         chk_show_nuclei, chk_show_nuc_points = \
             self._build_nucleus_segmentation_section(left_layout, _targeting_shared)
 
@@ -1118,6 +1121,76 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         left_layout.addWidget(grp4)
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 
+    def _build_acquisition_rounds_section(self, left_layout):
+        """Build the 'Acquisition rounds' group — the UI that reaches the cross-session re-acquisition
+        handlers (Tasks 3.2/3.3), which until now existed with no caller.
+
+        A well ACCUMULATES rounds: return to the same glued coverslip on a later date and measure NEW,
+        previously-unmeasured cells. The section is always present because the FIRST round has to be
+        startable too — but its status makes clear that a single-visit well needs no round at all, so an
+        ordinary experiment is not pushed into a workflow it does not want.
+
+        Commit/Discard start disabled (no draft); ``_refresh_round_ui`` owns every enabled state from
+        here on, and is called on load / new / commit / discard."""
+        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QLabel, QComboBox
+
+        grp_round = QGroupBox("Acquisition rounds")
+        _l = QVBoxLayout(grp_round)
+
+        # The ONE selector deciding which round's data is fed to Explore + Results. Lives here, where
+        # the rounds are managed, so the two windows cannot disagree about which round is on screen.
+        # Hidden until there is more than one round to choose between.
+        round_view_combo = QComboBox()
+        self._round_view_combo = round_view_combo
+        round_view_combo.setToolTip(
+            "Which acquisition round's cells are fed to Explore and Results. Defaults to all rounds "
+            "combined; pick a single round to look at one visit on its own. Explore and Results both "
+            "show which view they are displaying.")
+        round_view_combo.currentIndexChanged.connect(self._on_round_view_changed)
+        round_view_combo.setVisible(False)
+        _l.addWidget(round_view_combo)
+
+        lbl_round_status = QLabel("")
+        self._lbl_round_status = lbl_round_status
+        lbl_round_status.setWordWrap(True)
+        lbl_round_status.setStyleSheet("color: gray;")
+        _l.addWidget(lbl_round_status)
+
+        btn_new_round = QPushButton("Append Acquisition")
+        self._btn_new_round = btn_new_round
+        btn_new_round.setToolTip(
+            "Return to a well you have already measured and acquire cells the earlier visit did NOT "
+            "capture. Warns first, then: records the existing data as round 1 if it was measured "
+            "before rounds existed (asking when), opens the new round with its own date, and CLEARS "
+            "the previous mount's landmarks + scale — the slide has been re-seated, so those "
+            "coordinates no longer point where they did. You then pick a fresh set of landmarks and "
+            "enter their stage coordinates. Cells already measured are excluded automatically: "
+            "re-measuring one records laser dose, not storage time.")
+        btn_new_round.clicked.connect(self._on_append_acquisition)
+        _l.addWidget(btn_new_round)
+
+        btn_commit_round = QPushButton("Commit round")
+        self._btn_commit_round = btn_commit_round
+        btn_commit_round.setToolTip(
+            "Fold this round's measured cells into the well, stamped with its round id and date, and "
+            "SAVE. Prior rounds are preserved (the draft is unioned into them, never overwritten).")
+        btn_commit_round.clicked.connect(self._commit_draft_round)
+        btn_commit_round.setEnabled(False)
+        _l.addWidget(btn_commit_round)
+
+        btn_discard_round = QPushButton("Discard round")
+        self._btn_discard_round = btn_discard_round
+        btn_discard_round.setToolTip(
+            "Abandon the draft round. Nothing is written and the prior rounds are unchanged — the "
+            "in-memory results revert to what was loaded, so a later Save cannot persist it.")
+        btn_discard_round.clicked.connect(self._discard_draft_round)
+        btn_discard_round.setEnabled(False)
+        _l.addWidget(btn_discard_round)
+
+        left_layout.addWidget(grp_round)
+        self._refresh_round_ui()                      # deterministic initial state
+        return grp_round
+
     def _build_full_mosaic_segmentation_section(self, pts_per_cell_spin):
         """Build the 'Segment cells' group (cell-diameter spinner, Segment button, show-outlines toggle, and
         the preview-points checkbox that a later section re-parents into the right-panel Acquisition form).
@@ -1142,6 +1215,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
         btn_segment_mosaic = QPushButton("Segment cells")
+        self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
             "Run Cellpose over the loaded Bright Field image to detect cells "
             "(tiled, with a progress bar). Does NOT need the stage calibration — "
@@ -1361,6 +1435,20 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             pen=_pg_setup.mkPen(_REGION_GREY, width=1), connect='finite')
         _mosaic_region_outlines_item.setZValue(5)
         plot.addItem(_mosaic_region_outlines_item)
+        # Cells measured in an EARLIER round render STEEL BLUE — this coverslip's completed work, which
+        # a new round can never re-target. Deliberately not _REGION_GREY: they are not excluded
+        # artifacts, and conflating the two would hide whether a round has candidates left.
+        _mosaic_measured_dots_item = _pg_setup.ScatterPlotItem(
+            pen=None, brush=_pg_setup.mkBrush(*_MEASURED_ROUND_STEEL, 200),
+            size=6, symbol='o', pxMode=True)
+        _mosaic_measured_dots_item.setZValue(6)
+        plot.addItem(_mosaic_measured_dots_item)
+        _mosaic_measured_outlines_item = _pg_setup.PlotCurveItem(
+            pen=_pg_setup.mkPen(_MEASURED_ROUND_STEEL, width=1), connect='finite')
+        _mosaic_measured_outlines_item.setZValue(5)
+        plot.addItem(_mosaic_measured_outlines_item)
+        self._mosaic_measured_dots_item = _mosaic_measured_dots_item
+        self._mosaic_measured_outlines_item = _mosaic_measured_outlines_item
         # Phase-B: expose the mosaic overlay items so the _show_mosaic_cells / _on_segment_mosaic
         # methods can reach them (locals kept for the many closures still using them).
         self._mosaic_cells_item = _mosaic_cells_item

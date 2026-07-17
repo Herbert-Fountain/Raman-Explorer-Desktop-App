@@ -5,7 +5,10 @@ TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve
 Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
 from __future__ import annotations
 
+import getpass as _getpass
+
 from raman.targeting.targeting_common import (
+    _landmark_z_list,
     _logger,
     _acq_fit_table,
     _band_of_index,
@@ -304,26 +307,30 @@ class AcquisitionMixin(_Base):
         self._state["band_fill_rgba"] = cached
         return cached
 
-    def _focus_surface_or_none(self):
-        """Fit a focus height map from the Z-complete landmarks (stage µm, z),
-        in the SAME stage frame the export uses. Returns (surface, note) on
-        success or (None, reason). Requires >=6 focus-Z landmarks."""
+    def _focus_surface_or_none(self, transform):
+        """Fit the focus height map from the Z-complete landmarks in the BF-PIXEL frame (P1-6b), then
+        present it in stage µm through ``transform`` (THIS visit's pixel→stage similarity). Anchoring
+        the surface to the frozen pixel frame — not stage coords — is what lets a re-mounted slide read
+        the same surface through its own transform instead of stale day-0 stage coordinates. Returns
+        (surface, note) on success or (None, reason). Requires >=6 focus-Z landmarks.
+
+        (Model note: this is an offset+tilt PLANE — the coverslip is optically near-planar over a well,
+        and a plane is robust with the sparse hand-typed landmark Z, superseding the stage-frame RBF.)"""
         from raman.core import landmarks as _lmk
-        import numpy as _np_fs
-        from raman.imaging.focus_surface import fit_focus_surface as _ffs
-        xy, z = _lmk.landmark_xyz_arrays(self._state["landmarks"])
-        if xy.shape[0] < 6:
-            return None, f"need >=6 focus-Z landmarks, have {xy.shape[0]}"
+        from raman.imaging.height_map import HeightMap as _HM, stage_surface as _stage_surf
+        px, z = _lmk.landmark_pixel_z_arrays(self._state["landmarks"])
+        if px.shape[0] < 6:
+            return None, f"need >=6 focus-Z landmarks, have {px.shape[0]}"
         try:
-            # Hand-typed landmark Z are DELIBERATE measurements — use all of
-            # them (outlier_k huge = no autofocus-style rejection, which would
-            # otherwise drop good points and shrink the trustworthy hull). A
-            # genuinely bad value shows up as a high RMS the user can see + fix.
-            surf = _ffs(_np_fs.column_stack([xy, z]), outlier_k=1e9)
+            # Hand-typed landmark Z are DELIBERATE measurements — fit them all (no autofocus-style
+            # outlier rejection, which would drop good points and shrink the trustworthy hull). A
+            # genuinely bad value shows up as a high leave-one-out RMS the user can see + fix.
+            hm = _HM.fit_pixel_frame(px, z)
         except Exception as _e:
             return None, f"surface fit failed: {_e}"
-        return surf, (f"surface: {surf.n_used}/{xy.shape[0]} landmarks used, "
-                      f"RMS {surf.rms_residual_um:.2f} µm")
+        surf = _stage_surf(hm, transform)
+        return surf, (f"surface: {hm.n_used} landmarks used, "
+                      f"RMS {hm.rms_residual_um:.2f} µm (BF-pixel frame)")
 
     def _gated_cells_for_banding(self):
         """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
@@ -393,15 +400,17 @@ class AcquisitionMixin(_Base):
         _state['band_plan']. Returns (True, note) or (False, reason)."""
         import numpy as _np
         from raman.imaging import focal_bands as _fbx
-        surf, note = self._focus_surface_or_none()
-        if surf is None:
-            self._state["band_plan"] = None
-            return False, note
+        # Get THIS visit's pixel→stage transform first — the pixel-frame focus surface (P1-6b) is
+        # presented in stage µm through it, so the surface build needs the transform in hand.
         sel = self._gated_cells_for_banding()
         if sel is None:
             self._state["band_plan"] = None
             return False, "no gated cells / calibration not ready"
         cells, stg, ids, transform, cell_group = sel
+        surf, note = self._focus_surface_or_none(transform)
+        if surf is None:
+            self._state["band_plan"] = None
+            return False, note
         tol = float(self._band_tol_spin.value())
         plan = _fbx.assign_bands(stg, surf, tol)
         cell_band = {}
@@ -523,6 +532,7 @@ class AcquisitionMixin(_Base):
         whether anything will export BEFORE paying the blank build's _state side
         effects — the pre-refactor code built blanks only after its error checks."""
         from raman.core import landmarks as _lmk
+        from raman.core import acquisition_session as _ras
         from raman.targeting.targeting_export import plan_gated_targets as _pgt
         cells_all = self._state.get("mosaic_cells") or []
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
@@ -531,10 +541,31 @@ class AcquisitionMixin(_Base):
         npts = int(self._pts_per_cell_spin.value())
         tile_um = float(self._focal_tile_spin.value())
         combine = bool((self._state.get("fl") or {}).get("combine_export", True))
+        # stat-6: inside a DRAFT round, randomise the target ORDER, seeded from the round's id. Cells
+        # arrive in segmentation-label order, which correlates with size and position, so an interrupted
+        # round would otherwise measure a subset biased by exactly the properties under study. Derived
+        # from session_id → reproducible, so a re-export replays the same order. No draft (a legacy /
+        # single-visit well) → None → input order, exactly the prior behavior.
+        _draft = self._state.get("draft_round")
+        _seed = _ras.round_target_seed(getattr(_draft, "session_id", None) if _draft else None)
+        # A cell measured in an EARLIER round is never a candidate again: re-hitting it would record
+        # laser dose, not storage time (spec §7 — no re-measuring as a drift anchor). The pre-existing
+        # `measured_ids` cannot cover this: it is populated by loading a scan file THIS session, so a
+        # well reopened weeks later has none and would re-target every prior cell. Without this the
+        # mistake surfaces only at COMMIT, where merge_band_results refuses the cross-round re-claim
+        # (crit-2) — correct, but after the instrument time is already spent. No committed rounds (a
+        # legacy well) → candidate_cells returns everything → prior behavior exactly.
+        _sessions = self._state.get("acquisition_sessions") or []
+        if _sessions:
+            _before = len(cells_all)
+            cells_all = _ras.candidate_cells(cells_all, _sessions)
+            if len(cells_all) != _before:
+                self._log(f"{_before - len(cells_all)} cell(s) measured in earlier rounds are excluded "
+                          f"from this round's targets.", color="gray")
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
-                    sampler=self._cached_sample_points)
+                    sampler=self._cached_sample_points, order_seed=_seed)
 
     def _write_plan(self, plan, out_path, *, scope="all gated cells"):
         """Serialize a TargetPlan to disk: one WITec CSV per plan file, named
@@ -655,13 +686,18 @@ class AcquisitionMixin(_Base):
         from raman.targeting.targeting_export import plan_gated_targets as _pgt
         tcfg = self._cfg.get("targeting", {})
         max_rms = float(tcfg.get("landmark_max_rms_residual_um", 5.0))
+        # The leave-one-out gate reuses the operator's EXISTING accuracy requirement by default —
+        # inventing a second, tighter number would be fabricating a domain value. An installation
+        # that wants a stricter held-out bound can set landmark_max_loo_residual_um explicitly.
+        max_loo = float(tcfg.get("landmark_max_loo_residual_um", max_rms))
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         bp = self._state.get("band_plan")
         sel = self._state.get("selected_band")
         out = dict(calibrated=False, summary=None, plan=None, rms_um=None,
                    rms_ok=True, blanks_placed=len(self._state.get("blank_px") or []),
                    scope="all gated cells", gate_desc=self._gate_desc_text(),
-                   max_rms=max_rms, needs_band=False, band_idx=None)
+                   max_rms=max_rms, needs_band=False, band_idx=None,
+                   loo_ok=True, loo_max_um=None, max_loo=max_loo)
 
         def _dummy_blanks(n):    # right COUNT, no _state side effect (positions unused)
             return [_TPp(name=f"blank_{i:03d}", x_um=0.0, y_um=0.0,
@@ -714,21 +750,383 @@ class AcquisitionMixin(_Base):
         plan = self._plan_targets(cal.transform,
                                   _dummy_blanks(len(self._state.get("blank_px") or [])))
         rms = float(cal.rms_residual_um)
+        # P1-2: the leave-one-out (PRESS) gate — the honest accuracy estimate, judged against the SAME
+        # operator threshold as the in-sample RMS. In-sample RMS reports the fit's agreement with data
+        # it already absorbed, and least squares has a breakdown point of zero, so at 4-6 landmarks one
+        # mis-click hides inside it. Best-effort: if the LOO refit cannot run (too few landmarks for a
+        # subset fit), report "not assessed" rather than blocking a legitimate export.
+        _loo_max = None
+        try:
+            from raman.imaging.landmark_fit import loo_residuals_um as _loo
+            _loo_vals = _loo(_np.array(self._corner_pts(), dtype=float),
+                             _np.array(stage_pairs, dtype=float),
+                             source_size=bf.shape, auto_flip=True)
+            _loo_max = float(_np.max(_loo_vals)) if len(_loo_vals) else None
+        except Exception as _le:
+            _logger.debug(f"[export] leave-one-out gate not assessed: {_le}")
         out.update(calibrated=True, summary=plan.summary, plan=plan, rms_um=rms,
-                   rms_ok=(rms <= max_rms))
+                   rms_ok=(rms <= max_rms), loo_max_um=_loo_max,
+                   loo_ok=(True if _loo_max is None else _loo_max <= max_loo))
         return out
+
+    def _refresh_round_ui(self):
+        """Reflect the acquisition-round state in the UI (Tasks 3.2/3.3): which of New / Commit /
+        Discard is available, and a status line naming what this well currently holds.
+
+        Only ONE draft may be open at a time — a second concurrent draft would make "commit" ambiguous
+        about which round's cells it stamps. Commit/Discard are meaningless without a draft, so they are
+        disabled rather than left clickable no-ops.
+
+        The no-rounds status deliberately SAYS the Raman is tagged ``session0``: a single-visit well is
+        perfectly valid, and the operator should be able to see that it is not being treated as a
+        storage-time experiment. No-op if the widgets aren't built yet (early construction / stubs),
+        mirroring :meth:`_refresh_segment_lock`."""
+        btn_new = getattr(self, "_btn_new_round", None)
+        if btn_new is None:
+            return
+        draft = self._state.get("draft_round")
+        sessions = self._state.get("acquisition_sessions") or []
+        has_draft = draft is not None
+        btn_new.setEnabled(not has_draft)
+        for _name in ("_btn_commit_round", "_btn_discard_round"):
+            _b = getattr(self, _name, None)
+            if _b is not None:
+                _b.setEnabled(has_draft)
+        lbl = getattr(self, "_lbl_round_status", None)
+        if lbl is None:
+            return
+        if has_draft:
+            _did = getattr(draft, "session_id", None) or (draft or {}).get("session_id")
+            _dat = getattr(draft, "acq_date", None) or (draft or {}).get("acq_date")
+            lbl.setText(f"Draft round {_did} ({_dat}) — target the un-measured cells, then Commit "
+                        f"(or Discard to abandon it; the prior rounds are untouched).")
+        elif sessions:
+            lbl.setText(f"{len(sessions)} committed round(s). Cell masks are frozen; start a new round "
+                        f"to measure more cells on this coverslip.")
+        else:
+            lbl.setText("No acquisition rounds — this well's Raman is tagged session0, which is fine "
+                        "for a single visit. Start a round to compare across storage time.")
+        self._refresh_round_view_combo()
+
+    def _refresh_round_view_combo(self):
+        """Populate the ONE selector that decides which round feeds Explore + Results.
+
+        Hidden entirely when there is nothing to choose (a legacy well, or a single round): a combo
+        with one entry implies a choice that does not exist. The current selection is preserved across
+        a repopulate, so a refresh does not silently reset the operator's view."""
+        combo = getattr(self, "_round_view_combo", None)
+        if combo is None:
+            return
+        from raman.analysis.round_filter import round_choices
+        _art = self._explore_source.get_art()
+        _choices = round_choices(_art, self._state.get("acquisition_sessions"))
+        combo.setVisible(bool(_choices))
+        if not _choices:
+            return
+        _prev = self._state.get("round_view")
+        combo.blockSignals(True)
+        combo.clear()
+        for _label, _value in _choices:
+            combo.addItem(_label, _value)
+        _i = combo.findData(_prev)
+        combo.setCurrentIndex(_i if _i >= 0 else 0)      # unknown/stale selection → All rounds
+        combo.blockSignals(False)
+
+    def _interleave_warning(self, cell_ids):
+        """The interleave warning (P2-2), or ``None``: is this round's patch of coverslip disjoint from
+        every prior round's?
+
+        A round measured somewhere no earlier round touched makes storage-time inseparable from
+        POSITION — any difference found could be the location rather than the storage. The remedy is to
+        interleave: target cells among the prior rounds' regions, not in a fresh corner.
+
+        Advisory, deliberately: a disjoint region is sometimes unavoidable (the earlier rounds may have
+        consumed a patch entirely), and the caller who owns the science should decide, not a hard block.
+        A first round has nothing to be disjoint FROM → no warning."""
+        from raman.core.acquisition_session import region_for_cells
+        from raman.targeting.targeting import is_disjoint
+        _sessions = self._state.get("acquisition_sessions") or []
+        _priors = [s.get("coverslip_region") if isinstance(s, dict)
+                   else getattr(s, "coverslip_region", None) for s in _sessions]
+        _priors = [p for p in _priors if p]
+        if not _priors:
+            return None
+        region = region_for_cells(self._state.get("mosaic_cells") or [], cell_ids)
+        if region is None or not is_disjoint(region, _priors):
+            return None
+        return ("This round's cells sit in a patch of coverslip DISJOINT from every earlier round, so "
+                "storage-time would be confounded with position — a difference you find could be the "
+                "location rather than the storage. Interleave with the earlier rounds' regions if you "
+                "can.")
+
+    def _reconcile_interrupted_round(self):
+        """On reopen, offer to recover a round that exported coordinates but never committed (P2-1).
+
+        The scenario: the operator started a round, exported its coordinates, the WITec measured some
+        cells, and the app closed before Commit. The draft itself lives only in memory, so what survives
+        is the sidecar record beside the session file (see :mod:`raman.session.interrupted_round`).
+        Recovering restores the round's identity and its OPERATOR-CONFIRMED date, which is the part that
+        cannot be reconstructed — the date is not inferable from anything on disk.
+
+        Declining discards the round but keeps the operator's exclusions, and — the load-bearing part —
+        does NOT record the targeted cells as measured. ``measured == has point spectra``: cells the
+        laser was merely SENT to have no data, and writing them into the measured union would freeze
+        them out of every future round for nothing, silently shrinking a single-coverslip sample.
+
+        No record (the ordinary case: the last round was committed or discarded) → silent no-op."""
+        from qtpy.QtWidgets import QMessageBox
+        from raman.session import interrupted_round as _ir
+        from raman.core.acquisition_session import AcquisitionSession
+        rec = _ir.read_record(self._state.get("session_path"))
+        if not rec:
+            return
+        _n = len(rec.get("targeted_ids") or [])
+        _resp = QMessageBox.question(
+            getattr(self, "_central", None), "Interrupted acquisition round",
+            f"Round {rec.get('session_id')} ({rec.get('acq_date')}) exported coordinates for {_n} "
+            f"cell(s) but was never committed — the app may have closed mid-round.\n\n"
+            f"Recover it, so any spectra you collected can be committed under that round's date?\n\n"
+            f"Choosing No discards the round. Your exclusions are kept, and the cells it targeted stay "
+            f"available for a future round (they hold no data, so they are not marked measured).")
+        if _resp == QMessageBox.StandardButton.Yes:
+            self._state["draft_round"] = AcquisitionSession(
+                session_id=str(rec.get("session_id")), acq_date=str(rec.get("acq_date")),
+                measured_cell_ids=[])
+            self._log(f"Recovered the interrupted round {rec.get('session_id')} "
+                      f"({rec.get('acq_date')}). Load its band results, then Commit.", color="green")
+        else:
+            _ir.clear_record(self._state.get("session_path"))
+            self._state["draft_round"] = None
+            self._log(f"Discarded the interrupted round {rec.get('session_id')}. Its targeted cells "
+                      f"hold no spectra, so they remain available for a future round.", color="orange")
+        self._refresh_round_ui()
+
+    def _on_round_view_changed(self):
+        """The operator picked which acquisition round feeds Explore + Results. Store it and re-feed.
+
+        ONE selector, here in Targeting Setup, because this is where the rounds are managed and because
+        a single source of truth is the point: Explore's plots and the Results tabs must never disagree
+        about which round is on screen. ``None`` = every round combined (the default)."""
+        _sel = self._round_view_combo.currentData()
+        self._state["round_view"] = _sel
+        from raman.analysis.round_filter import describe as _rdesc
+        self._log(f"Explore + Results are now fed: "
+                  f"{_rdesc(self._explore_source.get_art(), _sel, self._state.get('acquisition_sessions'))}.",
+                  color="gray")
+        self._explore_source.autobuild()      # rebuild the art through the filter
+
+    def _record_outgoing_calibration(self, session_id):
+        """Capture the calibration currently loaded as ``session_id``'s audit record, before Append
+        clears it. Returns the record, or ``None`` if the landmarks cannot support an honest fit.
+
+        This is the scientific-audit half of Append. The landmarks a saved session restores are the
+        ones that round's targets were actually placed with, so they are that round's evidence: which
+        points were used, what stage coordinates were read for them, how well the fit agreed, and how
+        far each landmark was when held out. Appending clears them (they belong to a mount that no
+        longer exists), so they are captured here first — otherwise adding round 2 would destroy the
+        provenance of round 1.
+
+        Records NOTHING rather than a fabricated entry when the landmarks are too few/incomplete to
+        fit: an audit trail containing an invented row is worse than one with a gap, because a reader
+        cannot tell which rows are real."""
+        try:
+            import numpy as _np
+            from raman.imaging.landmark_fit import fit_pixel_to_stage as _fps3
+            from raman.analysis.calibration_record import build_calibration_record as _bcr2
+            from raman.core.landmarks import complete_landmarks as _cl
+            _tcfg = self._cfg.get("targeting", {})
+            # ONE traversal of ONE source: pixel, stage and Z are read from the same complete-landmark
+            # list in the same order, so the record's three lists cannot drift out of alignment with
+            # each other (three separate readers could only stay aligned by luck).
+            _comp = _cl(self._state.get("landmarks") or [])
+            if len(_comp) < int(_tcfg.get("landmark_min_count", 3)):
+                return None
+            _px = _np.array([[float(lm["pixel"][0]), float(lm["pixel"][1])] for lm in _comp],
+                            dtype=float)
+            _st = [[float(lm["stage"][0]), float(lm["stage"][1])] for lm in _comp]
+            _zs = [(float("nan") if lm.get("z") is None else float(lm["z"])) for lm in _comp]
+            _bf = self._state.get("bf_img")
+            _cal = _fps3(_px, _np.array(_st, dtype=float),
+                         min_landmarks=int(_tcfg.get("landmark_min_count", 3)),
+                         source_size=(_bf.shape if _bf is not None else None), auto_flip=True)
+            _mr = float(_tcfg.get("landmark_max_rms_residual_um", 5.0))
+            rec = _bcr2(session_id=session_id, operator=_getpass.getuser(),
+                        pixel_pts=_px, stage_pts_um=_np.array(_st, dtype=float), cal=_cal,
+                        max_loo_um=float(_tcfg.get("landmark_max_loo_residual_um", _mr)),
+                        source_size=(_bf.shape if _bf is not None else None),
+                        z_um=_zs, inherited_from=None)
+            self._state["calibration_records"] = list(
+                self._state.get("calibration_records") or []) + [rec]
+            self._log(f"Preserved round {session_id}'s calibration ({len(_px)} landmarks) for the "
+                      f"audit trail before clearing it.", color="gray")
+            return rec
+        except Exception as _oce:
+            _logger.warning(f"[round] outgoing calibration not preserved: {_oce}")
+            return None
+
+    def _on_append_acquisition(self):
+        """APPEND a new acquisition to a well that has already been measured — the whole point of the
+        feature, from the operator's seat.
+
+        The workflow this serves: load the session saved from an earlier visit, put the same glued
+        coverslip back on the stage, and measure cells the first visit did NOT capture. Between visits
+        exactly two things changed — the pixel→stage transform and the focal Z — so this refuses to
+        reuse the previous mount's calibration and makes the operator re-register.
+
+        What it does, in order:
+
+        1. WARNS and requires an explicit Yes. This clears the calibration, so it must not be a
+           one-click accident.
+        2. BACKFILLS round 1 on a legacy well. A session saved before this feature has measured cells
+           but NO round recorded, so the already-measured set has nothing to key off and a new round
+           would happily re-target every cell already measured. Those cells are read from
+           ``band_results`` — ``measured == has point spectra``, the same definition used everywhere —
+           and the ORIGINAL measurement date is asked for, never inferred (P1-5).
+        3. Opens the new draft round with its own operator-confirmed date.
+        4. CLEARS the previous mount's landmarks and invalidates its scale, so a fresh set can be
+           picked. Restoring 40 landmarks whose stage coordinates belong to a mount that no longer
+           exists is precisely the "#1 hazard" (P1-1): the app looks fully calibrated while pointing the
+           laser at coordinates from the old seating.
+
+        Nothing is touched until BOTH dates are in: backing out at a prompt must not strand the well
+        with its landmarks wiped and no round open."""
+        from qtpy.QtWidgets import QMessageBox, QInputDialog
+        from raman.core import acquisition_session as _ras2
+        from raman.core.acquisition_session import AcquisitionSession, new_draft_session
+
+        _sessions = list(self._state.get("acquisition_sessions") or [])
+        _br = self._state.get("band_results")
+        _measured = sorted({int(c) for c in getattr(_br, "cell_ids", [])}) if _br is not None else []
+        if not _sessions and not _measured:
+            self._log("Nothing to append to — this well has no measured cells yet. Acquire first; "
+                      "Append Acquisition is for returning to a well you have already measured.",
+                      color="orange")
+            return
+
+        _n_prior = len(_measured) if not _sessions else None
+        _what = (f"This well already has {_n_prior} measured cell(s) but no acquisition round on "
+                 f"record, so they will be recorded as round 1 — you will be asked when they were "
+                 f"measured."
+                 if _n_prior is not None else
+                 f"This well has {len(_sessions)} recorded round(s).")
+        if QMessageBox.question(
+                getattr(self, "_central", None), "Append acquisition",
+                f"Append a NEW acquisition to this well?\n\n{_what}\n\n"
+                f"The previous mount's landmarks and stage calibration will be CLEARED: the slide has "
+                f"been re-seated, so those coordinates no longer point where they did. You will pick a "
+                f"fresh set of landmarks and enter their stage coordinates.\n\n"
+                f"Cells already measured are excluded automatically — re-measuring one would record "
+                f"laser dose, not storage time.") != QMessageBox.StandardButton.Yes:
+            return
+
+        # 2. Legacy backfill — BEFORE anything is cleared, so a cancel here leaves the well untouched.
+        if not _sessions and _measured:
+            # Auto-log the DEFAULT from the session's own save stamp — NOT the computer clock. This
+            # data was measured in the PAST, so today's date would claim both rounds happened on the
+            # same day: storage time between them would read 0 and every trend computed against that
+            # axis would be silently wrong. No stamp -> prefill nothing and ask, rather than guess.
+            _seed1 = _ras2.session_saved_date(self._state.get("session_manifest")) or ""
+            _d1, _ok1 = QInputDialog.getText(
+                getattr(self, "_central", None), "Date of the existing data",
+                "When was this well's EXISTING data measured? (YYYY-MM-DD):", text=_seed1)
+            if not _ok1 or not str(_d1).strip():
+                return
+            try:
+                _r1 = AcquisitionSession(session_id="r1", acq_date=str(_d1).strip(),
+                                         measured_cell_ids=_measured).validate()
+            except ValueError:
+                self._log(f"Invalid date {_d1!r} — use an ISO date (YYYY-MM-DD).", color="red")
+                return
+            _sessions = [_r1]
+
+        # 3. The new round's date.
+        # Auto-log the DEFAULT from the computer's clock: the operator clicks Append at the instrument
+        # on the day they are measuring, so the machine date IS the acquisition date. Still editable —
+        # a draft opened today for tomorrow's run is theirs to correct, and the app cannot know (P1-5).
+        _d2, _ok2 = QInputDialog.getText(
+            getattr(self, "_central", None), "Append acquisition",
+            "Date for the NEW acquisition (YYYY-MM-DD):", text=_ras2.today_iso())
+        if not _ok2 or not str(_d2).strip():
+            return
+        try:
+            _draft = new_draft_session(str(_d2).strip(), _sessions)
+        except ValueError:
+            self._log(f"Invalid date {_d2!r} — use an ISO date (YYYY-MM-DD).", color="red")
+            return
+
+        # 4. PRESERVE the outgoing round's calibration BEFORE clearing it. The landmarks a saved
+        # session restores ARE the ones that round's coordinates were placed with, so wiping them
+        # without capture would destroy the only record of how that acquisition was derived — the audit
+        # trail would be broken by the very act of extending the experiment. Recorded only if the
+        # landmarks actually support a fit: an invented entry is worse than a gap, because a reader
+        # cannot then tell which entries are real.
+        _prior_id = None
+        if _sessions:
+            _p = _sessions[-1]
+            _prior_id = (_p.get("session_id") if isinstance(_p, dict)
+                         else getattr(_p, "session_id", None))
+        if _prior_id and not (self._state.get("calibration_records") or []):
+            self._record_outgoing_calibration(_prior_id)
+
+        # 5. Commit to it: record the rounds, then clear the previous mount's calibration.
+        self._state["acquisition_sessions"] = _sessions
+        self._state["draft_round"] = _draft
+        # um_per_px is a ROUTED AppState field — set it to None, never pop it.
+        self._state["um_per_px"] = None
+        self._clear_all_landmarks()
+        from raman.core.acquisition_session import measured_cell_union as _mcu2
+        _n_excl = len(_mcu2(_sessions))
+        self._log(f"Appending acquisition {_draft.session_id} ({_draft.acq_date}). "
+                  f"{len(_sessions)} prior round(s); {_n_excl} cell(s) already measured are excluded. "
+                  f"Place a NEW set of landmarks and enter their stage coordinates, then export.",
+                  color="green")
+        self._refresh_segment_lock()
+        self._refresh_round_ui()
+
+    def _on_new_acquisition_round(self):
+        """Start a NEW acquisition round on a reopened well (P1-1): prompt the operator for the
+        storage-time date, open a draft ``AcquisitionSession`` (unique id, empty measured set — cells
+        are stamped at commit, Task 3.3), and keep the frozen-labels lock in force. The date is
+        OPERATOR-supplied and never inferred; a bad date is surfaced, not silently dropped."""
+        from qtpy.QtWidgets import QInputDialog
+        from raman.core.acquisition_session import new_draft_session
+        _sessions = self._state.get("acquisition_sessions") or []
+        _date, _ok = QInputDialog.getText(
+            getattr(self, "_central", None), "New acquisition round",
+            "Storage-time date for this round (YYYY-MM-DD):")
+        if not _ok or not str(_date).strip():
+            return
+        try:
+            draft = new_draft_session(str(_date).strip(), _sessions)
+        except ValueError:
+            self._log(f"Invalid date {_date!r} — use an ISO date (YYYY-MM-DD).", color="red")
+            return
+        self._state["draft_round"] = draft
+        self._log(f"Started draft acquisition round {draft.session_id} (date {draft.acq_date}). "
+                  f"Re-register the re-mounted slide, then target the un-measured cells.",
+                  color="green")
+        self._refresh_segment_lock()
+        self._refresh_round_ui()
 
     def _export_block(self, prev):
         """The reason the export is blocked (a string) or None — the pure
         calibration/RMS/empty checks plus the band-selection gate."""
         from raman.targeting import targeting_export as _tex
+        # Cross-session re-acquisition (P1-1): a reopened committed well is blocked FIRST (before the
+        # ordinary calibration/RMS gate) until the re-mounted slide is re-registered — with a message
+        # that says to start a new round, not the generic "place landmarks".
+        _reopen = _tex.reopen_export_block_reason(self._state)
+        if _reopen is not None:
+            return _reopen
         _eb = prev.get("_empty_band")
         if _eb is not None:
             return f"Band #{_eb:02d} has no cells — select a band that has cells."
         if prev.get("needs_band"):
             return "Select a focal band in the list to export."
         return _tex.export_block_reason(prev["summary"], calibrated=prev["calibrated"],
-                                        rms_ok=prev["rms_ok"])
+                                        rms_ok=prev["rms_ok"],
+                                        loo_ok=prev.get("loo_ok", True),
+                                        loo_max_um=prev.get("loo_max_um"))
 
     def _refresh_export_preview(self):
         """Re-render the export preview + enable/disable the export button, from
@@ -736,6 +1134,16 @@ class AcquisitionMixin(_Base):
         from raman.targeting import targeting_export as _tex
         lbl = getattr(self, "_export_preview_lbl", None)
         if lbl is None:
+            return
+        # Reopened committed well (P1-1): show the "re-register to start a new round" banner directly in
+        # the preview label + disable export, short-circuiting the (now meaningless) plan preview.
+        _reopen = _tex.reopen_export_block_reason(self._state)
+        if _reopen is not None:
+            lbl.setText(_reopen)
+            _btn0 = getattr(self, "_export_btn", None)
+            if _btn0 is not None:
+                _btn0.setEnabled(False)
+                _btn0.setToolTip(_reopen)
             return
         prev = self._preview_plan()
         _eb = prev.get("_empty_band")
@@ -884,6 +1292,27 @@ class AcquisitionMixin(_Base):
             return (f"ERROR: fit RMS {cal2.rms_residual_um:.2f} µm exceeds "
                     f"{max_rms:.1f} µm — recheck the landmark or stage "
                     f"coordinate with the largest residual before exporting.")
+        # P1-2: the same abort on the HELD-OUT (leave-one-out) residual. The in-sample RMS above cannot
+        # see a mis-click at the 4-6 landmarks of a re-registration — least squares bends the fit toward
+        # the bad point, so its own residual shrinks and the RMS reports agreement with data the fit
+        # already absorbed (measured: RMS 3.8 µm passes ≤5 while the held-out residual is 10.0 µm).
+        # Same operator threshold by default; no new domain value invented. Not assessable → not blocked.
+        _max_loo = float(tcfg.get("landmark_max_loo_residual_um", max_rms))
+        try:
+            from raman.imaging.landmark_fit import loo_residuals_um as _loo2
+            _lv = _loo2(_np.array(self._corner_pts(), dtype=float),
+                        _np.array(stage_pairs, dtype=float),
+                        source_size=self._state["bf_img"].shape, auto_flip=True)
+            _lmax = float(_np.max(_lv)) if len(_lv) else None
+        except Exception as _le2:
+            _logger.debug(f"[export] leave-one-out abort not assessed: {_le2}")
+            _lmax = None
+        if _lmax is not None and _lmax > _max_loo:
+            _worst = int(_np.argmax(_lv))
+            return (f"ERROR: landmark accuracy fails the leave-one-out check — the worst held-out "
+                    f"residual is {_lmax:.2f} µm (limit {_max_loo:.1f} µm), at landmark #{_worst + 1}. "
+                    f"The in-sample fit RMS ({cal2.rms_residual_um:.2f} µm) looks fine because that "
+                    f"landmark pulls the fit toward itself. Recheck its stage coordinate.")
         # Probe with NO blanks first: only build blanks (which mutate _state)
         # once we know a cell will be exported, so the error returns below stay
         # side-effect-free — behavior-preserving with the pre-refactor code.
@@ -898,6 +1327,48 @@ class AcquisitionMixin(_Base):
         blanks = self._build_blank_targets(cal2.transform)
         plan = self._plan_targets(cal2.transform, blanks)
         self._write_plan(plan, out_path)
+        # P2-1: the laser now HAS these coordinates. Record the round as interrupted-until-committed,
+        # so a crash before Commit does not lose its id + operator date. Written beside the session
+        # (never inside it), so Discard can remove it without rewriting the session.
+        _draft2 = self._state.get("draft_round")
+        if _draft2 is not None:
+            # P1-3: record HOW this round's coordinates were calibrated — the landmarks clicked, the
+            # stage coords read for them, the in-sample AND held-out residuals, the gate verdict and its
+            # threshold, what was inherited vs fit fresh, and who/when. Built HERE because this is the
+            # calibration the round's coordinates are actually placed with. Without it a marginal round
+            # is unauditable: a subtly-bad earlier fit propagates into every round that carried its
+            # linear part, with no way to tell which are contaminated.
+            try:
+                from raman.analysis.calibration_record import build_calibration_record as _bcr
+                _prior_sessions = self._state.get("acquisition_sessions") or []
+                _inh = None
+                if _prior_sessions:
+                    _last = _prior_sessions[-1]
+                    _inh = (_last.get("session_id") if isinstance(_last, dict)
+                            else getattr(_last, "session_id", None))
+                self._state["draft_calibration_record"] = _bcr(
+                    session_id=_draft2.session_id, operator=_getpass.getuser(),
+                    pixel_pts=_np.array(self._corner_pts(), dtype=float),
+                    stage_pts_um=_np.array(stage_pairs, dtype=float), cal=cal2,
+                    max_loo_um=_max_loo, source_size=self._state["bf_img"].shape,
+                    z_um=_landmark_z_list(self._state), inherited_from=_inh)
+            except Exception as _cre:
+                _logger.warning(f"[round] calibration record not built: {_cre}")
+            # P2-2: warn (do not block) if this round's patch is disjoint from every prior round's —
+            # surfaced HERE, at the export, because that is the last moment it is actionable and before
+            # any instrument time is spent. Advisory: a disjoint patch is sometimes unavoidable once
+            # earlier rounds have consumed a region, and the science call is the operator's.
+            _tgt_now = sorted({int(t.source_label) for f in plan.files for t in f.targets
+                               if t.kind == "cell"})
+            _warn = self._interleave_warning(_tgt_now)
+            if _warn:
+                self._log(f"WARNING: {_warn}", color="orange")
+            from raman.session import interrupted_round as _ir2
+            _tgt_ids = sorted({int(t.source_label) for f in plan.files for t in f.targets
+                               if t.kind == "cell"})
+            _ir2.write_record(self._state.get("session_path"),
+                              session_id=_draft2.session_id, acq_date=_draft2.acq_date,
+                              targeted_ids=_tgt_ids)
         return self._plan_summary_text(plan, out_path)
 
     def _export_one_band(self, band_idx):

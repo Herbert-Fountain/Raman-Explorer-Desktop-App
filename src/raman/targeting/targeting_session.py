@@ -211,6 +211,10 @@ class SessionMixin(_Base):
             ),
             "fluorescence": fl_manifest,
             "display": display_manifest,
+            # Cross-session re-acquisition: the monotonic session revision (bumped on a round commit;
+            # 0 for a fresh well). read_session exposes it so a later commit can arm the concurrent-
+            # write guard (crit-5).
+            "revision": int(self._state.get("_session_revision") or 0),
         }
 
         # Per-cell table → CSV string (fast, pure data; done on main thread).
@@ -300,6 +304,13 @@ class SessionMixin(_Base):
             # merged_per_cell_spectra.npz was moved/deleted. Was previously only
             # referenced by external path, which silently lost the data.
             "band_results": self._state.get("band_results"),
+            # Cross-session re-acquisition metadata (persisted alongside the band results).
+            "acquisition_sessions": self._state.get("acquisition_sessions") or [],
+            "calibration_records": self._state.get("calibration_records") or [],
+            "round_backgrounds": self._state.get("round_backgrounds") or {},
+            # A round commit passes the loaded revision so write_session_zip refuses a stale overwrite
+            # (crit-5). None on an ordinary save → no guard.
+            "expected_revision": self._state.get("_expected_revision"),
         }
 
         # ---- Write the zip on a worker thread behind the busy dialog ------
@@ -453,6 +464,9 @@ class SessionMixin(_Base):
                 except Exception as _bre:
                     _logger.warning(f"[session] external band-results rehydrate skipped: "
                           f"{_bre}")
+        # Snapshot the loaded (prior-round) band results so Discard can revert the in-memory union
+        # back to exactly what is on disk (P1-1 draft-then-commit) — set on both branches.
+        self._state["_loaded_band_results"] = _res_r
         if _res_r is not None:
             self._state["band_results"] = _res_r
             self._state["band_results_token"] = _br_tok
@@ -737,6 +751,111 @@ class SessionMixin(_Base):
             _tb_lm.print_exc()
             _logger.warning(f"[session] landmark restore skipped: {_lme}")
 
+    def _restore_acquisition_sessions(self, bundle, manifest, names, path):
+        """3b. Cross-session re-acquisition (P1-1): restore the per-round AcquisitionSession list and,
+        for a COMMITTED well (≥1 round), enter the safe-state-default — invalidate the day-0
+        calibration (um_per_px None) + reduce landmarks to pixels-only — so export stays blocked and
+        the operator must re-register the re-mounted slide before starting a new round. Guarded: a bad
+        record never aborts the rest of the restore. Runs right AFTER _restore_landmarks so the
+        landmarks are in state before they are reduced."""
+        from raman.targeting import targeting_export as _tex
+        try:
+            self._state["_loaded_revision"] = int(manifest.get("revision", 0) or 0)   # arms crit-5
+            self._state["acquisition_sessions"] = bundle.get("acquisition_sessions") or []
+            self._state["calibration_records"] = bundle.get("calibration_records") or []
+            self._state["round_backgrounds"] = bundle.get("round_backgrounds") or {}
+            if _tex.apply_reopen_safe_state(self._state):
+                _dates = [s.get("acq_date") for s in self._state["acquisition_sessions"]
+                          if isinstance(s, dict)]
+                _latest = next((d for d in reversed(_dates) if d), "a prior date")
+                self._log(f"Reopened a committed well (calibration from {_latest}); re-register "
+                          f"the re-mounted slide to start a new acquisition round.", color="orange")
+                self._rebuild_landmark_table()
+                self._redraw_corners()
+                self._refresh_fit_accuracy()
+            # Reflect the frozen-labels lock on the Segment button whether committed or not (a fresh
+            # legacy load must re-ENABLE it), so a prior committed session doesn't leave it disabled.
+            self._refresh_segment_lock()
+            self._refresh_round_ui()   # same reason: a load must re-state the round controls/status
+            # P2-1: a round that exported coordinates but never committed (the app closed mid-round)
+            # is offered for recovery here — the ONLY moment its operator-confirmed date is still
+            # recoverable, since nothing else on disk records it.
+            self._reconcile_interrupted_round()
+        except Exception as _ase:
+            _logger.warning(f"[session] acquisition-sessions restore skipped: {_ase}")
+
+    def _commit_draft_round(self):
+        """Commit the in-memory draft round (P0-2, crit-5): assemble the UNION of prior + draft into
+        band_results (stamping the draft's cells with its round_id), append the draft AcquisitionSession
+        / CalibrationRecord / background, arm the concurrent-write guard, then save. No draft → no-op."""
+        draft = self._state.get("draft_round")
+        if draft is None:
+            return
+        # P2-2: stamp the region this round COVERED, derived from the cells it actually measured (the
+        # region a round covered simply IS where its cells are). This is what gives the interleave
+        # warning real data — asking the operator to draw it would add a step and admit a disagreement
+        # between the drawn region and where the laser went.
+        try:
+            from raman.core.acquisition_session import region_for_cells as _rfc
+            _br_now = self._state.get("band_results")
+            _prior_br = self._state.get("_loaded_band_results")
+            _now_ids = {int(c) for c in getattr(_br_now, "cell_ids", [])} if _br_now else set()
+            _prior_ids = {int(c) for c in getattr(_prior_br, "cell_ids", [])} if _prior_br else set()
+            _round_ids = sorted(_now_ids - _prior_ids)   # THIS round's NEW cells, not the whole union
+            if _round_ids:
+                draft.coverslip_region = _rfc(self._state.get("mosaic_cells") or [], _round_ids)
+        except Exception as _rge:
+            _logger.warning(f"[round] coverslip region not derived: {_rge}")
+        from raman.session.session_io import assemble_committed_round
+        upd = assemble_committed_round(
+            loaded_band_results=self._state.get("band_results"),
+            draft_band_paths=[],                         # bands already merged in-memory (incremental)
+            reader=None, draft_session=draft,
+            calibration_record=self._state.get("draft_calibration_record"),
+            round_background=self._state.get("draft_round_background"),
+            prior_sessions=self._state.get("acquisition_sessions") or [],
+            prior_calibration_records=self._state.get("calibration_records") or [],
+            prior_round_backgrounds=self._state.get("round_backgrounds") or {},
+            loaded_revision=int(self._state.get("_loaded_revision") or 0))
+        self._state["band_results"] = upd["band_results"]
+        self._state["acquisition_sessions"] = upd["acquisition_sessions"]
+        self._state["calibration_records"] = upd["calibration_records"]
+        self._state["round_backgrounds"] = upd["round_backgrounds"]
+        self._state["_session_revision"] = upd["revision"]
+        self._state["_expected_revision"] = upd["expected_revision"]
+        self._state["draft_round"] = None
+        self._log(f"Committing round {draft.session_id} ({draft.acq_date}) — "
+                  f"{len(set(int(c) for c in upd['band_results'].cell_ids))} cells total.",
+                  color="green")
+        # This commit is the moment the well BECOMES committed, so the frozen-labels hard lock applies
+        # from here: refresh the segment lock too, or 'Segment cells' stays enabled on a well whose cell
+        # ids can no longer safely change (re-segmenting would orphan this round's Raman).
+        self._refresh_round_ui()
+        self._refresh_segment_lock()
+        # The round now lives IN the session, so the pending-round record must go — otherwise the next
+        # reopen would offer to recover a round that is already committed (P2-1).
+        from raman.session import interrupted_round as _ir
+        _ir.clear_record(self._state.get("session_path"))
+        self._save_session()
+
+    def _discard_draft_round(self):
+        """Discard the in-memory draft round: revert band_results to the loaded prior (so a later Save
+        does not persist the abandoned round) and clear the draft. NEVER writes — the on-disk session's
+        prior round is untouched because nothing is saved."""
+        if self._state.get("draft_round") is None:
+            return
+        _prior = self._state.get("_loaded_band_results")
+        if _prior is not None:
+            self._state["band_results"] = _prior
+        self._state["draft_round"] = None
+        # Removing the sidecar is Discard's ONLY write. It touches no session data, so the
+        # never-rewrites-the-session guarantee — the reason Discard is safe — still holds (P2-1).
+        from raman.session import interrupted_round as _ir
+        _ir.clear_record(self._state.get("session_path"))
+        self._log("Discarded the draft acquisition round — the prior round is unchanged (nothing "
+                  "written).", color="orange")
+        self._refresh_round_ui()
+
     def _restore_params(self, bundle, manifest, names, path):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:
@@ -793,8 +912,11 @@ class SessionMixin(_Base):
                 _logger.warning(f"[session] FL image apply skipped: {_fe}")
 
     def _read_session(self, path):
-        """Thin delegator to session_io.read_session (roadmap E6)."""
+        """Thin delegator to session_io.read_session (roadmap E6). Also remembers the session's path:
+        the interrupted-round record (P2-1) lives beside the session file, so Commit/Discard/reopen
+        need to know where 'beside' is."""
         from raman.session import session_io as _sio
+        self._state["session_path"] = path
         return _sio.read_session(
             path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
             exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path)
@@ -842,6 +964,10 @@ class SessionMixin(_Base):
         from raman.session import session_io as _sio
         manifest = bundle["manifest"]; names = bundle["names"]
         path = bundle["path"]
+        # Keep the manifest reachable: Append Acquisition seeds a LEGACY well's original-round date
+        # from its `created` save stamp. The computer clock cannot serve there — that data was measured
+        # in the past — so this stamp is the only real signal available for the default.
+        self._state["session_manifest"] = manifest
 
         # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
         # schema version, or an optional dataset that failed to decode) rather than failing silently,
@@ -858,6 +984,7 @@ class SessionMixin(_Base):
         # Each is guarded; a bad one never aborts the rest.
         self._restore_bf(bundle, manifest, names, path)
         self._restore_landmarks(bundle, manifest, names, path)
+        self._restore_acquisition_sessions(bundle, manifest, names, path)
         self._restore_params(bundle, manifest, names, path)
         self._restore_labels(bundle, manifest, names, path)
         self._restore_point_list(bundle, manifest, names, path)

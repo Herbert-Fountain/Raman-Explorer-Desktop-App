@@ -58,6 +58,14 @@ class ExploreDataSource:
         op = self._ops.get("get_gate_group")
         return op() if op is not None else None
 
+    def get_acquisition_sessions(self):
+        """The well's ``AcquisitionSession`` list (jsonable dicts), or ``[]``. Dates each cell's round,
+        which is what turns the per-cell ``round_id`` column into a storage-time variable. ``[]`` — a
+        legacy single-round well, or the Explore window not yet built — correctly means "no dated
+        rounds", so no storage-time variable is offered."""
+        op = self._ops.get("get_acquisition_sessions")
+        return op() if op is not None else []
+
     # --- command ops (legitimately absent until the Explore window is built) ---
     def autobuild(self, sync=False):
         op = self._ops.get("autobuild")

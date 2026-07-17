@@ -25,6 +25,11 @@ _DOT_CELL_FRACTION_CAP = 0.5
 # Overlay colours shared by the layer-display + exclusion overlays (Phase-B constant lift out of open()).
 _EXCL_PURPLE = (170, 40, 220)     # user-excluded cells
 _REGION_GREY = (150, 150, 150)    # region-of-interest outlines
+# Cells measured in an EARLIER acquisition round: frozen out of every later round (re-hitting one
+# records laser dose, not storage time). A distinct STEEL BLUE, not _REGION_GREY — these are not
+# excluded artifacts, they are this coverslip's completed work, and conflating the two would hide
+# whether a round has candidates left.
+_MEASURED_ROUND_STEEL = (70, 130, 180)
 # FL overlay colour map (name -> RGB); the LUT ramps alpha with intensity. Pure constant.
 _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
               "magenta": (230, 0, 230), "cyan": (0, 210, 210),
@@ -188,3 +193,16 @@ def _sample_points_for_cell(cell, n):
                                       (cell["x"], cell["y"]), n)
     except Exception:
         return [(float(cell["x"]), float(cell["y"]))]
+
+
+def _landmark_z_list(state):
+    """Per-landmark focus Z (µm) for the COMPLETE landmarks, in the SAME order as `_corner_pts` /
+    `_read_stage_pairs` — so a calibration record's landmarks_px / _stage_um / _z_um line up row for
+    row. A landmark with no Z typed yet contributes NaN rather than being dropped, which would silently
+    shift every later row against the pixel/stage lists."""
+    from raman.core import landmarks as _lmk
+    out = []
+    for lm in _lmk.complete_landmarks((state or {}).get("landmarks") or []):
+        _z = lm.get("z")
+        out.append(float("nan") if _z is None else float(_z))
+    return out
