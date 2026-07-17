@@ -78,6 +78,51 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def pretty_round_id(session_id):
+    """A ``session_id`` formatted for the EYE: ``"session0"`` → ``"session 0"``, ``"r2"`` → ``"round 2"``.
+
+    Display only. The stored id is the keyspace — it IS the ``round_id`` obs value and the
+    ``round_backgrounds`` key — so prettifying it at the source would silently re-key every saved
+    session and break every well written before the change. Formatting stays at the edge, in the label.
+
+    An unrecognised id passes through unchanged rather than being mangled into a guess."""
+    s = str(session_id or "").strip()
+    if not s:
+        return ""
+    if s.startswith("session") and s[7:].isdigit():
+        return f"session {s[7:]}"
+    if s.startswith("r") and s[1:].isdigit():
+        return f"round {s[1:]}"
+    return s
+
+
+def measured_cell_ids(band_results):
+    """The cell ids that HAVE point spectra — the load-bearing definition of "measured".
+
+    Read from the spectra themselves, NOT from ``acquisition_sessions``: a legacy well measured before
+    rounds existed has spectra but no session list, and that is exactly the well an operator returns to.
+    Deriving it from the session list would report such a well as unmeasured. Blanks are excluded — a
+    blank is a background reading, not a cell. ``set()`` when nothing is loaded."""
+    ps = getattr(band_results, "point_spectra", None) or {}
+    return {int(cid) for (kind, cid) in ps if kind == "cell"}
+
+
+def append_round_blocker(band_results):
+    """Why "Append Acquisition" is unavailable, or ``""`` when it may proceed.
+
+    Append means "return to a well you already measured and add more cells to it". On a well with no
+    cell spectra there is no first visit to append TO: the operator wants the ordinary first
+    acquisition, and appending would open a round 2 whose round 1 never happened — inventing a
+    storage-time axis out of a single visit.
+
+    Returns the REASON rather than a bool so the disabled button can say why it is disabled; a control
+    that is greyed out with no explanation is indistinguishable from a broken one."""
+    if not measured_cell_ids(band_results):
+        return ("Append Acquisition needs at least one measured cell. Acquire this well first, then "
+                "return to it on a later date to add more cells.")
+    return ""
+
+
 def locked_scale(calibration_records):
     """The µm/pixel scale INHERITED from the first acquisition — ``None`` if there is none to inherit.
 

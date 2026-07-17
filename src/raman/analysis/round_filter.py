@@ -142,7 +142,12 @@ def round_choices(art, sessions=None):
 
 def describe(art, selected, sessions=None):
     """A short label for the current view — what a reader of a figure needs to know about which cells
-    it covers. ``ALL_ROUNDS`` names the count so 'combined' is never mistaken for 'one visit'."""
+    it covers. ``ALL_ROUNDS`` names the count so 'combined' is never mistaken for 'one visit'.
+
+    The round id is formatted for the eye (``r2`` → "Round 2", ``session0`` → "Session 0"); the stored
+    id is the keyspace and is never rewritten. Capitalised by slicing rather than ``str.capitalize()``,
+    which would lowercase the rest of an id it does not recognise."""
+    from raman.core.acquisition_session import pretty_round_id as _pri
     rs = rounds_in(art)
     if selected is ALL_ROUNDS:
         return f"All rounds ({len(rs)})" if len(rs) > 1 else "All cells"
@@ -151,4 +156,5 @@ def describe(art, selected, sessions=None):
         _sid = s.get("session_id") if isinstance(s, dict) else getattr(s, "session_id", None)
         if str(_sid) == str(selected):
             _date = s.get("acq_date") if isinstance(s, dict) else getattr(s, "acq_date", None)
-    return f"Round {selected}" + (f" ({_date})" if _date else "")
+    _lbl = _pri(selected) or str(selected)
+    return _lbl[:1].upper() + _lbl[1:] + (f" ({_date})" if _date else "")

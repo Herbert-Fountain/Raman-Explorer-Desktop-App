@@ -3,6 +3,7 @@
     "acquisition_sessions": [],
     "band_results": {
       "__dataclass__": "MergedResult",
+      "blank_round": {},
       "cell_ids": {
         "dtype": "int64",
         "sha256": "9358b0c7e0e895ed7c14b36a48bb3930",

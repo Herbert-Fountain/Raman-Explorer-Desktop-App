@@ -986,6 +986,18 @@ class SessionMixin(_Base):
         self._restore_fl(bundle, manifest, names, path)
         self._restore_display(bundle, manifest, names, path)
 
+        # Re-state the round controls now that EVERYTHING is in, band_results included.
+        # _restore_acquisition_sessions already refreshed them, but it runs 3rd and _restore_display —
+        # which sets _state["band_results"] — runs last. Append is gated on measured cells, so that
+        # early refresh necessarily reads band_results=None and greys the button out; without this
+        # second call it would stay greyed on a fully-measured well, which is the only kind of well
+        # Append is for. Cheap and idempotent; the restore order itself is load-bearing and pinned by
+        # test, so the refresh moves rather than the order.
+        try:
+            self._refresh_round_ui()
+        except Exception:
+            _logger.debug("round UI refresh after restore skipped", exc_info=True)
+
         # This bundle IS the open session now, so the previous one's extracted images are
         # unreachable and can go. Committing HERE, not at the end of the worker-thread read,
         # is what keeps a failed load from deleting the still-displayed session's files.

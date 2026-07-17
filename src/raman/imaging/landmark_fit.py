@@ -263,9 +263,9 @@ def verify_inherited_scale(t_ref, t_new, tol: float) -> ScaleVerification:
     its assumption for their measurement.
 
     Not-ok means the optics changed or a landmark/coordinate is wrong — worth a look, not a block. For
-    scale: on this instrument the fitted µm/px varies ~0.07% between visits (4 corner landmarks over a
-    2000 px field), which moves a cell area by ~0.14%; the default tol is 2%, so a trip means something
-    real happened rather than ordinary fit noise."""
+    scale: measured on this instrument's 40-landmark day-0 calibration, the fitted µm/px reproduces to
+    ~0.008% (and still ~0.02% from only 4 well-spread landmarks), moving a cell area by ~0.02–0.04%.
+    The default tol is 2%, so a trip means something real happened rather than ordinary fit noise."""
     s_ref = _scale_of(t_ref)
     s_new = _scale_of(t_new)
     rel = float(s_new / s_ref - 1.0)

@@ -95,8 +95,8 @@ def test_describe_names_the_combined_count_so_it_is_not_mistaken_for_one_visit()
     a = _art()
     sess = [{"session_id": "r2", "acq_date": "2026-01-11"}]
     assert rf.describe(a, rf.ALL_ROUNDS) == "All rounds (2)"
-    assert rf.describe(a, "r2", sess) == "Round r2 (2026-01-11)"
-    assert rf.describe(a, "r2") == "Round r2"                 # no session list -> no invented date
+    assert rf.describe(a, "r2", sess) == "Round 2 (2026-01-11)"
+    assert rf.describe(a, "r2") == "Round 2"                 # no session list -> no invented date
 
 
 # --- the Results choke-point: ONE filter, every tab inherits it ---
@@ -123,8 +123,8 @@ def test_round_choices_offers_all_plus_each_round_with_all_first():
             {"session_id": "r2", "acq_date": "2026-01-11"}]
     ch = round_choices(a, sess)
     assert ch[0] == ("All rounds (2)", rf.ALL_ROUNDS)       # combined, first = the default
-    assert ch[1] == ("Round r1 (2026-01-01)", "r1")
-    assert ch[2] == ("Round r2 (2026-01-11)", "r2")
+    assert ch[1] == ("Round 1 (2026-01-01)", "r1")
+    assert ch[2] == ("Round 2 (2026-01-11)", "r2")
 
 
 def test_round_choices_is_empty_for_a_legacy_well_so_no_pointless_combo_appears():
@@ -145,7 +145,7 @@ def test_view_banner_states_what_is_on_screen():
     sess = [{"session_id": "r1", "acq_date": "2026-01-01"},
             {"session_id": "r2", "acq_date": "2026-01-11"}]
     assert view_banner(a, rf.ALL_ROUNDS, sess) == "Showing: all rounds combined (r1, r2)"
-    assert view_banner(a, "r2", sess) == "Showing: Round r2 (2026-01-11) only"
+    assert view_banner(a, "r2", sess) == "Showing: Round 2 (2026-01-11) only"
 
 
 def test_view_banner_is_silent_on_a_single_round_well():
@@ -172,3 +172,14 @@ def test_locked_calibration_note_is_silent_when_nothing_is_locked():
     from raman.analysis.round_filter import locked_calibration_note
     assert locked_calibration_note(None, None, None) == ""
     assert locked_calibration_note(0.45, None, None) == ""
+
+
+def test_a_legacy_wells_round_reads_as_session_0_not_session0():
+    # What Herb sees on a single-visit well. The label is prettified; the id under it is untouched --
+    # it is the round_id obs value and the round_backgrounds key.
+    import numpy as np
+    from raman.analysis import round_filter as rf
+    a = {"ids": np.array([1, 2]), "round_id": np.array(["session0", "r2"], dtype=object)}
+    assert rf.describe(a, "session0") == "Session 0"
+    assert [lbl for lbl, _v in rf.round_choices(a)] == ["All rounds (2)", "Session 0", "Round 2"]
+    assert [v for _lbl, v in rf.round_choices(a)][1:] == ["session0", "r2"]   # VALUES stay raw ids

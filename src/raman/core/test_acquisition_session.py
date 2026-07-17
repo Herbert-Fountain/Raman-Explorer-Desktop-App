@@ -302,3 +302,56 @@ def test_the_audit_timestamp_round_trips_and_is_optional():
     legacy = sessions_from_jsonable([{"session_id": "r1", "acq_date": "2026-07-07",
                                       "measured_cell_ids": [1]}])
     assert legacy[0].opened_at is None                     # absent -> None, never a fabricated time
+
+
+# ---- Append Acquisition is only meaningful on a well that HAS been measured ----
+
+def _br(point_spectra):
+    """A MergedResult-ish stand-in carrying just point_spectra."""
+    import types
+    return types.SimpleNamespace(point_spectra=point_spectra)
+
+
+def test_measured_cell_ids_counts_cells_with_spectra_and_ignores_blanks():
+    import numpy as np
+    from raman.core.acquisition_session import measured_cell_ids
+    ps = {("cell", 5): {0: np.array([1.0])}, ("cell", 9): {0: np.array([1.0])},
+          ("blank", 1): {0: np.array([1.0])}}
+    assert measured_cell_ids(_br(ps)) == {5, 9}          # blanks are not cells
+    assert measured_cell_ids(_br({})) == set()
+    assert measured_cell_ids(None) == set()              # nothing loaded yet
+
+
+def test_append_is_blocked_on_a_well_with_no_measured_cells():
+    # Append means "return to a well you ALREADY measured and add more". With nothing measured there is
+    # no first visit to append to -- the operator wants the ordinary first acquisition, and appending
+    # would create a round 2 whose round 1 never existed.
+    from raman.core.acquisition_session import append_round_blocker
+    assert append_round_blocker(None)                     # no session loaded -> blocked
+    assert append_round_blocker(_br({}))                  # loaded, nothing measured -> blocked
+    assert "measured" in append_round_blocker(_br({})).lower()   # the reason says why
+
+
+def test_append_is_blocked_when_only_blanks_were_measured():
+    # A well with blanks but no cell spectra has not been acquired in the sense that matters.
+    import numpy as np
+    from raman.core.acquisition_session import append_round_blocker
+    assert append_round_blocker(_br({("blank", 1): {0: np.array([1.0])}}))
+
+
+def test_append_is_available_as_soon_as_one_cell_has_spectra():
+    import numpy as np
+    from raman.core.acquisition_session import append_round_blocker
+    assert append_round_blocker(_br({("cell", 5): {0: np.array([1.0])}})) == ""   # "" = go
+
+
+def test_pretty_round_id_is_display_only_and_never_changes_the_stored_key():
+    # "session0" is the KEYSPACE -- round_id obs values and round_backgrounds keys. Prettifying it at
+    # the source would silently re-key every saved session. This formats for the eye only.
+    from raman.core.acquisition_session import pretty_round_id
+    assert pretty_round_id("session0") == "session 0"
+    assert pretty_round_id("r1") == "round 1"
+    assert pretty_round_id("r12") == "round 12"
+    assert pretty_round_id("") == ""
+    assert pretty_round_id(None) == ""
+    assert pretty_round_id("custom_name") == "custom_name"     # unrecognised -> passed through

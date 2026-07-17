@@ -15,81 +15,89 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ## 2026-07-17 — The stage is square: measuring the instrument instead of arguing about it
 
+> **Corrected the same day.** The first version of this entry measured the WRONG FILE — an early
+> 4-corner session that happened to be lying in `Downloads/` — and on that basis claimed "day 0 used 4
+> landmarks, not 40". That is false. The real acquisition session
+> (`Save_Session_21_Date_7_7_26.zip`) uses **40 landmarks**, exactly as the operator said. Every number
+> below is re-measured from that file. The conclusion is unchanged and in fact stronger; the error was
+> in the evidence. It surfaced by looking at a rendered screenshot of the real session and counting the
+> landmark rows. Recorded rather than silently overwritten: an entry that quietly changes its numbers
+> is worse than one that says why.
+
 **Motivation.** A constrained landmark fit (`fit_rotation_translation_given_linear`) had sat in
 `landmark_fit.py` since 2026-07-16 with zero callers, waiting on a design decision. It implements one
 side of a real question: on a return visit, should the app re-fit the whole pixel→stage map from that
 day's landmarks, or inherit day 0's stretch/skew and solve only the re-mount rotation and shift?
 
 The question had been argued twice from *assumed* premises — first that a re-visit gets ~5 landmarks
-(built a scale lock on it), then that it might get 40 (reverted the lock, `d5947cf`). Neither number
-came from the instrument. Both were invented. The question is not a matter of taste; it is a
-measurement, and the data to settle it had been sitting in the session file the whole time.
+(a scale lock was built on it), then that it might get 40 (the lock was reverted, `d5947cf`). Neither
+number came from the instrument. The question is not a matter of taste; it is a measurement, and the
+data to settle it was in the session file the whole time.
 
-**What was measured.** The day-0 landmarks from the first acquisition session (4 corner landmarks over
-a 1790×2000 px bright field, session created 2026-06-02), via `fit_pixel_to_stage` (the live similarity
-fit) and `affine_gain_um` (which fits a full affine and reports how much it beats the similarity):
+**What was measured.** The day-0 landmarks of the real acquisition session
+(`Save_Session_21_Date_7_7_26.zip`, created 2026-07-07): **40 complete landmarks** spanning x 1701–13866,
+y 447–12743 px of a 13294×14375 bright field. Via `fit_pixel_to_stage` (the live similarity fit) and
+`affine_gain_um` (full affine vs similarity):
 
 | quantity | value | reference |
 |---|---|---|
-| fitted scale | 1.2014 µm/px | stored nominal was 0.5 (a default, not a fit) |
-| similarity fit RMS | 1.18 µm | gate is 5 µm |
-| stage axis orthogonality | **89.974°** (0.026° off square) | — |
-| axis anisotropy (\|x\| vs \|y\|) | **0.17%** | warn threshold 2% |
-| affine gain over similarity | 0.82 µm RMS | ≈ 0.026° × 1800 µm half-field — self-consistent |
+| fitted scale | 0.7566 µm/px | stored nominal `pixel_size_um` is 0.363 |
+| similarity fit RMS | 2.21 µm | operator gate is 5 µm |
+| worst landmark residual | 4.17 µm | under gate |
+| worst leave-one-out residual | 4.44 µm (median 1.95) | under gate: no masked mis-click |
+| stage axis orthogonality | **89.9903°** (0.0097° off square) | — |
+| axis anisotropy (\|x\| vs \|y\|) | **0.071%** | warn threshold 2% |
+| affine gain over similarity | 0.75 µm RMS (2.21 → 1.46) | **74 residual DOF, not overfitting** |
 
-Then, by perturbation (600 draws, ±1 px click noise and ±1.2 µm stage-readout noise, matching the
-observed residual), how much the fitted µm/px wobbles between visits — and hence cell area, which goes
-as µm/px²:
+Then, by perturbation (600 draws per row, ±1 px click noise and ±2.21 µm stage-readout noise matching
+the observed residual), how much the fitted µm/px wobbles between visits — and hence cell area, which
+goes as µm/px²:
 
-| landmarks | spread | µm/px SD | **cell-area SD** |
-|---|---|---|---|
-| 4 | corners (the real case) | 0.068% | **0.14%** |
-| 4 | corners, doubled noise | 0.127% | 0.25% |
-| 5 | clustered in one quadrant | 0.445% | 0.89% |
-| 8 | full field | 0.080% | 0.16% |
-| 40 | full field | 0.036% | 0.07% |
-
-Leave-one-out agreed: dropping any single corner moves the scale by ≤0.024%.
+| landmarks (random subset of the 40) | µm/px SD | **cell-area SD** |
+|---|---|---|
+| 4 | 0.022% | **0.04%** |
+| 5 | 0.030% | **0.06%** |
+| 8 | 0.018% | 0.04% |
+| 20 | 0.012% | 0.02% |
+| 40 | 0.008% | 0.02% |
 
 **Methodological decisions — this is the part that matters for methods.**
 
-*The re-visit fit is not a noisy estimator on this instrument, and the count of landmarks was never the
-variable — their spread is.* Day 0 used **4** landmarks, not 40, and the fresh-fit scale is still
-reproducible to 0.07%, because those 4 are the field corners: the lever arm, not the sample size, is
-what pins down a scale. Five landmarks *clustered in one quadrant* are six times worse than four spread
-to the corners. The practical rule this yields for a re-visit is "spread your landmarks to the corners",
-which is a rule about placement, not about how many to place.
+*A fresh per-visit fit cannot meaningfully move a cell area on this instrument.* Even a 4-landmark
+re-visit reproduces µm/px to 0.022%, i.e. **0.04% on area**, against ~30–50% biological spread in cell
+area — three orders of magnitude smaller — and against the 2% scale-drift warning. The concern that
+motivated inheriting day-0's scale is real in principle and negligible here. **The operator's own fit
+drives the laser, and that is safe.**
 
-*A fresh per-visit fit cannot meaningfully move a cell area.* 0.14% area SD sits against ~30–50%
-biological spread in cell area — roughly 200× larger — and against the 2% scale-drift warning. The
-concern that motivated inheriting day-0's scale is real in principle and negligible in this instrument.
+*Landmark count was never the variable; their spread is.* A 4-landmark subset of this spread-out set is
+only ~3× noisier than all 40, and both are far below anything that matters. What actually degrades the
+scale is *clustering*: landmarks bunched into one corner of the field have almost no lever arm. The
+bench rule this yields for a re-visit is "spread them across the field", not "place more of them".
 
-*The stage has no shear worth carrying.* 0.026° off orthogonal. The 0.82 µm affine gain is consistent
-with exactly that non-orthogonality at the field corner, but with 4 points and 6 affine parameters it
-is not separable from overfitting (2 residual DOF vs the similarity's 4). Either reading leaves it
-below the 5 µm registration gate and irrelevant to area, which depends on scale, not skew.
+*The stage has no shear worth carrying.* 0.0097° off orthogonal and 0.071% anisotropic. Unlike the
+first (mis-measured) pass, the 0.75 µm affine gain here rests on 74 residual degrees of freedom, so it
+is a **real** effect rather than overfitting — the stage genuinely is very slightly non-orthogonal. It
+is nonetheless ~⅓ of the 5 µm registration gate, below the 2.21 µm fit RMS it would have to beat to
+matter, and it does not touch cell area, which depends on scale rather than skew. If it is ever worth
+correcting, the tool is `affine_gain_um` (live) — a *fresh* affine on the visit's own landmarks — not a
+fit that inherits day-0's `L`.
 
 **What changed in the code.** `fit_rotation_translation_given_linear` and its `InheritedFit` dataclass
 are **deleted**, with their one test (restorable from `87428f9`). They corrected a distortion this
-stage does not have and guarded against a noise level ~200× below what matters. `verify_inherited_scale`
+stage barely has and guarded against a scale wobble ~1000× below what matters. `verify_inherited_scale`
 stays and is live, but its docstring was rewritten: it had still described the *reverted* lock ("a
 re-visit should INHERIT day-0's scale", "do not trust the new scale") rather than what the app does,
 which is compare, warn past 2%, record the comparison in the round's `CalibrationRecord`, and let the
 operator's own fit drive the laser. That stale docstring — not the unused function — was the real
 hazard: a methods section written from it would have described behaviour the software does not have.
 
-**Verification.** Measurements above are from the real session file, not a fixture. Full fast suite
-green after the deletion (1523 passed, 41 skipped); zero remaining references to either symbol in
-`src/`; the module's live exports (`fit_pixel_to_stage`, `loo_residuals_um`, `affine_gain_um`,
-`verify_inherited_scale`, `gate_ok`) import and pass unchanged.
-
-**`gate_ok`, also deleted — but for the opposite reason, and the distinction matters.** It had zero
+**`gate_ok`, also deleted, but for the opposite reason, and the distinction matters.** It had zero
 callers too, which made it *look* like the same "built but never fed" pattern. It was not. `gate_ok`
 was a three-line bool wrapper (`max(loo) <= threshold`) around `loo_residuals_um`, and the gate it
 names is **live**: the export path in `targeting_acquisition` computes the held-out residuals itself,
 aborts above `landmark_max_loo_residual_um`, names the offending landmark, and files the result in the
 round's `CalibrationRecord`. It calls `loo_residuals_um` directly precisely because a pass/fail bool
-cannot say *which* landmark is bad — and "recheck landmark #3" is the entire value of a held-out
+cannot say *which* landmark is bad, and "recheck landmark #3" is the entire value of a held-out
 residual. So no protection was missing and nothing changed behaviourally; the wrapper was deleted only
 because a function named `gate_ok` implies the gate lives in `landmark_fit`, when it lives in the
 export path. A comment there now says so.
@@ -97,14 +105,26 @@ export path. A comment there now says so.
 The methodological content was preserved rather than dropped with the wrapper: its two tests were
 re-expressed against `loo_residuals_um` directly, keeping the **control** that a flawless calibration
 does *not* trip the check (without it, a gate that simply always failed would look correct). Both
-re-written tests were mutation-tested — breaking the leave-one-out flip inheritance fails the first,
-and stubbing the residuals to zero fails the second — so they still fail on the bugs they guard.
+re-written tests were mutation-tested: breaking the leave-one-out flip inheritance fails the first, and
+stubbing the residuals to zero fails the second, so they still fail on the bugs they guard.
 
-**The general lesson, for the next audit.** "Zero non-test callers" is a *symptom*, not a diagnosis. It
-covered two opposite conditions here: a real capability that never ran (the constrained fit — delete,
-the premise was false) and a redundant alias for a capability that does run (`gate_ok` — delete, it was
-never needed). Reporting the count without tracing what it wrapped implied a missing safety check that
-was never missing.
+**Verification.** Measurements are from the real 40-landmark acquisition session, not a fixture. Full
+fast suite green after the deletions; zero remaining references to any deleted symbol in `src/`; the
+module's live exports (`fit_pixel_to_stage`, `loo_residuals_um`, `affine_gain_um`,
+`verify_inherited_scale`) import and pass unchanged.
+
+**Two lessons, both about evidence rather than code.**
+
+*"Zero non-test callers" is a symptom, not a diagnosis.* It covered two opposite conditions here: a real
+capability that never ran (the constrained fit, deleted because its premise was false) and a redundant
+alias for a capability that does run (`gate_ok`, deleted because nothing was missing). Reporting the
+count without tracing what it wrapped implied a missing safety check that was never missing.
+
+*Check that the file you measured is the file you meant.* Three arguments in a row rested on an invented
+or mis-sourced landmark count ("~5", "maybe 40", "actually 4"). The first two were assumptions; the
+third was worse, because it *looked* like evidence. It was a real measurement of the wrong file, used to
+tell the operator he had misremembered his own experiment. He had not. A measurement carries the
+authority of data only if its provenance is checked as carefully as its arithmetic.
 
 ## 2026-07-17 — Per-round blank provenance: each visit's background is its own (spec §4.4)
 

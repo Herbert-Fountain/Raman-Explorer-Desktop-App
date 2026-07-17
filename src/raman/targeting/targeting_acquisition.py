@@ -777,31 +777,47 @@ class AcquisitionMixin(_Base):
         about which round's cells it stamps. Commit/Discard are meaningless without a draft, so they are
         disabled rather than left clickable no-ops.
 
-        The no-rounds status deliberately SAYS the Raman is tagged ``session0``: a single-visit well is
-        perfectly valid, and the operator should be able to see that it is not being treated as a
-        storage-time experiment. No-op if the widgets aren't built yet (early construction / stubs),
-        mirroring :meth:`_refresh_segment_lock`."""
+        The no-rounds status deliberately NAMES the tag the Raman carries (``session0``, shown as
+        "session 0" — the stored id is the keyspace and is never prettified at the source): a
+        single-visit well is perfectly valid, and the operator should be able to see that it is not
+        being treated as a storage-time experiment.
+
+        Append is also disabled on a well with no measured cells: there is no first visit to append to
+        (see :func:`~raman.core.acquisition_session.append_round_blocker`). No-op if the widgets aren't
+        built yet (early construction / stubs), mirroring :meth:`_refresh_segment_lock`."""
         btn_new = getattr(self, "_btn_new_round", None)
         if btn_new is None:
             return
+        from raman.core.acquisition_session import (append_round_blocker as _arb,
+                                                    pretty_round_id as _pri)
         draft = self._state.get("draft_round")
         sessions = self._state.get("acquisition_sessions") or []
         has_draft = draft is not None
-        btn_new.setEnabled(not has_draft)      # one round open at a time
+        # Two independent reasons to disable, and the button says WHICH: one round open at a time, and
+        # nothing to append to on a well that was never measured.
+        _blocked = _arb(self._state.get("band_results"))
+        btn_new.setEnabled(not has_draft and not _blocked)
+        btn_new.setToolTip(_blocked or (
+            "A round is already open. Save the session to record it." if has_draft else
+            "Measure more cells on a well you have already acquired. Asks for the date, then clears "
+            "the previous mount's landmarks so you can re-calibrate the re-seated slide."))
         lbl = getattr(self, "_lbl_round_status", None)
         if lbl is None:
             return
         if has_draft:
             _did = getattr(draft, "session_id", None) or (draft or {}).get("session_id")
             _dat = getattr(draft, "acq_date", None) or (draft or {}).get("acq_date")
-            _txt = (f"Round {_did} ({_dat}) open — measure the un-measured cells, then SAVE the "
-                    f"session to record it. Don't save and the round is not recorded.")
+            _r = _pri(_did) or str(_did)
+            _txt = (f"{_r[:1].upper() + _r[1:]} ({_dat}) is open. Measure the un-measured cells, then "
+                    f"save the session to record it. Not saving discards the round.")
         elif sessions:
-            _txt = (f"{len(sessions)} committed round(s). Cell masks are frozen; start a new round "
-                    f"to measure more cells on this coverslip.")
+            _txt = (f"{len(sessions)} recorded round(s). Cell masks are frozen. Start a round to "
+                    f"measure more cells on this coverslip.")
+        elif _blocked:
+            _txt = "Not yet acquired. Measure this well first; Append adds a later visit to it."
         else:
-            _txt = ("No acquisition rounds — this well's Raman is tagged session0, which is fine "
-                    "for a single visit. Start a round to compare across storage time.")
+            _txt = (f"Single visit, tagged {_pri('session0')}. Start a round to compare across "
+                    f"storage time.")
         # Disclose an INHERITED pixel scale. On screen an inherited µm/px is indistinguishable from a
         # freshly-fitted one, and it drives every cell area — so the operator must be able to SEE that
         # it came from round 1's ~40 landmarks rather than this visit's handful. Composed into ONE

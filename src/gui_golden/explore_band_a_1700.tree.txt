@@ -3,6 +3,7 @@ QWidget [1709x986]
     QWidget [820x986]
       QLabel [802x20]  = {'text': 'Explore — targeted Raman'}
       QPushButton [802x26]  = {'text': 'Refresh from current scan'}
+      QLabel [640x480] (hidden)
       QWidget [802x26]
         QLabel [595x26]  = {'text': 'Load a session + Raman scan in Targeting Setup, then click Build.'}
         QPushButton [108x26]  = {'text': 'Heatmap: Band A', 'checked': False}

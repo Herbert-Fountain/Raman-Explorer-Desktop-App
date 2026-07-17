@@ -410,8 +410,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp2_layout.addWidget(_lm_btn_row)
         cov_layout.insertWidget(0, grp2)
 
-        self._build_acquisition_rounds_section(cov_layout)
+        # Fit accuracy FIRST: the rounds group anchors its position to that group's widget, so it has
+        # to exist before we can insert above it.
         self._build_fit_accuracy_section(cfg, cov_layout)
+        self._build_acquisition_rounds_section(cov_layout)
 
         pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn = \
             self._build_pipeline_params_section(cfg, left_layout)
@@ -1121,17 +1123,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 
     def _build_acquisition_rounds_section(self, cov_layout):
-        """Build the 'Acquisition rounds' group — the UI that reaches the cross-session re-acquisition
-        handlers (Tasks 3.2/3.3), which until now existed with no caller.
-
-        Sits in the RIGHT panel directly above "Fit accuracy & laser spot", because appending is a
-        calibration act: it clears the previous mount's landmarks and you immediately re-register.
+        """Build the 'Acquisition rounds' group: the round-view selector + "Append Acquisition".
 
         A well ACCUMULATES rounds: return to the same glued coverslip on a later date and measure NEW,
-        previously-unmeasured cells. Always present, since the FIRST round must be startable too.
+        previously-unmeasured cells.
 
-        Commit/Discard start disabled (no draft); ``_refresh_round_ui`` owns every enabled state from
-        here on, and is called on load / new / commit / discard."""
+        Sits in the RIGHT panel directly above "3. Fit accuracy & laser spot" (anchored to that group's
+        widget, not an index), because appending is a calibration act: it clears the previous mount's
+        landmarks and you immediately re-register.
+
+        Append is DISABLED until the well has at least one measured cell — there is no first visit to
+        append to otherwise. ``_refresh_round_ui`` owns every enabled state and tooltip from here on;
+        the build only has to be deterministic, so it calls it once."""
         from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QLabel, QComboBox
 
         grp_round = QGroupBox("Acquisition rounds")
@@ -1164,7 +1167,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_new_round.clicked.connect(self._on_append_acquisition)
         _l.addWidget(btn_new_round)
 
-        cov_layout.addWidget(grp_round)
+        # Sit directly ABOVE "3. Fit accuracy & laser spot", because appending is a calibration act: it
+        # clears the previous mount's landmarks (section 2) and you immediately re-register (section 3),
+        # so the button belongs on that path, not at the bottom of the panel.
+        # ANCHORED to grp3's own widget rather than a literal index: this used to be addWidget(), which
+        # silently appended it to the END of the panel while the docstring claimed it sat here. An index
+        # would drift again the next time a group is inserted; indexOf cannot.
+        _anchor = cov_layout.indexOf(getattr(self, "_grp_fit_accuracy", None))
+        if _anchor >= 0:
+            cov_layout.insertWidget(_anchor, grp_round)
+        else:                                         # fit-accuracy not built (stub/test) -> after grp2
+            cov_layout.insertWidget(min(1, cov_layout.count()), grp_round)
         self._refresh_round_ui()                      # deterministic initial state
         return grp_round
 
@@ -1595,6 +1608,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # Stage µm are now typed per-landmark in the section-2 table; this
         # section just reports the aggregate fit + the laser-spot / error tools.
         grp3 = QGroupBox("3. Fit accuracy & laser spot")
+        self._grp_fit_accuracy = grp3      # anchor: the rounds group inserts directly above this
         grp3_layout = QFormLayout(grp3)
         grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 

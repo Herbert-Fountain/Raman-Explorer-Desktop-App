@@ -2752,9 +2752,17 @@ def test_apply_session_does_not_commit_scratch_when_a_restore_raises(_app, monke
 
 # --- Task 3.2/3.3: the acquisition-round controls (the UI that reaches the handlers) ---
 
-def _round_ns(state):
+def _round_ns(state, measured=True):
+    """`measured=True` (the default) gives the well one measured cell, because Append is gated on
+    having something to append TO -- these tests are about the round STATUS, not the gate, and an
+    unmeasured well would disable the button for a reason they are not asking about. The gate itself
+    is tested in test_append_is_greyed_out_until_a_cell_has_actually_been_measured."""
+    import types
+    import numpy as _np
     from unittest.mock import MagicMock
     ns = MagicMock()
+    state.setdefault("band_results", types.SimpleNamespace(
+        point_spectra={("cell", 1): {0: _np.array([1.0])}} if measured else {}))
     ns._state = state
     # the real _locked_scale_note returns a STRING; a bare MagicMock is truthy and would break the
     # concat, so the stand-in must mirror the real return type (tested for real elsewhere).
@@ -2764,15 +2772,15 @@ def _round_ns(state):
     return ns
 
 
-def test_refresh_round_ui_with_no_rounds_offers_new_and_disables_commit_discard(_app):
-    # A fresh / legacy well: starting a round is available, but there is nothing to commit or discard.
-    # The status must SAY the Raman is tagged session0, so a single-visit well is not silently treated
-    # as a storage-time experiment.
+def test_refresh_round_ui_on_a_measured_single_visit_well_offers_a_round_and_names_the_tag(_app):
+    # A measured single-visit well: appending is available, and the status must SAY which tag the Raman
+    # carries, so a single-visit well is not silently treated as a storage-time experiment. Displayed
+    # "session 0"; the STORED id stays "session0" (it is the round_id / round_backgrounds keyspace).
     ns = _round_ns({})
     targeting_window.TargetingWindow._refresh_round_ui(ns)
     ns._btn_new_round.setEnabled.assert_called_with(True)
     _txt = ns._lbl_round_status.setText.call_args[0][0]
-    assert "session0" in _txt
+    assert "session 0" in _txt and "session0" not in _txt
 
 
 def test_refresh_round_ui_with_a_round_open_blocks_a_second_one(_app):
@@ -2784,7 +2792,7 @@ def test_refresh_round_ui_with_a_round_open_blocks_a_second_one(_app):
     targeting_window.TargetingWindow._refresh_round_ui(ns)
     ns._btn_new_round.setEnabled.assert_called_with(False)      # one round open at a time
     _txt = ns._lbl_round_status.setText.call_args[0][0]
-    assert "r2" in _txt and "2026-01-11" in _txt                # the round is named, with its date
+    assert "Round 2" in _txt and "2026-01-11" in _txt                # the round is named, with its date
 
 
 def test_refresh_round_ui_with_committed_rounds_and_no_draft_reports_the_count(_app):
@@ -3443,7 +3451,9 @@ def test_round_view_combo_offers_all_first_then_each_round(_app):
     targeting_window.TargetingWindow._refresh_round_view_combo(ns)
     _items = [c[0][0] for c in ns._round_view_combo.addItem.call_args_list]
     assert _items[0].startswith("All rounds"), "combined must be first -- it is the default"
-    assert "Round r1 (2026-01-01)" in _items and "Round r2 (2026-01-11)" in _items
+    # Labels are prettified for the eye ("r1" -> "Round 1"); the combo's DATA values stay the raw
+    # session_ids, which is what the round filter keys on.
+    assert "Round 1 (2026-01-01)" in _items and "Round 2 (2026-01-11)" in _items
     ns._round_view_combo.setVisible.assert_called_with(True)
 
 
@@ -3699,3 +3709,90 @@ def test_ROUND_INHERITANCE_new_measurements_get_round_N_plus_1_and_old_ones_keep
     assert _cr[5] == "r1" and _cr[6] == "r1", "already-recorded cells keep their round"
     assert _cr[7] == "r2" and _cr[8] == "r2", "cells measured this visit inherit round N+1"
     assert ns._state["acquisition_sessions"][-1]["measured_cell_ids"] == [7, 8]
+
+
+# ---- Append Acquisition: placement + the measured-cell gate ----
+
+def _rounds_panel(measured_point_spectra):
+    """Build the REAL 'Acquisition rounds' group into a stand-in panel, mimicking the live layout
+    (Landmarks / Fit accuracy / Collection coverage) so placement is asserted against the real thing."""
+    import types
+    from qtpy.QtWidgets import QVBoxLayout, QWidget, QGroupBox
+    from raman.targeting import targeting_window as _tw
+    from raman.targeting.targeting_acquisition import AcquisitionMixin as _AM
+
+    f = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
+    f._state = {"band_results": types.SimpleNamespace(point_spectra=measured_point_spectra)}
+    f._on_round_view_changed = lambda *a: None
+    f._on_append_acquisition = lambda *a: None
+    f._refresh_round_view_combo = lambda *a: None
+    f._refresh_round_ui = types.MethodType(_AM._refresh_round_ui, f)
+
+    host = QWidget(); cov = QVBoxLayout(host)
+    cov.addWidget(QGroupBox("2. Landmarks"))
+    grp3 = QGroupBox("3. Fit accuracy & laser spot"); cov.addWidget(grp3)
+    cov.addWidget(QGroupBox("5. Collection coverage"))
+    f._grp_fit_accuracy = grp3
+    _tw.TargetingWindow._build_acquisition_rounds_section(f, cov)
+    titles = [cov.itemAt(i).widget().title() for i in range(cov.count())]
+    return f, titles, host
+
+
+def test_append_acquisition_sits_directly_above_fit_accuracy(_app):
+    # It used to addWidget() itself onto the END of the panel (under "5. Collection coverage") while
+    # its own docstring claimed it sat here. Anchored to the fit-accuracy widget now, so an inserted
+    # group cannot push it away again.
+    _f, titles, _h = _rounds_panel({})
+    assert titles.index("Acquisition rounds") == titles.index("3. Fit accuracy & laser spot") - 1
+    assert titles.index("Acquisition rounds") == titles.index("2. Landmarks") + 1
+
+
+def test_append_is_greyed_out_until_a_cell_has_actually_been_measured(_app):
+    import numpy as _np
+    f, _t, _h = _rounds_panel({})                      # nothing measured
+    assert f._btn_new_round.isEnabled() is False
+    assert "measured cell" in f._btn_new_round.toolTip()      # says WHY, not just greyed
+    assert "Not yet acquired" in f._lbl_round_status.text()
+
+    f._state["band_results"].point_spectra = {("cell", 5): {0: _np.array([1.0])}}
+    f._refresh_round_ui()
+    assert f._btn_new_round.isEnabled() is True               # one cell is enough
+
+
+def test_append_stays_greyed_out_when_only_blanks_were_measured(_app):
+    import numpy as _np
+    f, _t, _h = _rounds_panel({("blank", 1): {0: _np.array([1.0])}})
+    assert f._btn_new_round.isEnabled() is False
+
+
+def test_the_round_status_reads_session_0_and_uses_no_em_dash(_app):
+    import numpy as _np
+    f, _t, _h = _rounds_panel({("cell", 5): {0: _np.array([1.0])}})
+    _txt = f._lbl_round_status.text()
+    assert "session 0" in _txt and "session0" not in _txt     # display prettified...
+    assert "—" not in _txt and "—" not in f._btn_new_round.toolTip()
+    # ...while the STORED keyspace value is untouched: analysis_ingest still tags on "session0".
+    from raman.analysis import analysis_ingest as _ai
+    import inspect
+    assert '"session0"' in inspect.getsource(_ai)
+
+
+def test_apply_session_refreshes_the_round_ui_after_band_results_are_restored(_app, monkeypatch):
+    # THE LOAD-ORDER TRAP. _restore_acquisition_sessions (3rd) calls _refresh_round_ui, but
+    # _restore_display (LAST) is what sets _state["band_results"]. Since Append is gated on measured
+    # cells, a refresh that only ran at position 3 reads band_results=None on EVERY load, greys the
+    # button out on a fully-measured well, and never re-enables it -- the feature would be dead on
+    # arrival for exactly the well it exists to serve. The refresh must run again once the spectra
+    # are in.
+    from unittest.mock import MagicMock
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = MagicMock()
+    bundle = {"manifest": {"m": 1}, "names": ["n"], "path": "p", "warnings": [], "skipped": []}
+    targeting_window.TargetingWindow._apply_session(ns, bundle)
+    seq = [c[0] for c in ns.mock_calls
+           if c[0] in ("_restore_display", "_refresh_round_ui")]
+    assert "_refresh_round_ui" in seq, "the round UI is never refreshed by _apply_session"
+    assert seq.index("_restore_display") < len(seq) - 1 - seq[::-1].index("_refresh_round_ui"), (
+        "the LAST _refresh_round_ui must come after _restore_display, or Append reads a None "
+        "band_results and greys itself out on a measured well")
