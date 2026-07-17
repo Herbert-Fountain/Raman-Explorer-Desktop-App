@@ -2905,3 +2905,38 @@ def test_plan_targets_without_a_draft_round_keeps_the_input_order(_app):
     with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
         targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
     assert _pgt.call_args.kwargs["order_seed"] is None
+
+
+def test_plan_targets_in_a_draft_round_drops_cells_measured_in_prior_rounds(_app):
+    # A cell measured in an earlier round must NEVER be re-targeted: re-hitting it records LASER DOSE,
+    # not storage time. The pre-existing measured_ids is a WITHIN-session mechanism (populated by
+    # loading a scan file), so on a well reopened weeks later it is empty and would let every prior
+    # cell be re-targeted. Without this the mistake only surfaces at COMMIT, where merge_band_results
+    # raises on the cross-round re-claim -- after the instrument time is already spent.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    _cells = [{"id": 1, "x": 1.0, "y": 1.0}, {"id": 2, "x": 2.0, "y": 2.0},
+              {"id": 3, "x": 3.0, "y": 3.0}]
+    ns._state = {"mosaic_cells": _cells, "stitch": {}, "fl": {},
+                 "draft_round": types.SimpleNamespace(session_id="r2"),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                           "measured_cell_ids": [1, 3]}]}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    _passed = _pgt.call_args[0][0]
+    assert [c["id"] for c in _passed] == [2]        # cells 1 and 3 were measured in r1 → not candidates
+
+
+def test_plan_targets_on_a_legacy_well_targets_every_cell(_app):
+    # No committed rounds → nothing to auto-exclude → byte-identical to the prior behavior.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    _cells = [{"id": 1, "x": 1.0, "y": 1.0}, {"id": 2, "x": 2.0, "y": 2.0}]
+    ns._state = {"mosaic_cells": _cells, "stitch": {}, "fl": {}}
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        targeting_window.TargetingWindow._plan_targets(ns, transform=MagicMock())
+    assert [c["id"] for c in _pgt.call_args[0][0]] == [1, 2]

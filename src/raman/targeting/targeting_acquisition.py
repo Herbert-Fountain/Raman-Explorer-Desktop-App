@@ -545,6 +545,20 @@ class AcquisitionMixin(_Base):
         # single-visit well) → None → input order, exactly the prior behavior.
         _draft = self._state.get("draft_round")
         _seed = _ras.round_target_seed(getattr(_draft, "session_id", None) if _draft else None)
+        # A cell measured in an EARLIER round is never a candidate again: re-hitting it would record
+        # laser dose, not storage time (spec §7 — no re-measuring as a drift anchor). The pre-existing
+        # `measured_ids` cannot cover this: it is populated by loading a scan file THIS session, so a
+        # well reopened weeks later has none and would re-target every prior cell. Without this the
+        # mistake surfaces only at COMMIT, where merge_band_results refuses the cross-round re-claim
+        # (crit-2) — correct, but after the instrument time is already spent. No committed rounds (a
+        # legacy well) → candidate_cells returns everything → prior behavior exactly.
+        _sessions = self._state.get("acquisition_sessions") or []
+        if _sessions:
+            _before = len(cells_all)
+            cells_all = _ras.candidate_cells(cells_all, _sessions)
+            if len(cells_all) != _before:
+                self._log(f"{_before - len(cells_all)} cell(s) measured in earlier rounds are excluded "
+                          f"from this round's targets.", color="gray")
         return _pgt(cells_all, hull, gates, transform, npts=npts,
                     tile_um=tile_um, blanks=list(blanks), fac=fac, combine=combine,
                     label_to_name=self._fl_label_to_name,
