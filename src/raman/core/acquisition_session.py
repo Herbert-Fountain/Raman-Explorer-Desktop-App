@@ -71,6 +71,39 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def today_iso():
+    """The computer's date, as the DEFAULT for a round being acquired now.
+
+    Correct by construction for the case it serves: the operator clicks Append at the instrument on
+    the day they are measuring, so the machine clock IS the acquisition date, and it saves them typing
+    a date they would otherwise type identically.
+
+    It is a default, not a fact — it stays operator-editable (P1-5). The clock is only right when the
+    round is being started on the day it is measured; a draft opened on Monday for a Tuesday run is
+    the operator's to correct, and the app cannot know."""
+    return _dt.date.today().isoformat()
+
+
+def session_saved_date(manifest):
+    """The date a session was SAVED, from its manifest ``created`` stamp — ``None`` if absent or
+    unparseable.
+
+    The default for BACKFILLING a legacy well's original round, where the computer clock is wrong by
+    construction: that data was measured in the past, so today's date would claim both rounds happened
+    on the same day, collapsing the storage-time axis to zero and silently invalidating every trend
+    computed against it. The save stamp is a real signal and lands far closer to the truth.
+
+    Returns ``None`` rather than guessing when there is no stamp: the caller must then ASK. A
+    fabricated acquisition date is exactly the failure P1-5 exists to prevent."""
+    _c = (manifest or {}).get("created")
+    if not _c:
+        return None
+    try:
+        return _dt.date.fromisoformat(str(_c)[:10]).isoformat()
+    except (ValueError, TypeError):
+        return None
+
+
 def region_for_cells(all_cells, cell_ids):
     """The coverslip REGION a round covered: the convex hull of the cells it measured (P2-2).
 

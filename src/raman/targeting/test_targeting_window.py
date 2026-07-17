@@ -3556,3 +3556,65 @@ def test_choosing_all_rounds_clears_the_filter(_app):
     ns._round_view_combo.currentData.return_value = None    # "All rounds"
     targeting_window.TargetingWindow._on_round_view_changed(ns)
     assert ns._state["round_view"] is None
+
+
+# --- auto-logged dates: prefill from the right source, operator still confirms ---
+
+def test_append_prefills_the_new_rounds_date_with_todays_computer_date(_app):
+    # You click Append at the instrument on the day you measure, so the machine clock IS the date.
+    # Prefilled, so it is one keypress -- but still editable, because a draft opened Monday for a
+    # Tuesday run is the operator's to correct and the app cannot know.
+    import datetime
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2),
+                        sessions=[{"session_id": "r1", "acq_date": "2026-01-01",
+                                   "measured_cell_ids": [1, 2]}])
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-02-01", True)) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _g.call_args.kwargs.get("text") == datetime.date.today().isoformat()
+
+
+def test_append_prefills_the_LEGACY_backfill_from_the_sessions_save_date_not_today(_app):
+    # THE case where auto-grabbing the clock would corrupt the science: the existing data was measured
+    # in the PAST. Today's date would claim both rounds happened on the same day -- storage time
+    # between them would read 0, and every trend computed against that axis would be wrong, silently.
+    # The session's own save stamp is a real signal and lands far closer to the truth.
+    import datetime
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2, 3))                      # legacy: no sessions
+    ns._state["session_manifest"] = {"created": "2026-07-07T15:52:23"}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-07-07", True),
+                                                                   ("2026-07-17", True)]) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    _first = _g.call_args_list[0]
+    assert _first.kwargs.get("text") == "2026-07-07"             # the SAVE date, not today
+    assert _first.kwargs.get("text") != datetime.date.today().isoformat()
+
+
+def test_append_backfill_prefill_is_blank_when_the_session_has_no_save_stamp(_app):
+    # No real signal -> prefill NOTHING rather than a guess. A fabricated acquisition date is exactly
+    # the failure the operator-confirmed rule exists to prevent.
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2, 3))
+    ns._state["session_manifest"] = {}
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _g.call_args_list[0].kwargs.get("text") in ("", None)
+
+
+def test_loading_a_session_keeps_its_manifest_reachable_for_the_backfill_prefill(_app):
+    # Without this the legacy prefill silently never fires -- the same "built but never fed" trap that
+    # left the calibration gate and the CalibrationRecord dormant.
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {}
+    _bundle = {"manifest": {"created": "2026-07-07T15:52:23"}, "names": [], "path": "C:/w.zip"}
+    try:
+        targeting_window.TargetingWindow._apply_session(ns, _bundle)
+    except Exception:
+        pass                     # the rest of the restore needs a real window; the stash is line 1
+    assert ns._state.get("session_manifest") == {"created": "2026-07-07T15:52:23"}

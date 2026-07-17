@@ -964,6 +964,10 @@ class SessionMixin(_Base):
         from raman.session import session_io as _sio
         manifest = bundle["manifest"]; names = bundle["names"]
         path = bundle["path"]
+        # Keep the manifest reachable: Append Acquisition seeds a LEGACY well's original-round date
+        # from its `created` save stamp. The computer clock cannot serve there — that data was measured
+        # in the past — so this stamp is the only real signal available for the default.
+        self._state["session_manifest"] = manifest
 
         # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
         # schema version, or an optional dataset that failed to decode) rather than failing silently,

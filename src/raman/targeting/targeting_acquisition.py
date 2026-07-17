@@ -991,6 +991,7 @@ class AcquisitionMixin(_Base):
         Nothing is touched until BOTH dates are in: backing out at a prompt must not strand the well
         with its landmarks wiped and no round open."""
         from qtpy.QtWidgets import QMessageBox, QInputDialog
+        from raman.core import acquisition_session as _ras2
         from raman.core.acquisition_session import AcquisitionSession, new_draft_session
 
         _sessions = list(self._state.get("acquisition_sessions") or [])
@@ -1020,9 +1021,14 @@ class AcquisitionMixin(_Base):
 
         # 2. Legacy backfill — BEFORE anything is cleared, so a cancel here leaves the well untouched.
         if not _sessions and _measured:
+            # Auto-log the DEFAULT from the session's own save stamp — NOT the computer clock. This
+            # data was measured in the PAST, so today's date would claim both rounds happened on the
+            # same day: storage time between them would read 0 and every trend computed against that
+            # axis would be silently wrong. No stamp -> prefill nothing and ask, rather than guess.
+            _seed1 = _ras2.session_saved_date(self._state.get("session_manifest")) or ""
             _d1, _ok1 = QInputDialog.getText(
                 getattr(self, "_central", None), "Date of the existing data",
-                "When was this well's EXISTING data measured? (YYYY-MM-DD):")
+                "When was this well's EXISTING data measured? (YYYY-MM-DD):", text=_seed1)
             if not _ok1 or not str(_d1).strip():
                 return
             try:
@@ -1034,9 +1040,12 @@ class AcquisitionMixin(_Base):
             _sessions = [_r1]
 
         # 3. The new round's date.
+        # Auto-log the DEFAULT from the computer's clock: the operator clicks Append at the instrument
+        # on the day they are measuring, so the machine date IS the acquisition date. Still editable —
+        # a draft opened today for tomorrow's run is theirs to correct, and the app cannot know (P1-5).
         _d2, _ok2 = QInputDialog.getText(
             getattr(self, "_central", None), "Append acquisition",
-            "Date for the NEW acquisition (YYYY-MM-DD):")
+            "Date for the NEW acquisition (YYYY-MM-DD):", text=_ras2.today_iso())
         if not _ok2 or not str(_d2).strip():
             return
         try:

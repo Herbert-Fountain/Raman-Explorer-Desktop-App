@@ -211,3 +211,30 @@ def test_derived_regions_drive_the_interleave_warning():
     near = region_for_cells(cells, [0, 8, 9])
     assert is_disjoint(far, [r1]) is True             # far corner -> WARN: confounded with position
     assert is_disjoint(near, [r1]) is False           # overlaps r1 -> interleaved -> no warning
+
+
+# --- auto-logged date DEFAULTS (the operator still confirms) ---
+
+def test_today_iso_is_the_computers_date():
+    import datetime
+    from raman.core.acquisition_session import today_iso
+    assert today_iso() == datetime.date.today().isoformat()
+    AcquisitionSession("r1", today_iso(), []).validate()      # always a valid ISO date
+
+
+def test_session_saved_date_reads_the_manifests_created_stamp():
+    # For a legacy well the computer clock is WRONG by construction -- the data was measured in the
+    # past. The session's own save stamp is a real signal and a far better default than today.
+    from raman.core.acquisition_session import session_saved_date
+    assert session_saved_date({"created": "2026-07-07T15:52:23"}) == "2026-07-07"
+    assert session_saved_date({"created": "2026-07-07"}) == "2026-07-07"
+
+
+def test_session_saved_date_returns_none_rather_than_guessing():
+    # No stamp, or an unparseable one -> None, so the caller falls back to asking rather than
+    # inventing. A fabricated acquisition date silently corrupts the storage-time axis.
+    from raman.core.acquisition_session import session_saved_date
+    assert session_saved_date({}) is None
+    assert session_saved_date(None) is None
+    assert session_saved_date({"created": "not-a-date"}) is None
+    assert session_saved_date({"created": None}) is None
