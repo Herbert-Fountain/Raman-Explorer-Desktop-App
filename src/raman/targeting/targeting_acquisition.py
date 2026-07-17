@@ -787,11 +787,7 @@ class AcquisitionMixin(_Base):
         draft = self._state.get("draft_round")
         sessions = self._state.get("acquisition_sessions") or []
         has_draft = draft is not None
-        btn_new.setEnabled(not has_draft)
-        for _name in ("_btn_discard_round",):
-            _b = getattr(self, _name, None)
-            if _b is not None:
-                _b.setEnabled(has_draft)
+        btn_new.setEnabled(not has_draft)      # one round open at a time
         lbl = getattr(self, "_lbl_round_status", None)
         if lbl is None:
             return
@@ -799,7 +795,7 @@ class AcquisitionMixin(_Base):
             _did = getattr(draft, "session_id", None) or (draft or {}).get("session_id")
             _dat = getattr(draft, "acq_date", None) or (draft or {}).get("acq_date")
             _txt = (f"Round {_did} ({_dat}) open — measure the un-measured cells, then SAVE the "
-                    f"session to record it. Discard round abandons it without writing.")
+                    f"session to record it. Don't save and the round is not recorded.")
         elif sessions:
             _txt = (f"{len(sessions)} committed round(s). Cell masks are frozen; start a new round "
                     f"to measure more cells on this coverslip.")

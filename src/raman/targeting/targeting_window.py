@@ -1164,15 +1164,6 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         btn_new_round.clicked.connect(self._on_append_acquisition)
         _l.addWidget(btn_new_round)
 
-        btn_discard_round = QPushButton("Discard round")
-        self._btn_discard_round = btn_discard_round
-        btn_discard_round.setToolTip(
-            "Abandon this round. Nothing is written, and the in-memory results revert to what was "
-            "loaded, so a later Save cannot bring it back.")
-        btn_discard_round.clicked.connect(self._discard_draft_round)
-        btn_discard_round.setEnabled(False)
-        _l.addWidget(btn_discard_round)
-
         cov_layout.addWidget(grp_round)
         self._refresh_round_ui()                      # deterministic initial state
         return grp_round

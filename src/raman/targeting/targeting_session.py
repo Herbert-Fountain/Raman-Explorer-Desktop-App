@@ -846,24 +846,6 @@ class SessionMixin(_Base):
         self._refresh_round_ui()
         self._refresh_segment_lock()
 
-    def _discard_draft_round(self):
-        """Discard the in-memory draft round: revert band_results to the loaded prior (so a later Save
-        does not persist the abandoned round) and clear the draft. NEVER writes — the on-disk session's
-        prior round is untouched because nothing is saved."""
-        if self._state.get("draft_round") is None:
-            return
-        _prior = self._state.get("_loaded_band_results")
-        if _prior is not None:
-            self._state["band_results"] = _prior
-        self._state["draft_round"] = None
-        # Removing the sidecar is Discard's ONLY write. It touches no session data, so the
-        # never-rewrites-the-session guarantee — the reason Discard is safe — still holds (P2-1).
-        from raman.session import interrupted_round as _ir
-        _ir.clear_record(self._state.get("session_path"))
-        self._log("Discarded the draft acquisition round — the prior round is unchanged (nothing "
-                  "written).", color="orange")
-        self._refresh_round_ui()
-
     def _restore_params(self, bundle, manifest, names, path):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:

@@ -1275,26 +1275,6 @@ def test_fold_draft_round_unions_and_stamps_the_new_cells(_app):
     # the fold does NOT save -- the SAVE calls the fold, so a round's cells and its round tag reach
     # disk together and an ordinary Save can never persist cells without their round.
     ns._save_session.assert_not_called()
-
-
-def test_discard_draft_round_reverts_to_prior_and_never_saves(_app):
-    import numpy as np
-    from unittest.mock import MagicMock
-    from raman.session.pointlist_results import merge_band_results
-    from raman.core.acquisition_session import AcquisitionSession
-    wn = np.array([1.0, 2.0])
-    prior = merge_band_results(["b.txt"], reader=lambda p: ({"c5_p0": np.array([1., 1.])}, wn))
-    withdraft = merge_band_results(["b2.txt"], reader=lambda p: ({"c6_p0": np.array([2., 2.])}, wn),
-                                   seed=prior)
-    ns = MagicMock()
-    ns._state = {"band_results": withdraft, "_loaded_band_results": prior,
-                 "draft_round": AcquisitionSession("r2", "2026-07-17", [])}
-    targeting_window.TargetingWindow._discard_draft_round(ns)
-    assert ns._state["draft_round"] is None                                    # draft cleared
-    assert set(int(c) for c in ns._state["band_results"].cell_ids) == {5}      # reverted to prior only
-    ns._save_session.assert_not_called()                                       # Discard = never write
-
-
 def test_fold_draft_round_is_a_noop_without_a_draft(_app):
     from unittest.mock import MagicMock
     ns = MagicMock(); ns._state = {"draft_round": None}
@@ -2780,7 +2760,6 @@ def _round_ns(state):
     # concat, so the stand-in must mirror the real return type (tested for real elsewhere).
     ns._locked_scale_note.return_value = ""
     ns._btn_new_round = MagicMock()
-    ns._btn_discard_round = MagicMock()
     ns._lbl_round_status = MagicMock()
     return ns
 
@@ -2792,20 +2771,18 @@ def test_refresh_round_ui_with_no_rounds_offers_new_and_disables_commit_discard(
     ns = _round_ns({})
     targeting_window.TargetingWindow._refresh_round_ui(ns)
     ns._btn_new_round.setEnabled.assert_called_with(True)
-    ns._btn_discard_round.setEnabled.assert_called_with(False)
     _txt = ns._lbl_round_status.setText.call_args[0][0]
     assert "session0" in _txt
 
 
-def test_refresh_round_ui_with_a_draft_enables_discard_and_blocks_a_second_new(_app):
+def test_refresh_round_ui_with_a_round_open_blocks_a_second_one(_app):
     from raman.core.acquisition_session import AcquisitionSession
     draft = AcquisitionSession("r2", "2026-01-11", [])
     ns = _round_ns({"draft_round": draft,
                     "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
                                               "measured_cell_ids": [1]}]})
     targeting_window.TargetingWindow._refresh_round_ui(ns)
-    ns._btn_new_round.setEnabled.assert_called_with(False)      # one draft at a time
-    ns._btn_discard_round.setEnabled.assert_called_with(True)
+    ns._btn_new_round.setEnabled.assert_called_with(False)      # one round open at a time
     _txt = ns._lbl_round_status.setText.call_args[0][0]
     assert "r2" in _txt and "2026-01-11" in _txt                # the round is named, with its date
 
@@ -2816,7 +2793,6 @@ def test_refresh_round_ui_with_committed_rounds_and_no_draft_reports_the_count(_
         {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [3]}]})
     targeting_window.TargetingWindow._refresh_round_ui(ns)
     ns._btn_new_round.setEnabled.assert_called_with(True)       # a further round is allowed
-    ns._btn_discard_round.setEnabled.assert_called_with(False)
     _txt = ns._lbl_round_status.setText.call_args[0][0]
     assert "2" in _txt                                          # 2 committed rounds reported
 
@@ -2867,23 +2843,6 @@ def test_fold_draft_round_refreshes_the_round_ui_AND_the_segment_lock(_app):
     assert ns._state["draft_round"] is None
     ns._refresh_round_ui.assert_called()
     ns._refresh_segment_lock.assert_called()
-
-
-def test_discard_draft_round_refreshes_the_round_ui(_app):
-    from unittest.mock import MagicMock
-    from raman.core.acquisition_session import AcquisitionSession
-    ns = MagicMock()
-    _prior = MagicMock()
-    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
-                 "band_results": MagicMock(), "_loaded_band_results": _prior}
-    targeting_window.TargetingWindow._discard_draft_round(ns)
-    assert ns._state["draft_round"] is None
-    assert ns._state["band_results"] is _prior          # reverted to the loaded prior
-    ns._refresh_round_ui.assert_called()
-
-
-# --- Task 3.4 step 2b: a DRAFT round seeds the target order through the REAL _plan_targets ---
-
 def test_plan_targets_seeds_the_order_from_the_draft_round(_app):
     # stat-6 end-to-end: with a draft round open, the real _plan_targets seeds plan_gated_targets from
     # the round id, so an INTERRUPTED round's measured subset is unbiased by cell size/position.
@@ -3026,28 +2985,6 @@ def test_commit_clears_the_interrupted_round_record(_app, tmp_path):
     with patch("raman.session.session_io.assemble_committed_round", return_value=_upd):
         targeting_window.TargetingWindow._fold_draft_round(ns)
     assert ir.read_record(sess) is None
-
-
-def test_discard_clears_the_record_and_still_writes_no_session(_app, tmp_path):
-    # Discard's ONLY write is removing its own sidecar. The session file must be byte-identical -- that
-    # is exactly why the record is a sidecar and not a field inside the session.
-    from unittest.mock import MagicMock
-    from raman.core.acquisition_session import AcquisitionSession
-    from raman.session import interrupted_round as ir
-    sessf = tmp_path / "w.zip"
-    sessf.write_bytes(b"original-session-bytes")
-    sess = str(sessf)
-    ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[1])
-    ns = MagicMock()
-    ns._state = {"draft_round": AcquisitionSession("r2", "2026-01-11", []),
-                 "band_results": MagicMock(), "_loaded_band_results": MagicMock(),
-                 "session_path": sess}
-    targeting_window.TargetingWindow._discard_draft_round(ns)
-    assert ir.read_record(sess) is None                     # the pending round is gone
-    assert sessf.read_bytes() == b"original-session-bytes"  # ...and the session was NOT rewritten
-    ns._save_session.assert_not_called()
-
-
 def test_reopen_offers_to_recover_an_interrupted_round(_app, tmp_path):
     # THE scenario 3.5 exists for: coordinates exported, the app died before Commit. Previously
     # IMPOSSIBLE to detect -- drafts were in-memory only, so a reopen found nothing. The sidecar makes
@@ -3735,17 +3672,29 @@ def test_folding_is_a_noop_without_an_open_round(_app):
     assert not _asm.called
 
 
-def test_discarding_first_means_a_later_save_cannot_resurrect_the_round(_app):
-    # "Don't save = discard" only holds until the NEXT save. Discard reverts the in-memory union to the
-    # loaded prior, so a save for some unrelated reason cannot quietly persist the abandoned round.
-    from unittest.mock import MagicMock, patch
+def test_ROUND_INHERITANCE_new_measurements_get_round_N_plus_1_and_old_ones_keep_theirs(_app):
+    # Herb's model, stated plainly: click Append, confirm, and any spectra/cells measured from then on
+    # inherit the new round. Nothing already recorded is touched or re-stamped. Driven through the REAL
+    # union + fold, with real merge_band_results data.
+    import numpy as np
+    from unittest.mock import MagicMock
+    from raman.session.pointlist_results import merge_band_results
     from raman.core.acquisition_session import AcquisitionSession
-    _prior = MagicMock(); _prior.cell_ids = [1]
+    wn = np.array([1.0, 2.0])
+    r1 = merge_band_results(["b1.txt"], reader=lambda p: (
+        {"c5_p0": np.array([1., 1.]), "c6_p0": np.array([1., 1.])}, wn)).with_round("r1")
+    # Append -> r2 -> measure cells 7,8 this visit; they land in the live union UNSTAMPED
+    live = merge_band_results(["b2.txt"], reader=lambda p: (
+        {"c7_p0": np.array([2., 2.]), "c8_p0": np.array([2., 2.])}, wn), seed=r1)
+    assert live.cell_round == {5: "r1", 6: "r1"}          # 7,8 carry no round yet
     ns = MagicMock()
-    ns._state = {"draft_round": AcquisitionSession("r2", "2026-07-17", []),
-                 "band_results": MagicMock(), "_loaded_band_results": _prior, "session_path": None}
-    targeting_window.TargetingWindow._discard_draft_round(ns)
-    assert ns._state["band_results"] is _prior      # reverted to what was loaded
-    with patch("raman.session.session_io.assemble_committed_round") as _asm:
-        targeting_window.TargetingWindow._fold_draft_round(ns)
-    assert not _asm.called                          # nothing to fold -> the round stays gone
+    ns._state = {"band_results": live, "_loaded_band_results": r1, "_loaded_revision": 1,
+                 "draft_round": AcquisitionSession("r2", "2026-07-17", []),
+                 "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-07-07",
+                                           "measured_cell_ids": [5, 6]}],
+                 "calibration_records": [], "round_backgrounds": {}, "mosaic_cells": []}
+    targeting_window.TargetingWindow._fold_draft_round(ns)   # this is what SAVE calls
+    _cr = ns._state["band_results"].cell_round
+    assert _cr[5] == "r1" and _cr[6] == "r1", "already-recorded cells keep their round"
+    assert _cr[7] == "r2" and _cr[8] == "r2", "cells measured this visit inherit round N+1"
+    assert ns._state["acquisition_sessions"][-1]["measured_cell_ids"] == [7, 8]
