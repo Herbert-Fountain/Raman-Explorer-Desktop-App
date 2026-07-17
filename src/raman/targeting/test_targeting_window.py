@@ -2774,6 +2774,9 @@ def _round_ns(state):
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = state
+    # the real _locked_scale_note returns a STRING; a bare MagicMock is truthy and would break the
+    # concat, so the stand-in must mirror the real return type (tested for real elsewhere).
+    ns._locked_scale_note.return_value = ""
     ns._btn_new_round = MagicMock()
     ns._btn_commit_round = MagicMock()
     ns._btn_discard_round = MagicMock()
@@ -3618,3 +3621,69 @@ def test_loading_a_session_keeps_its_manifest_reachable_for_the_backfill_prefill
     except Exception:
         pass                     # the rest of the restore needs a real window; the stash is line 1
     assert ns._state.get("session_manifest") == {"created": "2026-07-07T15:52:23"}
+
+
+# --- the scale is locked to the first acquisition, and a drift is announced, not adopted ---
+
+def _fit_ns(locked=None, tol=0.02):
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_min_count": 3, "landmark_scale_tol": tol}}
+    _recs = []
+    if locked is not None:
+        from raman.analysis.calibration_record import CalibrationRecord
+        _recs = [CalibrationRecord(session_id="r1", timestamp="t", operator="h", scale=locked)]
+    ns._state = {"bf_img": _np.zeros((100, 100)), "calibration_records": _recs,
+                 "landmarks": [{"label": "P1", "pixel": [10., 10.], "stage": [10., 10.]},
+                               {"label": "P2", "pixel": [90., 10.], "stage": [90., 10.]},
+                               {"label": "P3", "pixel": [90., 90.], "stage": [90., 90.]},
+                               {"label": "P4", "pixel": [10., 90.], "stage": [10., 90.]}]}
+    return ns
+
+
+def test_a_revisit_INHERITS_the_first_acquisitions_scale_instead_of_its_own_fit(_app):
+    # The fresh 4-landmark fit here yields scale 1.0, but round 1 measured 0.5 with ~40 landmarks.
+    # um/pixel cannot change when the slide is re-seated, so the day-0 value wins and the cell areas
+    # stay reproducible across visits.
+    ns = _fit_ns(locked=0.5, tol=10.0)          # tol wide enough that the check passes
+    targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
+    assert ns._state["um_per_px"] == 0.5, "the re-visit must inherit day-0's scale, not re-derive it"
+
+
+def test_a_legacy_well_still_uses_its_own_fit(_app):
+    # Nothing to inherit -> the fit IS the calibration. Unchanged behaviour for every ordinary session.
+    ns = _fit_ns(locked=None)
+    targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
+    assert ns._state["um_per_px"] == pytest.approx(1.0)      # this fixture's own fit
+
+
+def test_a_scale_that_disagrees_beyond_tolerance_is_announced_loudly(_app):
+    # A real optics change, or bad landmarks. Either way the new scale must not be silently adopted --
+    # but the operator must be TOLD, because blind-locking would hide the one signal that reveals it.
+    ns = _fit_ns(locked=0.5, tol=0.02)          # fit gives 1.0 vs locked 0.5 -> 100% off
+    targeting_window.TargetingWindow._refresh_fit_accuracy(ns)
+    assert ns._state["um_per_px"] == 0.5, "still not adopted -- the locked value stands"
+    _msgs = " ".join(str(c) for c in ns._log.call_args_list)
+    assert "scale" in _msgs.lower()
+    assert "red" in _msgs.lower(), "a scale disagreement must be surfaced loudly, not logged quietly"
+
+
+def test_the_round_status_discloses_the_locked_pixel_scale(_app):
+    # The operator must be able to SEE that the um/px on screen is day-0's, not this visit's fit --
+    # an inherited value is otherwise indistinguishable from a freshly measured one.
+    from raman.analysis.calibration_record import CalibrationRecord
+    ns = _round_ns({"acquisition_sessions": [
+                        {"session_id": "r1", "acq_date": "2026-07-07", "measured_cell_ids": [1]}],
+                    "calibration_records": [CalibrationRecord(session_id="r1", timestamp="t",
+                                                              operator="h", scale=0.4512)]})
+    _note = targeting_window.TargetingWindow._locked_scale_note(
+        ns, [{"session_id": "r1", "acq_date": "2026-07-07"}])
+    assert "0.4512" in _note and "lock" in _note.lower()
+    assert "r1" in _note and "2026-07-07" in _note
+
+
+def test_a_first_acquisition_discloses_no_lock(_app):
+    # Nothing inherited -> nothing to disclose.
+    ns = _round_ns({})
+    assert targeting_window.TargetingWindow._locked_scale_note(ns, []) == ""

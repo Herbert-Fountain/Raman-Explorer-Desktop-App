@@ -221,6 +221,7 @@ class _TargetingSurface(Protocol):
     def _record_outgoing_calibration(self, *args: Any, **kwargs: Any) -> Any: ...  # AcquisitionMixin; audit before clear
     def _on_round_view_changed(self, *args: Any, **kwargs: Any) -> Any: ...       # AcquisitionMixin; the round selector
     def _refresh_round_view_combo(self, *args: Any, **kwargs: Any) -> Any: ...    # AcquisitionMixin
+    def _locked_scale_note(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin
     _round_view_combo: "QComboBox"
     def _clear_all_landmarks(self, *args: Any, **kwargs: Any) -> Any: ...         # RegistrationMixin; called by Append Acquisition
     def _interleave_warning(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin (P2-2)

@@ -71,6 +71,25 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def locked_scale(calibration_records):
+    """The µm/pixel scale INHERITED from the first acquisition — ``None`` if there is none to inherit.
+
+    µm/pixel is an optical constant of the objective and of the same bit-identical BF image: it cannot
+    change when the coverslip is re-seated. Day 0 measured it with ~40 landmarks; a re-visit has 4-6,
+    so re-deriving it there hands a known constant to a much noisier estimator. Any difference is
+    estimation noise, and it would silently move every cell's reported area (``area_px × scale²``) —
+    the SAME cell would change size between visits, making an area un-reproducible across the study.
+
+    So the first round's value is the reference, and a re-visit VERIFIES against it rather than
+    replacing it (see :func:`raman.imaging.landmark_fit.verify_inherited_scale`). Records with no
+    usable scale (a failed fit stores 0.0) are skipped — inheriting a zero would blank every area."""
+    for r in (calibration_records or []):
+        _s = r.get("scale") if isinstance(r, dict) else getattr(r, "scale", None)
+        if _s:                      # skips None and 0.0 (a failed fit)
+            return float(_s)
+    return None
+
+
 def today_iso():
     """The computer's date, as the DEFAULT for a round being acquired now.
 

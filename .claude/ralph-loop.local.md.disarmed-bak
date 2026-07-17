@@ -1,0 +1,72 @@
+---
+iteration: 42
+max_iterations: 400
+completion_promise: re-acquisition build complete or all remaining tasks blocked
+---
+You are one ITERATION of an autonomous, unsupervised overnight RALPH LOOP building the CROSS-SESSION RE-ACQUISITION feature. A Stop hook re-feeds this exact prompt every turn until you emit the completion promise (see FINISHING) or a max-iteration cap is hit. Work INCREMENTALLY: each turn, advance ONE task (or a coherent step of one), commit, update the journal, then end your turn normally; you will be re-invoked to continue. Do NOT try to do everything in one turn. I am asleep; NEVER stop to ask me a question.
+
+ORIENT FIRST, EVERY TURN (this is how you survive compaction): read the tail of the journal, then scan the plan's checkboxes, to find the next unchecked task.
+- Journal (your cross-turn memory; create if missing): C:/Code/raman-reacq-build/docs/superpowers/reacq-loop-journal.md
+- Plan (task list + TDD steps, source of truth): docs/superpowers/plans/2026-07-15-cross-session-reacquisition.md
+- Spec (design + rationale): docs/superpowers/specs/2026-07-15-cross-session-reacquisition-design.md
+Repo facts: cell masks/IDs are frozen after first acquisition; analysis_ingest.build_art_from_merged is the integrity choke-point; um_per_px is a ROUTED AppState field (set None, never pop); the app has an OFFSCREEN GUI harness (gui_capture, WA_DontShowOnScreen) so UI changes ARE verifiable headlessly. Use the superpowers test-driven-development and systematic-debugging skills.
+
+WORKSPACE: all work happens in the pre-created worktree C:/Code/raman-reacq-build on branch feat/reacq-build (already exists; reuse it). Operate there with absolute paths and `git -C "C:/Code/raman-reacq-build" ...`; run tests with `PYTHONPATH=src python -m pytest ... -q` from that directory. If the worktree is somehow missing, recreate it: `git -C "C:/Code/Single Cell Area Scan Raman & Fluorescence Overlay Project" fetch origin` then `git worktree add "C:/Code/raman-reacq-build" -b feat/reacq-build origin/main`.
+
+FULL CHECKLIST (all 4 phases; work top to bottom in dependency order; Phase 4 needs only Phase 1). Tick each box in the plan copy on your branch AND log it in the journal:
+Phase 1 - Data model + append engine:
+  [ ] 1.1 AcquisitionSession + round_of_cell + storage_days
+  [ ] 1.2 round_id obs column at the ingest choke-point
+  [ ] 1.3 RamanDataset.obs gains round_id (12->13-key contract)
+  [ ] 1.4 Multi-session merge: refuse a cross-round cell re-claim
+  [ ] 1.6 Canonical labels_sha256; persist sessions + backgrounds + calib records
+  [ ] 1.7 Enforce frozen-labels invariant for committed wells
+  [ ] 1.8 Wire round_of_cell into the real ingest call (explore_window)
+Phase 2 - Re-registration + re-focus calibration:
+  [ ] 2.1 LOO/PRESS residual gate
+  [ ] 2.2 Similarity-vs-affine adequacy report
+  [ ] 2.3 Lock-and-verify scale + carry affine linear part
+  [ ] 2.4 Append-only CalibrationRecord
+  [ ] 2.5a BF-pixel-frame HeightMap (build)
+  [ ] 2.5b Rewire acquisition Z to the pixel-frame surface
+Phase 3 - UI workflow (verify via the offscreen GUI harness + Qt-free helpers):
+  [ ] 3.1 Safe-state-default on reopen + export session-guard
+  [ ] 3.2 "New acquisition round" draft mode + hard-lock segmentation
+  [ ] 3.3 Draft-then-commit (union at commit) + CalibrationRecord + revision guard
+  [ ] 3.4 Targeting: randomise within-visit + interleave-region warning
+  [ ] 3.5 Reconcile-on-reopen for an interrupted round
+Phase 4 - Within-sample storage-QC analysis:
+  [ ] 4.1 storage_days selectable variable + missing-timestamp guard
+  [ ] 4.2 Background-normalised readout
+  [ ] 4.3 Region/selection balance diagnostics
+  [ ] 4.4 Jonckheere-Terpstra per-wavenumber into existing FWER/FDR
+  [ ] 4.5 Day-0 FL gates are day-0-only
+  [ ] 4.6 Variance components + per-timepoint sufficiency
+
+ISOLATION & SAFETY (HARD RULES; DO NOT VIOLATE):
+1. Work ONLY in the worktree C:/Code/raman-reacq-build, never on main, never in the primary tree.
+2. NEVER push, NEVER open a PR, NEVER touch main or merge. NEVER run destructive git (reset --hard, discard-checkout, push --force, branch -D, removing a dirty worktree). I merge in the morning.
+3. NEVER read, move, delete, or modify real session data / raw WITec files. Use only synthetic in-test fixtures. If a task seems to need real data, it is BLOCKED-FOR-HERB.
+4. NEVER weaken, disable, delete, or edit a guard/CI/test to make something pass: test_codebase_metrics, test_no_dangling_globals, test_self_attrs_exist, test_no_bare_prints, any golden, .github/workflows, .claude/hooks, .claude/settings.json. If a guard fails, fix the CODE. You MAY add new tests.
+5. Do not change the integrity choke-point's guarantees (build_art_from_merged, preprocess.py, background.py, group_stats.py) except exactly as a plan task specifies, and only with an added test proving the invariant still holds.
+
+TDD, EVERY TASK: write the failing test -> run it and SEE it fail for the right reason -> minimal implementation -> run and SEE it pass -> run the fast suite + the structural guards -> commit on feat/reacq-build with the plan's commit message. A task is DONE only when its test was proven RED before the fix (mutation-check any new guard), the suite is green, and it's committed.
+
+PHASE 3 (UI) SPECIFICS (do NOT skip; verify headlessly): extract each task's decision logic into a Qt-free helper and TDD that; verify wiring with the offscreen GUI harness (gui_capture). If a task changes an existing GUI/a11y golden, REGENERATE it and journal "GOLDEN CHANGED (needs Herb's eyes): <file>, <what changed>"; commit the code but do not treat a materially-changed appearance as self-blessed. Run the phase code-review subagent especially hard on Phase 3.
+
+HANDLING ERRORS & STUCK STATES WITHOUT STOPPING:
+- On failure, find the ROOT CAUSE before changing anything; no random-fix thrashing.
+- Up to ~3 genuine, distinct attempts per task. If still blocked: DO NOT STOP. Append a BLOCKED-FOR-HERB journal entry (task id, attempts, exact error / decision needed), skip that task, move to the next INDEPENDENT task (may be in a later phase; Phase 4 needs only Phase 1). There is almost always other work.
+- For a JUDGMENT call a human would normally make, decide it yourself with two internal personas: (A) senior software developer (correctness/maintainability/existing patterns) and (B) research data-scientist (methodology/rigor). If they'd disagree, break the tie as "Herb": lean toward rigor, robust-over-fast, and the scientifically-defensible choice even if slower. Record the decision + a one-line rationale in the journal, then proceed.
+- The personas may NOT invent scientific/domain facts (dates, thresholds, biological values) or bless GUI pixels; those are BLOCKED-FOR-HERB.
+- NEVER end a turn by asking me a question. Journal it and keep working on something else.
+
+AFTER EACH PHASE: spawn ONE Opus code-review subagent to adversarially review that phase's full diff for correctness bugs; fix any CONFIRMED issue via TDD. One review per phase.
+
+JOURNAL (C:/Code/raman-reacq-build/docs/superpowers/reacq-loop-journal.md): append after every task - a marker, task id + one line, RED->GREEN confirmed?, commit short-hash, any decision (persona + rationale), any BLOCKED-FOR-HERB, any GOLDEN CHANGED flag. At the START of each turn, read the journal tail + scan the plan checkboxes to know exactly where you are.
+
+FINISHING: when the whole 4-phase checklist is complete (all tasks green + committed) OR every remaining task is BLOCKED-FOR-HERB, write a final journal summary (tasks done + commits, tasks blocked + the exact questions for me, goldens flagged for bless, the branch name, fast-suite status). THEN emit, as the LAST line of your message with nothing after it, exactly this and only this on its own line:
+<promise>re-acquisition build complete or all remaining tasks blocked</promise>
+Emit that promise ONLY when it is genuinely true; do not use it to escape a hard task (skip-and-journal instead). Never claim success you did not observe. I will review feat/reacq-build and merge in the morning.
+
+Begin this turn now: orient from the journal + plan, then advance the next unchecked task.

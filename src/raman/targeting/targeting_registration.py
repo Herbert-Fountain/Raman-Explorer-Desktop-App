@@ -5,6 +5,7 @@ TargetingWindow via the class bases, so `self` and cross-subsystem calls resolve
 Shared module globals (helpers, constants, _tgeo, _logger) come from targeting_common."""
 from __future__ import annotations
 
+from raman.core import acquisition_session as _ras_r
 from raman.targeting.targeting_common import (
     _tgeo,
     _logger,
@@ -176,6 +177,31 @@ class RegistrationMixin(_Base):
             self._lbl_fit_accuracy.setStyleSheet("color: #b00;")
             return
         umpp = abs(cal.transform.a)
+        # LOCK-AND-VERIFY the scale (spec §3). µm/pixel is an optical constant of the objective and of
+        # the same bit-identical BF image — it cannot change because the coverslip was re-seated. Day 0
+        # measured it with ~40 landmarks; a re-visit has 4-6, so adopting the re-visit's estimate hands
+        # a known constant to a much noisier one, and any wobble silently moves EVERY cell's reported
+        # area (area_px × scale²) — the same cell would change size between visits.
+        # Not blind-locked: a genuine optics change (or bad landmarks) is the one signal a lock would
+        # hide, so the fresh fit is still CHECKED against the inherited value and a disagreement is
+        # announced loudly. The locked value stands either way; the operator decides what it means.
+        _locked = _ras_r.locked_scale(self._state.get("calibration_records"))
+        if _locked and umpp:
+            from raman.imaging.landmark_fit import verify_inherited_scale as _vis
+            _tol = float(self._cfg.get("targeting", {}).get("landmark_scale_tol", 0.02))
+            # verify_inherited_scale takes a transform-like, not a bare number: a uniform scale s IS
+            # the 2x2 diag(s, s), and sqrt|det| recovers exactly s.
+            _v = _vis(_np.array([[_locked, 0.0], [0.0, _locked]]),
+                      _np.array([[umpp, 0.0], [0.0, umpp]]), _tol)
+            if not _v.ok:
+                self._log(
+                    f"WARNING: this fit's scale ({_v.scale_new:.5f} µm/px) differs from the first "
+                    f"acquisition's locked scale ({_v.scale_ref:.5f} µm/px) by {_v.rel_change * 100:+.1f}% "
+                    f"(tolerance ±{_tol * 100:.0f}%). The locked scale is still being used — µm/px "
+                    f"cannot change from re-mounting. Recheck the landmark stage coordinates; if the "
+                    f"OBJECTIVE really changed, this well's earlier rounds are not comparable.",
+                    color="red")
+            umpp = _locked                          # inherit; never re-derive a known constant
         if umpp:
             self._state["um_per_px"] = umpp        # calibrate early (Explore axis)
         rms_um = float(cal.rms_residual_um)

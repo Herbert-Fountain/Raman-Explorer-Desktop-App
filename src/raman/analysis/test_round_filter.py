@@ -154,3 +154,21 @@ def test_view_banner_is_silent_on_a_single_round_well():
     assert view_banner({"ids": np.arange(3)}, rf.ALL_ROUNDS, []) == ""
     single = {"ids": np.arange(2), "round_id": np.array(["r1", "r1"], dtype=object)}
     assert view_banner(single, rf.ALL_ROUNDS, []) == ""
+
+
+def test_locked_calibration_note_tells_the_user_what_is_locked_and_why():
+    # Herb: "somewhere it should be documented in a window to the user that these are set by the first
+    # acquisition and locked." A value silently inherited is indistinguishable from one freshly fit --
+    # the operator must be able to SEE that the scale on screen is day-0's, not this visit's.
+    from raman.analysis.round_filter import locked_calibration_note
+    n = locked_calibration_note(0.4512, "r1", "2026-07-07")
+    assert "0.4512" in n and "r1" in n and "2026-07-07" in n
+    assert "lock" in n.lower()
+
+
+def test_locked_calibration_note_is_silent_when_nothing_is_locked():
+    # A first acquisition IS the calibration; there is nothing inherited to disclose, and a note on
+    # every ordinary session would be noise.
+    from raman.analysis.round_filter import locked_calibration_note
+    assert locked_calibration_note(None, None, None) == ""
+    assert locked_calibration_note(0.45, None, None) == ""

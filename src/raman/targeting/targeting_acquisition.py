@@ -798,15 +798,39 @@ class AcquisitionMixin(_Base):
         if has_draft:
             _did = getattr(draft, "session_id", None) or (draft or {}).get("session_id")
             _dat = getattr(draft, "acq_date", None) or (draft or {}).get("acq_date")
-            lbl.setText(f"Draft round {_did} ({_dat}) — target the un-measured cells, then Commit "
-                        f"(or Discard to abandon it; the prior rounds are untouched).")
+            _txt = (f"Draft round {_did} ({_dat}) — target the un-measured cells, then Commit "
+                    f"(or Discard to abandon it; the prior rounds are untouched).")
         elif sessions:
-            lbl.setText(f"{len(sessions)} committed round(s). Cell masks are frozen; start a new round "
-                        f"to measure more cells on this coverslip.")
+            _txt = (f"{len(sessions)} committed round(s). Cell masks are frozen; start a new round "
+                    f"to measure more cells on this coverslip.")
         else:
-            lbl.setText("No acquisition rounds — this well's Raman is tagged session0, which is fine "
-                        "for a single visit. Start a round to compare across storage time.")
+            _txt = ("No acquisition rounds — this well's Raman is tagged session0, which is fine "
+                    "for a single visit. Start a round to compare across storage time.")
+        # Disclose an INHERITED pixel scale. On screen an inherited µm/px is indistinguishable from a
+        # freshly-fitted one, and it drives every cell area — so the operator must be able to SEE that
+        # it came from round 1's ~40 landmarks rather than this visit's handful. Composed into ONE
+        # setText rather than appended to the widget's own text: reading a value back out of a widget
+        # to rebuild it is how duplicated/stale text happens.
+        _note = self._locked_scale_note(sessions)
+        lbl.setText(_txt + ("\n\n" + _note if _note else ""))
         self._refresh_round_view_combo()
+
+    def _locked_scale_note(self, sessions):
+        """The disclosure line for an inherited pixel scale, or ``""`` when nothing is locked."""
+        from raman.core.acquisition_session import locked_scale as _lsc
+        from raman.analysis.round_filter import locked_calibration_note as _lcn
+        _recs = self._state.get("calibration_records") or []
+        _lock = _lsc(_recs)
+        if not _lock:
+            return ""
+        _r0 = _recs[0]
+        _rid = _r0.get("session_id") if isinstance(_r0, dict) else getattr(_r0, "session_id", None)
+        _dt0 = None
+        for _s in (sessions or []):
+            _sid = _s.get("session_id") if isinstance(_s, dict) else getattr(_s, "session_id", None)
+            if str(_sid) == str(_rid):
+                _dt0 = _s.get("acq_date") if isinstance(_s, dict) else getattr(_s, "acq_date", None)
+        return _lcn(_lock, _rid, _dt0)
 
     def _refresh_round_view_combo(self):
         """Populate the ONE selector that decides which round feeds Explore + Results.

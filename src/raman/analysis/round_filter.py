@@ -81,6 +81,24 @@ def filter_art(art, selected):
     return out
 
 
+def locked_calibration_note(scale, from_round, from_date):
+    """A one-line disclosure that the pixel scale is INHERITED from the first acquisition, not fit
+    fresh this visit. ``""`` when nothing is locked (a first acquisition IS the calibration, so there
+    is nothing inherited to disclose, and a note on every ordinary session would be noise).
+
+    Shown because an inherited value is otherwise indistinguishable on screen from a freshly-fitted
+    one. The operator needs to know that the µm/px driving every cell area came from round 1's ~40
+    landmarks rather than today's handful — that is WHY areas stay comparable across visits, and it is
+    also what they would need to question if the objective were ever genuinely changed."""
+    if not scale or not from_round:
+        return ""
+    _when = f", {from_date}" if from_date else ""
+    return (f"Pixel scale locked to the first acquisition ({from_round}{_when}): "
+            f"{float(scale):.4f} µm/px. Re-registration re-fits position only — µm/px is an optical "
+            f"constant, so it is inherited, not re-measured, and cell areas stay comparable across "
+            f"rounds.")
+
+
 def view_banner(art, selected, sessions=None):
     """A one-line note for a viewer: which cells are on screen. ``""`` when there is nothing to
     disambiguate (a legacy well, or one round) — a banner on every pre-re-acquisition session would be

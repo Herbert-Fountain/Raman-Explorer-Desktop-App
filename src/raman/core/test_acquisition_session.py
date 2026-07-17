@@ -238,3 +238,31 @@ def test_session_saved_date_returns_none_rather_than_guessing():
     assert session_saved_date(None) is None
     assert session_saved_date({"created": "not-a-date"}) is None
     assert session_saved_date({"created": None}) is None
+
+
+# --- the scale is LOCKED to the first acquisition's calibration (spec §3 / Phase 2 decision 4) ---
+
+def test_locked_scale_reads_the_FIRST_rounds_calibration():
+    # um/pixel is an optical constant of the objective and the same bit-identical BF image -- it CANNOT
+    # change when the coverslip is re-seated. Day 0 measured it with ~40 landmarks; a re-visit has 4-6.
+    # So the first round's estimate is inherited, not re-derived from the sparse fit.
+    from raman.core.acquisition_session import locked_scale
+    from raman.analysis.calibration_record import CalibrationRecord
+    recs = [CalibrationRecord(session_id="r1", timestamp="t", operator="h", scale=0.5),
+            CalibrationRecord(session_id="r2", timestamp="t", operator="h", scale=0.53)]
+    assert locked_scale(recs) == 0.5        # r1's, NOT the later round's re-fit
+
+
+def test_locked_scale_is_none_when_there_is_nothing_to_inherit():
+    from raman.core.acquisition_session import locked_scale
+    assert locked_scale([]) is None
+    assert locked_scale(None) is None
+
+
+def test_locked_scale_ignores_a_record_with_no_usable_scale():
+    # A record whose fit failed carries scale 0.0; inheriting that would zero every area on the plot.
+    from raman.core.acquisition_session import locked_scale
+    from raman.analysis.calibration_record import CalibrationRecord
+    recs = [CalibrationRecord(session_id="r1", timestamp="t", operator="h", scale=0.0),
+            CalibrationRecord(session_id="r2", timestamp="t", operator="h", scale=0.5)]
+    assert locked_scale(recs) == 0.5        # falls through to the first USABLE one

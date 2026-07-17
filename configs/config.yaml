@@ -151,6 +151,12 @@ targeting:
   # --- Landmark fit (landmark_fit.py) ---
   landmark_min_count: 3                  # minimum number of landmark pairs (4 grid corners is normal)
   landmark_max_rms_residual_um: 5.0      # abort the pipeline if fit RMS > this (calibration is too noisy)
+  # Lock-and-verify the pixel->stage SCALE across acquisition rounds (spec 3). um/pixel is an
+  # optical constant of the objective and the same bit-identical BF image, so a re-visit INHERITS
+  # the first acquisition's value rather than re-deriving it from 4-6 landmarks. This is the
+  # relative tolerance at which a fresh fit's scale is reported as DISAGREEING (0.02 = 2%): the
+  # locked value is still used, but a real optics change is announced rather than hidden.
+  landmark_scale_tol: 0.02
   # Leave-one-out (PRESS) accuracy gate: the worst residual when each landmark is predicted by a
   # fit that did NOT see it. Blank/absent = reuse landmark_max_rms_residual_um above, i.e. the SAME
   # accuracy requirement judged by an estimator that does not flatter itself. In-sample RMS hides a
