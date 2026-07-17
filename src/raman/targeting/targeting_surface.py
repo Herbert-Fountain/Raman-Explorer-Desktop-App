@@ -217,6 +217,8 @@ class _TargetingSurface(Protocol):
     def _refresh_segment_lock(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin; called by Acquisition + Session
     def _refresh_round_ui(self, *args: Any, **kwargs: Any) -> Any: ...       # AcquisitionMixin; called by Session + the window core
     def _reconcile_interrupted_round(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; called by Session on load
+    def _on_append_acquisition(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the Append Acquisition button
+    def _clear_all_landmarks(self, *args: Any, **kwargs: Any) -> Any: ...         # RegistrationMixin; called by Append Acquisition
     def _interleave_warning(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin (P2-2)
     def _show_coverage_image(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_layer_display(self, *args: Any, **kwargs: Any) -> Any: ...

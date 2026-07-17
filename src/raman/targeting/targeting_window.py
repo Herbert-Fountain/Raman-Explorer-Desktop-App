@@ -1143,14 +1143,17 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_round_status.setStyleSheet("color: gray;")
         _l.addWidget(lbl_round_status)
 
-        btn_new_round = QPushButton("New acquisition round")
+        btn_new_round = QPushButton("Append Acquisition")
         self._btn_new_round = btn_new_round
         btn_new_round.setToolTip(
-            "Start a new round on this re-mounted coverslip: asks for the operator-confirmed "
-            "storage-time date, then opens a DRAFT round. Cells already measured in earlier rounds are "
-            "excluded automatically (re-measuring one would record laser dose, not storage). "
-            "Re-register the slide before exporting.")
-        btn_new_round.clicked.connect(self._on_new_acquisition_round)
+            "Return to a well you have already measured and acquire cells the earlier visit did NOT "
+            "capture. Warns first, then: records the existing data as round 1 if it was measured "
+            "before rounds existed (asking when), opens the new round with its own date, and CLEARS "
+            "the previous mount's landmarks + scale — the slide has been re-seated, so those "
+            "coordinates no longer point where they did. You then pick a fresh set of landmarks and "
+            "enter their stage coordinates. Cells already measured are excluded automatically: "
+            "re-measuring one records laser dose, not storage time.")
+        btn_new_round.clicked.connect(self._on_append_acquisition)
         _l.addWidget(btn_new_round)
 
         btn_commit_round = QPushButton("Commit round")

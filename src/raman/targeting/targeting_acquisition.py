@@ -876,6 +876,102 @@ class AcquisitionMixin(_Base):
                       f"hold no spectra, so they remain available for a future round.", color="orange")
         self._refresh_round_ui()
 
+    def _on_append_acquisition(self):
+        """APPEND a new acquisition to a well that has already been measured — the whole point of the
+        feature, from the operator's seat.
+
+        The workflow this serves: load the session saved from an earlier visit, put the same glued
+        coverslip back on the stage, and measure cells the first visit did NOT capture. Between visits
+        exactly two things changed — the pixel→stage transform and the focal Z — so this refuses to
+        reuse the previous mount's calibration and makes the operator re-register.
+
+        What it does, in order:
+
+        1. WARNS and requires an explicit Yes. This clears the calibration, so it must not be a
+           one-click accident.
+        2. BACKFILLS round 1 on a legacy well. A session saved before this feature has measured cells
+           but NO round recorded, so the already-measured set has nothing to key off and a new round
+           would happily re-target every cell already measured. Those cells are read from
+           ``band_results`` — ``measured == has point spectra``, the same definition used everywhere —
+           and the ORIGINAL measurement date is asked for, never inferred (P1-5).
+        3. Opens the new draft round with its own operator-confirmed date.
+        4. CLEARS the previous mount's landmarks and invalidates its scale, so a fresh set can be
+           picked. Restoring 40 landmarks whose stage coordinates belong to a mount that no longer
+           exists is precisely the "#1 hazard" (P1-1): the app looks fully calibrated while pointing the
+           laser at coordinates from the old seating.
+
+        Nothing is touched until BOTH dates are in: backing out at a prompt must not strand the well
+        with its landmarks wiped and no round open."""
+        from qtpy.QtWidgets import QMessageBox, QInputDialog
+        from raman.core.acquisition_session import AcquisitionSession, new_draft_session
+
+        _sessions = list(self._state.get("acquisition_sessions") or [])
+        _br = self._state.get("band_results")
+        _measured = sorted({int(c) for c in getattr(_br, "cell_ids", [])}) if _br is not None else []
+        if not _sessions and not _measured:
+            self._log("Nothing to append to — this well has no measured cells yet. Acquire first; "
+                      "Append Acquisition is for returning to a well you have already measured.",
+                      color="orange")
+            return
+
+        _n_prior = len(_measured) if not _sessions else None
+        _what = (f"This well already has {_n_prior} measured cell(s) but no acquisition round on "
+                 f"record, so they will be recorded as round 1 — you will be asked when they were "
+                 f"measured."
+                 if _n_prior is not None else
+                 f"This well has {len(_sessions)} recorded round(s).")
+        if QMessageBox.question(
+                getattr(self, "_central", None), "Append acquisition",
+                f"Append a NEW acquisition to this well?\n\n{_what}\n\n"
+                f"The previous mount's landmarks and stage calibration will be CLEARED: the slide has "
+                f"been re-seated, so those coordinates no longer point where they did. You will pick a "
+                f"fresh set of landmarks and enter their stage coordinates.\n\n"
+                f"Cells already measured are excluded automatically — re-measuring one would record "
+                f"laser dose, not storage time.") != QMessageBox.StandardButton.Yes:
+            return
+
+        # 2. Legacy backfill — BEFORE anything is cleared, so a cancel here leaves the well untouched.
+        if not _sessions and _measured:
+            _d1, _ok1 = QInputDialog.getText(
+                getattr(self, "_central", None), "Date of the existing data",
+                "When was this well's EXISTING data measured? (YYYY-MM-DD):")
+            if not _ok1 or not str(_d1).strip():
+                return
+            try:
+                _r1 = AcquisitionSession(session_id="r1", acq_date=str(_d1).strip(),
+                                         measured_cell_ids=_measured).validate()
+            except ValueError:
+                self._log(f"Invalid date {_d1!r} — use an ISO date (YYYY-MM-DD).", color="red")
+                return
+            _sessions = [_r1]
+
+        # 3. The new round's date.
+        _d2, _ok2 = QInputDialog.getText(
+            getattr(self, "_central", None), "Append acquisition",
+            "Date for the NEW acquisition (YYYY-MM-DD):")
+        if not _ok2 or not str(_d2).strip():
+            return
+        try:
+            _draft = new_draft_session(str(_d2).strip(), _sessions)
+        except ValueError:
+            self._log(f"Invalid date {_d2!r} — use an ISO date (YYYY-MM-DD).", color="red")
+            return
+
+        # 4. Commit to it: record the rounds, then clear the previous mount's calibration.
+        self._state["acquisition_sessions"] = _sessions
+        self._state["draft_round"] = _draft
+        # um_per_px is a ROUTED AppState field — set it to None, never pop it.
+        self._state["um_per_px"] = None
+        self._clear_all_landmarks()
+        from raman.core.acquisition_session import measured_cell_union as _mcu2
+        _n_excl = len(_mcu2(_sessions))
+        self._log(f"Appending acquisition {_draft.session_id} ({_draft.acq_date}). "
+                  f"{len(_sessions)} prior round(s); {_n_excl} cell(s) already measured are excluded. "
+                  f"Place a NEW set of landmarks and enter their stage coordinates, then export.",
+                  color="green")
+        self._refresh_segment_lock()
+        self._refresh_round_ui()
+
     def _on_new_acquisition_round(self):
         """Start a NEW acquisition round on a reopened well (P1-1): prompt the operator for the
         storage-time date, open a draft ``AcquisitionSession`` (unique id, empty measured set — cells

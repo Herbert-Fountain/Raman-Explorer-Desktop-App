@@ -3294,3 +3294,126 @@ def test_the_calibration_record_reaches_the_commit_and_is_persisted(_app):
     assert _asm.call_args.kwargs["calibration_record"] is _rec       # handed to the assembler
     assert ns._state["calibration_records"] == [_rec]                # ...and kept in state to persist
     ns._save_session.assert_called()
+
+
+# =====================================================================================
+# "Append Acquisition" — Herb's button. Load an already-imaged session, confirm a
+# warning, then pick a FRESH set of landmarks for the re-mounted slide.
+# =====================================================================================
+
+def _appendable_ns(measured=(1, 2), sessions=None, n_landmarks=40):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    _br = MagicMock(); _br.cell_ids = list(measured)
+    ns._state = {
+        "band_results": _br,
+        "acquisition_sessions": list(sessions or []),
+        # the stale landmarks the saved session restored -- their stage coords are from the OLD mount
+        "landmarks": [{"label": f"P{i}", "pixel": [i, i], "stage": [i * 10.0, i * 10.0], "z": 0.0}
+                      for i in range(1, n_landmarks + 1)],
+        "um_per_px": 0.5,                       # the OLD mount's scale, restored on load
+        "mosaic_cells": [{"id": i, "x": float(i), "y": float(i)} for i in range(1, 6)],
+    }
+    return ns
+
+
+def test_append_acquisition_asks_for_confirmation_before_touching_anything(_app):
+    # Herb: "I want there to be a warning and have to click yes to confirm."
+    from unittest.mock import patch
+    ns = _appendable_ns()
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_NO) as _q:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _q.called, "appending must WARN and require an explicit Yes"
+    # declining changes NOTHING
+    assert ns._state.get("draft_round") is None
+    assert len(ns._state["landmarks"]) == 40
+    assert ns._state["um_per_px"] == 0.5
+
+
+def test_append_acquisition_clears_the_stale_landmarks_so_a_fresh_set_can_be_picked(_app):
+    # THE point. A saved session restores the landmarks of the PREVIOUS mount -- 40 rows whose stage
+    # coords are now wrong, because the slide has been re-seated. Appending must wipe them so the
+    # operator can pick a new set, and must invalidate the calibration they produced.
+    from unittest.mock import patch
+    ns = _appendable_ns()
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    # _clear_all_landmarks is the real clearing path; it is stubbed here (self is a MagicMock, so it
+    # cannot mutate state), which makes asserting the CALL the honest check. That it genuinely empties
+    # the table is verified against the real method separately, below.
+    ns._clear_all_landmarks.assert_called()
+    assert ns._state["um_per_px"] is None, "the previous mount's scale must be invalidated"
+
+
+def test_clear_all_landmarks_really_empties_the_table(_app):
+    # Backs the assert_called above with the real method: appending is only safe if this actually wipes
+    # the previous mount's rows rather than leaving stage coords that no longer point where they did.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"landmarks": [{"label": f"P{i}", "pixel": [i, i], "stage": [i, i]}
+                               for i in range(40)],
+                 "active_landmark": 3}
+    targeting_window.TargetingWindow._clear_all_landmarks(ns)
+    assert ns._state["landmarks"] == []
+    assert ns._state["active_landmark"] is None
+    ns._rebuild_landmark_table.assert_called()       # the UI table follows the state
+
+
+def test_append_acquisition_on_a_LEGACY_session_records_the_existing_data_as_round_1(_app):
+    # Herb's real file: 2051 cells measured, NO acquisition round recorded. Without backfilling round 1
+    # the auto-exclude has nothing to key off and the new round would re-target every cell he already
+    # measured. The original date must come from the operator -- it is not inferable from the file.
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2, 3))
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+                                                                   ("2026-01-21", True)]):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    _sessions = ns._state["acquisition_sessions"]
+    assert [s.session_id for s in _sessions] == ["r1"]
+    assert _sessions[0].acq_date == "2026-01-01"          # the operator's ORIGINAL date
+    assert sorted(_sessions[0].measured_cell_ids) == [1, 2, 3]   # the cells that already have spectra
+    assert ns._state["draft_round"].session_id == "r2"    # ...and the NEW round is open
+    assert ns._state["draft_round"].acq_date == "2026-01-21"
+
+
+def test_append_acquisition_on_a_well_that_already_has_rounds_skips_the_backfill(_app):
+    # A well appended to before already HAS its rounds: only the new round's date is asked for.
+    from unittest.mock import patch
+    ns = _appendable_ns(measured=(1, 2),
+                        sessions=[{"session_id": "r1", "acq_date": "2026-01-01",
+                                   "measured_cell_ids": [1, 2]}])
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-02-01", True)]) as _g:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert _g.call_count == 1, "an already-rounded well must not re-ask for the original date"
+    assert ns._state["draft_round"].session_id == "r2"
+    assert ns._state["draft_round"].acq_date == "2026-02-01"
+
+
+def test_append_acquisition_refuses_a_well_with_nothing_measured_yet(_app):
+    # Nothing to append TO: this is a first acquisition, not an append.
+    from unittest.mock import patch, MagicMock
+    ns = _appendable_ns()
+    ns._state["band_results"] = None
+    ns._state["acquisition_sessions"] = []
+    with patch("qtpy.QtWidgets.QMessageBox.question") as _q:
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert not _q.called
+    assert ns._state.get("draft_round") is None
+    ns._log.assert_called()
+
+
+def test_append_acquisition_cancelling_the_date_leaves_no_half_started_round(_app):
+    # Backing out at the date prompt must not leave the well half-converted (landmarks wiped but no
+    # round open would strand the operator with no calibration AND no round).
+    from unittest.mock import patch
+    ns = _appendable_ns()
+    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+         patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("", False)):
+        targeting_window.TargetingWindow._on_append_acquisition(ns)
+    assert ns._state.get("draft_round") is None
+    assert len(ns._state["landmarks"]) == 40             # untouched
+    assert ns._state["um_per_px"] == 0.5                 # untouched
