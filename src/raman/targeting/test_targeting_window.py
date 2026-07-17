@@ -3145,3 +3145,78 @@ def test_no_interleave_warning_on_a_first_round(_app):
     ns = MagicMock()
     ns._state = {"mosaic_cells": [{"id": 1, "x": 0.0, "y": 0.0}], "acquisition_sessions": []}
     assert targeting_window.TargetingWindow._interleave_warning(ns, [1]) is None
+
+
+# =====================================================================================
+# HERB'S WORKFLOW, end to end: reopen an imaged slide -> re-calibrate -> measure the
+# cells the first round did NOT capture -> commit. Drives the REAL handlers.
+# =====================================================================================
+
+def test_WORKFLOW_reopen_recalibrate_and_acquire_only_uncaptured_cells(_app):
+    from unittest.mock import MagicMock, patch
+    import numpy as _np
+    from raman.targeting import targeting_export as _tex
+
+    _W = targeting_window.TargetingWindow
+    ns = MagicMock()
+    ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
+    # A well already imaged: round r1 captured cells 1 and 2. Cells 3 and 4 were never measured.
+    # cells 1,2 captured by r1; 3,4,5 never measured (>=3 so the round bounds a real region)
+    cells = [{"id": 1, "x": 0.0, "y": 0.0}, {"id": 2, "x": 5.0, "y": 0.0},
+             {"id": 3, "x": 40.0, "y": 40.0}, {"id": 4, "x": 60.0, "y": 40.0},
+             {"id": 5, "x": 50.0, "y": 60.0}]
+    ns._state = {
+        "mosaic_cells": cells, "stitch": {}, "fl": {}, "blank_px": [],
+        "bf_img": _np.zeros((100, 100)), "band_plan": None, "selected_band": None,
+        "acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01",
+                                  "measured_cell_ids": [1, 2]}],
+        "um_per_px": None,          # STEP 1: reopen invalidates the day-0 calibration (P1-1)
+    }
+    ns._pts_per_cell_spin.value.return_value = 1
+    ns._focal_tile_spin.value.return_value = 0.0
+    ns._corner_count.return_value = 4
+
+    # STEP 1 — reopening the imaged slide BLOCKS export until the stage is re-registered.
+    assert _tex.reopen_export_block_reason(ns._state) is not None
+
+    # STEP 2 — start a new round, giving the operator-confirmed date.
+    with patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-01-21", True)):
+        _W._on_new_acquisition_round(ns)
+    assert ns._state["draft_round"].session_id == "r2"
+    assert ns._state["draft_round"].acq_date == "2026-01-21"
+
+    # STEP 3 — re-measure DIFFERENT landmark points to re-calibrate the stage.
+    ns._corner_pts.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    ns._read_stage_pairs.return_value = [(10., 10.), (90., 10.), (90., 90.), (10., 90.)]
+    prev = _W._preview_plan(ns)
+    assert prev["calibrated"] is True
+    assert prev["loo_ok"] is True, "a clean re-registration must pass the leave-one-out gate"
+    ns._state["um_per_px"] = 1.0                      # the fresh fit re-establishes the scale
+    assert _tex.reopen_export_block_reason(ns._state) is None      # export is unblocked
+
+    # STEP 4 — the targets are ONLY the cells the first round did not capture.
+    with patch("raman.targeting.targeting_export.plan_gated_targets") as _pgt:
+        _W._plan_targets(ns, transform=MagicMock())
+    assert [c["id"] for c in _pgt.call_args[0][0]] == [3, 4, 5], \
+        "cells 1 and 2 were measured in r1 and must never be re-targeted"
+    assert _pgt.call_args.kwargs["order_seed"] is not None, "the within-round order is randomised"
+
+    # STEP 5 — commit: the new round is unioned in, never overwriting r1.
+    _live = MagicMock(); _live.cell_ids = [1, 2, 3, 4, 5]  # prior r1 + this round's new cells
+    _prior = MagicMock(); _prior.cell_ids = [1, 2]
+    ns._state["band_results"] = _live
+    ns._state["_loaded_band_results"] = _prior
+    ns._state["_loaded_revision"] = 1
+    _upd = {"band_results": _live,
+            "acquisition_sessions": [{"session_id": "r1", "measured_cell_ids": [1, 2]},
+                                     {"session_id": "r2", "measured_cell_ids": [3, 4, 5]}],
+            "calibration_records": [], "round_backgrounds": {}, "revision": 2,
+            "expected_revision": 1}
+    with patch("raman.session.session_io.assemble_committed_round", return_value=_upd) as _asm:
+        _W._commit_draft_round(ns)
+    # the draft went in as a NEW round; r1 survives
+    assert [s["session_id"] for s in ns._state["acquisition_sessions"]] == ["r1", "r2"]
+    assert ns._state["draft_round"] is None
+    ns._save_session.assert_called()
+    # ...and the round was stamped with the patch of coverslip it covered (P2-2 data source)
+    assert _asm.call_args.kwargs["draft_session"].coverslip_region is not None
