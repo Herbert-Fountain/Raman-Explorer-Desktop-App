@@ -934,3 +934,52 @@ practice. If it is, the cheap version is to persist ONLY `{session_id, acq_date,
 as a separate "interrupted round" record that Commit clears and Discard explicitly deletes — i.e. make
 the draft's durability a first-class, separately-written artifact rather than smuggling it into the
 session's main state, so Discard's never-writes-the-session guarantee survives intact.
+
+**[PHASE 3 — REMAINING WORK, DONE 2026-07-16 after Herb asked me to finish]**
+
+1. **`validate_acquisition_sessions` at the session boundary (load AND save)** — commit `b7562dd`.
+   Answers "is the duplicate session_id preventable?": YES. Three layers, only the middle was missing —
+   GENERATION (new_draft_session already can't mint a dup) / **LOAD+SAVE (was the gap)** / USE
+   (storage_days raises). Load now raises OUT of read_session (a dup is a FILE inconsistency, not a
+   parse problem to swallow as "skipped"); save refuses to write one at all (catching it only on load
+   means the corrupt file already exists). The dangling-globals guard caught my missing DataModelError
+   import → local import, matching this module's convention.
+
+2. **stat-6 target-order randomisation WIRED** — commit `d335d20`. `seeded_shuffle` + `order_seed=`
+   existed but NOTHING passed a seed, so the randomisation never ran. `_plan_targets` (the single export
+   choke-point) now seeds from the open draft round. Seed is **DERIVED, not stored**:
+   `round_target_seed(session_id) = sha256(session_id)[:4]` → no new model field, no migration,
+   reproducible on any machine. **NOT Python's `hash()`** — salted per process, so a hash()-derived seed
+   would reshuffle every launch, destroying the reproducibility the seeding exists for; pinned by a test
+   against an explicit sha256 value. No draft → None → prior behavior (pinned).
+
+3. **★ REAL BUG FOUND + FIXED: a new round would RE-TARGET cells measured in earlier rounds** — commit
+   `9182c3e`. `candidate_cells()` was built in Phase 3 with NO CALLER. The pre-existing `measured_ids`
+   does NOT cover this — it is populated by loading a WITec scan file THIS session (it drives "export
+   remaining"), so a well reopened weeks later has it EMPTY. Re-hitting a measured cell records LASER
+   DOSE, not storage time (spec §7 rules it out even as a drift anchor). Worst part: it failed at the
+   WORST TIME — `merge_band_results` correctly refuses the cross-round re-claim (crit-2) at COMMIT,
+   i.e. AFTER the instrument time was spent on spectra that must then be binned. Now wired into
+   `_plan_targets` + logged, not silent. Legacy well → candidate_cells returns everything → unchanged.
+
+4. **Measured-union BF overlay** — commit `8fcd3f8`. Prior-round cells render STEEL BLUE
+   (`_MEASURED_ROUND_STEEL`), NOT `_REGION_GREY` (those are excluded artifacts; these are the
+   coverslip's completed work — conflating them hides whether a round has candidates left) and NOT
+   green/included (which would imply still-targetable). Golden-safe by construction: keys off
+   acquisition_sessions → a legacy well paints nothing → targeting_setup golden still passes (verified).
+
+Full suite 1418 passed, 42 skipped. Surface guard caught 2 more of my own cross-mixin/attr gaps —
+declared.
+
+**STILL OPEN (deliberate, with reasons):**
+  - **3.5 reconcile-on-reopen** — design fork (draft durability vs Discard's never-writes). Recommended
+    fix journalled above + explained to Herb; needs his call on whether a mid-round crash is common
+    enough to warrant it.
+  - **P2-2 interleave/disjoint-region warning** — `is_disjoint` has no data source:
+    `AcquisitionSession.coverslip_region` is never SET (no UI to draw a round's region) or read.
+    Wiring it needs a region-draw affordance = a new UI concept, not a wiring job.
+  - **Phase-2 calibration gates still unwired** (gate_ok/verify_inherited_scale/
+    fit_rotation_translation_given_linear = 0 non-test callers; nothing builds a CalibrationRecord).
+    This is the LARGEST remaining gap and it is what makes "re-registration was gated on LOO residuals"
+    a FALSE methods claim today. It needs the re-registration UI flow (per-round transform +
+    CalibrationRecord persistence), which `AcquisitionSession` has no fields for.
