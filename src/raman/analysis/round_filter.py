@@ -81,6 +81,23 @@ def filter_art(art, selected):
     return out
 
 
+def view_banner(art, selected, sessions=None):
+    """A one-line note for a viewer: which cells are on screen. ``""`` when there is nothing to
+    disambiguate (a legacy well, or one round) — a banner on every pre-re-acquisition session would be
+    noise.
+
+    Every window fed by the round selector shows this, because a figure or a statistic read off the
+    wrong subset is a SILENT error: the plot looks perfectly normal, it just answers a different
+    question. Naming the rounds ("all rounds combined (r1, r2)") rather than only the count means a
+    reader can tell WHICH visits a combined view spans."""
+    rs = rounds_in(art)
+    if len(rs) < 2:
+        return ""
+    if selected is ALL_ROUNDS:
+        return f"Showing: all rounds combined ({', '.join(rs)})"
+    return f"Showing: {describe(art, selected, sessions)} only"
+
+
 def apply_round_view(art, selected):
     """The art a viewer should render for the current round selection.
 

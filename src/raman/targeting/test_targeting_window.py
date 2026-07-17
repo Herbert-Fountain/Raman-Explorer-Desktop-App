@@ -3487,3 +3487,72 @@ def test_append_does_not_fabricate_a_record_when_the_old_landmarks_are_incomplet
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     assert not (ns._state.get("calibration_records") or [])   # nothing invented
     assert ns._state["draft_round"].session_id == "r2"        # ...but the append still proceeds
+
+
+# --- the ONE round selector, in Targeting Setup, feeding Explore + Results ---
+
+def test_round_view_combo_offers_all_first_then_each_round(_app):
+    # The REAL populate method (it is stubbed out when self is a MagicMock, so drive it directly).
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [
+        {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]},
+        {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [2]}],
+        "round_view": None}
+    ns._explore_source.get_art.return_value = {
+        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object)}
+    ns._round_view_combo.findData.return_value = -1        # no prior selection to restore
+    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
+    _items = [c[0][0] for c in ns._round_view_combo.addItem.call_args_list]
+    assert _items[0].startswith("All rounds"), "combined must be first -- it is the default"
+    assert "Round r1 (2026-01-01)" in _items and "Round r2 (2026-01-11)" in _items
+    ns._round_view_combo.setVisible.assert_called_with(True)
+
+
+def test_round_view_combo_is_hidden_when_there_is_nothing_to_choose(_app):
+    # One implicit round -> a one-entry combo would imply a choice that does not exist.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._state = {}
+    ns._explore_source.get_art.return_value = {"ids": _np.array([1, 2])}   # legacy: no round column
+    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
+    ns._round_view_combo.setVisible.assert_called_with(False)
+    ns._round_view_combo.addItem.assert_not_called()
+
+
+def test_round_view_combo_keeps_the_operators_selection_across_a_refresh(_app):
+    # A refresh must not silently reset the view the operator chose.
+    from unittest.mock import MagicMock
+    import numpy as _np
+    ns = MagicMock()
+    ns._state = {"acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01"},
+                                          {"session_id": "r2", "acq_date": "2026-01-11"}],
+                 "round_view": "r2"}
+    ns._explore_source.get_art.return_value = {
+        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object)}
+    ns._round_view_combo.findData.return_value = 2
+    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
+    ns._round_view_combo.findData.assert_called_with("r2")
+    ns._round_view_combo.setCurrentIndex.assert_called_with(2)
+
+
+def test_choosing_a_round_sets_the_state_and_rebuilds_what_explore_is_fed(_app):
+    # The selection must actually re-feed the downstream windows, not just sit in state.
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._round_view_combo.currentData.return_value = "r2"
+    targeting_window.TargetingWindow._on_round_view_changed(ns)
+    assert ns._state["round_view"] == "r2"
+    ns._explore_source.autobuild.assert_called()      # Explore + Results are re-fed
+
+
+def test_choosing_all_rounds_clears_the_filter(_app):
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"round_view": "r2"}
+    ns._round_view_combo.currentData.return_value = None    # "All rounds"
+    targeting_window.TargetingWindow._on_round_view_changed(ns)
+    assert ns._state["round_view"] is None

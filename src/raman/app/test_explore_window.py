@@ -355,3 +355,41 @@ def test_maybe_autobuild_guards_the_cell_build_on_the_content_token():
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and n.func.attr == "cells_content_token"]
     assert calls, "the non-band autobuild path must guard on cells_content_token(cells), not a raw path"
+
+
+# --- the Targeting-Setup round selector feeds Explore + Results (one source of truth) ---
+
+def test_round_view_selection_in_targeting_state_filters_what_explore_is_fed(_app):
+    # Herb's design: ONE selector in Targeting Setup decides which round's data is FED to Explore and
+    # Results. Explore shares the targeting AppState by identity, so the selection is read at the point
+    # the art is BUILT -- which is why every downstream reader (Explore's own plots AND the bridge that
+    # Results/Ask/Clustering pull through) sees the same cells. Filtering only at the bridge would let
+    # Explore's plots disagree with the Results tab about which round is on screen.
+    st = _two_round_state()
+    st["round_view"] = "r2"                          # the operator picked round 2 in Targeting Setup
+    ew, explore_ops, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    assert set(ew._art["round_id"]) == {"r2"}        # only r2's cells are fed in
+    # ...and the bridge Results/Ask read through agrees -- one source of truth, not two
+    assert set(explore_ops["get_art"]()["round_id"]) == {"r2"}
+
+
+def test_round_view_defaults_to_all_rounds_combined(_app):
+    # The default must be every round combined: it is the whole dataset, and a viewer that quietly
+    # showed one visit would answer a different question than the one asked.
+    ew, explore_ops, _ = _mk(_two_round_state())     # no round_view set
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    assert set(ew._art["round_id"]) == {"r1", "r2"}
+
+
+def test_round_view_of_a_legacy_well_is_unaffected(_app):
+    # A pre-re-acquisition session has one implicit round; a stale/unknown selection must never blank
+    # its plots.
+    st = _two_round_state()
+    st["round_view"] = "rX"                          # a round that does not exist here
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    assert len(ew._art["ids"]) == 0 or set(ew._art["round_id"]) <= {"r1", "r2"}

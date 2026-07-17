@@ -515,6 +515,9 @@ _DropWidget [1709x986]
             QLabel [334x20]  = {'text': 'blanks: 0 / 40'}
             QLabel [334x20]  = {'text': '6422 cells segmented (1138 excluded)'}
           QGroupBox [356x185]
+            QComboBox [640x480] (hidden)  = {'current': '', 'items': []}
+              QFrame [100x30] (hidden)
+                QListView [100x30]
             QLabel [334x56]  = {'text': "No acquisition rounds — this well's Raman is tagged session0, which is fine for a single visit. Start a round to compare…"}
             QPushButton [334x26]  = {'text': 'Append Acquisition'}
             QPushButton [334x28]  = {'text': 'Commit round'}

@@ -1132,10 +1132,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         Commit/Discard start disabled (no draft); ``_refresh_round_ui`` owns every enabled state from
         here on, and is called on load / new / commit / discard."""
-        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QLabel
+        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QLabel, QComboBox
 
         grp_round = QGroupBox("Acquisition rounds")
         _l = QVBoxLayout(grp_round)
+
+        # The ONE selector deciding which round's data is fed to Explore + Results. Lives here, where
+        # the rounds are managed, so the two windows cannot disagree about which round is on screen.
+        # Hidden until there is more than one round to choose between.
+        round_view_combo = QComboBox()
+        self._round_view_combo = round_view_combo
+        round_view_combo.setToolTip(
+            "Which acquisition round's cells are fed to Explore and Results. Defaults to all rounds "
+            "combined; pick a single round to look at one visit on its own. Explore and Results both "
+            "show which view they are displaying.")
+        round_view_combo.currentIndexChanged.connect(self._on_round_view_changed)
+        round_view_combo.setVisible(False)
+        _l.addWidget(round_view_combo)
 
         lbl_round_status = QLabel("")
         self._lbl_round_status = lbl_round_status

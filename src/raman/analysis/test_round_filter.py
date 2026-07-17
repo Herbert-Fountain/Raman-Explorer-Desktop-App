@@ -134,3 +134,23 @@ def test_round_choices_is_empty_for_a_legacy_well_so_no_pointless_combo_appears(
     assert round_choices({"ids": np.arange(3)}, []) == []
     single = {"ids": np.arange(2), "round_id": np.array(["r1", "r1"], dtype=object)}
     assert round_choices(single, []) == []
+
+
+def test_view_banner_states_what_is_on_screen():
+    # Herb: each input-taker gets "a small message ... that notes the data is in aggregate of session
+    # 1-3 for example or just Session N". A figure or a stats result read off the wrong subset is a
+    # silent error, so the window must SAY which cells it is showing.
+    from raman.analysis.round_filter import view_banner
+    a = _art()
+    sess = [{"session_id": "r1", "acq_date": "2026-01-01"},
+            {"session_id": "r2", "acq_date": "2026-01-11"}]
+    assert view_banner(a, rf.ALL_ROUNDS, sess) == "Showing: all rounds combined (r1, r2)"
+    assert view_banner(a, "r2", sess) == "Showing: Round r2 (2026-01-11) only"
+
+
+def test_view_banner_is_silent_on_a_single_round_well():
+    # Nothing to disambiguate -> no banner. A message on every legacy session would be noise.
+    from raman.analysis.round_filter import view_banner
+    assert view_banner({"ids": np.arange(3)}, rf.ALL_ROUNDS, []) == ""
+    single = {"ids": np.arange(2), "round_id": np.array(["r1", "r1"], dtype=object)}
+    assert view_banner(single, rf.ALL_ROUNDS, []) == ""

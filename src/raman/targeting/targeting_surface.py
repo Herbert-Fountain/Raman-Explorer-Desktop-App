@@ -219,6 +219,9 @@ class _TargetingSurface(Protocol):
     def _reconcile_interrupted_round(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; called by Session on load
     def _on_append_acquisition(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the Append Acquisition button
     def _record_outgoing_calibration(self, *args: Any, **kwargs: Any) -> Any: ...  # AcquisitionMixin; audit before clear
+    def _on_round_view_changed(self, *args: Any, **kwargs: Any) -> Any: ...       # AcquisitionMixin; the round selector
+    def _refresh_round_view_combo(self, *args: Any, **kwargs: Any) -> Any: ...    # AcquisitionMixin
+    _round_view_combo: "QComboBox"
     def _clear_all_landmarks(self, *args: Any, **kwargs: Any) -> Any: ...         # RegistrationMixin; called by Append Acquisition
     def _interleave_warning(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin (P2-2)
     def _show_coverage_image(self, *args: Any, **kwargs: Any) -> Any: ...

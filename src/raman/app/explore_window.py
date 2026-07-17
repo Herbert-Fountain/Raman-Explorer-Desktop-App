@@ -23,6 +23,8 @@ the SAME dict backing ``main()``'s ``ExploreDataSource`` bridge, so that wiring 
 """
 from __future__ import annotations
 
+from raman.analysis import round_filter as _rf
+
 from typing import TYPE_CHECKING, Any, Callable
 
 from raman.core.app_logging import get_logger as _get_logger
@@ -1416,6 +1418,18 @@ class ExploreWindow:
         self._gate["line"].setData(vx, vy)
         ev.accept()
 
+    def _refresh_round_view_banner(self, art, state):
+        """Say which acquisition round(s) this window is showing. Silent when there is nothing to
+        disambiguate (a legacy well / one round) — a banner on every pre-re-acquisition session would
+        be noise. Tolerant of being called before the widget exists (early build)."""
+        lbl = getattr(self, "_lbl_round_view", None)
+        if lbl is None:
+            return
+        _txt = _rf.view_banner(art, (state or {}).get("round_view"),
+                               (state or {}).get("acquisition_sessions"))
+        lbl.setText(_txt)
+        lbl.setVisible(bool(_txt))
+
     def _build_from_band_results(self, sync=False):
         """Build `art` from the loaded banded multi-point results — the ACTIVE
         analysis source once band results are loaded. Mirrors _build but sources
@@ -1502,6 +1516,14 @@ class ExploreWindow:
                                        float(payload["H"])))
             self._bf_plot.getViewBox().setRange(
                 xRange=(0, payload["W"]), yRange=(0, payload["H"]), padding=0.02)
+            # ONE round selector, in Targeting Setup, decides which acquisition round's data is FED to
+            # Explore and Results. Applied HERE, where the art is built, rather than at the bridge:
+            # Explore's own plots read self._art directly while Results/Ask/Clustering pull through
+            # get_art(), so filtering at the bridge would let the two disagree about which round is on
+            # screen. One source of truth. Unset (the default) = every round combined, and returns the
+            # same object, so a legacy well pays nothing.
+            out = _rf.apply_round_view(out, st.get("round_view"))
+            self._refresh_round_view_banner(out, st)
             self._art["ids"] = out["ids"]; self._art["spectra"] = out["spectra"]
             self._art["wn"] = out["wn"]; self._art["xs"] = out["xs"]; self._art["ys"] = out["ys"]
             self._art["area"] = out["area"]; self._art["area_label"] = out["area_label"]
@@ -1853,6 +1875,15 @@ class ExploreWindow:
         right_l.addWidget(hdr)
         btn_build = QPushButton("Refresh from current scan")
         right_l.addWidget(btn_build)
+        # Which acquisition round(s) this window is fed (set by the ONE selector in Targeting Setup).
+        # Shown because a plot read off the wrong subset is a SILENT error: it looks normal, it just
+        # answers a different question. Hidden when there is nothing to disambiguate.
+        lbl_round_view = QLabel("")
+        self._lbl_round_view = lbl_round_view
+        lbl_round_view.setWordWrap(True)
+        lbl_round_view.setStyleSheet("color: #2a6099; font-weight: bold;")
+        lbl_round_view.setVisible(False)
+        right_l.addWidget(lbl_round_view)
         lbl_status = QLabel("Load a session + Raman scan in Targeting Setup, "
                             "then click Build.")
         self._lbl_status = lbl_status   # Phase-B batch promotion

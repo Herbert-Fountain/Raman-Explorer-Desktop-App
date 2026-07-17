@@ -806,6 +806,31 @@ class AcquisitionMixin(_Base):
         else:
             lbl.setText("No acquisition rounds — this well's Raman is tagged session0, which is fine "
                         "for a single visit. Start a round to compare across storage time.")
+        self._refresh_round_view_combo()
+
+    def _refresh_round_view_combo(self):
+        """Populate the ONE selector that decides which round feeds Explore + Results.
+
+        Hidden entirely when there is nothing to choose (a legacy well, or a single round): a combo
+        with one entry implies a choice that does not exist. The current selection is preserved across
+        a repopulate, so a refresh does not silently reset the operator's view."""
+        combo = getattr(self, "_round_view_combo", None)
+        if combo is None:
+            return
+        from raman.analysis.round_filter import round_choices
+        _art = self._explore_source.get_art()
+        _choices = round_choices(_art, self._state.get("acquisition_sessions"))
+        combo.setVisible(bool(_choices))
+        if not _choices:
+            return
+        _prev = self._state.get("round_view")
+        combo.blockSignals(True)
+        combo.clear()
+        for _label, _value in _choices:
+            combo.addItem(_label, _value)
+        _i = combo.findData(_prev)
+        combo.setCurrentIndex(_i if _i >= 0 else 0)      # unknown/stale selection → All rounds
+        combo.blockSignals(False)
 
     def _interleave_warning(self, cell_ids):
         """The interleave warning (P2-2), or ``None``: is this round's patch of coverslip disjoint from
@@ -875,6 +900,20 @@ class AcquisitionMixin(_Base):
             self._log(f"Discarded the interrupted round {rec.get('session_id')}. Its targeted cells "
                       f"hold no spectra, so they remain available for a future round.", color="orange")
         self._refresh_round_ui()
+
+    def _on_round_view_changed(self):
+        """The operator picked which acquisition round feeds Explore + Results. Store it and re-feed.
+
+        ONE selector, here in Targeting Setup, because this is where the rounds are managed and because
+        a single source of truth is the point: Explore's plots and the Results tabs must never disagree
+        about which round is on screen. ``None`` = every round combined (the default)."""
+        _sel = self._round_view_combo.currentData()
+        self._state["round_view"] = _sel
+        from raman.analysis.round_filter import describe as _rdesc
+        self._log(f"Explore + Results are now fed: "
+                  f"{_rdesc(self._explore_source.get_art(), _sel, self._state.get('acquisition_sessions'))}.",
+                  color="gray")
+        self._explore_source.autobuild()      # rebuild the art through the filter
 
     def _record_outgoing_calibration(self, session_id):
         """Capture the calibration currently loaded as ``session_id``'s audit record, before Append
