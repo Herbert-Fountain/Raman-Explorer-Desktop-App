@@ -1883,6 +1883,47 @@ def test_select_band_records_the_selection_and_redraws(_app):
     ns._update_band_sel_edge.assert_called_once_with()
 
 
+# --- _ensure_band_fill: the focal-band blue/light-blue pattern is a FOCAL-BANDING indicator, not an
+# acquisition-status indicator. Collecting a band's cells must NOT recolor its band fill: collection is
+# shown by the (steel-blue) measured cells, so the alternating parity colors have to persist through it.
+
+def _band_fill_ns(collected, exported):
+    """A MagicMock TargetingWindow whose cached band-field has an even band (2, rows 0-2) and an odd
+    band (3, rows 3-5), both in-hull. `_ensure_band_fill` reads `_state` + `_ensure_band_field()`."""
+    import numpy as np
+    idx = np.empty((6, 6), int)
+    idx[:3, :] = 2                       # even band
+    idx[3:, :] = 3                       # odd band
+    fld = {"idx": idx.ravel(), "inh": np.ones(36, bool), "G": 6, "W": 100, "H": 100}
+    ns = MagicMock()
+    ns._ensure_band_field.return_value = fld
+    ns._state = {"band_plan": {"band_cells": {2: ["c"], 3: ["c"]}},
+                 "bands_collected": set(collected), "bands_exported": set(exported)}
+    rgba, _ = targeting_window.TargetingWindow._ensure_band_fill(ns)
+    return rgba[..., :3]
+
+
+def _has_color(rgb, color):
+    import numpy as np
+    return bool((rgb == np.array(color, np.uint8)).all(axis=-1).any())
+
+
+def test_ensure_band_fill_keeps_parity_colors_for_collected_bands(_app):
+    # Both bands collected. Their fill must stay dark-blue (even) / light-blue (odd) -- the focal-band
+    # pattern -- and NOT be greyed out. Collection is conveyed by the measured cells, not the band fill.
+    rgb = _band_fill_ns(collected={2, 3}, exported={2, 3})
+    assert _has_color(rgb, [25, 65, 150]), "collected even band keeps its dark-blue focal color"
+    assert _has_color(rgb, [120, 180, 235]), "collected odd band keeps its light-blue focal color"
+    assert not _has_color(rgb, [150, 150, 150]), "a collected band is no longer greyed"
+
+
+def test_ensure_band_fill_still_ambers_exported_but_not_collected(_app):
+    # A band exported for acquisition but not yet collected keeps its amber 'in-flight' marker -- the
+    # cells do NOT show that state, so this is its only indicator (unchanged by the collected-band fix).
+    rgb = _band_fill_ns(collected=set(), exported={2})
+    assert _has_color(rgb, [235, 160, 30]), "exported-not-collected band stays amber"
+
+
 def test_on_delete_cell_removes_the_selected_cell(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()

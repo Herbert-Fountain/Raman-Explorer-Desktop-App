@@ -13,6 +13,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Focal-band overlay: collection-independent color + smoothed boundary
+
+**Motivation.** Two operator-reported issues with the focal Z-band overlay in Targeting Setup (the
+alternating dark-/light-blue fill that shows which cells fall in which focal band). (1) The yellow
+boundary outline of a *selected* band was a visible pixel staircase. (2) Collecting a band's cells
+recolored that band's fill grey, which broke the blue/light-blue alternation the operator uses to *read
+the focal banding itself*. The operator's point: collection status is already shown by the cells (measured
+cells render steel-blue), so collecting a band should not disturb the band-color pattern.
+
+**What changed.**
+- *Boundary smoothing.* The selected-band outline (`_update_band_sel_edge`) now traces `find_contours`
+  on the coarse band mask after a 4× bilinear upscale + light Gaussian, the same smooth-edge trick the
+  band FILL already used. The drawn edge on the operator's real band went from a ~31° mean vertex turn
+  (staircase) to ~1.1° (smooth), with the boundary POSITION unchanged.
+- *Collection-independent color.* `_ensure_band_fill` now paints the dark-/light-blue parity colors for
+  every in-band region — live AND collected alike. Only a band that has been **exported but not yet
+  collected** is still tinted amber (an in-flight marker the cells do not otherwise carry). The grey
+  "collected" recolor was removed entirely.
+
+**Methodological decisions (display only — no quantitative data touched).** Both changes are purely about
+the *appearance* of the band overlay; band index assignment, the focus surface, the export coordinates,
+and every spectrum are byte-for-byte unaffected. The deliberate semantic decision is that the band FILL is
+now a **focal-banding indicator**, decoupled from acquisition workflow status — which is read from the
+cells (steel-blue = measured/collected) and, transiently, from the amber exported-not-collected tint. The
+fill cache still invalidates on a collected/exported-set change, because a band going exported→collected
+must flip amber→blue.
+
+**Verification.** TDD: a new test asserts a collected band keeps its parity color and is never greyed, and
+a guard test pins that exported-not-collected stays amber (both in `test_targeting_window.py`; the parity
+test was watched fail RED — the collected bands came back all-grey — before the fix). Full targeting suite
+243 passed; whole fast suite 1608 passed. Real-session boot (Save_Session_21, collected bands
+{4,9,11,12,13,15}, show-bands on): every collected band renders 97% its expected parity color with **zero**
+grey pixels, and the selected-band edge measures smooth (mean vertex turn ~1.1°). The GUI golden suite
+verified UNCHANGED (30/30) for both edits: the selected-band edge is only drawn on a band click (no golden
+selects one), and the compute-bands golden's fill carries no surviving collected set, so the collected→blue
+recolor does not reach it — the behavior is pinned by the two unit tests and the real-session boot instead
+of a new golden (per the project's fewer-goldens discipline).
+
+---
+
 ## 2026-07-18 — Ask tab: equivalence (TOST) test + honest wavenumber-coverage disclosure
 
 **Motivation.** The operator asked (a) to confirm the per-wavenumber statistics run at EVERY wavenumber

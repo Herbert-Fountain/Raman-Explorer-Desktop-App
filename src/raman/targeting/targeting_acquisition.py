@@ -262,9 +262,13 @@ class AcquisitionMixin(_Base):
 
     def _ensure_band_fill(self):
         """Build + cache the smoothed two-blue band FILL (dark = even band,
-        light = odd; collected bands greyed). This does the expensive bilinear
+        light = odd). The alternating parity colors show the FOCAL BANDING and
+        PERSIST through collection — collection is conveyed by the steel-blue
+        measured cells, not by recolouring the band. Only a band that has been
+        exported but not yet collected is tinted amber (an in-flight marker the
+        cells do not otherwise carry). This does the expensive bilinear
         smoothing, so it is cached and only rebuilt when the plan or the
-        collected set changes — NOT on selection. Returns (rgba, (W, H))."""
+        collected/exported set changes — NOT on selection. Returns (rgba, (W, H))."""
         cached = self._state.get("band_fill_rgba")
         if cached is not None:
             return cached
@@ -285,18 +289,19 @@ class AcquisitionMixin(_Base):
         is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
                   & ~is_coll)
         rgba = _np_bo.zeros((G, G, 4), dtype=_np_bo.uint8)
-        live = inh & in_band & ~is_coll & ~is_exp                     # remaining
-        _even = live & (idx % 2 == 0)
-        _odd = live & (idx % 2 == 1)
+        # The focal-band parity colours cover live AND collected bands alike --
+        # collecting a band must not disturb the blue/light-blue pattern. Only the
+        # transient exported-but-not-collected state overrides them (amber).
+        paint = inh & in_band & ~is_exp
+        _even = paint & (idx % 2 == 0)
+        _odd = paint & (idx % 2 == 1)
         rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue
         rgba[_even, 3] = 95
         rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue
         rgba[_odd, 3] = 95
-        _exp_m = inh & in_band & is_exp                              # exported
+        _exp_m = inh & in_band & is_exp                     # exported, awaiting data
         rgba[_exp_m, :3] = _np_bo.array([235, 160, 30], _np_bo.uint8)  # amber
         rgba[_exp_m, 3] = 90
-        grey = inh & in_band & is_coll                               # complete
-        rgba[grey] = _np_bo.array([150, 150, 150, 55], dtype=_np_bo.uint8)
         try:                                  # bilinear upscale -> smooth edges
             rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
         except Exception:
@@ -1581,9 +1586,13 @@ class AcquisitionMixin(_Base):
                 + f" → {_os_b.path.basename(path)}")
 
     def _update_band_sel_edge(self):
-        """Draw the selected band's boundary as a smooth thick outline (vector,
-        antialiased). Fast — recomputed per selection; cleared when nothing is
-        selected."""
+        """Draw the selected band's boundary as a smooth thick outline (vector, antialiased). The
+        band-index field is coarse (a G-point grid), so tracing the raw binary mask and scaling to
+        the full-res image gives a grid-resolution STAIRCASE. Fix: bilinear-UPSCALE + lightly blur
+        the mask before contouring — the same smooth-edge trick the band FILL uses (_ensure_band_fill)
+        — so marching-squares traces a smooth curve instead of ~35-px steps. A symmetric blur leaves
+        the 0.5 iso-line on the true edge (straight plane-band edges don't shift; hull corners just
+        round slightly). Fast — recomputed per selection; cleared when nothing is selected."""
         import numpy as _np_bo
         sel = self._state.get("selected_band")
         fld = self._state.get("band_field")
@@ -1594,15 +1603,22 @@ class AcquisitionMixin(_Base):
         idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
         inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
         mask = (inh & (idx == int(sel))).astype(float)
+        Gy = Gx = G                            # contour-grid size (updated if the upscale succeeds)
+        try:
+            from scipy.ndimage import zoom as _zoom_e, gaussian_filter as _gf_e
+            mask = _gf_e(_zoom_e(mask, 4, order=1), 2.0)   # 4x finer grid, then de-staircase
+            Gy, Gx = mask.shape
+        except Exception:
+            _logger.debug("smoothing the band-edge mask before contouring failed", exc_info=True)
         try:
             from skimage.measure import find_contours as _fc
             conts = _fc(mask, 0.5)
         except Exception:
             conts = []
         xs = []; ys = []
-        for c in conts:                       # c is (row=y, col=x) coarse grid
-            xs.extend((c[:, 1] / (G - 1) * (W - 1)).tolist())
-            ys.extend((c[:, 0] / (G - 1) * (H - 1)).tolist())
+        for c in conts:                       # c is (row=y, col=x) on the (up)scaled grid
+            xs.extend((c[:, 1] / (Gx - 1) * (W - 1)).tolist())
+            ys.extend((c[:, 0] / (Gy - 1) * (H - 1)).tolist())
             xs.append(float("nan")); ys.append(float("nan"))   # break contours
         self._band_sel_edge_item.setData(xs, ys, connect="finite")
 
