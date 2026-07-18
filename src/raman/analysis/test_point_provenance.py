@@ -50,6 +50,67 @@ def test_full_provenance():
     assert p2["r_ella"] == pytest.approx(0.0, abs=0.2)
 
 
+def _disk_outline(cx, cy, R, k=72):
+    t = np.linspace(0.0, 2.0 * np.pi, k, endpoint=False)
+    return [(float(cx + R * np.cos(a)), float(cy + R * np.sin(a))) for a in t]
+
+
+def test_provenance_from_cells_prefers_persisted_grid_over_recompute():
+    """§7 seam: when a persisted per-point map is supplied (the grid the acquisition
+    actually measured), provenance_from_cells must use THOSE positions verbatim and
+    NOT re-derive a radial/medial pattern from the point count. This is the test that
+    proves Phase-2 kriging is fed the true grid, not garbage."""
+    H, W = 130, 130
+    yy, xx = np.ogrid[:H, :W]
+    labels = np.zeros((H, W), dtype=int)
+    labels[(xx - 65) ** 2 + (yy - 65) ** 2 <= 28 ** 2] = 1
+    mosaic_cells = [{"id": 1, "x": 65.0, "y": 65.0, "outline": _disk_outline(65, 65, 28)}]
+    ps = {1: {0: np.ones(20), 1: np.ones(20), 2: np.ones(20)}}
+    # a DENSE-GRID layout — deliberately different from the radial recompute
+    grid = {1: {0: (60.0, 60.0), 1: (70.0, 60.0), 2: (60.0, 70.0)}}
+
+    prov = pp.provenance_from_cells(ps, mosaic_cells, labels, sample_points=grid)
+    got = {p["sub_idx"]: p["xy"] for p in prov["points"]}
+    assert got[0] == (60.0, 60.0) and got[1] == (70.0, 60.0) and got[2] == (60.0, 70.0)
+
+    # without the map, the legacy recompute produces a radial pattern -> different xy,
+    # proving the persisted map is genuinely consulted (not coincidentally equal).
+    prov_rc = pp.provenance_from_cells(ps, mosaic_cells, labels)
+    got_rc = {p["sub_idx"]: p["xy"] for p in prov_rc["points"]}
+    assert got_rc[1] != (70.0, 60.0) or got_rc[2] != (60.0, 70.0)
+
+
+def test_provenance_from_cells_no_map_recomputes_as_before():
+    """Absent sample_points (every existing caller, incl. the live pointfl experiment),
+    positions come from the outline recompute exactly as before — behaviour unchanged."""
+    H, W = 130, 130
+    yy, xx = np.ogrid[:H, :W]
+    labels = np.zeros((H, W), dtype=int)
+    labels[(xx - 65) ** 2 + (yy - 65) ** 2 <= 28 ** 2] = 1
+    mosaic_cells = [{"id": 1, "x": 65.0, "y": 65.0, "outline": _disk_outline(65, 65, 28)}]
+    ps = {1: {0: np.ones(20), 1: np.ones(20)}}
+    prov = pp.provenance_from_cells(ps, mosaic_cells, labels)
+    # centre point (p0) is the interior-most point ~ the disk centre
+    p0 = _pt(prov, 1, 0)
+    assert p0["xy"] is not None
+    assert abs(p0["xy"][0] - 65) < 4 and abs(p0["xy"][1] - 65) < 4
+
+
+def test_provenance_from_cells_empty_map_still_recomputes():
+    """Regression (adversarial review): an EMPTY sample_points map ({}) must fall through
+    to the outline recompute, not be treated as 'positions provided' (which would give
+    every point xy=None). A non-grid merge yields sample_points=={} and must be unaffected."""
+    H, W = 130, 130
+    yy, xx = np.ogrid[:H, :W]
+    labels = np.zeros((H, W), dtype=int)
+    labels[(xx - 65) ** 2 + (yy - 65) ** 2 <= 28 ** 2] = 1
+    mosaic_cells = [{"id": 1, "x": 65.0, "y": 65.0, "outline": _disk_outline(65, 65, 28)}]
+    ps = {1: {0: np.ones(20), 1: np.ones(20)}}
+    prov = pp.provenance_from_cells(ps, mosaic_cells, labels, sample_points={})
+    p0 = _pt(prov, 1, 0)
+    assert p0["xy"] is not None       # recomputed from the outline, NOT skipped
+
+
 def test_backcompat_missing_positions():
     labels, nuc, fl, ps, _ = _scene()
     prov = pp.build_point_provenance(ps, None, labels, nuc, fl)

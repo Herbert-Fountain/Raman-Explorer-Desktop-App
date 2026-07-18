@@ -1821,7 +1821,22 @@ class AcquisitionMixin(_Base):
                     "laser_nm", 532))
             except Exception:
                 _logger.debug("laser wavelength parse from config failed, using 532", exc_info=True)
-            res = _plr.merge_band_results(list(paths), laser_nm=_laser)
+            # §7: if a sensor-placement experiment exists, thread its PLANNED per-point XY
+            # (keyed by export name) into the merge so kriging reads each spectrum's true
+            # measured position instead of a recomputed radial pattern. None for a normal
+            # session -> merge behaviour unchanged.
+            _spm = None
+            try:
+                _blk = self._state.get("sensor_placement")
+                if _blk:
+                    from raman.targeting import sensor_placement as _spmod
+                    # Prefer the FROZEN exported grid (what WITec actually measured) over the live
+                    # preview grid, which a later spacing nudge could have drifted.
+                    _grids = _spmod.grids_from_exported(_blk) or _spmod.grids_from_block(_blk)
+                    _spm = _spmod.sample_points_map(_grids) or None
+            except Exception:
+                _logger.debug("sensor-placement sidecar map unavailable for merge", exc_info=True)
+            res = _plr.merge_band_results(list(paths), laser_nm=_laser, sample_points=_spm)
         except Exception as exc:
             return f"ERROR: merge failed — {exc}"
         import os as _osld

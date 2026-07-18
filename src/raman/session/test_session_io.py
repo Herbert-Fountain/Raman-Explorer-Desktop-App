@@ -165,6 +165,72 @@ def test_write_then_read_round_trips_bf_and_labels(tmp_path):
     assert bundle["manifest"]["bright_field"]["sha256"]        # write stamped the BF hash
 
 
+def test_band_results_xy_survives_copyforward_when_only_xy_changes(tmp_path):
+    """§7/H5: session_io._brhash MUST include the per-point planned XY. Save a
+    band_results with point_spectra but NO xy, then re-save to the SAME zip (the
+    incremental copyforward path) with the SAME point_spectra but xy now populated.
+    If xy were omitted from the content hash, the hash would be unchanged, copyforward
+    would reuse the stale xy-less band_results.npz, and the load-bearing Phase-2 grid
+    positions would never reach disk."""
+    from raman.session import pointlist_results as plr
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF")
+    out = tmp_path / "session.zip"
+    wn = np.array([1.0, 2.0])
+    ps = {("cell", 5): {0: np.array([1.0, 1.0])}}
+
+    def _data(br, rev):
+        return {"manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png"},
+                             "revision": rev},
+                "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out),
+                "band_results": br}
+
+    def _read_br():
+        with zipfile.ZipFile(out) as z:
+            return plr.read_merged_npz(io.BytesIO(z.read("band_results.npz")))
+
+    r0 = plr.MergedResult(spectra=np.array([[1.0, 1.0]]), wavenumbers=wn,
+                          cell_ids=np.array([5]), point_spectra=ps)
+    session_io.write_session_zip(_data(r0, 1))
+    assert _read_br().sample_points == {}                      # no xy yet
+
+    r1 = plr.MergedResult(spectra=np.array([[1.0, 1.0]]), wavenumbers=wn,
+                          cell_ids=np.array([5]), point_spectra=ps,
+                          sample_points={5: {0: (12.0, 34.0)}})
+    session_io.write_session_zip(_data(r1, 2))                 # same zip -> incremental copyforward
+    assert _read_br().sample_points == {5: {0: (12.0, 34.0)}}  # xy reached disk (hash caught the change)
+
+
+def test_band_results_round_provenance_survives_copyforward(tmp_path):
+    """Regression (dual-persona review): _brhash must also fold round_id/cell_round/blank_round —
+    write_merged_npz serializes them, so a round-only backfill (same spectra/point_spectra, new round
+    binding) that hashes identically would copy-forward the stale, round-less npz and silently lose the
+    cross-visit round assignment. Sibling of the XY-fold bug."""
+    from raman.session import pointlist_results as plr
+    bf = tmp_path / "bf.png"; bf.write_bytes(b"BF")
+    out = tmp_path / "session.zip"
+    wn = np.array([1.0, 2.0])
+    ps = {("cell", 5): {0: np.array([1.0, 1.0])}}
+
+    def _data(br, rev):
+        return {"manifest": {"schema_version": 3, "bright_field": {"stored_as": "bf.png"},
+                             "revision": rev},
+                "bf_path": str(bf), "bf_stored": "bf.png", "zip_path": str(out),
+                "band_results": br}
+
+    def _read_br():
+        with zipfile.ZipFile(out) as z:
+            return plr.read_merged_npz(io.BytesIO(z.read("band_results.npz")))
+
+    r0 = plr.MergedResult(spectra=np.array([[1.0, 1.0]]), wavenumbers=wn,
+                          cell_ids=np.array([5]), point_spectra=ps)
+    session_io.write_session_zip(_data(r0, 1))
+    assert _read_br().cell_round == {}                         # no round yet
+
+    r1 = r0.with_round("r1")                                    # round-only change, same spectra
+    session_io.write_session_zip(_data(r1, 2))                  # same zip -> incremental copyforward
+    assert _read_br().cell_round == {5: "r1"}                   # round reached disk (hash caught it)
+
+
 def test_save_survives_a_point_list_path_that_was_never_written(tmp_path):
     """Regression: a focal-tiled / multi-gate export sets state['point_list_path'] to a base name it never
     writes (only per-tile / per-group files exist). The unconditional _file_bytes(open) there raised

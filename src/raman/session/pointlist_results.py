@@ -67,6 +67,11 @@ class MergedResult:
     # round's cells net of THAT round's OWN background, so a blank with no round cannot be assigned to
     # the background it belongs to, and the mean would silently pool across visits — destroying the
     # cross-visit drift signal that distinguishes a real storage effect from instrument drift.
+    sample_points: dict = field(default_factory=dict)  # {cell_id: {sub: (x, y)}} — the PLANNED laser
+    # position (full-res BF px) for each measured sub-point, threaded from the export-time sidecar so a
+    # dense-grid experiment's kriging reads each spectrum's TRUE location instead of re-deriving a radial
+    # pattern from the point count. Cells only (blanks have no provenance); region is NOT frozen here —
+    # it is derived at read-back from the current nucleus mask. Empty for a normal (non-sidecar) merge.
 
     def with_round(self, rid):
         """Return a copy stamped with acquisition round ``rid``: set the scalar ``round_id`` and
@@ -85,7 +90,8 @@ class MergedResult:
 
 
 def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
-                       seed: "MergedResult | None" = None) -> MergedResult:
+                       seed: "MergedResult | None" = None,
+                       sample_points: "dict | None" = None) -> MergedResult:
     """Read each band file and merge into one per-cell dataset.
 
     - asserts a shared wavenumber axis across bands (never resamples)
@@ -101,6 +107,13 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
     per-point spectra, groups, and wavenumber axis seed the accumulator, and the
     same first-wins dedup applies — so the app can keep feeding freshly-collected
     bands into the running Raman analysis without re-reading or losing earlier ones.
+
+    ``sample_points`` (optional) maps an EXPORT point NAME (``c{cid}_p{k}``, exactly
+    as written to the WITec CSV) to its planned pixel ``(x, y)`` — the export-time
+    sidecar. Each cell point that carries a name in this map records its planned XY
+    into ``MergedResult.sample_points`` keyed by ``(cell_id, sub_idx)``, joining on
+    the SAME name the acquisition used. Absent (a normal acquisition) -> the result's
+    ``sample_points`` is whatever the seed carried, so behaviour is unchanged.
     """
     if reader is None:
         def reader(_path):
@@ -119,6 +132,8 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
     seen_round: dict = {}
     carried_cell_round: dict = {}
     carried_blank_round: dict = {}
+    sp_acc: dict = {}                       # cell_id -> {sub: (x, y)} planned laser positions (px)
+    name_xy = dict(sample_points or {})     # export point name -> (x, y) (the sidecar)
     if seed is not None:
         _swn = np.asarray(seed.wavenumbers, dtype=float)
         wn_ref = _swn if _swn.size else None
@@ -126,6 +141,9 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
             acc[_k] = {int(_s): np.asarray(_v, dtype=float)
                        for _s, _v in _subs.items()}
         groups.update(seed.groups or {})
+        for _cid, _subs in (seed.sample_points or {}).items():
+            sp_acc[int(_cid)] = {int(_s): (float(_xy[0]), float(_xy[1]))
+                                 for _s, _xy in _subs.items()}
         carried_cell_round = {int(c): r for c, r in (seed.cell_round or {}).items()}
         carried_blank_round = {int(b): r for b, r in (seed.blank_round or {}).items()}
         seen_round = dict(carried_cell_round)
@@ -151,8 +169,16 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
                 n_dup += 1                     # first-wins
                 continue
             sub[p.sub_point] = np.asarray(spec, dtype=float)
-            if p.kind == "cell" and p.group is not None:
-                groups.setdefault(p.cell_id, p.group)
+            if p.kind == "cell":
+                if p.group is not None:
+                    groups.setdefault(p.cell_id, p.group)
+                # Join on the parsed (cell_id, sub) identity — via the canonical unprefixed key —
+                # so a group-prefixed acquired name still matches the unprefixed sidecar. Fall back to
+                # the raw name for any caller that keyed the map by the full name.
+                _xy = name_xy.get(f"c{int(p.cell_id)}_p{int(p.sub_point)}") or name_xy.get(name)
+                if _xy is not None:
+                    sp_acc.setdefault(int(p.cell_id), {})[int(p.sub_point)] = \
+                        (float(_xy[0]), float(_xy[1]))
 
     cell_keys = sorted(k for k in acc if k[0] == "cell")
     n_cells = len(cell_keys)
@@ -172,6 +198,7 @@ def merge_band_results(paths, *, reader=None, laser_nm: float = 532.0,
         # scalar round_id stays None until the caller stamps THIS round via .with_round; the seed's
         # per-cell provenance is carried forward so a unioned result keeps each cell's own round.
         cell_round=carried_cell_round, blank_round=carried_blank_round,
+        sample_points=sp_acc,
     )
 
 
@@ -342,6 +369,23 @@ def write_merged_npz(res: MergedResult, path) -> None:
         kw["point_sub"] = np.asarray(psub, dtype=int)
         kw["point_kinds"] = np.asarray([str(k) for k in pkind])   # 'cell' | 'blank'
         kw["point_spectra"] = np.stack(prows)
+    # Per-point PLANNED XY (§7). Written only when a sidecar-fed merge populated sample_points, so a
+    # normal (non-grid) acquisition and every legacy npz stay byte-identical. Cell-only, keyed by
+    # (cell_id, sub) — self-contained, independent of the point_spectra ordering (which includes blanks).
+    # NOTE: session_io._brhash MUST include point_x/point_y or a re-merge that changes only XY (with the
+    # per-cell mean/point_spectra unchanged) copies the stale bundle forward and drops the Phase-2 XY.
+    if res.sample_points:
+        sxc, sxs, sxx, sxy = [], [], [], []
+        for cid, subs in res.sample_points.items():
+            for s in sorted(subs.keys()):
+                xy = subs[s]
+                sxc.append(int(cid)); sxs.append(int(s))
+                sxx.append(float(xy[0])); sxy.append(float(xy[1]))
+        if sxc:
+            kw["point_xy_cell_ids"] = np.asarray(sxc, dtype=int)
+            kw["point_xy_sub"] = np.asarray(sxs, dtype=int)
+            kw["point_x"] = np.asarray(sxx, dtype=float)
+            kw["point_y"] = np.asarray(sxy, dtype=float)
     # Compressed: the per-point spectra array is the dominant, fastest-growing session payload (it drives
     # the ~1.6 GB session size). DEFLATE is a large win on float spectra and the read path is unchanged.
     np.savez_compressed(path, **kw)
@@ -389,6 +433,15 @@ def read_merged_npz(path) -> MergedResult:
             kind = str(_kinds[i]) if _kinds is not None else "cell"
             point_spectra.setdefault((kind, int(cid)), {})[int(sub)] = \
                 np.asarray(row, dtype=float)
+    sample_points: dict = {}
+    if all(k in d for k in ("point_xy_cell_ids", "point_xy_sub", "point_x", "point_y")):
+        _xlens = {k: len(d[k]) for k in ("point_xy_cell_ids", "point_xy_sub", "point_x", "point_y")}
+        if len(set(_xlens.values())) != 1:
+            raise ValueError(f"corrupt merged npz {path}: per-point XY parallel arrays have mismatched "
+                             f"lengths {_xlens} (partial write?) — position<->id alignment cannot be trusted")
+        for cid, sub, x, y in zip(d["point_xy_cell_ids"], d["point_xy_sub"],
+                                  d["point_x"], d["point_y"]):
+            sample_points.setdefault(int(cid), {})[int(sub)] = (float(x), float(y))
     n_blanks = sum(1 for k in point_spectra if k[0] == "blank")
     round_id = str(d["round_id"]) if "round_id" in d else None
     cell_round = {}
@@ -402,4 +455,5 @@ def read_merged_npz(path) -> MergedResult:
         wavenumbers=np.asarray(d["wavenumbers"], dtype=float),
         cell_ids=np.asarray(d["cell_ids"], dtype=int),
         groups=groups, point_spectra=point_spectra, n_blanks=n_blanks,
-        round_id=round_id, cell_round=cell_round, blank_round=blank_round)
+        round_id=round_id, cell_round=cell_round, blank_round=blank_round,
+        sample_points=sample_points)

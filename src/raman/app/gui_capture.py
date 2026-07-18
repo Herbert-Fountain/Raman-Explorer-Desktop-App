@@ -1134,8 +1134,67 @@ def _scenario_perplexity_live(objs, out_dir, settle_ms, cap):
     cap("tsne_perplexity_live", "scenario", _do)
 
 
+def _scenario_sensor_placement(objs, out_dir, settle_ms, cap):
+    """Targeting Setup -> select cells for the Optimal Sensor Placement experiment, generate the dense
+    grid preview, and export it at one set-Z through the REAL handler (_export_sensor_grid). Pins the
+    grid counts + that the CSV + the per-point-sidecar manifest were written — guards the sensor-
+    placement acquisition + persistence path end-to-end (the static tour never runs it)."""
+    import json, os as _os
+    from raman.app import gui_probe as gp
+    from raman.app import dialogs as _dialogs
+    _dialogs.confirm = lambda *a, **k: True          # auto-confirm the hull-drop dialog
+    router = objs["mode_router"]
+    win = objs.get("targeting_window")
+    state = objs["targeting_shared"]["state"]
+    out_csv = _os.path.join(out_dir, "sp_output.csv")
+
+    def _do(rec):
+        router.switch("Targeting Setup")
+        gp.settle(settle_ms)
+        central = objs["viewer"].window._qt_window.centralWidget()
+        if win is None:
+            raise RuntimeError("targeting_window not exposed to the capture harness")
+        cells = [c for c in (state.get("mosaic_cells") or []) if c.get("outline")]
+        if len(cells) < 2:
+            raise RuntimeError("session has too few outlined cells for the sensor-placement scenario")
+        # Pick cells INSIDE the landmark hull (the export drops out-of-hull cells, just like the normal
+        # export), so the scenario deterministically exercises a successful export.
+        from raman.core import landmarks as _lmk
+        _hull = _lmk.convex_hull_polygon(win._corner_pts())
+        _fac = (state.get("stitch") or {}).get("overview_factor", 1) or 1
+        _inside, _ = _lmk.cells_inside_hull(cells, _hull, _fac)
+        picks = sorted(int(c["id"]) for c in (_inside or cells))[:3]   # deterministic: lowest inside-hull ids
+        win._sensor_selected_ids = list(picks)
+        win._sensor_spacing_spin.setValue(3.0)
+        win._sensor_margin_spin.setValue(1.5)
+        win._sensor_setz_spin.setValue(2.5)
+        win._out_csv_edit.setText(out_csv)
+        win._refresh_grid_preview()                            # real grid-gen + overlay
+        gp.settle(300)
+        msg = win._export_sensor_grid()                        # real guarded export
+        gp.settle(200)
+        grid_csv = state.get("point_list_path")
+        base, _ext = _os.path.splitext(out_csv)
+        manifest_p = f"{base}_sensor_grid.manifest.json"
+        fp = {
+            "n_selected": len(win._sensor_selected_ids),
+            "n_grid_cells": sum(1 for v in win._sensor_grids.values() if v),
+            "n_grid_points": int(sum(len(v) for v in win._sensor_grids.values())),
+            "csv_written": bool(grid_csv and _os.path.exists(grid_csv)),
+            "manifest_written": _os.path.exists(manifest_p),
+            "block_persisted": bool(state.get("sensor_placement")),
+            "export_ok": not str(msg).startswith("ERROR"),
+        }
+        with open(_os.path.join(out_dir, "sensor_placement_fingerprint.json"), "w", encoding="utf-8") as f:
+            json.dump(fp, f, indent=2, sort_keys=True)
+        _grab_and_tree(gp, central, _os.path.join(out_dir, "targeting_sensor_placement"), rec)
+
+    cap("targeting_sensor_placement", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
+    "sensor_placement": _scenario_sensor_placement,
     "perplexity_live": _scenario_perplexity_live,
     "compute_bands": _scenario_compute_bands,
     "export_gated": _scenario_export_gated,

@@ -541,11 +541,14 @@ def write_session_zip(data):
     if _br is not None:
         try:
             # COMPLETE content hash: cover every array write_merged_npz
-            # serializes — the per-cell means, axis, ids, AND the gate-group
-            # labels + per-point sub-spectra. Omitting groups/point_spectra
-            # would let a re-merge that changed only those (same per-cell mean)
-            # copy the STALE bundle forward. Mirrors labels.npz hashing its
-            # full array bytes.
+            # serializes — the per-cell means, axis, ids, the gate-group
+            # labels, per-point sub-spectra, AND the per-point planned XY
+            # (sample_points). Omitting any of these would let a re-merge that
+            # changed only that field (same per-cell mean) copy the STALE bundle
+            # forward. In particular a deferred sidecar-join can populate XY while
+            # point_spectra is unchanged, so the XY MUST be hashed or the
+            # load-bearing Phase-2 grid positions never reach disk. Mirrors
+            # labels.npz hashing its full array bytes.
             _brhash = _hashlib.sha256()
             for _a in (_br.spectra, _br.wavenumbers, _br.cell_ids):
                 _brhash.update(_np.ascontiguousarray(_a).tobytes())
@@ -558,6 +561,19 @@ def write_session_zip(data):
                     _brhash.update(f"{_knd}:{_cid}:{_s}:".encode())
                     _brhash.update(
                         _np.ascontiguousarray(_subs[_s]).tobytes())
+            for _cid, _subs in sorted((getattr(_br, "sample_points", None) or {}).items()):
+                for _s in sorted(_subs):
+                    _x, _y = _subs[_s]
+                    _brhash.update(f"xy:{int(_cid)}:{int(_s)}:{float(_x)!r}:{float(_y)!r}:".encode())
+            # Round provenance (round_id/cell_round/blank_round) is ALSO serialized by write_merged_npz,
+            # so it too must be hashed — else a round-only backfill (a legacy well's round-1 assignment,
+            # same spectra) hashes identically and copyforward reuses the stale, round-less npz, silently
+            # dropping the cross-visit round binding.
+            _brhash.update(repr((
+                str(getattr(_br, "round_id", None)),
+                sorted((int(_c), str(_r)) for _c, _r in (getattr(_br, "cell_round", None) or {}).items()),
+                sorted((int(_b), str(_r)) for _b, _r in (getattr(_br, "blank_round", None) or {}).items()),
+            )).encode())
             _br_h = _brhash.hexdigest()
 
             def _produce_band_results(_r=_br):

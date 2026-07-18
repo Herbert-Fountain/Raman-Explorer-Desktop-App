@@ -124,6 +124,7 @@ class _TargetingSurface(Protocol):
     _chk_nuc_edit: "QCheckBox"
     _chk_preview_pts: "QCheckBox"
     _chk_show_bands: "QCheckBox"
+    _chk_band_click: "QCheckBox"
     _chk_flatfield: "QCheckBox"
 
     # ── spin / combo / line-edit / slider / list / table / text inputs ──────────
@@ -202,6 +203,35 @@ class _TargetingSurface(Protocol):
     _bc_vals: dict[str, list[int]]             # {"bf": [b, c], "fl": [b, c]}; mutated in place
     _region_inprog: dict[str, Any]             # {"verts": [...]} in-progress draw buffer
     _lod_detail_region: dict[str, Any]         # {"box": ...} level-of-detail state
+
+    # ── Optimal Sensor Placement experiment (SensorPlacementMixin) ──────────────
+    _grp_sensor: "QGroupBox"
+    _chk_sensor_select_mode: "QCheckBox"
+    _chk_sensor_region: "QCheckBox"
+    _chk_sensor_show: "QCheckBox"
+    _sensor_spacing_spin: "QDoubleSpinBox"
+    _sensor_margin_spin: "QDoubleSpinBox"
+    _sensor_setz_spin: "QDoubleSpinBox"
+    _lbl_sensor_band: "QLabel"
+    _lbl_sensor_sel: "QLabel"
+    _lbl_sensor_counts: "QLabel"
+    _lbl_sensor_budget: "QLabel"
+    _lbl_sensor_warn: "QLabel"
+    _btn_sensor_export: "QPushButton"
+    _sensor_grid_item: "pg.ScatterPlotItem"
+    _sensor_sel_item: "pg.ScatterPlotItem"
+    _sensor_selected_ids: list                 # picked cell ids (D1); mutated in place
+    _sensor_grids: dict                        # {cell_id: [(x, y), ...]} last generated
+    _sensor_grid_cache: dict                   # memo keyed by (cid, spacing_px, margin_px, lattice, jitter)
+    def _build_sensor_placement_section(self, *args: Any, **kwargs: Any) -> Any: ...   # window core calls it
+    def _wire_sensor_mutual_exclusion(self, *args: Any, **kwargs: Any) -> Any: ...     # window core calls it
+    def _click_sensor_select(self, *args: Any, **kwargs: Any) -> Any: ...              # dispatcher handler
+    def _refresh_grid_preview(self, *args: Any, **kwargs: Any) -> Any: ...             # SessionMixin restore calls it
+    def _laser_spot_diam_um(self, *args: Any, **kwargs: Any) -> Any: ...               # RegistrationMixin
+    def _now_stamp(self, *args: Any, **kwargs: Any) -> Any: ...                        # AcquisitionMixin
+    def _git_commit_stamp(self, *args: Any, **kwargs: Any) -> Any: ...                 # AcquisitionMixin
+    def _fiducial_labels(self, *args: Any, **kwargs: Any) -> Any: ...                  # AcquisitionMixin
+    def _pick_cell(self, *args: Any, **kwargs: Any) -> Any: ...                        # SegmentationMixin
 
     # ── cross-mixin methods (defined on sibling mixins / window core) ───────────
     # Permissive signatures: goal is only to resolve the cross-mixin CALLS.

@@ -102,6 +102,82 @@ def test_merge_preserves_group_label():
     assert res.groups[3] == "HighFL"
 
 
+# ---- §7: per-point XY provenance (the Phase-2 unblocker) ---------------------
+# The planned laser positions must be persisted per (cell_id, sub_idx) so the
+# downstream kriging reads each spectrum's TRUE measured location instead of a
+# recomputed radial pattern. Additive/opt-in: absent -> behaves exactly as before.
+
+def test_merged_result_sample_points_defaults_empty():
+    r = plr.MergedResult(spectra=np.zeros((1, 2)), wavenumbers=np.zeros(2),
+                         cell_ids=np.array([1]))
+    assert r.sample_points == {}
+
+
+def test_merge_threads_sample_points_by_point_name():
+    # the sidecar maps EXPORT point NAME -> planned (x, y); merge must join it to
+    # (cell_id, sub_idx) using the same parse the acquisition used.
+    wn = np.array([1.0, 2.0])
+    band = ({"c5_p0": np.array([1., 1.]), "c5_p1": np.array([2., 2.]),
+             "c9_p0": np.array([3., 3.])}, wn)
+    sidecar = {"c5_p0": (10.0, 20.0), "c5_p1": (11.0, 21.0), "c9_p0": (30.0, 40.0)}
+    res = plr.merge_band_results(["A"], reader=_fake_reader_factory({"A": band}),
+                                 sample_points=sidecar)
+    assert res.sample_points[5][0] == (10.0, 20.0)
+    assert res.sample_points[5][1] == (11.0, 21.0)
+    assert res.sample_points[9][0] == (30.0, 40.0)
+
+
+def test_write_read_npz_round_trips_sample_points(tmp_path):
+    wn = np.array([1.0, 2.0])
+    band = ({"c5_p0": np.array([1., 1.]), "c5_p1": np.array([2., 2.])}, wn)
+    sidecar = {"c5_p0": (10.0, 20.0), "c5_p1": (11.0, 21.0)}
+    res = plr.merge_band_results(["A"], reader=_fake_reader_factory({"A": band}),
+                                 sample_points=sidecar)
+    p = tmp_path / "merged.npz"
+    plr.write_merged_npz(res, p)
+    back = plr.read_merged_npz(p)
+    assert back.sample_points[5][0] == (10.0, 20.0)
+    assert back.sample_points[5][1] == (11.0, 21.0)
+
+
+def test_legacy_npz_without_xy_reads_empty_sample_points(tmp_path):
+    # a MergedResult with no sample_points writes no XY arrays; reading it back
+    # (the legacy / normal-acquisition path) yields an empty map, not an error.
+    wn = np.array([1.0, 2.0])
+    band = ({"c5_p0": np.array([1., 1.])}, wn)
+    res = plr.merge_band_results(["A"], reader=_fake_reader_factory({"A": band}))
+    p = tmp_path / "legacy.npz"
+    plr.write_merged_npz(res, p)
+    back = plr.read_merged_npz(p)
+    assert back.sample_points == {}
+
+
+def test_merge_joins_sidecar_by_canonical_id_even_with_group_prefix():
+    """Regression (adversarial review): the XY join must key on the parsed (cell_id, sub)
+    identity, not the raw result-file name — so a group-prefixed acquired name ('live_c5_p0')
+    still joins to the unprefixed sidecar key ('c5_p0'). Otherwise the persisted XY silently
+    drops the moment a gated export feeds a sensor-placement session."""
+    wn = np.array([1.0, 2.0])
+    band = ({"live_c5_p0": np.array([1., 1.]), "live_c5_p1": np.array([2., 2.])}, wn)
+    sidecar = {"c5_p0": (10.0, 20.0), "c5_p1": (11.0, 21.0)}          # canonical (unprefixed)
+    res = plr.merge_band_results(["A"], reader=_fake_reader_factory({"A": band}),
+                                 sample_points=sidecar)
+    assert res.sample_points[5][0] == (10.0, 20.0)
+    assert res.sample_points[5][1] == (11.0, 21.0)
+
+
+def test_merge_seed_carries_sample_points_forward():
+    wn = np.array([1.0, 2.0])
+    seed = plr.merge_band_results(
+        ["A"], reader=_fake_reader_factory({"A": ({"c1_p0": np.array([1., 1.])}, wn)}),
+        sample_points={"c1_p0": (5.0, 6.0)})
+    res = plr.merge_band_results(
+        ["B"], reader=_fake_reader_factory({"B": ({"c2_p0": np.array([2., 2.])}, wn)}),
+        sample_points={"c2_p0": (7.0, 8.0)}, seed=seed)
+    assert res.sample_points[1][0] == (5.0, 6.0)   # carried from the seed
+    assert res.sample_points[2][0] == (7.0, 8.0)   # added this round
+
+
 # ---- Task 1.4: refuse a cross-round cell re-claim; carry round_id (crit-2) ----
 
 def test_merge_refuses_a_cross_round_cell_reclaim():

@@ -137,14 +137,26 @@ def build_point_provenance(point_spectra, sample_points, labels,
 
 
 def provenance_from_cells(point_spectra, mosaic_cells, labels,
-                          nucleus_mask=None, fl_images=None):
+                          nucleus_mask=None, fl_images=None, sample_points=None):
     """Convenience wiring for the ingest choke-point: recompute each point's pixel position
     from the stored cell OUTLINE (via the same ``cell_sampling.points_for_outline`` placement
     acquisition used — so positions match what was measured; calibration guarantees planned ==
     measured), then assemble provenance with :func:`build_point_provenance`.
 
     ``mosaic_cells`` is the per-cell record list (each with ``id``, ``x``, ``y``, ``outline``).
+
+    ``sample_points`` (optional, ``{cell_id: {sub: (x, y)}}``): the PERSISTED per-point
+    positions the acquisition actually measured — e.g. a dense-grid experiment's stored
+    grid, whose geometry is NOT reconstructible from the point count. When given it is
+    used DIRECTLY and the outline recompute is skipped, so the reconstruction reads each
+    spectrum's true location. When ``None`` (the default, and every existing caller
+    including the live ``pointfl_colocalization_experiment``), positions are recomputed
+    from the outline exactly as before — behaviour unchanged.
+
     Pure: numpy + cell_sampling only."""
+    if sample_points:      # truthy, not `is not None`: an EMPTY map must fall through to recompute
+        return build_point_provenance(point_spectra, sample_points, labels,
+                                      nucleus_mask, fl_images)
     from raman.imaging import cell_sampling as _cs
     by_id = {}
     for c in (mosaic_cells or []):
