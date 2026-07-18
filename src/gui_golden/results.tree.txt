@@ -86,9 +86,11 @@ QWidget [1709x986]
               QComboBox [88x26]  = {'current': '', 'items': []}
                 QFrame [100x30] (hidden)
             QWidget [640x480] (hidden)
-              QLabel [191x480]  = {'text': "Equivalence margin (Cohen's d):"}
+              QLabel [123x480]  = {'text': 'Equivalence margin:'}
               QDoubleSpinBox [170x24]  = {'value': 0.2}
                 QLineEdit#qt_spinbox_lineedit [110x22]  = {'text': '0.20', 'placeholder': ''}
+              QComboBox [101x26]  = {'current': "Cohen's d", 'items': ["Cohen's d", 'Raw Δ']}
+                QFrame [100x30] (hidden)
             QWidget [640x480] (hidden)
               QLabel [22x480]  = {'text': 'As'}
               QComboBox [194x26]  = {'current': 'Fluorescence: Live & Dead', 'items': ['Fluorescence: Live & Dead', 'Cell Area', 'Band A Mean', 'Band B Mean']}

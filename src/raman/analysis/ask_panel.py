@@ -104,6 +104,33 @@ class _AskPanel:
                            "(needs a nucleus mask + per-point spectra).")
         save_btn.setEnabled(False)
 
+    def _apply_eqkind(self, *_a):
+        """Reconfigure the equivalence-margin spin for the selected margin kind (Cohen's d vs raw Δ):
+        range/decimals/default and the tooltip. Cohen's d is a small standardized number (~0.2); raw
+        Δ is a tiny absolute number in L2-residual units (the d=0.2 equivalent is ~0.001 on this data),
+        so the two need very different spin configs."""
+        kind = self.eqkind_combo.currentData()
+        sp = self.eqmargin_spin
+        sp.blockSignals(True)
+        if kind == "delta":
+            sp.setDecimals(5); sp.setRange(0.0001, 0.5); sp.setSingleStep(0.0005)
+            sp.setValue(0.001)
+            sp.setToolTip("Absolute equivalence bound in the SAME raw units as the Δ (difference) plot "
+                          "(baseline-subtracted, L2-normalized residuals). Two regions are equivalent "
+                          "at a wavenumber when the whole bootstrap CI stays within ±this. On typical "
+                          "single-cell data a Cohen's d = 0.2 bound is ≈ 0.001. A raw bound avoids the "
+                          "slight bias of standardizing by the same sample (Lakens 2018).")
+        else:  # cohens_d
+            sp.setDecimals(2); sp.setRange(0.01, 3.0); sp.setSingleStep(0.05)
+            sp.setValue(0.20)
+            sp.setToolTip("Equivalence bound as a STANDARDIZED effect size (Cohen's d = margin in "
+                          "pooled/paired within-group SDs), so it self-scales to each band. There is NO "
+                          "Raman-specific convention — general-stats bounds are 0.2 (strict, 'small') "
+                          "and 0.5 (lenient, 'medium'). Best practice (Lakens 2017/2018): report 0.2 and "
+                          "0.5 as a sensitivity pair and justify the bound from what difference is "
+                          "biologically negligible, not from the label. Smaller bounds need more cells.")
+        sp.blockSignals(False)
+
     def _gs_corr_sig(self, res, corr):
         """Significant-wavenumber bool for a correlation.CorrResult under `corr`
         ('raw' -> p_raw<alpha, 'fdr' -> fdr_sig, else fwer_sig)."""
@@ -623,6 +650,7 @@ class _AskPanel:
         _targeting_bridge = self._targeting_bridge
         alpha_spin = self.alpha_spin
         diff_plot = self.diff_plot
+        eqkind_combo = self.eqkind_combo
         eqmargin_spin = self.eqmargin_spin
         header = self.header
         mean_plot = self.mean_plot
@@ -654,12 +682,15 @@ class _AskPanel:
             save_btn.setEnabled(False); return
         n_boot = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         margin = float(eqmargin_spin.value())
+        margin_kind = eqkind_combo.currentData()
+        _mdesc = (f"Cohen's d = {margin:g}" if margin_kind == "cohens_d"
+                  else f"Δ = {margin:g} (raw units)")
         run_btn.setText("Running")
         save_btn.setEnabled(False)
         nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
 
         def _compute():
-            return _gsx.paired_equivalence_test(deltas, margin, margin_kind="cohens_d",
+            return _gsx.paired_equivalence_test(deltas, margin, margin_kind=margin_kind,
                                                 n_boot=n_boot, alpha=alpha, seed=0)
 
         def _err(_e):
@@ -679,7 +710,7 @@ class _AskPanel:
             n_eq = int(np.asarray(res.equiv_sig).sum())
             header.setText(
                 f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired; EQUIVALENT at {n_eq} of "
-                f"{wn.size} wavenumbers (|difference| ruled out beyond Cohen's d = {margin:g}, "
+                f"{wn.size} wavenumbers (|difference| ruled out beyond {_mdesc}, "
                 f"α={alpha:g}).")
             if wn.size:
                 self.wn_note.setText(
@@ -697,7 +728,7 @@ class _AskPanel:
                     for k in positions if k in labels]
             _targeting_bridge.show_nucleus_points(disp)
             _last["payload"] = {"template": "nuc_cyt_equiv", "res": res, "wn": wn,
-                                "margin": margin, "margin_kind": "cohens_d",
+                                "margin": margin, "margin_kind": margin_kind,
                                 "n_boot": n_boot, "alpha": alpha, "counts": counts,
                                 "cell_ids": list(cell_ids)}
             save_btn.setEnabled(True)
@@ -720,6 +751,7 @@ class _AskPanel:
         alpha_spin = self.alpha_spin
         ctx = self.ctx
         diff_plot = self.diff_plot
+        eqkind_combo = self.eqkind_combo
         eqmargin_spin = self.eqmargin_spin
         groupA_combo = self.groupA_combo
         groupB_combo = self.groupB_combo
@@ -763,11 +795,14 @@ class _AskPanel:
         # not a permutation null); alpha sets the (1-2*alpha) CI level via the TOST duality.
         n_boot = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         margin = float(eqmargin_spin.value())
+        margin_kind = eqkind_combo.currentData()
+        _mdesc = (f"Cohen's d = {margin:g}" if margin_kind == "cohens_d"
+                  else f"Δ = {margin:g} (raw units)")
         run_btn.setText("Running")
         save_btn.setEnabled(False)
 
         def _compute():
-            return _gsx.equivalence_test(X, mask_b, margin, margin_kind="cohens_d",
+            return _gsx.equivalence_test(X, mask_b, margin, margin_kind=margin_kind,
                                          n_boot=n_boot, alpha=alpha, seed=0)
 
         def _err(_e):
@@ -792,7 +827,7 @@ class _AskPanel:
             n_eq = int(np.asarray(res.equiv_sig).sum())
             header.setText(
                 f"{nameA} vs {nameB}: EQUIVALENT at {n_eq} of {wn_a.size} wavenumbers "
-                f"(|difference| ruled out beyond Cohen's d = {margin:g}, α={alpha:g}).")
+                f"(|difference| ruled out beyond {_mdesc}, α={alpha:g}).")
             status.setText(
                 f"Two one-sided tests via the {int(round((1 - 2 * alpha) * 100))}% bootstrap CI "
                 f"({n_boot} resamples) ⊂ ±margin. Per-wavenumber (NOT corrected for testing the "
@@ -804,7 +839,7 @@ class _AskPanel:
                     "when its CI is wider than the margin (too few cells), which is not evidence "
                     "of a difference.")
             _last["payload"] = {"template": "equiv", "res": res, "wn": wn_a,
-                                "margin": margin, "margin_kind": "cohens_d",
+                                "margin": margin, "margin_kind": margin_kind,
                                 "n_boot": n_boot, "alpha": alpha,
                                 "group_a": str(nameA), "group_b": str(nameB)}
             save_btn.setEnabled(True)
@@ -1181,25 +1216,28 @@ class _AskPanel:
             cr.addWidget(_wd)
         cr.addStretch(1); lay.addWidget(crow)
 
-        # --- Equivalence-margin row (only for the "equiv" template; reuses the A/B pickers) ------
-        # The margin is the smallest difference still considered REAL. It is a STANDARDIZED effect
-        # size (Cohen's d) so it self-scales to each band's dispersion — a fixed absolute number on
-        # L2-normalized spectra (~1e-3 scale) would be a fabricated bound. Default 0.20 = Lakens'
-        # "small" equivalence bound.
+        # --- Equivalence-margin row (only in equivalence mode; reuses the A/B pickers) -----------
+        # The margin is the smallest difference still considered REAL. Two kinds are offered:
+        #   Cohen's d  — STANDARDIZED (per-wn pooled/paired SD); self-scales to each band's dispersion;
+        #                default 0.20 (Lakens "small"). No Raman convention exists; see the tooltip.
+        #   Raw Δ      — an ABSOLUTE bound in the same raw (L2-residual) units as the Δ plot; avoids the
+        #                slight bias of standardizing by the same sample (Lakens), for those who prefer it.
         eqrow = QWidget(); eqr = QHBoxLayout(eqrow); eqr.setContentsMargins(0, 0, 0, 0)
         self.eqrow = eqrow
-        eqmargin_spin = QDoubleSpinBox(); eqmargin_spin.setRange(0.01, 3.0)
+        eqmargin_spin = QDoubleSpinBox()
         self.eqmargin_spin = eqmargin_spin
-        eqmargin_spin.setDecimals(2); eqmargin_spin.setSingleStep(0.05)
-        eqmargin_spin.setValue(0.20)
-        eqmargin_spin.setToolTip("Two groups count as EQUIVALENT at a wavenumber when their "
-                                 "difference is smaller than this many pooled within-group SDs "
-                                 "(Cohen's d). Smaller = stricter. 0.2 is a conventional 'small' "
-                                 "bound; equivalence also needs enough cells to make the CI "
-                                 "narrower than the margin.")
-        eqr.addWidget(QLabel("Equivalence margin (Cohen's d):"))
+        eqkind_combo = QComboBox()
+        self.eqkind_combo = eqkind_combo
+        eqkind_combo.addItem("Cohen's d", "cohens_d")
+        eqkind_combo.addItem("Raw Δ", "delta")
+        eqkind_combo.setToolTip("Cohen's d = margin in pooled/paired within-group SDs (self-scaling). "
+                                "Raw Δ = an absolute bound in the same units as the difference plot.")
+        eqr.addWidget(QLabel("Equivalence margin:"))
         eqr.addWidget(eqmargin_spin)
+        eqr.addWidget(eqkind_combo)
         eqr.addStretch(1); eqrow.setVisible(False); lay.addWidget(eqrow)
+        self._apply_eqkind()                                    # set decimals/range/default/tooltip
+        eqkind_combo.currentIndexChanged.connect(lambda *_a: self._apply_eqkind())
 
         # --- Correlate row -------------------------------------------------------
         # Correlate the Raman spectrum, per wavenumber, against ONE continuous

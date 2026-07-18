@@ -52,6 +52,19 @@ numbers change; both return a new `EquivResult`.
   self-scales to each band's dispersion. Where a band has zero within-group dispersion the standardized
   bound is undefined (NaN) and that wavenumber is reported **not equivalent** — never fabricated as
   equivalent despite Δ ≈ 0. The margin is operator-adjustable in the UI.
+- **Margin kind is selectable (Cohen's d vs raw Δ), added after a literature check.** A four-angle
+  literature search (2026-07-18) found there is **no Raman/cell-imaging convention** for an equivalence
+  margin to copy — the field tests for *difference*, not equivalence — and the general-statistics anchors
+  are Cohen's d = 0.2 (strict) / 0.3 (Lakens' worked example) / 0.5 (lenient), with the methodology
+  leaders (Lakens 2017/2018) explicitly deprecating benchmark bounds in favour of a justified SESOI, and
+  cautioning that a *standardized* (d) bound is slightly biased because the same sample estimates the SD
+  used to standardize — they prefer raw-unit bounds when a meaningful raw scale exists. So the UI now
+  offers a **"Cohen's d / Raw Δ"** toggle: Cohen's d (default 0.20, self-scaling) or an absolute Δ bound in
+  the same raw (L2-residual) units as the difference plot (the d=0.2 equivalent is ≈ 0.001 on this data, so
+  the raw spin is reconfigured to a 5-decimal ~1e-3 scale). The margin-guidance tooltip states the 0.2/0.5
+  sensitivity-pair recommendation and that the bound should be justified from biological meaningfulness,
+  not the label. `equivalence_test` / `paired_equivalence_test` already accept `margin_kind`; the header +
+  saved provenance record which kind was used.
 - **Equivalence needs precision, and the UI says so.** TOST is not "failure to reject": an under-powered
   band (CI wider than the margin) is reported "not established", which is explicitly labelled as NOT
   evidence of a difference. Verified by test (`test_underpowered_study_cannot_declare_equivalence`).

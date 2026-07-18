@@ -271,3 +271,32 @@ def test_count_spin_relabels_bootstraps_in_equivalence_mode(_app):
     assert nperm.prefix() == "Bootstraps="
     _select_template(w, "difference")              # back to difference
     assert nperm.prefix() == "N="
+
+
+def test_ask_equivalence_raw_delta_margin_kind(_app):
+    # The equivalence margin can be a raw absolute Δ (not just Cohen's d). Selecting "Raw Δ"
+    # reconfigures the spin for the tiny raw scale and the saved record must carry margin_kind="delta"
+    # with numbers matching a direct equivalence_test(margin_kind="delta") call.
+    w, bridge, spec, ids = _make_ask()
+    _select_template(w, "equivalence")               # question -> equivalence
+    _select_template(w, "delta")                     # margin kind -> Raw Δ (fires _apply_eqkind)
+    m = _find_margin(w)
+    assert m.decimals() == 5                         # reconfigured for the ~1e-3 raw scale
+    assert abs(m.value() - 0.001) < 1e-9             # raw default ≈ the d=0.2 equivalent
+    m.setValue(0.002)
+    w.findChildren(QSpinBox)[0].setValue(600)
+    alpha = float(_find_alpha(w).value())
+    _find_button(w, "Run").click()
+    save = _find_button(w, "Save → Session")
+    assert save.isEnabled()
+    save.click()
+    pay = bridge.state["ask_results"][-1]
+    assert pay["template"] == "equiv"
+    assert pay["params"]["margin_kind"] == "delta"
+    assert pay["params"]["margin_value"] == 0.002
+    ref = _gs.equivalence_test(spec, np.array([c >= 6 for c in ids]), 0.002,
+                               margin_kind="delta", n_boot=600, alpha=alpha, seed=0)
+    assert np.array_equal(pay["equiv_sig"], ref.equiv_sig.astype(int))
+    # switching back to Cohen's d restores the standardized config
+    _select_template(w, "cohens_d")
+    assert _find_margin(w).decimals() == 2 and abs(_find_margin(w).value() - 0.20) < 1e-9
