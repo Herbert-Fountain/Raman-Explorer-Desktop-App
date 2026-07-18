@@ -12,13 +12,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from qtpy.QtWidgets import QApplication, QPushButton, QSpinBox, QDoubleSpinBox
+from qtpy.QtWidgets import (QApplication, QPushButton, QSpinBox, QDoubleSpinBox,
+                            QComboBox)
 from qtpy.QtTest import QTest
 
 from raman.core import qt_worker
 from raman.analysis import group_stats as _gs
 from raman.analysis.ask_panel import build_ask_widget
-from raman.app.napari_explorer import _gs_sig_mask, _draw_diff_on
+from raman.app.napari_explorer import _gs_sig_mask, _draw_diff_on, _draw_equiv_on
 
 
 @pytest.fixture(scope="module")
@@ -69,8 +70,34 @@ def _make_ask():
     w = build_ask_widget(
         ctx, _explore_source=explore_source, _targeting_bridge=bridge,
         _targeting_shared={}, cfg=cfg, _label_css={"color": "k"},
-        _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+        _draw_diff_on=_draw_diff_on, _draw_equiv_on=_draw_equiv_on,
+        _gs_sig_mask=_gs_sig_mask)
     return w, bridge, spec, ids
+
+
+def _find_alpha(w):
+    # α= is the alpha spinbox; select by prefix, NOT by index — the equivalence-margin
+    # spinbox is also a QDoubleSpinBox and precedes it in the child tree.
+    for d in w.findChildren(QDoubleSpinBox):
+        if d.prefix() == "α=":
+            return d
+    raise AssertionError("alpha spinbox (prefix 'α=') not found")
+
+
+def _find_margin(w):
+    for d in w.findChildren(QDoubleSpinBox):
+        if d.prefix() == "":                 # the equivalence-margin spin has no prefix
+            return d
+    raise AssertionError("equivalence-margin spinbox not found")
+
+
+def _select_template(w, data):
+    for cb in w.findChildren(QComboBox):
+        for i in range(cb.count()):
+            if cb.itemData(i) == data:
+                cb.setCurrentIndex(i)
+                return cb
+    raise AssertionError(f"template {data!r} not found")
 
 
 def _assert_saved_matches(bridge, spec, ids, n_perm, alpha):
@@ -89,9 +116,9 @@ def _assert_saved_matches(bridge, spec, ids, n_perm, alpha):
 def _drive(w):
     nperm = w.findChildren(QSpinBox)[0]
     nperm.setValue(300)
-    alpha = float(w.findChildren(QDoubleSpinBox)[0].value())
+    alpha = float(_find_alpha(w).value())
     run_btn = _find_button(w, "Run")
-    save_btn = _find_button(w, "Save → session")
+    save_btn = _find_button(w, "Save → Session")
     return run_btn, save_btn, alpha
 
 
@@ -102,6 +129,40 @@ def test_ask_compare_numbers_are_scheduling_invariant(_app):
     assert save_btn.isEnabled(), "Run completes (sync) and enables Save"
     save_btn.click()
     _assert_saved_matches(bridge, spec, ids, 300, alpha)
+
+
+def test_ask_equivalence_run_and_save_match_a_direct_call(_app):
+    # The equivalence (TOST) template must Run end-to-end and persist a record whose numbers equal a
+    # direct group_stats.equivalence_test call (same seed) — the same scheduling-invariance guarantee
+    # as Compare, plus a check that the new "equiv" save payload is wired correctly.
+    w, bridge, spec, ids = _make_ask()               # default template = Compare
+    # Equivalence is now a QUESTION toggle applied to Compare (not a separate template). Selecting
+    # the "equivalence" item in the question combo fires _on_template -> shows the margin row.
+    _select_template(w, "equivalence")               # (helper matches any combo item by data)
+    w.findChildren(QSpinBox)[0].setValue(800)        # nperm spin doubles as the bootstrap count
+    _find_margin(w).setValue(0.5)
+    alpha = float(_find_alpha(w).value())
+    run_btn = _find_button(w, "Run")
+    save_btn = _find_button(w, "Save → Session")
+    run_btn.click()
+    assert save_btn.isEnabled(), "equivalence Run completes (sync) and enables Save"
+    save_btn.click()
+    results = bridge.state.get("ask_results")
+    assert results, "Save appends a record to ask_results"
+    pay = results[-1]
+    assert pay["template"] == "equiv"
+    mask_b = np.array([c >= 6 for c in ids])
+    ref = _gs.equivalence_test(spec, mask_b, 0.5, margin_kind="cohens_d",
+                               n_boot=800, alpha=alpha, seed=0)
+    assert np.array_equal(pay["equiv_sig"], ref.equiv_sig.astype(int))
+    assert np.allclose(pay["delta"], ref.delta)
+    assert pay["params"]["margin_kind"] == "cohens_d"
+    assert pay["params"]["margin_value"] == 0.5
+    assert pay["params"]["n_boot"] == 800
+    # The saved record is bundled into the session zip as JSON — it must be fully serializable
+    # (no numpy scalars / NaN leaking through), or the whole session save would fail.
+    import json as _json
+    _json.dumps(pay)
 
 
 def test_ask_compare_off_thread_completes_and_matches(_app):
@@ -172,10 +233,10 @@ def test_ask_offers_storage_days_only_when_the_well_has_dated_rounds(_app):
     # On a legacy single-round well the variable would be 0 for every cell — correlating Raman
     # against a constant, which is not a question worth offering (and it keeps the legacy goldens
     # byte-identical).
-    assert "Storage days" not in _var_items(_make_ask_with_sessions([]))
+    assert "Storage Days" not in _var_items(_make_ask_with_sessions([]))
     sessions = [{"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": list(range(6))},
                 {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": list(range(6, 12))}]
-    assert "Storage days" in _var_items(_make_ask_with_sessions(sessions))
+    assert "Storage Days" in _var_items(_make_ask_with_sessions(sessions))
 
 
 def test_ask_storage_days_values_come_from_each_cells_own_round_date(_app):
@@ -198,3 +259,15 @@ def test_ask_storage_days_is_nan_for_a_cell_whose_round_has_no_date(_app):
     vals = panel._ask_variable_values("Storage days")
     assert list(vals[:6]) == [0.0] * 6
     assert np.isnan(vals[6:]).all()
+
+
+def test_count_spin_relabels_bootstraps_in_equivalence_mode(_app):
+    # The shared count spin is PERMUTATIONS for a difference test but BOOTSTRAP RESAMPLES for the
+    # equivalence (bootstrap-CI) test — the prefix must say which so the number isn't misread.
+    w, _bridge, _spec, _ids = _make_ask()          # default = Compare / difference
+    nperm = w.findChildren(QSpinBox)[0]
+    assert nperm.prefix() == "N="
+    _select_template(w, "equivalence")             # question -> equivalence
+    assert nperm.prefix() == "Bootstraps="
+    _select_template(w, "difference")              # back to difference
+    assert nperm.prefix() == "N="

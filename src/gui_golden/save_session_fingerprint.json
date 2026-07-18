@@ -599,7 +599,7 @@
     },
     "fluorescence": {
       "channel_names": [
-        "Live&Dead"
+        "Live & Dead"
       ],
       "readout_flatfield": null,
       "rot": 0,
@@ -614,7 +614,7 @@
     "focal_tile_um": 0,
     "landmarks": {
       "n": 40,
-      "sha256": "9755a5feb2317203f3f4fa67a3fb72a4"
+      "sha256": "e94c8525ebd09179cb460dea8b98a41a"
     },
     "laser_power_mw": 20.0,
     "output_csv": "output/point_list.csv",

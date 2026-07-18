@@ -114,26 +114,49 @@ def test_apply_round_view_filters_the_art_every_results_tab_reads():
     assert v["spectra"].shape == (3, 4)
 
 
-def test_round_choices_offers_all_plus_each_round_with_all_first():
-    # The combo's entries. "All rounds" must be FIRST so it is the default landing state, and each
-    # round is labelled with its date so a reader knows which visit they are looking at.
-    from raman.analysis.round_filter import round_choices
-    a = _art()
+# --- the acquisition-rounds table: one summary row per round ---
+
+def test_round_table_summarises_each_round_with_its_date_cells_and_spectra():
+    # The Targeting-Setup table: how many cells and how many TOTAL point spectra each round measured,
+    # joined to its collect date. Counts come from the art (the aligned truth), spectra from the
+    # per-cell point_spectra dict.
+    a = _art(n_r1=2, n_r2=3)
+    a["point_spectra"] = {1: {0: 0, 1: 0}, 2: {0: 0},                 # r1: 2 cells, 3 spectra
+                          3: {0: 0}, 4: {0: 0, 1: 0}, 5: {0: 0, 1: 0, 2: 0}}   # r2: 3 cells, 6 spectra
     sess = [{"session_id": "r1", "acq_date": "2026-01-01"},
             {"session_id": "r2", "acq_date": "2026-01-11"}]
-    ch = round_choices(a, sess)
-    assert ch[0] == ("All rounds (2)", rf.ALL_ROUNDS)       # combined, first = the default
-    assert ch[1] == ("Round 1 (2026-01-01)", "r1")
-    assert ch[2] == ("Round 2 (2026-01-11)", "r2")
+    rows = rf.round_table(a, sess)
+    assert [r["round_id"] for r in rows] == ["r1", "r2"]              # round (first-appearance) order
+    assert rows[0] == {"round_id": "r1", "label": "Round 1", "date": "2026-01-01",
+                       "n_cells": 2, "n_spectra": 3}
+    assert rows[1] == {"round_id": "r2", "label": "Round 2", "date": "2026-01-11",
+                       "n_cells": 3, "n_spectra": 6}
 
 
-def test_round_choices_is_empty_for_a_legacy_well_so_no_pointless_combo_appears():
-    # One implicit round -> nothing to choose. Offering a combo with a single entry would imply a
-    # choice that does not exist.
-    from raman.analysis.round_filter import round_choices
-    assert round_choices({"ids": np.arange(3)}, []) == []
-    single = {"ids": np.arange(2), "round_id": np.array(["r1", "r1"], dtype=object)}
-    assert round_choices(single, []) == []
+def test_round_table_is_empty_for_a_legacy_well_and_tolerates_a_missing_date():
+    assert rf.round_table({"ids": np.arange(3)}, []) == []           # no round column -> no rows
+    # A round present in the art but absent from the session list (a draft / session0) still lists,
+    # with a blank date rather than an invented one.
+    a = {"ids": np.array([1, 2]), "round_id": np.array(["session0", "session0"], dtype=object),
+         "point_spectra": {1: {0: 0}, 2: {0: 0}}}
+    rows = rf.round_table(a, [])
+    assert rows == [{"round_id": "session0", "label": "Session 0", "date": "",
+                     "n_cells": 2, "n_spectra": 2}]
+
+
+def test_describe_and_banner_summarise_a_set_of_included_rounds():
+    # The "Show" checkboxes can include a strict SUBSET of rounds -> round_view is a set. The labels
+    # must summarise it, and a set covering every round must read as combined (never "2 of 2").
+    a = _art()   # rounds r1, r2
+    sess = [{"session_id": "r1", "acq_date": "2026-01-01"},
+            {"session_id": "r2", "acq_date": "2026-01-11"}]
+    a3 = {"ids": np.arange(3), "round_id": np.array(["r1", "r2", "r3"], dtype=object)}
+    assert rf.describe(a3, frozenset({"r1", "r2"})) == "round 1 + round 2 (2 of 3)"
+    assert rf.describe(a, frozenset({"r2"}), sess) == "Round 2 (2026-01-11)"   # 1-set == single round
+    assert rf.describe(a, frozenset({"r1", "r2"})) == "All rounds (2)"         # every round == combined
+    from raman.analysis.round_filter import view_banner
+    assert view_banner(a3, frozenset({"r1", "r2"})) == "Showing: round 1 + round 2 (2 of 3) only"
+    assert view_banner(a, frozenset({"r1", "r2"}), sess) == "Showing: all rounds combined (r1, r2)"
 
 
 def test_view_banner_states_what_is_on_screen():
@@ -181,5 +204,6 @@ def test_a_legacy_wells_round_reads_as_session_0_not_session0():
     from raman.analysis import round_filter as rf
     a = {"ids": np.array([1, 2]), "round_id": np.array(["session0", "r2"], dtype=object)}
     assert rf.describe(a, "session0") == "Session 0"
-    assert [lbl for lbl, _v in rf.round_choices(a)] == ["All rounds (2)", "Session 0", "Round 2"]
-    assert [v for _lbl, v in rf.round_choices(a)][1:] == ["session0", "r2"]   # VALUES stay raw ids
+    assert rf.describe(a, "r2") == "Round 2"
+    # The stored id under the pretty label is untouched -> it still keys the filter.
+    assert list(rf.filter_art(a, "session0")["ids"]) == [1]

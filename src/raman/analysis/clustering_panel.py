@@ -125,7 +125,7 @@ class _ClusteringPanel:
         # the overlay is "None". Auto-resets on method/param change because
         # the cluster IDs change too — a stale "cluster 2" no longer means the
         # same thing after re-running.
-        sel_btn = QPushButton("Select cluster")
+        sel_btn = QPushButton("Select Cluster")
         sel_btn.setCheckable(True)
         sel_btn.setEnabled(False)
         sel_btn.setToolTip(
@@ -460,7 +460,7 @@ class _ClusteringPanel:
                 get_gif_store=_get_gif_store, cbar_host=cbar_host,
                 cluster_palette=self._cluster_palette, run_task=_qt_worker.run_task,
                 on_active=_on_anim_active)
-            gb = QGroupBox("Perplexity animation")
+            gb = QGroupBox("Perplexity Animation")
             gb.setCheckable(True)
             gb.setChecked(True)                        # shown by default; user toggles to HIDE it
             gb_lay = QVBoxLayout(gb)

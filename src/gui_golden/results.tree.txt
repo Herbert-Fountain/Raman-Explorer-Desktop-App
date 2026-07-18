@@ -22,8 +22,8 @@ QWidget [1709x986]
                 QLineEdit#qt_spinbox_lineedit [30x22]  = {'text': 'α=0.050', 'placeholder': ''}
             QWidget [622x28]
               QCheckBox [254x20]  = {'text': 'Sensitivity across preprocessing variants', 'checked': False}
-              QPushButton [130x26]  = {'text': 'Run permutation test'}
-              QPushButton [132x28]  = {'text': 'Save result → session'}
+              QPushButton [130x26]  = {'text': 'Run Permutation Test'}
+              QPushButton [136x28]  = {'text': 'Save Result → Session'}
             PlotWidget [622x109]
               QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
                 QScrollBar [100x15]
@@ -49,7 +49,7 @@ QWidget [1709x986]
           QWidget [640x480] (hidden)
             QWidget [622x26]
               QLabel [83x26]  = {'text': 'Sort rows by:'}
-              QComboBox [187x26]  = {'current': 'Acquisition order', 'items': ['Acquisition order', 'Fluorescence: Live&Dead']}
+              QComboBox [194x26]  = {'current': 'Acquisition order', 'items': ['Acquisition order', 'Fluorescence: Live & Dead']}
                 QFrame [100x30] (hidden)
               QLabel [640x480] (hidden)
               QPushButton [640x480] (hidden)  = {'text': 'Flip ↕'}
@@ -74,7 +74,9 @@ QWidget [1709x986]
             QLabel [798x20]  = {'text': 'No named groups yet — gate + name some cells in Explore.'}
             QWidget [798x26]
               QLabel [32x26]  = {'text': 'Ask:'}
-              QComboBox [184x26]  = {'current': 'Compare two groups', 'items': ['Compare two groups', 'Correlate with a variable', 'Nuclear vs cytoplasm']}
+              QComboBox [189x26]  = {'current': 'Compare Two Groups', 'items': ['Compare Two Groups', 'Correlate With A Variable', 'Nuclear Vs Cytoplasm']}
+                QFrame [100x30] (hidden)
+              QComboBox [164x26]  = {'current': 'Test For A Difference', 'items': ['Test For A Difference', 'Test For Equivalence']}
                 QFrame [100x30] (hidden)
             QWidget [798x26]
               QLabel [20x26]  = {'text': 'A:'}
@@ -84,8 +86,12 @@ QWidget [1709x986]
               QComboBox [88x26]  = {'current': '', 'items': []}
                 QFrame [100x30] (hidden)
             QWidget [640x480] (hidden)
+              QLabel [191x480]  = {'text': "Equivalence margin (Cohen's d):"}
+              QDoubleSpinBox [170x24]  = {'value': 0.2}
+                QLineEdit#qt_spinbox_lineedit [110x22]  = {'text': '0.20', 'placeholder': ''}
+            QWidget [640x480] (hidden)
               QLabel [22x480]  = {'text': 'As'}
-              QComboBox [187x26]  = {'current': 'Fluorescence: Live&Dead', 'items': ['Fluorescence: Live&Dead', 'Cell Area', 'Band A mean', 'Band B mean']}
+              QComboBox [194x26]  = {'current': 'Fluorescence: Live & Dead', 'items': ['Fluorescence: Live & Dead', 'Cell Area', 'Band A Mean', 'Band B Mean']}
                 QFrame [100x30] (hidden)
               QComboBox [155x26]  = {'current': 'increases', 'items': ['increases', 'decreases', 'changes either way']}
                 QFrame [100x30] (hidden)
@@ -98,7 +104,7 @@ QWidget [1709x986]
               QComboBox [143x26]  = {'current': 'Max-stat FWER', 'items': ['Max-stat FWER', 'Permutation-FDR', 'Raw p']}
                 QFrame [100x30] (hidden)
               QPushButton [31x26]  = {'text': 'Run'}
-              QPushButton [97x28]  = {'text': 'Save → session'}
+              QPushButton [98x28]  = {'text': 'Save → Session'}
             QLabel [798x21]
             QLabel [798x20]  = {'text': 'Pick two groups and press Run.'}
             PlotWidget [798x232]

@@ -33,7 +33,7 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
     row1 = QWidget(); r1 = QHBoxLayout(row1); r1.setContentsMargins(0, 0, 0, 0)
     grp_combo = QComboBox()
     if _gg:
-        grp_combo.addItem("FL gate", "gate")
+        grp_combo.addItem("Fluorescence Gate", "gate")
     grp_combo.addItem("Named groups", "ab")
     ref_combo = QComboBox(); oth_combo = QComboBox()
     corr_combo = QComboBox()
@@ -52,8 +52,8 @@ def build_group_stats_widget(ctx=None, *, _explore_source, _targeting_bridge, cf
 
     row2 = QWidget(); r2 = QHBoxLayout(row2); r2.setContentsMargins(0, 0, 0, 0)
     sens_chk = QCheckBox("Sensitivity across preprocessing variants")
-    run_btn = QPushButton("Run permutation test")
-    save_btn = QPushButton("Save result → session"); save_btn.setEnabled(False)
+    run_btn = QPushButton("Run Permutation Test")
+    save_btn = QPushButton("Save Result → Session"); save_btn.setEnabled(False)
     for _wd in (sens_chk, run_btn, save_btn):
         r2.addWidget(_wd)
     r2.addStretch(1); lay.addWidget(row2)

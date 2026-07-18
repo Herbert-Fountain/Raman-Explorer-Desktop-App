@@ -16,7 +16,6 @@ from raman.targeting.targeting_common import (  # noqa: F401 — re-exported for
     _REGION_GREY,
     _FL_COLORS,
     _SESSION_SCHEMA_VERSION,
-    _STAGE_TEST_DEFAULTS,
     _acq_fit_table,
     _LM_DASHES,
     _lm_num,
@@ -49,6 +48,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._qtimer = qtimer
         self._drop_widget = drop_widget
         self._explore_source = explore_source
+        # Refresh the rounds table whenever the Explore art (re)builds. The table reads get_raw_art(),
+        # which an async build populates AFTER the load already refreshed the table once — without this
+        # the rounds would not appear until the operator triggered another refresh. Guarded so a test
+        # double / older bridge without the hook is a no-op.
+        _add_listener = getattr(explore_source, "add_art_rebuilt_listener", None)
+        if _add_listener is not None:
+            _add_listener(self._refresh_rounds_table)
         self._targeting_session_ops = targeting_session_ops
         self._targeting_setup_windows = targeting_setup_windows
         self._targeting_shared = targeting_shared
@@ -57,22 +63,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._results_snapshot_csv = results_snapshot_csv
 
     def _hide_loading(self):
-        # Fully DISMISS and DESTROY the dialog rather than just hide()-ing it.
-        # A reused QProgressDialog that is only hidden keeps its internal
-        # force-show timer/state alive and can briefly re-appear when the
-        # window is re-activated (e.g. after the monitor sleeps or you switch
-        # back to the app) — the _RepaintOnWake filter's activate/show repaint
-        # is enough to make a stale hidden dialog flash. reset() is its proper
-        # dismissal; deleteLater() ensures no lingering hidden modal window.
-        try:
-            dlg = self._state.get("_load_dlg")
-            if dlg is not None:
-                self._state["_load_dlg"] = None
-                dlg.reset()
-                dlg.close()
-                dlg.deleteLater()
-        except Exception:
-            _logger.debug("load dialog dismissal and destruction failed", exc_info=True)
+        # Fully DISMISS and DESTROY the dialog (reset+close+deleteLater), never a bare hide():
+        # a merely-hidden reused QProgressDialog keeps its force-show timer alive and can flash
+        # back when the window is re-activated (the _RepaintOnWake filter's activate/show repaint).
+        # dialogs.Busy.close preserves exactly that teardown.
+        _b = getattr(self, "_busy", None)
+        if _b is not None:
+            _b.close()
 
     def _log(self, msg, color=None):
         """Append a message to the Targeting Setup status box (optionally in color
@@ -87,47 +84,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         sb.setValue(sb.maximum())
 
     def _show_loading(self, msg):
-        """Show a small modal busy dialog so a long load reads as 'working',
-        not 'frozen'. Best-effort: if the dialog can't be created, the load
-        still proceeds (just without the indicator)."""
+        """Show a small modal busy dialog so a long load reads as 'working', not 'frozen'.
+        Best-effort: if the indicator can't be created, the load still proceeds.
+
+        Routed through the shared ``dialogs.Busy`` — the one busy indicator for the app. Busy
+        parents to the MAIN window (not this tab's ``central``, which is swapped in/out and can be a
+        detached hidden top-level with stale geometry), applies the app theme, hides under the
+        capture harness, and tears down with reset()+close()+deleteLater()."""
         try:
-            # Both imports stay INSIDE the guard: `Qt` used to come from open()'s scope, and
-            # hoisting it above the try would let an import failure escape a function whose
-            # whole contract is that a missing indicator never blocks the load.
-            from qtpy.QtCore import Qt
-            from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
-            dlg = self._state.get("_load_dlg")
-            if dlg is None:
-                # Parent to the MAIN WINDOW, not this tab's `central`. The
-                # Targeting and Explore panels are swapped in/out of the main
-                # window's central area (_show_central_override →
-                # takeCentralWidget reparents the inactive one to None, i.e. a
-                # hidden top-level with stale geometry). Parenting the busy
-                # dialog to `central` made it appear in a different position
-                # when saving from Explore (Targeting central hidden/detached)
-                # vs from Targeting (central visible). The main window is
-                # always visible, so the dialog now centers identically
-                # regardless of which tab triggered the save/load.
-                try:
-                    _dlg_parent = self._viewer.window._qt_window
-                except Exception:
-                    _dlg_parent = self._central
-                dlg = QProgressDialog(msg, None, 0, 0, _dlg_parent)  # 0,0 = busy
-                dlg.setWindowTitle("Loading")
-                dlg.setCancelButton(None)
-                dlg.setMinimumDuration(0)
-                dlg.setAutoClose(False)
-                dlg.setAutoReset(False)
-                try:
-                    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
-                except Exception:
-                    _logger.debug("progress dialog application-modality not set", exc_info=True)
-                from raman.app import napari_explorer as _ne_cap
-                _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
-                self._state["_load_dlg"] = dlg
-            dlg.setLabelText(msg)
-            dlg.show(); dlg.raise_()
-            _QApp.processEvents()        # paint it before the worker starts
+            from raman.app import dialogs
+            if getattr(self, "_busy", None) is None:
+                self._busy = dialogs.Busy(self, title="Loading")
+            self._busy.show(msg)
         except Exception as _e:
             _logger.debug(f"[loading] indicator skipped: {_e}")
 
@@ -234,6 +202,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # closures. Set once on the first open(); the singleton guard early-returns on later
         # calls but this instance is reused, so self._state persists.
         self._state = _state
+        # Unsaved-changes wiring. A WHOLE-VALUE write of any savable key (from ANY window sharing this
+        # AppState) fires AppState's dirty hook -> _mark_dirty. Explore-side edits that never touch state
+        # (naming a group, saving a t-SNE animation) call the SAME mark via the shared "mark_dirty"
+        # channel. Nested in-place mutations + widget-backed fields are marked explicitly at their
+        # handlers. Guarded so a plain-dict _state (tests) is a no-op.
+        if hasattr(_state, "_dirty_cb"):
+            _state._dirty_cb = lambda *_a: self._mark_dirty()
+        _targeting_shared["mark_dirty"] = self._mark_dirty
         _CORNER_LABELS = _lmk.CORNER_LABELS   # legacy alias (a few log lines)
         self._CORNER_LABELS = _CORNER_LABELS   # Phase-B: read by _apply_bf_loaded method
 
@@ -314,10 +290,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         cov_layout.setSpacing(10)
         cov_scroll.setWidget(cov_widget)
 
-        grp_cov = QGroupBox("5. Collection coverage")
+        grp_cov = QGroupBox("Collection Coverage")
         grp_cov_layout = QVBoxLayout(grp_cov)
 
-        btn_load_scan = QPushButton("Load Raman scan file…")
+        btn_load_scan = QPushButton("Load Raman Scan File")
         btn_load_scan.setToolTip(
             "Load the WITec scan export (the spectra CSV) collected from this "
             "point list. Cells with a spectrum are shown green; targeted cells "
@@ -339,7 +315,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_cov_counts.setStyleSheet("color: gray;")
         grp_cov_layout.addWidget(lbl_cov_counts)
 
-        btn_export_remaining = QPushButton("Export remaining targets…")
+        btn_export_remaining = QPushButton("Export Remaining Targets")
         self._btn_export_remaining = btn_export_remaining   # Phase-B: read by the _refresh_cov_counts method
         btn_export_remaining.setToolTip(
             "Write a new point_list.csv containing only the targeted cells that "
@@ -353,10 +329,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._build_focal_z_banding(_SIDE_PANEL_W, cov_layout, cov_scroll, left_scroll, splitter, viewer_widget)
 
         # ---- Section 1: Load BF -------------------------------------------
-        grp1 = QGroupBox("1. Load Bright Field image")
+        grp1 = QGroupBox("Load Bright Field Image")
         grp1_layout = QVBoxLayout(grp1)
 
-        btn_open_bf = QPushButton("Open file…")
+        btn_open_bf = QPushButton("Add Tiff File")
         grp1_layout.addWidget(btn_open_bf)
 
         lbl_bf_filename = QLabel("(no file loaded)")
@@ -374,20 +350,23 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # feeds the least-squares fit; their convex hull bounds the export. Rows
         # are built by _rebuild_landmark_table() (defined below with the corner
         # helpers); here we just make the container widgets + buttons.
-        grp2 = QGroupBox("2. Landmarks (pixel ↔ stage µm)")
+        grp2 = QGroupBox("Landmarks: Pixel ↔ WITec Stage Coordinates (in µm)")
         grp2_layout = QVBoxLayout(grp2)
+        # The next-landmark guidance label is still created + updated by the registration/display
+        # methods, but intentionally NOT added to the panel — the operator preferred it removed.
         lbl_next_corner = QLabel("Next: (load BF first)")
-        self._lbl_next_corner = lbl_next_corner   # Phase-B: read by the landmark-table methods
+        self._lbl_next_corner = lbl_next_corner   # updated by the landmark-table methods; not shown
         lbl_next_corner.setStyleSheet("font-weight: bold;")
         lbl_next_corner.setWordWrap(True)
-        grp2_layout.addWidget(lbl_next_corner)
         _lm_hdr = QWidget(); _lm_hdr_l = QHBoxLayout(_lm_hdr)
         _lm_hdr_l.setContentsMargins(0, 0, 0, 0); _lm_hdr_l.setSpacing(4)
-        for _lt, _lw in (("name", 48), ("pixel", 36), ("stage X", 60),
-                         ("stage Y", 60), ("focus Z", 60), ("resid", 38)):
+        for _lt, _lw in self._LM_COLUMNS:
             _hl = QLabel(_lt); _hl.setStyleSheet("color: gray; font-size: 11px;")
-            _hl.setMinimumWidth(_lw); _lm_hdr_l.addWidget(_hl)
+            _hl.setFixedWidth(_lw)
+            _hl.setAlignment(Qt.AlignmentFlag.AlignCenter)   # centered over its column
+            _lm_hdr_l.addWidget(_hl)
         _lm_hdr_l.addStretch(1)
+        grp2_layout.addSpacing(10)          # breathing room below the group title
         grp2_layout.addWidget(_lm_hdr)
         _lm_table = QWidget(); _lm_table_l = QVBoxLayout(_lm_table)
         self._lm_table_l = _lm_table_l   # Phase-B: read by the landmark-table methods
@@ -395,18 +374,16 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         grp2_layout.addWidget(_lm_table)
         _lm_row_widgets = []   # parallel to _state["landmarks"]; refs per row
         self._lm_row_widgets = _lm_row_widgets   # Phase-B: the SAME list the table builder mutates in place (.clear()/index writes; never rebound)
-        _btn_add_lm = QPushButton("Add landmark")
+        _btn_add_lm = QPushButton("Add Landmark")
         _btn_add_lm.setToolTip("Add a landmark, then click the image at the exact "
                                "feature and type the WITec stage X/Y you read "
                                "there. More well-spread points ⇒ a better fit.")
-        _btn_quick_corners = QPushButton("Quick-add 4 corners")
-        _btn_quick_corners.setToolTip("Reset to the 4 grid-corner landmarks "
-                                      "(best spread); place + type each.")
-        btn_reset_corners = QPushButton("Clear all")
+        btn_reset_corners = QPushButton("Clear All")
         _lm_btn_row = QWidget(); _lm_btn_l = QHBoxLayout(_lm_btn_row)
         _lm_btn_l.setContentsMargins(0, 0, 0, 0)
-        _lm_btn_l.addWidget(_btn_add_lm); _lm_btn_l.addWidget(_btn_quick_corners)
+        _lm_btn_l.addWidget(_btn_add_lm)
         _lm_btn_l.addWidget(btn_reset_corners)
+        grp2_layout.addSpacing(8)   # breathing room between the last landmark row and the buttons
         grp2_layout.addWidget(_lm_btn_row)
         cov_layout.insertWidget(0, grp2)
 
@@ -430,7 +407,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # count. All arithmetic lives in the pure, unit-tested acquisition_time.py.
         from qtpy.QtWidgets import (QDoubleSpinBox as _QDSBa, QComboBox as _QCBa,
                                     QSpinBox as _QSBa, QFormLayout as _QFLa)
-        grp_acq = QGroupBox("Acquisition & time estimate")
+        grp_acq = QGroupBox("Acquisition & Time Estimate")
         grp_acq_l = QVBoxLayout(grp_acq)
         lbl_acq_laser = QLabel("Laser: 532 nm")          # fixed excitation
         lbl_acq_laser.setStyleSheet("color: gray;")
@@ -477,6 +454,29 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _acq_form.addRow("Points/cell:", pts_per_cell_spin)
         _acq_form.addRow(chk_preview_pts)   # preview those points on the BF overlay
         grp_acq_l.addLayout(_acq_form)
+        # Config VALUES that persist to the session manifest but have no _state key (read from the widget
+        # at save time), so the AppState dirty hook can't see them: connect each to _mark_dirty so
+        # editing a value flags unsaved changes. Referenced by NAME + getattr-guarded so a missing/late
+        # widget is skipped rather than raising and aborting the whole panel build (that regressed once,
+        # when this loop lived in _build_focal_z_banding, which runs before these widgets are created).
+        for _cwname, _csig in (("_laser_power_spin", "valueChanged"),
+                               ("_integration_spin", "valueChanged"),
+                               ("_accum_spin", "valueChanged"),
+                               ("_acq_obj_combo", "currentIndexChanged"),
+                               ("_pxsz_spin", "valueChanged"),
+                               ("_blank_spin", "valueChanged"),
+                               ("_pts_per_cell_spin", "valueChanged"),
+                               ("_focal_tile_spin", "valueChanged"),
+                               ("_band_tol_spin", "valueChanged"),
+                               ("_out_csv_edit", "textEdited"),
+                               ("_chk_show_bands", "toggled")):
+            _cw = getattr(self, _cwname, None)
+            if _cw is None:
+                continue
+            try:
+                getattr(_cw, _csig).connect(lambda *_a: self._mark_dirty())
+            except Exception:
+                _logger.debug(f"wiring {_cwname} to the unsaved-changes flag failed", exc_info=True)
         lbl_acq_total = QLabel("Enter integration time to estimate.")
         self._lbl_acq_total = lbl_acq_total   # Phase-B: read by _update_acq_estimate method
         lbl_acq_total.setWordWrap(True)
@@ -537,7 +537,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         chk_region_mode.toggled.connect(self._toggle_region_mode)
         grp_seg_layout.addWidget(chk_region_mode)
-        btn_clear_regions = QPushButton("Clear region polygons")
+        btn_clear_regions = QPushButton("Clear Region Polygons")
         btn_clear_regions.setToolTip(
             "Remove all drawn FL-debris exclusion polygons and re-include the "
             "cells they excluded (grey → green).")
@@ -554,7 +554,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         chk_include_mode.toggled.connect(self._toggle_include_mode)
         grp_seg_layout.addWidget(chk_include_mode)
-        btn_clear_includes = QPushButton("Clear include polygons")
+        btn_clear_includes = QPushButton("Clear Include Polygons")
         btn_clear_includes.setToolTip(
             "Remove all include polygons; every segmented cell goes back in scope "
             "(minus any exclusions).")
@@ -571,11 +571,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _blank_btn_row = QWidget()
         _blank_btn_h = QHBoxLayout(_blank_btn_row)
         _blank_btn_h.setContentsMargins(0, 0, 0, 0)
-        btn_auto_blanks = QPushButton("Auto-pick blanks")
+        btn_auto_blanks = QPushButton("Auto-Pick Blanks")
         btn_auto_blanks.setToolTip(
             "Place the Blanks count of background points automatically in the most "
             "cell-free, evenly-spread spots (replaces the current ones).")
-        btn_clear_blanks = QPushButton("Clear blanks")
+        btn_clear_blanks = QPushButton("Clear Blanks")
         _blank_btn_h.addWidget(btn_auto_blanks)
         _blank_btn_h.addWidget(btn_clear_blanks)
         grp_seg_layout.addWidget(_blank_btn_row)
@@ -632,8 +632,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # (name kept as _corner_* so those long-standing callers are untouched).
         # ---- Focal Z-banding: shared plan + per-band export -----------------
         _btn_add_lm.clicked.connect(self._add_landmark)
-        _btn_quick_corners.clicked.connect(self._quick_add_corners)
-        btn_reset_corners.clicked.connect(self._clear_all_landmarks)
+        btn_reset_corners.clicked.connect(self._confirm_clear_all_landmarks)
         self._rebuild_landmark_table()
         self._update_corner_ui()
 
@@ -712,7 +711,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _ld_resyncers = []
         self._ld_resyncers = _ld_resyncers   # Phase-B: the SAME list the layer panel appends to (never rebound)
 
-        grp_ld = QGroupBox("Display layers")
+        grp_ld = QGroupBox("Display Layers")
         _ld_l = QVBoxLayout(grp_ld)
         _ld_l.addWidget(QLabel("<b>Cells</b>"))
         self._mk_row(_ld_l, "cell_fills", "Cell fills (status)", None,
@@ -751,9 +750,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         _cell_btn_row = QWidget(); _cbh = QHBoxLayout(_cell_btn_row)
         _cbh.setContentsMargins(24, 0, 0, 6); _cbh.setSpacing(4)
-        _btn_draw_cell = QPushButton("Draw new")
-        _btn_redraw_cell = QPushButton("Redraw selected")
-        _btn_delete_cell = QPushButton("Delete selected")
+        _btn_draw_cell = QPushButton("Draw New")
+        _btn_redraw_cell = QPushButton("Redraw Selected")
+        _btn_delete_cell = QPushButton("Delete Selected")
         _btn_draw_cell.clicked.connect(lambda: self._start_cell_draw("new"))
         _btn_redraw_cell.clicked.connect(lambda: self._start_cell_draw("redraw"))
         _btn_delete_cell.clicked.connect(self._on_delete_cell)
@@ -842,9 +841,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
 
         _nuc_btn_row = QWidget(); _nbh = QHBoxLayout(_nuc_btn_row)
         _nbh.setContentsMargins(24, 0, 0, 6); _nbh.setSpacing(4)
-        _btn_draw_nuc = QPushButton("Draw new")
-        _btn_redraw_nuc = QPushButton("Redraw selected")
-        _btn_delete_nuc = QPushButton("Delete selected")
+        _btn_draw_nuc = QPushButton("Draw New")
+        _btn_redraw_nuc = QPushButton("Redraw Selected")
+        _btn_delete_nuc = QPushButton("Delete Selected")
         _btn_draw_nuc.clicked.connect(lambda: self._start_nuc_draw("new"))
         _btn_redraw_nuc.clicked.connect(lambda: self._start_nuc_draw("redraw"))
         _btn_delete_nuc.clicked.connect(self._on_delete_nucleus)
@@ -1044,7 +1043,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from qtpy.QtWidgets import (QGroupBox, QFormLayout, QDoubleSpinBox, QSpinBox,
                                     QLineEdit, QPushButton, QWidget, QHBoxLayout)
         # ---- Section 4: Pipeline parameters --------------------------------
-        grp4 = QGroupBox("4. Pipeline parameters")
+        grp4 = QGroupBox("Pipeline Parameters")
         grp4_layout = QFormLayout(grp4)
         grp4_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
@@ -1103,7 +1102,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         out_csv_edit = QLineEdit()
         out_csv_edit.setPlaceholderText("output/point_list.csv")
         self._out_csv_edit = out_csv_edit   # Phase-B: read by _export_gated_targets method
-        browse_btn = QPushButton("Browse…")
+        browse_btn = QPushButton("Browse")
         out_row = QWidget()
         out_row_layout = QHBoxLayout(out_row)
         out_row_layout.setContentsMargins(0, 0, 0, 0)
@@ -1111,7 +1110,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         out_row_layout.addWidget(browse_btn)
         grp4_layout.addRow("Output CSV:", out_row)
 
-        btn_load_bands = QPushButton("Load band results…")
+        btn_load_bands = QPushButton("Load Band Results")
         btn_load_bands.setToolTip(
             "Pick the per-band WITec result files; merge them into one per-cell "
             "dataset saved as merged_per_cell_spectra.npz next to the files.")
@@ -1123,10 +1122,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         return pxsz_spin, blank_spin, pts_per_cell_spin, browse_btn
 
     def _build_acquisition_rounds_section(self, cov_layout):
-        """Build the 'Acquisition rounds' group: the round-view selector + "Append Acquisition".
+        """Build the 'Acquisition rounds' group: the per-round "Show" table + "Append Acquisition".
 
         A well ACCUMULATES rounds: return to the same glued coverslip on a later date and measure NEW,
-        previously-unmeasured cells.
+        previously-unmeasured cells. The table summarises each round (date, cells, total spectra) and
+        its "Show" checkbox includes/excludes that round from everything downstream (Explore + Results);
+        ``_refresh_rounds_table`` (re)builds it from the live art.
 
         Sits in the RIGHT panel directly above "3. Fit accuracy & laser spot" (anchored to that group's
         widget, not an index), because appending is a calibration act: it clears the previous mount's
@@ -1135,23 +1136,37 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         Append is DISABLED until the well has at least one measured cell — there is no first visit to
         append to otherwise. ``_refresh_round_ui`` owns every enabled state and tooltip from here on;
         the build only has to be deterministic, so it calls it once."""
-        from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QLabel, QComboBox
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import (QGroupBox, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
+                                    QWidget)
 
-        grp_round = QGroupBox("Acquisition rounds")
+        grp_round = QGroupBox("Acquisition Rounds")
         _l = QVBoxLayout(grp_round)
 
-        # The ONE selector deciding which round's data is fed to Explore + Results. Lives here, where
-        # the rounds are managed, so the two windows cannot disagree about which round is on screen.
-        # Hidden until there is more than one round to choose between.
-        round_view_combo = QComboBox()
-        self._round_view_combo = round_view_combo
-        round_view_combo.setToolTip(
-            "Which acquisition round's cells are fed to Explore and Results. Defaults to all rounds "
-            "combined; pick a single round to look at one visit on its own. Explore and Results both "
-            "show which view they are displaying.")
-        round_view_combo.currentIndexChanged.connect(self._on_round_view_changed)
-        round_view_combo.setVisible(False)
-        _l.addWidget(round_view_combo)
+        # Rounds table: one row per acquisition round — its date, how many cells and how many total
+        # point spectra it measured — with a per-round "Show" checkbox. Unchecking a round holds its
+        # cells out of EVERYTHING downstream (Explore + Results), the multi-select successor to the old
+        # single-round view combo. Header + rows are (re)built by _refresh_rounds_table from the live
+        # art, and the whole block is hidden on a well that has no rounds yet.
+        self._RT_COLUMNS = (("Round", 54), ("Date", 82), ("Cells", 42),
+                            ("Spectra", 54), ("Show", 40))
+        _rt_hdr = QWidget(); _rt_hdr_l = QHBoxLayout(_rt_hdr)
+        _rt_hdr_l.setContentsMargins(0, 0, 0, 0); _rt_hdr_l.setSpacing(4)
+        for _cname, _cw in self._RT_COLUMNS:
+            _ch = QLabel(_cname); _ch.setFixedWidth(_cw)
+            _ch.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            _ch.setStyleSheet("color: gray; font-size: 11px;")
+            _rt_hdr_l.addWidget(_ch)
+        _rt_hdr_l.addStretch(1)
+        self._rounds_hdr = _rt_hdr
+        _l.addWidget(_rt_hdr)
+
+        _rounds_table = QWidget(); _rounds_table_l = QVBoxLayout(_rounds_table)
+        _rounds_table_l.setContentsMargins(0, 0, 0, 0); _rounds_table_l.setSpacing(2)
+        self._rounds_table = _rounds_table
+        self._rounds_table_l = _rounds_table_l   # the SAME list-layout _refresh_rounds_table rebuilds
+        self._round_checks = {}                  # session_id -> its "Show" QCheckBox (built per refresh)
+        _l.addWidget(_rounds_table)
 
         lbl_round_status = QLabel("")
         self._lbl_round_status = lbl_round_status
@@ -1192,7 +1207,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from qtpy.QtWidgets import (QGroupBox, QVBoxLayout, QWidget, QLabel,
                                     QPushButton, QHBoxLayout, QSpinBox, QCheckBox)
         # ---- Full-mosaic segmentation (independent of calibration) -----------
-        grp_seg = QGroupBox("Segment cells")
+        grp_seg = QGroupBox("Segment Cells")
         grp_seg_layout = QVBoxLayout(grp_seg)
         _seg_diam_row = QWidget()
         _seg_diam_h = QHBoxLayout(_seg_diam_row)
@@ -1204,7 +1219,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         seg_mosaic_diam.setKeyboardTracking(False)
         _seg_diam_h.addWidget(seg_mosaic_diam)
         grp_seg_layout.addWidget(_seg_diam_row)
-        btn_segment_mosaic = QPushButton("Segment cells")
+        btn_segment_mosaic = QPushButton("Segment Cells")
         self._btn_segment_mosaic = btn_segment_mosaic   # stored so _refresh_segment_lock can disable it (P1-1)
         btn_segment_mosaic.setToolTip(
             "Run Cellpose over the loaded Bright Field image to detect cells "
@@ -1248,9 +1263,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton, QCheckBox, QLabel
         # ---- Nucleus segmentation (brightfield, aiSEGcell) --------------------
         from raman.imaging import nucleus_seg as _nuc
-        grp_nuc = QGroupBox("Segment nuclei (brightfield, aiSEGcell)")
+        grp_nuc = QGroupBox("Segment Nuclei (Brightfield, aiSEGcell)")
         grp_nuc_layout = QVBoxLayout(grp_nuc)
-        btn_segment_nuclei = QPushButton("Segment nuclei")
+        btn_segment_nuclei = QPushButton("Segment Nuclei")
         btn_segment_nuclei.setToolTip(
             "Detect cell nuclei from the loaded Bright Field image using the "
             "aiSEGcell nucleus model (no DAPI needed). Runs tiled on a "
@@ -1274,7 +1289,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _nuc_status.setWordWrap(True)
         _nuc_status.setStyleSheet("color: gray;")
         grp_nuc_layout.addWidget(_nuc_status)
-        _btn_excl_nonuc = QPushButton("Exclude cells with no nucleus")
+        _btn_excl_nonuc = QPushButton("Exclude Cells With No Nucleus")
         self._btn_excl_nonuc = _btn_excl_nonuc   # Phase-B: read by the _on_segment_nuclei method
         _btn_excl_nonuc.setEnabled(False)
         _btn_excl_nonuc.setToolTip(
@@ -1607,25 +1622,24 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # ---- Section 3: Fit accuracy & laser spot --------------------------
         # Stage µm are now typed per-landmark in the section-2 table; this
         # section just reports the aggregate fit + the laser-spot / error tools.
-        grp3 = QGroupBox("3. Fit accuracy & laser spot")
+        grp3 = QGroupBox("Fit Accuracy & Laser Spot")
         self._grp_fit_accuracy = grp3      # anchor: the rounds group inserts directly above this
         grp3_layout = QFormLayout(grp3)
         grp3_layout.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
-        # The four corner coords remain a handy test default; ticking fills the
-        # stage of the first ≤4 landmarks, unticking clears them.
-        chk_test_defaults = QCheckBox("Fill test defaults (temp)")
-        self._chk_test_defaults = chk_test_defaults   # Phase-B: read by the converted _on_toggle_test_defaults
-
-        chk_test_defaults.toggled.connect(self._on_toggle_test_defaults)
-        grp3_layout.addRow(chk_test_defaults)
-        lbl_fit_accuracy = QLabel("Fit accuracy: place ≥3 landmarks + stage "
-                                  "coords.")
+        # Fit-accuracy readout: EMPTY until a fit exists (≥3 complete landmarks + a BF image), then it
+        # shows the RMS (set in _refresh_fit_accuracy). The persistent "need ≥3…" placeholder and the
+        # dev-only "Fill test defaults" checkbox were removed; a calibration-dependent action attempted
+        # with too few points now explains itself via a dialog instead.
+        lbl_fit_accuracy = QLabel("")
         self._lbl_fit_accuracy = lbl_fit_accuracy   # Phase-B: read by the _refresh_fit_accuracy method
         lbl_fit_accuracy.setWordWrap(True)
         lbl_fit_accuracy.setStyleSheet("color: gray;")
+        # Hidden while empty so its QFormLayout row collapses — the title then sits just above the
+        # "Show Error Circle" button instead of leaving a gap. _refresh_fit_accuracy reveals it once a fit exists.
+        lbl_fit_accuracy.setVisible(False)
         grp3_layout.addRow(lbl_fit_accuracy)
-        btn_err_circle = QPushButton("Show error circle")
+        btn_err_circle = QPushButton("Show Error Circle")
         self._btn_err_circle = btn_err_circle   # Phase-B: read by _toggle_err_circle method
         btn_err_circle.setCheckable(True)
         btn_err_circle.setToolTip(
@@ -1643,11 +1657,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from qtpy.QtWidgets import QCheckBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
         # ---- 4. Focal Z-banding (right panel) -------------------------------
         from qtpy.QtWidgets import QDoubleSpinBox as _QDSB, QListWidget as _QLW
-        grp_fb = QGroupBox("4. Focal Z-banding")
+        grp_fb = QGroupBox("Focal Z-Banding")
         grp_fb_l = QVBoxLayout(grp_fb)
         _fb_tol_row = QWidget(); _fb_tol_h = QHBoxLayout(_fb_tol_row)
         _fb_tol_h.setContentsMargins(0, 0, 0, 0)
-        _fb_tol_h.addWidget(QLabel("Band ± tol:"))
+        _fb_tol_h.addWidget(QLabel("Band ± tolerance:"))
         band_tol_spin = _QDSB()
         band_tol_spin.setRange(0.1, 50.0); band_tol_spin.setSingleStep(0.5)
         band_tol_spin.setValue(1.0); band_tol_spin.setSuffix(" µm")
@@ -1658,7 +1672,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _fb_tol_h.addWidget(band_tol_spin)
         self._band_tol_spin = band_tol_spin   # Phase-B: read by the _compute_band_plan method
         grp_fb_l.addWidget(_fb_tol_row)
-        btn_compute_bands = QPushButton("Compute bands")
+        btn_compute_bands = QPushButton("Compute Bands")
         grp_fb_l.addWidget(btn_compute_bands)
         lbl_fb_status = QLabel("Bands: click “Compute bands”.")
         self._lbl_fb_status = lbl_fb_status   # Phase-B: read by the _restore_display method
@@ -1700,13 +1714,13 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # computed). The preview renders the SAME TargetPlan the export writes,
         # so what you see is what gets measured. Populated by
         # _refresh_export_preview(); updates when you pick a band / gate / blank.
-        _exp_grp = QGroupBox("Export WITec coordinates")
+        _exp_grp = QGroupBox("Export WITec Coordinates")
         _exp_v = QVBoxLayout(_exp_grp)
         export_preview_lbl = QLabel("")
         export_preview_lbl.setWordWrap(True)
         export_preview_lbl.setStyleSheet("font-size: 11px; color: #333;")
         _exp_v.addWidget(export_preview_lbl)
-        btn_export = QPushButton("Export WITec coordinates")
+        btn_export = QPushButton("Export WITec Coordinates")
         btn_export.setStyleSheet("font-weight: bold; padding: 6px;")
         _exp_v.addWidget(btn_export)
         grp_fb_l.addWidget(_exp_grp)
@@ -1726,7 +1740,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # wired later in open(), once it exists.
         self._refresh_export_preview()   # initial render
 
-        btn_load_band_result = QPushButton("Load band result…")
+        btn_load_band_result = QPushButton("Load Band Result")
         btn_load_band_result.setToolTip(
             "After acquiring a band, load its WITec result file: the app marks that "
             "band COMPLETE and its cells measured. Load bands in any order.")
@@ -1779,12 +1793,12 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # still map to the true image pixel, so recorded landmarks and exported
         # stage coordinates are unchanged. (The plot's baseline is invertY=True so
         # the image origin sits top-left; a vertical flip toggles that.)
-        btn_flip_h = QPushButton("⇋ Mirror H"); btn_flip_h.setCheckable(True)
+        btn_flip_h = QPushButton("⇋ Mirror Horizontal"); btn_flip_h.setCheckable(True)
         self._btn_flip_h = btn_flip_h   # Phase-B: read by the _restore_display method
         btn_flip_h.setToolTip("Mirror the view left–right to match the Raman "
                               "objective. Display only — does not change recorded "
                               "coordinates.")
-        btn_flip_v = QPushButton("⇅ Flip V"); btn_flip_v.setCheckable(True)
+        btn_flip_v = QPushButton("⇅ Flip Vertical"); btn_flip_v.setCheckable(True)
         self._btn_flip_v = btn_flip_v   # Phase-B: read by the _restore_display method
         btn_flip_v.setToolTip("Flip the view top–bottom to match the Raman "
                               "objective. Display only — does not change recorded "
@@ -1810,27 +1824,40 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
                               "Display only — does not change recorded coordinates.")
         btn_rotate.clicked.connect(self._on_rotate)
         grp_bc_layout.addWidget(btn_rotate)
-        # pyqtgraph resets the viewport transform on resize → re-apply after.
-        plot.getViewBox().sigResized.connect(
-            lambda *a: QTimer.singleShot(0, self._apply_view_rot))
-        # Re-apply the WHOLE view orientation (flips + rotation) when the Targeting
-        # Setup panel is re-shown (e.g. returning from Explore). The central-widget
-        # swap resets the viewport rotation and sigResized doesn't reliably re-fire,
-        # so the BF would otherwise come back mis-rotated. The switch handler calls
-        # this (deferred) after re-adding the panel.
-        _targeting_shared["reapply_orient"] = lambda: (self._apply_view_flip(),
-                                                       self._apply_view_rot())
+        # pyqtgraph re-fits the scene to the widget on EVERY resize, wiping the viewport
+        # rotation back to identity (view_rot=0) — the "glitching and rotating back to a
+        # previous state that is actually wrong" the operator reported. Re-apply after,
+        # but DEBOUNCED ~30 ms after the LAST resize so a settle/resize burst coalesces
+        # into ONE apply (no shake) while a genuine resize still re-anchors the rotation.
+        # The previous bare `singleShot(0, _apply_view_rot)` per event both shook AND, if
+        # the final deferred call was starved during rapid mode-switching, could leave
+        # the view stuck un-rotated. The timer is stored on self so it is not GC'd (a
+        # collected QTimer silently stops firing — the exact gotcha Results documents).
+        self._orient_timer = QTimer(); self._orient_timer.setSingleShot(True)
+        self._orient_timer.setInterval(30)
+        self._orient_timer.timeout.connect(self._apply_view_orient)
+        plot.getViewBox().sigResized.connect(lambda *a: self._orient_timer.start())
+        # Re-apply the WHOLE view orientation (flips + rotation + scale bar) when the
+        # Targeting Setup panel is re-shown (e.g. returning from Explore/Results): the
+        # central-widget swap resets the viewport transform. Same combined apply as the
+        # resize path so the two can never drift.
+        _targeting_shared["reapply_orient"] = self._apply_view_orient
+        # Paint-hold hook: the switch handler freezes the BF before showing Targeting Setup so the
+        # un-rotated frame never flashes; _apply_view_orient re-enables paint once oriented.
+        _targeting_shared["hold_targeting_paint"] = lambda: plot.setUpdatesEnabled(False)
 
         # FL colour + overlay opacity (meaningful once an FL image is loaded).
         fl_color_combo = _QCombo()
         self._fl_color_combo = fl_color_combo   # Phase-B: read by the _save_session method
         for _cn in _FL_COLORS:
-            fl_color_combo.addItem(_cn)
+            # Display Title-Cased ("Blue"); the lowercase name stays as the item DATA so the LUT
+            # lookup + session round-trip read it via currentData()/findData() unchanged.
+            fl_color_combo.addItem(_cn.capitalize(), _cn)
         sld_fl_opacity = _QSlider(_QtBC.Orientation.Horizontal)
         self._sld_fl_opacity = sld_fl_opacity   # Phase-B: read by the _save_session method
         sld_fl_opacity.setRange(0, 100); sld_fl_opacity.setValue(70)
-        grp_bc_layout.addWidget(self._hrow(QLabel("FL colour"), fl_color_combo))
-        grp_bc_layout.addWidget(QLabel("FL opacity"))
+        grp_bc_layout.addWidget(self._hrow(QLabel("Fluorescence Color"), fl_color_combo))
+        grp_bc_layout.addWidget(QLabel("Fluorescence Opacity"))
         grp_bc_layout.addWidget(sld_fl_opacity)
 
         # Brightness / contrast, applied to whichever image is selected here. Each
@@ -1884,18 +1911,18 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from raman.core import app_state as _app_state
         _state.setdefault("fl", _app_state.FLState.new_state_dict())
 
-        grp_fl = QGroupBox("Fluorescence channels (optional)")
+        grp_fl = QGroupBox("Load Fluorescence Channel Image")
         grp_fl_layout = QVBoxLayout(grp_fl)
-        btn_load_fl = QPushButton("Load multichannel FL tiff…")
-        btn_load_fl.setToolTip("Load one multichannel fluorescence tiff acquired "
-                               "at the SAME field of view as the brightfield. "
-                               "It must match the BF size.")
+        btn_load_fl = QPushButton("Add Tiff File")
+        btn_load_fl.setToolTip("Optional: load one fluorescence tiff acquired at the SAME field of "
+                               "view as the brightfield (it must match the BF size). Needed only if "
+                               "you want per-cell fluorescence intensities.")
         grp_fl_layout.addWidget(btn_load_fl)
-        btn_rotate_fl = QPushButton("Rotate FL 90°")
+        btn_rotate_fl = QPushButton("Rotate Fluorescence Image 90°")
         self._btn_rotate_fl = btn_rotate_fl   # Phase-B: read by the _apply_fl_loaded method
         btn_rotate_fl.setEnabled(False)
         grp_fl_layout.addWidget(btn_rotate_fl)
-        lbl_fl_status = QLabel("(no FL loaded)")
+        lbl_fl_status = QLabel("(no Fluorescence loaded)")
         self._lbl_fl_status = lbl_fl_status   # Phase-B: read by the _refresh_fl_status method
         lbl_fl_status.setStyleSheet("color: gray;")
         lbl_fl_status.setWordWrap(True)
@@ -1906,40 +1933,45 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._fl_rows_layout = _fl_rows_layout   # Phase-B: read by the _rebuild_fl_rows method
         _fl_rows_layout.setContentsMargins(0, 0, 0, 0)
         grp_fl_layout.addWidget(_fl_rows_holder)
-        btn_compute_readouts = QPushButton("Compute per-cell readouts")
+        btn_compute_readouts = QPushButton("Compute Per-Cell Readouts")
         self._btn_compute_readouts = btn_compute_readouts   # Phase-B: read by the _apply_fl_loaded method
         btn_compute_readouts.setEnabled(False)
         btn_compute_readouts.setToolTip("For each intensity channel, compute each "
                                         "cell's mean intensity inside its outline.")
-        grp_fl_layout.addWidget(btn_compute_readouts)
-        chk_flatfield = QCheckBox("Flat-field correct")
+        # NB: added to the layout further down — it sits below "Method:" and just above the readout
+        # indicator, so the flat-field method is chosen first and the button reads as "now compute".
+        chk_flatfield = QCheckBox("Apply Flatfield Correction")
         self._chk_flatfield = chk_flatfield   # Phase-B: read by the _save_session method
         chk_flatfield.setToolTip(
-            "Per-image correction of uneven excitation/illumination across the "
-            "field before "
-            "computing per-cell intensity. Estimates a background field from THIS "
-            "image (cells excluded) and divides it out, so the same stain reads "
-            "the same everywhere. Off = raw pixel means. Toggling recomputes; a "
-            "threshold set in raw units won't match corrected units.")
+            "Corrects for uneven illumination across the image, so a cell's brightness reflects its "
+            "staining and not where it happens to sit in the field. The illumination is estimated "
+            "from the background (cells excluded) and divided out. Off = raw values. The raw values "
+            "are always kept either way.")
         grp_fl_layout.addWidget(chk_flatfield)
         ff_method_combo = QComboBox()
         self._ff_method_combo = ff_method_combo   # Phase-B: read by the _save_session method
-        ff_method_combo.addItem("local (patchy)", "local")
-        ff_method_combo.addItem("smooth (poly)", "polynomial")
+        ff_method_combo.addItem("Smooth Polynomial", "polynomial")   # default — safer for sorting
+        ff_method_combo.addItem("Local Patchy", "local")
         ff_method_combo.setToolTip(
-            "local = smoothed background map, follows patchy / multi-directional "
-            "non-uniformity (recommended); smooth = one low-order global surface "
-            "(removes only a smooth gradient).")
-        ff_method_combo.setMaximumWidth(150)
+            "Smooth Polynomial (default): one low-order global surface — removes only a smooth "
+            "vignette, the safer choice for intensity-based sorting. Local Patchy: a smoothed "
+            "background map that follows patchy / multi-directional non-uniformity — more thorough, "
+            "but can absorb a real large-scale gradient.")
+        # Size to the widest item ("Smooth Polynomial") so the selected label is not clipped; the cap
+        # keeps it inside the narrow left panel and the row's trailing stretch stops it over-expanding.
+        ff_method_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        ff_method_combo.setMaximumWidth(210)
         # Method on its own indented line so the checkbox + a wide combo don't
         # exceed the narrow left panel (which would force a horizontal scrollbar
         # and clip every row).
         _ffm_row = QWidget(); _ffm_l = QHBoxLayout(_ffm_row)
         _ffm_l.setContentsMargins(18, 0, 0, 0)
-        _ffm_l.addWidget(QLabel("method:")); _ffm_l.addWidget(ff_method_combo)
+        _ffm_l.addWidget(QLabel("Method:")); _ffm_l.addWidget(ff_method_combo)
         _ffm_l.addStretch(1)
         grp_fl_layout.addWidget(_ffm_row)
-        lbl_readouts = QLabel("readouts not computed yet")
+        # Compute button below "Method:" (flat-field choice first), above the readout indicator.
+        grp_fl_layout.addWidget(btn_compute_readouts)
+        lbl_readouts = QLabel("Readout Not Computed")
         self._lbl_readouts = lbl_readouts   # Phase-B: read by _refresh_readouts_indicator method
         lbl_readouts.setStyleSheet("color: gray;")
         grp_fl_layout.addWidget(lbl_readouts)
@@ -1956,11 +1988,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
             lambda _=None: self._on_compute_readouts()
             if (_state.get("mosaic_cells") and _state["fl"].get("stack") is not None)
             else None)
-        ff_method_combo.currentIndexChanged.connect(
-            lambda _=None: self._on_compute_readouts()
-            if (chk_flatfield.isChecked() and _state.get("mosaic_cells")
-                and _state["fl"].get("stack") is not None)
-            else None)
+        ff_method_combo.currentIndexChanged.connect(self._on_flatfield_method_changed)
 
     def _build_laser_spot_controls(self, cfg, grp3, grp3_layout, cov_layout, btn_err_circle):
         """Build the laser-spot footprint controls (objective/NA picker, spot-Ø label, show-spot
@@ -1993,8 +2021,10 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         # NA box sits right next to it instead of being pushed off the edge.
         laser_obj_combo.setSizeAdjustPolicy(
             _QComboLS.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        laser_obj_combo.setMinimumContentsLength(4)
-        laser_obj_combo.setMaximumWidth(64)
+        # Reserve room for the wide "×" glyph + the dropdown arrow so "20×"/"50×" is not clipped,
+        # while still narrow enough not to force the right panel past its scroll area.
+        laser_obj_combo.setMinimumContentsLength(5)
+        laser_obj_combo.setMaximumWidth(76)
         na_edit = _QLineLS("0.50")
         self._na_edit = na_edit   # Phase-B: objective NA field; read by the laser-spot methods
         na_edit.setValidator(_QDVLS(0.01, 2.0, 3))
@@ -2008,9 +2038,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _laser_row_l = QHBoxLayout(_laser_row)
         _laser_row_l.setContentsMargins(0, 0, 0, 0)
         _laser_row_l.setSpacing(4)
-        _laser_row_l.addWidget(QLabel("Obj:"))
+        _laser_row_l.addWidget(QLabel("Objective:"))
         _laser_row_l.addWidget(laser_obj_combo)      # no stretch → stays narrow
-        _laser_row_l.addWidget(QLabel("NA:"))
+        _laser_row_l.addWidget(QLabel("Numerical Aperture:"))
         _laser_row_l.addWidget(na_edit)
         _laser_row_l.addStretch(1)                   # slack collects right of NA
         grp3_layout.addRow(_laser_row)
@@ -2019,7 +2049,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_laser_spot.setWordWrap(True)
         lbl_laser_spot.setStyleSheet("color: gray;")
         grp3_layout.addRow(lbl_laser_spot)
-        btn_laser_spot = QPushButton("Show laser spot")
+        btn_laser_spot = QPushButton("Show Laser Spot")
         self._btn_laser_spot = btn_laser_spot   # Phase-B: read by _toggle_laser_circle method
         btn_laser_spot.setCheckable(True)
         btn_laser_spot.setToolTip(

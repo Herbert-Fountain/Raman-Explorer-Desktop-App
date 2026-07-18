@@ -82,7 +82,6 @@ class ExploreWindow:
     _btn_heatmap: "QPushButton"
     _chk_show_spec: "QCheckBox"
     _chk_subtract_bg: "QCheckBox"
-    _chk_log_fl: "QCheckBox"
     _chk_combine: "QCheckBox"
     _neg_tgt_w: "QCheckBox"
     _neg_excl_w: "QCheckBox"
@@ -263,13 +262,9 @@ class ExploreWindow:
 
 
     def _ex_hide_busy(self):
-        try:
-            dlg = self._build_busy.get("dlg")
-            if dlg is not None:
-                self._build_busy["dlg"] = None
-                dlg.reset(); dlg.close(); dlg.deleteLater()
-        except Exception:
-            _logger.debug("hiding/closing the busy progress dialog", exc_info=True)
+        _b = getattr(self, "_ex_busy", None)
+        if _b is not None:
+            _b.close()
 
 
     def _region_to_spins(self, region, c_spin, w_spin):
@@ -379,31 +374,21 @@ class ExploreWindow:
 
 
     def _ex_show_busy(self, msg):
-        """Small app-modal busy dialog parented to the MAIN window (stable
-        position regardless of which panel is active). Best-effort."""
-        from qtpy.QtCore import Qt as _QtEx
+        """Small app-modal busy dialog parented to the MAIN window (stable position regardless of
+        which panel is active). Best-effort. Routed through the shared ``dialogs.Busy`` — the one
+        busy indicator for the app (see targeting_window._show_loading)."""
         try:
-            from qtpy.QtWidgets import QProgressDialog, QApplication as _QApp
-            dlg = self._build_busy.get("dlg")
-            if dlg is None:
-                try:
-                    _parent = self._viewer.window._qt_window
-                except Exception:
-                    _parent = None
-                dlg = QProgressDialog(msg, None, 0, 0, _parent)  # 0,0 = busy
-                dlg.setWindowTitle("Working")
-                dlg.setCancelButton(None)
-                dlg.setMinimumDuration(0)
-                dlg.setAutoClose(False); dlg.setAutoReset(False)
-                try:
-                    dlg.setWindowModality(_QtEx.WindowModality.ApplicationModal)
-                except Exception:
-                    _logger.debug("setting the busy progress dialog modality", exc_info=True)
-                from raman.app import napari_explorer as _ne_cap
-                _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
-                self._build_busy["dlg"] = dlg
-            dlg.setLabelText(msg); dlg.show(); dlg.raise_()
-            _QApp.processEvents()         # paint it before the worker starts
+            # During a session load the load dialog is the ONE unified progress indicator; a second
+            # (autobuild) busy would stack on top of it. Suppress ours while that flag is up.
+            if (self._targeting_bridge.state or {}).get("_suppress_busy"):
+                return
+        except Exception:
+            _logger.debug("suppress-busy check during load", exc_info=True)
+        try:
+            from raman.app import dialogs
+            if getattr(self, "_ex_busy", None) is None:
+                self._ex_busy = dialogs.Busy(self, title="Working")
+            self._ex_busy.show(msg)
         except Exception:
             _logger.debug("showing the busy/working progress dialog", exc_info=True)
 
@@ -480,6 +465,13 @@ class ExploreWindow:
                 self._bf_plot.rotate(_s[2])
         except Exception:
             _logger.debug("applying brightfield view orientation failed", exc_info=True)
+        # Re-enable painting: the switch handler freezes the BF plot BEFORE showing Explore (via
+        # hold_explore_paint) so the un-oriented frame never flashes; the first painted frame is the
+        # oriented one. Idempotent on the resize-debounce path (already enabled there).
+        try:
+            self._bf_plot.setUpdatesEnabled(True)
+        except Exception:
+            _logger.debug("re-enabling brightfield paint after orient failed", exc_info=True)
 
     def _update_counts(self):
         """Live 'Cells imaged: N · Cell spectra: M' from the band results (blanks
@@ -509,12 +501,15 @@ class ExploreWindow:
         self._spec_lbl.setVisible(bool(_checked))
         self._spec_plot.setVisible(bool(_checked))
 
+    # The "Log fluorescence axis" option was removed (operator request): the axis is always linear.
+    # These stay as constant-False predicates so the scatter / threshold-line paths that queried them
+    # keep working without a widget, rather than threading the removal through every call site.
     def _fl_log_x(self):
-        return self._chk_log_fl.isChecked() and self._axis_state["x"] == "fluor"
+        return False
 
 
     def _fl_log_y(self):
-        return self._chk_log_fl.isChecked() and self._axis_state["y"] == "fluor"
+        return False
 
 
     def _mk_limit(self, tip):
@@ -635,15 +630,6 @@ class ExploreWindow:
         scatter (no count axis) uses pyqtgraph's generic autoRange. Explicit
         ranges are used for the histogram because generic autoRange can be
         polluted by a leftover threshold line sitting at a large FL value."""
-        # In log-FL mode the metric axis is logarithmic, so the explicit
-        # linear ranges below don't apply — let pyqtgraph fit both axes.
-        if self._chk_log_fl.isChecked() and (
-                self._axis_state["x"] == "fluor" or self._axis_state["y"] == "fluor"):
-            try:
-                self._scat_plot.getViewBox().autoRange()
-            except Exception:
-                _logger.debug("auto-ranging the scatter view in log-fl mode failed", exc_info=True)
-            return
         try:
             ca = self._hist_fit.get("count_axis")
             if ca == "y":
@@ -745,17 +731,43 @@ class ExploreWindow:
         self._ex_cov.setRect(_QRectF(0.0, 0.0, float(W), float(H)))
 
 
+    @staticmethod
+    def _display_floor(v):
+        """Shift a band-mean array up so its minimum is 0 — DISPLAY ONLY. Baseline subtraction leaves a
+        weak band's per-cell mean a SIGNED residual (noise scatters below 0); the operator wants the
+        scatter to read non-negative. This adds a single constant (``-min`` when the min is negative), so
+        it is a pure translation: every cell's RANK and all pairwise differences are preserved, and the
+        polygon gate + threshold split — which read these same values — select exactly the same cells.
+
+        Applied ONLY here, in ``_axis_values`` (scatter axes + gate/threshold). The TRUE signed values
+        stay everywhere they matter: ``art['spectra']`` (stats / ML feature vectors) and the
+        ``band_means`` op (Results / Group Stats / the heatmap) are untouched. The zero is arbitrary
+        (anchored to the current view's most-negative cell), so this is a viewing convenience, not a
+        physical intensity — see RESEARCH_NOTEBOOK 2026-07-17."""
+        import numpy as _np
+        if v is None:
+            return v
+        _v = _np.asarray(v, dtype=float)
+        _fin = _v[_np.isfinite(_v)]
+        if _fin.size == 0:
+            return v
+        _mn = float(_fin.min())
+        return _v - _mn if _mn < 0 else _v
+
     def _axis_values(self, key):
         """(axis_label, per-cell value array) for an axis metric. None
         values mean 'not a scatter quantity' (Cell Count → histogram;
-        Fluorescence → not implemented yet)."""
+        Fluorescence → not implemented yet).
+
+        Band metrics are floored to a 0 minimum for DISPLAY (``_display_floor``); the stats/ML pipeline
+        reads the unshifted signed values via ``art['spectra']`` / the ``band_means`` op."""
         a, b = self._band_means()
         if key == "band_a":
             return (f"Mean Intensity in Band A: {int(self._sA_c.value())} "
-                    f"± {int(self._sA_w.value())} cm⁻¹", a)
+                    f"± {int(self._sA_w.value())} cm⁻¹", self._display_floor(a))
         if key == "band_b":
             return (f"Mean Intensity in Band B: {int(self._sB_c.value())} "
-                    f"± {int(self._sB_w.value())} cm⁻¹", b)
+                    f"± {int(self._sB_w.value())} cm⁻¹", self._display_floor(b))
         if key == "cell_area":
             return (self._art.get("area_label", "Cell Area"), self._art.get("area"))
         if key == "fluor":
@@ -963,6 +975,7 @@ class ExploreWindow:
         for cid in self._gated:
             self._groups[int(cid)] = name
         self._redraw_bf_fills(); self._recompute_scatter()
+        self._targeting_bridge.mark_dirty()      # groups live on this window, not in _state
         _msg = f"Assigned {len(self._gated)} cells to group '{name}'."
         _fls = self._group_fl_summary()          # exploratory Live/Dead per group
         if _fls:
@@ -973,6 +986,7 @@ class ExploreWindow:
 
     def _reset_groups(self):
         self._groups.clear(); self._redraw_bf_fills(); self._recompute_scatter()
+        self._targeting_bridge.mark_dirty()
 
 
     def _write_fl_gate_config(self, t=None):
@@ -1004,6 +1018,7 @@ class ExploreWindow:
              "target": self._pos_tgt_w.isChecked(),
              "limit": self._limit_val(self._pos_limit_w)},
         ]}}
+        self._targeting_bridge.mark_dirty()      # nested fl['gates'] write — hook can't see it
 
 
     def _load_gate_into_ui(self):
@@ -1063,7 +1078,7 @@ class ExploreWindow:
 
     def _set_mode_cells(self):
         self._view_mode["mode"] = "cells"
-        self._hdr.setText("Explore — cells (BF + FL, no Raman yet)")
+        self._hdr.setText("Explore — cells (Bright Field + Fluorescence, no Raman yet)")
         self._scat_lbl.setText("Cell dot plot  (area × fluorescence)")
         self._chk_show_spec.setVisible(False)     # no Raman → no viewer / no toggle
         for w in (self._spec_lbl, self._spec_plot, self._bands_box, self._btn_heatmap, self._cmap_combo,
@@ -1325,6 +1340,11 @@ class ExploreWindow:
         # from the SAME non-excluded mosaic_cells list.
         self._art["built_from"] = _flc_u.cells_content_token(cells)
         self._art["point_spectra"] = None; self._art["gate_group"] = None   # no per-point here
+        # A cells-only art (BF+FL, no Raman) has NO measured acquisition rounds — clear round_id so a
+        # prior band-built well's rounds don't linger in self._art, and point _art_raw at this art so
+        # get_raw_art() (the rounds table + banners) reflects the CURRENT well, not a stale one.
+        self._art["round_id"] = None
+        self._art_raw = self._art
         # INTEGRITY CHOKE-POINT (roadmap P0). The ids and every FL column above are built by
         # iterating the SAME `cells` list, so row i describes the same cell in both — by
         # construction. `validate_or_raise` enforces what it CAN cheaply enforce: that every FL
@@ -1356,9 +1376,9 @@ class ExploreWindow:
         self._recompute_scatter()
         if not _cids:                            # no FL channels/readouts on any cell (see above)
             self._thr_line.setVisible(False)
-            self._lbl_status.setText("No FL readouts yet — in Targeting Setup load "
-                               "an FL tiff and click 'Compute per-cell "
-                               "readouts', then return here.")
+            self._lbl_status.setText("No Fluorescence readouts yet — in Targeting Setup load "
+                               "a Fluorescence tiff and click 'Compute Per-Cell "
+                               "Readouts', then return here.")
             self._lbl_status.setStyleSheet("color: #b00;")
         else:
             self._position_threshold()
@@ -1369,15 +1389,8 @@ class ExploreWindow:
                                "split negative / positive, then 'Export WITec "
                                f"coordinates' in Targeting Setup.{_note}")
             self._lbl_status.setStyleSheet("color: black;")
+        self._notify_art_rebuilt()   # a cells-only art (round_id=None) also refreshes the rounds table
 
-
-    def _on_log_fl_toggled(self, _=None):
-        # Redraw (sets log mode + re-bins), reposition the gate line into the
-        # new (log/linear) coordinates, then refit the view.
-        self._recompute_scatter()
-        if self._axis_state["y"] == "fluor" and self._art.get("fl"):
-            self._position_threshold()
-        self._fit_view_to_axes()
 
     def _show_axis_menu(self, which):
         from qtpy.QtWidgets import QMenu
@@ -1479,7 +1492,10 @@ class ExploreWindow:
         # fold it into the build signature — else the Results-reuse / autobuild
         # caches would serve stale (un-subtracted) data.
         _bg_on = bool(st.get("subtract_background"))
-        _token = f"{st.get('band_results_token')}|bg={int(_bg_on)}"
+        # Fold the round-view selection into the build signature too (see _maybe_autobuild): a round
+        # include/exclude changes which cells the art holds but not band_results_token, so without this
+        # the debounce would serve the stale, unfiltered art and the exclusion would never take effect.
+        _token = f"{st.get('band_results_token')}|bg={int(_bg_on)}|rv={self._round_view_token(st)}"
         _umpp = st.get("um_per_px")
         _mcells = st.get("mosaic_cells") or []
         _base_levels = st.get("bf_base_levels")   # snapshot: read on the worker
@@ -1522,8 +1538,15 @@ class ExploreWindow:
             # get_art(), so filtering at the bridge would let the two disagree about which round is on
             # screen. One source of truth. Unset (the default) = every round combined, and returns the
             # same object, so a legacy well pays nothing.
+            # Keep the UNFILTERED art (every round present) BEFORE applying the round-view filter, and
+            # publish it via get_raw_art(). The rounds table (its own control surface) and both round
+            # banners must see EVERY round: a table/banner read off the filtered art would drop the
+            # excluded rounds entirely (they'd become unselectable) and mislabel a "2 of 3" subset as
+            # "all rounds combined". apply_round_view(·, None) returns the SAME object, so a legacy /
+            # all-rounds well keeps _art_raw is out and pays nothing.
+            self._art_raw = out
             out = _rf.apply_round_view(out, st.get("round_view"))
-            self._refresh_round_view_banner(out, st)
+            self._refresh_round_view_banner(self._art_raw, st)
             self._art["ids"] = out["ids"]; self._art["spectra"] = out["spectra"]
             self._art["wn"] = out["wn"]; self._art["xs"] = out["xs"]; self._art["ys"] = out["ys"]
             self._art["area"] = out["area"]; self._art["area_label"] = out["area_label"]
@@ -1590,6 +1613,10 @@ class ExploreWindow:
             if self._build_busy.get("pending"):
                 self._build_busy["pending"] = False
                 self._build_from_band_results()
+            # The (possibly async) build has landed and self._art / _art_raw are now current — tell any
+            # listener (e.g. Targeting Setup's rounds table) so it can refresh off the freshly-built art
+            # instead of the stale one it read when the load first fired _refresh_round_ui.
+            self._notify_art_rebuilt()
 
         def _compute():
             # Qt-FREE heavy half. Only pure numpy/preprocessing here — never
@@ -1719,10 +1746,13 @@ class ExploreWindow:
         except Exception:
             _logger.debug("syncing the background-subtraction checkbox to loaded state", exc_info=True)
         if st.get("band_results") is not None:     # active source; wins over scan
-            # Composite signature includes the background-subtraction flag so a
-            # toggle (which changes the spectra, not the token) triggers a rebuild.
+            # Composite signature includes the background-subtraction flag AND the round-view selection
+            # so a toggle of either (each changes which cells/spectra the art holds, not the
+            # band_results_token) triggers a rebuild. Omitting round_view here silently fed EVERY round
+            # to analysis no matter what the operator unchecked — the build was skipped as "unchanged".
             _expect = (f"{st.get('band_results_token')}"
-                       f"|bg={int(bool(st.get('subtract_background')))}")
+                       f"|bg={int(bool(st.get('subtract_background')))}"
+                       f"|rv={self._round_view_token(st)}")
             if _expect != self._art.get("built_from"):
                 self._build_from_band_results(sync=sync)
             self._update_counts()
@@ -1740,6 +1770,35 @@ class ExploreWindow:
         if cells and self._art.get("built_from") != token:
             self._build_cells()
 
+
+    @staticmethod
+    def _round_view_token(st):
+        """Canonical cache key for the current round-view selection, folded into the build signature so
+        a round include/exclude actually re-triggers the round-filtered rebuild. The build is otherwise
+        debounced on ``band_results_token|bg`` — which a ``round_view`` change does not move — so without
+        this an unchecked round would be silently kept in every downstream analysis. ``None`` = all
+        rounds; a str = one round; a set = an explicit subset (order-independent)."""
+        rv = (st or {}).get("round_view")
+        if rv is None:
+            return "all"
+        if isinstance(rv, str):
+            return "one:" + rv
+        return "set:" + ",".join(sorted(str(x) for x in rv))
+
+    def _notify_art_rebuilt(self):
+        """Invoke post-rebuild listeners after ``self._art`` (and ``_art_raw``) are current — for UIs
+        that read ``get_raw_art``/``get_art`` and must refresh once an ASYNC build lands. Without this the
+        Targeting-Setup rounds table, refreshed synchronously on load before the build completes, would
+        stay empty (or show a prior well's rounds) until the operator happened to trigger another refresh.
+
+        Listeners live in the shared ``_explore_ops`` dict (registered via
+        ``ExploreDataSource.add_art_rebuilt_listener``), so registration works regardless of the
+        explore/targeting build order. A listener that raises is logged, never propagated."""
+        for _cb in list(self._explore_ops.get("art_rebuilt_listeners", ())):
+            try:
+                _cb()
+            except Exception:
+                _logger.debug("art-rebuilt listener failed", exc_info=True)
 
     def open(self):
         """Explore mode (standalone full-window panel): browse the targeted
@@ -1803,6 +1862,9 @@ class ExploreWindow:
         _ex_orient_timer.timeout.connect(self._apply_explore_orient)
         bf_plot.getViewBox().sigResized.connect(lambda *a: _ex_orient_timer.start())
         _targeting_shared["reapply_explore_orient"] = self._apply_explore_orient
+        # Paint-hold hook: the switch handler freezes the BF plot before showing Explore so the
+        # un-oriented frame never flashes; _apply_explore_orient re-enables paint once oriented.
+        _targeting_shared["hold_explore_paint"] = lambda: bf_plot.setUpdatesEnabled(False)
 
         _ex_bf = _pg.ImageItem(axisOrder='row-major', autoDownsample=True)
         self._ex_bf = _ex_bf   # Phase-B wave promotion
@@ -1873,7 +1935,7 @@ class ExploreWindow:
         self._hdr = hdr   # Phase-B wave promotion
         hdr.setStyleSheet("font-weight: bold;")
         right_l.addWidget(hdr)
-        btn_build = QPushButton("Refresh from current scan")
+        btn_build = QPushButton("Refresh From Current Scan")
         right_l.addWidget(btn_build)
         # Which acquisition round(s) this window is fed (set by the ONE selector in Targeting Setup).
         # Shown because a plot read off the wrong subset is a SILENT error: it looks normal, it just
@@ -1995,6 +2057,10 @@ class ExploreWindow:
         scat_plot = _pg.PlotWidget()
         self._scat_plot = scat_plot   # Phase-B batch promotion
         scat_plot.setBackground('w')
+        # Breathing room so the rotated y-axis title and the x-axis title don't sit flush against the
+        # widget edge. The whole widget is white (setBackground above), so this margin reads as extra
+        # white space around the plot rather than a grey border.
+        scat_plot.setContentsMargins(10, 6, 10, 10)
         scat_plot.showGrid(x=True, y=True, alpha=0.3)
         # Disable pyqtgraph's default right-click menu (View All / Export / …) —
         # it was overlapping our axis-metric menu and garbling its text. Pan/zoom
@@ -2047,20 +2113,13 @@ class ExploreWindow:
         _thr_line.setVisible(False)
         scat_plot.addItem(_thr_line)
         right_l.addWidget(scat_plot, 3)        # stretch: scatter gets more height
-        chk_log_fl = QCheckBox("Log fluorescence axis")
-        self._chk_log_fl = chk_log_fl   # Phase-B batch promotion
-        chk_log_fl.setToolTip(
-            "Show the fluorescence axis on a LOG scale (like flow cytometry), so a "
-            "dim live population with a bright dead tail reads more clearly. "
-            "Display + gate-line only — the underlying values are unchanged.")
-        right_l.addWidget(chk_log_fl)
 
         # Gating + grouping (NovoCyte-style polygon gate on the scatter).
         btn_gate = QPushButton("Polygon Gate")
         btn_clear_gate = QPushButton("Clear Gate")
         from qtpy.QtWidgets import QLineEdit as _QLineEdit_g
         grp_name_edit = _QLineEdit_g(); grp_name_edit.setPlaceholderText("group name e.g. live")
-        btn_name_group = QPushButton("Name this group")
+        btn_name_group = QPushButton("Name This Group")
         btn_reset_grp = QPushButton("Reset Groups")
         btn_clear_sel = QPushButton("Clear Selection")
         row_gate = self._row(btn_gate, btn_clear_gate)
@@ -2074,7 +2133,7 @@ class ExploreWindow:
         right_l.addWidget(row_grp2)
 
         # ---- FL gate (cell mode): slide the threshold to split neg / pos -----
-        fl_box = QGroupBox("Fluorescence gate")
+        fl_box = QGroupBox("Fluorescence Gate")
         self._fl_box = fl_box   # Phase-B wave promotion
         fl_box_l = QVBoxLayout(fl_box)
         fl_combo = QComboBox()
@@ -2122,7 +2181,7 @@ class ExploreWindow:
         lbl_export.setWordWrap(True)
         lbl_export.setStyleSheet("color: #555;")
         fl_box_l.addWidget(lbl_export)
-        btn_export = QPushButton("Export WITec targets…")
+        btn_export = QPushButton("Export WITec Targets")
         btn_export.setToolTip(
             "Write a WITec point list for the group(s) marked 'target', using the "
             "corner + stage calibration from Targeting Setup. Set a per-gate 'max' "
@@ -2242,7 +2301,6 @@ class ExploreWindow:
         fl_combo.currentTextChanged.connect(
             lambda _=None: (self._recompute_scatter(), self._position_threshold()))
 
-        chk_log_fl.toggled.connect(self._on_log_fl_toggled)
         for _w in (neg_excl_w, neg_tgt_w, pos_excl_w, pos_tgt_w):
             _w.toggled.connect(
                 lambda _=None: (self._write_fl_gate_config(), self._refresh_export_summary()))
@@ -2252,6 +2310,11 @@ class ExploreWindow:
 
         chk_combine.toggled.connect(self._on_combine_toggled)
         for _w in (neg_name_w, pos_name_w):
+            # textEdited (user keystrokes only) flushes the typed group name into fl['gates'] AND marks
+            # the session dirty immediately (via _write_fl_gate_config), so the title flips to "Unsaved
+            # changes" as you type rather than only on focus-out. editingFinished keeps the expensive
+            # BF recolor on commit. _write_fl_gate_config with no threshold reads the current one.
+            _w.textEdited.connect(lambda *_a: self._write_fl_gate_config())
             _w.editingFinished.connect(lambda: self._apply_threshold(True))
         btn_export.clicked.connect(self._on_export_targets)
 
@@ -2271,14 +2334,20 @@ class ExploreWindow:
         # build claimed the generation is superseded and applies nothing (see _apply's guard).
         # This lets a sync caller supersede an in-flight async build and rebuild inline instead
         # of pumping a nested event loop until it delivers.
-        _build_busy = {"on": False, "pending": False, "dlg": None, "gen": 0}
-        self._build_busy = _build_busy   # Phase-B: busy-dialog state (mutate-in-place); read by _ex_hide_busy
+        _build_busy = {"on": False, "pending": False, "gen": 0}   # async-rebuild debounce state
+        self._build_busy = _build_busy   # Phase-B: busy-debounce state (mutate-in-place). The busy
+        self._ex_busy = None             # DIALOG is a shared dialogs.Busy, set lazily by _ex_show_busy
 
         _explore_ops["autobuild"] = self._maybe_autobuild
         # Expose the live `art` dict (ids / preprocessed spectra / wn / area …)
         # so the Results tab can run the shared clustering/heatmap builders on
         # the SAME targeted-scan data the Explore tab is showing.
         _explore_ops["get_art"] = lambda: art
+        # The UNFILTERED art (every acquisition round present), for the rounds table + round banners
+        # that must reflect the whole dataset, not the round-view-filtered subset. Falls back to the
+        # filtered art until the first build stashes _art_raw (they are the SAME object unless a strict
+        # round-subset is being viewed).
+        _explore_ops["get_raw_art"] = lambda: getattr(self, "_art_raw", None) or art
         # Expose the current Group A/B assignments (cid -> "A"/"B") so Results
         # can color its embedding dots + BF fills by group, mirroring how the
         # Analysis tab reflects the global group sets.

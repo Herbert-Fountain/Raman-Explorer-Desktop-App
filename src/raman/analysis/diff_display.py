@@ -63,3 +63,32 @@ def legend_html(bullet: str = "●", sep: str = "&nbsp;&nbsp;&nbsp;") -> str:
         parts.append(f'<span style="color:#{r:02x}{g:02x}{b:02x}; '
                      f'font-size:15px;">{bullet}</span> {text}')
     return sep.join(parts)
+
+
+# --- equivalence (TOST) coloring -----------------------------------------------------------------
+# The equivalence plot has INVERTED semantics vs the difference plot: a colored point means the two
+# groups were shown to be the SAME (the difference is ruled out within the margin), not different. So
+# it uses its own two-class palette + legend to avoid reusing green/red ("significant change").
+COLOR_EQUIV = (0, 158, 115)        # equivalence ESTABLISHED (colorblind-safe green/teal)
+COLOR_NOT_EQUIV = (150, 150, 150)  # equivalence NOT established (a real difference is not ruled out)
+
+EQUIV_LEGEND = (("equivalent (within margin)", COLOR_EQUIV),
+                ("not established", COLOR_NOT_EQUIV))
+
+
+def equiv_point_classes(equiv_sig):
+    """Partition tested wavenumbers into equivalent / not-established boolean masks for the
+    equivalence (TOST) plot. ``equiv_sig`` (n,) is the per-wavenumber equivalence mask (the
+    bootstrap CI ⊂ ±margin). Returns ``{"equiv","not_equiv"}`` of (n,) bool arrays that
+    partition ``[0, n)``."""
+    equiv = np.asarray(equiv_sig, dtype=bool).reshape(-1)
+    return {"equiv": equiv, "not_equiv": ~equiv}
+
+
+def equiv_legend_html(bullet: str = "●", sep: str = "&nbsp;&nbsp;&nbsp;") -> str:
+    """HTML legend for the equivalence plot (same swatch-never-drifts contract as legend_html)."""
+    parts = []
+    for text, (r, g, b) in EQUIV_LEGEND:
+        parts.append(f'<span style="color:#{r:02x}{g:02x}{b:02x}; '
+                     f'font-size:15px;">{bullet}</span> {text}')
+    return sep.join(parts)

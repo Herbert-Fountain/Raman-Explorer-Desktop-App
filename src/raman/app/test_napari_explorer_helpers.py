@@ -75,3 +75,72 @@ class TestColorForCid:
 
     def test_group_b_wins_over_selected(self):
         assert ne._color_for_cid(6, self._ctx(b={6}, sel={6})) == (44, 160, 44, 200)
+
+
+class TestStartupSplash:
+    """The startup splash's progress bar is advanced by ``_t_mark`` via ``_SPLASH_STAGES``. These pin
+    the two ways that wiring can silently rot: a stage key that no longer matches a real ``_t_mark``
+    milestone (the bar would stop advancing), and non-monotonic / non-terminal percentages."""
+
+    def test_every_stage_key_is_a_real_t_mark_message(self):
+        # If a _t_mark("…") message is renamed without updating _SPLASH_STAGES, the bar silently stops
+        # at that milestone. Pin every stage key to an actual _t_mark call in the source.
+        import inspect
+        src = inspect.getsource(ne)
+        for key in ne._SPLASH_STAGES:
+            assert f'_t_mark("{key}")' in src, (
+                f"_SPLASH_STAGES key {key!r} has no matching _t_mark(...) call — the splash bar would "
+                "stop advancing at that stage. Update the key (or the _t_mark message) to match.")
+
+    def test_percentages_are_monotonic_and_reach_100(self):
+        pcts = [pct for pct, _ in ne._SPLASH_STAGES.values()]
+        assert pcts == sorted(pcts), "startup stages must advance the bar forward, never backward"
+        assert pcts[-1] == 100 and 0 <= pcts[0] <= pcts[-1]
+
+    def test_splash_step_is_a_safe_noop_without_a_splash(self, monkeypatch):
+        # In unit tests and under the headless capture harness there is no splash; a milestone must
+        # never raise. Guards the `_SPLASH is None` short-circuit.
+        monkeypatch.setattr(ne, "_SPLASH", None)
+        ne._splash_step("napari.Viewer() object constructed")   # a real key, still a no-op
+        ne._splash_step("not even a milestone")
+        ne._close_splash()                                      # also a no-op when there is no splash
+
+
+# ---- _reveal_oriented: synchronous, ordered swap+orient (no un-rotated / blank flash) 2026-07-18 --
+
+def test_reveal_oriented_holds_then_shows_then_reapplies_in_order():
+    calls = []
+    hold = lambda: calls.append("hold")
+    show = lambda c: calls.append(("show", c))
+    reapply = lambda: calls.append("reapply")
+    ne._reveal_oriented("PANEL", show, hold=hold, reapply=reapply)
+    # hold BEFORE show BEFORE reapply, and reapply runs synchronously (not deferred).
+    assert calls == ["hold", ("show", "PANEL"), "reapply"]
+
+
+def test_reveal_oriented_never_holds_paint_without_a_releaser():
+    # If there is no reapply to release the paint-hold, it must NOT hold (else the BF stays blank).
+    calls = []
+    ne._reveal_oriented("PANEL", lambda c: calls.append("show"),
+                        hold=lambda: calls.append("hold"), reapply=None)
+    assert "hold" not in calls and calls == ["show"]
+
+
+def test_reveal_oriented_survives_a_reapply_error():
+    # A failing reapply must not propagate out of the switch (guarded), but show still happens.
+    shown = []
+    def _boom():
+        raise RuntimeError("orient blew up")
+    ne._reveal_oriented("PANEL", lambda c: shown.append(c), hold=lambda: None, reapply=_boom)
+    assert shown == ["PANEL"]
+
+
+def test_switch_handlers_apply_orientation_synchronously_not_deferred():
+    import os
+    src = open(os.path.join(os.path.dirname(ne.__file__), "napari_explorer.py"),
+               encoding="utf-8").read()
+    # The three mode switches route through the synchronous helper; the old per-switch
+    # singleShot(0, reapply) (which let the un-rotated / blank frame flash) is gone.
+    assert src.count("_reveal_oriented(central, _show_central_override") >= 3
+    assert "singleShot(0, _ro_ex)" not in src
+    assert "singleShot(0, _ro)" not in src

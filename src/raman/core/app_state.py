@@ -9,11 +9,31 @@ working during the migration.
 from __future__ import annotations
 
 from collections.abc import MutableMapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from raman.core import landmarks as _lmk
 from raman.core import layer_display as _ld
 from raman.core import scale_bar as _sb
+
+
+#: Top-level state keys whose WHOLE-VALUE replacement means the saved session changed — the set the
+#: unsaved-changes hook (AppState.__setitem__) fires on. Kept in sync with what _save_session persists;
+#: excludes derived caches / bookkeeping (which are re-written during navigation and would false-fire)
+#: and keys written only during the suppressed load/save windows. Nested in-place mutations of these
+#: (e.g. landmarks[i][...], fl['gates'][...]) bypass __setitem__ and are marked explicitly at their
+#: handlers. Widget-backed manifest fields (no state key) and Explore-side group edits mark dirty via
+#: their own signal / a bridge callback.
+SAVABLE_KEYS = frozenset({
+    "bf_img", "bf_path", "bf_orig_name", "fl", "landmarks", "avg_cell_diam_px", "mosaic_cells",
+    "labels", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status", "region_polys",
+    "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
+    "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
+    "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids",
+    "group_stats_result", "ask_results", "subtract_background", "view_flip_h", "view_flip_v",
+    "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
+    "round_backgrounds",
+})
 
 
 @dataclass
@@ -424,6 +444,14 @@ class AppState(MutableMapping):
     gating: GatingState = field(default_factory=GatingState)
     acquisition: AcquisitionState = field(default_factory=AcquisitionState)
     _extra: dict = field(default_factory=dict)
+    # Unsaved-changes tracking. ``_dirty_cb`` (set by the window) is invoked when a WHOLE-VALUE write
+    # lands on a key in :data:`SAVABLE_KEYS` — one choke point that catches such edits from ANY window
+    # sharing this state (Targeting, Explore, panels). Suppressed while ``_dirty_depth > 0`` (load /
+    # save bracket themselves with :meth:`suspend_dirty`). Nested in-place mutations
+    # (``landmarks.append``/``fl['gates'][…]=``) bypass ``__setitem__`` and are marked explicitly at
+    # their handlers; Explore-side edits that never touch state use a bridge callback.
+    _dirty_cb: object = None
+    _dirty_depth: int = 0
 
     # Top-level string key -> the sub-object attribute (same name) that owns it. Extend per concern
     # (DisplayState scalars are a follow-on). Today: AnalysisState + the image/segmentation concerns.
@@ -531,6 +559,24 @@ class AppState(MutableMapping):
             setattr(getattr(self, sub), key, value)
         else:
             self._extra[key] = value
+        # Mark the session unsaved when a persisted input changes. Guarded to a WHOLE-VALUE write of a
+        # savable key; navigation/refresh writes derived/transient keys (not in SAVABLE_KEYS), and
+        # load/save suppress themselves via _dirty_depth, so this does not false-fire.
+        if self._dirty_cb is not None and self._dirty_depth == 0 and key in SAVABLE_KEYS:
+            try:
+                self._dirty_cb(key)
+            except Exception:
+                pass
+
+    @contextmanager
+    def suspend_dirty(self):
+        """Suppress dirty-marking for the duration (re-entrant) — bracket the session load/restore and
+        the save-time fold so their bulk writes don't mark the just-loaded/just-saved session unsaved."""
+        self._dirty_depth += 1
+        try:
+            yield
+        finally:
+            self._dirty_depth = max(0, self._dirty_depth - 1)
 
     def __delitem__(self, key):
         if key in self._ROUTED:

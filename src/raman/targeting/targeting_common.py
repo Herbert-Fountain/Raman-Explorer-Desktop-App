@@ -40,17 +40,6 @@ _FL_COLORS = {"blue": (40, 90, 255), "green": (0, 220, 0),
 # by a NEWER app. The two are separate constants and must be bumped together; see the roadmap note.
 _SESSION_SCHEMA_VERSION = 3
 
-# Hard-coded BL/TL/TR/BR stage coordinates (µm) for the "Fill test defaults (temp)" dev checkbox, which
-# pre-populates the four landmark stage fields so the fit can be exercised without a real stage. Pure constant
-# (Phase-B lift out of open()); consumed only by _on_toggle_test_defaults.
-_STAGE_TEST_DEFAULTS = [
-    (-531.7, -1506.4),   # BL
-    (-531.6, 288.2),     # TL
-    (1263.0, 287.9),     # TR
-    (1263.0, -1506.4),   # BR
-]
-
-
 # --- Phase-B decomposition: pure leaf helpers lifted out of ``open()`` --------------------
 # These seven were proven self-contained by ``symtable`` (zero free variables — they read
 # nothing from ``open()``'s 7k-line scope, only their arguments + module globals), so they move

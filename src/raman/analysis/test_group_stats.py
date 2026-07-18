@@ -321,3 +321,117 @@ def test_paired_effect_size_is_purely_additive():
     assert np.array_equal(r.p_raw, r2.p_raw)
     assert r.fwer_threshold == r2.fwer_threshold
     assert np.array_equal(r.fdr_sig, r2.fdr_sig)
+
+
+# ---- equivalence test (TOST-via-CI), request 2026-07-18 ----------------------------------------
+
+def _equiv_data(n_per=400, n_wn=30, diff_idx=(10, 11, 12), diff=2.0, seed=5):
+    """Two groups from the SAME N(0,1) except a large planted difference at diff_idx (only group B)."""
+    rng = np.random.default_rng(seed)
+    X = rng.normal(0.0, 1.0, size=(2 * n_per, n_wn))
+    mask_b = np.array([False] * n_per + [True] * n_per)
+    X[n_per:, list(diff_idx)] += diff
+    return X, mask_b
+
+
+def test_equivalence_flags_quiet_bands_and_not_the_shifted_ones():
+    X, mask_b = _equiv_data()
+    r = gs.equivalence_test(X, mask_b, margin=0.4, margin_kind="delta",
+                            n_boot=2000, alpha=0.05, seed=0)
+    # the strongly-shifted bands (diff=2.0 >> margin) can never be called equivalent
+    for w in (10, 11, 12):
+        assert not r.equiv_sig[w], f"shifted band {w} must NOT be equivalent"
+    # nearly every quiet band IS equivalent (well powered: n=400/group, CI half-width << margin)
+    quiet = [w for w in range(30) if w not in (10, 11, 12)]
+    assert sum(int(r.equiv_sig[w]) for w in quiet) >= len(quiet) - 3
+    # equiv_sig is EXACTLY "CI inside the band"
+    inside = (r.ci_lo > -r.margin) & (r.ci_hi < r.margin)
+    assert np.array_equal(inside, r.equiv_sig)
+
+
+def test_equivalence_is_deterministic_given_seed():
+    X, mask_b = _equiv_data(n_per=100)
+    a = gs.equivalence_test(X, mask_b, 0.3, margin_kind="delta", n_boot=1000, alpha=0.05, seed=7)
+    b = gs.equivalence_test(X, mask_b, 0.3, margin_kind="delta", n_boot=1000, alpha=0.05, seed=7)
+    assert np.array_equal(a.equiv_sig, b.equiv_sig)
+    assert np.allclose(a.ci_lo, b.ci_lo) and np.allclose(a.ci_hi, b.ci_hi)
+
+
+def test_underpowered_study_cannot_declare_equivalence():
+    # TOST is not "failure to reject": a tiny sample gives a CI WIDER than the margin, so even a
+    # truly-null band is NOT declared equivalent (the whole point of an equivalence test).
+    X, mask_b = _equiv_data(n_per=8, diff_idx=())
+    r = gs.equivalence_test(X, mask_b, margin=0.2, margin_kind="cohens_d",
+                            n_boot=1000, alpha=0.05, seed=0)
+    assert int(r.equiv_sig.sum()) == 0
+
+
+def test_wider_margin_declares_a_superset_equivalent():
+    X, mask_b = _equiv_data(n_per=150)
+    tight = gs.equivalence_test(X, mask_b, 0.1, margin_kind="delta", n_boot=1500, alpha=0.05, seed=0)
+    wide = gs.equivalence_test(X, mask_b, 0.5, margin_kind="delta", n_boot=1500, alpha=0.05, seed=0)
+    # same CIs, strictly bigger band -> every tight-equivalent stays equivalent, and >= as many total
+    assert wide.equiv_sig.sum() >= tight.equiv_sig.sum()
+    assert np.all(wide.equiv_sig[tight.equiv_sig])
+
+
+def test_cohens_d_margin_is_undefined_and_not_equivalent_where_dispersion_is_zero():
+    rng = np.random.default_rng(9)
+    n_per, n_wn = 200, 10
+    X = rng.normal(0.0, 1.0, size=(2 * n_per, n_wn))
+    X[:, 0] = 3.0                                # identical constant both groups: delta=0 but SD=0
+    mask_b = np.array([False] * n_per + [True] * n_per)
+    r = gs.equivalence_test(X, mask_b, margin=0.5, margin_kind="cohens_d",
+                            n_boot=1500, alpha=0.05, seed=0)
+    assert np.isnan(r.margin[0])                 # standardized bound undefined with no dispersion
+    assert not r.equiv_sig[0]                    # never fabricated as equivalent despite delta==0
+
+
+def test_equivalence_rejects_bad_inputs():
+    X, mask_b = _equiv_data(n_per=20)
+    with pytest.raises(ValueError):
+        gs.equivalence_test(X, mask_b, 0.2, n_boot=0)                      # the bootstrap CI IS the test
+    with pytest.raises(ValueError):
+        gs.equivalence_test(X, mask_b, 0.2, margin_kind="bogus", n_boot=100)
+    with pytest.raises(ValueError):
+        gs.equivalence_test(X, np.zeros(40, dtype=bool), 0.2, n_boot=100)  # no B group
+
+
+# ---- paired equivalence test (nuclear vs cytoplasm), request 2026-07-18 -------------------------
+
+def test_paired_equivalence_flags_quiet_bands_and_not_the_shifted_ones():
+    rng = np.random.default_rng(5)
+    n_pairs, n_wn = 300, 30
+    deltas = rng.normal(0.0, 1.0, size=(n_pairs, n_wn))
+    deltas[:, 10:13] += 2.0                          # a real paired difference only here
+    r = gs.paired_equivalence_test(deltas, 0.4, margin_kind="delta",
+                                   n_boot=2000, alpha=0.05, seed=0)
+    for w in (10, 11, 12):
+        assert not r.equiv_sig[w], f"shifted band {w} must NOT be equivalent"
+    quiet = [w for w in range(30) if w not in (10, 11, 12)]
+    assert sum(int(r.equiv_sig[w]) for w in quiet) >= len(quiet) - 3
+    inside = (r.ci_lo > -r.margin) & (r.ci_hi < r.margin)
+    assert np.array_equal(inside, r.equiv_sig)
+    assert r.n_a == r.n_b == n_pairs                 # both carry the pair count
+
+
+def test_paired_equivalence_is_deterministic_and_guards_inputs():
+    rng = np.random.default_rng(6)
+    deltas = rng.normal(0.0, 1.0, size=(100, 12))
+    a = gs.paired_equivalence_test(deltas, 0.3, margin_kind="delta", n_boot=1000, alpha=0.05, seed=3)
+    b = gs.paired_equivalence_test(deltas, 0.3, margin_kind="delta", n_boot=1000, alpha=0.05, seed=3)
+    assert np.array_equal(a.equiv_sig, b.equiv_sig) and np.allclose(a.ci_lo, b.ci_lo)
+    with pytest.raises(ValueError):
+        gs.paired_equivalence_test(deltas, 0.2, n_boot=0)
+    with pytest.raises(ValueError):
+        gs.paired_equivalence_test(deltas, 0.2, margin_kind="bogus", n_boot=100)
+
+
+def test_paired_equivalence_cohens_d_margin_undefined_where_no_paired_dispersion():
+    rng = np.random.default_rng(9)
+    deltas = rng.normal(0.0, 1.0, size=(200, 8))
+    deltas[:, 0] = 0.0                               # every cell identical (0) -> SD=0, delta=0
+    r = gs.paired_equivalence_test(deltas, 0.5, margin_kind="cohens_d",
+                                   n_boot=1500, alpha=0.05, seed=0)
+    assert np.isnan(r.margin[0])                     # undefined standardized bound
+    assert not r.equiv_sig[0]                        # not fabricated as equivalent

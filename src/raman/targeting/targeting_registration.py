@@ -9,7 +9,6 @@ from raman.core import acquisition_session as _ras_r
 from raman.targeting.targeting_common import (
     _tgeo,
     _logger,
-    _STAGE_TEST_DEFAULTS,
     _lm_num,
 )
 
@@ -22,6 +21,13 @@ else:
 
 
 class RegistrationMixin(_Base):
+    # Landmark-table columns: (header label, fixed column width in px). Shared by the header row
+    # (built in targeting_window.open) and the per-row cells (_rebuild_landmark_table) so the centered
+    # headers line up over their inputs. Names are Title Case (house style); "Residual" replaces the
+    # old "resid" and is centered over its display.
+    _LM_COLUMNS = (("Name", 36), ("Pixel", 36), ("Stage X", 52),
+                   ("Stage Y", 52), ("Focus Z", 52), ("Residual", 50))
+
     def _next_landmark_to_place(self):
         """Index whose pixel the next image-click fills: the armed landmark
         (if still missing a pixel), else the first landmark without a pixel."""
@@ -155,11 +161,12 @@ class RegistrationMixin(_Base):
             # into RegistrationState (backlog A2) alongside um_per_px, which is already routed.
             self._state["_fit_worst_px"] = None       # error-circle radius: no fit -> no radius
             self._state["um_per_px"] = None           # routed AppState field (default None)
-            self._lbl_fit_accuracy.setText(
-                f"Fit accuracy: need ≥3 complete landmarks "
-                f"(have {len(comp)}) + a BF image.")
+            # No fit yet — leave the readout blank (the "need ≥3…" placeholder was removed). A
+            # fit-dependent action attempted now explains the ≥3-landmark requirement via a dialog.
+            self._lbl_fit_accuracy.setText("")
             self._lbl_fit_accuracy.setStyleSheet("color: gray;")
             self._lbl_fit_accuracy.setToolTip("")
+            self._lbl_fit_accuracy.setVisible(False)   # empty -> collapse the row (tight title↔button gap)
             try:                              # calibration cleared -> refresh preview
                 self._refresh_export_preview()
             except Exception:
@@ -175,6 +182,7 @@ class RegistrationMixin(_Base):
         except Exception as exc:
             self._lbl_fit_accuracy.setText(f"Fit accuracy: could not fit — {exc}")
             self._lbl_fit_accuracy.setStyleSheet("color: #b00;")
+            self._lbl_fit_accuracy.setVisible(True)
             return
         umpp = abs(cal.transform.a)
         # Compare this visit's fitted scale against the FIRST acquisition's and WARN on a material
@@ -230,6 +238,7 @@ class RegistrationMixin(_Base):
             + (f"; flip '{cal.flip_axis}'" if cal.flip_axis else ""))
         self._lbl_fit_accuracy.setStyleSheet(
             "color: #0a8a0a;" if ok else "color: #b00; font-weight: bold;")
+        self._lbl_fit_accuracy.setVisible(True)   # a fit exists -> show the RMS readout row
         try:
             _pc = "   ".join(f"{lms[gi]['label']}: {res[k]:.2f} µm"
                              for k, gi in enumerate(comp_idx) if k < len(res))
@@ -293,6 +302,7 @@ class RegistrationMixin(_Base):
         from qtpy.QtCore import Qt
         from qtpy.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
         from qtpy.QtGui import QDoubleValidator as _QDV_lm
+        _w_name, _w_pixel, _w_x, _w_y, _w_z, _w_res = (w for _, w in self._LM_COLUMNS)
         while self._lm_table_l.count():
             _w = self._lm_table_l.takeAt(0).widget()
             if _w is not None:
@@ -301,24 +311,27 @@ class RegistrationMixin(_Base):
         for i, lm in enumerate(self._state["landmarks"]):
             row = QWidget(); rl = QHBoxLayout(row)
             rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(4)
-            name_w = QLineEdit(str(lm.get("label", f"P{i + 1}")))
-            # 11px (matches the header) + 76px so "TOP-RIGHT"/"BOT-RIGHT"
-            # fit with margin and stay legible when the panel compresses.
-            name_w.setMaximumWidth(48)
+            # Landmarks are auto-labeled L1, L2, … by POSITION and are NOT user-nameable (they
+            # renumber on add/delete). Normalize the stored label here so the audit trail / exports
+            # match what the operator sees.
+            lm["label"] = f"L{i + 1}"
+            name_w = QLabel(lm["label"])
+            name_w.setFixedWidth(_w_name)
+            name_w.setAlignment(Qt.AlignmentFlag.AlignCenter)
             name_w.setStyleSheet("font-size: 11px;")
             place_w = QPushButton()
-            place_w.setMinimumWidth(34); place_w.setMaximumWidth(36)
+            place_w.setFixedWidth(_w_pixel)
             px = lm.get("pixel")
             # Compact: show a status glyph, not the (wide) pixel coord — the
             # exact pixel goes in the tooltip so the column stays narrow.
-            place_w.setText("✓" if px else "set")
+            place_w.setText("✓" if px else "Set")
             place_w.setToolTip(
                 f"pixel ({px[0]:.0f}, {px[1]:.0f}) — click to re-place" if px
                 else "Arm this landmark, then click the image to set its "
                      "pixel (freehand — click the exact feature).")
-            x_w = QLineEdit(); x_w.setMaximumWidth(60)
+            x_w = QLineEdit(); x_w.setFixedWidth(_w_x)
             x_w.setAlignment(Qt.AlignmentFlag.AlignRight)
-            y_w = QLineEdit(); y_w.setMaximumWidth(60)
+            y_w = QLineEdit(); y_w.setFixedWidth(_w_y)
             y_w.setAlignment(Qt.AlignmentFlag.AlignRight)
             # No QDoubleValidator on X/Y (same reason as the Z box below): it
             # would reject a whole paste that carries a stray character.
@@ -326,7 +339,7 @@ class RegistrationMixin(_Base):
             st = lm.get("stage")
             if st:
                 x_w.setText(f"{st[0]:g}"); y_w.setText(f"{st[1]:g}")
-            z_w = QLineEdit(); z_w.setMaximumWidth(60)
+            z_w = QLineEdit(); z_w.setFixedWidth(_w_z)
             # NB: intentionally NO QDoubleValidator here. A QDoubleValidator
             # marks the whole string Invalid and Qt then rejects the ENTIRE
             # paste whenever the clipboard carries a stray space/comma/newline
@@ -337,7 +350,8 @@ class RegistrationMixin(_Base):
             _zz = lm.get("z")
             if _zz is not None:
                 z_w.setText(f"{_zz:g}")
-            res_w = QLabel("—"); res_w.setMinimumWidth(38)
+            res_w = QLabel("—"); res_w.setFixedWidth(_w_res)
+            res_w.setAlignment(Qt.AlignmentFlag.AlignCenter)
             res_w.setStyleSheet("color: gray; font-size: 11px;")
             del_w = QPushButton("✕"); del_w.setMaximumWidth(24)
             del_w.setToolTip("Remove this landmark.")
@@ -348,18 +362,12 @@ class RegistrationMixin(_Base):
             self._lm_row_widgets.append({"place": place_w, "x": x_w, "y": y_w,
                                     "z": z_w, "res": res_w})
 
-            def _mk_name_upd(ii, w):
-                def _u():
-                    if 0 <= ii < len(self._state["landmarks"]):
-                        self._state["landmarks"][ii]["label"] = (
-                            w.text().strip() or f"P{ii + 1}")
-                return _u
-
             def _mk_stage_upd(ii, xw, yw):
                 def _u():
                     if 0 <= ii < len(self._state["landmarks"]):
                         _stg = self._lm_stage_from_fields(xw, yw)
                         self._state["landmarks"][ii]["stage"] = _stg
+                        self._mark_dirty()            # nested landmarks[i]['stage'] edit
                         if _stg is not None:      # tidy messy pasted text
                             for _w2, _v2 in ((xw, _stg[0]), (yw, _stg[1])):
                                 _n2 = f"{_v2:g}"
@@ -379,6 +387,7 @@ class RegistrationMixin(_Base):
                         return
                     _val = _lm_num(zw.text())
                     self._state["landmarks"][ii]["z"] = _val
+                    self._mark_dirty()                # nested landmarks[i]['z'] edit
                     if _val is not None:
                         _norm = f"{_val:g}"
                         if zw.text() != _norm:        # tidy the displayed text
@@ -386,7 +395,6 @@ class RegistrationMixin(_Base):
                             zw.setText(_norm)
                             zw.blockSignals(False)
                 return _u
-            name_w.editingFinished.connect(_mk_name_upd(i, name_w))
             place_w.clicked.connect((lambda ii: (lambda: self._arm_landmark(ii)))(i))
             x_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
             y_w.editingFinished.connect(_mk_stage_upd(i, x_w, y_w))
@@ -437,7 +445,11 @@ class RegistrationMixin(_Base):
         self._scalebar_roi.blockSignals(True)
         self._scalebar_roi.setSize([_Ldisp, 0.0])
         self._scalebar_roi.setPos([_dx, _dy])
-        self._scalebar_roi.setAngle(float(sb.get("angle", 0.0)))
+        # `sb["angle"]` is stored SCREEN-relative (0 = horizontal on screen); counter the
+        # camera-matching viewport rotation so it draws horizontal regardless of view_rot.
+        self._scalebar_roi.setAngle(
+            _sb.screen_to_roi_angle(sb.get("angle", 0.0),
+                                    self._state.get("view_rot", 0)))
         self._scalebar_roi.blockSignals(False)
         _sbpen = _pg_setup.mkPen((255, 255, 255),
                                  width=int(sb.get("thickness", 6)))
@@ -470,6 +482,7 @@ class RegistrationMixin(_Base):
             self._log("Click outside image bounds; ignored.")
             return
         self._state["landmarks"][slot]["pixel"] = [x_pix, y_pix]
+        self._mark_dirty()                            # nested landmarks[i]['pixel'] placement
         self._state["active_landmark"] = None
         if slot < len(self._lm_row_widgets):
             _pw = self._lm_row_widgets[slot]["place"]
@@ -494,8 +507,10 @@ class RegistrationMixin(_Base):
     def _toggle_err_circle(self, on):
         r = self._state.get("_fit_worst_px")
         if on and (not r or r <= 0):
-            self._log("Pick the 4 corners + stage coords first (no fit yet).",
-                 color="orange")
+            from raman.app import dialogs
+            dialogs.warn(self, "The stage calibration isn't ready yet. Place at least 3 landmarks "
+                         "and enter their WITec stage coordinates — the pixel ↔ stage fit needs "
+                         "≥ 3 points before the targeting-error circle can be sized.")
             self._btn_err_circle.blockSignals(True)
             self._btn_err_circle.setChecked(False)
             self._btn_err_circle.blockSignals(False)
@@ -507,14 +522,16 @@ class RegistrationMixin(_Base):
             self._err_circle.setSize([2 * r, 2 * r], update=False)
             self._err_circle.setPos([cx - r, cy - r])
         self._err_circle.setVisible(bool(on))
-        self._btn_err_circle.setText("Hide error circle" if on
-                               else "Show error circle")
+        self._btn_err_circle.setText("Hide Error Circle" if on
+                               else "Show Error Circle")
 
     def _toggle_laser_circle(self, on):
         r = self._laser_spot_radius_px()
         if on and (not r or r <= 0):
-            self._log("Pick 4 corners + stage coords first (need µm/px to size "
-                 "the laser spot).", color="orange")
+            from raman.app import dialogs
+            dialogs.warn(self, "The stage calibration isn't ready yet. Place at least 3 landmarks "
+                         "with their WITec stage coordinates first — the laser-spot size needs the "
+                         "µm/px scale from the ≥ 3-point fit.")
             self._btn_laser_spot.blockSignals(True)
             self._btn_laser_spot.setChecked(False)
             self._btn_laser_spot.blockSignals(False)
@@ -526,39 +543,36 @@ class RegistrationMixin(_Base):
             self._laser_circle.setSize([2 * r, 2 * r], update=False)
             self._laser_circle.setPos([cx - r, cy - r])
         self._laser_circle.setVisible(bool(on))
-        self._btn_laser_spot.setText("Hide laser spot" if on else "Show laser spot")
+        self._btn_laser_spot.setText("Hide Laser Spot" if on else "Show Laser Spot")
 
-    def _on_toggle_test_defaults(self, _checked):
-        lms = self._state["landmarks"]
-        if self._chk_test_defaults.isChecked():
-            for i, (xd, yd) in enumerate(_STAGE_TEST_DEFAULTS):
-                if i < len(lms):
-                    lms[i]["stage"] = [float(xd), float(yd)]
-        else:
-            for i in range(min(len(_STAGE_TEST_DEFAULTS), len(lms))):
-                lms[i]["stage"] = None
-        self._rebuild_landmark_table()
-        self._refresh_fit_accuracy()
 
     def _add_landmark(self):
         n = len(self._state["landmarks"])
+        # Auto-labeled L{n+1}; _rebuild_landmark_table re-derives it by position anyway.
         self._state["landmarks"].append(
-            {"label": f"P{n + 1}", "pixel": None, "stage": None, "z": None})
+            {"label": f"L{n + 1}", "pixel": None, "stage": None, "z": None})
         self._rebuild_landmark_table()
         self._arm_landmark(len(self._state["landmarks"]) - 1)
+        self._mark_dirty()
 
-    def _quick_add_corners(self):
-        from raman.core import landmarks as _lmk
-        self._state["landmarks"] = _lmk.default_corner_landmarks()
-        self._state["active_landmark"] = None
-        self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
-        if self._state.get("bf_img") is not None:
-            self._arm_landmark(0)
+    def _confirm_clear_all_landmarks(self):
+        """The 'Clear All' BUTTON handler: warn + require confirmation before wiping the landmark
+        set (a fit's worth of placed pixels + entered stage coordinates). The programmatic
+        :meth:`_clear_all_landmarks` (used by Append Acquisition) stays confirm-free by design."""
+        _n = len(self._state.get("landmarks") or [])
+        if _n:
+            from raman.app import dialogs
+            if not dialogs.confirm(
+                self, f"Clear all {_n} landmark(s)? Their placed pixels and entered stage "
+                f"coordinates will be discarded. This cannot be undone."):
+                return
+        self._clear_all_landmarks()
 
     def _clear_all_landmarks(self):
         self._state["landmarks"] = []
         self._state["active_landmark"] = None
         self._rebuild_landmark_table(); self._redraw_corners(); self._refresh_fit_accuracy()
+        self._mark_dirty()
 
     def _on_sb_len(self, v):
         self._state["scale_bar"]["length_um"] = float(v)

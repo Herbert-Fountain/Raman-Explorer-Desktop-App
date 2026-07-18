@@ -43,6 +43,7 @@ if TYPE_CHECKING:  # all annotations are PEP 563 strings, so none of this runs a
         QSpinBox,
         QTableWidget,
         QVBoxLayout,
+        QWidget,
     )
 
     from raman.app.bridges import ExploreDataSource
@@ -122,7 +123,6 @@ class _TargetingSurface(Protocol):
     _chk_scalebar: "QCheckBox"
     _chk_nuc_edit: "QCheckBox"
     _chk_preview_pts: "QCheckBox"
-    _chk_test_defaults: "QCheckBox"
     _chk_show_bands: "QCheckBox"
     _chk_flatfield: "QCheckBox"
 
@@ -206,6 +206,9 @@ class _TargetingSurface(Protocol):
     # ── cross-mixin methods (defined on sibling mixins / window core) ───────────
     # Permissive signatures: goal is only to resolve the cross-mixin CALLS.
     def _log(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _mark_dirty(self, *args: Any, **kwargs: Any) -> Any: ...    # SessionMixin; unsaved-changes flag
+    def _mark_clean(self, *args: Any, **kwargs: Any) -> Any: ...    # SessionMixin; called on save/load
+    def _update_window_title(self, *args: Any, **kwargs: Any) -> Any: ...   # SessionMixin
     def _show_loading(self, *args: Any, **kwargs: Any) -> Any: ...
     def _hide_loading(self, *args: Any, **kwargs: Any) -> Any: ...
     def _corner_count(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -219,10 +222,15 @@ class _TargetingSurface(Protocol):
     def _reconcile_interrupted_round(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; called by Session on load
     def _on_append_acquisition(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the Append Acquisition button
     def _record_outgoing_calibration(self, *args: Any, **kwargs: Any) -> Any: ...  # AcquisitionMixin; audit before clear
-    def _on_round_view_changed(self, *args: Any, **kwargs: Any) -> Any: ...       # AcquisitionMixin; the round selector
-    def _refresh_round_view_combo(self, *args: Any, **kwargs: Any) -> Any: ...    # AcquisitionMixin
+    def _on_round_include_toggled(self, *args: Any, **kwargs: Any) -> Any: ...    # AcquisitionMixin; a round's "Show" checkbox
+    def _refresh_rounds_table(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the per-round include table
+    def _round_ids_included(self, *args: Any, **kwargs: Any) -> Any: ...          # AcquisitionMixin (staticmethod)
     def _locked_scale_note(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin
-    _round_view_combo: "QComboBox"
+    _RT_COLUMNS: tuple                  # rounds-table column spec (name, width), set in the panel build
+    _rounds_hdr: "QWidget"             # rounds-table header row
+    _rounds_table: "QWidget"          # rounds-table body container
+    _rounds_table_l: "QVBoxLayout"    # its row layout, rebuilt by _refresh_rounds_table
+    _round_checks: dict               # session_id -> its "Show" QCheckBox
     def _clear_all_landmarks(self, *args: Any, **kwargs: Any) -> Any: ...         # RegistrationMixin; called by Append Acquisition
     def _interleave_warning(self, *args: Any, **kwargs: Any) -> Any: ...           # AcquisitionMixin (P2-2)
     def _show_coverage_image(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -257,6 +265,7 @@ class _TargetingSurface(Protocol):
     def _refresh_fl_status(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_view_flip(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_view_rot(self, *args: Any, **kwargs: Any) -> Any: ...
+    def _apply_view_orient(self, *args: Any, **kwargs: Any) -> Any: ...
     def _on_bc_target_changed(self, *args: Any, **kwargs: Any) -> Any: ...
     def _apply_bc(self, *args: Any, **kwargs: Any) -> Any: ...
     def _on_toggle_layers(self, *args: Any, **kwargs: Any) -> Any: ...

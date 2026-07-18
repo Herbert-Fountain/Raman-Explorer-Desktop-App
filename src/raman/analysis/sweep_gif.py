@@ -44,7 +44,8 @@ def _draw_scale(fig, cax, colorbar):
 def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
                   perplexities=None, show_label: bool = False, colorbar=None,
                   show_axes: bool = False, show_grid: bool = False, highlight=None,
-                  title=None, caption=None, point_size: float = 18.0, size_in: float = 5.0) -> list:
+                  title=None, caption=None, point_size: float = 18.0, size_in: float = 5.0,
+                  font_family=None) -> list:
     """Render each frame to an RGBA uint8 array. FIXED axes across all frames, sized to the whole
     sweep so every frame fits (matches the live view, which is pinned to the same extent while
     animating); `colors` is a fixed (N,4) RGBA. `show_label` burns 'Perplexity = P' top-left; `colorbar` (a dict from the
@@ -113,14 +114,22 @@ def render_frames(frames: np.ndarray, colors: np.ndarray, *, dpi: int = 200,
         if cax is not None:
             _draw_scale(fig, cax, colorbar)          # threshold legend (top/bottom-% swatches)
         elif colorbar and colorbar.get("kind") == "continuous":
-            # embed the live panel's colorbar (horizontal top label, end-labelled bar, centered) so
-            # the exported GIF matches the live view exactly. Rendered at the region's exact inch-size
-            # and dpi -> placed 1:1 (crisp).
-            region = _inset([0.68, 0.03, 0.31, 0.94])
-            cbar = render_colorbar_image(colorbar, dpi=int(dpi),
-                                         width_in=region[2] * size_in * w_factor,
-                                         height_in=region[3] * size_in)
+            # Embed the SAME colorbar the live panel draws — at the SAME geometry + Qt font — so the
+            # GIF's horizontal top label + numeric ticks land exactly where the live view's do. Render at
+            # render_colorbar_image's live DEFAULTS (2.35 x 3.5 in), NOT a region-derived size: the old
+            # region-derived inches (~2.20 x 3.75) changed the aspect ratio, and because the label/ticks
+            # are fixed POINT sizes laid out in figure FRACTIONS, that moved the text relative to the bar.
+            # Then place it in a region with that SAME aspect so aspect='auto' fills it with a pure
+            # uniform scale (no stretch) — which preserves the label/tick layout.
+            _cbw_in, _cbh_in = 2.35, 3.5              # == render_colorbar_image() defaults == the live bar
+            cbar = render_colorbar_image(colorbar, dpi=int(dpi), font_family=font_family)
             if cbar is not None:
+                _fw_in, _fh_in = size_in * w_factor, size_in
+                _rw = 0.315                           # right-column width fraction (clear of the plot)
+                _rh = min(1.0 - top_pad - bot_pad,
+                          (_rw * _fw_in) * (_cbh_in / _cbw_in) / _fh_in)   # match the bar's aspect
+                _ry = 0.5 - _rh / 2.0                 # vertically centered, like the live bar
+                region = [1.0 - _rw - 0.005, _ry, _rw, _rh]
                 iax = fig.add_axes(region); iax.imshow(cbar, aspect="auto"); iax.axis("off")
         if title:
             fig.text(0.5, 0.985, str(title), ha="center", va="top", fontsize=13)

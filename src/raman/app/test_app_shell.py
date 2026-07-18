@@ -1,4 +1,4 @@
-"""Offscreen tests for the AppShell mode layer (roadmap E14): ModeStyler, toggle_hidden_menus, ModeRouter.
+"""Offscreen tests for the AppShell mode layer (roadmap E14): ModeStyler, ModeRouter.
 
 All pure/near-pure — QAction relabels + a dispatch registry — so they run headless with no napari
 (conftest sets QT_QPA_PLATFORM=offscreen).
@@ -7,7 +7,7 @@ import pytest
 
 from qtpy.QtWidgets import QApplication, QAction
 
-from raman.app.app_shell import ModeStyler, toggle_hidden_menus, ModeRouter
+from raman.app.app_shell import ModeStyler, ModeRouter
 
 
 @pytest.fixture(scope="module")
@@ -47,24 +47,6 @@ def test_styler_unmatched_clears_all_bullets(_app):
     styler.set_active(None)                                # or any unknown mode
     for m in _MODES:
         assert acts[m].text() == f"&{m}"
-
-
-# ---- toggle_hidden_menus -------------------------------------------------------------------------
-def test_toggle_hidden_menus_hides_then_shows(_app):
-    hidden = [QAction("View", None), QAction("&Setup", None)]
-    for a in hidden:
-        a.setVisible(True)
-    unhide = QAction("Show Hidden Menus", None)
-
-    now = toggle_hidden_menus(hidden, unhide)              # visible -> hide
-    assert now is False
-    assert all(not a.isVisible() for a in hidden)
-    assert unhide.text() == "Show Hidden Menus"
-
-    now = toggle_hidden_menus(hidden, unhide)              # hidden -> show
-    assert now is True
-    assert all(a.isVisible() for a in hidden)
-    assert unhide.text() == "Hide Extra Menus"
 
 
 # ---- ModeRouter ----------------------------------------------------------------------------------

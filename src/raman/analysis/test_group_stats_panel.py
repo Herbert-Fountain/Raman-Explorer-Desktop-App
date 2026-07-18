@@ -95,8 +95,8 @@ def test_group_stats_run_numbers_are_scheduling_invariant(_app):
     nperm = w.findChildren(QSpinBox)[0]
     nperm.setValue(300)                       # small but real; matches the direct call below
     alpha = float(w.findChildren(QDoubleSpinBox)[0].value())
-    _find_button(w, "Run permutation test").click()
-    save_btn = _find_button(w, "Save result → session")
+    _find_button(w, "Run Permutation Test").click()
+    save_btn = _find_button(w, "Save Result → Session")
     assert save_btn.isEnabled(), "Run must complete (sync mode) and enable Save"
     save_btn.click()
     _assert_saved_matches_direct(bridge, spec, ids, 300, alpha)
@@ -111,8 +111,8 @@ def test_group_stats_run_off_thread_completes_and_matches(_app):
         nperm = w.findChildren(QSpinBox)[0]
         nperm.setValue(300)
         alpha = float(w.findChildren(QDoubleSpinBox)[0].value())
-        run_btn = _find_button(w, "Run permutation test")
-        save_btn = _find_button(w, "Save result → session")
+        run_btn = _find_button(w, "Run Permutation Test")
+        save_btn = _find_button(w, "Save Result → Session")
         run_btn.click()
         # No deadlock: the queued on_done fires on the main thread while we pump events.
         assert _wait_for(lambda: save_btn.isEnabled()), \

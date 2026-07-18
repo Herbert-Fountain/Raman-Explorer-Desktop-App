@@ -50,6 +50,25 @@ class PermResult:
     n_boot: int = 0                          # bootstrap resamples used for the CI (0 = CI not computed)
 
 
+@dataclass
+class EquivResult:
+    """Per-wavenumber EQUIVALENCE (TOST-via-CI) result — the inverse question to PermResult.
+
+    ``equiv_sig`` is True where the two groups are declared EQUIVALENT (the difference is small
+    enough), the opposite polarity to PermResult.fwer_sig/etc. (which flag a DIFFERENCE)."""
+    delta: np.ndarray            # (n_wn,) observed mean_B - mean_A
+    ci_lo: np.ndarray            # (n_wn,) lower bound of the (1-2*alpha) bootstrap CI on delta
+    ci_hi: np.ndarray            # (n_wn,) upper bound
+    margin: np.ndarray           # (n_wn,) equivalence half-width; the band is (-margin, +margin)
+    equiv_sig: np.ndarray        # (n_wn,) bool — CI ⊂ (-margin,+margin): equivalence ESTABLISHED
+    n_a: int
+    n_b: int
+    n_boot: int
+    alpha: float
+    margin_kind: str             # "cohens_d" (standardized, per-wn) | "delta" (absolute)
+    margin_value: float          # the scalar the operator set (Cohen's d, or absolute delta units)
+
+
 def _finalize(obs, count_ge, null_max, null_exceed, thr, n_perm, alpha,
               n_a, n_b, *, effect_size=None, effect_kind="",
               ci_lo=None, ci_hi=None, n_boot=0) -> PermResult:
@@ -200,6 +219,135 @@ def permutation_test(spectra, mask_b, n_perm: int = 10000, alpha: float = 0.05,
                      n_perm, alpha, n_a, n_b,
                      effect_size=effect_size, effect_kind="cohens_d",
                      ci_lo=ci_lo, ci_hi=ci_hi, n_boot=(n_boot or 0))
+
+
+def equivalence_test(spectra, mask_b, margin, *, margin_kind: str = "cohens_d",
+                     n_boot: int = 2000, alpha: float = 0.05,
+                     seed: int = 0) -> EquivResult:
+    """Per-wavenumber EQUIVALENCE test (two one-sided tests, via the CI duality).
+
+    The INVERSE of ``permutation_test``: rather than asking "is there a difference?", it asks
+    "is the difference small enough to call the two groups the SAME at each wavenumber?". A
+    wavenumber is declared equivalent when the two-sided ``(1 - 2*alpha)`` percentile-bootstrap
+    CI on ``delta = mean_B - mean_A`` lies ENTIRELY inside the equivalence band
+    ``(-margin, +margin)`` — the standard TOST/CI duality (rejecting non-equivalence at level
+    ``alpha`` ⇔ the ``(1-2*alpha)`` CI ⊂ the band).
+
+    ``margin`` is the smallest effect still considered a real difference. With
+    ``margin_kind="cohens_d"`` (default) it is a STANDARDIZED bound: the per-wavenumber
+    half-width is ``margin * pooled_within-group SD`` (the same pooled SD as the Cohen's d in
+    ``permutation_test``), so each band is judged relative to its OWN dispersion and no absolute
+    scale is invented on L2-normalized spectra (Lakens 2017 equivalence bounds; 0.2 = "small").
+    Where a band has zero within-group dispersion the standardized bound is undefined (NaN) and
+    that wavenumber is reported NOT equivalent rather than fabricating a bound. With
+    ``margin_kind="delta"`` the bound is the absolute value ``margin`` at every wavenumber.
+
+    MULTIPLICITY: this is a PER-WAVENUMBER test — the CIs are NOT corrected for simultaneously
+    testing the whole spectrum, so ``equiv_sig`` means "equivalent at THIS wavenumber", not
+    "simultaneously equivalent across the band". Callers must label it as uncorrected.
+
+    ``spectra`` is ``(n_cells, n_wn)`` preprocessed per-cell spectra; ``mask_b`` is
+    ``(n_cells,)`` bool, True for group B. Deterministic given ``seed``. The bootstrap uses its
+    OWN generator so it never consumes from a permutation rng."""
+    spectra = np.asarray(spectra, dtype=float)
+    mask_b = np.asarray(mask_b, dtype=bool).reshape(-1)
+    if spectra.ndim != 2 or spectra.shape[0] != mask_b.shape[0]:
+        raise ValueError("spectra must be (n_cells, n_wn) aligned with mask_b")
+    if not (n_boot and int(n_boot) > 0):
+        raise ValueError("equivalence_test needs n_boot > 0 (the bootstrap CI IS the test)")
+    if margin_kind not in ("cohens_d", "delta"):
+        raise ValueError("margin_kind must be 'cohens_d' or 'delta'")
+    # Same finite-row filter as permutation_test: one non-finite cell would poison the group
+    # means (and the bootstrap resamples) at that wavenumber.
+    finite = np.isfinite(spectra).all(axis=1)
+    if not finite.all():
+        spectra = spectra[finite]
+        mask_b = mask_b[finite]
+    n_b = int(mask_b.sum())
+    n_a = int((~mask_b).sum())
+    if n_a < 1 or n_b < 1:
+        raise ValueError("each group needs at least one cell")
+    n_wn = spectra.shape[1]
+
+    obs = spectra[mask_b].mean(0) - spectra[~mask_b].mean(0)
+
+    # Per-wavenumber equivalence half-width.
+    if margin_kind == "cohens_d":
+        var_a = spectra[~mask_b].var(0, ddof=1) if n_a > 1 else np.zeros(n_wn)
+        var_b = spectra[mask_b].var(0, ddof=1) if n_b > 1 else np.zeros(n_wn)
+        _dof = n_a + n_b - 2
+        pooled_sd = (np.sqrt(((n_a - 1) * var_a + (n_b - 1) * var_b) / _dof)
+                     if _dof > 0 else np.zeros(n_wn))
+        marg = float(margin) * pooled_sd
+        marg[~(pooled_sd > 0)] = np.nan     # undefined where there's no dispersion to standardize by
+    else:  # "delta"
+        marg = np.full(n_wn, float(margin), dtype=float)
+
+    # (1 - 2*alpha) two-sided percentile-bootstrap CI on delta (the TOST/CI duality level).
+    level = max(0.0, min(1.0, 1.0 - 2.0 * float(alpha)))
+    ci_lo, ci_hi = _bootstrap_delta_ci(spectra, mask_b, int(n_boot),
+                                       np.random.default_rng(seed), level=level)
+    # Equivalence established where the whole CI sits inside the band. A NaN margin makes both
+    # comparisons False, so a no-dispersion band is never fabricated as "equivalent".
+    equiv_sig = (ci_lo > -marg) & (ci_hi < marg)
+
+    return EquivResult(
+        delta=obs, ci_lo=np.asarray(ci_lo, dtype=float),
+        ci_hi=np.asarray(ci_hi, dtype=float), margin=np.asarray(marg, dtype=float),
+        equiv_sig=np.asarray(equiv_sig, dtype=bool),
+        n_a=n_a, n_b=n_b, n_boot=int(n_boot), alpha=float(alpha),
+        margin_kind=str(margin_kind), margin_value=float(margin))
+
+
+def paired_equivalence_test(deltas, margin, *, margin_kind: str = "cohens_d",
+                            n_boot: int = 2000, alpha: float = 0.05,
+                            seed: int = 0) -> EquivResult:
+    """Per-wavenumber PAIRED equivalence test (TOST via the CI duality) — the equivalence counterpart
+    of ``paired_permutation_test``, for WITHIN-CELL paired differences (e.g. nuclear − cytoplasm per
+    cell). A wavenumber is declared equivalent when the two-sided ``(1 - 2*alpha)`` paired
+    percentile-bootstrap CI on ``mean(deltas)`` lies entirely inside ``(-margin, +margin)``.
+
+    ``deltas`` is ``(n_pairs, n_wn)`` (one row per cell = nuclear-mean − cytoplasm-mean). With
+    ``margin_kind="cohens_d"`` (default) the per-wavenumber bound is ``margin * SD(deltas)`` — the
+    PAIRED standardizer (SD of the per-cell differences), matching the paired Cohen's d = mean/SD; a
+    band with zero paired dispersion gets a NaN bound and is reported NOT equivalent. With
+    ``margin_kind="delta"`` the bound is the absolute value ``margin``. Deterministic given ``seed``.
+
+    MULTIPLICITY: per-wavenumber, NOT corrected across the spectrum (callers must say so)."""
+    deltas = np.asarray(deltas, dtype=float)
+    if deltas.ndim != 2:
+        raise ValueError("deltas must be (n_pairs, n_wn)")
+    if not (n_boot and int(n_boot) > 0):
+        raise ValueError("paired_equivalence_test needs n_boot > 0 (the bootstrap CI IS the test)")
+    if margin_kind not in ("cohens_d", "delta"):
+        raise ValueError("margin_kind must be 'cohens_d' or 'delta'")
+    # Drop any cell with a non-finite difference (mirrors paired_permutation_test).
+    finite = np.isfinite(deltas).all(axis=1)
+    if not finite.all():
+        deltas = deltas[finite]
+    n_pairs, n_wn = deltas.shape
+    if n_pairs < 1:
+        raise ValueError("need at least one paired observation")
+
+    obs = deltas.mean(0)
+    if margin_kind == "cohens_d":
+        sd = deltas.std(0, ddof=1) if n_pairs > 1 else np.zeros(n_wn)
+        marg = float(margin) * sd
+        marg[~(sd > 0)] = np.nan
+    else:  # "delta"
+        marg = np.full(n_wn, float(margin), dtype=float)
+
+    level = max(0.0, min(1.0, 1.0 - 2.0 * float(alpha)))
+    ci_lo, ci_hi = _bootstrap_paired_ci(deltas, int(n_boot),
+                                        np.random.default_rng(seed), level=level)
+    equiv_sig = (ci_lo > -marg) & (ci_hi < marg)
+
+    return EquivResult(
+        delta=obs, ci_lo=np.asarray(ci_lo, dtype=float),
+        ci_hi=np.asarray(ci_hi, dtype=float), margin=np.asarray(marg, dtype=float),
+        equiv_sig=np.asarray(equiv_sig, dtype=bool),
+        n_a=n_pairs, n_b=n_pairs, n_boot=int(n_boot), alpha=float(alpha),
+        margin_kind=str(margin_kind), margin_value=float(margin))
 
 
 def sensitivity(raw_spectra, wn, mask_b, variants, n_perm: int = 10000,

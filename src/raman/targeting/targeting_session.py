@@ -33,8 +33,50 @@ class SessionMixin(_Base):
         from raman.session import session_io as _sio
         return _sio.write_session_zip(data)
 
-    def _save_session(self):
-        from qtpy.QtWidgets import QFileDialog
+    # ---- unsaved-changes tracking + window title -------------------------------------------------
+    # A lightweight "dirty" flag drives the title bar's saved/unsaved indicator. It is set by the
+    # coarse user-edit handlers (via _mark_dirty) and cleared on a successful save or a fresh load
+    # (via _mark_clean). Deliberately NOT hooked to AppState.__setitem__: that fires on internal
+    # bookkeeping (rebuilds, refreshes, navigation) too and would flicker "unsaved" when nothing the
+    # operator did actually changed the saved data.
+    def _mark_dirty(self):
+        """Record that the session has unsaved changes and refresh the title bar."""
+        if not self._state.get("_dirty"):
+            self._state["_dirty"] = True
+            self._update_window_title()
+
+    def _mark_clean(self):
+        """Clear the unsaved-changes flag (successful save / fresh load) and refresh the title."""
+        if self._state.get("_dirty") or self._state.get("_title_shown") is None:
+            self._state["_dirty"] = False
+            self._update_window_title()
+
+    def _update_window_title(self):
+        """Set the napari window title to
+        ``Raman Cell Explorer — <session file> — <Saved | Unsaved changes>``. A never-saved,
+        never-edited launch shows the plain app name; unsaved new work before its first save shows
+        "Untitled session"."""
+        import os as _os
+        _v = getattr(self, "_viewer", None)
+        if _v is None:
+            return
+        _p = self._state.get("session_path")
+        _dirty = bool(self._state.get("_dirty"))
+        if _p:
+            _title = (f"Raman Cell Explorer — {_os.path.basename(_p)} — "
+                      f"{'Unsaved changes' if _dirty else 'Saved'}")
+        elif _dirty:
+            _title = "Raman Cell Explorer — Untitled session — Unsaved changes"
+        else:
+            _title = "Raman Cell Explorer"
+        self._state["_title_shown"] = _title
+        try:
+            _v.title = _title
+        except Exception:
+            _logger.debug("updating the window title failed", exc_info=True)
+
+    def _save_session(self, save_as=False):
+        from raman.app import dialogs
         import json as _json, os as _os, io as _io, datetime as _dt
 
         if self._state["bf_img"] is None or not self._state.get("bf_path"):
@@ -51,19 +93,24 @@ class SessionMixin(_Base):
                  color="orange")
             return
 
-        # Default the save dialog into the dedicated sessions folder, with a
-        # suggested filename based on the BF image.
-        _stem = _os.path.splitext(
-            self._state.get("bf_orig_name") or _os.path.basename(bf_path))[0]
-        _default = _os.path.join(self._sessions_dir(), f"{_stem or 'session'}.zip")
-        path, _ = QFileDialog.getSaveFileName(
-            self._central, "Save session", _default,
-            "Session bundle (*.zip)"
-        )
-        if not path:
-            return
-        if not path.lower().endswith(".zip"):
-            path += ".zip"
+        # Re-save to the file this session already has, without re-prompting — the operator names it
+        # once. Prompt only for the FIRST save (no name yet) or an explicit Save As. ``session_path`` is
+        # set on load (_read_session) and, now, after a successful save (_on_done), so it persists across
+        # re-saves within a run.
+        _existing = self._state.get("session_path")
+        if save_as or not _existing:
+            _stem = _os.path.splitext(
+                self._state.get("bf_orig_name") or _os.path.basename(bf_path))[0]
+            _default = (_existing
+                        or _os.path.join(self._sessions_dir(), f"{_stem or 'session'}.zip"))
+            path = dialogs.get_save_file(
+                self, "Save session", start_dir=_default, filt="Session bundle (*.zip)")
+            if not path:
+                return
+            if not path.lower().endswith(".zip"):
+                path += ".zip"
+        else:
+            path = _existing
 
         # ---- Gather everything on the MAIN thread (widgets + state) -------
         # The big original-file reads + zip compression run on a worker, so
@@ -118,7 +165,7 @@ class SessionMixin(_Base):
         display_manifest = {
             "bf_visible": bool(self._tgl_bf.isChecked()),
             "fl_visible": bool(self._tgl_fl.isChecked()),
-            "fl_color": self._fl_color_combo.currentText(),
+            "fl_color": self._fl_color_combo.currentData(),
             "fl_opacity": int(self._sld_fl_opacity.value()),
             "bc": {"bf": list(self._bc_vals["bf"]), "fl": list(self._bc_vals["fl"])},
             "flatfield": bool(self._chk_flatfield.isChecked()),
@@ -334,6 +381,10 @@ class SessionMixin(_Base):
                     _gstore.retarget(path)
                 except Exception:
                     _logger.debug("tsne_gif_store retarget after save failed", exc_info=True)
+            # Remember the file we just wrote as THIS session's name, so a later Save re-saves to it
+            # without re-prompting, and drive the title bar's name + saved indicator off it.
+            self._state["session_path"] = path
+            self._mark_clean()
             _scan_note = " (incl. Raman scan)" if data["scan_path"] else ""
             self._log(f"✓ Saved session{_scan_note} → {_os.path.basename(path)}")
 
@@ -375,7 +426,7 @@ class SessionMixin(_Base):
             _bcv = disp.get("bc") or {}
             self._bc_vals["bf"] = list(_bcv.get("bf", [0, 0]))
             self._bc_vals["fl"] = list(_bcv.get("fl", [0, 0]))
-            _cix = self._fl_color_combo.findText(disp.get("fl_color", "blue"))
+            _cix = self._fl_color_combo.findData(disp.get("fl_color", "blue"))
             if _cix >= 0:
                 self._fl_color_combo.setCurrentIndex(_cix)
             self._sld_fl_opacity.setValue(int(disp.get("fl_opacity", 70)))
@@ -405,6 +456,14 @@ class SessionMixin(_Base):
             self._apply_view_flip()
             self._state["view_rot"] = _disp_state.view_rot
             self._apply_view_rot()
+            # The scale bar was already drawn by _restore_gates_and_overlays (which runs
+            # BEFORE this, so it saw view_rot=0). Re-counter now that view_rot is known so
+            # the bar renders horizontal on screen rather than tilted by the viewport spin.
+            try:
+                self._refresh_scale_bar()
+            except Exception:
+                _logger.debug("scale bar re-counter after display restore failed",
+                              exc_info=True)
             self._on_bc_target_changed()
             self._apply_bc()
             self._on_toggle_layers()
@@ -902,15 +961,17 @@ class SessionMixin(_Base):
             except Exception as _fe:
                 _logger.warning(f"[session] FL image apply skipped: {_fe}")
 
-    def _read_session(self, path):
+    def _read_session(self, path, progress_cb=None):
         """Thin delegator to session_io.read_session (roadmap E6). Also remembers the session's path:
         the interrupted-round record (P2-1) lives beside the session file, so Commit/Discard/reopen
-        need to know where 'beside' is."""
+        need to know where 'beside' is. ``progress_cb`` (optional, worker-thread) reports read
+        fraction 0..1 for the load-progress dialog; None (headless / scripting) is a silent no-op."""
         from raman.session import session_io as _sio
         self._state["session_path"] = path
         return _sio.read_session(
             path, read_bf_arrays=self._read_bf_arrays, read_fl_arrays=self._read_fl_arrays,
-            exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path)
+            exclusions_log_path=_exclusions_log_path, results_embcache_path=self._results_embcache_path,
+            progress_cb=progress_cb)
 
     def _restore_scan(self, bundle, manifest, names, path):
         # 7. Raman scan (re-applies the coverage overlay).
@@ -1003,15 +1064,18 @@ class SessionMixin(_Base):
         # is what keeps a failed load from deleting the still-displayed session's files.
         _sio.commit_session_scratch()
 
+        # A just-loaded session matches its file on disk → clean. This also stamps the title bar with
+        # the loaded file's name + "Saved" (session_path was set in _read_session).
+        self._mark_clean()
+
     def _load_session(self):
         """Interactive session open: read + decode on a worker thread behind
         the busy dialog, then apply on the main thread when ready."""
-        from qtpy.QtWidgets import QFileDialog
+        from raman.app import dialogs
         import os as _os
-        path, _ = QFileDialog.getOpenFileName(
-            self._central, "Open session", self._sessions_dir(),
-            "Session bundle (*.zip);;All files (*)"
-        )
+        path = dialogs.get_open_file(
+            self, "Open session", start_dir=self._sessions_dir(),
+            filt="Session bundle (*.zip)")
         if not path:
             return
         if self._state.get("_restoring"):
@@ -1021,20 +1085,52 @@ class SessionMixin(_Base):
         self._show_loading(f"Opening {_os.path.basename(path)} …")
         def _on_done(res):
             self._state["_restoring"] = False
-            self._hide_loading()
             if isinstance(res, Exception):
+                self._hide_loading()
                 self._log(f"ERROR loading session: {res}", color="red")
                 return
             try:
+                # The load dialog is the ONE progress indicator for the whole load; suppress the
+                # child (autobuild) busy dialogs that would otherwise stack on top of it. Set BEFORE
+                # _apply_session, since restoring the display kicks an async autobuild.
+                self._state["_suppress_busy"] = True
+                self._set_load_progress(48, "Restoring session")
                 self._apply_session(res)
+                # Eager-build EVERY mode now so the first click into Explore/Results/Help is instant
+                # (the operator asked to wait longer up front rather than pay a per-tab delay). This is
+                # the INTERACTIVE path only; the headless _load_session_path skips warm, so scripts and
+                # the GUI golden are unaffected. warm drives the 55→100% band of the progress bar.
+                _warm = self._targeting_shared.get("warm_all_modes")
+                if _warm:
+                    _warm(self._set_load_progress)
             except Exception as exc:
                 import traceback
                 traceback.print_exc()
                 self._log(f"ERROR applying session: {exc}", color="red")
+            finally:
+                self._state["_suppress_busy"] = False
+                self._hide_loading()
 
         from raman.core import qt_worker as _qw
-        self._state["_restore_sig"] = _qw.run_in_thread(
-            lambda: self._read_session(path), _on_done, name="session-load")
+        self._state["_restore_sig"] = _qw.run_task(
+            lambda task: self._read_session(path, task.report),
+            on_done=_on_done,
+            on_progress=lambda frac: self._set_load_progress(
+                int(45 * max(0.0, min(1.0, float(frac)))), "Reading session"),
+            name="session-load")
+
+    def _set_load_progress(self, pct, msg=None):
+        """Drive the load busy-dialog as a DETERMINATE percent bar. No-op when there is no dialog
+        (headless / scripted loads), so _load_session_path and unit tests are unaffected."""
+        b = getattr(self, "_busy", None)
+        if b is None:
+            return
+        try:
+            if msg:
+                b.show(msg)               # relabel (keeps the dialog up)
+            b.progress(int(max(0, min(100, pct))), 100)
+        except Exception:
+            _logger.debug("load progress update skipped", exc_info=True)
 
     def _load_session_path(self, path):
         """Non-interactive session load (no file dialog, synchronous): read the bundle and apply it

@@ -90,7 +90,7 @@ def test_add_perplexity_animation_adds_the_toggle(_app):
     holder = QWidget(); lay = QVBoxLayout(holder)
     panel._add_perplexity_animation(entry, lay, ctx)
     gbs = [lay.itemAt(i).widget() for i in range(lay.count())]
-    gbs = [w for w in gbs if isinstance(w, QGroupBox) and w.title() == "Perplexity animation"]
+    gbs = [w for w in gbs if isinstance(w, QGroupBox) and w.title() == "Perplexity Animation"]
     assert len(gbs) == 1, "the Perplexity animation toggle must be present in the t-SNE tab"
     assert gbs[0].isChecked(), "shown (checked) by default"
     assert entry.get("_perp_anim_panel") is not None      # the controller is retained

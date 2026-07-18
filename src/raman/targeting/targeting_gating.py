@@ -126,6 +126,7 @@ class GatingMixin(_Base):
         import pyqtgraph as _pg_setup
         from qtpy.QtWidgets import (QDialog, QDialogButtonBox,
                                     QCheckBox as _QCB)
+        from raman.app import dialogs as _dialogs
         _cid = _flc.cid(ch_index)
         ch_name = self._fl_name_for_index(ch_index)
         cells = self._state.get("mosaic_cells") or []
@@ -140,6 +141,7 @@ class GatingMixin(_Base):
         dlg = QDialog(self._central)
         dlg.setWindowTitle(f"Gate channel: {ch_name}")
         dlg.resize(540, 460)
+        _dialogs.style_dialog(dlg, self)     # shared themed look + capture-hiding
         lay = QVBoxLayout(dlg)
         pw = _pg_setup.PlotWidget()
         counts, edges = _np.histogram(varr, bins=50)
@@ -189,11 +191,12 @@ class GatingMixin(_Base):
                 _w["target"].setChecked(bool(gg.get("target")))
         _update_counts()
 
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                              | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         lay.addWidget(bb)
-        if dlg.exec_() != QDialog.Accepted:
+        if dlg.exec_() != QDialog.DialogCode.Accepted:
             return
         groups = [{"name": g0["name"].text().strip() or "negative",
                    "exclude": g0["exclude"].isChecked(),
@@ -288,6 +291,7 @@ class GatingMixin(_Base):
             target["excluded"] = True
             target["excl_reason"] = "manual"
             action = "excluded"
+        self._mark_dirty()                            # a cell was actually excluded / restored
         # A restore may leave the cell still gated out by a region/include
         # polygon — recompute so composition stays correct.
         self._recompute_spatial_gates()
@@ -374,11 +378,16 @@ class GatingMixin(_Base):
             _rl.addWidget(QLabel(f"Ch {_i}:"))
             _name = _QLE()
             _name.setPlaceholderText(f"channel {_i} name")
+            # Mark the session dirty as the channel name is typed. textEdited (NOT textChanged) fires
+            # on USER keystrokes only, so the programmatic setText() during session restore
+            # (targeting_session.py) does not falsely dirty a freshly-loaded session.
+            _name.textEdited.connect(lambda *_a: self._mark_dirty())
             _rl.addWidget(_name)
             _mode = QComboBox()
-            _mode.addItems(["intensity", "object"])
+            _mode.addItem("Intensity", "intensity")   # display Title-Cased; data drives the readout
+            _mode.addItem("Object", "object")
             _rl.addWidget(_mode)
-            _gate_btn = QPushButton("Gate…")
+            _gate_btn = QPushButton("Gate")
             _gate_btn.setToolTip("Threshold this channel's per-cell readout "
                                  "into two groups (compute readouts first).")
             _rl.addWidget(_gate_btn)
@@ -460,6 +469,7 @@ class GatingMixin(_Base):
                  "(then double-click to close).")
             return
         self._state.setdefault("region_polys", []).append(verts)
+        self._mark_dirty()                            # nested region_polys.append
         self._recompute_spatial_gates()
         self._redraw_region_polys()
         self._show_mosaic_cells()
@@ -483,6 +493,7 @@ class GatingMixin(_Base):
                  "(then double-click to close).")
             return
         self._state.setdefault("include_polys", []).append(verts)
+        self._mark_dirty()                            # nested include_polys.append
         self._recompute_spatial_gates()
         self._redraw_include_polys()
         self._show_mosaic_cells()
@@ -510,6 +521,7 @@ class GatingMixin(_Base):
     def _place_or_remove_blank(self, x, y):
         """Click an empty spot -> place a blank (rejected on a cell, capped at
         the Blanks count); click near an existing blank -> remove it."""
+        self._mark_dirty()                            # placing/removing a blank is a saved change
         bpx = self._state.setdefault("blank_px", [])
         try:
             vps = float(self._plot.plotItem.vb.viewPixelSize()[0])
@@ -678,6 +690,7 @@ class GatingMixin(_Base):
             self._redraw_region_inprog()
 
     def _clear_blanks(self):
+        self._mark_dirty()
         self._state["blank_px"] = []
         self._state["blank_ids"] = []      # keep blank_seq monotonic (do not reset)
         self._refresh_blank_overlay(); self._update_blank_count_label()

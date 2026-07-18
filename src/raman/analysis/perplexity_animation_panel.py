@@ -132,8 +132,8 @@ def compute_animation(spec, scalars, settings, *, progress=None):
 # ---------------------------------------------------------------------------
 
 _CMAPS = ("magma", "inferno", "viridis", "plasma", "cividis", "turbo", "gray")
-_MODE_LABELS = (("Fluorescence", "fl"), ("Cell area", "area"), ("Raman band", "band"))
-_FLMODE_LABELS = (("Top and bottom", "both"), ("Top only", "positive"), ("Bottom only", "negative"))
+_MODE_LABELS = (("Fluorescence", "fl"), ("Cell Area", "area"), ("Raman Band", "band"))
+_FLMODE_LABELS = (("Top And Bottom", "both"), ("Top Only", "positive"), ("Bottom Only", "negative"))
 
 
 class PerplexityAnimationPanel:
@@ -166,7 +166,7 @@ class PerplexityAnimationPanel:
         self._highlight = None            # bool (N,): colored cells (drawn above the grey ones)
         self._idx = 0
         self._playing = False
-        self._dlg = None
+        self._busy = None                 # shared dialogs.Busy for the perplexity-sweep progress
         self._label_item = None
         self._timer = None
         self._band_timer = None
@@ -252,7 +252,7 @@ class PerplexityAnimationPanel:
         box = QWidget(); lay = QHBoxLayout(box); lay.setContentsMargins(0, 0, 0, 0)
         self._cmb_cmap = QComboBox()
         for c in _CMAPS:
-            self._cmb_cmap.addItem(c, c)
+            self._cmb_cmap.addItem(c.capitalize(), c)   # display "Magma"; data "magma" -> matplotlib
         self._cmb_cmap.setCurrentIndex(max(0, self._cmb_cmap.findData(s["cmap"])))
         self._cmb_cmap.wheelEvent = lambda e: e.ignore()
         lay.addWidget(QLabel("Colormap")); lay.addWidget(self._cmb_cmap); lay.addStretch(1)
@@ -352,8 +352,8 @@ class PerplexityAnimationPanel:
         row = QHBoxLayout()
         self._btn_gen = QPushButton("Generate")
         self._btn_play = QPushButton("Play"); self._btn_play.setEnabled(False)
-        self._btn_export = QPushButton("Export GIF…"); self._btn_export.setEnabled(False)
-        self._btn_save_sess = QPushButton("Save to session"); self._btn_save_sess.setEnabled(False)
+        self._btn_export = QPushButton("Export GIF"); self._btn_export.setEnabled(False)
+        self._btn_save_sess = QPushButton("Save To Session"); self._btn_save_sess.setEnabled(False)
         self._btn_gen.clicked.connect(self._on_generate)
         self._btn_play.clicked.connect(self._toggle_play)
         self._btn_export.clicked.connect(self._on_export)
@@ -395,11 +395,11 @@ class PerplexityAnimationPanel:
         btn.setStyleSheet(f"background-color: rgb({r},{g},{b}); border: 1px solid #888;")
 
     def _pick_color(self, which):
-        from qtpy.QtWidgets import QColorDialog
+        from raman.app import dialogs
         from qtpy.QtGui import QColor
         cur = self._pos_color if which == "pos" else self._neg_color
-        c = QColorDialog.getColor(QColor(*[int(x) for x in cur]), self.root)
-        if not c.isValid():
+        c = dialogs.pick_color(self, QColor(*[int(x) for x in cur]))
+        if c is None:
             return
         rgba = [c.red(), c.green(), c.blue(), 255]
         if which == "pos":
@@ -493,9 +493,9 @@ class PerplexityAnimationPanel:
         self._band_timer.start()
 
     def _explain_continuity(self):
-        from qtpy.QtWidgets import QMessageBox
-        QMessageBox.information(
-            self.root, "Warm start vs independent",
+        from raman.app import dialogs
+        dialogs.info(
+            self,
             "Warm start seeds each t-SNE fit from the previous (aligned) layout, so the same cells "
             "drift smoothly as perplexity changes — best for a fluid animation, but consecutive "
             "frames are NOT statistically independent fits.\n\n"
@@ -560,44 +560,27 @@ class PerplexityAnimationPanel:
             name="perp-sweep")
 
     def _make_dialog(self):
-        import sys
+        # Modeless (modal=False) so the user can watch the sweep build. Determinate 0..100 —
+        # switched from Busy's default indeterminate bar by the first progress() call.
+        from raman.app import dialogs
         try:
-            from qtpy.QtWidgets import QProgressDialog
-            dlg = QProgressDialog("Fitting perplexity sweep…", None, 0, 100, self.root)
-            dlg.setWindowTitle("Perplexity sweep")
-            dlg.setCancelButton(None)
-            dlg.setMinimumDuration(0)
-            dlg.setAutoClose(False)
-            dlg.setAutoReset(False)
-            dlg.setValue(0)
-            # Flag WA_DontShowOnScreen under the capture harness — but only if napari_explorer is
-            # already imported (the running app); never drag that heavy import in from a unit test.
-            _ne = sys.modules.get("raman.app.napari_explorer")
-            if _ne is not None:
-                try:
-                    _ne.hide_in_capture(dlg)
-                except Exception:
-                    _logger.debug("hide_in_capture failed for perp-sweep dialog", exc_info=True)
-            dlg.show()
-            self._dlg = dlg
+            self._busy = dialogs.Busy(self, title="Perplexity sweep", modal=False)
+            self._busy.show("Fitting perplexity sweep…")
+            self._busy.progress(0, 100)
         except Exception:
-            self._dlg = None
+            self._busy = None
             _logger.debug("perp-sweep progress dialog unavailable", exc_info=True)
 
     def _close_dialog(self):
-        if self._dlg is None:
-            return
-        try:
-            self._dlg.reset(); self._dlg.close(); self._dlg.deleteLater()
-        except Exception:
-            _logger.debug("perp-sweep dialog cleanup failed", exc_info=True)
-        self._dlg = None
+        if self._busy is not None:
+            self._busy.close()
+            self._busy = None
 
     def _on_prog(self, frac):
-        if self._dlg is None:
+        if self._busy is None:
             return
         try:
-            self._dlg.setValue(max(0, min(100, int(float(frac) * 100))))
+            self._busy.progress(max(0, min(100, int(float(frac) * 100))), 100)
         except Exception:
             _logger.debug("perp-sweep progress update failed", exc_info=True)
 
@@ -843,15 +826,15 @@ class PerplexityAnimationPanel:
     def _on_export(self):
         if self._frames is None:
             return
-        from qtpy.QtWidgets import QFileDialog
+        from raman.app import dialogs
         settings = self._current_settings()
         import os as _os
         from raman.core.tsne_animation import suggested_gif_name as _suggest
         _default_dir = _os.path.expanduser("~")
         from raman.analysis import sweep_gif as _sg0
         _default = _sg0.unique_gif_path(_default_dir, _suggest(settings)[:-4])
-        path, _sel = QFileDialog.getSaveFileName(
-            self.root, "Export animation GIF", _default, "GIF image (*.gif)")
+        path = dialogs.get_save_file(
+            self, "Export animation GIF", start_dir=_default, filt="GIF image (*.gif)")
         if not path:
             return
         show_label = bool(settings["show_label"])
@@ -862,13 +845,16 @@ class PerplexityAnimationPanel:
         highlight = self._highlight
         fps, dpi = int(settings["fps"]), int(settings["dpi"])
         title, caption = figure_texts(settings, int(self._frames.shape[1]))   # auto title + caption
+        from qtpy.QtWidgets import QApplication as _QA
+        fam = _QA.instance().font().family() if _QA.instance() else None   # match the live colorbar font
 
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             imgs = _sg.render_frames(frames, colors, dpi=dpi, perplexities=perps,
                                      show_label=show_label, colorbar=colorbar,
                                      show_axes=show_axes, show_grid=show_grid,
-                                     highlight=highlight, title=title, caption=caption)
+                                     highlight=highlight, title=title, caption=caption,
+                                     font_family=fam)
             _sg.write_gif(imgs, path, fps=fps)
             return path
 
@@ -916,13 +902,15 @@ class PerplexityAnimationPanel:
         show_label, show_axes, show_grid = bool(s["show_label"]), bool(s["show_axes"]), bool(s["show_grid"])
         title, caption = figure_texts(s, int(self._frames.shape[1]))   # same auto title+caption as export
         entry = {"id": uuid.uuid4().hex, "name": _suggest(s)[:-4], "settings": s}
+        from qtpy.QtWidgets import QApplication as _QA
+        fam = _QA.instance().font().family() if _QA.instance() else None   # match the live colorbar font
 
         def _work(_task):
             from raman.analysis import sweep_gif as _sg
             return _sg.render_gif_bytes(
                 frames, colors, dpi=dpi, fps=fps, perplexities=perps, show_label=show_label,
                 colorbar=colorbar, show_axes=show_axes, show_grid=show_grid, highlight=highlight,
-                title=title, caption=caption)
+                title=title, caption=caption, font_family=fam)
 
         self.run_task(_work, on_done=lambda res, _e=entry: self._on_saved_to_session(res, _e),
                       busy=(self._btn_save_sess, self._status, "Saving to session…"),
@@ -934,17 +922,29 @@ class PerplexityAnimationPanel:
             _logger.warning("perp save-to-session render failed: %r", res)
             return
         self._get_gif_store().put(entry, res)
+        self._mark_session_dirty()
         self._refresh_gallery()
         self._status.setText(f"Saved to session: {entry['name']}")
+
+    def _mark_session_dirty(self):
+        """Flag the session unsaved after a saved-animation add/delete — the gif store is mutated in
+        place, so AppState's whole-value dirty hook can't see it."""
+        _st = getattr(self.ctx, "app_state", None)
+        _cb = getattr(_st, "_dirty_cb", None)
+        if callable(_cb):
+            try:
+                _cb("tsne_gif_store")
+            except Exception:
+                pass
 
     # ---- saved-animations gallery --------------------------------------
     def _build_gallery(self):
         from qtpy.QtWidgets import QGroupBox, QVBoxLayout, QPushButton
-        box = QGroupBox("Saved animations"); box.setCheckable(True); box.setChecked(True)
+        box = QGroupBox("Saved Animations"); box.setCheckable(True); box.setChecked(True)
         lay = QVBoxLayout(box); lay.setContentsMargins(6, 6, 6, 6)
         self._gallery_list = QVBoxLayout(); self._gallery_list.setSpacing(3)
         lay.addLayout(self._gallery_list)
-        btn_open = QPushButton("Open from another session…")
+        btn_open = QPushButton("Open From Another Session")
         btn_open.clicked.connect(self._on_open_other_session)   # Task 11
         lay.addWidget(btn_open)
         self._gallery_box = box
@@ -981,6 +981,7 @@ class PerplexityAnimationPanel:
 
     def _delete_entry(self, gif_id):
         self._get_gif_store().delete(gif_id)
+        self._mark_session_dirty()
         self._refresh_gallery()
 
     # ---- file-dialog anchoring -----------------------------------------
@@ -1013,11 +1014,11 @@ class PerplexityAnimationPanel:
         """Export a session-bundled GIF to a user-chosen file. Reads the bytes lazily from the
         store (no re-render), so this works for imported/foreign GIFs too. Defaults the filename
         from the saved animation's name and de-duplicates it against the target folder."""
-        from qtpy.QtWidgets import QFileDialog
+        from raman.app import dialogs
         from raman.analysis import sweep_gif as _sg0
         _default = _sg0.unique_gif_path(self._sessions_dir_hint(), name or "animation")
-        path, _sel = QFileDialog.getSaveFileName(
-            self.root, "Export saved GIF", _default, "GIF image (*.gif)")
+        path = dialogs.get_save_file(
+            self, "Export saved GIF", start_dir=_default, filt="GIF image (*.gif)")
         if not path:
             return
         try:
@@ -1051,6 +1052,7 @@ class PerplexityAnimationPanel:
         from qtpy.QtCore import QBuffer, QByteArray, QSize, Qt
         from qtpy.QtGui import QMovie
         from qtpy.QtWidgets import QDialog, QVBoxLayout, QLabel, QApplication, QSizePolicy
+        from raman.app import dialogs as _dialogs
 
         class _FitMovieLabel(QLabel):
             """A QLabel that rescales its QMovie to fit its own size (aspect-preserving) on resize."""
@@ -1083,6 +1085,7 @@ class PerplexityAnimationPanel:
                 self._refit()
 
         dlg = QDialog(self.root); dlg.setWindowTitle(title)
+        _dialogs.style_dialog(dlg, self)     # shared themed look + capture-hiding
         dlg.setSizeGripEnabled(True)
         lay = QVBoxLayout(dlg); lay.setContentsMargins(0, 0, 0, 0)
         label = _FitMovieLabel(); lay.addWidget(label)
@@ -1176,10 +1179,11 @@ class PerplexityAnimationPanel:
         self._refresh_gallery()
 
     def _on_open_other_session(self):
-        from qtpy.QtWidgets import (QFileDialog, QDialog, QVBoxLayout, QHBoxLayout,
+        from qtpy.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout,
                                     QWidget, QLabel, QPushButton)
-        path, _sel = QFileDialog.getOpenFileName(
-            self.root, "Open session file", self._sessions_dir_hint(), "Session (*.zip)")
+        from raman.app import dialogs as _dialogs
+        path = _dialogs.get_open_file(
+            self, "Open session file", start_dir=self._sessions_dir_hint(), filt="Session (*.zip)")
         if not path:
             return
         from raman.session import session_io as _sio
@@ -1189,6 +1193,7 @@ class PerplexityAnimationPanel:
             self._status.setText("Could not read that session — see log.")
             _logger.warning("open other session: %r", e); return
         dlg = QDialog(self.root); dlg.setWindowTitle("Animations in that session")
+        _dialogs.style_dialog(dlg, self)     # shared themed look + capture-hiding
         lay = QVBoxLayout(dlg)
         if not meta:
             lay.addWidget(QLabel("That session has no saved animations."))

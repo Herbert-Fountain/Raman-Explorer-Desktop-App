@@ -53,10 +53,10 @@ class SegmentationMixin(_Base):
         cells = self._state.get("mosaic_cells") or []
         n = sum(1 for c in cells if c.get("fl"))
         if n:
-            self._lbl_readouts.setText(f"✓ readouts computed ({n} cells)")
+            self._lbl_readouts.setText(f"✓ Readout Computed: {n} Cells")
             self._lbl_readouts.setStyleSheet("color: #0a8a0a; font-weight: bold;")
         else:
-            self._lbl_readouts.setText("readouts not computed yet")
+            self._lbl_readouts.setText("Readout Not Computed")
             self._lbl_readouts.setStyleSheet("color: gray;")
 
     def _show_mosaic_cells(self):
@@ -172,10 +172,10 @@ class SegmentationMixin(_Base):
         _has_raman = (self._state.get("band_results") is not None
                       or bool(self._state.get("measured_ids")))
         if _has_raman:
-            from qtpy.QtWidgets import QMessageBox as _QMB
+            from raman.app import dialogs
             _n_meas = len(self._state.get("measured_ids") or ())
-            _resp = _QMB.warning(
-                self._central, "Re-segment after Raman was collected?",
+            if not dialogs.confirm(
+                self,
                 "Raman data has already been collected for the current "
                 "segmentation"
                 + (f" ({_n_meas} measured cell(s))" if _n_meas else "")
@@ -183,9 +183,7 @@ class SegmentationMixin(_Base):
                 "between the acquired spectra and the cells: the measured Raman can "
                 "no longer be matched to the new cells, and all manual exclusions "
                 "are discarded. This cannot be undone.\n\nRe-segment anyway?",
-                _QMB.StandardButton.Yes | _QMB.StandardButton.No,
-                _QMB.StandardButton.No)
-            if _resp != _QMB.StandardButton.Yes:
+                destructive=True):
                 self._log("Re-segmentation cancelled — acquired Raman data preserved.")
                 return
         _prev_exc = sum(1 for c in (self._state.get("mosaic_cells") or [])
@@ -194,9 +192,10 @@ class SegmentationMixin(_Base):
             self._log(f"Re-segmenting discards {_prev_exc} current exclusion(s) — "
                  f"cells are renumbered. (The exclusions_log.csv history is "
                  f"preserved.)", color="red")
-        from qtpy.QtWidgets import (QProgressDialog as _QPD2,
-                                    QApplication as _QApp3)
+        self._mark_dirty()                            # (re)segmentation changes the saved cell set
+        from qtpy.QtWidgets import QApplication as _QApp3
         from qtpy.QtCore import Qt as _Qt3
+        from raman.app import dialogs as _dialogs
         import time as _t
         # Source of the image to segment: either a restored stitched mosaic
         # (composite blocks from its tiles via the plan) or — the normal case
@@ -232,11 +231,10 @@ class SegmentationMixin(_Base):
         # measured probe that backs off on GPU out-of-memory.
         margin = max(128, int(round(diam))) if diam else 128
         self._log("Segmenting cells — loading Cellpose model…")
-        dlg = _QPD2("Loading Cellpose model…",
-                    "Cancel", 0, 0, self._central)
-        dlg.setMinimumDuration(0); dlg.setValue(0)
-        from raman.app import napari_explorer as _ne_cap
-        _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
+        dlg = _dialogs.make_progress(
+            self, "Loading Cellpose model…", title="Segmenting cells",
+            cancel_label="Cancel", minimum=0, maximum=0)
+        dlg.setValue(0)
         t0 = _t.time()
 
         def _fmt_dur(s):
@@ -326,7 +324,7 @@ class SegmentationMixin(_Base):
                     _vr = float(dt[3]) if len(dt) > 3 else 0.0
                     vram = (f", free VRAM {_vr/1e9:.1f} GB" if _vr else "")
                     self._log(f"  auto block size = {_blk}px (GPU={_gpu}{vram})")
-                    dlg.setLabelText(f"Segmenting cells (block {_blk}px)…")
+                    dlg.setLabelText(f"Segmenting cells (block {_blk}px)")
                     return
                 _upd(int(dt[0]), int(dt[1]))
 
@@ -377,6 +375,30 @@ class SegmentationMixin(_Base):
         dlg.close()
         _finish_ok(cells)
 
+    def _on_flatfield_method_changed(self, *_):
+        """Flat-field METHOD changed. Warn before the more-aggressive 'Local Patchy' is applied — it
+        can absorb a real large-scale staining gradient — and revert to the safe default if declined.
+        Then re-run the readouts (only) if flat-field is on and there is something to correct."""
+        if self._ff_method_combo.currentData() == "local":
+            from raman.app import dialogs
+            if not dialogs.confirm(
+                self,
+                "Local Patchy follows patchy, multi-directional background variation, so it corrects "
+                "uneven illumination more aggressively than Smooth Polynomial. If a real large-scale "
+                "gradient in staining lines up with a background gradient, it can absorb part of that "
+                "real signal — which would distort intensity-based sorting.\n\nSmooth Polynomial (the "
+                "default) removes only a smooth vignette and is the safer choice.\n\nUse Local Patchy "
+                "anyway?", destructive=True):
+                _pi = self._ff_method_combo.findData("polynomial")   # revert to the safe default
+                self._ff_method_combo.blockSignals(True)
+                if _pi >= 0:
+                    self._ff_method_combo.setCurrentIndex(_pi)
+                self._ff_method_combo.blockSignals(False)
+                return
+        if (self._chk_flatfield.isChecked() and self._state.get("mosaic_cells")
+                and (self._state.get("fl") or {}).get("stack") is not None):
+            self._on_compute_readouts()
+
     def _on_compute_readouts(self):
         from raman.imaging import fl_channels as _flc
         cells = self._state.get("mosaic_cells") or []
@@ -392,7 +414,7 @@ class SegmentationMixin(_Base):
         chans = [(ch["index"],
                   ch["name_w"].text().strip() or f"ch{ch['index']}")
                  for ch in self._state["fl"]["channels"]
-                 if ch["mode_w"].currentText() == "intensity"]
+                 if ch["mode_w"].currentData() == "intensity"]
         if not chans:
             self._log("No intensity channels configured.", color="red")
             return
@@ -406,6 +428,7 @@ class SegmentationMixin(_Base):
         labels = self._state.get("labels")
         cmask = (labels > 0) if labels is not None else None
         self._state["_readouts_running"] = True
+        self._mark_dirty()                            # per-cell FL readouts are a saved change
         self._show_loading("Computing per-cell readouts …")
         try:
             for idx, name in chans:
@@ -517,31 +540,27 @@ class SegmentationMixin(_Base):
             self._log("aiSEGcell is not installed. Run: pip install aisegcell",
                  color="red")
             return
+        self._mark_dirty()                            # nucleus masks are saved data
 
         ckpt = _nuc.default_checkpoint_path()
         need_download = not ckpt.exists()
+        from raman.app import dialogs as _dialogs
         if need_download:
-            from qtpy.QtWidgets import QMessageBox as _QMB
-            ans = _QMB.question(
-                self._central, "Download nucleus model?",
+            if not _dialogs.question(
+                self,
                 "The aiSEGcell nucleus model (~158 MB) is not downloaded "
-                "yet. Download it now? (one-time)")
-            if ans != _QMB.StandardButton.Yes:
+                "yet. Download it now? (one-time)"):
                 return
             self._log("Downloading aiSEGcell nucleus model (~158 MB)…")
 
-        from qtpy.QtWidgets import QProgressDialog as _QPDnuc
         self._state["_nuc_seg_running"] = True
         self._nuc_status.setText("Segmenting nuclei…")
-        dlg = _QPDnuc("Segmenting nuclei…", None, 0, 100, self._central)
-        dlg.setWindowTitle("Nucleus segmentation")
-        dlg.setCancelButton(None)
-        dlg.setMinimumDuration(0)
+        dlg = _dialogs.make_progress(
+            self, "Segmenting nuclei…", title="Segmenting nuclei",
+            cancel_label=None, minimum=0, maximum=100)
         dlg.setAutoClose(False)
         dlg.setAutoReset(False)
         dlg.setValue(0)
-        from raman.app import napari_explorer as _ne_cap
-        _ne_cap.hide_in_capture(dlg)     # invisible under the headless capture harness
 
         def _on_prog(frac):
             dlg.setValue(max(0, min(100, int(frac * 100))))

@@ -329,6 +329,30 @@ class DisplayMixin(_Base):
         except Exception:
             _logger.debug("applying view rotation failed", exc_info=True)
 
+    def _apply_view_orient(self):
+        """Re-apply the WHOLE display-only view orientation together — mirror/flip
+        (ViewBox invertX/invertY) + 90° viewport rotation — and re-counter the scale
+        bar. pyqtgraph re-fits the scene to the widget on every resize, which wipes the
+        viewport rotation back to identity (the "rotates back to a previous state" the
+        operator sees); this method restores flips+rotation as ONE unit and is what the
+        debounced resize handler and the return-from-Explore reapply hook both call, so
+        the three never drift. Display-only: mapSceneToView still resolves clicks to the
+        true image pixel, so recorded landmarks / exported stage coordinates are
+        unchanged."""
+        self._apply_view_flip()
+        self._apply_view_rot()
+        try:
+            self._refresh_scale_bar()
+        except Exception:
+            _logger.debug("scale bar re-counter during orientation apply failed",
+                          exc_info=True)
+        # Release the paint-hold the switch handler takes before showing (hold_targeting_paint), so the
+        # FIRST painted frame is already oriented — no un-rotated flash. Idempotent on the resize path.
+        try:
+            self._plot.setUpdatesEnabled(True)
+        except Exception:
+            _logger.debug("re-enabling brightfield paint after orient failed", exc_info=True)
+
     def _resync_layer_panel(self):
         """Set every panel control from _state['layer_display'] (after a restore)."""
         for _f in self._ld_resyncers:
@@ -371,18 +395,17 @@ class DisplayMixin(_Base):
         return chk
 
     def _refresh_fl_status(self):
+        # Show JUST the fluorescence tiff's filename (like the brightfield name above it), not the
+        # channel-count / dimensions / rotation detail.
         stack = self._state["fl"]["stack"]
         if stack is None:
-            self._lbl_fl_status.setText("(no FL loaded)")
+            self._lbl_fl_status.setText("(no file loaded)")
             self._lbl_fl_status.setStyleSheet("color: gray;")
             return
-        n, h, w = stack.shape
         import os as _osfl
         _fl_name = (self._state["fl"].get("orig_name")
                     or _osfl.path.basename(self._state["fl"].get("path") or ""))
-        _fl_pfx = f"{_fl_name} — " if _fl_name else ""
-        self._lbl_fl_status.setText(f"FL loaded: {_fl_pfx}{n} channel(s), {h}×{w} "
-                              f"(rot {self._state['fl']['rot'] * 90}°)")
+        self._lbl_fl_status.setText(_fl_name or "(loaded)")
         self._lbl_fl_status.setStyleSheet("color: black;")
 
     def _fl_lut(self, color_name):
@@ -426,13 +449,16 @@ class DisplayMixin(_Base):
         self._fl_item.setImage(ov, autoLevels=False)
         if ds > 1:
             self._fl_item.setRect(_QRectF(0.0, 0.0, float(W_full), float(H_full)))
-        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentText()))
+        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))
         self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
         self._apply_levels("fl")
 
-    def _apply_fl_loaded(self, res, announce=True, clear_readouts=True):
+    def _apply_fl_loaded(self, res, announce=True, clear_readouts=True, orig_name=None):
         """Main-thread half of an FL load: store the collapsed stack and
-        refresh the overlay + dependent UI. MUST run on the GUI thread."""
+        refresh the overlay + dependent UI. MUST run on the GUI thread.
+
+        ``orig_name`` is the operator-facing filename shown in the status label (the interactive load
+        passes the picked file's name; session restore sets it separately afterwards)."""
         path = res["path"]; stack = res["stack"]
         n_in = res["n_in"]; plane_peaks = res["plane_peaks"]
         if clear_readouts:
@@ -450,7 +476,7 @@ class DisplayMixin(_Base):
                 self._state["fl"]["gates"] = {}
         self._state["fl"]["stack"] = stack
         self._state["fl"]["path"] = path
-        self._state["fl"]["orig_name"] = None   # restore overrides with the real name
+        self._state["fl"]["orig_name"] = orig_name   # picked filename; restore sets its own afterwards
         self._bc_vals["fl"] = [0, 0]
         if self._bc_target() == "fl":
             for _s in (self._sld_bright, self._sld_contrast):
@@ -488,6 +514,7 @@ class DisplayMixin(_Base):
         # rot90 on an ~800 Mpx stack is a multi-GB transpose; run it on a
         # worker thread behind the busy dialog so the window stays responsive.
         self._state["_fl_rotating"] = True
+        self._mark_dirty()                            # the FL orientation is a saved change
         self._show_loading("Rotating fluorescence 90° …")
         def _on_done(res):
             self._state["_fl_rotating"] = False
@@ -555,7 +582,7 @@ class DisplayMixin(_Base):
                 self._log(f"FL rejected: {res}", color="red")
                 return
             try:
-                self._apply_fl_loaded(res)
+                self._apply_fl_loaded(res, orig_name=_os.path.basename(str(path)))
             except Exception as exc:
                 self._log(f"ERROR displaying FL: {exc}", color="red")
 
@@ -667,6 +694,11 @@ class DisplayMixin(_Base):
         self._state["_cov_args"] = None
         self._state["measured_ids"] = None
         self._state["scan_path"] = None
+        # A new well starts with EVERY acquisition round shown. round_view is a runtime-only view
+        # filter (a frozenset of included round ids, or None=all); it is not persisted, and a session
+        # restore begins with this apply — so clearing it here stops a prior well's selection from
+        # carrying over and filtering the new well's data down to zero cells (its round ids won't match).
+        self._state["round_view"] = None
         self._cells_item.setVisible(True)
         self._blanks_item.setVisible(True)
         # A plain BF load clears any stitched-mosaic level-of-detail state;
@@ -721,6 +753,7 @@ class DisplayMixin(_Base):
             return
         import os as _os
         self._state["_bf_loading"] = True
+        self._mark_dirty()                            # loading a brightfield image is a saved change
         self._show_loading(f"Loading {_os.path.basename(path)} …")
         def _on_done(res):
             self._state["_bf_loading"] = False
@@ -747,7 +780,9 @@ class DisplayMixin(_Base):
         _sbst_pos = [float(_p.x()) * fac, float(_p.y()) * fac]
         _sbst["pos"] = _sbst_pos
         try:
-            _sbst["angle"] = float(self._scalebar_roi.angle())
+            # persist SCREEN-relative (strip the view_rot compensation _refresh added)
+            _sbst["angle"] = _sb.roi_to_screen_angle(
+                self._scalebar_roi.angle(), self._state.get("view_rot", 0))
         except Exception:
             _logger.debug("scale bar angle capture on move failed", exc_info=True)
         try:
@@ -756,15 +791,15 @@ class DisplayMixin(_Base):
             _logger.debug("scale bar label reposition on move failed", exc_info=True)
 
     def _on_load_fl(self):
-        from qtpy.QtWidgets import QFileDialog
+        from raman.app import dialogs
         if self._state.get("bf_img") is None:
             self._log("Load a brightfield image first.", color="red")
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self._central, "Select multichannel FL tiff", "",
-            "Images (*.tif *.tiff);;All files (*)")
+        path = dialogs.get_open_file(
+            self, "Select multichannel FL tiff", filt="Images (*.tif *.tiff)")
         if not path:
             return
+        self._mark_dirty()                            # loading an FL image is a saved change
         self._load_fl_async(path)
 
     def _on_excl_vis(self, on):
@@ -792,17 +827,21 @@ class DisplayMixin(_Base):
         self._refresh_scale_bar()
 
     def _on_open_bf(self):
-        from qtpy.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getOpenFileName(
-            self._central, "Select BF mosaic", "",
-            "Images (*.tif *.tiff *.png *.bmp);;All files (*)"
-        )
+        from raman.app import dialogs
+        path = dialogs.get_open_file(
+            self, "Select BF mosaic", filt="Images (*.tif *.tiff *.png *.bmp)")
         if path:
             self._load_bf_async(path)
 
     def _on_rotate(self):
         self._state["view_rot"] = (int(self._state.get("view_rot", 0)) + 90) % 360
         self._apply_view_rot()
+        # Re-counter the new viewport rotation so the scale bar stays horizontal on
+        # screen (its stored angle is screen-relative, not data-space).
+        try:
+            self._refresh_scale_bar()
+        except Exception:
+            _logger.debug("scale bar refresh after view rotation failed", exc_info=True)
 
     def _on_flip_h(self, on):
         self._state["view_flip_h"] = bool(on); self._apply_view_flip()
@@ -835,4 +874,4 @@ class DisplayMixin(_Base):
         self._fl_item.setOpacity(self._sld_fl_opacity.value() / 100.0)
 
     def _on_fl_color(self, _=None):
-        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentText()))
+        self._fl_item.setLookupTable(self._fl_lut(self._fl_color_combo.currentData()))

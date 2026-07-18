@@ -393,3 +393,125 @@ def test_round_view_of_a_legacy_well_is_unaffected(_app):
     ew.open()
     ew._build_from_band_results(sync=True)
     assert len(ew._art["ids"]) == 0 or set(ew._art["round_id"]) <= {"r1", "r2"}
+
+
+def test_get_raw_art_keeps_every_round_when_the_view_is_a_subset(_app):
+    # The rounds table + both round banners read get_raw_art, NOT get_art: an excluded round must still
+    # appear (so it stays re-selectable) and a subset must not be mislabeled. get_art is filtered to the
+    # view; get_raw_art keeps the whole inventory. (Root cause of review findings 1/2/5/7.)
+    st = _two_round_state()
+    st["round_view"] = frozenset({"r2"})             # a strict subset: only round 2 shown
+    ew, explore_ops, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    assert set(explore_ops["get_art"]()["round_id"]) == {"r2"}            # the VIEW is filtered
+    assert set(explore_ops["get_raw_art"]()["round_id"]) == {"r1", "r2"}  # the INVENTORY keeps both
+
+
+def test_toggling_round_view_actually_re_filters_through_the_autobuild_gate(_app):
+    # THE defect the first fixes missed: _maybe_autobuild debounces the rebuild on band_results_token+bg
+    # ONLY, so a round_view change called autobuild() but the build was SKIPPED as "unchanged" — the
+    # unchecked round stayed fed to Group Stats / ML / export. Fix: fold round_view into the build
+    # signature. This drives the REAL entry point the checkbox uses (_maybe_autobuild), NOT
+    # _build_from_band_results directly, so it would go RED on the unfixed gate.
+    st = _two_round_state()                          # no round_view -> all rounds combined
+    ew, explore_ops, _ = _mk(st)
+    ew.open()
+    ew._maybe_autobuild(sync=True)                   # initial build through the debounce gate
+    assert set(ew._art["round_id"]) == {"r1", "r2"}
+    st["round_view"] = frozenset({"r1"})             # operator unchecks r2's "Show" box
+    ew._maybe_autobuild(sync=True)                   # the SAME path autobuild() takes from the toggle
+    assert set(ew._art["round_id"]) == {"r1"}        # r2 is ACTUALLY held out, not just visually
+    assert set(explore_ops["get_art"]()["round_id"]) == {"r1"}   # ...and downstream agrees
+    # ...and re-checking every round restores the combined view (the gate re-fires the other way).
+    st["round_view"] = None
+    ew._maybe_autobuild(sync=True)
+    assert set(ew._art["round_id"]) == {"r1", "r2"}
+
+
+def test_art_rebuilt_listeners_fire_after_a_build(_app):
+    # The rounds table (Targeting Setup) reads get_raw_art(), which an ASYNC build populates only AFTER
+    # the load already refreshed the table once. The build must notify listeners so the table re-reads
+    # the freshly-built art (else the rounds never appear on a normally-loaded well).
+    st = _two_round_state()
+    ew, explore_ops, _ = _mk(st)
+    ew.open()
+    _hits = []
+    explore_ops.setdefault("art_rebuilt_listeners", []).append(lambda: _hits.append(1))
+    ew._build_from_band_results(sync=True)
+    assert _hits, "a post-build listener must fire after the art rebuilds"
+
+
+# --- band-scatter DISPLAY floors negatives to 0; the pipeline values stay signed ---
+
+def test_display_floor_shifts_negatives_to_zero_preserving_shape(_app):
+    # A weak band's per-cell mean is a SIGNED baseline-subtracted residual; the scatter should read
+    # non-negative. _display_floor adds a single constant (min→0) — a pure translation, so rank and all
+    # pairwise differences survive (this is what keeps the polygon gate + threshold split selecting the
+    # SAME cells as on the signed values).
+    import numpy as _np
+    floor = explore_window.ExploreWindow._display_floor
+    v = _np.array([-2.0, 0.0, 3.0, -5.0])
+    out = floor(v)
+    assert out.min() == 0.0
+    assert _np.allclose(out, v - v.min())
+    w = _np.array([1.0, 2.0, 5.0])                    # already non-negative -> untouched
+    assert _np.allclose(floor(w), w)
+    assert floor(None) is None                        # tolerant of None / all-NaN
+    assert _np.isnan(floor(_np.array([_np.nan]))).all()
+
+
+def test_band_axis_values_are_floored_for_display(_app):
+    # _axis_values (scatter axes + the gate/threshold that read it) floors band metrics; _band_means
+    # (the op Results / Group Stats / the heatmap read) is NOT floored — the display-only boundary.
+    import numpy as _np
+    from unittest.mock import MagicMock
+    ew, _, _ = _mk(_two_round_state())
+    _neg = _np.array([-3.0, 1.0, -1.0])
+    ew._band_means = lambda: (_neg.copy(), _neg.copy())
+    for _s in ("_sA_c", "_sA_w", "_sB_c", "_sB_w"):
+        setattr(ew, _s, MagicMock(**{"value.return_value": 100}))
+    _, av = ew._axis_values("band_a")
+    assert av.min() == 0.0 and _np.allclose(av, _neg - _neg.min())
+    _, bv = ew._axis_values("band_b")
+    assert bv.min() == 0.0
+
+
+def test_bridge_registers_a_rebuilt_listener_before_ops_are_populated(_app):
+    # Registration must be order-independent: Targeting Setup is constructed and registers its listener
+    # whether or not the Explore window's open() has populated the op registry yet. The shared ops dict
+    # carries the listener list either way (setdefault), so no callback is dropped.
+    from raman.app import bridges as _b
+    ops = {}
+    src = _b.ExploreDataSource(ops)
+    _cb = lambda: None
+    src.add_art_rebuilt_listener(_cb)                 # before any explore.open()
+    assert ops.get("art_rebuilt_listeners") == [_cb]
+
+
+def test_round_view_banner_names_the_subset_not_all_combined(_app):
+    # The banner is computed on the unfiltered art, so a strict subset reads "... only", never
+    # "all rounds combined" (the silent-wrong-subset error the banner exists to prevent). Before the
+    # fix it read the filtered art, whose round_id held only the included rounds -> always "combined".
+    st = _two_round_state()
+    st["round_view"] = frozenset({"r2"})
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    _txt = ew._lbl_round_view.text()
+    assert "only" in _txt and "combined" not in _txt
+
+
+def test_ex_show_busy_is_suppressed_during_a_session_load(_app):
+    # Regression (2026-07-18): the load dialog is the ONE progress indicator during a session load;
+    # the autobuild "Processing Raman spectra" busy must NOT stack a SECOND dialog on top of it.
+    # With the shared _suppress_busy flag set, _ex_show_busy is a no-op.
+    obj = types.SimpleNamespace(_targeting_bridge=_Bridge({"_suppress_busy": True}), _ex_busy=None)
+    explore_window.ExploreWindow._ex_show_busy(obj, "Processing Raman spectra…")
+    assert obj._ex_busy is None, "no second busy dialog is created while the load dialog is up"
+    # Without the flag (normal use) it proceeds to build the dialog — mock Busy so no real window shows.
+    import unittest.mock as _um
+    obj2 = types.SimpleNamespace(_targeting_bridge=_Bridge({}), _ex_busy=None)
+    with _um.patch("raman.app.dialogs.Busy") as _B:
+        explore_window.ExploreWindow._ex_show_busy(obj2, "Processing…")
+        assert _B.called, "with no load in progress the busy dialog IS shown"

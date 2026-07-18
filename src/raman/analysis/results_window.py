@@ -125,6 +125,9 @@ class ResultsWindow:
         self._res_orient_timer.timeout.connect(lambda: self._apply_results_orient(reveal=True))
         bf_plot.getViewBox().sigResized.connect(lambda *a: self._res_orient_timer.start())
         self._targeting_shared["reapply_results_orient"] = self._reveal_results
+        # Paint-hold hook: the switch handler freezes the BF before showing a REUSED Results panel so
+        # the un-oriented frame never flashes; _reveal_results re-enables it once oriented.
+        self._targeting_shared["hold_results_paint"] = self._hold_results_paint
         # Backstop: never leave the BF permanently held/hidden if the panel build is slow or fails —
         # force the reveal after a short grace period.
         QTimer.singleShot(700, self._reveal_results)
@@ -227,7 +230,14 @@ class ResultsWindow:
         # SILENT error -- the numbers look perfectly normal, they just answer a different question.
         from qtpy.QtWidgets import QVBoxLayout as _QVBr, QLabel as _QLr
         from raman.analysis.round_filter import view_banner as _vb
-        _round_txt = _vb(art, (self._targeting_bridge.state or {}).get("round_view"),
+        # Banner off the UNFILTERED art: `art` above is already round-view-filtered, so its round_id
+        # column holds ONLY the included rounds — reading the inventory from it would label every
+        # strict subset "all rounds combined" and hide the excluded rounds. get_raw_art() has them all.
+        # getattr-guarded so an explore source without the accessor (a test double) degrades to `art`.
+        _get_raw = getattr(self._explore_source, "get_raw_art", None)
+        _raw = _get_raw() if _get_raw is not None else None
+        _round_txt = _vb(_raw if _raw is not None else art,
+                         (self._targeting_bridge.state or {}).get("round_view"),
                          (self._targeting_bridge.state or {}).get("acquisition_sessions"))
         outer = QHBoxLayout(central); outer.setContentsMargins(0, 0, 0, 0)
         splitter = QSplitter(Qt.Horizontal)
@@ -286,6 +296,19 @@ class ResultsWindow:
         built (so BF + tabs show together)."""
         self._res_orient["hold"] = False
         self._apply_results_orient(reveal=True)
+
+    def _hold_results_paint(self):
+        """Freeze the BF plot's paints BEFORE a REUSE switch shows the (already-built) Results panel,
+        so the un-oriented frame never flashes. Resets `revealed` so the next orient (via
+        reapply_results_orient / the resize debounce) re-reveals; a backstop guarantees the BF can
+        never stay held if that orient is somehow missed."""
+        try:
+            self._res_orient["revealed"] = False
+            self._res_orient["hold"] = False
+            self._bf_plot.setUpdatesEnabled(False)
+            QTimer.singleShot(700, self._reveal_results)
+        except Exception:
+            pass
 
     def _redraw_bf(self):
         labels = self._labels

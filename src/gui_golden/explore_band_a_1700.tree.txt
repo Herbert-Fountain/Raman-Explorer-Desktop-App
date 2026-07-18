@@ -2,7 +2,7 @@ QWidget [1709x986]
   QSplitter [1709x986]
     QWidget [820x986]
       QLabel [802x20]  = {'text': 'Explore — targeted Raman'}
-      QPushButton [802x26]  = {'text': 'Refresh from current scan'}
+      QPushButton [802x26]  = {'text': 'Refresh From Current Scan'}
       QLabel [640x480] (hidden)
       QWidget [802x26]
         QLabel [595x26]  = {'text': 'Load a session + Raman scan in Targeting Setup, then click Build.'}
@@ -20,12 +20,12 @@ QWidget [1709x986]
         QCheckBox [194x20]  = {'text': 'Subtract background (blanks)', 'checked': False}
         QLabel [226x20]  = {'text': 'Cells imaged: 2051 · Cell spectra: 5330'}
       QLabel [802x20]  = {'text': 'Selected-Cell Spectra'}
-      PlotWidget [802x233]
+      PlotWidget [802x244]
         QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
           QScrollBar [100x15]
         QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
           QScrollBar [15x30]
-        QWidget [800x231]
+        QWidget [800x242]
       QGroupBox [802x83]
         QWidget [780x24]
           QLabel [191x24]  = {'text': 'Band A:  center'}
@@ -42,19 +42,18 @@ QWidget [1709x986]
           QDoubleSpinBox [190x24]  = {'value': 50.0}
             QLineEdit#qt_spinbox_lineedit [130x22]  = {'text': '50', 'placeholder': ''}
       QLabel [802x20]  = {'text': 'Two-Band Scatter'}
-      PlotWidget [802x350]
+      PlotWidget [802x365]
         QWidget#qt_scrollarea_hcontainer [100x15] (hidden)
           QScrollBar [100x15]
         QWidget#qt_scrollarea_vcontainer [15x30] (hidden)
           QScrollBar [15x30]
-        QWidget [800x348]
-      QCheckBox [802x20]  = {'text': 'Log fluorescence axis', 'checked': False}
+        QWidget [800x363]
       QWidget [802x26]
         QPushButton [398x26]  = {'text': 'Polygon Gate'}
         QPushButton [398x26]  = {'text': 'Clear Gate'}
       QWidget [802x26]
-        QLineEdit [691x24]  = {'text': '', 'placeholder': 'group name e.g. live'}
-        QPushButton [105x26]  = {'text': 'Name this group'}
+        QLineEdit [687x24]  = {'text': '', 'placeholder': 'group name e.g. live'}
+        QPushButton [109x26]  = {'text': 'Name This Group'}
       QWidget [802x26]
         QPushButton [398x26]  = {'text': 'Reset Groups'}
         QPushButton [398x26]  = {'text': 'Clear Selection'}
@@ -84,7 +83,7 @@ QWidget [1709x986]
         QCheckBox [618x20]  = {'text': 'Combine gates into one file (labeled)', 'checked': True}
         QLabel [618x74]  = {'text': '—'}
         QLabel [618x74]
-        QPushButton [618x26]  = {'text': 'Export WITec targets…'}
+        QPushButton [618x26]  = {'text': 'Export WITec Targets'}
     QWidget [0x986] (hidden)
       GraphicsLayoutWidget [150x460]
         QWidget#qt_scrollarea_hcontainer [100x15] (hidden)

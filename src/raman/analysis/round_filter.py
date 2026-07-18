@@ -34,6 +34,52 @@ def rounds_in(art):
     return out
 
 
+def round_table(art, sessions=None):
+    """Per-round summary rows for the acquisition-rounds table — one dict per round PRESENT in ``art``,
+    in round (first-appearance) order. Pure, no Qt.
+
+    Each row is ``{"round_id", "label", "date", "n_cells", "n_spectra"}``:
+      - ``round_id`` — the stored keyspace id (the checkbox value + the ``round_id`` obs value),
+      - ``label`` — the eye-formatted round name (``pretty_round_id``: ``"r2"`` → "round 2"),
+      - ``date`` — the operator-confirmed ``acq_date`` joined from ``sessions`` (``""`` for a legacy /
+        draft round that has no session row),
+      - ``n_cells`` — how many cells the art tags with this round,
+      - ``n_spectra`` — the total number of point spectra measured across those cells.
+
+    Counts are read from the ART (the aligned, filter-consistent truth), NOT from a session's
+    ``measured_cell_ids``: a legacy ``session0`` cell has no session row, and a draft session's id list
+    can be empty. Per-cell point count = ``len(point_spectra[cell_id])`` (a dict of sub-index→spectrum)."""
+    from raman.core.acquisition_session import pretty_round_id as _pri
+    rs = rounds_in(art)
+    if not rs:
+        return []
+    _a = art or {}
+    rid = np.asarray(_a.get("round_id"), dtype=object).reshape(-1)
+    _ids = _a.get("ids")
+    ids = np.asarray(_ids).reshape(-1) if _ids is not None else np.array([], dtype=int)
+    ps = _a.get("point_spectra") or {}
+    def _pcount(cid):                          # tolerate int- or str-keyed point_spectra
+        _d = ps.get(cid)
+        if _d is None:
+            _d = ps.get(str(cid), {})
+        return len(_d or {})
+    _date = {}
+    for s in (sessions or []):
+        _sid = s.get("session_id") if isinstance(s, dict) else getattr(s, "session_id", None)
+        _dat = s.get("acq_date") if isinstance(s, dict) else getattr(s, "acq_date", None)
+        if _sid is not None:
+            _date[str(_sid)] = _dat
+    out = []
+    for r in rs:
+        mask = np.array([str(x) == r for x in rid], dtype=bool)
+        cids = [int(c) for c, m in zip(ids, mask) if m]
+        _lbl = _pri(r) or r                    # "r2" → "round 2"; capitalise for the eye ("Round 2")
+        out.append({"round_id": r, "label": (_lbl[:1].upper() + _lbl[1:]),
+                    "date": _date.get(r) or "", "n_cells": int(mask.sum()),
+                    "n_spectra": int(sum(_pcount(c) for c in cids))})
+    return out
+
+
 def round_mask(art, selected):
     """Boolean ``(n_cells,)`` mask selecting ``selected`` (a round id, or an iterable of them).
     ``selected is ALL_ROUNDS`` → every cell. Unknown/absent round column → every cell (a legacy well
@@ -111,7 +157,9 @@ def view_banner(art, selected, sessions=None):
     rs = rounds_in(art)
     if len(rs) < 2:
         return ""
-    if selected is ALL_ROUNDS:
+    _all = (selected is ALL_ROUNDS
+            or (not isinstance(selected, str) and set(str(s) for s in selected) == set(rs)))
+    if _all:
         return f"Showing: all rounds combined ({', '.join(rs)})"
     return f"Showing: {describe(art, selected, sessions)} only"
 
@@ -126,23 +174,13 @@ def apply_round_view(art, selected):
     return filter_art(art, selected)
 
 
-def round_choices(art, sessions=None):
-    """``[(label, value), …]`` for a round selector — ``("All rounds (N)", ALL_ROUNDS)`` FIRST, then one
-    entry per round labelled with its date.
-
-    Combined is first because it is the default: it is the whole dataset, and the honest landing state.
-    Returns ``[]`` when there is nothing to choose (a legacy well, or a single round) — offering a
-    one-entry combo would imply a choice that does not exist."""
-    rs = rounds_in(art)
-    if len(rs) < 2:
-        return []
-    return ([(describe(art, ALL_ROUNDS), ALL_ROUNDS)]
-            + [(describe(art, r, sessions), r) for r in rs])
-
-
 def describe(art, selected, sessions=None):
     """A short label for the current view — what a reader of a figure needs to know about which cells
     it covers. ``ALL_ROUNDS`` names the count so 'combined' is never mistaken for 'one visit'.
+
+    ``selected`` may be ``ALL_ROUNDS`` (every round), a single round id (a str), or an iterable of
+    round ids (the multi-select "Show" checkboxes). A set that happens to cover every round reads as
+    combined; a strict subset of two-or-more reads as "a + b (2 of N)".
 
     The round id is formatted for the eye (``r2`` → "Round 2", ``session0`` → "Session 0"); the stored
     id is the keyspace and is never rewritten. Capitalised by slicing rather than ``str.capitalize()``,
@@ -151,6 +189,19 @@ def describe(art, selected, sessions=None):
     rs = rounds_in(art)
     if selected is ALL_ROUNDS:
         return f"All rounds ({len(rs)})" if len(rs) > 1 else "All cells"
+    # An iterable of round ids (multi-select). A str is a single round id and falls through below.
+    if not isinstance(selected, str):
+        want = {str(s) for s in selected}
+        if rs and want == set(rs):             # every round checked ≡ combined
+            return f"All rounds ({len(rs)})"
+        # Order by round (first-appearance) order so the label is DETERMINISTIC and reads naturally
+        # ("round 1 + round 2", never a set's arbitrary iteration order); unknown ids sort in last.
+        ordered = [r for r in rs if r in want] + sorted(w for w in want if w not in set(rs))
+        if len(ordered) != 1:
+            _labels = [(_pri(w) or w) for w in ordered]
+            _tail = f" ({len(ordered)} of {len(rs)})" if rs else ""
+            return " + ".join(_labels) + _tail
+        selected = ordered[0]                  # single-element set → the one-round label below
     _date = None
     for s in (sessions or []):
         _sid = s.get("session_id") if isinstance(s, dict) else getattr(s, "session_id", None)

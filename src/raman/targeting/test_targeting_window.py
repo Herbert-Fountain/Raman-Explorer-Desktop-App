@@ -1380,7 +1380,7 @@ def _load_session_ns(monkeypatch, chosen_path, restoring_state):
     from raman.core import qt_worker as _qw
     monkeypatch.setattr(_QtW.QFileDialog, "getOpenFileName", lambda *a, **k: (chosen_path, ""))
     run = MagicMock(return_value="SIG")
-    monkeypatch.setattr(_qw, "run_in_thread", run)
+    monkeypatch.setattr(_qw, "run_task", run)   # _load_session now uses run_task (progress-capable)
     ns = MagicMock(); ns._state = dict(restoring_state)
     return ns, run
 
@@ -1410,7 +1410,7 @@ def test_load_session_on_done_applies_a_bundle_or_reports_an_error(_app, monkeyp
     # exercise both branches (added after the B2.75-B2.83 dual review flagged it as untested).
     ns, run = _load_session_ns(monkeypatch, "/x/s.zip", {})
     targeting_window.TargetingWindow._load_session(ns)
-    on_done = run.call_args[0][1]                       # run_in_thread(fn, on_done, name=...)
+    on_done = run.call_args.kwargs["on_done"]           # run_task(fn, on_done=..., on_progress=..., name=...)
     # error path: an Exception result is reported, _restoring cleared, apply NOT attempted
     on_done(RuntimeError("boom"))
     assert ns._state["_restoring"] is False, "a failed load clears the in-progress flag"
@@ -1599,9 +1599,11 @@ def test_update_acq_estimate_bolds_the_current_points_per_cell_row(_app, monkeyp
 # pin the guard (uncheck + no circle) and the 2r sizing.
 
 def test_toggle_err_circle_refuses_without_a_fit(_app):
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
     ns = MagicMock(); ns._state = {"_fit_worst_px": None}   # no landmark fit yet
-    targeting_window.TargetingWindow._toggle_err_circle(ns, True)
+    with patch("raman.app.dialogs.warn") as _w:
+        targeting_window.TargetingWindow._toggle_err_circle(ns, True)
+    assert _w.called, "the operator is told via a dialog that the fit needs ≥3 landmarks"
     ns._btn_err_circle.setChecked.assert_called_with(False)   # the toggle is bounced back off
     assert not ns._err_circle.setSize.called, "no circle is sized/shown without a fit"
 
@@ -1645,10 +1647,12 @@ def test_refresh_fit_accuracy_clears_stale_fit_below_3_landmarks(_app):
 # the sample), guarded until a µm/px scale exists. Golden never clicks the toggle.
 
 def test_toggle_laser_circle_refuses_without_a_scale(_app):
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
     ns = MagicMock()
     ns._laser_spot_radius_px.return_value = None   # no µm/px scale yet
-    targeting_window.TargetingWindow._toggle_laser_circle(ns, True)
+    with patch("raman.app.dialogs.warn") as _w:
+        targeting_window.TargetingWindow._toggle_laser_circle(ns, True)
+    assert _w.called, "the operator is told via a dialog that a µm/px scale needs ≥3 landmarks"
     ns._btn_laser_spot.setChecked.assert_called_with(False)
     assert not ns._laser_circle.setSize.called, "no spot circle without a µm/px scale"
 
@@ -1662,6 +1666,43 @@ def test_toggle_laser_circle_sizes_the_spot_to_its_radius(_app):
     targeting_window.TargetingWindow._toggle_laser_circle(ns, True)
     ns._laser_circle.setSize.assert_called_once_with([6.0, 6.0], update=False)   # diameter = 2 * radius
     ns._laser_circle.setVisible.assert_called_with(True)
+
+
+# --- _on_flatfield_method_changed: warn + revert before the aggressive 'Local Patchy' is applied ----
+
+def test_flatfield_method_local_warns_and_reverts_on_decline(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._ff_method_combo.currentData.return_value = "local"
+    ns._ff_method_combo.findData.return_value = 0            # the Smooth Polynomial index
+    with patch("raman.app.dialogs.confirm", return_value=False) as _c:
+        targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
+    assert _c.called, "selecting Local Patchy must warn first"
+    ns._ff_method_combo.setCurrentIndex.assert_called_once_with(0)   # reverted to Smooth Polynomial
+    ns._on_compute_readouts.assert_not_called()
+
+
+def test_flatfield_method_local_applies_on_confirm(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._ff_method_combo.currentData.return_value = "local"
+    ns._chk_flatfield.isChecked.return_value = True
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": {"stack": "S"}}
+    with patch("raman.app.dialogs.confirm", return_value=True):
+        targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
+    ns._on_compute_readouts.assert_called_once()            # confirmed -> recompute with Local Patchy
+
+
+def test_flatfield_method_polynomial_applies_without_a_warning(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._ff_method_combo.currentData.return_value = "polynomial"
+    ns._chk_flatfield.isChecked.return_value = True
+    ns._state = {"mosaic_cells": [{"id": 1}], "fl": {"stack": "S"}}
+    with patch("raman.app.dialogs.confirm") as _c:
+        targeting_window.TargetingWindow._on_flatfield_method_changed(ns)
+    assert not _c.called, "the safe default is applied without a warning"
+    ns._on_compute_readouts.assert_called_once()
 
 
 # --- _on_laser_obj_changed: objective picker -> NA field + laser-spot refresh (B2.136) ----------------
@@ -2315,19 +2356,19 @@ def test_acq_make_table_builds_a_table_with_the_given_headers(_app):
 
 # --- _add_landmark: append a new (empty) registration landmark (B2.120) -------------------------------
 #
-# Appends an empty placeholder landmark to _state["landmarks"] (label P{n+1}, pixel/stage/z all None -> filled
-# later by clicking), rebuilds the landmark table, and arms the NEW landmark (index len-1) for the next click.
-# Landmarks feed the image<->stage affine registration -> pin the placeholder shape + label index + the armed index.
+# Appends an empty placeholder landmark to _state["landmarks"] (auto-labeled L{n+1}, pixel/stage/z all None ->
+# filled later by clicking), rebuilds the landmark table, and arms the NEW landmark (index len-1) for the next
+# click. Landmarks feed the image<->stage affine registration -> pin the placeholder shape + label + armed index.
 
 def test_add_landmark_appends_an_empty_placeholder_and_arms_it(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
-    ns._state = {"landmarks": [{"label": "P1", "pixel": [1, 2]}]}   # one existing landmark
+    ns._state = {"landmarks": [{"label": "L1", "pixel": [1, 2]}]}   # one existing landmark
     targeting_window.TargetingWindow._add_landmark(ns)
     lms = ns._state["landmarks"]
     assert len(lms) == 2, "a new landmark is appended (existing one untouched)"
-    assert lms[1] == {"label": "P2", "pixel": None, "stage": None, "z": None}, \
-        "empty placeholder, labeled P{n+1} by 1-based index"
+    assert lms[1] == {"label": "L2", "pixel": None, "stage": None, "z": None}, \
+        "empty placeholder, auto-labeled L{n+1} by 1-based index"
     assert ns._rebuild_landmark_table.called
     ns._arm_landmark.assert_called_once_with(1)   # arms the NEW landmark (index len-1)
 
@@ -2374,29 +2415,35 @@ def test_on_band_row_clicked_noop_without_a_band_plan(_app):
     assert not ns._select_band.called, "no band plan -> clicking a row highlights nothing"
 
 
-# --- _quick_add_corners: replace landmarks with the default corner set (B2.123) -----------------------
-#
-# The "quick add corners" convenience: replaces _state["landmarks"] with landmarks.default_corner_landmarks(),
-# clears the active landmark, refreshes the table/overlay/fit, and (if a BF is loaded) arms the first corner.
+# --- _confirm_clear_all_landmarks: the 'Clear All' BUTTON handler warns before wiping ----------------
 
-def test_quick_add_corners_replaces_landmarks_with_the_default_corner_set(_app):
-    from unittest.mock import MagicMock
-    from raman.core import landmarks as _lmk
+def test_clear_all_button_confirms_then_clears(_app):
+    from unittest.mock import MagicMock, patch
     ns = MagicMock()
-    ns._state = {"landmarks": [{"stale": 1}], "active_landmark": 2, "bf_img": "IMG"}
-    targeting_window.TargetingWindow._quick_add_corners(ns)
-    assert ns._state["landmarks"] == _lmk.default_corner_landmarks(), "landmarks replaced with the module defaults"
-    assert ns._state["active_landmark"] is None, "the active landmark is cleared"
-    assert ns._rebuild_landmark_table.called and ns._redraw_corners.called and ns._refresh_fit_accuracy.called
-    ns._arm_landmark.assert_called_once_with(0)   # BF present -> arm the first corner
+    ns._state = {"landmarks": [{"label": "L1"}, {"label": "L2"}]}
+    with patch("raman.app.dialogs.confirm", return_value=True) as _c:
+        targeting_window.TargetingWindow._confirm_clear_all_landmarks(ns)
+    assert _c.called, "clearing a non-empty landmark set must WARN first"
+    ns._clear_all_landmarks.assert_called_once()
 
 
-def test_quick_add_corners_does_not_arm_without_a_bf_image(_app):
-    from unittest.mock import MagicMock
+def test_clear_all_button_declined_leaves_landmarks(_app):
+    from unittest.mock import MagicMock, patch
     ns = MagicMock()
-    ns._state = {"landmarks": [], "active_landmark": None, "bf_img": None}   # no BF loaded
-    targeting_window.TargetingWindow._quick_add_corners(ns)
-    assert not ns._arm_landmark.called, "no BF image -> the first corner is not armed for clicking"
+    ns._state = {"landmarks": [{"label": "L1"}]}
+    with patch("raman.app.dialogs.confirm", return_value=False):
+        targeting_window.TargetingWindow._confirm_clear_all_landmarks(ns)
+    ns._clear_all_landmarks.assert_not_called()
+
+
+def test_clear_all_button_on_empty_set_skips_the_prompt(_app):
+    from unittest.mock import MagicMock, patch
+    ns = MagicMock()
+    ns._state = {"landmarks": []}
+    with patch("raman.app.dialogs.confirm") as _c:
+        targeting_window.TargetingWindow._confirm_clear_all_landmarks(ns)
+    assert not _c.called                      # nothing to lose -> no dialog
+    ns._clear_all_landmarks.assert_called_once()
 
 
 # --- _clear_all_landmarks: the landmark-reset button handler (B2.131) ----------------------------------
@@ -2679,36 +2726,6 @@ def test_click_nucleus_edit_appends_a_vertex_on_single_click_while_drawing(_app)
     assert ns._region_inprog["verts"] == [[5.0, 6.0]], "a single click while drawing extends the in-progress poly"
     assert ns._redraw_region_inprog.called
     assert not ns._commit_nuc_draw.called and not ns._select_nucleus_at.called
-
-
-# --- _on_toggle_test_defaults: fill/clear landmark stage coords from a dev fixture (B2.103) -----------
-#
-# The "Fill test defaults (temp)" checkbox handler. Reads the checkbox state (NOT the passed arg) and either
-# fills each landmark's ["stage"] from the module constant _STAGE_TEST_DEFAULTS or clears them, then rebuilds the
-# landmark table + refreshes fit accuracy. Pins the fill (against the real constant, positionally) + the clear.
-
-def test_on_toggle_test_defaults_fills_stage_coords_when_checked(_app):
-    from unittest.mock import MagicMock
-    ns = MagicMock()
-    n = len(targeting_window._STAGE_TEST_DEFAULTS)
-    lms = [{"stage": None} for _ in range(n)]
-    ns._state = {"landmarks": lms}
-    ns._chk_test_defaults.isChecked.return_value = True
-    targeting_window.TargetingWindow._on_toggle_test_defaults(ns, True)
-    for i, (xd, yd) in enumerate(targeting_window._STAGE_TEST_DEFAULTS):
-        assert lms[i]["stage"] == [float(xd), float(yd)], f"landmark {i} gets test-default {i} as [x, y]"
-    assert ns._rebuild_landmark_table.called and ns._refresh_fit_accuracy.called
-
-
-def test_on_toggle_test_defaults_clears_stage_coords_when_unchecked(_app):
-    from unittest.mock import MagicMock
-    ns = MagicMock()
-    lms = [{"stage": [1.0, 2.0]}, {"stage": [3.0, 4.0]}]
-    ns._state = {"landmarks": lms}
-    ns._chk_test_defaults.isChecked.return_value = False
-    targeting_window.TargetingWindow._on_toggle_test_defaults(ns, False)
-    assert lms[0]["stage"] is None and lms[1]["stage"] is None, "unchecking clears the stage coords"
-    assert ns._rebuild_landmark_table.called
 
 
 def test_load_scan_file_requires_cells_and_a_point_list(_app, monkeypatch):
@@ -3004,7 +3021,7 @@ def test_reopen_offers_to_recover_an_interrupted_round(_app, tmp_path):
     ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[5, 6])
     ns = MagicMock()
     ns._state = {"session_path": sess}
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES) as _q:
+    with patch("raman.app.dialogs.question", return_value=True) as _q:
         targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
     assert _q.called, "the operator must be ASKED, not silently recovered or silently dropped"
     _draft = ns._state.get("draft_round")
@@ -3021,7 +3038,7 @@ def test_reopen_declining_recovery_clears_the_record_and_keeps_exclusions(_app, 
     ir.write_record(sess, session_id="r2", acq_date="2026-01-11", targeted_ids=[5, 6])
     ns = MagicMock()
     ns._state = {"session_path": sess}
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_NO):
+    with patch("raman.app.dialogs.question", return_value=False):
         targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
     assert ns._state.get("draft_round") is None
     assert ir.read_record(sess) is None                     # the pending round is cleared
@@ -3032,7 +3049,7 @@ def test_reopen_with_no_interrupted_round_asks_nothing(_app, tmp_path):
     from unittest.mock import MagicMock, patch
     ns = MagicMock()
     ns._state = {"session_path": str(tmp_path / "w.zip")}
-    with patch("qtpy.QtWidgets.QMessageBox.question") as _q:
+    with patch("raman.app.dialogs.question") as _q:
         targeting_window.TargetingWindow._reconcile_interrupted_round(ns)
     assert not _q.called                                    # the ordinary case must be silent
     assert ns._state.get("draft_round") is None
@@ -3266,7 +3283,7 @@ def test_append_acquisition_asks_for_confirmation_before_touching_anything(_app)
     # Herb: "I want there to be a warning and have to click yes to confirm."
     from unittest.mock import patch
     ns = _appendable_ns()
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_NO) as _q:
+    with patch("raman.app.dialogs.confirm", return_value=False) as _q:
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     assert _q.called, "appending must WARN and require an explicit Yes"
     # declining changes NOTHING
@@ -3281,7 +3298,7 @@ def test_append_acquisition_clears_the_stale_landmarks_so_a_fresh_set_can_be_pic
     # operator can pick a new set, and must invalidate the calibration they produced.
     from unittest.mock import patch
     ns = _appendable_ns()
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
                                                                    ("2026-01-21", True)]):
         targeting_window.TargetingWindow._on_append_acquisition(ns)
@@ -3312,15 +3329,19 @@ def test_append_acquisition_on_a_LEGACY_session_records_the_existing_data_as_rou
     # measured. The original date must come from the operator -- it is not inferable from the file.
     from unittest.mock import patch
     ns = _appendable_ns(measured=(1, 2, 3))
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
                                                                    ("2026-01-21", True)]):
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     _sessions = ns._state["acquisition_sessions"]
-    assert [s.session_id for s in _sessions] == ["r1"]
-    assert _sessions[0].acq_date == "2026-01-01"          # the operator's ORIGINAL date
-    assert sorted(_sessions[0].measured_cell_ids) == [1, 2, 3]   # the cells that already have spectra
-    assert ns._state["draft_round"].session_id == "r2"    # ...and the NEW round is open
+    # The backfilled round is stored as a JSONABLE DICT (not an AcquisitionSession object): a bare object
+    # here made the next save fail ("... not JSON serializable"). See jsonable_sessions / the regression
+    # test in test_session_io.py.
+    assert all(isinstance(s, dict) for s in _sessions)
+    assert [s["session_id"] for s in _sessions] == ["r1"]
+    assert _sessions[0]["acq_date"] == "2026-01-01"       # the operator's ORIGINAL date
+    assert sorted(_sessions[0]["measured_cell_ids"]) == [1, 2, 3]   # the cells that already have spectra
+    assert ns._state["draft_round"].session_id == "r2"    # ...and the NEW round is open (still an object)
     assert ns._state["draft_round"].acq_date == "2026-01-21"
 
 
@@ -3330,7 +3351,7 @@ def test_append_acquisition_on_a_well_that_already_has_rounds_skips_the_backfill
     ns = _appendable_ns(measured=(1, 2),
                         sessions=[{"session_id": "r1", "acq_date": "2026-01-01",
                                    "measured_cell_ids": [1, 2]}])
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-02-01", True)]) as _g:
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     assert _g.call_count == 1, "an already-rounded well must not re-ask for the original date"
@@ -3344,7 +3365,7 @@ def test_append_acquisition_refuses_a_well_with_nothing_measured_yet(_app):
     ns = _appendable_ns()
     ns._state["band_results"] = None
     ns._state["acquisition_sessions"] = []
-    with patch("qtpy.QtWidgets.QMessageBox.question") as _q:
+    with patch("raman.app.dialogs.confirm") as _q:
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     assert not _q.called
     assert ns._state.get("draft_round") is None
@@ -3356,7 +3377,7 @@ def test_append_acquisition_cancelling_the_date_leaves_no_half_started_round(_ap
     # round open would strand the operator with no calibration AND no round).
     from unittest.mock import patch
     ns = _appendable_ns()
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("", False)):
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     assert ns._state.get("draft_round") is None
@@ -3372,7 +3393,7 @@ def test_append_preserves_round_1s_calibration_before_clearing_its_landmarks(_ap
     # MagicMock; the REAL method is exercised by the test below.)
     from unittest.mock import patch, call
     ns = _appendable_ns(measured=(1, 2, 3))
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES),          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
+    with patch("raman.app.dialogs.confirm", return_value=True),          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
                                                                    ("2026-01-21", True)]):
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     ns._record_outgoing_calibration.assert_called_with("r1")   # round 1's calibration is captured
@@ -3426,7 +3447,7 @@ def test_append_does_not_fabricate_a_record_when_the_old_landmarks_are_incomplet
     ns._state["bf_img"] = _np.zeros((100, 100))
     ns._cfg = {"targeting": {"landmark_max_rms_residual_um": 5.0, "landmark_min_count": 3}}
     ns._state["landmarks"] = [{"label": "P1", "pixel": [10., 10.], "stage": None, "z": None}]
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
                                                                    ("2026-01-21", True)]):
         targeting_window.TargetingWindow._on_append_acquisition(ns)
@@ -3434,75 +3455,127 @@ def test_append_does_not_fabricate_a_record_when_the_old_landmarks_are_incomplet
     assert ns._state["draft_round"].session_id == "r2"        # ...but the append still proceeds
 
 
-# --- the ONE round selector, in Targeting Setup, feeding Explore + Results ---
+# --- the per-round "Show" table, in Targeting Setup, feeding Explore + Results ---
 
-def test_round_view_combo_offers_all_first_then_each_round(_app):
-    # The REAL populate method (it is stubbed out when self is a MagicMock, so drive it directly).
-    from unittest.mock import MagicMock
-    import numpy as _np
-    ns = MagicMock()
-    ns._state = {"acquisition_sessions": [
-        {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]},
-        {"session_id": "r2", "acq_date": "2026-01-11", "measured_cell_ids": [2]}],
-        "round_view": None}
-    ns._explore_source.get_art.return_value = {
-        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object)}
-    ns._round_view_combo.findData.return_value = -1        # no prior selection to restore
-    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
-    _items = [c[0][0] for c in ns._round_view_combo.addItem.call_args_list]
-    assert _items[0].startswith("All rounds"), "combined must be first -- it is the default"
-    # Labels are prettified for the eye ("r1" -> "Round 1"); the combo's DATA values stay the raw
-    # session_ids, which is what the round filter keys on.
-    assert "Round 1 (2026-01-01)" in _items and "Round 2 (2026-01-11)" in _items
-    ns._round_view_combo.setVisible.assert_called_with(True)
+def test_round_ids_included_maps_the_view_onto_the_checkboxes(_app):
+    inc = targeting_window.TargetingWindow._round_ids_included
+    assert inc(None, ["r1", "r2"]) == {"r1", "r2"}          # ALL_ROUNDS -> every box checked
+    assert inc("r2", ["r1", "r2"]) == {"r2"}               # a single-round view
+    assert inc(frozenset({"r1"}), ["r1", "r2"]) == {"r1"}  # a strict subset
+    assert inc(frozenset({"r9"}), ["r1", "r2"]) == set()   # a stale id checks nothing
 
 
-def test_round_view_combo_is_hidden_when_there_is_nothing_to_choose(_app):
-    # One implicit round -> a one-entry combo would imply a choice that does not exist.
-    from unittest.mock import MagicMock
-    import numpy as _np
-    ns = MagicMock()
-    ns._state = {}
-    ns._explore_source.get_art.return_value = {"ids": _np.array([1, 2])}   # legacy: no round column
-    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
-    ns._round_view_combo.setVisible.assert_called_with(False)
-    ns._round_view_combo.addItem.assert_not_called()
-
-
-def test_round_view_combo_keeps_the_operators_selection_across_a_refresh(_app):
-    # A refresh must not silently reset the view the operator chose.
-    from unittest.mock import MagicMock
-    import numpy as _np
-    ns = MagicMock()
-    ns._state = {"acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01"},
-                                          {"session_id": "r2", "acq_date": "2026-01-11"}],
-                 "round_view": "r2"}
-    ns._explore_source.get_art.return_value = {
-        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object)}
-    ns._round_view_combo.findData.return_value = 2
-    targeting_window.TargetingWindow._refresh_round_view_combo(ns)
-    ns._round_view_combo.findData.assert_called_with("r2")
-    ns._round_view_combo.setCurrentIndex.assert_called_with(2)
-
-
-def test_choosing_a_round_sets_the_state_and_rebuilds_what_explore_is_fed(_app):
-    # The selection must actually re-feed the downstream windows, not just sit in state.
+def test_unchecking_a_round_feeds_only_the_checked_ones(_app):
+    # Deselecting a round must actually re-feed Explore + Results with the remaining rounds.
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = {}
-    ns._round_view_combo.currentData.return_value = "r2"
-    targeting_window.TargetingWindow._on_round_view_changed(ns)
-    assert ns._state["round_view"] == "r2"
-    ns._explore_source.autobuild.assert_called()      # Explore + Results are re-fed
+    c1, c2 = MagicMock(), MagicMock()
+    c1.isChecked.return_value = True
+    c2.isChecked.return_value = False                       # r2 just unchecked
+    ns._round_checks = {"r1": c1, "r2": c2}
+    ns._explore_source.get_raw_art.return_value = {}
+    targeting_window.TargetingWindow._on_round_include_toggled(ns, "r2", False)
+    assert ns._state["round_view"] == frozenset({"r1"})    # a strict subset -> a set
+    ns._explore_source.autobuild.assert_called()           # re-fed
 
 
-def test_choosing_all_rounds_clears_the_filter(_app):
+def test_checking_every_round_collapses_to_all_rounds(_app):
+    # All boxes checked is the default combined view -> round_view is ALL_ROUNDS (None), the filter's
+    # fast identity path, NOT a set that happens to list every round.
     from unittest.mock import MagicMock
     ns = MagicMock()
-    ns._state = {"round_view": "r2"}
-    ns._round_view_combo.currentData.return_value = None    # "All rounds"
-    targeting_window.TargetingWindow._on_round_view_changed(ns)
+    ns._state = {"round_view": frozenset({"r1"})}
+    c1, c2 = MagicMock(), MagicMock()
+    c1.isChecked.return_value = True
+    c2.isChecked.return_value = True
+    ns._round_checks = {"r1": c1, "r2": c2}
+    ns._explore_source.get_raw_art.return_value = {}
+    targeting_window.TargetingWindow._on_round_include_toggled(ns, "r2", True)
     assert ns._state["round_view"] is None
+    ns._explore_source.autobuild.assert_called()
+
+
+def test_unchecking_the_last_round_is_refused_and_restored(_app):
+    # An empty include-set would feed a zero-cell dataset downstream, reading as "my cells vanished".
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {"round_view": frozenset({"r2"})}
+    c1, c2 = MagicMock(), MagicMock()
+    c1.isChecked.return_value = False
+    c2.isChecked.return_value = False                       # both off -> empty
+    ns._round_checks = {"r1": c1, "r2": c2}
+    targeting_window.TargetingWindow._on_round_include_toggled(ns, "r2", False)
+    c2.setChecked.assert_called_with(True)                 # the just-cleared box is put back
+    ns._explore_source.autobuild.assert_not_called()       # nothing re-fed
+    assert ns._state["round_view"] == frozenset({"r2"})    # selection unchanged
+
+
+def _mk_rounds_table_host():
+    """A stand-in carrying just what _refresh_rounds_table reads: a REAL row layout + header/table
+    widgets + the column spec, with _explore_source mocked."""
+    from qtpy.QtWidgets import QWidget, QVBoxLayout
+    from unittest.mock import MagicMock
+    f = targeting_window.TargetingWindow.__new__(targeting_window.TargetingWindow)
+    f._rounds_table = QWidget(); f._rounds_table_l = QVBoxLayout(f._rounds_table)
+    f._rounds_hdr = QWidget()
+    f._RT_COLUMNS = (("Round", 54), ("Date", 82), ("Cells", 42), ("Spectra", 54), ("Show", 40))
+    f._explore_source = MagicMock()
+    f._on_round_include_toggled = lambda *a: None
+    return f
+
+
+def test_rounds_table_builds_one_row_per_round_all_checked_by_default(_app):
+    import numpy as _np
+    f = _mk_rounds_table_host()
+    f._state = {"acquisition_sessions": [{"session_id": "r1", "acq_date": "2026-01-01"},
+                                         {"session_id": "r2", "acq_date": "2026-01-11"}],
+                "round_view": None}
+    f._explore_source.get_raw_art.return_value = {
+        "ids": _np.array([1, 2, 3]),
+        "round_id": _np.array(["r1", "r1", "r2"], dtype=object),
+        "point_spectra": {1: {0: 0}, 2: {0: 0}, 3: {0: 0}}}
+    targeting_window.TargetingWindow._refresh_rounds_table(f)
+    assert f._rounds_table_l.count() == 2                   # one row per round
+    assert set(f._round_checks) == {"r1", "r2"}
+    assert all(c.isChecked() for c in f._round_checks.values())   # round_view None -> all included
+
+
+def test_rounds_table_reflects_a_subset_and_hides_for_a_legacy_well(_app):
+    import numpy as _np
+    f = _mk_rounds_table_host()
+    f._state = {"acquisition_sessions": [], "round_view": frozenset({"r2"})}
+    # The table is built from the UNFILTERED art (get_raw_art): the EXCLUDED round r1 must still get a
+    # row so it can be re-included — the whole point of finding-5. Both rounds present.
+    f._explore_source.get_raw_art.return_value = {
+        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object),
+        "point_spectra": {1: {0: 0}, 2: {0: 0}}}
+    targeting_window.TargetingWindow._refresh_rounds_table(f)
+    assert f._rounds_table_l.count() == 2                   # BOTH rounds shown, incl. the excluded one
+    assert f._round_checks["r1"].isChecked() is False       # excluded round unchecked
+    assert f._round_checks["r2"].isChecked() is True
+    assert f._state["round_view"] == frozenset({"r2"})      # a valid subset is NOT self-healed away
+    # A legacy well has no round column -> no rows, and the block is emptied.
+    f._state = {"round_view": None}
+    f._explore_source.get_raw_art.return_value = {"ids": _np.array([1, 2])}
+    targeting_window.TargetingWindow._refresh_rounds_table(f)
+    assert f._rounds_table_l.count() == 0
+    assert not f._round_checks
+
+
+def test_rounds_table_self_heals_a_stale_selection_naming_no_present_round(_app):
+    # A prior well's frozenset (or excluding every cell of the only-shown round) would leave round_view
+    # naming no round now present -> every box unchecked + zero cells downstream. The refresh must
+    # reset it to ALL_ROUNDS so the ">=1 shown" invariant holds and nothing is silently empty.
+    import numpy as _np
+    f = _mk_rounds_table_host()
+    f._state = {"acquisition_sessions": [], "round_view": frozenset({"r9"})}   # r9 is not present
+    f._explore_source.get_raw_art.return_value = {
+        "ids": _np.array([1, 2]), "round_id": _np.array(["r1", "r2"], dtype=object),
+        "point_spectra": {1: {0: 0}, 2: {0: 0}}}
+    targeting_window.TargetingWindow._refresh_rounds_table(f)
+    assert f._state["round_view"] is None                   # self-healed to all-rounds
+    assert all(c.isChecked() for c in f._round_checks.values())   # so every box is checked
 
 
 # --- auto-logged dates: prefill from the right source, operator still confirms ---
@@ -3516,7 +3589,7 @@ def test_append_prefills_the_new_rounds_date_with_todays_computer_date(_app):
     ns = _appendable_ns(measured=(1, 2),
                         sessions=[{"session_id": "r1", "acq_date": "2026-01-01",
                                    "measured_cell_ids": [1, 2]}])
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", return_value=("2026-02-01", True)) as _g:
         targeting_window.TargetingWindow._on_append_acquisition(ns)
     assert _g.call_args.kwargs.get("text") == datetime.date.today().isoformat()
@@ -3531,7 +3604,7 @@ def test_append_prefills_the_LEGACY_backfill_from_the_sessions_save_date_not_tod
     from unittest.mock import patch
     ns = _appendable_ns(measured=(1, 2, 3))                      # legacy: no sessions
     ns._state["session_manifest"] = {"created": "2026-07-07T15:52:23"}
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-07-07", True),
                                                                    ("2026-07-17", True)]) as _g:
         targeting_window.TargetingWindow._on_append_acquisition(ns)
@@ -3546,7 +3619,7 @@ def test_append_backfill_prefill_is_blank_when_the_session_has_no_save_stamp(_ap
     from unittest.mock import patch
     ns = _appendable_ns(measured=(1, 2, 3))
     ns._state["session_manifest"] = {}
-    with patch("qtpy.QtWidgets.QMessageBox.question", return_value=_YES), \
+    with patch("raman.app.dialogs.confirm", return_value=True), \
          patch("qtpy.QtWidgets.QInputDialog.getText", side_effect=[("2026-01-01", True),
                                                                    ("2026-01-21", True)]) as _g:
         targeting_window.TargetingWindow._on_append_acquisition(ns)
@@ -3723,9 +3796,9 @@ def _rounds_panel(measured_point_spectra):
 
     f = _tw.TargetingWindow.__new__(_tw.TargetingWindow)
     f._state = {"band_results": types.SimpleNamespace(point_spectra=measured_point_spectra)}
-    f._on_round_view_changed = lambda *a: None
+    f._on_round_include_toggled = lambda *a: None
     f._on_append_acquisition = lambda *a: None
-    f._refresh_round_view_combo = lambda *a: None
+    f._refresh_rounds_table = lambda *a: None
     f._refresh_round_ui = types.MethodType(_AM._refresh_round_ui, f)
 
     host = QWidget(); cov = QVBoxLayout(host)
@@ -3743,16 +3816,19 @@ def test_append_acquisition_sits_directly_above_fit_accuracy(_app):
     # its own docstring claimed it sat here. Anchored to the fit-accuracy widget now, so an inserted
     # group cannot push it away again.
     _f, titles, _h = _rounds_panel({})
-    assert titles.index("Acquisition rounds") == titles.index("3. Fit accuracy & laser spot") - 1
-    assert titles.index("Acquisition rounds") == titles.index("2. Landmarks") + 1
+    assert titles.index("Acquisition Rounds") == titles.index("3. Fit accuracy & laser spot") - 1
+    assert titles.index("Acquisition Rounds") == titles.index("2. Landmarks") + 1
 
 
 def test_append_is_greyed_out_until_a_cell_has_actually_been_measured(_app):
     import numpy as _np
     f, _t, _h = _rounds_panel({})                      # nothing measured
     assert f._btn_new_round.isEnabled() is False
+    # The "not yet acquired" guidance now lives in the disabled button's tooltip, not a status line:
+    # a fresh well shows no status text at all (and the empty label is collapsed).
     assert "measured cell" in f._btn_new_round.toolTip()      # says WHY, not just greyed
-    assert "Not yet acquired" in f._lbl_round_status.text()
+    assert "Acquire this well first" in f._btn_new_round.toolTip()
+    assert f._lbl_round_status.text() == ""
 
     f._state["band_results"].point_spectra = {("cell", 5): {0: _np.array([1.0])}}
     f._refresh_round_ui()

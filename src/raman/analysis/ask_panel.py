@@ -11,7 +11,7 @@ _logger = _get_logger("ask")
 
 
 class _AskPanel:
-    def __init__(self, ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
+    def __init__(self, ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask, _draw_equiv_on=None):
         self.ctx = ctx
         self._explore_source = _explore_source
         self._targeting_bridge = _targeting_bridge
@@ -19,6 +19,7 @@ class _AskPanel:
         self.cfg = cfg
         self._label_css = _label_css
         self._draw_diff_on = _draw_diff_on
+        self._draw_equiv_on = _draw_equiv_on   # equivalence (TOST) renderer; None outside the full app
         self._gs_sig_mask = _gs_sig_mask
         self.root = None
         self._build()
@@ -33,14 +34,19 @@ class _AskPanel:
     def _on_template(self, *_a):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
         _label_css = self._label_css
+        _diff_legend = self._diff_legend
+        corr_combo = self.corr_combo
         crow = self.crow
         diff_plot = self.diff_plot
+        eqrow = self.eqrow
         header = self.header
         korow = self.korow
         mean_plot = self.mean_plot
         means_box = self.means_box
         means_lbl = self.means_lbl
+        nperm_spin = self.nperm_spin
         raw_diff_plot = self.raw_diff_plot
+        quest_combo = self.quest_combo
         save_btn = self.save_btn
         status = self.status
         tmpl_combo = self.tmpl_combo
@@ -48,29 +54,54 @@ class _AskPanel:
         _mode = tmpl_combo.currentData()
         is_cmp = _mode == "compare"
         is_nuc = _mode == "nuc_cyt"
-        crow.setVisible(is_cmp)
-        korow.setVisible(_mode == "correlate")
-        raw_diff_plot.setVisible(not is_nuc)   # no raw per-point axis
+        is_corr = _mode == "correlate"
+        # "Test for equivalence?" applies only to the two group-mean comparisons (Compare + Nuclear vs
+        # Cytoplasm), not Correlate. The toggle is hidden (and forced to difference) for Correlate.
+        equiv_capable = is_cmp or is_nuc
+        quest_combo.setVisible(equiv_capable)
+        is_equiv = equiv_capable and quest_combo.currentData() == "equivalence"
+        # The shared count spin means PERMUTATIONS for a difference test but BOOTSTRAP RESAMPLES for the
+        # equivalence (bootstrap-CI) test — relabel it so the number isn't mistaken for permutations.
+        nperm_spin.setPrefix("Bootstraps=" if is_equiv else "N=")
+        crow.setVisible(is_cmp)                # A/B group pickers — Compare only (either question)
+        eqrow.setVisible(is_equiv)             # the equivalence-margin control
+        korow.setVisible(is_corr)
+        raw_diff_plot.setVisible(not is_nuc and not is_equiv)   # no raw per-point / co-primary axis
+        # The FWER/FDR/raw dropdown selects a DIFFERENCE-test correction; it is meaningless for the
+        # bootstrap-CI equivalence test, so hide it there rather than have it silently do nothing.
+        corr_combo.setVisible(not is_equiv)
+        # The bottom legend has INVERTED meaning for equivalence (colored = "same", not "different"),
+        # so swap it to the equivalence palette in equivalence mode.
+        from raman.analysis import diff_display as _dd_tmpl
+        _diff_legend.setText(_dd_tmpl.equiv_legend_html() if is_equiv
+                             else _dd_tmpl.legend_html())
         header.setText(""); wn_note.setText("")   # clear stale interpretation
         means_lbl.setText(""); means_box.setVisible(False)
-        # Relabel the diff plots for the active template's meaning.
-        if is_cmp:
+        # Relabel the plots + status for the active (template × question).
+        if is_corr:
+            mean_plot.setLabel("left", "(no group means for correlation)", **_label_css)
+            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
+            raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
+            status.setText("Pick a variable + direction and press Run.")
+        elif is_equiv:
+            _pair = "nuclear vs cytoplasm" if is_nuc else "the two groups"
+            mean_plot.setLabel("left", ("Region mean (nuclear/cytoplasm)" if is_nuc
+                                        else "Group mean ± std"), **_label_css)
+            diff_plot.setLabel("left", ("Δ = nuclear − cytoplasm with ±equivalence margin" if is_nuc
+                                        else "Δ = B − A with ±equivalence margin"), **_label_css)
+            status.setText(f"Set an equivalence margin, then Run to test whether {_pair} are the "
+                           "SAME (not just 'no significant difference')."
+                           + ("" if is_nuc else " Pick two groups first."))
+        elif is_cmp:
             mean_plot.setLabel("left", "Group mean ± std", **_label_css)
             diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
             raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
             status.setText("Pick two groups and press Run.")
-        elif is_nuc:
-            mean_plot.setLabel("left", "Region mean (nuclear/cytoplasm)",
-                               **_label_css)
+        else:  # nuc_cyt difference
+            mean_plot.setLabel("left", "Region mean (nuclear/cytoplasm)", **_label_css)
             diff_plot.setLabel("left", "Δ = nuclear − cytoplasm", **_label_css)
             status.setText("Press Run to compare nuclear vs cytoplasm "
                            "(needs a nucleus mask + per-point spectra).")
-        else:
-            mean_plot.setLabel("left", "(no group means for correlation)",
-                               **_label_css)
-            diff_plot.setLabel("left", "ρ preprocessed", **_label_css)
-            raw_diff_plot.setLabel("left", "ρ raw", **_label_css)
-            status.setText("Pick a variable + direction and press Run.")
         save_btn.setEnabled(False)
 
     def _gs_corr_sig(self, res, corr):
@@ -88,10 +119,10 @@ class _AskPanel:
         rd = _rds.RamanDataset.from_art(_explore_source.get_art())
         if label == "Cell Area":
             return np.asarray(rd.area, dtype=float)
-        if label in ("Band A mean", "Band B mean"):
+        if label in ("Band A Mean", "Band B Mean"):
             bm = _explore_source.band_means()
             a, b = bm
-            return np.asarray(a if label == "Band A mean" else b, dtype=float)
+            return np.asarray(a if label == "Band A Mean" else b, dtype=float)
         if label.startswith("Fluorescence: "):
             ch = label.split(": ", 1)[1]
             return np.asarray(rd.fl.get(ch), dtype=float)
@@ -172,7 +203,7 @@ class _AskPanel:
         wn_a = np.asarray(wn_now)
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
-        run_btn.setText("Running…")
+        run_btn.setText("Running")
         save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
         # Snapshot shared state on the MAIN thread; the compute runs on a worker (no Qt, no live state).
         st = _targeting_bridge.state or {}
@@ -343,7 +374,7 @@ class _AskPanel:
             status.setText("That variable has no values for these cells."); return
         n_perm = int(nperm_spin.value()); alpha = float(alpha_spin.value())
         corr = corr_combo.currentData()
-        run_btn.setText("Running…")
+        run_btn.setText("Running")
         save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
         # Snapshot on the MAIN thread; the compute runs on a worker (no Qt, no live state).
         _spec = np.asarray(spec)
@@ -522,7 +553,7 @@ class _AskPanel:
         corr = corr_combo.currentData()
         # The Run button is SHARED with Compare/Correlate under the same group="ask"; set/restore its
         # label here too so superseding an in-flight sibling can't leave it stuck reading "Running…".
-        run_btn.setText("Running…")
+        run_btn.setText("Running")
         save_btn.setEnabled(False)   # stale-Save guard: a new run invalidates the previous result's Save
         # Pooled region means are cheap (main thread); only the per-wavenumber paired permutation test
         # (the freeze) runs on the worker. All its inputs (deltas) are already snapshotted above.
@@ -552,6 +583,15 @@ class _AskPanel:
             n_sig = int(np.asarray(sig).sum())
             header.setText(f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired, "
                            f"{n_sig} significant wavenumber(s) ({str(corr).upper()}).")
+            # Disclose the tested window + point count (like Compare/Correlate) so the
+            # "N significant" figure is read against the number actually tested — the raw
+            # CCD axis is 1024 px; preprocessing crops to the informative Raman window.
+            if wn.size:
+                self.wn_note.setText(
+                    f"Analysis: {wn.min():.0f}–{wn.max():.0f} cm⁻¹ ({wn.size} wavenumbers "
+                    "tested). The raw detector records ~1024 points spanning the "
+                    "near-laser region to >3800 cm⁻¹; preprocessing crops to the "
+                    "informative Raman window (little cell signal lies outside it).")
             status.setText(
                 f"{counts['n_paired_cells']} cells paired · "
                 f"{counts['n_nuclear_points']} nuclear pts · "
@@ -572,19 +612,225 @@ class _AskPanel:
             busy=(run_btn, status,
                   f"Running {n_perm} permutations over {wn.size} wavenumbers…"))
 
+    def _ask_run_nuc_cyt_equiv(self, *_a):
+        # PAIRED equivalence (TOST) for nuclear vs cytoplasm: are the two regions the SAME within a
+        # margin at each wavenumber? Same paired data-prep as _ask_run_nuc_cyt, but the compute is the
+        # paired bootstrap-CI equivalence test and the render is the equivalence plot.
+        _draw_equiv_on = self._draw_equiv_on
+        _explore_source = self._explore_source
+        _gsx = self._gsx
+        _last = self._last
+        _targeting_bridge = self._targeting_bridge
+        alpha_spin = self.alpha_spin
+        diff_plot = self.diff_plot
+        eqmargin_spin = self.eqmargin_spin
+        header = self.header
+        mean_plot = self.mean_plot
+        nperm_spin = self.nperm_spin
+        run_btn = self.run_btn
+        save_btn = self.save_btn
+        status = self.status
+        from raman.imaging import nucleus_points as _ncp
+        st = _targeting_bridge.state or {}
+        mask = st.get("nucleus_mask")
+        if mask is None:
+            status.setText("Segment nuclei first (Targeting Setup → Segment nuclei), then Run.")
+            save_btn.setEnabled(False); return
+        psp = _explore_source.get_point_spectra() or {}
+        if not psp:
+            status.setText("No per-point spectra — import banded results first.")
+            save_btn.setEnabled(False); return
+        art = _explore_source.get_art() or {}
+        wn = np.asarray(art.get("wn"), dtype=float)
+        cells = st.get("mosaic_cells") or []
+        cells_by_id = {int(c["id"]): c for c in cells
+                       if c.get("id") is not None and not c.get("excluded")}
+        positions = _ncp.reconstruct_point_positions(cells_by_id, psp)
+        labels = _ncp.label_points(positions, mask)
+        deltas, cell_ids, counts = _ncp.paired_cell_deltas(psp, labels)
+        if len(cell_ids) < 2:
+            status.setText("Not enough cells with BOTH a nuclear and a cytoplasm point "
+                           f"(need ≥2; have {len(cell_ids)}).")
+            save_btn.setEnabled(False); return
+        n_boot = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+        margin = float(eqmargin_spin.value())
+        run_btn.setText("Running")
+        save_btn.setEnabled(False)
+        nm, ns_, cm, cs = _ncp.pooled_region_means(psp, labels)
+
+        def _compute():
+            return _gsx.paired_equivalence_test(deltas, margin, margin_kind="cohens_d",
+                                                n_boot=n_boot, alpha=alpha, seed=0)
+
+        def _err(_e):
+            run_btn.setText("Run")
+            status.setText(f"Error: {_e}")
+
+        def _disp(res):
+            run_btn.setText("Run")
+            mean_plot.clear()
+            if nm.size:
+                mean_plot.plot(wn, nm, pen=pg.mkPen((200, 30, 200), width=2), name="nuclear")
+            if cm.size:
+                mean_plot.plot(wn, cm, pen=pg.mkPen((0, 170, 200), width=2), name="cytoplasm")
+            if _draw_equiv_on is not None:
+                _draw_equiv_on(diff_plot, wn, res.delta, res.ci_lo, res.ci_hi,
+                               res.margin, res.equiv_sig, Qt=Qt)
+            n_eq = int(np.asarray(res.equiv_sig).sum())
+            header.setText(
+                f"Nuclear vs cytoplasm — {len(cell_ids)} cells paired; EQUIVALENT at {n_eq} of "
+                f"{wn.size} wavenumbers (|difference| ruled out beyond Cohen's d = {margin:g}, "
+                f"α={alpha:g}).")
+            if wn.size:
+                self.wn_note.setText(
+                    f"Analysis: {wn.min():.0f}–{wn.max():.0f} cm⁻¹ ({wn.size} wavenumbers tested). "
+                    "Paired (per-cell) two one-sided tests via the "
+                    f"{int(round((1 - 2 * alpha) * 100))}% bootstrap CI ⊂ ±margin; per-wavenumber, "
+                    "NOT corrected across the spectrum. 'Not established' (too few cells → CI wider "
+                    "than the margin) is not evidence of a difference.")
+            status.setText(
+                f"{counts['n_paired_cells']} cells paired · "
+                f"{counts['n_nuclear_points']} nuclear pts · "
+                f"{counts['n_cytoplasm_points']} cytoplasm pts · "
+                f"{counts['n_excluded_cells']} cells excluded (single-region).")
+            disp = [(positions[k][0], positions[k][1], labels[k])
+                    for k in positions if k in labels]
+            _targeting_bridge.show_nucleus_points(disp)
+            _last["payload"] = {"template": "nuc_cyt_equiv", "res": res, "wn": wn,
+                                "margin": margin, "margin_kind": "cohens_d",
+                                "n_boot": n_boot, "alpha": alpha, "counts": counts,
+                                "cell_ids": list(cell_ids)}
+            save_btn.setEnabled(True)
+
+        _qw.run_task(
+            _compute, on_done=_disp, on_error=_err, group="ask", name="ask-nuc-cyt-equiv",
+            busy=(run_btn, status,
+                  f"Bootstrapping {n_boot} resamples over {wn.size} wavenumbers…"))
+
+    def _ask_run_equiv(self, *_a):
+        # Per-wavenumber EQUIVALENCE test (TOST via the bootstrap-CI duality): are two named
+        # groups the SAME (difference within a margin) at each wavenumber? Reuses Compare's A/B
+        # pickers; preprocessed-only in v1 (no co-primary raw arm). Data-prep mirrors
+        # _ask_run_compare so the same fresh-fetch / group-mask semantics apply.
+        _draw_equiv_on = self._draw_equiv_on
+        _explore_source = self._explore_source
+        _gsx = self._gsx
+        _label_css = self._label_css
+        _last = self._last
+        alpha_spin = self.alpha_spin
+        ctx = self.ctx
+        diff_plot = self.diff_plot
+        eqmargin_spin = self.eqmargin_spin
+        groupA_combo = self.groupA_combo
+        groupB_combo = self.groupB_combo
+        header = self.header
+        mean_plot = self.mean_plot
+        nperm_spin = self.nperm_spin
+        raw_diff_plot = self.raw_diff_plot
+        run_btn = self.run_btn
+        save_btn = self.save_btn
+        status = self.status
+        wn_note = self.wn_note
+        try:
+            spec_now, ids_now = ctx.get_data() if ctx is not None else (None, None)
+        except Exception:
+            spec_now, ids_now = None, None
+        wn_now = None if ctx is None else getattr(ctx, "wavenumbers", None)
+        if spec_now is None or ids_now is None or wn_now is None:
+            status.setText("Load band results, then set groups in Explore.")
+            return
+        grp = _explore_source.get_groups() or {}
+        nameA = groupA_combo.currentData() or groupA_combo.currentText()
+        nameB = groupB_combo.currentData() or groupB_combo.currentText()
+        if not nameA or not nameB or str(nameA) == str(nameB):
+            status.setText("Pick two DIFFERENT named groups (gate + name them in Explore).")
+            return
+        a_set = {int(c) for c, L in grp.items() if str(L) == str(nameA)}
+        b_set = {int(c) for c, L in grp.items() if str(L) == str(nameB)}
+        if not a_set or not b_set:
+            status.setText("Each group needs ≥1 named cell — gate + name some cells in Explore.")
+            return
+        ids_arr = np.asarray(ids_now)
+        in_a = np.array([int(c) in a_set for c in ids_arr])
+        in_b = np.array([int(c) in b_set for c in ids_arr])
+        keep = in_a | in_b
+        if in_a.sum() < 1 or in_b.sum() < 1:
+            status.setText("Each group needs ≥1 cell WITH spectra (check the gate/name labels).")
+            return
+        X = np.asarray(spec_now)[keep]; mask_b = in_b[keep]
+        wn_a = np.asarray(wn_now)
+        # nperm_spin is reused as the bootstrap-resample count here (equivalence uses a bootstrap CI,
+        # not a permutation null); alpha sets the (1-2*alpha) CI level via the TOST duality.
+        n_boot = int(nperm_spin.value()); alpha = float(alpha_spin.value())
+        margin = float(eqmargin_spin.value())
+        run_btn.setText("Running")
+        save_btn.setEnabled(False)
+
+        def _compute():
+            return _gsx.equivalence_test(X, mask_b, margin, margin_kind="cohens_d",
+                                         n_boot=n_boot, alpha=alpha, seed=0)
+
+        def _err(_e):
+            run_btn.setText("Run")
+            status.setText(f"Error: {_e}")
+
+        def _disp(res):
+            run_btn.setText("Run")
+            mean_plot.clear()
+            for _mask, _name, _col in ((~mask_b, str(nameA), (31, 119, 180)),
+                                       (mask_b, str(nameB), (214, 39, 40))):
+                m = X[_mask].mean(0); s = X[_mask].std(0)
+                up = mean_plot.plot(wn_a, m + s, pen=None)
+                dn = mean_plot.plot(wn_a, m - s, pen=None)
+                mean_plot.addItem(pg.FillBetweenItem(up, dn, brush=(*_col, 40)))
+                mean_plot.plot(wn_a, m, pen=pg.mkPen(_col, width=2), name=_name)
+            raw_diff_plot.clear()               # no co-primary raw arm for equivalence (v1)
+            if _draw_equiv_on is not None:
+                _draw_equiv_on(diff_plot, wn_a, res.delta, res.ci_lo, res.ci_hi,
+                               res.margin, res.equiv_sig, Qt=Qt)
+            diff_plot.setLabel("left", f"Δ = {nameB} − {nameA} (×0.001) ± margin", **_label_css)
+            n_eq = int(np.asarray(res.equiv_sig).sum())
+            header.setText(
+                f"{nameA} vs {nameB}: EQUIVALENT at {n_eq} of {wn_a.size} wavenumbers "
+                f"(|difference| ruled out beyond Cohen's d = {margin:g}, α={alpha:g}).")
+            status.setText(
+                f"Two one-sided tests via the {int(round((1 - 2 * alpha) * 100))}% bootstrap CI "
+                f"({n_boot} resamples) ⊂ ±margin. Per-wavenumber (NOT corrected for testing the "
+                "whole spectrum): 'equivalent' means equivalent at that wavenumber.")
+            if wn_a.size:
+                wn_note.setText(
+                    f"Analysis: {wn_a.min():.0f}–{wn_a.max():.0f} cm⁻¹ ({wn_a.size} wavenumbers "
+                    "tested). Equivalence needs PRECISION: a wavenumber stays 'not established' "
+                    "when its CI is wider than the margin (too few cells), which is not evidence "
+                    "of a difference.")
+            _last["payload"] = {"template": "equiv", "res": res, "wn": wn_a,
+                                "margin": margin, "margin_kind": "cohens_d",
+                                "n_boot": n_boot, "alpha": alpha,
+                                "group_a": str(nameA), "group_b": str(nameB)}
+            save_btn.setEnabled(True)
+
+        _qw.run_task(
+            _compute, on_done=_disp, on_error=_err, group="ask", name="ask-equiv",
+            busy=(run_btn, status,
+                  f"Bootstrapping {n_boot} resamples over {X.shape[1]} wavenumbers…"))
+
     def _run(self, *_a):
         # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
         _ask_run_compare = self._ask_run_compare
         _ask_run_correlate = self._ask_run_correlate
         _ask_run_nuc_cyt = self._ask_run_nuc_cyt
+        _ask_run_nuc_cyt_equiv = self._ask_run_nuc_cyt_equiv
+        _ask_run_equiv = self._ask_run_equiv
         tmpl_combo = self.tmpl_combo
+        quest_combo = self.quest_combo
         _m = tmpl_combo.currentData()
+        _equiv = quest_combo.currentData() == "equivalence"
         if _m == "correlate":
-            _ask_run_correlate()
+            _ask_run_correlate()                 # equivalence toggle is hidden for correlate
         elif _m == "nuc_cyt":
-            _ask_run_nuc_cyt()
-        else:
-            _ask_run_compare()
+            _ask_run_nuc_cyt_equiv() if _equiv else _ask_run_nuc_cyt()
+        else:  # compare
+            _ask_run_equiv() if _equiv else _ask_run_compare()
 
     def _ask_save(self, *_a):
         """Persist the last Ask result as a provenance-stamped, JSON-friendly
@@ -647,6 +893,75 @@ class _AskPanel:
                     "fwer_threshold": float(_res_raw.fwer_threshold),
                 }
                 payload["raw"]["preprocessing"] = _prov.RAW_ARM_NOTE
+            _targeting_shared.setdefault("state", {})
+            _st = _targeting_bridge.state
+            _st.setdefault("ask_results", []).append(payload)
+            status.setText(status.text() +
+                           f"  ✓ saved to session (commit {_commit}).")
+            return
+        if pay.get("template") == "equiv":
+            payload = {
+                "template": "equiv",
+                "group_a": pay["group_a"], "group_b": pay["group_b"],
+                "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                "delta": np.asarray(res.delta).tolist(),
+                # jsonsafe_list maps any NaN (a Cohen's-d margin undefined where the within-group
+                # SD is 0) to None so the persisted record stays valid JSON.
+                "ci_lo": _prov.jsonsafe_list(res.ci_lo),
+                "ci_hi": _prov.jsonsafe_list(res.ci_hi),
+                "margin": _prov.jsonsafe_list(res.margin),
+                "equiv_sig": np.asarray(res.equiv_sig).astype(int).tolist(),
+                "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                           "margin_kind": pay["margin_kind"],
+                           "margin_value": pay["margin"],
+                           "n_boot": pay["n_boot"], "alpha": pay["alpha"],
+                           "n_a": int(res.n_a), "n_b": int(res.n_b),
+                           "test": "per-wavenumber EQUIVALENCE (two one-sided tests) via "
+                                   "the (1-2*alpha) percentile-bootstrap CI on "
+                                   "delta=mean_B-mean_A; equivalent where the CI lies "
+                                   "entirely inside (-margin,+margin); margin = "
+                                   "margin_value * pooled within-group SD (Cohen's d "
+                                   "units); PER-WAVENUMBER, NOT corrected for testing the "
+                                   "whole spectrum; preprocessed arm only",
+                           "git_commit": _commit,
+                           "saved_at": _dt.datetime.now().isoformat(
+                               timespec="seconds")},
+            }
+            _targeting_shared.setdefault("state", {})
+            _st = _targeting_bridge.state
+            _st.setdefault("ask_results", []).append(payload)
+            status.setText(status.text() +
+                           f"  ✓ saved to session (commit {_commit}).")
+            return
+        if pay.get("template") == "nuc_cyt_equiv":
+            payload = {
+                "template": "nuc_cyt_equiv",
+                "wavenumbers": np.asarray(pay["wn"]).tolist(),
+                "delta": np.asarray(res.delta).tolist(),
+                "ci_lo": _prov.jsonsafe_list(res.ci_lo),
+                "ci_hi": _prov.jsonsafe_list(res.ci_hi),
+                "margin": _prov.jsonsafe_list(res.margin),
+                "equiv_sig": np.asarray(res.equiv_sig).astype(int).tolist(),
+                "params": {"preprocessing": _prov.preprocessing_params(cfg),
+                           "margin_kind": pay["margin_kind"],
+                           "margin_value": pay["margin"],
+                           "n_boot": pay["n_boot"], "alpha": pay["alpha"],
+                           "n_paired_cells": pay["counts"]["n_paired_cells"],
+                           "n_excluded_cells": pay["counts"]["n_excluded_cells"],
+                           "n_nuclear_points": pay["counts"]["n_nuclear_points"],
+                           "n_cytoplasm_points": pay["counts"]["n_cytoplasm_points"],
+                           "cell_ids": pay["cell_ids"],
+                           "test": "per-wavenumber PAIRED EQUIVALENCE (two one-sided tests) "
+                                   "via the (1-2*alpha) paired percentile-bootstrap CI on "
+                                   "mean(nuclear-cytoplasm per cell); equivalent where the CI "
+                                   "lies entirely inside (-margin,+margin); margin = "
+                                   "margin_value * SD(paired deltas) (Cohen's d units); "
+                                   "PER-WAVENUMBER, NOT corrected for testing the whole "
+                                   "spectrum; preprocessed arm only",
+                           "git_commit": _commit,
+                           "saved_at": _dt.datetime.now().isoformat(
+                               timespec="seconds")},
+            }
             _targeting_shared.setdefault("state", {})
             _st = _targeting_bridge.state
             _st.setdefault("ask_results", []).append(payload)
@@ -772,10 +1087,10 @@ class _AskPanel:
         var_combo.clear()
         for _ch in ((_artL.get("fl") or {}).keys()):
             var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
-        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+        for _vn in ("Cell Area", "Band A Mean", "Band B Mean"):
             var_combo.addItem(_vn, _vn)
         if _explore_source.get_acquisition_sessions():
-            var_combo.addItem("Storage days", "Storage days")
+            var_combo.addItem("Storage Days", "Storage days")
         _vi = var_combo.findData(_prevv)
         if _vi >= 0:
             var_combo.setCurrentIndex(_vi)
@@ -833,10 +1148,19 @@ class _AskPanel:
         trow = QWidget(); tr = QHBoxLayout(trow); tr.setContentsMargins(0, 0, 0, 0)
         tmpl_combo = QComboBox()
         self.tmpl_combo = tmpl_combo
-        tmpl_combo.addItem("Compare two groups", "compare")
-        tmpl_combo.addItem("Correlate with a variable", "correlate")
-        tmpl_combo.addItem("Nuclear vs cytoplasm", "nuc_cyt")
+        tmpl_combo.addItem("Compare Two Groups", "compare")
+        tmpl_combo.addItem("Correlate With A Variable", "correlate")
+        tmpl_combo.addItem("Nuclear Vs Cytoplasm", "nuc_cyt")
         tr.addWidget(QLabel("Ask:")); tr.addWidget(tmpl_combo)
+        # Question toggle: is the comparison a DIFFERENCE test ("are they different?") or an
+        # EQUIVALENCE test ("are they the same, within a margin?"). Applies to the two group-mean
+        # comparisons — Compare (two named groups) and Nuclear vs Cytoplasm (paired) — NOT Correlate.
+        # This replaces the earlier standalone equivalence template, which could only use named groups.
+        quest_combo = QComboBox()
+        self.quest_combo = quest_combo
+        quest_combo.addItem("Test For A Difference", "difference")
+        quest_combo.addItem("Test For Equivalence", "equivalence")
+        tr.addSpacing(14); tr.addWidget(quest_combo)
         tr.addStretch(1); lay.addWidget(trow)
 
         # --- Compare row ---------------------------------------------------------
@@ -857,6 +1181,26 @@ class _AskPanel:
             cr.addWidget(_wd)
         cr.addStretch(1); lay.addWidget(crow)
 
+        # --- Equivalence-margin row (only for the "equiv" template; reuses the A/B pickers) ------
+        # The margin is the smallest difference still considered REAL. It is a STANDARDIZED effect
+        # size (Cohen's d) so it self-scales to each band's dispersion — a fixed absolute number on
+        # L2-normalized spectra (~1e-3 scale) would be a fabricated bound. Default 0.20 = Lakens'
+        # "small" equivalence bound.
+        eqrow = QWidget(); eqr = QHBoxLayout(eqrow); eqr.setContentsMargins(0, 0, 0, 0)
+        self.eqrow = eqrow
+        eqmargin_spin = QDoubleSpinBox(); eqmargin_spin.setRange(0.01, 3.0)
+        self.eqmargin_spin = eqmargin_spin
+        eqmargin_spin.setDecimals(2); eqmargin_spin.setSingleStep(0.05)
+        eqmargin_spin.setValue(0.20)
+        eqmargin_spin.setToolTip("Two groups count as EQUIVALENT at a wavenumber when their "
+                                 "difference is smaller than this many pooled within-group SDs "
+                                 "(Cohen's d). Smaller = stricter. 0.2 is a conventional 'small' "
+                                 "bound; equivalence also needs enough cells to make the CI "
+                                 "narrower than the margin.")
+        eqr.addWidget(QLabel("Equivalence margin (Cohen's d):"))
+        eqr.addWidget(eqmargin_spin)
+        eqr.addStretch(1); eqrow.setVisible(False); lay.addWidget(eqrow)
+
         # --- Correlate row -------------------------------------------------------
         # Correlate the Raman spectrum, per wavenumber, against ONE continuous
         # per-cell variable (fluorescence channel / area / band mean) via Spearman
@@ -870,14 +1214,14 @@ class _AskPanel:
         _art0 = (_explore_source.get_art() or {})
         for _ch in ((_art0.get("fl") or {}).keys()):
             var_combo.addItem(f"Fluorescence: {_ch}", f"Fluorescence: {_ch}")
-        for _vn in ("Cell Area", "Band A mean", "Band B mean"):
+        for _vn in ("Cell Area", "Band A Mean", "Band B Mean"):
             var_combo.addItem(_vn, _vn)
         # "Storage days" appears only once the well HAS dated acquisition rounds. On a legacy
         # single-round well it would be 0 for every cell — correlating Raman against a constant, which
         # is not a question worth offering. Keeping it absent there also leaves the existing
         # targeting/analysis goldens (built from a legacy session) byte-identical.
         if _explore_source.get_acquisition_sessions():
-            var_combo.addItem("Storage days", "Storage days")
+            var_combo.addItem("Storage Days", "Storage days")
         dir_combo = QComboBox()
         self.dir_combo = dir_combo
         for _dn in ("increases", "decreases", "changes either way"):
@@ -906,7 +1250,7 @@ class _AskPanel:
             corr_combo.addItem(_cn, _cd)
         run_btn = QPushButton("Run")
         self.run_btn = run_btn
-        save_btn = QPushButton("Save → session"); save_btn.setEnabled(False)
+        save_btn = QPushButton("Save → Session"); save_btn.setEnabled(False)
         self.save_btn = save_btn
         for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
             sr.addWidget(_wd)
@@ -945,6 +1289,7 @@ class _AskPanel:
         lay.addWidget(raw_diff_plot, 1)
         from raman.analysis import diff_display as _dd_ask
         _diff_legend = QLabel(_dd_ask.legend_html())
+        self._diff_legend = _diff_legend   # swapped per-template (_on_template): diff vs equivalence
         _diff_legend.setStyleSheet("padding:2px 0 4px 2px; color:#333;")
         lay.addWidget(_diff_legend)
 
@@ -976,6 +1321,7 @@ class _AskPanel:
         self._last = _last
 
         tmpl_combo.currentIndexChanged.connect(_on_template)
+        quest_combo.currentIndexChanged.connect(_on_template)   # toggle difference/equivalence UI
 
 
 
@@ -996,7 +1342,7 @@ class _AskPanel:
         self.root = w
 
 
-def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask):
+def build_ask_widget(ctx=None, *, _explore_source, _targeting_bridge, _targeting_shared, cfg, _label_css, _draw_diff_on, _gs_sig_mask, _draw_equiv_on=None):
     """Thin factory (roadmap: panel class-wrap). Builds the controller class and returns
     its assembled root widget, so the caller (the AnalysisPanel injection) is unchanged."""
-    return _AskPanel(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask).root
+    return _AskPanel(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask, _draw_equiv_on=_draw_equiv_on).root

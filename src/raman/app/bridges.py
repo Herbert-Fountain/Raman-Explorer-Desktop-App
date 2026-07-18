@@ -30,6 +30,24 @@ class ExploreDataSource:
         self._ops = ops        # the _explore_ops dict (populated at the end of the Explore builder)
 
     # --- data ops ---
+    def add_art_rebuilt_listener(self, cb):
+        """Register ``cb`` to be called after the Explore art is (re)built — for UIs that read
+        ``get_raw_art``/``get_art`` and must refresh once an async build lands (e.g. the rounds table).
+        Stored in the shared ops dict, so it works regardless of the explore/targeting build order and
+        even before the Explore window's ``open()`` has populated the rest of the registry."""
+        self._ops.setdefault("art_rebuilt_listeners", []).append(cb)
+
+    def get_raw_art(self):
+        """The UNFILTERED Explore ``art`` — every acquisition round present, before the round-view
+        filter. For the rounds table and the round banners, which must reflect the whole dataset (an
+        excluded round must still appear, and a "2 of 3" subset must not read as "all combined").
+        Same object as :meth:`get_art` unless a strict round-subset is being viewed. Falls back to the
+        filtered art before the first build."""
+        op = self._ops.get("get_raw_art")
+        if op is not None:
+            return op()
+        return self.get_art()
+
     def get_art(self):
         """The live Explore ``art`` (a RamanDataset, same object), or ``None`` before the Explore
         window is built (callers handle None via ``RamanDataset.from_art`` / ``… or {}``)."""
@@ -111,6 +129,12 @@ class TargetingBridge:
         """Ask Targeting Setup to re-render its export preview after an Explore-side gate change;
         no-op if Targeting Setup isn't built yet."""
         return self._call("refresh_export_preview")
+
+    def mark_dirty(self):
+        """Flag the session as having unsaved changes, from an EXPLORE-side edit that never touches
+        the shared state (naming a group, saving/deleting a t-SNE animation) so the whole-value
+        AppState hook can't see it. No-op until Targeting Setup has published the callback."""
+        return self._call("mark_dirty")
 
     def reapply_explore_orient(self):
         return self._call("reapply_explore_orient")

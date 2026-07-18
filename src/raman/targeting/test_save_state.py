@@ -1,0 +1,151 @@
+"""Unsaved-changes ('dirty') tracking + window title + save-name reuse (request 13, 2026-07-17).
+
+The dirty flag drives the title bar's saved/unsaved indicator; it is set by the coarse user-edit
+handlers (via ``_mark_dirty``) and cleared on a successful save or a fresh load (``_mark_clean``). These
+pin the title strings, the flag transitions, and — statically — that the edit handlers actually mark
+dirty and that save/load clear it.
+"""
+import ast
+import os
+import types
+
+import pytest
+from qtpy.QtWidgets import QApplication
+
+from raman.targeting.targeting_session import SessionMixin
+
+_HERE = os.path.dirname(__file__)
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _ns():
+    from unittest.mock import MagicMock
+    ns = MagicMock()
+    ns._state = {}
+    ns._viewer = MagicMock()
+    # Bind the REAL title updater so _mark_dirty/_mark_clean drive real title code, not a mock no-op.
+    ns._update_window_title = types.MethodType(SessionMixin._update_window_title, ns)
+    return ns
+
+
+def test_mark_dirty_sets_the_flag_and_shows_unsaved_in_the_title(_app):
+    ns = _ns()
+    ns._state = {"session_path": "/x/well1.zip"}
+    SessionMixin._mark_dirty(ns)
+    assert ns._state["_dirty"] is True
+    assert "well1.zip" in ns._viewer.title and "Unsaved changes" in ns._viewer.title
+
+
+def test_mark_clean_clears_the_flag_and_shows_saved(_app):
+    ns = _ns()
+    ns._state = {"session_path": "/x/well1.zip", "_dirty": True}
+    SessionMixin._mark_clean(ns)
+    assert ns._state["_dirty"] is False
+    assert "Saved" in ns._viewer.title and "Unsaved" not in ns._viewer.title
+
+
+def test_title_reads_fresh_then_untitled_then_named(_app):
+    ns = _ns()
+    ns._state = {}                                    # fresh launch: no file, no edits
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer"
+    ns._state = {"_dirty": True}                      # new work, never saved
+    SessionMixin._update_window_title(ns)
+    assert "Untitled session" in ns._viewer.title and "Unsaved changes" in ns._viewer.title
+    ns._state = {"session_path": "/a/b/cells.zip", "_dirty": False}   # named + saved
+    SessionMixin._update_window_title(ns)
+    assert ns._viewer.title == "Raman Cell Explorer — cells.zip — Saved"
+
+
+# ---- the shared AppState hook: whole-value savable writes from ANY window mark dirty ------------
+
+def test_appstate_hook_marks_dirty_on_savable_writes_only():
+    from raman.core.app_state import AppState
+    st = AppState()
+    hits = []
+    st._dirty_cb = lambda k: hits.append(k)
+    st["landmarks"] = [{"label": "L1"}]           # savable (_extra) -> fires
+    st["mosaic_cells"] = [{"id": 1}]              # savable (routed to segmentation) -> fires
+    assert hits == ["landmarks", "mosaic_cells"]
+    st["round_view"] = "r2"                        # transient view state -> must NOT fire
+    st["band_results_token"] = "tok"             # derived cache -> must NOT fire
+    assert hits == ["landmarks", "mosaic_cells"]  # unchanged
+
+
+def test_appstate_suspend_dirty_suppresses_then_restores():
+    from raman.core.app_state import AppState
+    st = AppState()
+    hits = []
+    st._dirty_cb = lambda k: hits.append(k)
+    with st.suspend_dirty():
+        st["blank_px"] = [[1, 2]]                  # savable, but inside a load/save window
+    assert hits == []
+    st["blank_px"] = [[3, 4]]                       # after the block -> fires
+    assert hits == ["blank_px"]
+
+
+# ---- static coverage guards: the edit surface marks dirty; save/load clear it -------------------
+
+_DIRTY_HANDLERS = {
+    "targeting_display.py": ["_load_bf_async", "_on_load_fl", "_on_rotate_fl"],
+    "targeting_segmentation.py": ["_on_segment_mosaic", "_on_segment_nuclei", "_on_compute_readouts"],
+    "targeting_registration.py": ["_add_landmark", "_clear_all_landmarks", "_click_landmark",
+                                  "_mk_stage_upd", "_mk_z_upd"],
+    "targeting_acquisition.py": ["_set_band_results"],
+    "targeting_gating.py": ["_toggle_cell_exclusion", "_place_or_remove_blank", "_clear_blanks",
+                            "_commit_region_polygon", "_commit_include_polygon"],
+}
+
+
+def test_edit_handlers_mark_the_session_dirty():
+    # A regression guard + audit of coverage: each listed user-edit handler must call self._mark_dirty()
+    # so the title bar's "unsaved" indicator actually fires. Removing a hook fails here.
+    for fname, handlers in _DIRTY_HANDLERS.items():
+        src = open(os.path.join(_HERE, fname), encoding="utf-8").read()
+        funcs = {n.name: n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)}
+        for h in handlers:
+            assert h in funcs, f"{fname}: edit handler {h} not found"
+            body = ast.get_source_segment(src, funcs[h])
+            assert "_mark_dirty()" in body, f"{fname}:{h} must call self._mark_dirty()"
+
+
+def test_save_and_load_clear_the_dirty_flag_and_save_remembers_the_name():
+    src = open(os.path.join(_HERE, "targeting_session.py"), encoding="utf-8").read()
+    # save completion (_on_done) + load completion (_apply_session) both mark clean.
+    assert src.count("_mark_clean()") >= 2
+    # a successful save remembers the file so the next save doesn't re-prompt.
+    assert 'self._state["session_path"] = path' in src
+    # the prompt is gated on save_as / no existing name (re-save is silent).
+    assert "if save_as or not _existing:" in src
+
+
+# ---- request batch 2026-07-18: silent Save icon (C) + fast FL-name dirty flip (D) ---------------
+
+def test_save_icon_saves_silently_when_named_while_menu_save_as_still_prompts():
+    src = open(os.path.join(_HERE, "..", "app", "napari_explorer.py"), encoding="utf-8").read()
+    # the floppy icon (and Ctrl+S) route through a SILENT handler: op(save_as=False), which re-saves
+    # to the named file without a dialog (and still prompts on the first/unnamed save inside _save_session).
+    assert "def _toolbar_save_session():" in src
+    assert "op(save_as=False)" in src
+    # the icon is wired to that silent handler, NOT the always-prompt one (the bug was save_as=True)
+    assert "_install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)" in src
+    # File ▸ "Save As" still opens the dialog every time (rename), via the save_as=True handler
+    assert 'addAction("Save As", _menu_save_session)' in src
+    assert "op(save_as=True)" in src
+
+
+def test_fl_names_mark_dirty_on_each_keystroke_via_textedited():
+    # Targeting FL channel-name field: textEdited (user keystrokes only) -> _mark_dirty, so the title
+    # flips to "Unsaved changes" as you type rather than only on focus-out. textEdited NOT textChanged,
+    # so the programmatic setText() during session restore does not falsely dirty a fresh load.
+    gat = open(os.path.join(_HERE, "targeting_gating.py"), encoding="utf-8").read()
+    assert "_name.textEdited.connect(lambda *_a: self._mark_dirty())" in gat
+    assert "_name.textChanged" not in gat          # textChanged would false-dirty on restore setText
+    # Explore gate group-name fields: textEdited -> _write_fl_gate_config flushes the typed name into
+    # fl['gates'] AND marks dirty per keystroke; editingFinished keeps the expensive BF recolor on commit.
+    ex = open(os.path.join(_HERE, "..", "app", "explore_window.py"), encoding="utf-8").read()
+    assert "_w.textEdited.connect(lambda *_a: self._write_fl_gate_config())" in ex

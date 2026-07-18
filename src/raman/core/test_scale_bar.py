@@ -1,6 +1,8 @@
 import json
 
-from raman.core.scale_bar import bar_length_px, default_settings, sanitize, to_json, from_json
+from raman.core.scale_bar import (bar_length_px, default_settings, sanitize,
+                                   to_json, from_json,
+                                   screen_to_roi_angle, roi_to_screen_angle)
 
 
 def test_bar_length_px():
@@ -44,3 +46,28 @@ def test_json_round_trip():
          "angle": 45.0, "font_size": 14, "thickness": 8}
     assert from_json(to_json(d)) == sanitize(d)
     json.loads(to_json(d))
+
+
+def test_screen_angle_default_horizontal_at_every_view_rot():
+    # A stored angle of 0 (the default) must draw HORIZONTAL on screen no matter how
+    # the camera-matching viewport rotation is set. view_rot 90/270 turns a data-
+    # horizontal bar vertical, so the ROI must be handed a 90° data-space angle there.
+    assert screen_to_roi_angle(0.0, 0) == 0.0
+    assert screen_to_roi_angle(0.0, 180) == 0.0
+    assert screen_to_roi_angle(0.0, 90) == 90.0
+    assert screen_to_roi_angle(0.0, 270) == 90.0
+
+
+def test_screen_roi_angle_round_trip_is_stable():
+    # Whatever the live ROI angle after a user drag, persisting it (roi->screen) then
+    # re-applying it (screen->roi) must reproduce the SAME on-screen orientation.
+    for view_rot in (0, 90, 180, 270):
+        for roi_angle in (0.0, 12.5, 90.0, 137.0, 359.0):
+            screen = roi_to_screen_angle(roi_angle, view_rot)
+            assert screen_to_roi_angle(screen, view_rot) == roi_angle
+
+
+def test_screen_angle_bad_inputs_fall_back():
+    assert screen_to_roi_angle("x", 90) == 90.0     # bad screen angle -> base only
+    assert screen_to_roi_angle(0.0, "x") == 0.0     # bad view_rot -> no rotation
+    assert roi_to_screen_angle("x", 0) == 0.0

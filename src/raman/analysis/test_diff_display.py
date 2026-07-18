@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 from raman.analysis.diff_display import (sig_point_classes, legend_html, LEGEND,
-                          COLOR_UP, COLOR_DOWN, COLOR_NS)
+                          COLOR_UP, COLOR_DOWN, COLOR_NS,
+                          equiv_point_classes, equiv_legend_html, EQUIV_LEGEND,
+                          COLOR_EQUIV, COLOR_NOT_EQUIV)
 
 
 def _partition_ok(cls, n):
@@ -64,5 +66,29 @@ def test_legend_entries_match_colors():
 def test_legend_html_carries_all_three_hex_colors_and_texts():
     html = legend_html()
     for (text, (r, g, b)) in LEGEND:
+        assert ("#%02x%02x%02x" % (r, g, b)) in html
+        assert text in html
+
+
+# ---- equivalence (TOST) coloring, request 2026-07-18 --------------------------------------------
+
+def test_equiv_point_classes_partition_and_polarity():
+    equiv_sig = np.array([True, False, True, False])
+    cls = equiv_point_classes(equiv_sig)
+    assert cls["equiv"].tolist() == [True, False, True, False]
+    assert cls["not_equiv"].tolist() == [False, True, False, True]
+    # every index is in exactly one class (partition)
+    assert np.array_equal(cls["equiv"] | cls["not_equiv"], np.ones(4, dtype=bool))
+    assert not np.any(cls["equiv"] & cls["not_equiv"])
+
+
+def test_equiv_legend_and_colors_distinct_from_difference_palette():
+    assert len(EQUIV_LEGEND) == 2
+    assert EQUIV_LEGEND[0] == ("equivalent (within margin)", COLOR_EQUIV)
+    assert EQUIV_LEGEND[1] == ("not established", COLOR_NOT_EQUIV)
+    # equivalence must NOT reuse the difference plot's green/red (inverted meaning would mislead)
+    assert COLOR_EQUIV not in (COLOR_UP, COLOR_DOWN, COLOR_NS)
+    html = equiv_legend_html()
+    for (text, (r, g, b)) in EQUIV_LEGEND:
         assert ("#%02x%02x%02x" % (r, g, b)) in html
         assert text in html

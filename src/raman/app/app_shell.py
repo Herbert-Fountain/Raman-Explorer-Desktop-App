@@ -6,8 +6,6 @@ Three small, pure/near-pure pieces lifted out of ``napari_explorer.main()``, bui
 * ``ModeStyler`` — marks the active window mode in the menubar by prefixing a ``● `` bullet to that
   mode's ``QAction`` label and resetting the others (Qt bold-font on ``QMenuBar`` is unreliable, so the
   active marker is text). Pure: touches only the injected ``QAction`` handles.
-* ``toggle_hidden_menus`` — the File ▸ Show/Hide Hidden Menus escape hatch: flips the visibility of the
-  legacy napari built-in menus + old Setup/Analysis actions and relabels the toggle. Pure.
 * ``ModeRouter`` — a name→enter dispatch registry that owns the shared ``CentralWidgetSwapper`` +
   ``ModeStyler`` and tracks the current mode. Each mode's ``enter`` is the *verbatim* per-mode
   orchestration closure from ``main()`` (dock visibility, panel build, post-show hooks). The router does
@@ -34,17 +32,6 @@ class ModeStyler:
         label. An unmatched ``active`` (or None) clears every bullet."""
         for name, act, base in self._actions:
             act.setText(self.MARKER + base if name == active else base)
-
-
-def toggle_hidden_menus(hidden_actions, unhide_act):
-    """Flip the visibility of every action in ``hidden_actions`` (based on the first one's current
-    visibility) and relabel ``unhide_act``. Returns the new visibility (True = now shown). Pure QAction
-    manipulation — the caller keeps any logging/side effects."""
-    make_visible = not hidden_actions[0].isVisible()
-    for act in hidden_actions:
-        act.setVisible(make_visible)
-    unhide_act.setText("Hide Extra Menus" if make_visible else "Show Hidden Menus")
-    return make_visible
 
 
 from collections import namedtuple

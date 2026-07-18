@@ -70,10 +70,132 @@ _logger = _get_logger("app")
 def _t_mark(msg):
     """Startup timing marker — prints '[timing] +<elapsed>s  <msg>' to stdout
     (captured to app_log.txt), but ONLY when RAMAN_STARTUP_TIMING is set.
-    No-op otherwise, so normal launches stay quiet."""
+
+    Doubles as the startup-splash progress driver: each milestone message advances the splash's
+    determinate progress bar (see :data:`_SPLASH_STAGES`). That makes the bar reflect REAL completed
+    startup work rather than a timed animation, and — because the milestones already exist — costs
+    ``main()`` no extra lines."""
+    _splash_step(msg)
     if not _TIMING_ON:
         return
     _logger.info(f"[timing] +{_time.perf_counter() - _T_START:6.2f}s  {msg}")
+
+
+# --------------------------------------------------------------------------------------------------
+# Startup splash — an app-styled loading window shown the instant the process starts (before the
+# ~2s napari.Viewer() build). Light to match the app; its progress bar is DETERMINATE and advanced
+# by the real startup milestones through _t_mark, so it is accurate stage-by-stage, not a fake timer.
+# --------------------------------------------------------------------------------------------------
+_SPLASH = None
+
+#: milestone message -> (percent, status line). Keys are the exact _t_mark() messages emitted in
+#: main() between showing and closing the splash.
+_SPLASH_STAGES = {
+    "early loading splash shown": (8, "Starting up"),
+    "data loaded; napari imported; constructing Viewer": (22, "Loading napari"),
+    "napari.Viewer() object constructed": (50, "Preparing the viewer"),
+    "icon + splash refreshed": (60, "Building panels"),
+    "ALL panels/docks/analysis tabs built; revealing window": (94, "Finishing up"),
+    "window shown; entering napari event loop (STARTUP DONE)": (100, "Ready"),
+}
+
+_SPLASH_QSS = """
+#ramanSplash { background: #ffffff; border: 1px solid #cbd2dc; }
+#ramanSplash #splashTitle { color: #1f2937; font-size: 30px; font-weight: 700; }
+#ramanSplash #splashStatus { color: #6b7280; font-size: 13px; }
+#ramanSplash QProgressBar { background: #eef1f4; border: 1px solid #d9dee5; border-radius: 5px; }
+#ramanSplash QProgressBar::chunk { background: #2f6fdb; border-radius: 4px; }
+"""
+
+
+def _build_splash(app, icon_path):
+    """Create + show the app-styled startup splash (icon, large title, status line, determinate
+    progress bar) and store it in the module-level ``_SPLASH`` so :func:`_t_mark` can advance it.
+    Best-effort: returns the widget, or ``None`` if it could not be built (never blocks startup)."""
+    global _SPLASH
+    try:
+        from qtpy.QtCore import Qt, QSize
+        from qtpy.QtGui import QIcon
+        from qtpy.QtWidgets import QWidget, QVBoxLayout, QLabel, QProgressBar
+        w = QWidget(); w.setObjectName("ramanSplash")
+        w.setWindowFlags(Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
+        w.setStyleSheet(_SPLASH_QSS)
+        lay = QVBoxLayout(w); lay.setContentsMargins(44, 30, 44, 26); lay.setSpacing(12)
+        try:
+            # The .ico bundles resolutions up to 256×256. Use QIcon.pixmap (picks the best-matching
+            # frame) rendered at the DEVICE pixel ratio, so the icon is crisp on high-DPI displays
+            # rather than an upscaled small frame (which read as low-res). QPixmap(path) alone would
+            # grab a default (small) frame and upscaling it is what looked pixelated.
+            _side = 64
+            try:
+                _dpr = max(1.0, float(app.devicePixelRatio()))
+            except Exception:
+                _dpr = 1.0
+            _pm = QIcon(icon_path).pixmap(QSize(round(_side * _dpr), round(_side * _dpr)))
+            if not _pm.isNull():
+                _pm.setDevicePixelRatio(_dpr)
+                _ic = QLabel(); _ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                _ic.setPixmap(_pm)
+                lay.addWidget(_ic)
+        except Exception:
+            _logger.debug("splash icon load failed", exc_info=True)
+        _title = QLabel("Raman Cell Explorer"); _title.setObjectName("splashTitle")
+        _title.setAlignment(Qt.AlignmentFlag.AlignCenter); lay.addWidget(_title)
+        _status = QLabel("Starting up"); _status.setObjectName("splashStatus")
+        _status.setAlignment(Qt.AlignmentFlag.AlignCenter); lay.addWidget(_status)
+        _bar = QProgressBar(); _bar.setRange(0, 100); _bar.setValue(0)
+        _bar.setTextVisible(False); _bar.setFixedHeight(8); lay.addWidget(_bar)
+        w.setFixedSize(480, 280)
+        try:
+            _scr = app.primaryScreen().availableGeometry()
+            w.move(_scr.center().x() - w.width() // 2, _scr.center().y() - w.height() // 2)
+        except Exception:
+            _logger.debug("centering splash failed", exc_info=True)
+        w._splash_status = _status      # stashed so _splash_step can update them
+        w._splash_bar = _bar
+        w.show(); app.processEvents()
+        _SPLASH = w
+        return w
+    except Exception:
+        _logger.debug("startup splash unavailable", exc_info=True)
+        _SPLASH = None
+        return None
+
+
+def _splash_step(msg):
+    """Advance the splash to the milestone named by ``msg``. No-op when there is no splash (unit
+    tests, the headless capture harness) or the message is not a known milestone."""
+    s = _SPLASH
+    if s is None:
+        return
+    stage = _SPLASH_STAGES.get(msg)
+    if stage is None:
+        return
+    try:
+        pct, text = stage
+        s._splash_bar.setValue(int(pct))
+        s._splash_status.setText(text)
+        from qtpy.QtWidgets import QApplication
+        QApplication.processEvents()
+    except Exception:
+        _logger.debug("splash progress step failed", exc_info=True)
+
+
+def _close_splash():
+    """Fill the bar to 100%, paint once, then fully dismiss + destroy the splash."""
+    global _SPLASH
+    s, _SPLASH = _SPLASH, None
+    if s is None:
+        return
+    try:
+        s._splash_bar.setValue(100)
+        s._splash_status.setText("Ready")
+        from qtpy.QtWidgets import QApplication
+        QApplication.processEvents()
+        s.close(); s.deleteLater()
+    except Exception:
+        _logger.debug("closing startup splash failed", exc_info=True)
 
 
 import argparse
@@ -222,6 +344,128 @@ def _draw_diff_on(plot, wn, delta, sig, fwer_threshold=None, Qt=None):
         if _m.any():
             plot.plot(_wn[_m], _dv[_m], pen=None, symbol="o", symbolSize=6,
                       symbolBrush=_c, symbolPen=None)
+
+
+def _draw_equiv_on(plot, wn, delta, ci_lo, ci_hi, margin, equiv_sig, Qt=None):
+    """Draw the EQUIVALENCE (TOST) plot — inverted semantics vs _draw_diff_on. Shows the
+    Δ = mean_B − mean_A curve, the bootstrap CI on Δ (faint band), and the ±equivalence-margin
+    band (dashed); each tested wavenumber gets a dot colored EQUIVALENT (the CI sits entirely
+    inside the margin band) vs NOT ESTABLISHED. `margin` may be a per-wavenumber Cohen's-d bound
+    with NaN gaps where the bound is undefined (pyqtgraph breaks the line there). `plot` is a
+    pyqtgraph PlotWidget; `Qt` is qtpy.QtCore.Qt (passed so this stays scope-independent)."""
+    import numpy as _np
+    import pyqtgraph as _pg
+    from raman.analysis.diff_display import (equiv_point_classes as _epc,
+                              COLOR_EQUIV as _CE, COLOR_NOT_EQUIV as _CNE)
+    plot.clear()
+    _wn = _np.asarray(wn, dtype=float); _dv = _np.asarray(delta, dtype=float)
+    _lo = _np.asarray(ci_lo, dtype=float); _hi = _np.asarray(ci_hi, dtype=float)
+    _mg = _np.asarray(margin, dtype=float)
+    _dash = Qt.PenStyle.DashLine if Qt is not None else None
+    plot.addLine(y=0, pen=_pg.mkPen((150, 150, 150), style=_dash))
+    # Bootstrap CI on Δ as a faint grey band — this is WHAT the test compares to the margin.
+    try:
+        _c_lo = _pg.PlotDataItem(_wn, _lo, pen=_pg.mkPen((120, 120, 120, 90), width=1))
+        _c_hi = _pg.PlotDataItem(_wn, _hi, pen=_pg.mkPen((120, 120, 120, 90), width=1))
+        plot.addItem(_c_lo); plot.addItem(_c_hi)
+        plot.addItem(_pg.FillBetweenItem(_c_lo, _c_hi, brush=(120, 120, 120, 45)))
+    except Exception:
+        _logger.debug("equivalence CI band draw failed", exc_info=True)
+    # ±equivalence-margin band (dashed orange; NaN gaps where the standardized bound is undefined).
+    _dot = Qt.PenStyle.DotLine if Qt is not None else None
+    plot.plot(_wn, _mg, pen=_pg.mkPen((180, 120, 30), style=_dot))
+    plot.plot(_wn, -_mg, pen=_pg.mkPen((180, 120, 30), style=_dot))
+    plot.plot(_wn, _dv, pen=_pg.mkPen((30, 30, 30), width=1))
+    _cls = _epc(equiv_sig)
+    if _cls["not_equiv"].any():
+        plot.plot(_wn[_cls["not_equiv"]], _dv[_cls["not_equiv"]], pen=None, symbol="o",
+                  symbolSize=4, symbolBrush=_CNE + (80,), symbolPen=None)
+    if _cls["equiv"].any():
+        plot.plot(_wn[_cls["equiv"]], _dv[_cls["equiv"]], pen=None, symbol="o",
+                  symbolSize=6, symbolBrush=_CE, symbolPen=None)
+
+
+def _reveal_oriented(central, show_override, *, hold=None, reapply=None):
+    """Swap `central` into the central area with its BF view orientation already applied on the FIRST
+    painted frame — no un-rotated 'catch-up' flash and no blank 'load' flash on a mode switch.
+
+    pyqtgraph resets the QGraphicsView viewport transform when the panel is reparented + resized by
+    the swap, so the rotation must be re-applied. Doing that one event-loop turn later (a `singleShot`)
+    let the compositor show the intervening frame — un-rotated (no paint-hold) or blank (paint held
+    until the deferred reveal). Instead this freezes the plot's paints, shows, flushes the switch
+    resize SYNCHRONOUSLY (so pyqtgraph's reset happens now, with paints suppressed), then re-applies
+    the orientation and releases paint — all before returning to the event loop, so only the final
+    oriented frame is ever composited. Empirically (see the orient-timing probe) a synchronous reapply
+    right after the swap lands the correct transform and it sticks.
+
+    `hold` disables the plot's paints (published per window); `reapply` applies flips+rotation AND
+    re-enables paint. Paint is only held when a `reapply` exists to release it, so the BF can't be
+    left blank."""
+    from qtpy.QtCore import QCoreApplication as _QCA
+    if hold is not None and reapply is not None:
+        try:
+            hold()
+        except Exception:
+            _logger.debug("orient paint-hold before switch failed", exc_info=True)
+    show_override(central)
+    try:
+        _QCA.sendPostedEvents(central, 0)   # deliver the reparent/resize now; paints stay suppressed
+    except Exception:
+        _logger.debug("flushing posted events before orient reveal failed", exc_info=True)
+    if reapply is not None:
+        try:
+            reapply()                       # flips+rotation + release paint, synchronously
+        except Exception:
+            _logger.debug("synchronous orient reveal failed", exc_info=True)
+
+
+def _warm_all_modes(progress=None, *, open_explore, explore_source, open_results,
+                    results_state, results_token, populate_results, help_holder, build_help):
+    """Eager-build Explore + Results + Help at the end of a session load so the FIRST click into each
+    tab is instant (the operator asked to wait longer up front rather than pay a per-tab build delay).
+    Runs on the MAIN thread — all Qt widget construction must — pumping the event loop between stages
+    so the determinate load-progress bar advances. Each stage is guarded: a mode that fails to warm
+    just rebuilds lazily on first click, never blocking the others. `progress(pct, msg)` is the
+    optional load-dialog setter (None under scripting/tests). The main()-local factories are injected
+    (this stays module-level so it does not grow the already-oversized main())."""
+    from qtpy.QtWidgets import QApplication as _QA_warm
+
+    def _tick(pct, msg):
+        if progress is not None:
+            try:
+                progress(pct, msg)
+            except Exception:
+                _logger.debug("[warm] progress tick failed", exc_info=True)
+        try:
+            _QA_warm.processEvents()
+        except Exception:
+            _logger.debug("[warm] processEvents failed", exc_info=True)
+
+    # 1) Explore panel + the per-cell `art` — the biggest main-thread build; Results reads it.
+    try:
+        _tick(58, "Building cell data")
+        open_explore()
+        explore_source.autobuild(sync=True)
+    except Exception:
+        _logger.warning("[warm] Explore/art build failed", exc_info=True)
+    # 2) Results: the BF overview + all four analysis tabs. SEED the reuse token so the first switch
+    #    to Results takes the fast reuse path instead of rebuilding everything.
+    try:
+        _tick(78, "Building Results")
+        open_results(rebuild=True)
+        results_state["token"] = results_token()
+        populate_results()                 # sets results_state["built"]=True on success
+    except Exception:
+        _logger.warning("[warm] Results build failed", exc_info=True)
+    # 3) Help (trivial to build; cache it so the first Help click is instant too).
+    try:
+        _tick(94, "Building Help")
+        if help_holder["widget"] is None:
+            help_holder["widget"] = build_help()
+    except Exception:
+        _logger.warning("[warm] Help build failed", exc_info=True)
+    _tick(100, "Ready")
+
 
 def _prewarm_analysis_imports():
     try:
@@ -389,6 +633,60 @@ def _install_repaint_handlers(viewer):
     return _keepalive
 
 
+def _bw_save_icon():
+    """A crisp BLACK-AND-WHITE 'save' (floppy-disk) QIcon, hand-drawn rather than pulled from the OS
+    theme so it is monochrome regardless of platform styling. Drawn at 48 px; the button scales it to
+    its icon size."""
+    from qtpy.QtCore import Qt, QRectF, QPointF
+    from qtpy.QtGui import QPixmap, QPainter, QPen, QColor, QPolygonF, QBrush, QIcon
+    _n = 48
+    pm = QPixmap(_n, _n)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    _blk = QColor(25, 25, 25)
+    pen = QPen(_blk); pen.setWidthF(3.0); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
+    L, T, R, B = _n * 0.16, _n * 0.16, _n * 0.84, _n * 0.84
+    w, h = R - L, B - T
+    cut = w * 0.26
+    # Floppy body, with the classic cut top-right corner.
+    p.drawPolygon(QPolygonF([QPointF(L, T), QPointF(R - cut, T), QPointF(R, T + cut),
+                             QPointF(R, B), QPointF(L, B)]))
+    # Metal shutter (upper strip).
+    p.drawRect(QRectF(L + w * 0.16, T, w * 0.42, h * 0.28))
+    # Label block (lower) — filled so the icon reads clearly as a floppy.
+    p.setBrush(QBrush(_blk))
+    p.drawRect(QRectF(L + w * 0.18, B - h * 0.42, w * 0.64, h * 0.30))
+    p.end()
+    return QIcon(pm)
+
+
+def _install_save_button(menubar, qt_window, on_save):
+    """Add the save button to the LEFT of the File menu (menubar top-left corner) + a Ctrl+S shortcut.
+    The QToolButton is set DIRECTLY as the corner widget (napari's menubar renders that; a QWidget+layout
+    wrapper did NOT, and the icon vanished). A stylesheet margin nudges it in from the window edge, and a
+    roomy icon size makes it easy to hit."""
+    from qtpy.QtCore import Qt, QSize
+    from qtpy.QtGui import QKeySequence
+    from qtpy.QtWidgets import QToolButton, QShortcut
+    btn = QToolButton(menubar)
+    btn.setIcon(_bw_save_icon())
+    btn.setIconSize(QSize(24, 24))
+    btn.setToolTip("Save session (Ctrl+S)")
+    btn.setAutoRaise(True)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    # Left/right breathing room so the icon sits IN from the window edge, not flush against it.
+    btn.setStyleSheet("QToolButton { margin-left: 12px; margin-right: 6px; padding: 2px; }")
+    btn.clicked.connect(lambda: on_save())
+    menubar.setCornerWidget(btn, Qt.Corner.TopLeftCorner)
+    menubar._save_button = btn     # keep refs so they aren't garbage-collected
+    _sc = QShortcut(QKeySequence.StandardKey.Save, qt_window)
+    _sc.activated.connect(lambda: on_save())
+    menubar._save_shortcut = _sc
+    return btn
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -432,7 +730,7 @@ def main():
     _splash = None
     try:
         from qtpy.QtCore import Qt as _SQt
-        from qtpy.QtWidgets import QApplication as _SQApp, QLabel as _SQLabel
+        from qtpy.QtWidgets import QApplication as _SQApp
         # napari sets AA_ShareOpenGLContexts BEFORE it creates the QApplication
         # (vispy needs it for GL-context sharing). Since we're creating the app
         # first to show this splash early, set the same attribute here so
@@ -443,6 +741,8 @@ def main():
         except Exception:
             _logger.debug("setting aa_shareopenglcontexts application attribute", exc_info=True)
         _sapp = _SQApp.instance() or _SQApp([])
+        from raman.app import wheel_guard as _wg   # scroll a panel without changing value widgets
+        _wg.install(_sapp)
         # Set the app-wide window icon NOW (before any window is shown) so the
         # splash and every later window — including napari's — inherit the custom
         # icon rather than the default. Re-asserted on the main window later.
@@ -458,24 +758,7 @@ def main():
         # splash is a separate top-level window that would otherwise flash on the real screen during
         # an offscreen capture. The QApplication/icon/GL setup above still runs (the app needs it).
         if _CAPTURE_READY is None:
-            _splash = _SQLabel(
-                "Raman Cell Explorer\n\nLoading… preparing viewer, please wait.")
-            _splash.setAlignment(_SQt.AlignmentFlag.AlignCenter)
-            _splash.setStyleSheet(
-                "background: #1e1e1e; color: #f0f0f0; font-size: 18px;"
-                " border: 1px solid #555;")
-            _splash.setWindowFlags(
-                _SQt.WindowType.SplashScreen
-                | _SQt.WindowType.FramelessWindowHint
-                | _SQt.WindowType.WindowStaysOnTopHint)
-            _splash.resize(560, 240)
-            try:
-                _scr = _SQApp.primaryScreen().availableGeometry()
-                _splash.move(_scr.center().x() - 280, _scr.center().y() - 120)
-            except Exception:
-                _logger.debug("centering splash on primary screen", exc_info=True)
-            _splash.show()
-            _sapp.processEvents()
+            _splash = _build_splash(_sapp, _icon_path)   # app-styled; progress driven by _t_mark
             _t_mark("early loading splash shown")
     except Exception as _exc:
         _logger.debug(f"[splash] early splash skipped: {_exc}")
@@ -634,7 +917,7 @@ def main():
 
     def _build_ask_widget(ctx=None):
         from raman.analysis import ask_panel as _panel   # extracted (roadmap E13-B); thin delegator
-        return _panel.build_ask_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+        return _panel.build_ask_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _draw_equiv_on=_draw_equiv_on, _gs_sig_mask=_gs_sig_mask)
 
     def _build_help_widget():
         from raman.analysis import help_panel as _panel   # extracted (roadmap E13-B); thin delegator
@@ -786,7 +1069,16 @@ def main():
         _open_targeting_setup_window()       # ensure panel + handlers exist
         op = _targeting_session_ops.get("save")
         if op:
-            op()
+            op(save_as=True)                 # "Save As": always prompt, so the user can rename the file
+
+    def _toolbar_save_session():
+        # Floppy icon / Ctrl+S: save silently to the already-named file. _save_session still prompts on
+        # the FIRST save (session_path unset) via its `not _existing` branch, so this only skips the
+        # dialog once the session has a name.
+        _open_targeting_setup_window()       # ensure panel + handlers exist
+        op = _targeting_session_ops.get("save")
+        if op:
+            op(save_as=False)
 
     def _menu_load_session():
         _mode_router.switch("Targeting Setup")   # build + show the panel, then load
@@ -800,7 +1092,7 @@ def main():
         # hide (not remove) so napari's internals + keyboard shortcuts stay
         # intact, and re-apply on aboutToShow in case napari repopulates the
         # menu.
-        _save_act = _file_menu.addAction("Save Session", _menu_save_session)
+        _save_act = _file_menu.addAction("Save As", _menu_save_session)
         _open_act = _file_menu.addAction("Open Session", _menu_load_session)
         _session_acts = {_save_act, _open_act}
 
@@ -860,23 +1152,20 @@ def main():
 
     def _switch_to_targeting_setup():
         central = _open_targeting_setup_window()   # builds + registers on first call
-        _show_central_override(central)
-        # Re-apply the view orientation: the reparent/re-show resets the viewport
-        # rotation, so re-run flips+rotation one event-loop turn after the panel is
-        # back and re-sized (else the BF returns mis-rotated).
-        _ro = _targeting_shared.get("reapply_orient")
-        if _ro:
-            from qtpy.QtCore import QTimer as _QT_ro
-            _QT_ro.singleShot(0, _ro)
+        # Re-apply the view orientation SYNCHRONOUSLY as the panel is shown — the reparent/re-show
+        # resets pyqtgraph's viewport rotation, and deferring the re-apply a turn let the un-rotated
+        # frame flash. _reveal_oriented holds paint, shows, flushes the resize, re-rotates + reveals,
+        # all before the first paint.
+        _reveal_oriented(central, _show_central_override,
+                         hold=_targeting_shared.get("hold_targeting_paint"),
+                         reapply=_targeting_shared.get("reapply_orient"))
         _set_active_mode_style("Targeting Setup")
 
     def _switch_to_explore():
         central = _open_explore_window()           # builds on first call
-        _show_central_override(central)
-        _ro_ex = _targeting_shared.get("reapply_explore_orient")
-        if _ro_ex:
-            from qtpy.QtCore import QTimer as _QT_roe
-            _QT_roe.singleShot(0, _ro_ex)          # match Targeting flip/rotate
+        _reveal_oriented(central, _show_central_override,
+                         hold=_targeting_shared.get("hold_explore_paint"),
+                         reapply=_targeting_shared.get("reapply_explore_orient"))
         _set_active_mode_style("Explore")
         # Auto-load from the currently loaded session/scan (no manual Build
         # needed); rebuilds only when the scan changed since last time.
@@ -1023,15 +1312,18 @@ def main():
         else:
             central = _open_results_window(rebuild=True)
             _results_state["token"] = _tok
-        _show_central_override(central)
-        _set_active_mode_style("Results")
         _ro_rs = _targeting_shared.get("reapply_results_orient")
         if _reuse:
-            # Panel already built — just reveal / reapply the orient on the existing BF.
-            if _ro_rs:
-                from qtpy.QtCore import QTimer as _QT_ror
-                _QT_ror.singleShot(0, _ro_rs)
+            # Panel already built (usually pre-warmed) — show it with the orientation applied
+            # SYNCHRONOUSLY so neither the un-rotated frame nor a blank 'load' frame is ever
+            # composited (see _reveal_oriented).
+            _reveal_oriented(central, _show_central_override,
+                             hold=_targeting_shared.get("hold_results_paint"),
+                             reapply=_ro_rs)
+            _set_active_mode_style("Results")
         else:
+            _show_central_override(central)
+            _set_active_mode_style("Results")
             # Build the heavy panel (deferred, under the now-visible parent to avoid a
             # stray top-level flash), THEN reveal the BF + the panel together — so the
             # two sides appear at once instead of the BF flashing in ahead of the
@@ -1056,6 +1348,14 @@ def main():
                     if _ro_rs:
                         _ro_rs()          # reveal the BF now the panel is ready
             QTimer.singleShot(0, _populate_then_reveal)
+
+    # Eager-build all modes on load (module-level _warm_all_modes; main()-local factories injected so
+    # it doesn't grow the already-oversized main()). Interactive load only — _load_session invokes it.
+    _targeting_shared["warm_all_modes"] = lambda progress=None: _warm_all_modes(
+        progress, open_explore=_open_explore_window, explore_source=_explore_source,
+        open_results=_open_results_window, results_state=_results_state,
+        results_token=_results_token, populate_results=_populate_results_panel,
+        help_holder=_help_holder, build_help=_build_help_widget)
 
     _napari_help_action = None
     for _act in _menubar.actions():
@@ -1104,42 +1404,29 @@ def main():
         _logger.debug("hiding napari built-in layer list/controls docks", exc_info=True)
 
     # ========================================================================
-    # LEGACY MENU CLEANUP — hide the napari built-in menus we don't use
+    # LEGACY MENU CLEANUP — REMOVE the napari built-in menus we don't use
     # ========================================================================
     # The menubar exposes File · Targeting Setup · Explore · Results · Help as the
     # user-facing entry points. napari's own built-in top-level menus (View, Layers,
-    # Plugins, Window) are unused in this workflow and hidden to declutter; the
-    # "Show Hidden Menus" toggle in the File menu brings them back for the session.
-    # (The old Setup / Analysis custom modes — superseded by Targeting Setup /
-    # Explore / Results — were removed outright, together with their legacy
-    # `artifacts` data model; there is nothing custom left to hide here.)
+    # Plugins, Window) are unused in this workflow and are REMOVED outright (operator
+    # request 2026-07-17). They used to be merely hidden behind a "Show/Hide Extra
+    # Menus" toggle in the File menu; that toggle is removed too. Removing (rather than
+    # hiding) also drops napari's keyboard shortcuts for those menus — unused here.
     _LEGACY_HIDDEN_TITLES = {"view", "layers", "plugins", "window"}
-    _hidden_menu_actions = []
     try:
-        # napari built-ins — matched by (static) title.
-        for _a in _menubar.actions():
+        # Iterate a COPY: removeAction mutates the live action list.
+        for _a in list(_menubar.actions()):
             if _a.text().replace("&", "").strip().lower() in _LEGACY_HIDDEN_TITLES:
-                _a.setVisible(False)
-                _hidden_menu_actions.append(_a)
+                _menubar.removeAction(_a)
     except Exception as _exc:
-        _logger.debug(f"[menu-cleanup] could not hide legacy menus: {_exc}")
+        _logger.debug(f"[menu-cleanup] could not remove legacy menus: {_exc}")
 
-    # Unhide escape hatch — a toggle at the bottom of the File menu. Session-only
-    # (the tabs hide again on next launch). Added to _session_acts so the File
-    # menu's prune-on-show (_prune_file_menu) keeps it visible.
-    if _file_menu is not None and _hidden_menu_actions:
-        def _toggle_hidden_menus():
-            _make_visible = _ash.toggle_hidden_menus(_hidden_menu_actions, _unhide_act)
-            _logger.debug(f"[menu-cleanup] legacy menus "
-                  f"{'shown' if _make_visible else 'hidden'}.")
-        _unhide_sep = _file_menu.addSeparator()
-        _unhide_act = _file_menu.addAction("Show Hidden Menus",
-                                           _toggle_hidden_menus)
-        try:
-            _session_acts.add(_unhide_sep)
-            _session_acts.add(_unhide_act)
-        except Exception:
-            _logger.debug("registering show-hidden-menus action for session cleanup", exc_info=True)
+    # Save button (black-and-white floppy) to the LEFT of the File menu — one click saves the whole
+    # session (same as File ▸ Save Session: prompt for a name on the first save, then re-save silently).
+    try:
+        _install_save_button(_menubar, viewer.window._qt_window, _toolbar_save_session)
+    except Exception as _exc:
+        _logger.debug(f"[toolbar] could not add the save button: {_exc}")
 
     # Land on Targeting Setup at startup (instead of the default Setup view).
     try:
@@ -1195,11 +1482,7 @@ def main():
             viewer.window._qt_window.setWindowIcon(_QIcon2(_icon_path))
     except Exception:
         _logger.debug("re-asserting custom window icon after show", exc_info=True)
-    if _splash is not None:
-        try:
-            _splash.close()
-        except Exception:
-            _logger.debug("closing startup splash screen", exc_info=True)
+    _close_splash()     # fills the bar to 100%, paints once, then dismisses + destroys the splash
 
     _t_mark("window shown; entering napari event loop (STARTUP DONE)")
     # napari swapped sys.excepthook for its GUI notifier while building the

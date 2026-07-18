@@ -25,6 +25,42 @@ def default_settings():
             "angle": 0.0, "font_size": 12, "thickness": 6}
 
 
+def _base_roi_angle(view_rot):
+    """Data-space ROI angle (deg) that renders HORIZONTAL on screen given the view's
+    90°-step viewport rotation `view_rot`.
+
+    The physical scale bar is a pyqtgraph ROI living inside the rotating ViewBox, so a
+    `view_rot` of 90/270 turns a data-horizontal bar (angle 0) into a device-VERTICAL
+    one. Axis flips (invertX/invertY) only reflect — they keep a horizontal direction
+    horizontal — so the on-screen tilt depends solely on `view_rot` mod 180."""
+    try:
+        r = int(round(float(view_rot or 0))) % 180
+    except (TypeError, ValueError):
+        r = 0
+    return 90.0 if r == 90 else 0.0
+
+
+def screen_to_roi_angle(screen_angle, view_rot):
+    """Convert a SCREEN-relative bar angle (0 = horizontal on screen, what the settings
+    store) into the data-space angle to hand pyqtgraph's ROI.setAngle, so the default
+    (0) always draws horizontal regardless of the camera-matching view rotation."""
+    try:
+        s = float(screen_angle)
+    except (TypeError, ValueError):
+        s = 0.0
+    return _base_roi_angle(view_rot) + s
+
+
+def roi_to_screen_angle(roi_angle, view_rot):
+    """Inverse of `screen_to_roi_angle`: turn the ROI's live data-space angle (after a
+    user drag of the rotate handle) back into the SCREEN-relative angle to persist."""
+    try:
+        a = float(roi_angle)
+    except (TypeError, ValueError):
+        a = 0.0
+    return a - _base_roi_angle(view_rot)
+
+
 def sanitize(settings):
     d = default_settings()
     settings = settings or {}

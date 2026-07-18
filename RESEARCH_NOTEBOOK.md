@@ -13,6 +13,681 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Ask tab: equivalence (TOST) test + honest wavenumber-coverage disclosure
+
+**Motivation.** The operator asked (a) to confirm the per-wavenumber statistics run at EVERY wavenumber
+rather than a ~600 subset, and (b) to add an **equivalence test** as an option — a test that can positively
+conclude two groups are the SAME, which a non-significant difference cannot.
+
+**Wavenumber coverage — investigated, not a bug.** The WITec detector records **1024** native samples
+per spectrum spanning ≈ −330 to +3806 cm⁻¹ (the raw axis is far wider than the fingerprint region; the
+step is ~4 cm⁻¹/pixel because the CCD is linear in wavelength, not wavenumber). The ONLY spectral-axis
+reduction in the whole pipeline is a single contiguous crop to the informative window
+`crop_range = (370, 3100)` (`preprocess.py`), which keeps **668** of the 1024 points on the operator's real
+data — there is NO decimation, binning, or resampling anywhere, and every per-wavenumber test
+(`permutation_test`, `paired_permutation_test`, `spearman_perm`, and the new equivalence test) iterates
+ALL columns it is handed. The operator's "~600" is exactly that cropped fingerprint window. The Compare and
+Correlate results already disclosed the tested window ("Analysis: …–… cm⁻¹ (N points)"); the
+Nuclear-vs-Cytoplasm result did not, so it now shows the same note — closing the perception gap that
+prompted the question.
+
+**Equivalence test — what and how.** Equivalence is a per-wavenumber **TOST via the confidence-interval
+duality**: a wavenumber is declared equivalent when the two-sided `(1 − 2α)` percentile-bootstrap CI on the
+mean difference lies entirely inside an equivalence band `(−margin, +margin)`. It is exposed as a
+**question toggle** — "Test for a difference" vs "Test for equivalence" — that applies to BOTH group-mean
+comparisons: **Compare** (two named groups, unpaired → `group_stats.equivalence_test`) and **Nuclear vs
+Cytoplasm** (within-cell paired → `group_stats.paired_equivalence_test`, on the per-cell nuclear−cytoplasm
+deltas). It is hidden for Correlate. (An earlier draft made equivalence a standalone template that could
+only take two *named* groups — which meant you could not run it on the nucleus-mask-derived
+nuclear/cytoplasm regions; the operator flagged this, so it became a question toggle over the existing
+comparisons.) Both compute functions reuse the existing (previously dormant) bootstrap-CI machinery
+(stratified for two-group, cell-resampled for paired), each run with its own generator so no other test's
+numbers change; both return a new `EquivResult`.
+
+**Methodological decisions (quantitative).**
+- **Margin is data-derived, not invented.** The default equivalence bound is a *standardized* effect size,
+  **Cohen's d = 0.20** (Lakens 2017 "small"), converted per wavenumber to Δ-units via the pooled
+  within-group SD the code already computes. On L2-normalized, baseline-subtracted spectra the Δ scale is
+  ~1e-3, so a fixed absolute margin would be a fabricated number of the wrong order; the standardized bound
+  self-scales to each band's dispersion. Where a band has zero within-group dispersion the standardized
+  bound is undefined (NaN) and that wavenumber is reported **not equivalent** — never fabricated as
+  equivalent despite Δ ≈ 0. The margin is operator-adjustable in the UI.
+- **Equivalence needs precision, and the UI says so.** TOST is not "failure to reject": an under-powered
+  band (CI wider than the margin) is reported "not established", which is explicitly labelled as NOT
+  evidence of a difference. Verified by test (`test_underpowered_study_cannot_declare_equivalence`).
+- **Multiplicity — v1 is per-wavenumber, uncorrected, and labelled as such.** The equivalence decisions are
+  not corrected for testing the whole spectrum simultaneously; the status line and the saved provenance
+  record state this plainly. The difference-test correction dropdown (FWER/FDR/raw) is hidden in
+  equivalence mode because it does not apply. A simultaneous-band correction is the documented follow-on.
+- The equivalence plot inverts the difference plot's colour meaning (a coloured point = "same"), so it uses
+  its own two-class palette + legend (teal "equivalent" / grey "not established"), swapped in when the
+  template is selected, to avoid reusing the green/red "significant change" colours.
+
+**Verification.** New pure tests in `test_group_stats.py` (planted-difference bands never equivalent while
+quiet bands are; determinism under seed; wider margin ⇒ superset equivalent; NaN margin where SD = 0;
+input guards) and `test_diff_display.py` (equivalence partition + distinct palette). A behavioral
+`test_ask_panel.py::test_ask_equivalence_run_and_save_match_a_direct_call` drives the real panel end-to-end
+(select template → Run → Save) and asserts the persisted numbers equal a direct `equivalence_test` call.
+While wiring it I found and fixed a latent test-fragility bug: the compare test read the alpha spinbox by
+child-index, which the new margin spinbox displaced — it now selects by the `α=` prefix. Real-app boots
+confirmed both arms: Compare + equivalence (margin control shows, correction dropdown hides, legend swaps)
+and, end-to-end on the real session, **Nuclear vs Cytoplasm + equivalence — "259 cells paired; EQUIVALENT
+at 365 of 668 wavenumbers (Cohen's d = 0.5)"** — saved as a JSON-serializable `nuc_cyt_equiv` record. Full
+fast suite green.
+
+---
+
+## 2026-07-18 — Load/switch polish: no stacked load dialogs, no BF orientation flash
+
+Two follow-up fixes to the eager-load + orientation work, both display-only (no scientific data touched).
+
+**Two "Processing Raman spectra" dialogs stacked during a load.** The determinate load-progress dialog
+now stays up through the whole load (read → restore → warm-build), but the eager Explore autobuild opened
+its OWN busy dialog on top of it — two modal dialogs at once. Fixed with a shared transient
+`_suppress_busy` flag (set on the AppState for the duration of the interactive apply+warm, cleared in a
+finally): `explore_window._ex_show_busy` no-ops while it is set, so the load dialog is the single
+indicator. Headless/scripted loads never set the flag, so their behaviour is unchanged.
+
+**Brightfield flashed un-oriented (Targeting) or blank-loaded (Explore/Results) on a mode switch.** The 90°
+view rotation is a `QGraphicsView` viewport transform that pyqtgraph resets when the panel is
+reparented+resized by the central-widget swap. A timing probe pinned it: *immediately* after a switch the
+transform is identity (un-rotated) and only becomes correct one event-loop turn later — the old code
+re-applied it via `singleShot(0)`, and that gap is exactly when the compositor showed the bad frame. A first
+attempt added a paint-hold with a **deferred** (`singleShot`) reveal; it removed the Targeting rotation
+flash but traded it for a *blank* "load" flash on Explore/Results (the held-but-blank widget was composited
+during the deferred gap) — the operator caught this. The real fix makes the reveal **synchronous**: a shared
+`_reveal_oriented(central, show, hold, reapply)` freezes the plot's paints, shows, flushes the switch resize
+with `sendPostedEvents` (pyqtgraph does its reset now, paints suppressed), then re-applies flips+rotation and
+releases paint — all before returning to the event loop, so the ONLY frame ever composited is the final
+oriented one. All three switches (Targeting / Explore / Results-reuse) route through it. Display-only:
+rotation stays a viewport transform, coordinates unchanged. A boot confirms the transform is `ROT`
+**immediately** after every switch (was identity) with paint re-enabled; unit tests pin the helper's
+hold→show→reapply ordering, its refusal to hold without a releaser, and that the switches no longer defer.
+
+---
+
+## 2026-07-18 — Load a session fully up front (eager-build every mode) + determinate progress
+
+**Motivation.** The operator preferred one longer load over a per-tab stall the first time each tab is
+opened ("I'd rather wait longer up front"). Previously every mode's panel (Explore, Results with its four
+analysis tabs, Help) was built lazily on first click, and the load dialog was an indeterminate spinner.
+
+**What.** An interactive session load now, after restoring the bundle, runs a `warm_all_modes` pass that
+eagerly builds Explore + the per-cell art, Results (BF overview + all four analysis tabs) while seeding its
+reuse token, and Help — all on the main thread (Qt construction must be) — so the first click into each tab
+is an instant reuse. The busy dialog is now a **determinate percent bar**: the worker read reports
+fractional milestones (0–45%) and the main-thread restore + warm stages drive 45–100%.
+
+**Methodological / integrity decisions.** Warm runs only on the INTERACTIVE path (`_load_session`); the
+headless/scripting `_load_session_path` (used by the GUI-capture golden and unit tests) does NOT warm, so
+the goldens and scripted loads are behaviourally unchanged. The read-progress callback threaded through
+`session_io.read_session` is optional, side-effect-only, and fully guarded — a throwing progress sink cannot
+corrupt the decoded bundle (pinned by test). Each warm stage is independently guarded, so a mode that fails
+to warm just rebuilds lazily on click instead of blocking the load. No scientific data is touched.
+
+**Verification.** New tests: `session_io` reports non-decreasing progress fractions ending at 1.0 and
+survives a throwing callback; the `_load_session` worker-kickoff tests updated for the new `run_task`
+(progress-capable) API. Real-app boot confirmed `warm_all_modes` builds Explore/Results/Help (~22 s on the
+real well), the progress reaches 100%, and every subsequent mode switch is a fast reuse (~0.5 s) with all
+seven analysis tabs present. Full fast suite green.
+
+---
+
+## 2026-07-18 — Display fixes: view-orientation glitch, silent Save icon, instant FL-name dirty flag
+
+Three operator-reported UI fixes, none touching quantitative data.
+
+**View orientation "glitches and rotates back to a previous state" (Targeting Setup).** The 90° view
+rotation is a `QGraphicsView` viewport transform, which pyqtgraph resets to identity on every resize;
+Targeting re-applied it with a bare, un-debounced `singleShot(0)` per resize event, so during any
+resize/mode-switch burst the brightfield flashed to the un-rotated orientation and could even stick there if
+the final deferred call was starved. Explore and Results were already glitch-free because they debounce the
+re-apply. Targeting now uses the same persistent 30 ms debounce timer (stored on `self` so it is not
+garbage-collected) feeding a single combined `_apply_view_orient` (flips + rotation + scale-bar re-counter),
+which the return-from-Explore hook also calls — so the three paths cannot drift. **Coordinate safety:**
+rotation stays a `QGraphicsView` transform and flips stay `ViewBox` axis inversions, both transparent to
+`mapSceneToView`, so recorded landmarks and exported WITec stage coordinates are unchanged (guarded by a
+test asserting rotation is not moved onto the data/ViewBox).
+
+**Floppy Save icon opened the "Save As" dialog even when the session was already named.** The icon shared
+the File-menu handler, which forced `save_as=True`. It now has its own handler calling `save_as=False`, so a
+named session re-saves silently (the first/unnamed save still prompts); File ▸ "Save As" still always
+prompts for renaming.
+
+**FL-channel rename didn't mark the session dirty until focus left the field.** The Targeting FL
+channel-name field had no dirty wiring at all and the Explore gate-group names only fired on
+`editingFinished`. Both now mark dirty on `textEdited` (user keystrokes only — NOT `textChanged`, which
+would false-dirty the programmatic `setText` during session restore); the Explore path additionally flushes
+the typed name into the gate config per keystroke so a save can't persist a stale name.
+
+**Verification.** New `test_view_orientation.py` (combined re-apply calls flip+rotate+scale-bar and survives
+a scale-bar error; the resize re-apply is debounced not a bare per-event singleShot — a mutation guard on
+the old glitchy pattern; rotation stays a GraphicsView transform) and static guards in `test_save_state.py`
+for the silent-icon-save vs menu-Save-As split and the `textEdited` dirty wiring. Real-app boot
+(coverage scenario) confirmed the app still boots and Targeting Setup renders. Full fast suite green.
+
+---
+
+## 2026-07-18 — Fix: physical scale bar drew vertical when the view was rotated for camera-matching
+
+**Bug (operator-reported).** With a session whose view had been rotated to match the Raman camera, the
+physical scale bar (and its "50 µm" label) rendered **vertical**, even though nobody had rotated the bar
+itself. The expectation is that the bar defaults to **horizontal on screen** and only tilts if the user
+rotates it.
+
+**Cause.** The scale bar is a pyqtgraph ROI that lives *inside* the plot's ViewBox, so it is subject to
+the same `QGraphicsView.rotate(view_rot)` viewport rotation that the "⟳ Rotate 90°" camera-matching aid
+applies to the whole image. The bar was stored and applied as a *data-space* angle (default 0 = horizontal
+in image coordinates); a `view_rot` of 90° or 270° therefore turned that data-horizontal bar into a
+device-**vertical** one on screen. The image itself looks upright to the operator (that is the point of the
+rotation), so only the bar appeared wrong. Confirmed by booting the app on a real `view_rot=270` session
+and reading the ROI's device-space endpoints (data-horizontal → device-vertical).
+
+**Methodological note (does NOT touch quantitative data).** This is purely how the annotation is *drawn*;
+it changes no measurement. The scale bar's physical length is `length_um / pixel_size_um` pixels and the
+pixel size is isotropic (aspect-locked view), so re-orienting the bar leaves the 50 µm it denotes exactly
+correct. The label continues to use pyqtgraph `TextItem.rotateAxis` (aligns to the bar's on-screen
+direction), so it follows the bar automatically.
+
+**Fix.** The stored scale-bar angle is now **screen-relative** (0 = horizontal on screen). Three pure
+helpers in `scale_bar.py` (`_base_roi_angle`, `screen_to_roi_angle`, `roi_to_screen_angle`) convert
+between the stored screen angle and the data-space angle handed to `ROI.setAngle`, counter-rotating the
+90°-step viewport rotation (axis flips only reflect, so the tilt depends solely on `view_rot` mod 180).
+`_refresh_scale_bar` applies the compensation; `_on_scalebar_moved` strips it back out when persisting a
+user drag (so a manual rotation round-trips); `_on_rotate` and the session-restore path re-counter after
+`view_rot` changes. The restore ordering mattered: the bar is drawn by `_restore_gates_and_overlays`
+*before* `_restore_display` sets `view_rot`, so a second `_refresh_scale_bar()` was added right after the
+rotation is applied on load.
+
+**Verification.** New pure unit tests in `test_scale_bar.py` (default angle draws horizontal at every
+`view_rot`; screen↔ROI round-trip is stable; bad-input fallbacks), mutation-checked (breaking the base
+angle to always-0 turns the guard RED). End-to-end, the real app was booted on the `view_rot=270` session
+and the targeting plot grabbed to PNG: the bar and label render **horizontal**; driving the real
+"⟳ Rotate 90°" button (270 → 0) keeps them horizontal while the stored angle stays 0. Full fast suite
+green (1580 passed); GUI goldens verified green (30 passed, images unchanged — the golden session renders
+the bar hidden, so a forced-visible boot on the `view_rot=270` session was used to confirm the fix).
+
+---
+
+## 2026-07-17 — Fix: legacy-well round backfill made the session save fail (data loss)
+
+**Bug (operator-reported).** Appending an acquisition round to a LEGACY well (existing measured cells but
+no round on record) and then saving failed with *"Object of type AcquisitionSession is not JSON
+serializable"* — the whole session, including the just-folded round, could not be written. This is a
+data-loss defect, not cosmetic.
+
+**Cause.** The legacy backfill built round 1 as an `AcquisitionSession` **dataclass object** and stored
+it directly in `_state["acquisition_sessions"]` (targeting_acquisition.py). Everywhere else that list is
+JSONABLE DICTS (loaded rounds, and the freshly-committed draft, come through `sessions_to_jsonable`). On
+the next save, `assemble_committed_round` combined the prior sessions with the new draft but coerced only
+the DRAFT (`list(prior_sessions) + _s2j([draft])`), so the prior object passed through un-converted and
+`json.dumps` raised.
+
+**Fix (source + two serialization-boundary safety nets).**
+- The legacy backfill now stores round 1 as a jsonable dict (via `sessions_to_jsonable`), matching every
+  other path.
+- A shared `session_io.jsonable_sessions(sessions)` coerces objects→dicts / passes dicts through; it now
+  normalises the PRIOR sessions in `assemble_committed_round` and is the final net in `write_session_zip`
+  just before the JSON write — so a stray dataclass anywhere upstream can never fail a save again.
+
+**Verification.** `test_session_io.py::test_jsonable_sessions_coerces_objects_so_a_backfilled_round_can_save`
+(mixed object+dict list → all dicts, `json.dumps` succeeds, this is the exact bug); the legacy-backfill
+targeting test updated to assert the stored round is a jsonable dict. Also this session: **File ▸ Save
+Session → "Save As"** (always prompts, so the operator can rename the file); the floppy button remains
+"Save" (silent re-save to the current file once named).
+
+## 2026-07-17 — Robust unsaved-changes tracking + GIF colorbar matches the live view
+
+**Unsaved-changes gaps.** The first-pass dirty indicator marked only ~12 targeting handlers and missed
+real edits (the operator saw "Saved" after changing things). Root causes, from an audit: (i) many edits
+mutate nested containers in place (`landmarks[i][...]`, `region_polys.append`, `fl['gates'][…]=`) so a
+whole-value hook can't see them; (ii) acquisition VALUES (blanks, pixel size, laser power, objective,
+integration, …) live in widgets with no state key; (iii) Explore-side edits (naming a group, saving a
+t-SNE animation) happen in a different window and never touch the shared state.
+
+Fix — a hybrid built on the fact that Targeting, Explore, and every panel share ONE `AppState`:
+- **`AppState.__setitem__` hook** keyed on a `SAVABLE_KEYS` allowlist (the keys `_save_session`
+  persists, minus derived caches/bookkeeping): a whole-value write of a savable key from ANY window
+  fires the window's `_mark_dirty`. This alone covers most edits and is future-proof. A re-entrant
+  `suspend_dirty()` guard is available for the load/save windows; the load/save paths also end with
+  `_mark_clean`, so a just-loaded/just-saved session is clean regardless.
+- **Explicit `_mark_dirty()`** at the nested-mutation handlers the hook can't see: landmark
+  pixel/stage/Z edits, region/include gate polygons, blanks, exclusions, plus the original 12.
+- **Widget signals → `_mark_dirty`** for the manifest-backed acquisition/config values (no state key).
+- **A bridge `mark_dirty()` channel** so Explore-side edits (named groups, FL-gate write, saved/deleted
+  t-SNE animations) flag the session through the same `_mark_dirty`.
+- Wiring order matters: `_dirty_cb` is attached AFTER the initial default-state seeding, so a fresh
+  launch does not self-mark. `test_save_state.py` gains hook + suppression tests and an expanded static
+  coverage guard.
+
+**GIF colorbar now matches the live view.** The saved t-SNE animation's colorbar text sat in different
+positions than the live in-app colorbar. Both are drawn by the SAME helper (`sweep_gif`
+`render_colorbar_image`), but the GIF caller passed a region-derived physical size (~2.20×3.75 in) and
+omitted the Qt font, while the live view uses the helper's defaults (2.35×3.5 in) + the app font. Because
+the label/ticks are fixed POINT sizes positioned in figure FRACTIONS, the different size/aspect moved the
+text. Fix: the GIF now renders the colorbar at the helper's default geometry + the threaded Qt font, and
+places it in a region of matching aspect (uniform scale, no stretch) — so the embedded colorbar is the
+same render as the live one. (An older *vertical-label* saved GIF predates this horizontal-top colorbar;
+re-saving regenerates it in the matching style.) Verified by a headless render comparison; perplexity +
+sweep_gif suites green.
+
+## 2026-07-17 — Two-Band Scatter: floor the band axes to 0 for DISPLAY ONLY
+
+**Motivation.** The Two-Band Scatter plotted per-cell "Mean Intensity in Band A/B" with many cells
+below zero, which reads as impossible ("negative Raman intensity"). Investigation (same day) established
+the true cause: the plotted value is the window-mean of the **preprocessed** spectrum
+(baseline-subtracted with arPLS, then L2-normalized), i.e. a **signed residual** — for a weak/near-absent
+band (789 cm⁻¹) the noise scatters symmetrically about zero, so the window mean is legitimately negative
+for some cells. It is NOT raw intensity and NOT a bug.
+
+**Decision (operator, after a 3-analysis methodology review).** Keep the pipeline values **signed** and
+floor the band axes to a 0 minimum for **display only**.
+
+**What was implemented.** A per-axis additive shift (`ExploreWindow._display_floor`) applied inside
+`_axis_values` for the `band_a`/`band_b` metrics: `v - min(v)` when the min is negative (a pure
+translation; already-non-negative arrays are untouched). Because it is a single additive constant it
+preserves every cell's rank and all pairwise differences.
+
+**Methodological guarantees (why this is display-only and safe).**
+- The shift is applied ONLY in `_axis_values`, which feeds the scatter, the polygon gate, and the
+  threshold split. The gate and threshold read the *same* shifted array, and an additive shift is
+  selection-invariant, so they select **exactly the same cells** as on the signed values.
+- The true signed values are preserved everywhere they matter for quantitation: `art['spectra']` (the
+  stats permutation tests and ML feature vectors), the `band_means` op consumed by Results / Group Stats,
+  and the BF heatmap (which calls `_band_means` directly) are all **unshifted**.
+- The floored zero is **arbitrary** — anchored to the current view's most-negative cell, so it moves when
+  the cell set changes (exclusion, round filter, band-window change). It is a viewing convenience, not a
+  physical intensity, and must not be reported as an absolute value. A genuinely non-negative *and*
+  physical metric would require changing the metric itself (integrated peak area / local-baseline height),
+  which is deferred; note that no unbiased band-intensity estimator can be non-negative by construction.
+- The alternative discussed but not chosen — clamping `max(x,0)` on the stored values — was rejected: it
+  is a non-affine transform that manufactures ~0.4σ of positive "signal" from noise at zero, destroys
+  rank among sub-noise cells, and (with unequal group noise) can fabricate a significant permutation-test
+  difference. A shift has none of these effects.
+
+**Verification.** `test_display_floor_shifts_negatives_to_zero_preserving_shape` (pure: min→0, pure
+translation, non-negative untouched, None/NaN tolerant) and `test_band_axis_values_are_floored_for_display`
+(the band `_axis_values` are floored while `_band_means` stays signed). Full fast suite green; band-scatter
+golden re-blessed.
+
+## 2026-07-17 — Save button, unsaved-changes indicator, and menu cleanup
+
+**Motivation (operator request).** Three menubar/session ergonomics: (a) the napari built-in menus
+(View/Layers/Plugins/Window) and the "Show/Hide Extra Menus" toggle were clutter; (b) there was no
+one-click save and every save re-prompted for a filename; (c) no cue for which session file is open or
+whether the current work is saved.
+
+**What was implemented.**
+- **Menus:** the four napari built-in top menus are now *removed* outright (previously hidden behind a
+  toggle), and the "Show/Hide Extra Menus" action is gone. The menubar is File · Targeting Setup ·
+  Explore · Results · Help. (Removing rather than hiding also drops napari's shortcuts for those menus,
+  unused here.)
+- **Save button + Ctrl+S:** a floppy-disk button sits left of the File menu (menubar top-left corner
+  widget) and, with Ctrl+S, runs the full session save. The first save still prompts for a name; every
+  save after that writes silently to the same file. Two one-line gaps were closed to make this work:
+  `_save_session` now reuses `session_path` instead of always prompting (prompt only on the first save
+  or an explicit Save As), and a successful save writes `session_path` back so it persists across
+  re-saves within a run.
+- **Title bar:** `Raman Cell Explorer — <session file> — <Saved | Unsaved changes>`, updated live; a
+  never-saved/never-edited launch shows the plain app name, and unsaved new work before its first save
+  shows "Untitled session".
+- **Unsaved-changes tracking:** a lightweight `_dirty` flag drives the indicator. It is set by the
+  coarse user-edit handlers (`_mark_dirty`) — BF/FL load, FL rotate, segment cells, segment nuclei,
+  compute readouts, add/clear landmarks, set band results, exclude a cell, place/clear blanks — and
+  cleared on a successful save and on a fresh load (`_mark_clean`).
+
+**Methodological decision.** The dirty flag is deliberately driven by explicit edit-handler calls, NOT
+by a blanket `AppState.__setitem__` hook. `__setitem__` fires on internal bookkeeping (rebuilds,
+refreshes, navigation) and — because many edits mutate nested lists in place (`landmarks.append`,
+`mosaic_cells[...]`) — it both over-reports (flickers "unsaved" on mere navigation) and under-reports
+(misses in-place mutations, the dangerous false-clean). Explicit handler marking is predictable and
+never false-clean on the covered actions; a static guard test (`test_save_state.py`) enumerates the
+covered handlers so the coverage is auditable and a removed hook fails CI. Coverage is the common
+data-editing surface; a few secondary edits (region/include gate polygons, editing an already-placed
+landmark's coordinates, per-round include toggles which are a transient VIEW not saved data) are not
+yet hooked and are easy to extend.
+
+**Verification.** `test_save_state.py`: title strings for fresh/untitled/named states, the
+dirty→clean flag transitions driving the title, the static handler-coverage guard, and the
+save-reuses-the-name / marks-clean guards. `test_app_shell.py` updated for the removed toggle. Full
+fast suite green.
+
+## 2026-07-17 — Acquisition-rounds table with per-round include control + right-panel polish
+
+**Motivation.** A re-acquired well accumulates cells across several dated visits ("rounds"). The
+Targeting-Setup panel exposed the rounds only through a single-select combo ("view one round, or all
+combined") that appeared just for >1 round, plus a free-text status line. The operator asked to (a) see
+each round summarised — its collect date, how many cells and how many total point spectra it measured —
+and (b) be able to **deselect** an individual round from everything downstream, i.e. combine an
+arbitrary *subset* of rounds rather than only "one" or "all". Several smaller right-panel fixes rode
+along.
+
+**What was implemented.**
+- **Rounds table** (replaces the single-select combo). One row per round present in the analysis art —
+  `Round | Date | Cells | Spectra | Show` — with a per-round "Show" checkbox. The whole block is hidden
+  on a well that has no rounds yet. Unchecking a round holds its cells out of Explore *and* Results.
+- **Multi-round view model.** `round_view` (in `_state`, ephemeral, never persisted) now holds `None`
+  when every round is included (the default, and the filter's zero-cost identity path) or a
+  `frozenset` of the included round ids when a strict subset is shown. The filter core
+  (`round_filter.round_mask`/`filter_art`) already accepted an iterable of round ids, so no change was
+  needed there; the *label* helpers (`describe`, `view_banner`) were made set-aware so the Explore and
+  Results banners read correctly ("Showing: Round 1 + Round 2 (2 of 3) only"; a set covering every
+  round reads as "all rounds combined", never "2 of 2"). At least one round must stay checked —
+  unchecking the last is refused and the box restored, because an empty include-set would feed a
+  zero-cell dataset downstream (which reads as "my cells vanished", not as a filter).
+- **Status text moved to a tooltip.** The "Not yet acquired…" line under Acquisition Rounds was
+  removed; the disabled "Append Acquisition" button already explains why it is unavailable
+  (`append_round_blocker`), so a fresh well now shows no status line (the empty label is collapsed).
+- Landmarks panel title → "Landmarks: Pixel ↔ WITec Stage Coordinates (in µm)"; a little breathing room
+  added between the last landmark row and the buttons; the empty fit-accuracy readout is now hidden
+  (its row collapses, tightening the gap between the "Fit Accuracy & Laser Spot" title and its first
+  button); the objective combo was widened so the "×" in "20×"/"50×" is no longer clipped.
+- Removed the now-orphaned `round_choices` (its only caller, the combo, is gone) and its tests.
+- The Title-Case UI guard learned the real title-case rule: minor words (articles/short
+  prepositions/conjunctions) may be lowercase when not the first word, so "…Coordinates (in µm)" is
+  accepted without weakening the check.
+
+**Methodological decisions (data provenance).** Per-round **counts are read from the analysis art**,
+not from a session's `measured_cell_ids`: the art (`round_id` obs column aligned to `ids`, plus the
+per-cell `point_spectra` dict) is the same aligned, filter-consistent source every downstream
+consumer reads, whereas `measured_cell_ids` is empty on a draft/legacy session and a legacy
+`session0` cell has no session row at all. **# cells** for round *r* = the number of art cells tagged
+`round_id == r`; **# spectra** = the sum over those cells of `len(point_spectra[cell_id])` (each
+cell's number of measured points). The collect **date** is the operator-confirmed `acq_date` joined
+from `acquisition_sessions` by `session_id` (blank, not invented, when a round has no session row).
+Deselecting a round routes through the *same* single filter choke-point (`apply_round_view` in the
+Explore/Results build), so a hidden round is withheld from every plot, statistic and export at once —
+there is no path by which one tab could disagree with another about which cells are in play.
+
+**Verification.** New pure unit tests for `round_table` (per-round cell/spectra counts, date join,
+legacy-well emptiness, missing-date tolerance) and for set-aware `describe`/`view_banner`; the round
+handler tests were rewritten from the combo to the table (`_round_ids_included` mapping, subset →
+`frozenset`, all-checked → `None`, last-uncheck refused-and-restored) plus two real-widget tests that
+the table builds one row per round and reflects a subset selection / hides for a legacy well. The
+"append greyed-out" test now asserts the guidance is in the button tooltip and the status line is
+empty. `test_round_filter.py` (19) and the targeting round/append suite (59) pass; the full fast
+suite and the GUI golden were re-run (see below). The panel was also rendered headlessly with a
+synthetic two-round dataset to eyeball column widths and checkbox alignment; counts matched by hand
+(r1: 3 cells / 6 spectra = 3+2+1; r2: 2 cells / 6 spectra = 4+2).
+
+**Adversarial review + fixes (this is why the review runs).** Two rounds of fan-out adversarial review
+(4 lenses + independent per-finding verification) caught defects the unit tests and I both missed —
+all now fixed:
+
+- *The critical one:* the Explore build is debounced on a cache token (`band_results_token|bg`) that did
+  NOT include `round_view`. So unchecking a round called `autobuild()` but the rebuild was SKIPPED as
+  "unchanged" — the excluded round stayed fully fed to Group Stats / ML / the WITec export. The whole
+  control was silently a no-op through the real toggle path; my first tests passed only because they
+  called `_build_from_band_results(sync=True)` directly, bypassing the debounce gate. Fix: fold the
+  round-view selection into the build signature (exactly as the background-subtraction flag already is).
+  The regression test now drives the real `_maybe_autobuild` gate and was mutation-checked (it goes red
+  when the token ignores `round_view`).
+- *Filtered-vs-unfiltered art:* the rounds table and both round banners were reading the round-view-
+  FILTERED art, so an excluded round vanished from its own table (unselectable) and a "2 of 3" subset
+  was mislabeled "all rounds combined". Fix: publish the UNFILTERED art (`get_raw_art`) and feed the
+  table + banners from it; the DATA is still the filtered subset. The per-round counts therefore reflect
+  the whole inventory (`sum(round_id==r)`; spectra = `sum(len(point_spectra[cid]))`), independent of the
+  view.
+- *Stale selection:* `round_view` is reset to all-rounds on well/session load (a prior well's frozenset
+  no longer filters a new well to zero cells), and `_refresh_rounds_table` self-heals a selection that
+  names no present round (resetting to all-rounds + re-feeding) so the "≥1 shown" invariant always holds.
+- *Cross-well `round_id` staleness:* the cells-only build (BF+FL, no Raman) left a prior band-built
+  well's `round_id`/`_art_raw` in place; cleared so a bands-less well never shows a previous well's rounds.
+
+- *Async build lag (found while blessing the golden):* the rounds table reads `get_raw_art`, which an
+  ASYNCHRONOUS Explore build only populates *after* the load has already refreshed the table once — so
+  on a normally-loaded well the table would sit empty (or, after a within-session well switch, show the
+  previous well's rounds) until the operator triggered another refresh. This was worse than a rare edge:
+  it broke the table's primary display. Fixed with an order-independent post-build listener — the Explore
+  build fires `art_rebuilt_listeners` (kept in the shared ops dict via
+  `ExploreDataSource.add_art_rebuilt_listener`, so registration works regardless of the explore/targeting
+  build order), and Targeting Setup registers `_refresh_rounds_table`. get_raw_art stays the single
+  source of truth; the table just re-reads it once the build lands.
+
+**Golden harness fix (pre-existing breakage).** The GUI-golden scenario driver still clicked a button
+by the literal text "Load band results…", which an earlier app-wide ellipsis-strip + Title-Case had
+renamed to "Load Band Results"; the driver was repointed. This was a stale test-harness reference, not
+an app regression.
+
+## 2026-07-17 — Fluorescence-panel labels + a flat-field-correction Q&A
+
+**UI (no quantitative impact).** The Fluorescence-load panel was clarified per operator request:
+panel title "Fluorescence Channels (Optional)" → "Load Fluorescence Channel Image"; both load buttons
+("Open File", "Load Multichannel Fluorescence Tiff") → "Add Tiff File"; the FL status line now shows
+**just the tiff's filename** (like the brightfield name above it), and the interactive load now
+captures the picked file's real name (was showing the temp-extract name because `_apply_fl_loaded`
+forced `orig_name=None`); "Flat-field correct" → "Apply Flatfield Correction"; "method" → "Method";
+the method options → "Local Patchy" / "Smooth Polynomial"; "readouts computed (N cells)" →
+"Readout Computed: N Cells"; and its tooltip was simplified. Ellipses were removed from all buttons
+app-wide. The "Rotate Fluorescence 90°" button was KEPT — it is wired and functional
+(`_on_rotate_fl` rotates the FL stack to align a differently-oriented tiff with the BF).
+
+**Default method + guardrail (follow-up).** Acting on the answer below, **"Smooth Polynomial" is now
+the default** flat-field method (it removes only a smooth vignette, the conservative choice for
+intensity-based sorting). Selecting the more-aggressive **"Local Patchy" now raises a warning dialog
+before it is applied** — explaining it can absorb a real large-scale staining gradient — and reverts
+to Smooth Polynomial if declined (`_on_flatfield_method_changed`; session-restore + programmatic sets
+are signal-blocked so they never warn).
+
+**Flat-field correction — does it distort intensity-based cell sorting? (operator question).** No —
+for ranking cells by fluorescence it should make the ranking *more* faithful, not less. What the code
+does (`fl_channels.estimate_flatfield` + `correct_readouts` + `compute_readouts_dual`): it estimates a
+smooth multiplicative **illumination field from the image's own background** (cells, saturation, and
+debris EXCLUDED), then divides each cell's mean by the normalized field at its centroid — i.e. it
+removes uneven *excitation* (an instrument artifact), returning what each cell would read under
+uniform illumination. It does NOT flatten cell-to-cell or within-cell staining differences: the field
+is estimated from cell-free background and is low-frequency, so real (higher-frequency) staining
+variation survives. Without correction a cell's value = true stain × local illumination, so raw
+ranking conflates staining with field position. Caveats recorded for methods: "Smooth Polynomial"
+(one low-order global surface) is the conservative choice that can only remove a smooth vignette;
+"Local Patchy" is more thorough but could, in principle, absorb a genuine large-scale biological
+gradient; the correction is **divide-only** (gain, no dark/offset subtraction — deliberate, since a
+single image without a dark reference can't separate offset from gain); and the RAW readouts are
+ALWAYS retained alongside the corrected ones (provenance records method + applied-flag), so raw-vs-
+corrected rankings can be compared and the correction is fully reversible.
+
+---
+
+## 2026-07-17 — Wheel guard + dropdown Title Case + spell out "Fluorescence"
+
+**Scope note.** UI-only; no quantitative impact. Combo *display* text changed but the underlying
+*data* values (matplotlib colormap ids, gate/mode/template keys, colour-LUT names) are preserved via
+`addItem(display, data)` + `currentData()`/`findData()`, so no behaviour or saved-session round-trip
+changes.
+
+**Wheel guard (the main fix).** Operator complaint: scrolling a side panel silently changed whatever
+spin box / slider / combo the cursor passed over (image brightness, a numeric field, a dropdown).
+New module `raman/app/wheel_guard.py` installs ONE application-wide event filter (in
+`napari_explorer.main`) that, for a wheel event over an UNFOCUSED `QAbstractSpinBox` /
+`QAbstractSlider` / `QComboBox` inside a scroll area, **redirects the wheel to that scroll area** (the
+panel scrolls) instead of letting the widget change its value. A deliberately focused widget still
+takes the wheel; outside a scroll area behaviour is unchanged. (This also makes the perplexity panel's
+ad-hoc per-combo `wheelEvent = ignore` hack redundant.)
+
+**Dropdown Title Case.** Every user-facing combo's option text is now Title Case with the data value
+kept separate: Fluorescence-colour (Blue/Green/…), FL-readout mode (Intensity/Object), flat-field
+method (Local (Patchy)/Smooth (Poly)), the perplexity colormap (Magma/…) + colouring/threshold modes,
+the Ask-tab templates + variables (Storage Days, Band A/B Mean), and the group-stats source
+("Fluorescence Gate"). Genuinely technical/proper-noun options were left (matplotlib ids are the
+data, not the display; K-means/HDBSCAN; the "20× (NA 0.50)" objective presets; data-derived channel
+names).
+
+**Spell out "Fluorescence".** Per operator preference, "FL" is no longer used as an abbreviation in
+user-facing labels: "FL colour"→"Fluorescence Color", "FL opacity"→"Fluorescence Opacity",
+"Rotate FL 90°"→"Rotate Fluorescence 90°", "Load Multichannel FL Tiff"→"…Fluorescence Tiff",
+"(no FL loaded)"/"FL loaded:"/the Explore status headers, and "Mirror H"/"Flip V" →
+"Mirror Horizontal"/"Flip Vertical". (The `.ico`/log-only internals keep "FL".)
+
+**Verification.** Fast suite green (new `test_wheel_guard.py` pins the redirect decision; combo/label
+tests updated for the new display text); the GUI golden's affected panel image+tree references
+re-blessed and re-run.
+
+---
+
+## 2026-07-17 — Targeting Setup panel adjustments (usability + cleanup)
+
+**Scope note.** UI-only; no quantitative impact.
+
+Follow-up tweaks to the right-hand Targeting Setup panel: (1) **fixed a regression** — the wider
+landmark columns (from the "Residual" rename) had pushed each row's delete-X button off the 390 px
+panel, so it was unclickable; the `_LM_COLUMNS` widths were narrowed so the row (incl. X) fits;
+(2) added spacing between the "Landmarks (Pixel ↔ WITec Stage Coordinates)" title and the column
+header row; (3) **removed the dev-only "Fill test defaults (temp)" checkbox** (handler, the
+`_STAGE_TEST_DEFAULTS` constant, imports, protocol stub, and its two tests) — no longer needed;
+(4) **removed the persistent "Fit accuracy: need ≥3 complete landmarks…" placeholder** — the readout
+is now blank until a real fit exists (then it shows the RMS), and a **fit-dependent action attempted
+with < 3 landmarks now explains the requirement via a dialog** (the Show-Error-Circle / Show-Laser-Spot
+gates warn instead of writing an inline status line); (5) label spell-outs: **Obj → Objective**,
+**NA → Numerical Aperture**, **Band ± tol → Band ± tolerance**.
+
+**Verification.** Fast suite green (the two toggle tests updated to expect the dialog); the GUI golden's
+Targeting panel image+tree references re-blessed and re-run.
+
+---
+
+## 2026-07-17 — Landmarks panel rework + app-wide Title-Case label convention
+
+**Scope note.** UI-only. No measurement, fit, or exported value changes. (Landmark *labels* are
+cosmetic identifiers; the pixel↔stage fit reads coordinates, not labels.)
+
+**Landmarks panel (Targeting Setup).** Per operator request: (1) removed the "Quick-add 4 corners"
+button (and its now-dead handler + tests) — landmarks are added only via "Add Landmark"; (2)
+landmarks are **auto-labeled L1, L2, …** by position and are no longer user-nameable — the name field
+is a read-only, centered label and the table renumbers on add/delete (the stored label is normalized
+in `_rebuild_landmark_table` so the audit trail matches what the operator sees); (3) the panel title
+is now **"Landmarks (Pixel ↔ WITec Stage Coordinates)"**; (4) column headers are Title Case and
+**centered over their inputs** via a shared `_LM_COLUMNS` width spec — Name / Pixel / Stage X /
+Stage Y / Focus Z / **Residual** (was "resid"); (5) the "Set" pixel button is capitalized; (6) the
+"Next: (load BF first)" guidance line was removed from the panel; and (7) the **"Clear All" button
+now warns and requires confirmation** (`dialogs.confirm`) before wiping placed pixels + entered stage
+coordinates — the programmatic `_clear_all_landmarks` used by Append Acquisition stays confirm-free.
+
+**App-wide label convention.** Operator style: every button and panel title is **Title Case** (first
+letter of each word capitalized). All `QGroupBox`/`QPushButton` labels were de-numbered (e.g.
+"1. Load Bright Field image" → "Load Bright Field Image") and Title-Cased across the Targeting,
+Explore, and analysis panels. Rather than a runtime transform (Qt has no `text-transform`, and blind
+capitalization would mangle `WITec`/`FL`/`µm`/`t-SNE`/`cm⁻¹`/`aiSEGcell`), the convention is enforced
+by a lint-style **guard test** (`src/test_ui_titlecase.py`) with an explicit allowlist for proper
+nouns/units — new buttons/panels that break the rule now fail the fast suite.
+
+**Verification.** Fast suite green (incl. the new guard + its mutation-style self-check and the
+Clear-All-confirm tests); the GUI golden's Targeting/Explore panel image+tree references were re-blessed
+(the visible labels/table structure changed by design) and re-run green.
+
+---
+
+## 2026-07-17 — Dialog styling refinements + a keyboard-default regression fix
+
+**Scope note.** UI style, plus one genuine behavioural fix (below). No quantitative impact.
+
+**Style (operator preference).** Following review of the themed dialogs, the house convention was
+tightened: (1) **no colour accent on the default button** — all message-box buttons are neutral;
+(2) message boxes are **type-titled** — the window title AND the bold first line are the dialog's
+TYPE ("Warning" / "Question" / "Information" / "Error") with the message as the body below, rather
+than a descriptive per-dialog title; (3) progress/busy dialogs are titled by their **operation in
+Title Case** ("Segmenting Nuclei", "Computing Focal Bands") instead of a generic "Working"/"Loading";
+(4) **no "…"** anywhere in dialogs. Implemented centrally: `dialogs.confirm/question/info/warn/error`
+drop the descriptive-title argument and set title+heading from the type; `_title_case` / `_strip_ellipsis`
+helpers clean progress titles and labels; the startup-splash status lines lost their ellipses.
+
+**Behavioural fix (found by adversarial review, verified on-platform).** The shared-layer migration
+had a subtle regression: Qt's 3-arg `QMessageBox.question(...)` static makes **Yes** the Enter/keyboard
+default, but the new `question()` helper defaulted to No. On two prompts where Yes is the
+data-preserving action — recovering an **interrupted acquisition round** (No discards its
+unreconstructable operator-confirmed date) and the one-time **nucleus-model download** (No silently
+aborts segmentation) — a reflexive Enter now did the wrong thing. Confirmed empirically on the real
+platform (PyQt5 5.15.2, `Yes.isDefault()` True for the 3-arg static). Fixed by defaulting
+`question(default_no=False)` to match Qt; destructive `confirm()` keeps its safe No default. A module
+guard (`test_question_is_a_question_defaulting_to_yes`) pins the affirmative default so it cannot
+regress again.
+
+**Verification.** Full fast suite green; new/updated `test_dialogs.py` covers the type-titling,
+default-button contract, and Title-Case/no-ellipsis helpers; the final look was rendered from the real
+module for confirmation; the 7-minute GUI golden was run as a belt-and-suspenders check.
+
+---
+
+## 2026-07-17 — Startup splash: app-styled, with an honest progress bar
+
+**Scope note (no quantitative impact).** UI-only, like the dialog entry below; recorded for
+completeness. No measurement or exported value is affected.
+
+**Motivation.** The startup loading window was a dark `QLabel` (`#1e1e1e`) with the static text
+"Loading… preparing viewer, please wait." — visually inconsistent with the (light) app, a small
+title, and no sense of progress during the ~5–8 s cold start.
+
+**What was implemented.** `napari_explorer._build_splash` now builds a light, app-styled splash (the
+app icon, a large 30 px "Raman Cell Explorer" title, a status line, and a **determinate** blue
+progress bar matching the app accent). The bar is advanced by the *existing* startup milestones: the
+already-present `_t_mark(...)` markers double as progress steps via a `_SPLASH_STAGES` map
+(napari import → Viewer built → panels built → shown). Because startup is single-threaded, the bar
+reflects **real completed work** stage-by-stage rather than a timed animation — it is accurate, not
+decorative. Driving progress through the existing markers also meant `main()` (which sits exactly at
+the codebase-metrics length ceiling) actually *shrank* rather than grew.
+
+**Icon resolution.** The splash icon initially read as low-res because `QPixmap(icon_path)` grabs a
+default (small) frame from the multi-resolution `.ico` and upscaling it to 56 px was pixelated. Fixed
+to `QIcon(icon_path).pixmap(64 × devicePixelRatio)` — QIcon selects the best-matching frame (the
+`.ico` bundles up to 256×256) and the DPR factor keeps it crisp on high-DPI displays.
+
+**Verification.** Rendered the real `_build_splash`/`_splash_step` output offscreen at three
+milestones (8 % / 50 % / 94 %) to confirm the look; a new `TestStartupSplash` guard pins every
+`_SPLASH_STAGES` key to an actual `_t_mark` message (so a renamed milestone can't silently freeze the
+bar) and checks the percentages are monotonic and terminate at 100; the codebase-metrics,
+dangling-globals and self-attrs guards and the full fast suite stay green.
+
+---
+
+## 2026-07-17 — One dialog layer: making every pop-up look and behave the same
+
+**Scope note (no quantitative impact).** This entry documents a **UI-only** refactor. It changes how
+pop-up dialogs are *built and styled*; it does not touch any measurement, preprocessing, statistic,
+gating threshold, or exported value. It is recorded because it is a non-trivial architectural change
+worth having on file, not because it affects the science — it does not.
+
+**Motivation.** The app's pop-ups (confirmations, warnings, the busy/loading spinner, text prompts,
+file pickers, and a couple of hand-built dialogs) had been written one at a time across many sessions,
+with no shared layer. They had drifted: three different parent-window expressions, one message box
+still on Qt's legacy button enum, an untitled progress dialog that showed "python" in its title bar,
+and — the clearest tell — two byte-for-byte-duplicated busy-spinner helpers with different titles
+("Loading" in Targeting vs "Working" in Explore). Only 5 of ~26 pop-ups were flagged invisible under
+the headless capture harness. The inconsistency was the visible symptom of a missing abstraction.
+
+**What was implemented.** A single shared module, `raman/app/dialogs.py`, that every pop-up now routes
+through: `confirm` / `question` / `info` / `warn` / `error` (message boxes), `text_input`, the file and
+colour pickers, a `make_progress` factory, and one `Busy` class that replaces both duplicated
+spinners. It centralises parent resolution (always the main window, so a dialog centres identically
+whichever tab is active), capture-hiding, button/enum style, title conventions, and the busy-dialog
+teardown (`reset()+close()+deleteLater()`, never a bare `hide()` — preserving the documented
+stale-flash fix). ~35 call sites across 8 modules were migrated (targeting acquisition / segmentation
+/ session / gating / display / window, explore, and the perplexity panel), and the missed
+`targeting_display` BF/FL pickers were caught in the process.
+
+**Methodological / design decisions.**
+- **Look:** the app now ships a *themed* light look (blue accent, rounded buttons, consistent
+  padding), chosen by Herb after comparing rendered native-vs-themed examples. It is one editable
+  stylesheet constant (`APP_QSS`) and one switch (`set_theme`); the plain native look remains a
+  one-line fallback.
+- **Themed message boxes require instances** (a stylesheet cannot attach to Qt's static convenience
+  calls), which bypass the static-method patches the capture harness and unit tests used to
+  auto-answer dialogs. Those patches were therefore repointed to the module functions
+  (`dialogs.confirm` / `dialogs.question`). This is the one load-bearing consequence of going themed.
+- **Text-input and file/colour pickers are deliberately kept on the Qt statics** (native OS pickers;
+  nobody themes the Windows file dialog). A useful side effect: every existing
+  `QInputDialog.getText` / `QFileDialog.*` test and harness patch keeps working untouched.
+- The busy/progress dialogs stay hidden under the capture harness, so no dialog appears in any
+  screenshot; the GUI golden is unaffected by construction.
+
+**Verification.** Full fast suite green (1,533 passed, incl. the codebase-metrics length gate, the
+dangling-globals and self-attrs guards, and the `gui_capture` scenario tests that exercise the
+repointed harness auto-confirm); a new `test_dialogs.py` unit-tests the module (parent resolution,
+native/themed routing, static delegation, `Busy`/`make_progress` lifecycle); and the two looks were
+rendered from the real app Qt (offscreen `QWidget.grab`) for side-by-side comparison before the choice
+was made. The migration was verified to leave zero remaining direct `QMessageBox` / `QProgressDialog`
+/ `QInputDialog` / `QFileDialog` constructions outside the shared module, the harness, and tests.
+
+---
+
 ## 2026-07-17 — The stage is square: measuring the instrument instead of arguing about it
 
 > **Corrected the same day.** The first version of this entry measured the WRONG FILE — an early

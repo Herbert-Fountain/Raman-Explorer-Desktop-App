@@ -241,6 +241,16 @@ def read_tsne_gifs_meta(zip_path):
     return meta, reader
 
 
+def jsonable_sessions(sessions):
+    """Coerce an acquisition-session list to JSON-safe dicts: an ``AcquisitionSession`` dataclass becomes
+    a dict, an existing dict passes through. Guards the save against a stray dataclass object anywhere
+    upstream (a legacy-well round-1 backfill was one) — an un-coerced object makes ``json.dumps`` raise
+    and the whole session save fail, i.e. data loss."""
+    import dataclasses as _dc
+    return [(_dc.asdict(s) if _dc.is_dataclass(s) and not isinstance(s, type) else s)
+            for s in (sessions or [])]
+
+
 def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, draft_session,
                              calibration_record, prior_sessions, prior_calibration_records,
                              prior_round_backgrounds, loaded_revision, round_background=None):
@@ -272,7 +282,10 @@ def assemble_committed_round(*, loaded_band_results, draft_band_paths, reader, d
     new_cells = sorted(int(c) for c, r in (union.cell_round or {}).items() if r == rid)
     draft_stamped = _dc.replace(draft_session, measured_cell_ids=new_cells)
 
-    sessions_out = list(prior_sessions or []) + _s2j([draft_stamped])
+    # Normalise the PRIOR sessions to jsonable too, not just the new draft: a prior AcquisitionSession
+    # object (e.g. a legacy-well round-1 backfill) would otherwise pass through un-converted and fail the
+    # JSON save. jsonable_sessions passes dicts through and coerces dataclass objects.
+    sessions_out = jsonable_sessions(prior_sessions) + _s2j([draft_stamped])
     records_out = list(prior_calibration_records or [])
     if calibration_record is not None:
         records_out = records_out + _r2j([calibration_record])
@@ -465,6 +478,10 @@ def write_session_zip(data):
     # Refuse to WRITE a duplicate round id too — catching it only on load would mean the corrupt file
     # already exists and the operator's rounds are already ambiguous.
     validate_acquisition_sessions(data.get("acquisition_sessions"))
+    # Final safety net at the JSON boundary: coerce any stray AcquisitionSession dataclass to a dict so
+    # an object anywhere upstream can never fail the save (data loss).
+    if data.get("acquisition_sessions"):
+        data["acquisition_sessions"] = jsonable_sessions(data["acquisition_sessions"])
     for _jname, _jkey in (("fl_gates.json", "gates"),
                           ("region_polys.json", "region_polys"),
                           ("include_polys.json", "include_polys"),
@@ -570,7 +587,8 @@ def write_session_zip(data):
                               expected_revision=data.get("expected_revision"))
 
 
-def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path):
+def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path,
+                 progress_cb=None):
     """Qt-free half of a session open: read the zip, decode the BF/FL images, and parse every
     sub-dataset into a plain bundle (see `_read_session_impl` for the body).
 
@@ -588,19 +606,30 @@ def read_session(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, r
     try:
         return _read_session_impl(
             path, read_bf_arrays=read_bf_arrays, read_fl_arrays=read_fl_arrays,
-            exclusions_log_path=exclusions_log_path, results_embcache_path=results_embcache_path)
+            exclusions_log_path=exclusions_log_path, results_embcache_path=results_embcache_path,
+            progress_cb=progress_cb)
     except BaseException:
         _current_session_path = _prev_session_path
         raise
 
 
-def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path):
+def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_path, results_embcache_path,
+                       progress_cb=None):
     # Injected builder helpers (were closures over the app config in TargetingWindow); rebind to the
     # names the verbatim body below uses.
     _read_bf_arrays = read_bf_arrays
     _read_fl_arrays = read_fl_arrays
     _exclusions_log_path = exclusions_log_path
     _results_embcache_path = results_embcache_path
+
+    def _pcb(frac):
+        # Optional read-progress callback (delivered to the UI thread by qt_worker.task.report).
+        # Side-effect only + fully guarded, so it can never affect the decoded bundle.
+        if progress_cb is not None:
+            try:
+                progress_cb(float(frac))
+            except Exception:
+                _log.debug("session read progress callback raised", exc_info=True)
     """Qt-free half of a session open: read the zip, DECODE the BF/FL
     images (via the same _read_*_arrays used by interactive loads), and
     parse every sub-dataset into a plain bundle. Heavy I/O + decode;
@@ -615,6 +644,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         bundle["names"] = names
         manifest = _json.loads(z.read("manifest.json"))
         bundle["manifest"] = manifest
+        _pcb(0.05)
 
         # Schema version: record it, and flag a FORWARD-incompatible load (session written by a newer
         # app) so the caller can warn. Older / missing versions are read best-effort below.
@@ -687,6 +717,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _e:
                 bundle["skipped"].append("labels (segmentation)")
                 _log.warning("labels read skipped: %s", _e)
+        _pcb(0.35)
 
         # Nucleus mask (optional).
         bundle["nucleus_mask"] = None
@@ -762,6 +793,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
             except Exception as _bre:
                 bundle["skipped"].append("band results (Raman spectra)")
                 _log.warning("band-results extract skipped: %s", _bre)
+        _pcb(0.65)
 
         # Stitched montage (legacy/optional): extract tiles + build plan.
         bundle["stitch"] = None; bundle["stitch_ntiles"] = 0
@@ -1000,6 +1032,7 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                     "spectra")
 
         # ---- Join the parallel image decodes + finalize the bundle ----
+        _pcb(0.85)
         _t_bf.join()
         if "bf_err" in _dec:
             raise _dec["bf_err"]          # BF is required → propagate
@@ -1028,4 +1061,5 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
         elif _fl_tmp is not None and "fl_err" in _dec:
             bundle["skipped"].append("FL image")
             _log.warning("FL image read skipped: %s", _dec['fl_err'])
+    _pcb(1.0)
     return bundle

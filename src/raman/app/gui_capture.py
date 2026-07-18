@@ -127,7 +127,8 @@ def _scenario_compute_bands(objs, out_dir, settle_ms, cap):
     import json
     from raman.app import gui_probe as gp
     from qtpy.QtWidgets import QPushButton, QMessageBox
-    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)  # auto-confirm recompute
+    from raman.app import dialogs as _dialogs
+    _dialogs.confirm = lambda *a, **k: True   # auto-confirm recompute (themed boxes route through dialogs.*)
     router = objs["mode_router"]
     shared = objs["targeting_shared"]
     qtw = objs["viewer"].window._qt_window
@@ -194,9 +195,10 @@ def _scenario_export_gated(objs, out_dir, settle_ms, cap):
     import json
     from raman.app import gui_probe as gp
     from qtpy.QtWidgets import QLineEdit, QMessageBox
+    from raman.app import dialogs as _dialogs
     # The export now goes through _export_with_confirm; auto-confirm the
     # hull-drop dialog (this real session has cells outside the fiducial hull).
-    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+    _dialogs.confirm = lambda *a, **k: True
     router = objs["mode_router"]
     shared = objs["targeting_shared"]
     qtw = objs["viewer"].window._qt_window
@@ -651,7 +653,7 @@ def _merged_result_fingerprint(res):
 
 
 def _scenario_set_band_results(objs, out_dir, settle_ms, cap):
-    """Click the REAL "Load band results…" button and pin what becomes the ACTIVE merged Raman analysis
+    """Click the REAL "Load Band Results" button and pin what becomes the ACTIVE merged Raman analysis
     source (guards `_set_band_results`, converted in B2.26).
 
     This repo carries no raw WITec export, so the loader's parser is given the session's OWN REAL
@@ -687,9 +689,9 @@ def _scenario_set_band_results(objs, out_dir, settle_ms, cap):
         _plr.merge_band_results = lambda paths, laser_nm=532.0: real
         QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([dummy], ""))
         try:
-            btn = gp.find(central, QPushButton, text="Load band results…")
+            btn = gp.find(central, QPushButton, text="Load Band Results")
             if btn is None:
-                raise RuntimeError("'Load band results…' button not found on Targeting Setup")
+                raise RuntimeError("'Load Band Results' button not found on Targeting Setup")
             gp.click(btn)
             gp.settle(max(settle_ms, 3000))
         finally:
@@ -818,7 +820,8 @@ def _scenario_export_bands(objs, out_dir, settle_ms, cap):
     import json
     from raman.app import gui_probe as gp
     from qtpy.QtWidgets import QPushButton, QLineEdit, QMessageBox
-    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes)
+    from raman.app import dialogs as _dialogs
+    _dialogs.confirm = lambda *a, **k: True
     router = objs["mode_router"]
     shared = objs["targeting_shared"]
     qtw = objs["viewer"].window._qt_window

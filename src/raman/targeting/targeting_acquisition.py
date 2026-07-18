@@ -103,18 +103,16 @@ class AcquisitionMixin(_Base):
         _col = self._state.get("bands_collected") or set()
         if not (_exp or _col or (self._state.get("band_npts") or {})):
             return True
-        from qtpy.QtWidgets import QMessageBox as _QMB
-        _r = _QMB.question(
-            None, "Recompute focal bands?",
+        from raman.app import dialogs
+        return dialogs.confirm(
+            self,
             f"You have {len(_exp)} exported and {len(_col)} collected band(s) "
             "tracked for this acquisition.\n\nRecomputing the bands (which a "
             "tolerance / gate / exclusion change triggers) can RENUMBER them and "
             "clear that per-band export / collection / points-per-cell tracking. "
             "What is cleared is recorded to the band audit trail (saved with the "
             "session) either way.\n\nContinue and recompute?",
-            _QMB.StandardButton.Yes | _QMB.StandardButton.Cancel,
-            _QMB.StandardButton.Cancel)
-        return _r == _QMB.StandardButton.Yes
+            destructive=True)
 
     def _acq_cells_and_bands(self):
         """(total_cells, bands) where bands = [(index, set_z_um, n_cells)] from
@@ -814,7 +812,10 @@ class AcquisitionMixin(_Base):
             _txt = (f"{len(sessions)} recorded round(s). Cell masks are frozen. Start a round to "
                     f"measure more cells on this coverslip.")
         elif _blocked:
-            _txt = "Not yet acquired. Measure this well first; Append adds a later visit to it."
+            # The "Not yet acquired…" guidance moved into the Append Acquisition tooltip: the disabled
+            # button already explains why it is unavailable (append_round_blocker), so a fresh well
+            # shows no status line at all rather than duplicating it.
+            _txt = ""
         else:
             _txt = (f"Single visit, tagged {_pri('session0')}. Start a round to compare across "
                     f"storage time.")
@@ -824,8 +825,10 @@ class AcquisitionMixin(_Base):
         # setText rather than appended to the widget's own text: reading a value back out of a widget
         # to rebuild it is how duplicated/stale text happens.
         _note = self._locked_scale_note(sessions)
-        lbl.setText(_txt + ("\n\n" + _note if _note else ""))
-        self._refresh_round_view_combo()
+        _full = _txt + ("\n\n" + _note if _note else "")
+        lbl.setText(_full)
+        lbl.setVisible(bool(_full))       # empty (fresh well) -> collapse so nothing gaps above Append
+        self._refresh_rounds_table()
 
     def _locked_scale_note(self, sessions):
         """The disclosure line for an inherited pixel scale, or ``""`` when nothing is locked."""
@@ -844,29 +847,99 @@ class AcquisitionMixin(_Base):
                 _dt0 = _s.get("acq_date") if isinstance(_s, dict) else getattr(_s, "acq_date", None)
         return _lcn(_lock, _rid, _dt0)
 
-    def _refresh_round_view_combo(self):
-        """Populate the ONE selector that decides which round feeds Explore + Results.
+    @staticmethod
+    def _round_ids_included(view, all_ids):
+        """The round ids currently INCLUDED, given a ``round_view`` value and the ids that exist.
 
-        Hidden entirely when there is nothing to choose (a legacy well, or a single round): a combo
-        with one entry implies a choice that does not exist. The current selection is preserved across
-        a repopulate, so a refresh does not silently reset the operator's view."""
-        combo = getattr(self, "_round_view_combo", None)
-        if combo is None:
+        ``round_view`` is ``None`` (``ALL_ROUNDS`` — every round included, the default fast path in the
+        filter), a single round id (a str), or an iterable of ids (a strict subset). Always intersected
+        with ``all_ids`` so a stale id left over from a previous well never checks a box that isn't there."""
+        _all = set(all_ids)
+        if view is None:
+            return set(_all)
+        if isinstance(view, str):
+            return {view} & _all
+        return {str(v) for v in view} & _all
+
+    def _refresh_rounds_table(self):
+        """(Re)build the acquisition-rounds table and reflect the current include selection.
+
+        One row per round PRESENT in the well, each with a "Show" checkbox. The rows come from the
+        UNFILTERED art (``get_raw_art``), NOT the round-view-filtered one: an excluded round must still
+        appear so it can be re-included — reading the filtered art would make a hidden round vanish from
+        its own control surface and become permanently unselectable. The whole block is hidden when the
+        well has no rounds yet — an empty table implies a choice that does not exist. Checkbox states are
+        DERIVED from ``_state['round_view']`` (``None`` = all included; a set = only those), so a rebuild
+        never silently changes what is on screen.
+
+        No-op if the widgets aren't built yet (early construction / stubs)."""
+        tbl_l = getattr(self, "_rounds_table_l", None)
+        if tbl_l is None:
             return
-        from raman.analysis.round_filter import round_choices
-        _art = self._explore_source.get_art()
-        _choices = round_choices(_art, self._state.get("acquisition_sessions"))
-        combo.setVisible(bool(_choices))
-        if not _choices:
+        from qtpy.QtCore import Qt
+        from qtpy.QtWidgets import QWidget, QHBoxLayout, QLabel, QCheckBox
+        from raman.analysis.round_filter import round_table as _rtab
+        _art = self._explore_source.get_raw_art()     # EVERY round, not the current view's subset
+        rows = _rtab(_art, self._state.get("acquisition_sessions"))
+        while tbl_l.count():                          # drop the previous rows before rebuilding
+            _it = tbl_l.takeAt(0)
+            _w = _it.widget()
+            if _w is not None:
+                _w.setParent(None)
+                _w.deleteLater()
+        self._round_checks = {}
+        _has = bool(rows)
+        _hdr = getattr(self, "_rounds_hdr", None)
+        if _hdr is not None:
+            _hdr.setVisible(_has)
+        _tbl = getattr(self, "_rounds_table", None)
+        if _tbl is not None:
+            _tbl.setVisible(_has)
+        if not _has:
             return
-        _prev = self._state.get("round_view")
-        combo.blockSignals(True)
-        combo.clear()
-        for _label, _value in _choices:
-            combo.addItem(_label, _value)
-        _i = combo.findData(_prev)
-        combo.setCurrentIndex(_i if _i >= 0 else 0)      # unknown/stale selection → All rounds
-        combo.blockSignals(False)
+        _cols = self._RT_COLUMNS
+        _ids = [r["round_id"] for r in rows]
+        _view = self._state.get("round_view")
+        # Self-heal a STALE selection: if round_view names no round now present — a well switch left a
+        # prior well's frozenset behind, or every cell of the only-shown round was excluded — it would
+        # render every box unchecked and feed zero cells downstream. Reset to ALL_ROUNDS so the
+        # "≥1 shown" invariant holds and the view is never silently empty.
+        if _view is not None and not self._round_ids_included(_view, _ids):
+            self._state["round_view"] = None
+            _view = None
+            # A stale set may already have driven a build that filtered the data to empty; re-feed so
+            # the downstream art recovers now, not on some later refresh. autobuild is async (schedules
+            # a rebuild), and round_view is None here so the next pass can't re-enter this heal.
+            _src = getattr(self, "_explore_source", None)
+            if _src is not None:
+                try:
+                    _src.autobuild()
+                except Exception:
+                    _logger.debug("self-heal autobuild skipped", exc_info=True)
+        _included = self._round_ids_included(_view, _ids)
+        for r in rows:
+            _row = QWidget(); _rl = QHBoxLayout(_row)
+            _rl.setContentsMargins(0, 0, 0, 0); _rl.setSpacing(4)
+            _vals = [str(r["label"]), (r["date"] or "—"), str(r["n_cells"]), str(r["n_spectra"])]
+            for (_cname, _cw), _v in zip(_cols[:4], _vals):
+                _cell = QLabel(_v); _cell.setFixedWidth(_cw)
+                _cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                _cell.setStyleSheet("font-size: 11px;")
+                _rl.addWidget(_cell)
+            # Centre the bare checkbox under the "Show" header: a QCheckBox left-aligns its indicator,
+            # so wrap it in a fixed-width, stretch-padded cell to line the tick up with the column.
+            _chk = QCheckBox()
+            _chk.setChecked(r["round_id"] in _included)
+            _chk.setToolTip(f"Include {r['label']} in Explore and Results. Uncheck to hold this "
+                            f"round's cells out of everything downstream.")
+            _chk.toggled.connect(
+                lambda _c, _sid=r["round_id"]: self._on_round_include_toggled(_sid, _c))
+            _wrap = QWidget(); _wrap.setFixedWidth(_cols[4][1]); _wl = QHBoxLayout(_wrap)
+            _wl.setContentsMargins(0, 0, 0, 0); _wl.addStretch(1); _wl.addWidget(_chk); _wl.addStretch(1)
+            _rl.addWidget(_wrap)
+            _rl.addStretch(1)
+            self._round_checks[r["round_id"]] = _chk
+            tbl_l.addWidget(_row)
 
     def _interleave_warning(self, cell_ids):
         """The interleave warning (P2-2), or ``None``: is this round's patch of coverslip disjoint from
@@ -910,21 +983,20 @@ class AcquisitionMixin(_Base):
         them out of every future round for nothing, silently shrinking a single-coverslip sample.
 
         No record (the ordinary case: the last round was committed or discarded) → silent no-op."""
-        from qtpy.QtWidgets import QMessageBox
+        from raman.app import dialogs
         from raman.session import interrupted_round as _ir
         from raman.core.acquisition_session import AcquisitionSession
         rec = _ir.read_record(self._state.get("session_path"))
         if not rec:
             return
         _n = len(rec.get("targeted_ids") or [])
-        _resp = QMessageBox.question(
-            getattr(self, "_central", None), "Interrupted acquisition round",
+        if dialogs.question(
+            self,
             f"Round {rec.get('session_id')} ({rec.get('acq_date')}) exported coordinates for {_n} "
             f"cell(s) but was never committed — the app may have closed mid-round.\n\n"
             f"Recover it, so any spectra you collected can be committed under that round's date?\n\n"
             f"Choosing No discards the round. Your exclusions are kept, and the cells it targeted stay "
-            f"available for a future round (they hold no data, so they are not marked measured).")
-        if _resp == QMessageBox.StandardButton.Yes:
+            f"available for a future round (they hold no data, so they are not marked measured)."):
             self._state["draft_round"] = AcquisitionSession(
                 session_id=str(rec.get("session_id")), acq_date=str(rec.get("acq_date")),
                 measured_cell_ids=[])
@@ -937,17 +1009,34 @@ class AcquisitionMixin(_Base):
                       f"hold no spectra, so they remain available for a future round.", color="orange")
         self._refresh_round_ui()
 
-    def _on_round_view_changed(self):
-        """The operator picked which acquisition round feeds Explore + Results. Store it and re-feed.
+    def _on_round_include_toggled(self, session_id, checked):
+        """A round's "Show" checkbox was toggled: recompute the include-set and re-feed Explore + Results.
 
-        ONE selector, here in Targeting Setup, because this is where the rounds are managed and because
-        a single source of truth is the point: Explore's plots and the Results tabs must never disagree
-        about which round is on screen. ``None`` = every round combined (the default)."""
-        _sel = self._round_view_combo.currentData()
+        ``round_view`` holds ``None`` when EVERY round is included (the default, and the filter's fast
+        identity path) or a ``frozenset`` of the included round ids when a strict subset is shown. The
+        rounds live here, in Targeting Setup, because a single source of truth is the point — Explore's
+        plots and the Results tabs must never disagree about which cells are on screen.
+
+        At least one round must stay included: unchecking the last one would feed an EMPTY dataset
+        downstream, which reads as "all my cells vanished" rather than as a filter. That toggle is
+        refused and the box re-checked."""
+        _checks = getattr(self, "_round_checks", {}) or {}
+        _all = set(_checks.keys())
+        _included = {sid for sid, chk in _checks.items() if chk.isChecked()}
+        if not _included:
+            _chk = _checks.get(session_id)
+            if _chk is not None:                      # refuse the last uncheck; restore it silently
+                _chk.blockSignals(True); _chk.setChecked(True); _chk.blockSignals(False)
+            self._log("At least one acquisition round must be shown. Re-check another round before "
+                      "hiding this one.", color="gray")
+            return
+        from raman.analysis.round_filter import ALL_ROUNDS, describe as _rdesc
+        _sel = ALL_ROUNDS if _included == _all else frozenset(_included)
         self._state["round_view"] = _sel
-        from raman.analysis.round_filter import describe as _rdesc
+        # Describe against the UNFILTERED art (all rounds) so the log reads "round 1 + round 2 (2 of 3)";
+        # the filtered art still holds the PREVIOUS view and would mislabel the new subset.
         self._log(f"Explore + Results are now fed: "
-                  f"{_rdesc(self._explore_source.get_art(), _sel, self._state.get('acquisition_sessions'))}.",
+                  f"{_rdesc(self._explore_source.get_raw_art(), _sel, self._state.get('acquisition_sessions'))}.",
                   color="gray")
         self._explore_source.autobuild()      # rebuild the art through the filter
 
@@ -1026,7 +1115,7 @@ class AcquisitionMixin(_Base):
 
         Nothing is touched until BOTH dates are in: backing out at a prompt must not strand the well
         with its landmarks wiped and no round open."""
-        from qtpy.QtWidgets import QMessageBox, QInputDialog
+        from raman.app import dialogs
         from raman.core import acquisition_session as _ras2
         from raman.core.acquisition_session import AcquisitionSession, new_draft_session
 
@@ -1045,14 +1134,14 @@ class AcquisitionMixin(_Base):
                  f"measured."
                  if _n_prior is not None else
                  f"This well has {len(_sessions)} recorded round(s).")
-        if QMessageBox.question(
-                getattr(self, "_central", None), "Append acquisition",
+        if not dialogs.confirm(
+                self,
                 f"Append a NEW acquisition to this well?\n\n{_what}\n\n"
                 f"The previous mount's landmarks and stage calibration will be CLEARED: the slide has "
                 f"been re-seated, so those coordinates no longer point where they did. You will pick a "
                 f"fresh set of landmarks and enter their stage coordinates.\n\n"
                 f"Cells already measured are excluded automatically — re-measuring one would record "
-                f"laser dose, not storage time.") != QMessageBox.StandardButton.Yes:
+                f"laser dose, not storage time.", destructive=True):
             return
 
         # 2. Legacy backfill — BEFORE anything is cleared, so a cancel here leaves the well untouched.
@@ -1062,9 +1151,9 @@ class AcquisitionMixin(_Base):
             # same day: storage time between them would read 0 and every trend computed against that
             # axis would be silently wrong. No stamp -> prefill nothing and ask, rather than guess.
             _seed1 = _ras2.session_saved_date(self._state.get("session_manifest")) or ""
-            _d1, _ok1 = QInputDialog.getText(
-                getattr(self, "_central", None), "Date of the existing data",
-                "When was this well's EXISTING data measured? (YYYY-MM-DD):", text=_seed1)
+            _d1, _ok1 = dialogs.text_input(
+                self, "Date of the existing data",
+                "When was this well's EXISTING data measured? (YYYY-MM-DD):", default=_seed1)
             if not _ok1 or not str(_d1).strip():
                 return
             try:
@@ -1073,15 +1162,19 @@ class AcquisitionMixin(_Base):
             except ValueError:
                 self._log(f"Invalid date {_d1!r} — use an ISO date (YYYY-MM-DD).", color="red")
                 return
-            _sessions = [_r1]
+            # Store the backfilled round as a JSONABLE dict (like the loaded rounds), NOT the dataclass:
+            # acquisition_sessions is serialized to JSON on save, and a bare AcquisitionSession object
+            # here made the save fail ("... not JSON serializable") once a round was folded on top of it.
+            from raman.core.acquisition_session import sessions_to_jsonable as _s2j_bf
+            _sessions = _s2j_bf([_r1])
 
         # 3. The new round's date.
         # Auto-log the DEFAULT from the computer's clock: the operator clicks Append at the instrument
         # on the day they are measuring, so the machine date IS the acquisition date. Still editable —
         # a draft opened today for tomorrow's run is theirs to correct, and the app cannot know (P1-5).
-        _d2, _ok2 = QInputDialog.getText(
-            getattr(self, "_central", None), "Append acquisition",
-            "Date for the NEW acquisition (YYYY-MM-DD):", text=_ras2.today_iso())
+        _d2, _ok2 = dialogs.text_input(
+            self, "Append acquisition",
+            "Date for the NEW acquisition (YYYY-MM-DD):", default=_ras2.today_iso())
         if not _ok2 or not str(_d2).strip():
             return
         try:
@@ -1124,11 +1217,11 @@ class AcquisitionMixin(_Base):
         storage-time date, open a draft ``AcquisitionSession`` (unique id, empty measured set — cells
         are stamped at commit, Task 3.3), and keep the frozen-labels lock in force. The date is
         OPERATOR-supplied and never inferred; a bad date is surfaced, not silently dropped."""
-        from qtpy.QtWidgets import QInputDialog
+        from raman.app import dialogs
         from raman.core.acquisition_session import new_draft_session
         _sessions = self._state.get("acquisition_sessions") or []
-        _date, _ok = QInputDialog.getText(
-            getattr(self, "_central", None), "New acquisition round",
+        _date, _ok = dialogs.text_input(
+            self, "New acquisition round",
             "Storage-time date for this round (YYYY-MM-DD):")
         if not _ok or not str(_date).strip():
             return
@@ -1211,7 +1304,7 @@ class AcquisitionMixin(_Base):
         ``force_whole=True`` (the Explore FL-gate button, via the bridge) always
         exports the whole gated population — it has no band list, so it must not
         inherit the Targeting band-selection block."""
-        from qtpy.QtWidgets import QMessageBox
+        from raman.app import dialogs
         import os as _osm
         from raman.targeting import targeting_export as _tex
         prev = self._preview_plan(force_whole=force_whole)
@@ -1231,14 +1324,12 @@ class AcquisitionMixin(_Base):
             return msg
         if _tex.export_needs_confirm(prev["summary"]):
             s = prev["summary"]
-            ans = QMessageBox.question(
-                self._central, "Cells outside the landmark hull",
+            if not dialogs.confirm(
+                self,
                 f"{s.n_dropped_outside_hull} cell(s) fall outside the landmark "
                 f"hull and will NOT be measured — their stage coordinates would "
                 f"extrapolate the fit past the outer fiducials.\n\nExport the "
-                f"remaining {s.n_cells_exported} cell(s)?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if ans != QMessageBox.Yes:
+                f"remaining {s.n_cells_exported} cell(s)?", destructive=True):
                 return "Cancelled — cells outside the landmark hull were not exported."
         return self._export_gated_targets()
 
@@ -1683,6 +1774,7 @@ class AcquisitionMixin(_Base):
             f"bandresults:live:{self._state['band_results_gen']}:"
             f"{res.spectra.shape[0]}")
         self._state["acquired_points_disp"] = None    # new points → recompute overlay
+        self._mark_dirty()                            # measured Raman band results are a saved change
         try:
             self._refresh_nucleus_points()
         except Exception:
@@ -1874,7 +1966,7 @@ class AcquisitionMixin(_Base):
         return True
 
     def _export_remaining(self):
-        from qtpy.QtWidgets import QFileDialog
+        from raman.app import dialogs
         import os as _os
         from raman.session import pointlist_results as _plr
         measured = self._state.get("measured_ids")
@@ -1882,11 +1974,9 @@ class AcquisitionMixin(_Base):
         if not measured or not plp or not _os.path.exists(plp):
             self._log("ERROR: load a scan file first.", color="red")
             return
-        path, _ = QFileDialog.getSaveFileName(
-            self._central, "Export remaining targets",
-            _os.path.join(self._sessions_dir(), "remaining_point_list.csv"),
-            "CSV files (*.csv)"
-        )
+        path = dialogs.get_save_file(
+            self, "Export remaining targets", start_dir=self._sessions_dir(),
+            name="remaining_point_list.csv", filt="CSV files (*.csv)")
         if not path:
             return
         if not path.lower().endswith(".csv"):
@@ -2035,7 +2125,7 @@ class AcquisitionMixin(_Base):
             _logger.debug(f"[acq-time] estimate failed: {_e}")
 
     def _load_scan_file(self):
-        from qtpy.QtWidgets import QFileDialog
+        from raman.app import dialogs
         labels = self._state.get("labels")
         plp = self._state.get("point_list_path")
         if labels is None or not plp:
@@ -2043,10 +2133,9 @@ class AcquisitionMixin(_Base):
                  "coverage view needs the cell outlines + point list.",
                  color="red")
             return
-        path, _ = QFileDialog.getOpenFileName(
-            self._central, "Load Raman scan file", self._sessions_dir(),
-            "Scan / spectra (*.csv *.txt);;All files (*)"
-        )
+        path = dialogs.get_open_file(
+            self, "Load Raman scan file", start_dir=self._sessions_dir(),
+            filt="Scan / spectra (*.csv *.txt)")
         if path:
             self._apply_scan_from_path(path)
 
@@ -2105,18 +2194,16 @@ class AcquisitionMixin(_Base):
         self._on_compute_bands()
 
     def _on_load_bands(self):
-        from qtpy.QtWidgets import QFileDialog
-        files, _sel = QFileDialog.getOpenFileNames(
-            None, "Select band result files", "",
-            "WITec export (*.csv *.txt);;All files (*)")
+        from raman.app import dialogs
+        files = dialogs.get_open_files(
+            self, "Select band result files", filt="WITec export (*.csv *.txt)")
         if files:
             self._log(self._load_band_results(files))
 
     def _on_load_band_result(self):
-        from qtpy.QtWidgets import QFileDialog
-        _f, _s = QFileDialog.getOpenFileName(
-            None, "Load a band result file", "",
-            "WITec export (*.csv *.txt);;All files (*)")
+        from raman.app import dialogs
+        _f = dialogs.get_open_file(
+            self, "Load a band result file", filt="WITec export (*.csv *.txt)")
         if _f:
             self._log("[bands] " + self._load_band_result(_f))
 
@@ -2166,10 +2253,8 @@ class AcquisitionMixin(_Base):
                     _logger.debug("unchecking other click-mode checkboxes failed", exc_info=True)
 
     def _on_browse_csv(self):
-        from qtpy.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(
-            self._central, "Save point list CSV", "",
-            "CSV files (*.csv);;All files (*)"
-        )
+        from raman.app import dialogs
+        path = dialogs.get_save_file(
+            self, "Save point list CSV", filt="CSV files (*.csv)")
         if path:
             self._out_csv_edit.setText(path)

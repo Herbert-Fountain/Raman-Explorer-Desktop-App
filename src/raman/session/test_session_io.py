@@ -23,9 +23,12 @@ def test_module_exposes_the_two_io_functions():
 def test_read_session_injects_the_four_helpers_as_kwonly():
     params = inspect.signature(session_io.read_session).parameters
     assert set(params) == {"path", "read_bf_arrays", "read_fl_arrays",
-                           "exclusions_log_path", "results_embcache_path"}
+                           "exclusions_log_path", "results_embcache_path", "progress_cb"}
     for k in ("read_bf_arrays", "read_fl_arrays", "exclusions_log_path", "results_embcache_path"):
         assert params[k].kind == inspect.Parameter.KEYWORD_ONLY
+    # progress_cb is an OPTIONAL keyword-only load-progress hook (default None -> silent no-op).
+    assert params["progress_cb"].kind == inspect.Parameter.KEYWORD_ONLY
+    assert params["progress_cb"].default is None
 
 
 def _minimal_session_zip(path, labels=None):
@@ -64,6 +67,24 @@ def test_read_session_parses_fl_raw_column(tmp_path):
     c = bundle["cells"][0]
     assert c["fl"] == {"0": 5.0}
     assert c["fl_raw"] == {"0": 8.0}          # the always-preserved raw round-trips
+
+
+def test_read_session_reports_progress_when_a_callback_is_given(tmp_path):
+    # The load-progress dialog is driven by fractional milestones the read emits. Confirm the callback
+    # is invoked with non-decreasing fractions in [0,1] ending at 1.0, and that omitting it is a no-op.
+    zp = tmp_path / "s.zip"
+    _minimal_session_zip(zp, labels=np.array([[0, 1], [1, 0]], dtype=np.int32))
+    seen = []
+    session_io.read_session(str(zp), progress_cb=seen.append, **_read_helpers(tmp_path))
+    assert seen, "progress_cb must be called at read milestones"
+    assert all(0.0 <= f <= 1.0 for f in seen)
+    assert seen == sorted(seen), "fractions are non-decreasing"
+    assert seen[-1] == 1.0, "the read ends at 100%"
+    # A callback that raises must NOT break the load (side-effect only).
+    def _boom(_f):
+        raise RuntimeError("progress sink exploded")
+    b = session_io.read_session(str(zp), progress_cb=_boom, **_read_helpers(tmp_path))
+    assert b["bf"] is not None, "a throwing progress callback cannot corrupt the decoded bundle"
 
 
 def test_read_session_old_cells_without_fl_raw_still_load(tmp_path):
@@ -672,3 +693,20 @@ def test_a_blank_is_traceable_to_its_round_and_that_rounds_date_across_a_save_an
     assert dates[merged.blank_round[2]] == "2026-07-17"      # ... measured on 2026-07-17
     assert dates[merged.blank_round[1]] == "2026-07-15"      # the round-1 blank keeps its own date
     np.testing.assert_allclose(bundle["round_backgrounds"]["r2"], [5.0, 5.0])   # r2's own background
+
+
+def test_jsonable_sessions_coerces_objects_so_a_backfilled_round_can_save():
+    # Regression: appending a round to a LEGACY well backfilled round 1 as an AcquisitionSession OBJECT
+    # in acquisition_sessions; on the next save json.dumps raised "Object of type AcquisitionSession is
+    # not JSON serializable" and the whole save failed (data loss). jsonable_sessions coerces objects to
+    # dicts and passes dicts through, so the JSON write always succeeds.
+    import json
+    from raman.core.acquisition_session import AcquisitionSession
+    from raman.session.session_io import jsonable_sessions
+    mixed = [AcquisitionSession(session_id="r1", acq_date="2026-01-01", measured_cell_ids=[1, 2]),
+             {"session_id": "r2", "acq_date": "2026-02-01", "measured_cell_ids": [3]}]
+    out = jsonable_sessions(mixed)
+    assert all(isinstance(s, dict) for s in out)
+    assert [s["session_id"] for s in out] == ["r1", "r2"]
+    json.dumps(out)                                   # must NOT raise — this is the bug being guarded
+    assert jsonable_sessions(None) == []
