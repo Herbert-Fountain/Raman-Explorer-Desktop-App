@@ -180,16 +180,15 @@ def band_collection_status(band_cells, measured_ids):
 
 
 def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um,
-                       coeffs=None, surface_degree=None):
+                       coeffs=None, surface_kind=None):
     """A compact, JSON-native record of a round's focal-band geometry, for the round's acquisition_session.
     ``bands`` is the plan's Band list (each with ``index`` + ``set_z_um``); ``band_cells`` is
     ``{band_idx: [cell_id...]}`` from the plan; ``round_cell_ids`` is the set of cells THIS round measured.
-    ``coeffs`` is the fitted surface coefficients in the BF-pixel frame (optional): a length-3 offset+tilt
-    plane ``[a, b, c]`` (z = a·x + b·y + c) when ``surface_degree`` is 1, or a length-6 curvature surface
-    ``[a, b, d, e, f, c]`` (z = a·x + b·y + d·x² + e·xy + f·y² + c) when it is 2 — the ``kind``/``degree``
-    fields say which, so this round's geometry is recorded HONESTLY for a methods section rather than being
-    mislabelled a plane. ``surface_degree`` defaults to inferring from the coefficient count. O(n_bands) —
-    the per-cell Z lives in cell_collect_z, so this stores only counts + set-Z per band, not cell lists."""
+    ``surface_kind`` names the fitted BF-pixel-frame focus model — ``"tps"`` (thin-plate-spline RBF) or
+    ``"plane"`` — so the round's geometry is recorded HONESTLY for a methods section. ``coeffs`` are the
+    plane's ``[a, b, c]`` when it is a plane (a spline has no closed-form coefficients, so ``coeffs`` is
+    ``None`` for a ``"tps"`` — the surface is reproduced from the landmarks, not the snapshot). O(n_bands)
+    — the per-cell Z lives in cell_collect_z, so this stores only counts + set-Z per band, not cell lists."""
     rc = {int(c) for c in (round_cell_ids or ())}
     out_bands = []
     for b in bands:
@@ -203,13 +202,11 @@ def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um
         "n_bands": len(out_bands),
         "bands": out_bands,
     }
-    if coeffs is not None:
-        _coeffs = [float(x) for x in coeffs]
-        _deg = int(surface_degree) if surface_degree is not None else (2 if len(_coeffs) >= 6 else 1)
+    if surface_kind is not None or coeffs is not None:
         snap["surface"] = {"frame": "bf_pixel",
-                           "kind": ("quadratic" if _deg >= 2 else "plane"),
-                           "degree": _deg,
-                           "coeffs": _coeffs}
+                           "kind": (surface_kind or "plane")}
+        if coeffs is not None:                       # a plane's [a,b,c]; a spline has none
+            snap["surface"]["coeffs"] = [float(x) for x in coeffs]
     return snap
 
 

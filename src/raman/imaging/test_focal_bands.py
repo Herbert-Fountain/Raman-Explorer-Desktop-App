@@ -196,33 +196,28 @@ def test_band_plan_snapshot_is_json_native():
     band_cells = {3: [1, 2], 4: [4, 5, 6]}     # current plan's per-band cells
     round_cell_ids = {2, 4, 5}                  # cells THIS round measured
     snap = fb.band_plan_snapshot(bands, band_cells, round_cell_ids,
-                                 tolerance_um=2.0, z0_um=2.645, coeffs=[0.01, 0.0, 2.6], surface_degree=1)
+                                 tolerance_um=2.0, z0_um=2.645, coeffs=[0.01, 0.0, 2.6], surface_kind="plane")
     json.dumps(snap)                            # must not raise
     assert snap["tolerance_um"] == 2.0 and snap["band_width_um"] == 4.0 and snap["z0_um"] == 2.645
-    assert snap["surface"] == {"frame": "bf_pixel", "kind": "plane", "degree": 1,
-                               "coeffs": [0.01, 0.0, 2.6]}
+    assert snap["surface"] == {"frame": "bf_pixel", "kind": "plane", "coeffs": [0.01, 0.0, 2.6]}
     # per band: set_z + how many of THIS round's cells landed there
     by_idx = {b["index"]: b for b in snap["bands"]}
     assert by_idx[3]["set_z_um"] == 16.6 and by_idx[3]["n_round_cells"] == 1   # only cell 2
     assert by_idx[4]["set_z_um"] == 20.6 and by_idx[4]["n_round_cells"] == 2   # cells 4,5
 
 
-def test_snapshot_records_a_curved_surface_honestly_not_as_a_plane():
-    """A degree-2 (curvature) surface must be recorded as kind 'quadratic' with degree 2 and its full
-    6-vector — NOT mislabelled 'plane', which would make a reader read the x² coefficient as the constant
-    and silently corrupt the round's geometry in a methods section (the snapshots feed paper methods)."""
+def test_snapshot_records_a_spline_surface_honestly_with_no_coeffs():
+    """A thin-plate-spline surface is recorded as kind 'tps' with NO coeffs — a spline has no closed-form
+    coefficients, so it is reproduced from the landmarks, not the snapshot. It must not be mislabelled a
+    plane (these snapshots feed paper methods, so an honest surface kind matters)."""
     from raman.imaging import focal_bands as fb
 
     class B:
         def __init__(self, i, z): self.index, self.set_z_um = i, z
-    six = [0.01, -0.02, 3e-4, 6e-4, -1e-4, 5.0]     # [a, b, x², xy, y², c]
     snap = fb.band_plan_snapshot([B(4, 20.6)], {4: [1]}, {1},
-                                 tolerance_um=2.0, z0_um=0.5, coeffs=six, surface_degree=2)
-    assert snap["surface"]["kind"] == "quadratic" and snap["surface"]["degree"] == 2
-    assert snap["surface"]["coeffs"] == six
-    # and with no explicit degree it INFERS from the coefficient count (6 -> quadratic, 3 -> plane)
-    assert fb.band_plan_snapshot([B(4, 20.6)], {4: [1]}, {1}, tolerance_um=2.0, z0_um=0.5,
-                                 coeffs=six)["surface"]["kind"] == "quadratic"
+                                 tolerance_um=2.0, z0_um=0.5, coeffs=None, surface_kind="tps")
+    assert snap["surface"] == {"frame": "bf_pixel", "kind": "tps"}
+    assert "coeffs" not in snap["surface"]
 
 
 def test_snapshot_review_rows_formats_each_band():
