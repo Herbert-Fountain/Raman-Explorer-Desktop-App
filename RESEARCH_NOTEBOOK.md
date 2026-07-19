@@ -13,6 +13,68 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Reconstructing a legacy well's focal bands from its own save history
+
+**Motivation.** Reopening a completed collection (`Save_Session_21`, well HDF7_2D_26; 2051 cells in six
+focal bands) showed a **scattered** band list — measured cells spread across ~12 bands with partial
+fractions and gaps — instead of the six clean bands the operator had collected (confirmed against a 7/5
+screenshot of the original plan). The operator was right that no data was lost; the display was wrong.
+
+**Root cause (diagnosed, not assumed).** A band's index is `floor((predicted_Z − z0) / 4 µm)`, and
+`z0` is the *minimum predicted-Z over the currently gated cell set*. The focus surface never moved — the
+40 landmarks are byte-identical across every save (13→22), so every cell's predicted-Z is fixed. But
+between collection (7/5, `z0 = 0.5`) and the reopened save (7/7, `z0 = 2.645`) a few low cells were
+excluded/gated, lifting `z0` by ~2 µm — half a band — which renumbers every band and smears each original
+band across two current bins. The earlier completion fix (deriving status from measured cells) made the
+list *honest* but, under the shifted `z0`, honestly scattered. **Spectra were never affected**: each cell
+was measured in focus at its band's set-Z; only the band *bookkeeping* drifted.
+
+**What was implemented.**
+- *Reconstruction from the incremental save series* (`tools/repair_legacy_focal_bands.py`). The provenance
+  that was never written per-cell is nonetheless recoverable: the well was saved incrementally, and each
+  save added exactly one collection event, so the cells present in save *N* but not *N−1* are exactly that
+  band's cells. Diffing `measured_ids` across saves 13,14,16,18,20 recovers the six bands' membership
+  exactly; the one save that added two bands at once (9 & 11) splits on a **clean, empty Z-gap** (41–43 µm,
+  zero cells, because band 10 was never collected). Reconstructed counts reproduce the 7/5 screenshot
+  band-for-band (323/283/361/345/385/354).
+- *Display-only provenance, deliberately NOT an acquisition round.* The reconstruction is stored as a new
+  `collected_band_snapshot` state key (a `band_plan_snapshot`, restored from `manifest.display`) plus a
+  per-cell `cell_collect_z`. A new read-only branch in `_refresh_band_list` renders it, and
+  `_band_review_active` treats its presence as review mode so the live (scattered) overlay is suppressed.
+  It is kept **off** the `AcquisitionSession` path on purpose (see decision below).
+- The repair writes a **new** `*_REPAIRED.zip`; the originals are untouched and every data file in the copy
+  is byte-identical (only `manifest.json` gains the two provenance keys).
+
+**Methodological decisions (affecting the scientific record).**
+- *Band membership is exact; set-Z is nominal.* Which cells belong to which band comes from the recorded
+  save-diffs (exact). Each band's displayed set-Z is the nominal band centre under the collection-time
+  `z0 = 0.5` grid (matches the 7/5 screenshot). Set-Z is **displayed geometry only** — the spectra are
+  independent of it — so the ~±2 µm spread of a band's cells around its nominal centre is not a data error.
+- *No fabrication; reconstruction is flagged and surfaced.* Every stored value (indices, set-Z, dates,
+  counts) is derived from fields already in the files (`bands_collected`, `band_timestamps`) and
+  corroborated by the screenshot. The snapshot carries `reconstructed=true` + its source, and the band
+  list header renders "**RECONSTRUCTED (from incremental saves 13–20)**" so it can never be mistaken for
+  geometry recorded live. The one cell (id 579, itself excluded) that lacked a predicted-Z for the 9|11
+  split was assigned to band 11 by nearest-band fallback; this is disclosed in the persisted
+  `reconstruction_notes` and shown in the list.
+- *Why display-only, not a backfilled round.* An initial attempt attached one `AcquisitionSession`, which
+  reclassified the well as *committed*. An adversarial review caught that this (a) makes the frozen-labels
+  guard **fatal** on six pre-existing orphan cells (measured ids absent from `labels.npz`) that the well
+  had always tolerated — breaking Explore/Results/Group Stats/Ask/ML on the very well being repaired — and
+  (b) nulls `um_per_px`, silently switching cell area from µm² to px². The display-only key avoids both:
+  `committed` stays `False`, the orphans stay softly tolerated, and calibration is preserved. Analysis
+  outputs are therefore unchanged by the repair.
+
+**Verification.** Reconstructed counts match the 7/5 screenshot exactly. A three-lens adversarial review
+(reconstruction logic / downstream effects / scientific honesty) verified the membership math independently,
+caught the committed-well blocker in the first approach, and drove the honesty disclosures now in place.
+After the fix, loading the repaired file through the real app confirms: `committed=False`; Explore and
+Results build without error; `um_per_px` preserved (0.7566 µm/px); the band list shows the six clean bands
+with the RECONSTRUCTED marker and fallback note; the live overlay is suppressed. Full fast suite green
+(1675 passed) with new unit tests for `collected_review_header` and the extended `_band_review_active`.
+
+---
+
 ## 2026-07-18 — Multi-round focal bands: per-round scoping + per-cell provenance
 
 **Motivation.** Acquisition proceeds in rounds: the operator returns to the same glued coverslip on later

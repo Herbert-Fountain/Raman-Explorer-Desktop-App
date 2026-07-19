@@ -1666,9 +1666,14 @@ class AcquisitionMixin(_Base):
         round on record. In that state the band LIST shows the round's stored snapshot (the geometry it
         was measured with), so the same "review" gate is used to suppress the band OVERLAY — which is a
         LIVE recompute over the current surface and would otherwise paint a banding the operator never
-        used, silently disagreeing with the list. Single source of truth for the review condition."""
+        used, silently disagreeing with the list. Single source of truth for the review condition.
+
+        A single-round / legacy well with a display-only ``collected_band_snapshot`` (and no session) is
+        the same situation — the list shows a stored/reconstructed banding, so the live overlay must be
+        suppressed too, or it would disagree with the list."""
         return (self._state.get("draft_round") is None
-                and bool(self._state.get("acquisition_sessions")))
+                and (bool(self._state.get("acquisition_sessions"))
+                     or bool(self._state.get("collected_band_snapshot"))))
 
     def _refresh_band_overlay(self):
         if self._band_review_active():
@@ -1744,6 +1749,29 @@ class AcquisitionMixin(_Base):
             else:
                 for _txt in _rows:
                     _add_review_row(_txt)
+        elif self._state.get("draft_round") is None and self._state.get("collected_band_snapshot"):
+            # A single-round / LEGACY well that carries a display-only collected-band snapshot (no
+            # AcquisitionSession — attaching one would reclassify the well as committed and break analysis
+            # ingest / calibration). Render it read-only, same widget shape as the multi-round review so
+            # the a11y tree is unchanged. A reconstructed snapshot is labelled RECONSTRUCTED in the header
+            # (collected_review_header) and its reconstruction_notes are shown, so backfilled geometry can
+            # never be mistaken for geometry recorded live. Suppressed while a draft round is active.
+            from raman.imaging import focal_bands as _fbx_cr
+            from qtpy.QtWidgets import QLabel as _QLcr, QListWidgetItem as _QIcr
+            _snap = self._state.get("collected_band_snapshot")
+
+            def _add_cr_row(_txt, _italic=False):
+                _it = _QIcr(); self._band_list.addItem(_it)
+                _lbl = _QLcr(_txt)
+                _lbl.setStyleSheet("color: #555;" + (" font-style: italic;" if _italic else ""))
+                self._band_list.setItemWidget(_it, _lbl)
+
+            _add_cr_row(_fbx_cr.collected_review_header(_snap), _italic=True)
+            for _txt in _fbx_cr.snapshot_review_rows(_snap):
+                _add_cr_row(_txt)
+            _notes = _snap.get("reconstruction_notes") if isinstance(_snap, dict) else None
+            if _notes:
+                _add_cr_row(str(_notes), _italic=True)
         elif bp is not None:
             from raman.imaging import focal_bands as _fbx_bl
             # Completion is derived from the MEASURED cells against the current plan — NOT from a stored
@@ -2361,6 +2389,12 @@ class AcquisitionMixin(_Base):
 
     def _on_band_row_clicked(self, _item=None):
         # Row click SELECTS the band; the "Export WITec coordinates" button exports it.
+        # In REVIEW mode the rows are a read-only snapshot (a finished round, or a reconstructed legacy
+        # collection) whose indices do NOT correspond to the live recomputed band_plan — the live plan may
+        # be renumbered by a z0 shift. Selecting `plan.bands[row]` there would bind the click to the WRONG
+        # (scattered) band and mark the session dirty, so a read-only row must be inert.
+        if self._band_review_active():
+            return
         _bp = self._state.get("band_plan")
         if _bp is None:
             return

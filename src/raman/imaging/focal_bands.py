@@ -226,6 +226,26 @@ def snapshot_review_rows(snapshot):
     return rows
 
 
+def collected_review_header(snapshot):
+    """Header for the read-only band list rendered from a top-level ``collected_band_snapshot`` — the
+    display-only band geometry a single-round or LEGACY well carries when it has no per-round
+    ``AcquisitionSession`` (the multi-round path uses :func:`snapshot_review_header`). Kept OFF the
+    acquisition-session path on purpose: attaching a session reclassifies the well as *committed*, which
+    invalidates the day-0 calibration on reopen and makes the frozen-labels guard fatal on pre-existing
+    orphan cells — neither is wanted just to correct what the band list shows.
+
+    When the snapshot was RECONSTRUCTED (e.g. backfilled for a legacy well from its own incremental save
+    history, where a z0 shift had renumbered the live recompute) this says so explicitly, with its source,
+    so reconstructed geometry can NEVER be mistaken for geometry recorded live at collection time. Returns
+    a single str."""
+    snap = snapshot or {}
+    if snap.get("reconstructed"):
+        src = snap.get("reconstructed_from")
+        return (f"Collected focal bands — RECONSTRUCTED"
+                + (f" (from {src})" if src else "") + " — read-only")
+    return "Collected focal bands — read-only"
+
+
 def identify_collected_band(cell_ids, cell_band):
     """Which band a loaded result file belongs to. `cell_ids` = source_label ints
     found in the file; `cell_band` = {cell_id: band_idx} from the current plan.
