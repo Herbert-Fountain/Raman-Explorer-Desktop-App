@@ -204,13 +204,25 @@ def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um
     return snap
 
 
+def snapshot_review_header(session_id, acq_date):
+    """Header line naming the round whose stored geometry is being reviewed read-only. The round context
+    lives here (once) rather than being repeated per row, so a reviewer can tell WHICH round's focal
+    geometry the rows below belong to. Returns a single str."""
+    _id = str(session_id) if session_id is not None else "?"
+    _dt = f" ({acq_date})" if acq_date else ""
+    return f"Reviewing round {_id}{_dt} — read-only"
+
+
 def snapshot_review_rows(snapshot):
     """Read-only band-list rows reconstructed from a round's stored band-plan snapshot (for reviewing a
-    completed round whose cells are no longer candidates). Returns list[str]."""
+    completed round whose cells are no longer candidates). The round is named by snapshot_review_header
+    above, so the rows themselves drop any "this round" phrasing (which is wrong during review — there is
+    no active round) and just report each band's set-Z and how many cells that round collected. Returns
+    list[str]."""
     rows = []
     for b in (snapshot or {}).get("bands", []):
         rows.append(f"#{int(b['index']):02d}  z {float(b['set_z_um']):+.1f} µm  "
-                    f"{int(b.get('n_round_cells', 0))} cells (collected this round)")
+                    f"{int(b.get('n_round_cells', 0))} cells collected")
     return rows
 
 

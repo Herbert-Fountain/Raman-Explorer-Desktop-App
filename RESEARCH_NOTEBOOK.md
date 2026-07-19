@@ -13,6 +13,44 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Snapshot-review panel: gate on draft state, name the round being reviewed
+
+**Motivation.** Reviewing a completed multi-round well (reopened with no new draft) is supposed to show
+each committed round's *stored* focal-band geometry read-only, because the recomputed all-cells plan
+reflects the *current* surface, not the round's. A dual-persona review of that review path found two
+defects: (1) the read-only rows were gated on `if band_plan is None`, which is the wrong condition — with
+no draft, `banding_candidates(has_draft=False)` returns all cells so `band_plan` is non-None and the rows
+never render; the branch instead only fires while a draft with zero remaining candidates is active, where
+it mislabels a *prior* completed round's bands as "collected this round"; and (2) the rows carried no round
+identity, and the fallback picked the first *reversed* session with a snapshot — not necessarily the latest
+— so an operator could not tell which round's geometry they were seeing, and a stale older round could
+render under a generic "collected this round" label.
+
+**What changed.** In `targeting_acquisition.py::_refresh_band_list`, the snapshot review is now gated on
+`draft_round is None` (a live draft suppresses it entirely) and takes precedence over the live band list in
+that no-draft completed-well case, independent of whether the current-surface `band_plan` recomputed. It
+selects the **true newest** committed session (`acquisition_sessions[-1]`, appended chronologically) and,
+when that round has no stored `focal_band_plan`, prints "Round N band geometry not recorded." rather than
+silently borrowing an older round's rows. A new pure `focal_bands.snapshot_review_header(session_id,
+acq_date)` renders a "Reviewing round <id> (<date>) — read-only" header above the rows, and
+`snapshot_review_rows` drops the misleading "(collected this round)" phrasing (there is no active round
+during review) in favor of "<n> cells collected".
+
+**Methodological decisions.** No quantitative or spectral data is touched — this is a review-panel
+correctness/clarity fix. The durable per-cell provenance (`cell_round` / `cell_collect_z`) and the stored
+snapshots are unchanged; only which snapshot is displayed, and how it is labeled, changed. The per-band
+count shown remains the round's collected-cell count (`n_round_cells`); adding a planned-vs-collected
+denominator would require extending the snapshot format and was left out of this minimal fix.
+
+**Verification.** Added three headless tests (`test_targeting_window.py`) driving the real
+`_refresh_band_list` against a real `QListWidget`: the review renders the newest round's header + row even
+when `band_plan` is non-None (the exact scenario the old `bp is None` guard skipped); a live draft
+suppresses the review so a prior round is never mislabeled; and a newest round lacking a snapshot reports
+"not recorded" instead of falling back to an older round. Per the repo's mutation-testing rule, reverting
+the guard to `if bp is None` was confirmed to turn all three RED. Updated the `snapshot_review_rows`
+formatter test and added a `snapshot_review_header` test. Full imaging + targeting + core suites: 877
+passed.
+
 ## 2026-07-18 — Focal-band completion: derive from measured cells + persist per-cell collection Z
 
 **Motivation.** On reopening a multi-day-collected session the operator saw focal bands whose "complete"

@@ -194,6 +194,14 @@ def test_snapshot_review_rows_formats_each_band():
     snap = {"n_bands": 2, "bands": [{"index": 4, "set_z_um": 20.6, "n_round_cells": 345},
                                     {"index": 9, "set_z_um": 40.6, "n_round_cells": 283}]}
     rows = fb.snapshot_review_rows(snap)
-    assert rows == ["#04  z +20.6 µm  345 cells (collected this round)",
-                    "#09  z +40.6 µm  283 cells (collected this round)"]
+    assert rows == ["#04  z +20.6 µm  345 cells collected",
+                    "#09  z +40.6 µm  283 cells collected"]
     assert fb.snapshot_review_rows(None) == []
+
+
+def test_snapshot_review_header_names_the_round():
+    from raman.imaging import focal_bands as fb
+    assert fb.snapshot_review_header("r2", "2026-01-11") == "Reviewing round r2 (2026-01-11) — read-only"
+    # missing date -> no parenthetical; missing id -> a placeholder rather than "None"
+    assert fb.snapshot_review_header("r2", None) == "Reviewing round r2 — read-only"
+    assert fb.snapshot_review_header(None, None) == "Reviewing round ? — read-only"

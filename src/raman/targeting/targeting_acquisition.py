@@ -1686,7 +1686,48 @@ class AcquisitionMixin(_Base):
         _sel = self._state.get("selected_band")
         _sel_row = -1
         _row_h = 0
-        if bp is not None:
+        # Snapshot review takes precedence over the live band list in exactly one state: a completed well
+        # reopened with NO draft round. There, Task 1's draft-gated scoping means the recomputed all-cells
+        # band_plan reflects the CURRENT surface, not any round's — so band_plan is non-None yet must NOT be
+        # shown as the round's geometry. Gate on `draft_round is None` (NOT `bp is None`, which never fires
+        # in this scenario and instead mislabels a prior round while a draft with zero candidates is active).
+        # While a draft IS active the review is suppressed entirely. Select the TRUE newest committed round
+        # (sessions are appended chronologically, newest last) and, if it has no stored snapshot, say so
+        # rather than silently falling back to an older round under the same label.
+        _review = None
+        if self._state.get("draft_round") is None:
+            _sessions = self._state.get("acquisition_sessions") or []
+            if _sessions:
+                _newest = _sessions[-1]
+                _fp = (_newest.get("focal_band_plan") if isinstance(_newest, dict)
+                       else getattr(_newest, "focal_band_plan", None))
+                _sid = (_newest.get("session_id") if isinstance(_newest, dict)
+                        else getattr(_newest, "session_id", None))
+                _dat = (_newest.get("acq_date") if isinstance(_newest, dict)
+                        else getattr(_newest, "acq_date", None))
+                _review = (_fp, _sid, _dat)
+        if _review is not None:
+            from raman.imaging import focal_bands as _fbx_rev
+            from qtpy.QtWidgets import QLabel as _QL, QListWidgetItem as _QI
+            _snap, _sid, _dat = _review
+
+            def _add_review_row(_txt, _italic=False):
+                _it = _QI(); self._band_list.addItem(_it)
+                _lbl = _QL(_txt)
+                _lbl.setStyleSheet("color: #555;" + (" font-style: italic;" if _italic else ""))
+                self._band_list.setItemWidget(_it, _lbl)
+
+            _add_review_row(_fbx_rev.snapshot_review_header(_sid, _dat), _italic=True)
+            _rows = _fbx_rev.snapshot_review_rows(_snap)
+            if not _rows:
+                # Newest round predates the snapshot feature (or its Task-3 attach failed): be explicit
+                # that this round's geometry was not recorded instead of borrowing an older round's.
+                _rid = str(_sid) if _sid is not None else "?"
+                _add_review_row(f"Round {_rid} band geometry not recorded.")
+            else:
+                for _txt in _rows:
+                    _add_review_row(_txt)
+        elif bp is not None:
             from raman.imaging import focal_bands as _fbx_bl
             # Completion is derived from the MEASURED cells against the current plan — NOT from a stored
             # band index, which a z0 shift (exclusion / gate edit over a multi-day collection) silently
@@ -1739,23 +1780,6 @@ class AcquisitionMixin(_Base):
                 _row_h = max(_row_h, _row.sizeHint().height())
                 if _is_sel:
                     _sel_row = _i
-        if bp is None:
-            # No live band plan (a completed well reopened without starting a new round). Render the
-            # newest committed round's stored band-plan snapshot read-only — that snapshot is the round's
-            # true geometry, whereas any recomputed plan would reflect the CURRENT surface, not the round's.
-            from raman.imaging import focal_bands as _fbx_rev
-            _sessions = self._state.get("acquisition_sessions") or []
-            _snap = None
-            for _s in reversed(_sessions):
-                _fp = (_s.get("focal_band_plan") if isinstance(_s, dict)
-                       else getattr(_s, "focal_band_plan", None))
-                if _fp:
-                    _snap = _fp; break
-            for _txt in _fbx_rev.snapshot_review_rows(_snap):
-                from qtpy.QtWidgets import QLabel as _QL, QListWidgetItem as _QI
-                _it = _QI(); self._band_list.addItem(_it)
-                _lbl = _QL(_txt); _lbl.setStyleSheet("color: #555;")
-                self._band_list.setItemWidget(_it, _lbl)
         self._band_list.blockSignals(False)
         if _sel_row >= 0:
             self._band_list.setCurrentRow(_sel_row)    # indicate the selected band
