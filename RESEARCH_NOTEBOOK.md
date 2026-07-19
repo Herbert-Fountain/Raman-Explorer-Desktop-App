@@ -13,6 +13,55 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Focal-band completion: derive from measured cells + persist per-cell collection Z
+
+**Motivation.** On reopening a multi-day-collected session the operator saw focal bands whose "complete"
+status disagreed with the cells that were actually collected — measured (steel-blue) cells sat in bands the
+list marked "remaining." Systematic investigation (reconciling the real session through the app's own load)
+found that **38% of the 2051 measured cells fell into bands not marked collected**, and that this was
+present from the very first collection. The initial "surface drifted" hypothesis was disproved: the focus
+surface (40 landmarks + Z) and the recomputed `z0` (2.6451779387…) are byte-identical across all ten
+incremental saves of the well, so the band plan reproduces exactly.
+
+**Root cause.** Band completion was keyed to a bare **band index**, and a band index only means
+`floor((predicted_Z − z0) / (2·tolerance))`. `z0` is the *minimum predicted-Z over the gated cell set*, so
+it shifts whenever the gated set changes — a cell excluded, an FL gate/threshold edited — which happened
+across this collection. `_load_band_result` records `measured_ids` = every cell in the loaded result file
+but `bands_collected` = only the *mode* band, so once `z0` shifts the persisted index stops naming the band
+its cells were collected under. The guard meant to catch this (`_band_plan_sig`) is reset to `None` on load
+(so its clear is skipped) and only hashes `(z0, width, n_bins)`, missing a mid-session renumber — its audit
+trail is empty. **No spectral data is affected**: each band's cells were exported and measured at that
+band's set-Z *as defined at export time*, and a band's cells are within ±tolerance of their own set-Z by
+construction, so every cell was measured in focus; only the per-band bookkeeping was wrong.
+
+**What changed (two parts).**
+- *Fix #1 — display derived from cells.* New pure `focal_bands.band_collection_status(band_cells,
+  measured_ids) → {band_idx: (n_measured, n_total)}`. `_refresh_band_list` now shows **✓ complete** (all
+  cells measured), **◐ N/M cells measured** (partial), or **remaining** (none) from this — never from a
+  stored index. `_ensure_band_fill` derives its "has data" set the same way, so the exported-but-awaiting
+  amber marker reflects reality. Self-consistent with whatever the current plan is; immune to `z0` shifts.
+- *Fix #2 — per-cell collection-Z provenance.* `_export_one_band` now records `cell_collect_z[cell_id] =
+  band.set_z_um` for every exported cell (new savable key `cell_collect_z`, persisted in the display block,
+  JSON-native `{str(id): float(z)}`). The focus-Z each cell was collected at is now stored as data, never
+  re-derived from a transient index. Absent on legacy sessions (read as `{}` — backward compatible).
+
+**Methodological decisions.** Completion is now a property of the CELLS (reliably recorded), not of a band
+index; a partially-measured band is honestly reported as partial rather than being forced to complete/
+remaining. `cell_collect_z` is the durable record any Z-resolved analysis should use going forward — the
+same lesson the per-point-XY provenance work applied. No change to any spectrum or coordinate.
+
+**Verification.** Reproduced the failure by loading the real session (`Save_Session_21`) through the app and
+reconciling: bands 3/8/10/14 held 784 measured cells while shown "remaining"; bands 11/12 were 100%
+aligned. Pure unit tests for `band_collection_status` (incl. a z0-renumber regression that the old
+index-based check would get wrong). `cell_collect_z` tested against a real `AppState` (savable, unrouted,
+dirty-on-write) + a JSON manifest round-trip. Re-ran the real session end-to-end after the fix: the band
+list now reads band 3 = "◐ 140/396", band 4 = "◐ 183/345", bands 11/12 = "✓ complete", and the
+never-collected bands = "remaining" — no measured cells stranded. Full fast suite green (the two
+`_ensure_band_fill` tests were updated to the new measured-cell contract). Panel boots headless; the legacy
+session (no `cell_collect_z`) loads without error.
+
+---
+
 ## 2026-07-18 — Focal-band overlay: collection-independent color + smoothed boundary
 
 **Motivation.** Two operator-reported issues with the focal Z-band overlay in Targeting Setup (the

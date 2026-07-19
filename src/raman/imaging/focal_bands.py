@@ -158,6 +158,27 @@ def bin_blanks_to_bands(band_idx, in_hull, band_cells):
     return band_blanks, n_extrap
 
 
+def band_collection_status(band_cells, measured_ids):
+    """``{band_idx: (n_measured, n_total)}`` — how many of each band's CURRENT cells have been measured.
+
+    Band completion is a property of the CELLS (which are reliably recorded in ``measured_ids``), NOT of a
+    stored band index. A band index only means ``floor((z - z0) / width)``, and ``z0`` is the minimum
+    predicted-Z over the gated cell set, so it silently shifts whenever a cell is excluded, an FL gate is
+    edited, or landmarks change over a multi-day collection — after which a persisted "band 4 collected"
+    index no longer names the physical band those cells were collected under. Deriving completion here from
+    the measured cell ids against the CURRENT plan is immune to that: ``n_measured == n_total`` is complete,
+    ``0 < n_measured < n_total`` is partial, ``0`` is not started. ``band_cells`` is ``{band_idx:
+    [cell_id, ...]}`` (from the current plan); ``measured_ids`` is the set of measured source labels.
+    """
+    measured = {int(c) for c in (measured_ids or ())}
+    out = {}
+    for bi, cids in (band_cells or {}).items():
+        cids = [int(c) for c in cids]
+        n_meas = sum(1 for c in cids if c in measured)
+        out[int(bi)] = (n_meas, len(cids))
+    return out
+
+
 def identify_collected_band(cell_ids, cell_band):
     """Which band a loaded result file belongs to. `cell_ids` = source_label ints
     found in the file; `cell_band` = {cell_id: band_idx} from the current plan.

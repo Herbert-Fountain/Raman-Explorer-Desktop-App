@@ -283,7 +283,11 @@ class AcquisitionMixin(_Base):
         inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
         in_band = _np_bo.isin(idx, _np_bo.array(
             sorted(bp["band_cells"].keys()) or [-1]))
-        collected = self._state.get("bands_collected") or set()
+        # "Collected" (has data) is derived from the MEASURED cells, not a stale bands_collected index,
+        # so the amber exported-but-awaiting marker reflects reality after a z0 shift.
+        from raman.imaging import focal_bands as _fbx_bf
+        _status = _fbx_bf.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
+        collected = {bi for bi, (nm, _tot) in _status.items() if nm > 0}
         exported = self._state.get("bands_exported") or set()
         is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
         is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
@@ -1529,6 +1533,15 @@ class AcquisitionMixin(_Base):
         # band, so per-band point counts never conflict.
         npts = int(self._pts_per_cell_spin.value())
         self._state.setdefault("band_npts", {})[int(band_idx)] = npts
+        # The focus Z this band is acquired at (the band-centre set-Z). Recorded PER CELL below so the
+        # collection Z of each cell is stored as data, not re-derived from a band index that a later z0
+        # shift renumbers. This is the faithful provenance the completion display would otherwise lose.
+        _set_z = None
+        try:
+            _set_z = float(next(b.set_z_um for b in bp["plan"].bands
+                                if int(b.index) == int(band_idx)))
+        except StopIteration:
+            _set_z = None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         rows = []      # (name, x_px, y_px, source_label)
         for cid in cids:
@@ -1540,6 +1553,8 @@ class AcquisitionMixin(_Base):
             # excluded via plan_gated_targets). Mirrors targeting_export.py's clip.
             if c is None or c.get("excluded"):
                 continue
+            if _set_z is not None:      # remember the focus Z this cell is collected at
+                self._state.setdefault("cell_collect_z", {})[int(cid)] = _set_z
             grp = cell_group.get(cid)
             prefix = (grp + "_") if grp else ""
             for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
@@ -1650,19 +1665,25 @@ class AcquisitionMixin(_Base):
         _sel_row = -1
         _row_h = 0
         if bp is not None:
-            done = self._state.get("bands_collected") or set()
+            from raman.imaging import focal_bands as _fbx_bl
+            # Completion is derived from the MEASURED cells against the current plan — NOT from a stored
+            # band index, which a z0 shift (exclusion / gate edit over a multi-day collection) silently
+            # invalidates, leaving measured cells stranded in bands the list called "remaining".
+            _status = _fbx_bl.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
             exp = self._state.get("bands_exported") or set()
             ts = self._state.get("band_timestamps") or {}
             bnpts = self._state.get("band_npts") or {}
             for _i, _b in enumerate(bp["plan"].bands):
-                _nc = len(bp["band_cells"].get(_b.index, []))
-                _bn = bnpts.get(int(_b.index))     # points/cell this band used
+                _nm, _nc = _status.get(int(_b.index), (0, len(bp["band_cells"].get(_b.index, []))))
+                _bn = bnpts.get(int(_b.index))     # points/cell this band used (best-effort, index-keyed)
                 _bn_s = f"  · {_bn} pts/cell" if _bn else ""
-                if _b.index in done:
+                if _nc and _nm >= _nc:
                     _when = ts.get(int(_b.index))
-                    _mk = ("✓ complete" + _bn_s
-                           + (f"  {_when}" if _when else ""))
+                    _mk = ("✓ complete" + _bn_s + (f"  {_when}" if _when else ""))
                     _col = "#0a8a0a"
+                elif _nm > 0:
+                    _mk = f"◐ {_nm}/{_nc} cells measured" + _bn_s
+                    _col = "#0a7a5a"
                 elif _b.index in exp:
                     _mk = "exported" + _bn_s; _col = "#b8860b"
                 else:

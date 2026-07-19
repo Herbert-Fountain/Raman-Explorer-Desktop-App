@@ -218,6 +218,11 @@ class SessionMixin(_Base):
             "band_audit": list(self._state.get("band_audit") or []),
             "measured_ids": sorted(
                 int(i) for i in (self._state.get("measured_ids") or set())),
+            # Per-cell collection focus-Z: the band-centre set-Z each cell was exported/collected at,
+            # so which focus-Z a cell was measured at is stored as data (never re-derived from a band
+            # index that a later z0 shift renumbers). JSON-native {str(cell_id): float(z_um)}.
+            "cell_collect_z": {str(k): float(v) for k, v in
+                               (self._state.get("cell_collect_z") or {}).items()},
         }
 
         manifest = {
@@ -579,6 +584,8 @@ class SessionMixin(_Base):
             if _mids:
                 self._state["measured_ids"] = (
                     set(self._state.get("measured_ids") or set()) | _mids)
+            self._state["cell_collect_z"] = {
+                int(k): float(v) for k, v in (_disp.get("cell_collect_z") or {}).items()}
             if _disp.get("focal_bands_computed"):
                 # None → the layout-change clear inside _compute_band_plan is
                 # skipped, so it can't wipe the lifecycle state restored above.
