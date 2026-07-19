@@ -79,7 +79,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                         ("Random", "random")):
         strat_combo.addItem(_name, _key)
     strat_combo.wheelEvent = lambda e: e.ignore()
-    run_btn = QPushButton("Compute reconstruction")
+    run_btn = QPushButton("Compute Reconstruction")
     crow.addWidget(QLabel("Point ordering:"))
     crow.addWidget(strat_combo)
     crow.addWidget(run_btn)
@@ -115,7 +115,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     extra_lbl.setStyleSheet("color:#444; padding:2px;")
     lay.addWidget(extra_lbl)
 
-    caveat_box = QGroupBox("What this measures — and what not to over-read")
+    caveat_box = QGroupBox("What This Measures")
     caveat_box.setCheckable(True)
     caveat_box.setChecked(False)
     _cbl = QVBoxLayout(caveat_box)
