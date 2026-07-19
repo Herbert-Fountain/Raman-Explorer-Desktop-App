@@ -124,6 +124,18 @@ def test_per_row_visibility_drops_only_its_overlay(_app):
     assert not p._table.isRowHidden(p._table_row_for_index(idx))
 
 
+def test_show_all_restores_every_row_overlay(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    before = len(_regions(p))
+    for i in (0, 1, 2):
+        p._row_show_checks[i].setChecked(False)
+    assert len(_regions(p)) < before
+    p._show_all_btn.click()
+    assert len(_regions(p)) == before
+    assert all(cb.isChecked() for cb in p._row_show_checks)
+
+
 def test_row_selection_emphasizes_band(_app):
     ctx, bridge = _fixture()
     p = _panel(ctx, bridge)
@@ -174,6 +186,22 @@ def test_window_styling_is_restored_when_returning_in_window(_app):
     vis = p._table_row_for_index(idx)
     assert p._table.item(vis, _C_CENTER).foreground().color().getRgb()[:3] == \
         p._assignments[idx].color
+
+
+def test_window_styling_is_complete_even_when_the_table_is_sorted_by_mode(_app):
+    """Regression: _apply_window_styling rewrites the Vibrational-mode text. With sorting LIVE that
+    write is a sort-key write, so QTableWidget re-sorted mid-loop and moved rows out from under the
+    index cursor — 37 of 40 rows got tagged and 3 were silently skipped, defeating the decision-5
+    coverage guarantee. Sorting is now disabled for the duration of the styling pass."""
+    ctx, _ = _fixture()
+    bridge = SimpleNamespace(state={})                    # Raw arm unavailable -> everything outside
+    p = _panel(ctx, bridge)
+    p._table.sortItems(_C_MODE, pg.QtCore.Qt.AscendingOrder)   # sort by the very column we mutate
+    p._arm_combo.setCurrentIndex(1)                       # Raw -> no spectrum -> ALL out-of-window
+    assert _n_tagged_outside(p) == len(p._assignments)    # every row tagged, none skipped
+    p._arm_combo.setCurrentIndex(0)                       # and the restore is complete too
+    in_window = len(_ba.assignments_in_window(p._assignments, np.linspace(600.0, 1750.0, 400))[0])
+    assert _n_tagged_outside(p) == len(p._assignments) - in_window
 
 
 def test_numeric_columns_sort_numerically_without_losing_their_text(_app):

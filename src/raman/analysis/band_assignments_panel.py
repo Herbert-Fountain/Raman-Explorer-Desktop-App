@@ -115,9 +115,18 @@ class _BandAssignmentsPanel:
         self._labels_chk.setChecked(False)   # off by default — 40 labels overlap into a smear
         self._labels_chk.setToolTip("Label every visible in-window band. Best after filtering to a "
                                     "class or two; the selected/hovered band is always labelled.")
+        # Escape hatch after toggling individual rows' "Show" boxes among 40 bands. Lives on this row
+        # (not the filter row) so the class checkboxes keep their full labels.
+        from qtpy.QtWidgets import QPushButton
+        self._show_all_btn = QPushButton("Show All Bands")
+        self._show_all_btn.setToolTip("Re-tick every row's “Show” box (the per-row overlay toggle). "
+                                      "The Class/Confidence filters below are separate — they hide "
+                                      "rows from the table entirely.")
+        self._show_all_btn.clicked.connect(self._on_show_all)
         crow.addWidget(QLabel("Spectrum:"))
         crow.addWidget(self._arm_combo)
         crow.addWidget(self._labels_chk)
+        crow.addWidget(self._show_all_btn)
         crow.addStretch(1)
         lay.addWidget(controls)
 
@@ -161,7 +170,7 @@ class _BandAssignmentsPanel:
         self._highlight.setVisible(False)
         self._plot.addItem(self._highlight)
         self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
-        lay.addWidget(self._plot, 1)
+        lay.addWidget(self._plot, 3)      # the spectrum is the artifact — give it the vertical space
 
         # Selected/hovered band details — a text readout below the plot (always legible, no clipping,
         # and text not just colour, so it reads for colour-blind users) paired with the on-plot
@@ -180,6 +189,11 @@ class _BandAssignmentsPanel:
         # ---- the linked table --------------------------------------------------------------
         self._table = QTableWidget(0, len(_COLS))
         self._table.setHorizontalHeaderLabels(_COLS)
+        _show_hdr = self._table.horizontalHeaderItem(_C_SHOW)
+        if _show_hdr is not None:        # say what the column does, and how it differs from the filters
+            _show_hdr.setToolTip("Draw this band's shaded region on the plot. Independent of the "
+                                 "Class/Confidence filters, which hide rows from the table entirely. "
+                                 "Use “Show all bands” to re-tick them all.")
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QTableWidget.SelectRows)
         self._table.setSelectionMode(QTableWidget.SingleSelection)
@@ -205,6 +219,23 @@ class _BandAssignmentsPanel:
         if self._asset and self._asset.provenance_caveats:
             self._sources_lbl.setToolTip("\n\n".join("• " + c for c in self._asset.provenance_caveats))
         lay.addWidget(self._sources_lbl)
+
+        # Collapsible caveats box — same idiom as Field Reconstruction's "What This Measures", so the
+        # scientific caveats are discoverable in the UI rather than hover-only.
+        if self._asset and self._asset.provenance_caveats:
+            cav_box = QGroupBox("What This Shows — Caveats")
+            cav_box.setCheckable(True)
+            cav_box.setChecked(False)
+            _cbl = QVBoxLayout(cav_box)
+            _cav = QLabel("<ul style='margin-left:-20px;'>"
+                          + "".join(f"<li>{c}</li>" for c in self._asset.provenance_caveats)
+                          + "</ul>")
+            _cav.setWordWrap(True)
+            _cav.setStyleSheet("color:#333; font-size:12px;")
+            _cav.setVisible(False)
+            _cbl.addWidget(_cav)
+            cav_box.toggled.connect(_cav.setVisible)
+            lay.addWidget(cav_box)
 
         self._arm_combo.currentIndexChanged.connect(self._on_structure_changed)
         self._labels_chk.stateChanged.connect(self._on_structure_changed)
@@ -285,11 +316,12 @@ class _BandAssignmentsPanel:
             for col, txt in cells.items():
                 # Numeric columns sort on a key while keeping their formatted text (see _SortableItem);
                 # Range sorts by its low bound.
-                it = QTableWidgetItem(txt)
                 if col == _C_CENTER:
-                    it.setData(Qt.ItemDataRole.EditRole, float(r.center_cm1))
+                    it = _SortableItem(txt, r.center_cm1)
                 elif col == _C_RANGE:
-                    it.setData(Qt.ItemDataRole.EditRole, float(rng[0]))
+                    it = _SortableItem(txt, rng[0])
+                else:
+                    it = QTableWidgetItem(txt)
                 # stash the assignment index so selection maps back to the band regardless of sort
                 it.setData(Qt.ItemDataRole.UserRole, i)
                 # colour the center-cell text by biomolecule class (legend-free class cue)
@@ -308,6 +340,12 @@ class _BandAssignmentsPanel:
         from qtpy.QtGui import QColor, QBrush
         grey = QColor(150, 150, 150)
         out = set(out_of_window_indices)
+        # Sorting MUST be off while we rewrite the Mode text: with sorting live, setText writes the
+        # active sort key, so QTableWidget re-sorts mid-loop and moves rows out from under this
+        # index-based cursor — silently skipping some (37/40 tagged when sorted by Mode). Same guard
+        # _populate_table uses. Re-enabling re-applies the user's sort once, at the end.
+        was_sorting = self._table.isSortingEnabled()
+        self._table.setSortingEnabled(False)
         for vis_row in range(self._table.rowCount()):
             it = self._table.item(vis_row, _C_CENTER)
             if it is None:
@@ -325,6 +363,7 @@ class _BandAssignmentsPanel:
             mode_cell = self._table.item(vis_row, _C_MODE)
             if mode_cell is not None:            # always set from the base text (idempotent both ways)
                 mode_cell.setText(r.mode + "  · outside measured range" if greyed else r.mode)
+        self._table.setSortingEnabled(was_sorting)
 
     # ---- rendering -----------------------------------------------------------------------------
 
@@ -333,6 +372,18 @@ class _BandAssignmentsPanel:
 
     def _on_filter_changed(self, *_a):
         self._render_structure()
+
+    def _on_show_all(self, *_a):
+        """Re-tick every per-row "Show" box, then re-render once (not once per box)."""
+        changed = False
+        for cb in self._row_show_checks:
+            if not cb.isChecked():
+                cb.blockSignals(True)
+                cb.setChecked(True)
+                cb.blockSignals(False)
+                changed = True
+        if changed:
+            self._render_structure()
 
     def _render_structure(self):
         """Rebuild the plot: spectrum + shaded regions/lines/labels for the visible, in-window,
@@ -351,16 +402,17 @@ class _BandAssignmentsPanel:
         inside_ids = {id(r) for r in inside}
         out_idx = [i for i, r in enumerate(assignments) if id(r) not in inside_ids]
 
-        # table: hide filtered-out rows, grey out-of-window rows
+        # Table: style FIRST (it rewrites the Mode text, which can legitimately re-order a Mode-sorted
+        # table), THEN hide — setRowHidden is keyed to the VISUAL row, so it must be applied only once
+        # the final ordering has settled, or the hidden flags land on the wrong rows.
         show_labels = self._labels_chk.isChecked()
+        self._apply_window_styling(out_idx)
         for i, r in enumerate(assignments):
             vis_row = self._table_row_for_index(i)
             if vis_row is not None:
                 self._table.setRowHidden(vis_row, not self._filtered_in(r))
-        self._apply_window_styling(out_idx)
 
         if wn is None or mean is None:
-            self._status.setText(arm_label or "")
             n_shown = sum(1 for r in assignments if self._filtered_in(r))
             self._status.setText((arm_label or "") +
                                  f"  ·  {n_shown}/{len(assignments)} assignments shown in the table "
@@ -377,12 +429,11 @@ class _BandAssignmentsPanel:
         y_bot = float(np.nanmin(mean - std)) if mean.size else 0.0
         y_span = (y_top - y_bot) or 1.0
 
-        # The visible, in-window, filtered bands as (index, row) pairs — computed up front (via the
-        # in-window id-set, so it is index-correct even if two rows were ever field-equal) so the label
-        # overlay can be suppressed when it would be a smear (a first-view clutter trade-off).
-        inside_id_set = {id(r) for r in inside}
+        # The visible, in-window, filtered bands as (index, row) pairs — computed up front (reusing the
+        # in-window id-set above, so it is index-correct even if two rows were ever field-equal) so the
+        # label overlay can be suppressed when it would be a smear (a first-view clutter trade-off).
         visible = [(i, r) for i, r in enumerate(assignments)
-                   if id(r) in inside_id_set and self._filtered_in(r) and self._row_visible(i)]
+                   if id(r) in inside_ids and self._filtered_in(r) and self._row_visible(i)]
         draw_labels = show_labels and len(visible) <= _LABEL_MAX
 
         lane = 0
@@ -420,9 +471,7 @@ class _BandAssignmentsPanel:
                f"dropped).")
         if show_labels and not draw_labels:
             msg += f"  Labels hidden ({len(visible)} > {_LABEL_MAX} bands) — filter to fewer to show them."
-        elif not show_labels:
-            msg += "  Hover or select a band for its label."
-        self._status.setText(msg)
+        self._status.setText(msg)      # (the readout above already prompts to hover/select a band)
         if self._selected_center is not None:
             self._emphasize(self._selected_center)
 

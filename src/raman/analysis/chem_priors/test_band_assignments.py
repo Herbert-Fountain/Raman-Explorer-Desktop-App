@@ -149,19 +149,22 @@ def test_range_sigma_is_quarter_width():
     assert ba.range_sigma(1650.0, 1680.0) == pytest.approx((1680.0 - 1650.0) / 4.0)
 
 
-def test_membership_kernel_peaks_at_center_and_scales_with_kappa():
-    wn = np.linspace(1600.0, 1720.0, 601)
-    core = ba.BandAssignment(1665.0, 1650.0, 1680.0, "protein", "amide I", "Talari 2015", "core", 3)
+def test_membership_kernel_peaks_at_the_curated_center_not_the_midpoint():
+    """The kernel must peak at the row's CITED center_cm1, not at (lo+hi)/2. Probed with a genuinely
+    asymmetric row (real amide I: centre 1655 inside 1650-1680, midpoint 1665) so the two candidates
+    are distinct — a kernel centred on the midpoint fails this."""
+    wn = np.linspace(1600.0, 1720.0, 1201)
+    core = ba.BandAssignment(1655.0, 1650.0, 1680.0, "protein", "amide I", "Talari 2015", "core", 3)
     g = ba.membership_kernel(wn, core)
-    c = (1650.0 + 1680.0) / 2.0
-    assert wn[int(np.argmax(g))] == pytest.approx(c, abs=0.2)   # peak at (lo+hi)/2
-    assert g.max() == pytest.approx(1.0, abs=1e-6)              # kappa=1 for core at its centre
-    # ~+-2 sigma ~ the reported range holds ~95% of the mass
+    assert wn[int(np.argmax(g))] == pytest.approx(1655.0, abs=0.2)     # curated centre
+    assert wn[int(np.argmax(g))] != pytest.approx(1665.0, abs=0.2)     # NOT the midpoint
+    assert g.max() == pytest.approx(1.0, abs=1e-6)                     # kappa=1 for core at its centre
+    # width still comes from the range: ~95% of the mass within +-2 sigma of the centre
     sigma = (1680.0 - 1650.0) / 4.0
-    within = g[(wn >= c - 2 * sigma) & (wn <= c + 2 * sigma)].sum()
+    within = g[(wn >= 1655.0 - 2 * sigma) & (wn <= 1655.0 + 2 * sigma)].sum()
     assert within / g.sum() > 0.9
     # extended tier of the same geometry is uniformly fainter
-    ext = ba.BandAssignment(1665.0, 1650.0, 1680.0, "protein", "amide I", "Talari 2015", "extended", 1)
+    ext = ba.BandAssignment(1655.0, 1650.0, 1680.0, "protein", "amide I", "Talari 2015", "extended", 1)
     assert ba.membership_kernel(wn, ext).max() < g.max()
 
 

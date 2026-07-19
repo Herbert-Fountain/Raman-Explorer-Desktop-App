@@ -13,6 +13,113 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Band Assignments viewer tab (Results): a cited literature chemical prior, display only
+
+**Motivation.** Before building the ML chemical-prior layer (ML-spec §6.5), we want to QC literature
+band assignments against our own real 532 nm single-cell spectra. This tab is the low-risk *viewer*
+precursor: it draws the session mean spectrum with cited vibrational-mode / biomolecule assignments
+overlaid, so the assignment table can be inspected against actual data before anything depends on it.
+Its data asset is schema-identical to §6.5.2's `analysis/chem_priors/band_assignments`, so curating it
+here simultaneously curates the prior the ML work will reuse. Scope is deliberately Route-A *display
+only* — no prediction, no spectral decomposition, no new dependencies.
+
+**What was implemented.**
+- **`raman/analysis/chem_priors/band_assignments.json`** — a curated, **cited** asset of 40 well-
+  established bands (20 protein / 10 lipid / 7 nucleic-acid / 3 carbohydrate; 11 multi-contributor
+  overlap rows) in the §6.5.2 schema (`center_cm1, lo_cm1, hi_cm1, biomolecule, mode, source,
+  source_confidence, n_sources`) plus a schema version and a SHA-256 content fingerprint. Every row
+  traces to Movasaghi 2007, Talari 2015, De Gelder 2007, or Czamara 2015 (DOIs recorded in the asset).
+- **`raman/analysis/chem_priors/band_assignments.py`** (pure numpy/json, no Qt): strict schema
+  validation (rejects missing/unknown fields, non-monotonic ranges, bad tiers, bool/zero `n_sources`,
+  off-registry sources), content-fingerprint verification, the §6.5.4 Gaussian membership kernel
+  (`c=(lo+hi)/2`, `σ=(hi−lo)/4`, × confidence κ), the measured-window partition, and an Okabe-Ito
+  colour-blind-safe per-class palette.
+- **`raman/analysis/band_assignments_panel.py`** — `_BandAssignmentsPanel` class-wrap + a thin
+  `build_band_assignments_widget(...)` factory returning `.root` (mirrors `_AskPanel` /
+  `field_reconstruction_panel`). Plots the mean ± std spectrum (Preprocessed L2 default, or the truly-
+  raw co-primary arm via `coprimary.raw_coprimary_matrix`) and overlays each in-window band as a shaded
+  `[lo, hi]` region (colour = biomolecule class, opacity ∝ source confidence) with a linked, sortable,
+  filterable table, a selected/hovered-band readout, and a provenance footer.
+- **Wiring:** `AnalysisPanel` gained an optional `build_band_assignments`; the tab sits immediately
+  right of Group Stats. As a prerequisite, the analysis-panel wiring (five builder closures + the
+  `AnalysisPanel` construction) was lifted out of `napari_explorer.main()` into a module-level
+  `_make_analysis_panel_controller(...)` — behaviour-preserving, `main()` 821 → 793, back under the CI
+  827-line ceiling without ratcheting the gate.
+
+**Methodological decisions (these affect the scientific display).**
+- **Nothing fabricated.** Every assignment value comes from a cited source; where a source did not
+  clearly list a value the row was *omitted* rather than invented. Only textbook-solid ("core") and
+  well-reported ("extended") bands are included.
+- **Positions transfer, intensities do not (§6.5.5 L1).** Stated in the intro and the footer: band
+  *positions* (cm⁻¹) are excitation-independent and transfer to 532 nm, but relative *intensities* do
+  not — peak heights here must not be read as 532 nm amplitudes.
+- **Assignment range ≠ intrinsic lineshape (§6.5.4).** The shaded `[lo, hi]` width is the cross-study
+  reporting spread of the band *centre* (epistemic), not the physical peak width; the Gaussian kernel
+  `σ=(hi−lo)/4` encodes that range, not a lineshape. Stated in the UI and in the asset's caveats.
+- **Overlap is preserved, never collapsed.** A region may list several biomolecules (one row) and
+  several rows may cover one span; both forms appear in the asset and neither is merged to one label.
+  On the plot a region is coloured by its *primary* class (a region can carry only one fill) — the
+  table and the selected-band readout list every contributor, and the footer says so explicitly.
+- **Windowing honesty (decision 5).** Only assignments whose centre lies inside the measured/cropped
+  wavenumber range are overlaid; out-of-window ones are listed greyed and tagged "outside measured
+  range" — nothing is silently dropped. On this session's 374–3097 cm⁻¹ window all 40 are in-window.
+- **`n_sources` caveat.** Movasaghi 2007 and Talari 2015 share senior authorship (Rehman group), so
+  corroboration resting only on those two is weaker than two independent groups; `source_confidence`
+  reflects textbook-solidity, not merely the count. The footer states that each row's `Source` is its
+  *primary* citation while `n` counts corroborating reviews (so a consulted review such as De Gelder
+  2007 can appear in the registry without being any row's primary source), and the full caveat list is
+  exposed on hover.
+- **Colour-blind safety.** Biomolecule classes use the Okabe-Ito qualitative palette, and class is
+  always *also* available as text (table column + selected-band readout), never colour alone.
+
+**Verification.**
+- Qt-free unit tests (28) over the loader/geometry: schema validation and every rejection path, the
+  in/out-of-window partition with multi-membership preserved, confidence→opacity and
+  range→region/kernel mappings (the kernel peaks at the *curated* centre, probed with an asymmetric
+  row so the midpoint is a distinct value), fingerprint stability + tamper detection, and an
+  integration check that the shipped asset loads, validates, and traces every row to a cited source.
+- Headless panel tests (12, offscreen): the tab lists every assignment, overlays in-window bands, greys
+  and tags out-of-window ones *and restores them* (including with the table sorted by the very column
+  the styling pass rewrites), filters by class/confidence, drops a single overlay via the per-row
+  visibility box and restores all via "Show All Bands", links row→plot, switches to the raw arm, sorts
+  numerically without losing cell text, and degrades gracefully with no data.
+- **Headless GUI boot:** `gui_capture --scenario band_assignments` builds and renders the tab on
+  `Save_Session_21_Date_7_7_26.zip` — real mean spectrum over 374–3097 cm⁻¹, 40 class-coloured overlays,
+  the cited table, and the provenance footer — confirming this construction change cannot hide a
+  panel-build crash behind a green suite.
+- Full fast suite green (1761 passed / 42 skipped) including `test_codebase_metrics`,
+  `test_no_dangling_globals`, `test_self_attrs_exist`, `test_ui_titlecase`.
+- **Adversarial review, two rounds** with three personas (senior software engineer, research
+  ML/data-scientist, UI/UX designer) on the actual diff and the offscreen render, every finding
+  adversarially refuted before action. Three real defects were confirmed and fixed, each with a
+  regression guard **mutation-proved** to fail on the original bug:
+  1. *Out-of-window styling was monotonic.* A render with no spectrum (an unavailable Raw arm) left the
+     whole coverage table permanently greyed and tagged "outside measured range" while the plot
+     overlaid every band — the decision-5 honesty readout silently lied. The pass is now symmetric.
+  2. *Nucleic-acid bands mislabelled protein.* A bare "backbone" keyword in the protein class list also
+     matched the nucleic-acid phosphodiester "DNA/RNA backbone", so bands 785 and 1094 cm⁻¹ carried a
+     spurious protein class and surfaced under a protein-only filter.
+  3. *Styling mutated a live sort key.* The styling pass rewrites the Vibrational-mode text; with
+     sorting enabled that is a sort-key write, so Qt re-sorted mid-loop and skipped rows — only 37 of
+     40 were tagged when the table was sorted by Mode. Sorting is now suspended for the pass, and the
+     visual-row-keyed hiding runs only after the ordering settles.
+  Reviewing the render also caught a self-inflicted regression: a numeric sort key stashed in Qt's
+  `EditRole` clobbered the Range column's displayed text (`470–490` → `470`), because
+  `QTableWidgetItem` aliases `DisplayRole` and `EditRole`; sorting now uses a `__lt__` subclass. Two
+  further changes came from looking at the real render rather than from tests: the 40 band labels
+  collapsed into an illegible smear, so they are off by default and capped with the selected/hovered
+  band shown in a dedicated text readout; and the plot was given more vertical weight than the table.
+  On rigour grounds we also adopted several findings the refutation stage had dismissed as
+  non-blocking: the membership kernel now peaks at the *curated* `center_cm1` rather than `(lo+hi)/2`
+  (they differ for asymmetric ranges such as amide I 1655 in 1650–1680, and the midpoint version
+  disagreed with the centre line the plot draws), the provenance caveats moved from a hover-only
+  tooltip into a collapsible "What This Shows — Caveats" box matching the sibling tabs, and the footer
+  now distinguishes each row's *primary* citation from the corroboration count.
+- **Known follow-up:** the `RAMAN_GUI_GOLDEN` Results image/tree goldens intentionally drift (a new tab)
+  and need one re-bless on the golden box. No scientific data path is affected.
+
+---
+
 ## 2026-07-19 — Optimal Sensor Placement, Phase 2: the accuracy-vs-N field-reconstruction analysis
 
 **Motivation.** Phase 1 lays a dense mask-clipped grid of Raman points over each selected cell and —

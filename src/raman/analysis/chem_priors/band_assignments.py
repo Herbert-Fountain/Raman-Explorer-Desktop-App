@@ -166,11 +166,19 @@ def confidence_kappa(tier, *, default=0.25) -> float:
 
 
 def membership_kernel(wn, row) -> np.ndarray:
-    """Gaussian soft-membership g(w) = kappa * exp(-(w - c)^2 / 2 sigma^2) with centre c = (lo+hi)/2
-    and sigma = (hi-lo)/4 (§6.5.4). A degenerate range (sigma<=0) gives a delta at the nearest sample.
-    Pure, differentiable, centre-peaked — the Route-A feature the ML plan reuses."""
+    """Gaussian soft-membership g(w) = kappa * exp(-(w - c)^2 / 2 sigma^2) with sigma = (hi-lo)/4
+    (§6.5.4) and centre c = the row's curated ``center_cm1``.
+
+    Deliberate refinement of §6.5.4's literal ``c=(lo+hi)/2``: that formula assumes the reported centre
+    IS the midpoint, which holds only for symmetric ranges. This schema carries an explicit, cited
+    ``center_cm1`` (e.g. amide I is reported at 1655 within 1650-1680), so the curated peak wins — it
+    is the literature position, and it keeps the kernel consistent with the centre line the viewer
+    draws and the Center the table lists. The width still comes from the range, per §6.5.4.
+
+    A degenerate range (sigma<=0) gives a delta at the nearest sample. Pure, differentiable,
+    centre-peaked — the Route-A feature the ML plan reuses."""
     w = np.asarray(wn, dtype=float)
-    c = (float(row.lo_cm1) + float(row.hi_cm1)) / 2.0
+    c = float(row.center_cm1)
     sigma = range_sigma(row.lo_cm1, row.hi_cm1)
     kappa = confidence_kappa(row.source_confidence)
     if sigma <= 0:
