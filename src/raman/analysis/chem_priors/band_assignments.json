@@ -1,0 +1,440 @@
+{
+  "schema_version": 1,
+  "fingerprint": "c668d9c9c5fc83455b476cd3f6f81d26508949dc962e452b7492029f57a7f63d",
+  "description": "Curated literature Raman band-assignment table for single-cell biological Raman (532 nm). Route-A soft-membership prior per ML-spec \u00a76.5; here it drives the Results 'Band Assignments' viewer. Every row traces to one of the cited peer-reviewed assignment reviews. Only well-established, non-controversial bands are included; where a source did not clearly list a value, the row was omitted rather than invented.",
+  "provenance_caveats": [
+    "L1 (band positions vs intensities): Raman SHIFT (cm-1) is excitation-independent, so these literature positions transfer to 532 nm. Relative INTENSITIES do NOT transfer (nu^4 + resonance); do not read peak heights here as 532 nm amplitudes.",
+    "Assignment RANGE vs intrinsic LINESHAPE (\u00a76.5.4): lo_cm1..hi_cm1 is the cross-study / conformational reporting spread of the CENTER (epistemic), NOT the physical peak width. The true (Voigt) FWHM is usually narrower. The Gaussian membership kernel (sigma=(hi-lo)/4) encodes the range, not the lineshape.",
+    "Overlap is real and preserved: a wavenumber region may report several biomolecules. Overlaps appear either as one row whose 'biomolecule' names multiple contributors, or as several rows over the same region. Overlap is never collapsed to a single label.",
+    "n_sources counts how many of the cited reviews below corroborate the assignment. Movasaghi 2007 and Talari 2015 share senior authorship (Rehman group) and a common lineage, so n_sources>=2 that rests only on those two is weaker corroboration than two fully independent groups; 'source_confidence' (core vs extended) reflects textbook-solidity (\u00a76.5.5 L2), not merely the count.",
+    "source_confidence: 'core' = textbook-solid, beyond-dispute assignment (e.g. 1004 Phe ring breathing); 'extended' = well-reported but more variable, less specific, or more overlap-prone."
+  ],
+  "sources": {
+    "Movasaghi 2007": {
+      "doi": "10.1080/05704920701551530",
+      "title": "Raman Spectroscopy of Biological Tissues",
+      "journal": "Appl Spectrosc Rev 42(5):493-541",
+      "role": "tissue band-assignment compilation (protein/lipid/nucleic-acid/carbohydrate)"
+    },
+    "Talari 2015": {
+      "doi": "10.1080/05704928.2014.923902",
+      "title": "Raman Spectroscopy of Biological Tissues",
+      "journal": "Appl Spectrosc Rev 50(1):46-111",
+      "role": "updated/expanded tissue band-assignment compilation"
+    },
+    "De Gelder 2007": {
+      "doi": "10.1002/jrs.1734",
+      "title": "Reference database of Raman spectra of biological molecules",
+      "journal": "J Raman Spectrosc 38(9):1133-1147",
+      "role": "measured reference spectra of pure biomolecules (amino acids, fatty acids, saccharides, nucleic-acid constituents)"
+    },
+    "Czamara 2015": {
+      "doi": "10.1002/jrs.4607",
+      "title": "Raman spectroscopy of lipids: a review",
+      "journal": "J Raman Spectrosc 46(1):4-20",
+      "role": "lipid-specific Raman assignments"
+    }
+  },
+  "assignments": [
+    {
+      "center_cm1": 1004,
+      "lo_cm1": 1000,
+      "hi_cm1": 1006,
+      "biomolecule": "protein (phenylalanine)",
+      "mode": "symmetric aromatic ring breathing",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 1032,
+      "lo_cm1": 1028,
+      "hi_cm1": 1035,
+      "biomolecule": "protein (phenylalanine)",
+      "mode": "C-H in-plane bending",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 621,
+      "lo_cm1": 617,
+      "hi_cm1": 625,
+      "biomolecule": "protein (phenylalanine)",
+      "mode": "C-C twisting (ring)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 643,
+      "lo_cm1": 638,
+      "hi_cm1": 647,
+      "biomolecule": "protein (tyrosine)",
+      "mode": "C-C twisting (ring)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 830,
+      "lo_cm1": 826,
+      "hi_cm1": 833,
+      "biomolecule": "protein (tyrosine)",
+      "mode": "ring breathing (Fermi doublet, low)",
+      "source": "Talari 2015",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 853,
+      "lo_cm1": 850,
+      "hi_cm1": 858,
+      "biomolecule": "protein (tyrosine)",
+      "mode": "ring breathing (Fermi doublet, high)",
+      "source": "Talari 2015",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 758,
+      "lo_cm1": 754,
+      "hi_cm1": 762,
+      "biomolecule": "protein (tryptophan)",
+      "mode": "ring breathing (indole)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 1552,
+      "lo_cm1": 1545,
+      "hi_cm1": 1560,
+      "biomolecule": "protein (tryptophan)",
+      "mode": "ring (indole) C=C stretch",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 936,
+      "lo_cm1": 928,
+      "hi_cm1": 945,
+      "biomolecule": "protein (backbone)",
+      "mode": "C-C stretch (alpha-helix / proline)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1127,
+      "lo_cm1": 1120,
+      "hi_cm1": 1135,
+      "biomolecule": "protein (C-N); also lipid (C-C trans chain)",
+      "mode": "C-N stretch / skeletal C-C stretch",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1240,
+      "lo_cm1": 1230,
+      "hi_cm1": 1245,
+      "biomolecule": "protein (amide III, beta-sheet); also nucleic acid (PO2- asymmetric)",
+      "mode": "amide III (C-N stretch + N-H bend) / phosphate asymmetric stretch",
+      "source": "Talari 2015",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1265,
+      "lo_cm1": 1258,
+      "hi_cm1": 1300,
+      "biomolecule": "protein (amide III, alpha-helix); also lipid (=C-H deformation)",
+      "mode": "amide III / cis =C-H in-plane deformation",
+      "source": "Talari 2015",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1340,
+      "lo_cm1": 1330,
+      "hi_cm1": 1345,
+      "biomolecule": "protein (tryptophan / CH deformation); also nucleic acid (adenine, guanine)",
+      "mode": "CH deformation / purine ring",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1450,
+      "lo_cm1": 1440,
+      "hi_cm1": 1460,
+      "biomolecule": "protein and lipid",
+      "mode": "CH2 / CH3 deformation (scissoring / bending)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 4
+    },
+    {
+      "center_cm1": 1655,
+      "lo_cm1": 1650,
+      "hi_cm1": 1680,
+      "biomolecule": "protein (amide I, alpha-helix)",
+      "mode": "amide I (C=O stretch)",
+      "source": "Talari 2015",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 1670,
+      "lo_cm1": 1660,
+      "hi_cm1": 1690,
+      "biomolecule": "protein (amide I, beta-sheet / random coil)",
+      "mode": "amide I (C=O stretch)",
+      "source": "Talari 2015",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 2935,
+      "lo_cm1": 2920,
+      "hi_cm1": 2945,
+      "biomolecule": "protein; also lipid",
+      "mode": "CH3 symmetric stretch",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 510,
+      "lo_cm1": 505,
+      "hi_cm1": 515,
+      "biomolecule": "protein (cystine)",
+      "mode": "S-S disulfide stretch (gauche-gauche-gauche)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1616,
+      "lo_cm1": 1610,
+      "hi_cm1": 1621,
+      "biomolecule": "protein (tyrosine, tryptophan)",
+      "mode": "C=C stretch (aromatic ring)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1606,
+      "lo_cm1": 1600,
+      "hi_cm1": 1610,
+      "biomolecule": "protein (phenylalanine, tyrosine)",
+      "mode": "C=C in-plane bending (aromatic ring)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 2850,
+      "lo_cm1": 2840,
+      "hi_cm1": 2860,
+      "biomolecule": "lipid",
+      "mode": "CH2 symmetric stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 2882,
+      "lo_cm1": 2870,
+      "hi_cm1": 2900,
+      "biomolecule": "lipid",
+      "mode": "CH2 asymmetric stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1745,
+      "lo_cm1": 1730,
+      "hi_cm1": 1750,
+      "biomolecule": "lipid (ester)",
+      "mode": "C=O ester carbonyl stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "core",
+      "n_sources": 3
+    },
+    {
+      "center_cm1": 1660,
+      "lo_cm1": 1650,
+      "hi_cm1": 1670,
+      "biomolecule": "lipid (unsaturated)",
+      "mode": "cis C=C stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1300,
+      "lo_cm1": 1290,
+      "hi_cm1": 1310,
+      "biomolecule": "lipid",
+      "mode": "CH2 twisting",
+      "source": "Czamara 2015",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1063,
+      "lo_cm1": 1055,
+      "hi_cm1": 1070,
+      "biomolecule": "lipid",
+      "mode": "skeletal C-C stretch (trans)",
+      "source": "Czamara 2015",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1080,
+      "lo_cm1": 1074,
+      "hi_cm1": 1090,
+      "biomolecule": "lipid (C-C gauche); also carbohydrate (C-O, C-C)",
+      "mode": "skeletal C-C stretch (gauche) / C-O stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1128,
+      "lo_cm1": 1120,
+      "hi_cm1": 1140,
+      "biomolecule": "lipid",
+      "mode": "skeletal C-C stretch (trans)",
+      "source": "Czamara 2015",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 719,
+      "lo_cm1": 714,
+      "hi_cm1": 725,
+      "biomolecule": "lipid (phospholipid headgroup)",
+      "mode": "choline N+(CH3)3 symmetric stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 3010,
+      "lo_cm1": 3000,
+      "hi_cm1": 3020,
+      "biomolecule": "lipid (unsaturated)",
+      "mode": "=C-H stretch",
+      "source": "Czamara 2015",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 785,
+      "lo_cm1": 780,
+      "hi_cm1": 792,
+      "biomolecule": "nucleic acid (cytosine, thymine, uracil); also DNA/RNA backbone",
+      "mode": "pyrimidine ring breathing / O-P-O backbone stretch",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1094,
+      "lo_cm1": 1088,
+      "hi_cm1": 1100,
+      "biomolecule": "nucleic acid (DNA/RNA backbone)",
+      "mode": "PO2- symmetric stretch (phosphodiester)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 728,
+      "lo_cm1": 722,
+      "hi_cm1": 732,
+      "biomolecule": "nucleic acid (adenine)",
+      "mode": "ring breathing (purine)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1578,
+      "lo_cm1": 1570,
+      "hi_cm1": 1585,
+      "biomolecule": "nucleic acid (adenine, guanine)",
+      "mode": "purine ring stretch",
+      "source": "Talari 2015",
+      "source_confidence": "core",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 668,
+      "lo_cm1": 660,
+      "hi_cm1": 685,
+      "biomolecule": "nucleic acid (guanine, thymine)",
+      "mode": "ring (C2'-endo / base)",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1480,
+      "lo_cm1": 1470,
+      "hi_cm1": 1490,
+      "biomolecule": "nucleic acid (guanine, adenine)",
+      "mode": "purine N7 ring stretch",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 1372,
+      "lo_cm1": 1365,
+      "hi_cm1": 1380,
+      "biomolecule": "nucleic acid (thymine, adenine, guanine)",
+      "mode": "ring stretch",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 480,
+      "lo_cm1": 470,
+      "hi_cm1": 490,
+      "biomolecule": "carbohydrate (glycogen)",
+      "mode": "skeletal C-C-O / ring deformation",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 850,
+      "lo_cm1": 844,
+      "hi_cm1": 858,
+      "biomolecule": "carbohydrate (glycogen); also protein (tyrosine)",
+      "mode": "C-O-C / C-C ring; tyrosine ring breathing",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    },
+    {
+      "center_cm1": 940,
+      "lo_cm1": 930,
+      "hi_cm1": 950,
+      "biomolecule": "carbohydrate (glycosidic linkage); also protein (backbone)",
+      "mode": "C-O-C glycosidic / C-C skeletal",
+      "source": "Movasaghi 2007",
+      "source_confidence": "extended",
+      "n_sources": 2
+    }
+  ]
+}
