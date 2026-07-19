@@ -204,6 +204,16 @@ def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um
     return snap
 
 
+def snapshot_review_rows(snapshot):
+    """Read-only band-list rows reconstructed from a round's stored band-plan snapshot (for reviewing a
+    completed round whose cells are no longer candidates). Returns list[str]."""
+    rows = []
+    for b in (snapshot or {}).get("bands", []):
+        rows.append(f"#{int(b['index']):02d}  z {float(b['set_z_um']):+.1f} µm  "
+                    f"{int(b.get('n_round_cells', 0))} cells (collected this round)")
+    return rows
+
+
 def identify_collected_band(cell_ids, cell_band):
     """Which band a loaded result file belongs to. `cell_ids` = source_label ints
     found in the file; `cell_band` = {cell_id: band_idx} from the current plan.

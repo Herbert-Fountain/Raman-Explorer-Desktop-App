@@ -187,3 +187,13 @@ def test_band_plan_snapshot_is_json_native():
     by_idx = {b["index"]: b for b in snap["bands"]}
     assert by_idx[3]["set_z_um"] == 16.6 and by_idx[3]["n_round_cells"] == 1   # only cell 2
     assert by_idx[4]["set_z_um"] == 20.6 and by_idx[4]["n_round_cells"] == 2   # cells 4,5
+
+
+def test_snapshot_review_rows_formats_each_band():
+    from raman.imaging import focal_bands as fb
+    snap = {"n_bands": 2, "bands": [{"index": 4, "set_z_um": 20.6, "n_round_cells": 345},
+                                    {"index": 9, "set_z_um": 40.6, "n_round_cells": 283}]}
+    rows = fb.snapshot_review_rows(snap)
+    assert rows == ["#04  z +20.6 µm  345 cells (collected this round)",
+                    "#09  z +40.6 µm  283 cells (collected this round)"]
+    assert fb.snapshot_review_rows(None) == []

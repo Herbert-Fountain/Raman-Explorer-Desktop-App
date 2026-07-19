@@ -1739,6 +1739,23 @@ class AcquisitionMixin(_Base):
                 _row_h = max(_row_h, _row.sizeHint().height())
                 if _is_sel:
                     _sel_row = _i
+        if bp is None:
+            # No live band plan (a completed well reopened without starting a new round). Render the
+            # newest committed round's stored band-plan snapshot read-only — that snapshot is the round's
+            # true geometry, whereas any recomputed plan would reflect the CURRENT surface, not the round's.
+            from raman.imaging import focal_bands as _fbx_rev
+            _sessions = self._state.get("acquisition_sessions") or []
+            _snap = None
+            for _s in reversed(_sessions):
+                _fp = (_s.get("focal_band_plan") if isinstance(_s, dict)
+                       else getattr(_s, "focal_band_plan", None))
+                if _fp:
+                    _snap = _fp; break
+            for _txt in _fbx_rev.snapshot_review_rows(_snap):
+                from qtpy.QtWidgets import QLabel as _QL, QListWidgetItem as _QI
+                _it = _QI(); self._band_list.addItem(_it)
+                _lbl = _QL(_txt); _lbl.setStyleSheet("color: #555;")
+                self._band_list.setItemWidget(_it, _lbl)
         self._band_list.blockSignals(False)
         if _sel_row >= 0:
             self._band_list.setCurrentRow(_sel_row)    # indicate the selected band
