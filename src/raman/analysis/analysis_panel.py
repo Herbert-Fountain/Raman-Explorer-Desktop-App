@@ -21,11 +21,14 @@ class AnalysisPanel:
     rebuilds (Results rebuilds on every Explore→Results switch); ``build`` is called per-rebuild."""
 
     def __init__(self, *, build_ask, build_clustering, build_heatmap, build_group_stats,
-                 results_tab_state, build_field_reconstruction=None):
+                 results_tab_state, build_field_reconstruction=None, build_band_assignments=None):
         self._build_ask = build_ask
         self._build_clustering = build_clustering
         self._build_heatmap = build_heatmap
         self._build_group_stats = build_group_stats
+        # Optional (default None keeps existing call sites/tests valid): the "Band Assignments" viewer
+        # (ML-spec §6.5 Route-A, display only) — added immediately right of Group Stats when injected.
+        self._build_band_assignments = build_band_assignments
         # Optional (default None keeps existing call sites/tests valid): the Phase-2 Optimal Sensor
         # Placement "Field Reconstruction" tab. Added only when injected, so an isolated AnalysisPanel
         # without it simply omits the tab.
@@ -63,6 +66,9 @@ class AnalysisPanel:
         tabs.addTab(self._build_clustering(ctx), "Clustering")
         tabs.addTab(self._build_heatmap(ctx),    "Heatmap")
         tabs.addTab(self._build_group_stats(ctx), "Group Stats")
+        # Band Assignments sits immediately right of Group Stats (pre-registered decision).
+        if self._build_band_assignments is not None:
+            tabs.addTab(self._build_band_assignments(ctx), "Band Assignments")
         if self._build_field_reconstruction is not None:
             tabs.addTab(self._build_field_reconstruction(ctx), "Field Reconstruction")
         # Refresh the Ask tab's pickers when switched to, AND remember the last-open tab so returning

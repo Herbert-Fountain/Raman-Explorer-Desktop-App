@@ -29,10 +29,12 @@ def _mk_builder(name):
     return _b
 
 
-def _panel(state, with_field_recon=False):
+def _panel(state, with_field_recon=False, with_band_assignments=False):
     kw = {}
     if with_field_recon:
         kw["build_field_reconstruction"] = _mk_builder("field_reconstruction")
+    if with_band_assignments:
+        kw["build_band_assignments"] = _mk_builder("band_assignments")
     return analysis_panel.AnalysisPanel(
         build_ask=_mk_builder("ask"), build_clustering=_mk_builder("clustering"),
         build_heatmap=_mk_builder("heatmap"), build_group_stats=_mk_builder("group_stats"),
@@ -60,6 +62,21 @@ def test_field_reconstruction_tab_added_when_injected(_app):
     assert isinstance(tabs, QTabWidget) and tabs.count() == 5
     assert [tabs.tabText(i) for i in range(5)] == [
         "Ask", "Clustering", "Heatmap", "Group Stats", "Field Reconstruction"]
+
+
+def test_band_assignments_tab_added_right_of_group_stats(_app):
+    tabs = _panel({"top": 0}, with_band_assignments=True).build(ctx=None, parent=None)
+    assert isinstance(tabs, QTabWidget) and tabs.count() == 5
+    assert [tabs.tabText(i) for i in range(5)] == [
+        "Ask", "Clustering", "Heatmap", "Group Stats", "Band Assignments"]
+
+
+def test_band_assignments_and_field_reconstruction_order(_app):
+    tabs = _panel({"top": 0}, with_field_recon=True,
+                  with_band_assignments=True).build(ctx=None, parent=None)
+    assert tabs.count() == 6
+    assert [tabs.tabText(i) for i in range(6)] == [
+        "Ask", "Clustering", "Heatmap", "Group Stats", "Band Assignments", "Field Reconstruction"]
 
 
 def test_no_raman_guard_returns_placeholder(_app):

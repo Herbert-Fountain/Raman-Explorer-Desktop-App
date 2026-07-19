@@ -15,6 +15,13 @@ def test_all_scenarios_are_callable():
         assert callable(fn), f"scenario {name!r} is not callable"
 
 
+def test_band_assignments_scenario_is_registered():
+    # the headless way to verify the Band Assignments viewer BUILDS + renders on a real session
+    # (a construction change the fast suite alone cannot catch)
+    assert "band_assignments" in gui_capture._SCENARIOS
+    assert gui_capture._SCENARIOS["band_assignments"] is gui_capture._scenario_band_assignments
+
+
 def test_perplexity_live_scenario_is_registered():
     # the headless live-t-SNE review harness (Results -> Clustering -> t-SNE, generate on real data,
     # grab the scatter + right-side colorbar + animation frames)

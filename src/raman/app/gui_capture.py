@@ -1192,8 +1192,47 @@ def _scenario_sensor_placement(objs, out_dir, settle_ms, cap):
     cap("targeting_sensor_placement", "scenario", _do)
 
 
+def _scenario_band_assignments(objs, out_dir, settle_ms, cap):
+    """Results -> Band Assignments tab: the session mean spectrum with cited literature band overlays
+    and the linked, filterable table. Selects a table row (row->plot highlight). Guards that the tab
+    BUILDS on the real session (a construction change the fast suite cannot catch) and pins the
+    overlay/table wiring + the tab's position right of Group Stats."""
+    from raman.app import gui_probe as gp
+    from qtpy.QtWidgets import QTabWidget, QTableWidget
+    router = objs["mode_router"]
+    qtw = objs["viewer"].window._qt_window
+
+    def _do(rec):
+        router.switch("Results")
+        gp.settle(settle_ms)
+        central = qtw.centralWidget()
+        tw = None
+        for cand in central.findChildren(QTabWidget):
+            if "Band Assignments" in [cand.tabText(i) for i in range(cand.count())]:
+                tw = cand
+                break
+        if tw is None:
+            raise RuntimeError("Band Assignments tab not found in Results")
+        labels = [tw.tabText(i) for i in range(tw.count())]
+        idx = labels.index("Band Assignments")
+        if labels[idx - 1] != "Group Stats":
+            raise RuntimeError(f"Band Assignments not right of Group Stats: {labels}")
+        tw.setCurrentIndex(idx)
+        gp.settle(settle_ms)
+        # Sanity-check the tab actually populated its table on the real session (build verification).
+        panel = tw.widget(idx)
+        table = panel.findChild(QTableWidget)
+        if table is None or table.rowCount() == 0:
+            raise RuntimeError("Band Assignments table did not populate on the real session")
+        gp.settle(300)
+        _grab_and_tree(gp, central, os.path.join(out_dir, "results_band_assignments"), rec)
+
+    cap("results_band_assignments", "scenario", _do)
+
+
 _SCENARIOS = {
     "band_a_1700": _scenario_band_a_1700,
+    "band_assignments": _scenario_band_assignments,
     "sensor_placement": _scenario_sensor_placement,
     "perplexity_live": _scenario_perplexity_live,
     "compute_bands": _scenario_compute_bands,

@@ -1,0 +1,27 @@
+"""chem_priors — curated, cited chemical-prior assets for Raman analysis (ML-spec §6.5).
+
+v1 ships Route A only: the literature band-assignment table (``band_assignments.json``) plus its
+Qt-free loader/geometry helpers, used by the Results "Band Assignments" viewer and reusable by the
+later ML chemical-prior work (identical schema). Route-B reference-spectrum decomposition and any
+prediction are out of scope here.
+"""
+from raman.analysis.chem_priors.band_assignments import (  # noqa: F401
+    SCHEMA_VERSION,
+    REQUIRED_FIELDS,
+    CONFIDENCE_TIERS,
+    CLASS_ORDER,
+    CLASS_COLORS,
+    BandAssignment,
+    BandAssignmentAsset,
+    biomolecule_classes,
+    range_sigma,
+    range_to_region,
+    confidence_to_opacity,
+    confidence_kappa,
+    membership_kernel,
+    assignments_in_window,
+    parse_assignment_rows,
+    compute_fingerprint,
+    load_band_assignment_asset,
+    load_band_assignments,
+)
