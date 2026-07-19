@@ -148,6 +148,16 @@ class AcquisitionMixin(_Base):
         bf = self._state.get("bf_img")
         if bp is None or bf is None:
             return None
+        # In review WITH a collected-band snapshot, paint the AS-COLLECTED geometry: the snapshot's own
+        # z0 (+ tolerance), not the live recompute's z0. The surface and transform are frame-invariant
+        # (from the live plan, unchanged since collection), so only the binning ORIGIN needs to come from
+        # the snapshot for the stripes to line up with the reconstructed band list. n_raw_bins is only a
+        # clip ceiling; the live count is >= the snapshot's highest band, so it is safe to reuse.
+        _snap = self._state.get("collected_band_snapshot") if self._band_review_active() else None
+        if _snap and _snap.get("z0_um") is not None:
+            _z0 = float(_snap["z0_um"]); _tol = float(_snap.get("tolerance_um") or bp["tolerance_um"])
+        else:
+            _z0 = bp["z0_um"]; _tol = bp["tolerance_um"]
         H, W = int(bf.shape[0]), int(bf.shape[1])
         G = 400
         mx, my = _np_bo.meshgrid(_np_bo.linspace(0, W - 1, G),
@@ -155,8 +165,8 @@ class AcquisitionMixin(_Base):
         # image (col=x, row=y) -> stage via the same calibration the export uses
         stg = _apsim(bp["transform"],
                      _np_bo.column_stack([mx.ravel(), my.ravel()]))
-        idx, inh = _fbx.band_index_field(stg, bp["surface"], bp["tolerance_um"],
-                                         bp["z0_um"], bp["n_raw_bins"])
+        idx, inh = _fbx.band_index_field(stg, bp["surface"], _tol,
+                                         _z0, bp["n_raw_bins"])
         fld = {"idx": idx, "inh": inh, "G": int(G), "W": W, "H": H}
         self._state["band_field"] = fld
         return fld
@@ -281,14 +291,23 @@ class AcquisitionMixin(_Base):
         G = fld["G"]
         idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
         inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
-        in_band = _np_bo.isin(idx, _np_bo.array(
-            sorted(bp["band_cells"].keys()) or [-1]))
-        # "Collected" (has data) is derived from the MEASURED cells, not a stale bands_collected index,
-        # so the amber exported-but-awaiting marker reflects reality after a z0 shift.
-        from raman.imaging import focal_bands as _fbx_bf
-        _status = _fbx_bf.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
-        collected = {bi for bi, (nm, _tot) in _status.items() if nm > 0}
-        exported = self._state.get("bands_exported") or set()
+        _snap = self._state.get("collected_band_snapshot") if self._band_review_active() else None
+        if _snap:
+            # Review: the painted bands ARE the snapshot's bands (indices under the snapshot's z0, matching
+            # _ensure_band_field above and the band list). Nothing is "exported-awaiting" in review, so no
+            # amber tint — just the alternating parity stripes over the collected bands.
+            _band_idxs = sorted(int(b.get("index")) for b in (_snap.get("bands") or []))
+            in_band = _np_bo.isin(idx, _np_bo.array(_band_idxs or [-1]))
+            collected = set(); exported = set()
+        else:
+            in_band = _np_bo.isin(idx, _np_bo.array(
+                sorted(bp["band_cells"].keys()) or [-1]))
+            # "Collected" (has data) is derived from the MEASURED cells, not a stale bands_collected index,
+            # so the amber exported-but-awaiting marker reflects reality after a z0 shift.
+            from raman.imaging import focal_bands as _fbx_bf
+            _status = _fbx_bf.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
+            collected = {bi for bi, (nm, _tot) in _status.items() if nm > 0}
+            exported = self._state.get("bands_exported") or set()
         is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
         is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
                   & ~is_coll)
@@ -1676,9 +1695,13 @@ class AcquisitionMixin(_Base):
                      or bool(self._state.get("collected_band_snapshot"))))
 
     def _refresh_band_overlay(self):
-        if self._band_review_active():
-            # Reviewing a finished round: the list shows that round's saved snapshot, so do NOT paint a
-            # live-recomputed overlay (a banding the operator never used) — hide it even with Show-bands on.
+        # A collected-band snapshot IS paintable (its own z0 lines the stripes up with the band list), so
+        # in that review state respect the Show-bands checkbox and paint the reconstructed geometry rather
+        # than hiding — otherwise "Show bands on image" would silently do nothing. A finished MULTI-ROUND
+        # well (session review, no single-round snapshot) has no paintable field here and stays hidden, so
+        # the live recompute the operator never used is never shown.
+        _snap_review = bool(self._band_review_active() and self._state.get("collected_band_snapshot"))
+        if self._band_review_active() and not _snap_review:
             self._band_overlay_item.setVisible(False)
             self._band_sel_edge_item.setData([], [])
             return
