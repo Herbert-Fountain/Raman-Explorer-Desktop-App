@@ -31,6 +31,8 @@ class AcquisitionSession:
     # `storage_days` it would invent sub-day storage differences the experiment does not claim. It is
     # machine-stamped and never operator-edited (the opposite of acq_date, which is operator-confirmed
     # precisely because the machine cannot know it). None on any session written before it existed.
+    focal_band_plan: object = None         # per-round band geometry snapshot (focal_bands.band_plan_snapshot),
+                                           # None on rounds/sessions written before it existed.
 
     def validate(self):
         _dt.date.fromisoformat(self.acq_date)   # raises ValueError on a bad date
@@ -76,6 +78,16 @@ def candidate_cells(all_cells, sessions):
     subset never measured, in input order — the pool the 'New acquisition round' draft may target."""
     measured = measured_cell_union(sessions)
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
+
+
+def banding_candidates(all_cells, sessions, has_draft):
+    """Cells the focal-band plan should be built over. When a NEW round is being planned
+    (``has_draft`` True), exclude cells measured in committed earlier rounds so the band plan (and its
+    z0) covers only this round's targets — bands are per-round and a re-mount renumbers them anyway.
+    With no draft (a single-round well, or reviewing a committed one) return all cells unchanged."""
+    if not has_draft:
+        return list(all_cells or [])
+    return candidate_cells(all_cells, sessions)
 
 
 def pretty_round_id(session_id):

@@ -29,7 +29,7 @@ SAVABLE_KEYS = frozenset({
     "labels", "nucleus_mask", "nucleus_manual_mask", "nucleus_cell_status", "region_polys",
     "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
-    "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids",
+    "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
     "group_stats_result", "ask_results", "subtract_background", "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement",

@@ -283,7 +283,11 @@ class AcquisitionMixin(_Base):
         inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
         in_band = _np_bo.isin(idx, _np_bo.array(
             sorted(bp["band_cells"].keys()) or [-1]))
-        collected = self._state.get("bands_collected") or set()
+        # "Collected" (has data) is derived from the MEASURED cells, not a stale bands_collected index,
+        # so the amber exported-but-awaiting marker reflects reality after a z0 shift.
+        from raman.imaging import focal_bands as _fbx_bf
+        _status = _fbx_bf.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
+        collected = {bi for bi, (nm, _tot) in _status.items() if nm > 0}
         exported = self._state.get("bands_exported") or set()
         is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
         is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
@@ -363,7 +367,11 @@ class AcquisitionMixin(_Base):
         except Exception:
             return None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        cells = [c for c in cells_all if not c.get("excluded")]
+        from raman.core.acquisition_session import banding_candidates as _band_cand
+        _has_draft = self._state.get("draft_round") is not None
+        cells = [c for c in _band_cand(
+            cells_all, self._state.get("acquisition_sessions") or [], _has_draft)
+            if not c.get("excluded")]
         _hull = _lmk.convex_hull_polygon(self._corner_pts())
         if _hull is not None and cells:
             cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)
@@ -397,6 +405,23 @@ class AcquisitionMixin(_Base):
         ids = _np_gc.array([int(c.get("id", i + 1))
                             for i, c in enumerate(cells)], dtype=int)
         return cells, stg, ids, cal.transform, cell_group
+
+    def _reset_band_lifecycle(self):
+        """A new round re-mounts the coverslip, so the previous round's band-INDEX-keyed state
+        (bands_exported / bands_collected / band_npts / band_timestamps) names bands that no longer
+        exist. Clear it and the cached plan/fill so the new round starts from a fresh recompute.
+        bands_exported must be cleared here explicitly: nulling _band_plan_sig below disables the
+        _compute_band_plan self-heal (gated on the sig being non-None) that would otherwise drop it,
+        so a stale round's export markers would bleed into the new plan's band list/overlay.
+        cell_collect_z is NOT cleared — it is per-cell provenance (new cells each round → accumulates
+        without collision)."""
+        self._state["bands_exported"] = set()
+        self._state["bands_collected"] = set()
+        self._state["band_npts"] = {}
+        self._state["band_timestamps"] = {}
+        self._state["band_plan"] = None
+        self._state["_band_plan_sig"] = None
+        self._state["band_fill_rgba"] = None
 
     def _compute_band_plan(self):
         """Fit the surface + assign bands for the gated cells; store in
@@ -1205,6 +1230,7 @@ class AcquisitionMixin(_Base):
         # 5. Commit to it: record the rounds, then clear the previous mount's calibration.
         self._state["acquisition_sessions"] = _sessions
         self._state["draft_round"] = _draft
+        self._reset_band_lifecycle()      # the previous mount's per-band index state is meaningless now
         # um_per_px is a ROUTED AppState field — set it to None, never pop it.
         self._state["um_per_px"] = None
         self._clear_all_landmarks()
@@ -1236,6 +1262,8 @@ class AcquisitionMixin(_Base):
             self._log(f"Invalid date {_date!r} — use an ISO date (YYYY-MM-DD).", color="red")
             return
         self._state["draft_round"] = draft
+        self._reset_band_lifecycle()      # a new round re-mounts the coverslip → prior per-band index
+                                          # state names bands that no longer exist (mirror _on_append_acquisition)
         self._log(f"Started draft acquisition round {draft.session_id} (date {draft.acq_date}). "
                   f"Re-register the re-mounted slide, then target the un-measured cells.",
                   color="green")
@@ -1529,6 +1557,15 @@ class AcquisitionMixin(_Base):
         # band, so per-band point counts never conflict.
         npts = int(self._pts_per_cell_spin.value())
         self._state.setdefault("band_npts", {})[int(band_idx)] = npts
+        # The focus Z this band is acquired at (the band-centre set-Z). Recorded PER CELL below so the
+        # collection Z of each cell is stored as data, not re-derived from a band index that a later z0
+        # shift renumbers. This is the faithful provenance the completion display would otherwise lose.
+        _set_z = None
+        try:
+            _set_z = float(next(b.set_z_um for b in bp["plan"].bands
+                                if int(b.index) == int(band_idx)))
+        except StopIteration:
+            _set_z = None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
         rows = []      # (name, x_px, y_px, source_label)
         for cid in cids:
@@ -1540,6 +1577,8 @@ class AcquisitionMixin(_Base):
             # excluded via plan_gated_targets). Mirrors targeting_export.py's clip.
             if c is None or c.get("excluded"):
                 continue
+            if _set_z is not None:      # remember the focus Z this cell is collected at
+                self._state.setdefault("cell_collect_z", {})[int(cid)] = _set_z
             grp = cell_group.get(cid)
             prefix = (grp + "_") if grp else ""
             for _k, (_px, _py) in enumerate(_sample_points_for_cell(c, npts)):
@@ -1622,7 +1661,22 @@ class AcquisitionMixin(_Base):
             xs.append(float("nan")); ys.append(float("nan"))   # break contours
         self._band_sel_edge_item.setData(xs, ys, connect="finite")
 
+    def _band_review_active(self):
+        """True when REVIEWING a completed well: no draft round in progress AND at least one committed
+        round on record. In that state the band LIST shows the round's stored snapshot (the geometry it
+        was measured with), so the same "review" gate is used to suppress the band OVERLAY — which is a
+        LIVE recompute over the current surface and would otherwise paint a banding the operator never
+        used, silently disagreeing with the list. Single source of truth for the review condition."""
+        return (self._state.get("draft_round") is None
+                and bool(self._state.get("acquisition_sessions")))
+
     def _refresh_band_overlay(self):
+        if self._band_review_active():
+            # Reviewing a finished round: the list shows that round's saved snapshot, so do NOT paint a
+            # live-recomputed overlay (a banding the operator never used) — hide it even with Show-bands on.
+            self._band_overlay_item.setVisible(False)
+            self._band_sel_edge_item.setData([], [])
+            return
         if not self._chk_show_bands.isChecked():
             self._band_overlay_item.setVisible(False)
             self._band_sel_edge_item.setData([], [])
@@ -1649,20 +1703,67 @@ class AcquisitionMixin(_Base):
         _sel = self._state.get("selected_band")
         _sel_row = -1
         _row_h = 0
-        if bp is not None:
-            done = self._state.get("bands_collected") or set()
+        # Snapshot review takes precedence over the live band list in exactly one state: a completed well
+        # reopened with NO draft round. There, Task 1's draft-gated scoping means the recomputed all-cells
+        # band_plan reflects the CURRENT surface, not any round's — so band_plan is non-None yet must NOT be
+        # shown as the round's geometry. Gate on `draft_round is None` (NOT `bp is None`, which never fires
+        # in this scenario and instead mislabels a prior round while a draft with zero candidates is active).
+        # While a draft IS active the review is suppressed entirely. Select the TRUE newest committed round
+        # (sessions are appended chronologically, newest last) and, if it has no stored snapshot, say so
+        # rather than silently falling back to an older round under the same label.
+        _review = None
+        if self._state.get("draft_round") is None:
+            _sessions = self._state.get("acquisition_sessions") or []
+            if _sessions:
+                _newest = _sessions[-1]
+                _fp = (_newest.get("focal_band_plan") if isinstance(_newest, dict)
+                       else getattr(_newest, "focal_band_plan", None))
+                _sid = (_newest.get("session_id") if isinstance(_newest, dict)
+                        else getattr(_newest, "session_id", None))
+                _dat = (_newest.get("acq_date") if isinstance(_newest, dict)
+                        else getattr(_newest, "acq_date", None))
+                _review = (_fp, _sid, _dat)
+        if _review is not None:
+            from raman.imaging import focal_bands as _fbx_rev
+            from qtpy.QtWidgets import QLabel as _QL, QListWidgetItem as _QI
+            _snap, _sid, _dat = _review
+
+            def _add_review_row(_txt, _italic=False):
+                _it = _QI(); self._band_list.addItem(_it)
+                _lbl = _QL(_txt)
+                _lbl.setStyleSheet("color: #555;" + (" font-style: italic;" if _italic else ""))
+                self._band_list.setItemWidget(_it, _lbl)
+
+            _add_review_row(_fbx_rev.snapshot_review_header(_sid, _dat), _italic=True)
+            _rows = _fbx_rev.snapshot_review_rows(_snap)
+            if not _rows:
+                # Newest round predates the snapshot feature (or its Task-3 attach failed): be explicit
+                # that this round's geometry was not recorded instead of borrowing an older round's.
+                _rid = str(_sid) if _sid is not None else "?"
+                _add_review_row(f"Round {_rid} band geometry not recorded.")
+            else:
+                for _txt in _rows:
+                    _add_review_row(_txt)
+        elif bp is not None:
+            from raman.imaging import focal_bands as _fbx_bl
+            # Completion is derived from the MEASURED cells against the current plan — NOT from a stored
+            # band index, which a z0 shift (exclusion / gate edit over a multi-day collection) silently
+            # invalidates, leaving measured cells stranded in bands the list called "remaining".
+            _status = _fbx_bl.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
             exp = self._state.get("bands_exported") or set()
             ts = self._state.get("band_timestamps") or {}
             bnpts = self._state.get("band_npts") or {}
             for _i, _b in enumerate(bp["plan"].bands):
-                _nc = len(bp["band_cells"].get(_b.index, []))
-                _bn = bnpts.get(int(_b.index))     # points/cell this band used
+                _nm, _nc = _status.get(int(_b.index), (0, len(bp["band_cells"].get(_b.index, []))))
+                _bn = bnpts.get(int(_b.index))     # points/cell this band used (best-effort, index-keyed)
                 _bn_s = f"  · {_bn} pts/cell" if _bn else ""
-                if _b.index in done:
+                if _nc and _nm >= _nc:
                     _when = ts.get(int(_b.index))
-                    _mk = ("✓ complete" + _bn_s
-                           + (f"  {_when}" if _when else ""))
+                    _mk = ("✓ complete" + _bn_s + (f"  {_when}" if _when else ""))
                     _col = "#0a8a0a"
+                elif _nm > 0:
+                    _mk = f"◐ {_nm}/{_nc} cells measured" + _bn_s
+                    _col = "#0a7a5a"
                 elif _b.index in exp:
                     _mk = "exported" + _bn_s; _col = "#b8860b"
                 else:

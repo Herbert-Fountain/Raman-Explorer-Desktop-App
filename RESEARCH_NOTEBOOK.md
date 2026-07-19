@@ -13,6 +13,140 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Multi-round focal bands: per-round scoping + per-cell provenance
+
+**Motivation.** Acquisition proceeds in rounds: the operator returns to the same glued coverslip on later
+dates and measures **new** cells (a cell is never re-hit — re-measuring records laser dose, not storage
+time). Each round the coverslip is re-mounted and re-registered, so the focus surface — and therefore
+every focal band's set-Z, boundaries, and index numbering — is genuinely different, and the candidate cell
+set differs too. "Band 3" in round 1 is not the same physical Z-slice as "band 3" in round 2. This is the
+same failure class as the completion bug fixed earlier the same day (band state keyed to a recompute-
+dependent index), but across rounds the renumbering is guaranteed, not incidental.
+
+**Principle (the design lesson made structural).** Focal bands are per-round, ephemeral acquisition
+scaffolding. The durable, cross-round-safe record lives on the CELLS: each measured cell carries its round
+(`round_of_cell`) and the focus-Z it was collected at (`cell_collect_z`). Cross-round questions join per
+cell, never per band index. Because a cell belongs to exactly one round, these accumulate collision-free.
+
+**What was implemented** (spec + plan in `docs/superpowers/specs|plans/2026-07-18-multi-round-focal-bands*`):
+- *Draft-gated candidate scoping* (`acquisition_session.banding_candidates`): when a NEW round is being
+  planned (a draft round is active), the band plan is built over only that round's unmeasured cells, so its
+  `z0` and partition cover this round's targets; with no draft (single-round wells, reviewing a completed
+  one) all cells are used — byte-unchanged from before, so legacy behaviour cannot regress.
+- *Transient band-state reset* on a new round (`_reset_band_lifecycle`): the previous mount's band-index-
+  keyed lifecycle state (`bands_exported`/`bands_collected`/`band_npts`/`band_timestamps`) and the cached
+  plan/fill are cleared, since those indices name bands that no longer exist. `cell_collect_z` is **not**
+  cleared — it is the per-cell provenance that must accumulate across rounds.
+- *Per-round band-geometry snapshot* (`focal_bands.band_plan_snapshot` → `AcquisitionSession.focal_band_plan`):
+  on commit, a compact JSON-native record (tolerance, z0, band-width, per-band set-Z + this round's cell
+  counts, and the fitted plane coeffs when available) is written into the round's `acquisition_session`, so
+  the round's focal geometry is faithfully reconstructable later — never re-derived from a mutable,
+  mount-dependent recompute.
+- *Snapshot review*: reopening a fully-collected well (no draft) shows the newest round's stored snapshot
+  read-only, headed by the round id/date, instead of a blank list or a mislabeled current-surface plan.
+
+**Methodological decisions.** No spectrum, coordinate transform, or focus math changed — this is provenance
+and display correctness only. Cross-round comparison is explicitly cell-keyed; bands are never aligned or
+renumbered across mounts (physically meaningless). The snapshot stores counts + set-Z (O(n_bands)), leaning
+on `cell_collect_z` for the per-cell Z, so it stays small.
+
+**Verification.** Built via subagent-driven development (a fresh opus-4.8 implementer per task, TDD), with a
+developer + data-scientist persona review after each task standing in for the operator. Those reviews caught
+two real HIGH defects the implementer missed — the reset omitted `bands_exported` (round-1 export markers
+would bleed into round 2), and the snapshot-review branch was gated on the wrong condition (`band_plan is
+None`, which never fires under draft-gated scoping, instead of `draft_round is None`) — both fixed and
+mutation-verified. Pure unit tests for `banding_candidates`, `band_plan_snapshot`, `snapshot_review_rows`,
+and `_reset_band_lifecycle`; a two-round provenance-join test proving per-cell (round, Z) reconstructs with
+no band identity and no id collision; headless `_refresh_band_list` tests for the review mode. Full fast
+suite green.
+
+## 2026-07-18 — Snapshot-review panel: gate on draft state, name the round being reviewed
+
+**Motivation.** Reviewing a completed multi-round well (reopened with no new draft) is supposed to show
+each committed round's *stored* focal-band geometry read-only, because the recomputed all-cells plan
+reflects the *current* surface, not the round's. A dual-persona review of that review path found two
+defects: (1) the read-only rows were gated on `if band_plan is None`, which is the wrong condition — with
+no draft, `banding_candidates(has_draft=False)` returns all cells so `band_plan` is non-None and the rows
+never render; the branch instead only fires while a draft with zero remaining candidates is active, where
+it mislabels a *prior* completed round's bands as "collected this round"; and (2) the rows carried no round
+identity, and the fallback picked the first *reversed* session with a snapshot — not necessarily the latest
+— so an operator could not tell which round's geometry they were seeing, and a stale older round could
+render under a generic "collected this round" label.
+
+**What changed.** In `targeting_acquisition.py::_refresh_band_list`, the snapshot review is now gated on
+`draft_round is None` (a live draft suppresses it entirely) and takes precedence over the live band list in
+that no-draft completed-well case, independent of whether the current-surface `band_plan` recomputed. It
+selects the **true newest** committed session (`acquisition_sessions[-1]`, appended chronologically) and,
+when that round has no stored `focal_band_plan`, prints "Round N band geometry not recorded." rather than
+silently borrowing an older round's rows. A new pure `focal_bands.snapshot_review_header(session_id,
+acq_date)` renders a "Reviewing round <id> (<date>) — read-only" header above the rows, and
+`snapshot_review_rows` drops the misleading "(collected this round)" phrasing (there is no active round
+during review) in favor of "<n> cells collected".
+
+**Methodological decisions.** No quantitative or spectral data is touched — this is a review-panel
+correctness/clarity fix. The durable per-cell provenance (`cell_round` / `cell_collect_z`) and the stored
+snapshots are unchanged; only which snapshot is displayed, and how it is labeled, changed. The per-band
+count shown remains the round's collected-cell count (`n_round_cells`); adding a planned-vs-collected
+denominator would require extending the snapshot format and was left out of this minimal fix.
+
+**Verification.** Added three headless tests (`test_targeting_window.py`) driving the real
+`_refresh_band_list` against a real `QListWidget`: the review renders the newest round's header + row even
+when `band_plan` is non-None (the exact scenario the old `bp is None` guard skipped); a live draft
+suppresses the review so a prior round is never mislabeled; and a newest round lacking a snapshot reports
+"not recorded" instead of falling back to an older round. Per the repo's mutation-testing rule, reverting
+the guard to `if bp is None` was confirmed to turn all three RED. Updated the `snapshot_review_rows`
+formatter test and added a `snapshot_review_header` test. Full imaging + targeting + core suites: 877
+passed.
+
+## 2026-07-18 — Focal-band completion: derive from measured cells + persist per-cell collection Z
+
+**Motivation.** On reopening a multi-day-collected session the operator saw focal bands whose "complete"
+status disagreed with the cells that were actually collected — measured (steel-blue) cells sat in bands the
+list marked "remaining." Systematic investigation (reconciling the real session through the app's own load)
+found that **38% of the 2051 measured cells fell into bands not marked collected**, and that this was
+present from the very first collection. The initial "surface drifted" hypothesis was disproved: the focus
+surface (40 landmarks + Z) and the recomputed `z0` (2.6451779387…) are byte-identical across all ten
+incremental saves of the well, so the band plan reproduces exactly.
+
+**Root cause.** Band completion was keyed to a bare **band index**, and a band index only means
+`floor((predicted_Z − z0) / (2·tolerance))`. `z0` is the *minimum predicted-Z over the gated cell set*, so
+it shifts whenever the gated set changes — a cell excluded, an FL gate/threshold edited — which happened
+across this collection. `_load_band_result` records `measured_ids` = every cell in the loaded result file
+but `bands_collected` = only the *mode* band, so once `z0` shifts the persisted index stops naming the band
+its cells were collected under. The guard meant to catch this (`_band_plan_sig`) is reset to `None` on load
+(so its clear is skipped) and only hashes `(z0, width, n_bins)`, missing a mid-session renumber — its audit
+trail is empty. **No spectral data is affected**: each band's cells were exported and measured at that
+band's set-Z *as defined at export time*, and a band's cells are within ±tolerance of their own set-Z by
+construction, so every cell was measured in focus; only the per-band bookkeeping was wrong.
+
+**What changed (two parts).**
+- *Fix #1 — display derived from cells.* New pure `focal_bands.band_collection_status(band_cells,
+  measured_ids) → {band_idx: (n_measured, n_total)}`. `_refresh_band_list` now shows **✓ complete** (all
+  cells measured), **◐ N/M cells measured** (partial), or **remaining** (none) from this — never from a
+  stored index. `_ensure_band_fill` derives its "has data" set the same way, so the exported-but-awaiting
+  amber marker reflects reality. Self-consistent with whatever the current plan is; immune to `z0` shifts.
+- *Fix #2 — per-cell collection-Z provenance.* `_export_one_band` now records `cell_collect_z[cell_id] =
+  band.set_z_um` for every exported cell (new savable key `cell_collect_z`, persisted in the display block,
+  JSON-native `{str(id): float(z)}`). The focus-Z each cell was collected at is now stored as data, never
+  re-derived from a transient index. Absent on legacy sessions (read as `{}` — backward compatible).
+
+**Methodological decisions.** Completion is now a property of the CELLS (reliably recorded), not of a band
+index; a partially-measured band is honestly reported as partial rather than being forced to complete/
+remaining. `cell_collect_z` is the durable record any Z-resolved analysis should use going forward — the
+same lesson the per-point-XY provenance work applied. No change to any spectrum or coordinate.
+
+**Verification.** Reproduced the failure by loading the real session (`Save_Session_21`) through the app and
+reconciling: bands 3/8/10/14 held 784 measured cells while shown "remaining"; bands 11/12 were 100%
+aligned. Pure unit tests for `band_collection_status` (incl. a z0-renumber regression that the old
+index-based check would get wrong). `cell_collect_z` tested against a real `AppState` (savable, unrouted,
+dirty-on-write) + a JSON manifest round-trip. Re-ran the real session end-to-end after the fix: the band
+list now reads band 3 = "◐ 140/396", band 4 = "◐ 183/345", bands 11/12 = "✓ complete", and the
+never-collected bands = "remaining" — no measured cells stranded. Full fast suite green (the two
+`_ensure_band_fill` tests were updated to the new measured-cell contract). Panel boots headless; the legacy
+session (no `cell_collect_z`) loads without error.
+
+---
+
 ## 2026-07-18 — Optimal Sensor Placement experiment (Phase 1: acquisition, export, provenance)
 
 **Motivation.** For a fixed measurement budget, where should Raman points be placed inside a cell to

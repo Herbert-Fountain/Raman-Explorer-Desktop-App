@@ -1888,18 +1888,21 @@ def test_select_band_records_the_selection_and_redraws(_app):
 # acquisition-status indicator. Collecting a band's cells must NOT recolor its band fill: collection is
 # shown by the (steel-blue) measured cells, so the alternating parity colors have to persist through it.
 
-def _band_fill_ns(collected, exported):
-    """A MagicMock TargetingWindow whose cached band-field has an even band (2, rows 0-2) and an odd
-    band (3, rows 3-5), both in-hull. `_ensure_band_fill` reads `_state` + `_ensure_band_field()`."""
+def _band_fill_ns(measured, exported):
+    """A MagicMock TargetingWindow whose cached band-field has an even band (2, cell id 20, rows 0-2)
+    and an odd band (3, cell id 30, rows 3-5), both in-hull. `_ensure_band_fill` reads `_state` +
+    `_ensure_band_field()`. "Collected" (has data) is now derived from `measured_ids` vs the band's
+    cells — NOT from a stored band index that a z0 shift renumbers — so the test drives it with the
+    measured cell ids."""
     import numpy as np
     idx = np.empty((6, 6), int)
-    idx[:3, :] = 2                       # even band
-    idx[3:, :] = 3                       # odd band
+    idx[:3, :] = 2                       # even band, cell 20
+    idx[3:, :] = 3                       # odd band, cell 30
     fld = {"idx": idx.ravel(), "inh": np.ones(36, bool), "G": 6, "W": 100, "H": 100}
     ns = MagicMock()
     ns._ensure_band_field.return_value = fld
-    ns._state = {"band_plan": {"band_cells": {2: ["c"], 3: ["c"]}},
-                 "bands_collected": set(collected), "bands_exported": set(exported)}
+    ns._state = {"band_plan": {"band_cells": {2: [20], 3: [30]}},
+                 "measured_ids": set(measured), "bands_exported": set(exported)}
     rgba, _ = targeting_window.TargetingWindow._ensure_band_fill(ns)
     return rgba[..., :3]
 
@@ -1910,18 +1913,18 @@ def _has_color(rgb, color):
 
 
 def test_ensure_band_fill_keeps_parity_colors_for_collected_bands(_app):
-    # Both bands collected. Their fill must stay dark-blue (even) / light-blue (odd) -- the focal-band
-    # pattern -- and NOT be greyed out. Collection is conveyed by the measured cells, not the band fill.
-    rgb = _band_fill_ns(collected={2, 3}, exported={2, 3})
+    # Both bands have measured cells (20, 30). Their fill must stay dark-blue (even) / light-blue (odd)
+    # -- the focal-band pattern -- and NOT be greyed out. Collection is shown by the measured cells.
+    rgb = _band_fill_ns(measured={20, 30}, exported={2, 3})
     assert _has_color(rgb, [25, 65, 150]), "collected even band keeps its dark-blue focal color"
     assert _has_color(rgb, [120, 180, 235]), "collected odd band keeps its light-blue focal color"
     assert not _has_color(rgb, [150, 150, 150]), "a collected band is no longer greyed"
 
 
 def test_ensure_band_fill_still_ambers_exported_but_not_collected(_app):
-    # A band exported for acquisition but not yet collected keeps its amber 'in-flight' marker -- the
-    # cells do NOT show that state, so this is its only indicator (unchanged by the collected-band fix).
-    rgb = _band_fill_ns(collected=set(), exported={2})
+    # Band 2 exported for acquisition but with NO measured cells -> amber 'in-flight' marker. Derived
+    # from measured_ids now (immune to a stale bands_collected index), but the behaviour is the same.
+    rgb = _band_fill_ns(measured=set(), exported={2})
     assert _has_color(rgb, [235, 160, 30]), "exported-not-collected band stays amber"
 
 
@@ -2862,6 +2865,84 @@ def test_refresh_round_ui_with_committed_rounds_and_no_draft_reports_the_count(_
     ns._btn_new_round.setEnabled.assert_called_with(True)       # a further round is allowed
     _txt = ns._lbl_round_status.setText.call_args[0][0]
     assert "2" in _txt                                          # 2 committed rounds reported
+
+
+# --- _refresh_band_list snapshot review (Task 4 / spec §3e) ------------------------------------------
+#
+# Reopening a fully-collected well WITHOUT a new draft must show the newest committed round's STORED band
+# geometry read-only — because Task 1's draft-gated scoping recomputes band_plan against the CURRENT
+# surface, so band_plan is non-None yet does NOT describe the round. The review must be gated on
+# `draft_round is None` (NOT `bp is None`, which never fires here); a live draft must suppress it.
+
+def _band_list_ns(state):
+    from unittest.mock import MagicMock
+    from qtpy.QtWidgets import QListWidget
+    ns = MagicMock()
+    ns._band_list = QListWidget()
+    ns._state = dict(state)
+    return ns
+
+
+def _band_list_texts(ns):
+    w = ns._band_list
+    return [w.itemWidget(w.item(i)).text() for i in range(w.count())]
+
+
+def _minimal_recomputed_band_plan():
+    # A non-None band_plan whose live rendering yields zero rows (empty plan) — stands in for the
+    # current-surface recompute that Task 1 produces on reopen. Its presence is the whole point: under the
+    # old `if bp is None` guard the review would be SKIPPED here (this test would go RED).
+    return {"band_cells": {}, "plan": types.SimpleNamespace(bands=[])}
+
+
+def test_band_list_reviews_newest_snapshot_when_no_draft_despite_recomputed_plan(_app):
+    snap = {"n_bands": 1, "bands": [{"index": 4, "set_z_um": 20.6, "n_round_cells": 7}]}
+    ns = _band_list_ns({
+        "band_plan": _minimal_recomputed_band_plan(),      # non-None: proves the gate is NOT `bp is None`
+        "draft_round": None,
+        "acquisition_sessions": [
+            {"session_id": "r1", "acq_date": "2026-01-01", "measured_cell_ids": [1]},
+            {"session_id": "r2", "acq_date": "2026-01-11", "focal_band_plan": snap}]})
+    targeting_window.TargetingWindow._refresh_band_list(ns)
+    texts = _band_list_texts(ns)
+    # newest round (r2) is named in a read-only header, and its stored band row renders
+    assert texts[0] == "Reviewing round r2 (2026-01-11) — read-only"
+    assert any("#04" in t and "7 cells collected" in t for t in texts)
+    # the stale "(collected this round)" phrasing is gone
+    assert all("this round" not in t for t in texts)
+
+
+def test_band_list_suppresses_snapshot_review_while_a_draft_is_active(_app):
+    from raman.core.acquisition_session import AcquisitionSession
+    snap = {"n_bands": 1, "bands": [{"index": 4, "set_z_um": 20.6, "n_round_cells": 7}]}
+    ns = _band_list_ns({
+        "band_plan": None,                                 # all candidates measured -> draft-gated plan is None
+        "draft_round": AcquisitionSession("r3", "2026-02-01", []),
+        "acquisition_sessions": [
+            {"session_id": "r2", "acq_date": "2026-01-11", "focal_band_plan": snap}]})
+    targeting_window.TargetingWindow._refresh_band_list(ns)
+    texts = _band_list_texts(ns)
+    # a live draft must NOT render the prior round's snapshot as if it were the current round
+    assert not any("Reviewing round" in t for t in texts)
+    assert not any("cells collected" in t for t in texts)
+
+
+def test_band_list_review_says_so_when_newest_round_has_no_snapshot(_app):
+    # Newest round predates the snapshot feature (or its attach failed): name it as unrecorded rather than
+    # silently falling back to the OLDER round's geometry under the same label.
+    old_snap = {"n_bands": 1, "bands": [{"index": 4, "set_z_um": 20.6, "n_round_cells": 7}]}
+    ns = _band_list_ns({
+        "band_plan": _minimal_recomputed_band_plan(),
+        "draft_round": None,
+        "acquisition_sessions": [
+            {"session_id": "r1", "acq_date": "2026-01-01", "focal_band_plan": old_snap},
+            {"session_id": "r2", "acq_date": "2026-01-11"}]})   # newest, no focal_band_plan
+    targeting_window.TargetingWindow._refresh_band_list(ns)
+    texts = _band_list_texts(ns)
+    assert texts[0] == "Reviewing round r2 (2026-01-11) — read-only"
+    assert any("not recorded" in t for t in texts)
+    # must NOT borrow the older round's band row
+    assert not any("7 cells collected" in t for t in texts)
 
 
 def test_refresh_round_ui_is_a_noop_before_the_widgets_exist(_app):

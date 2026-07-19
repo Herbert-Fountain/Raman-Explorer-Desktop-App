@@ -218,6 +218,11 @@ class SessionMixin(_Base):
             "band_audit": list(self._state.get("band_audit") or []),
             "measured_ids": sorted(
                 int(i) for i in (self._state.get("measured_ids") or set())),
+            # Per-cell collection focus-Z: the band-centre set-Z each cell was exported/collected at,
+            # so which focus-Z a cell was measured at is stored as data (never re-derived from a band
+            # index that a later z0 shift renumbers). JSON-native {str(cell_id): float(z_um)}.
+            "cell_collect_z": {str(k): float(v) for k, v in
+                               (self._state.get("cell_collect_z") or {}).items()},
         }
 
         manifest = {
@@ -584,6 +589,8 @@ class SessionMixin(_Base):
             if _mids:
                 self._state["measured_ids"] = (
                     set(self._state.get("measured_ids") or set()) | _mids)
+            self._state["cell_collect_z"] = {
+                int(k): float(v) for k, v in (_disp.get("cell_collect_z") or {}).items()}
             if _disp.get("focal_bands_computed"):
                 # None → the layout-change clear inside _compute_band_plan is
                 # skipped, so it can't wipe the lifecycle state restored above.
@@ -872,6 +879,10 @@ class SessionMixin(_Base):
         if draft is None:
             return
         # P2-2: stamp the region this round COVERED, derived from the cells it actually measured.
+        # _round_ids is initialized BEFORE the try so the focal-band-snapshot block below (which reuses
+        # it) never depends on this best-effort region block having succeeded — otherwise a failure here
+        # would leave _round_ids unbound and silently drop the snapshot.
+        _round_ids = []
         try:
             from raman.core.acquisition_session import region_for_cells as _rfc
             _br_now = self._state.get("band_results")
@@ -883,6 +894,21 @@ class SessionMixin(_Base):
                 draft.coverslip_region = _rfc(self._state.get("mosaic_cells") or [], _round_ids)
         except Exception as _rge:
             _logger.warning(f"[round] coverslip region not derived: {_rge}")
+        try:
+            from raman.imaging import focal_bands as _fbx_snap
+            _bp = self._state.get("band_plan")
+            if isinstance(_bp, dict) and _bp.get("plan") is not None:
+                _coef = None
+                _surf = _bp.get("surface")
+                _hm = getattr(_surf, "height_map", None) or getattr(_surf, "_hm", None)
+                if _hm is not None and getattr(_hm, "coef", None) is not None:
+                    _coef = list(_hm.coef)
+                draft.focal_band_plan = _fbx_snap.band_plan_snapshot(
+                    _bp["plan"].bands, _bp.get("band_cells") or {}, set(_round_ids),
+                    tolerance_um=float(_bp.get("tolerance_um") or 0.0),
+                    z0_um=_bp.get("z0_um"), coeffs=_coef)
+        except Exception as _snape:
+            _logger.warning(f"[round] focal-band snapshot not attached: {_snape}")
         from raman.session.session_io import assemble_committed_round
         upd = assemble_committed_round(
             loaded_band_results=self._state.get("band_results"),

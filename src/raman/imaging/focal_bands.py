@@ -158,6 +158,74 @@ def bin_blanks_to_bands(band_idx, in_hull, band_cells):
     return band_blanks, n_extrap
 
 
+def band_collection_status(band_cells, measured_ids):
+    """``{band_idx: (n_measured, n_total)}`` — how many of each band's CURRENT cells have been measured.
+
+    Band completion is a property of the CELLS (which are reliably recorded in ``measured_ids``), NOT of a
+    stored band index. A band index only means ``floor((z - z0) / width)``, and ``z0`` is the minimum
+    predicted-Z over the gated cell set, so it silently shifts whenever a cell is excluded, an FL gate is
+    edited, or landmarks change over a multi-day collection — after which a persisted "band 4 collected"
+    index no longer names the physical band those cells were collected under. Deriving completion here from
+    the measured cell ids against the CURRENT plan is immune to that: ``n_measured == n_total`` is complete,
+    ``0 < n_measured < n_total`` is partial, ``0`` is not started. ``band_cells`` is ``{band_idx:
+    [cell_id, ...]}`` (from the current plan); ``measured_ids`` is the set of measured source labels.
+    """
+    measured = {int(c) for c in (measured_ids or ())}
+    out = {}
+    for bi, cids in (band_cells or {}).items():
+        cids = [int(c) for c in cids]
+        n_meas = sum(1 for c in cids if c in measured)
+        out[int(bi)] = (n_meas, len(cids))
+    return out
+
+
+def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um, coeffs=None):
+    """A compact, JSON-native record of a round's focal-band geometry, for the round's acquisition_session.
+    ``bands`` is the plan's Band list (each with ``index`` + ``set_z_um``); ``band_cells`` is
+    ``{band_idx: [cell_id...]}`` from the plan; ``round_cell_ids`` is the set of cells THIS round measured.
+    ``coeffs`` is the fitted surface plane [a,b,c] in the BF-pixel frame (optional). O(n_bands) — the
+    per-cell Z lives in cell_collect_z, so this stores only counts + set-Z per band, not cell lists."""
+    rc = {int(c) for c in (round_cell_ids or ())}
+    out_bands = []
+    for b in bands:
+        cids = [int(c) for c in (band_cells or {}).get(int(b.index), [])]
+        out_bands.append({"index": int(b.index), "set_z_um": float(b.set_z_um),
+                          "n_round_cells": sum(1 for c in cids if c in rc)})
+    snap = {
+        "tolerance_um": float(tolerance_um),
+        "band_width_um": 2.0 * float(tolerance_um),
+        "z0_um": (None if z0_um is None else float(z0_um)),
+        "n_bands": len(out_bands),
+        "bands": out_bands,
+    }
+    if coeffs is not None:
+        snap["surface"] = {"frame": "bf_pixel", "kind": "plane",
+                           "coeffs": [float(x) for x in coeffs]}
+    return snap
+
+
+def snapshot_review_header(session_id, acq_date):
+    """Header line naming the round whose stored geometry is being reviewed read-only. The round context
+    lives here (once) rather than being repeated per row, so a reviewer can tell WHICH round's focal
+    geometry the rows below belong to. Returns a single str."""
+    _id = str(session_id) if session_id is not None else "?"
+    _dt = f" ({acq_date})" if acq_date else ""
+    return f"Reviewing round {_id}{_dt} — read-only"
+
+
+def snapshot_review_rows(snapshot):
+    """Read-only band-list rows reconstructed from a round's stored band-plan snapshot (for reviewing a
+    completed round whose cells are no longer candidates). The round is named by snapshot_review_header
+    above, so the rows themselves drop any "this round" phrasing (which is wrong during review — there is
+    no active round) and just report each band's set-Z and how many cells that round collected. Returns
+    list[str]."""
+    rows = []
+    for b in (snapshot or {}).get("bands", []):
+        rows.append(f"#{int(b['index']):02d}  z {float(b['set_z_um']):+.1f} µm  "
+                    f"{int(b.get('n_round_cells', 0))} cells collected")
+    return rows
+
+
 def identify_collected_band(cell_ids, cell_band):
     """Which band a loaded result file belongs to. `cell_ids` = source_label ints
     found in the file; `cell_band` = {cell_id: band_idx} from the current plan.

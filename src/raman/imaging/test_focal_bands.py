@@ -145,3 +145,63 @@ def test_bin_blanks_to_bands_empty():
 def test_bin_blanks_to_bands_no_cell_bands_drops_all():
     band_blanks, n_extrap = fb.bin_blanks_to_bands([3, 4], [True, True], {0, 1})
     assert band_blanks == {} and n_extrap == 0
+
+
+# ---- band_collection_status: completion derived from measured CELLS, not stale band indices ----
+# Root cause of the focal-band-completion bug: band 'complete' was keyed to a bare band INDEX, which is
+# only meaningful relative to a specific z0. z0 shifts when the gated cell set changes (exclusions / gate
+# edits) over a multi-day collection, so the index no longer names the physical band the cells were
+# collected under. Deriving completion from the measured cell ids vs the CURRENT plan is immune to that.
+
+def test_band_collection_status_counts_measured_per_band():
+    band_cells = {3: [1, 2, 3], 4: [4, 5], 9: [6, 7, 8]}
+    measured = {1, 2, 4, 5, 6}          # band 3: 2/3 partial, band 4: 2/2 complete, band 9: 1/3 partial
+    st = fb.band_collection_status(band_cells, measured)
+    assert st == {3: (2, 3), 4: (2, 2), 9: (1, 3)}
+
+
+def test_band_collection_status_edge_cases():
+    assert fb.band_collection_status({}, {1, 2}) == {}
+    assert fb.band_collection_status({4: [1, 2]}, set()) == {4: (0, 2)}    # nothing measured
+    assert fb.band_collection_status({4: [1, 2]}, None) == {4: (0, 2)}     # None measured
+    # ids coerced to int; duplicates in band_cells counted once per unique cell is NOT assumed —
+    # band_cells holds unique cell ids per band by construction, so total == len.
+    assert fb.band_collection_status({7: [10, 11]}, {10}) == {7: (1, 2)}
+
+
+def test_band_plan_snapshot_is_json_native():
+    import json
+    from raman.imaging import focal_bands as fb
+    # minimal Band/BandPlan-shaped inputs
+    class B:
+        def __init__(self, i, z): self.index, self.set_z_um = i, z
+    bands = [B(3, 16.6), B(4, 20.6)]
+    band_cells = {3: [1, 2], 4: [4, 5, 6]}     # current plan's per-band cells
+    round_cell_ids = {2, 4, 5}                  # cells THIS round measured
+    snap = fb.band_plan_snapshot(bands, band_cells, round_cell_ids,
+                                 tolerance_um=2.0, z0_um=2.645, coeffs=[0.01, 0.0, 2.6])
+    json.dumps(snap)                            # must not raise
+    assert snap["tolerance_um"] == 2.0 and snap["band_width_um"] == 4.0 and snap["z0_um"] == 2.645
+    assert snap["surface"] == {"frame": "bf_pixel", "kind": "plane", "coeffs": [0.01, 0.0, 2.6]}
+    # per band: set_z + how many of THIS round's cells landed there
+    by_idx = {b["index"]: b for b in snap["bands"]}
+    assert by_idx[3]["set_z_um"] == 16.6 and by_idx[3]["n_round_cells"] == 1   # only cell 2
+    assert by_idx[4]["set_z_um"] == 20.6 and by_idx[4]["n_round_cells"] == 2   # cells 4,5
+
+
+def test_snapshot_review_rows_formats_each_band():
+    from raman.imaging import focal_bands as fb
+    snap = {"n_bands": 2, "bands": [{"index": 4, "set_z_um": 20.6, "n_round_cells": 345},
+                                    {"index": 9, "set_z_um": 40.6, "n_round_cells": 283}]}
+    rows = fb.snapshot_review_rows(snap)
+    assert rows == ["#04  z +20.6 µm  345 cells collected",
+                    "#09  z +40.6 µm  283 cells collected"]
+    assert fb.snapshot_review_rows(None) == []
+
+
+def test_snapshot_review_header_names_the_round():
+    from raman.imaging import focal_bands as fb
+    assert fb.snapshot_review_header("r2", "2026-01-11") == "Reviewing round r2 (2026-01-11) — read-only"
+    # missing date -> no parenthetical; missing id -> a placeholder rather than "None"
+    assert fb.snapshot_review_header("r2", None) == "Reviewing round r2 — read-only"
+    assert fb.snapshot_review_header(None, None) == "Reviewing round ? — read-only"
