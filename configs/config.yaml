@@ -206,3 +206,35 @@ targeting:
     max_cells: 40                 # soft cap / warning; the operator picks N cells within one focal band
     grid_algo_version: 1          # generator geometry version (invalidates replay if bumped)
     block_schema_version: 1       # version of the persisted sensor_placement block itself
+
+# Phase-2 Optimal Sensor Placement analysis (raman/analysis/field_reconstruction.py + the Results
+# "Field Reconstruction" sub-tab). Turns ONE dense per-cell grid acquisition into an accuracy-vs-N
+# reconstruction curve: reduce each point spectrum to a few interpolable scalars, KRIGE those over the
+# cell AREA (wavenumber is never an interpolation axis), order points by nested-greedy selection, and
+# score reconstruction on held-out points as N grows. The headline is the plateau/knee — the sampling
+# budget for every future cell. These are the PRE-REGISTERED decisions, fixed BEFORE any real data.
+field_reconstruction:
+  pca_components: 3          # PRIMARY krigeable target = the first 3 pooled-PCA scores (PCA fit on the
+                            #   pooled preprocessed spectra across all cells, seeded like every other
+                            #   analysis PCA). Headline = mean R² across these 3; also report the WORST.
+  sanity_band: "CH stretch"  # SECONDARY interpretable target = this named band's intensity (center/hw
+                            #   resolved from sanity_bands above: CH stretch, 2900 +/- 80). Kriged and
+                            #   scored separately as a chemically-meaningful cross-check on the PCA scores.
+  n_min: 1                   # N sweep = n_min..n_max inclusive. R² ~0 or negative at N=1-2 is CORRECT.
+  n_max: 15
+  table_rows: [1, 3, 5, 8, 10, 15]   # deliverable-table rows (subset of the sweep).
+  min_heldout: 15            # require >= this many held-out points per cell at the top N; skip (and
+                            #   COUNT) any cell whose grid is too small (needs n_max + min_heldout points).
+  plateau_frac: 0.95         # knee = smallest N with R²(N) >= plateau_frac * A, where A is the fitted
+                            #   asymptote of R²(N) = A(1 - exp(-N/tau)) per cell.
+  marginal_gain_thresh: 0.01 # companion knee = smallest N whose per-cell gain R²(N+1)-R²(N) < this.
+  kernel: "matern"          # kernel / variogram family = ConstantKernel * Matern(nu) + WhiteKernel.
+  matern_nu: 1.5             # nu=1.5 (once-differentiable): the robust default for cellular chemical
+                            #   fields — not over-smooth like an RBF, not too rough like exponential nu=0.5.
+  gp_restarts: 2             # marginal-likelihood restarts for the GP hyperparameter optimizer.
+  bootstrap_n: 2000          # resamples ACROSS CELLS for every 95% percentile CI (the cell is the unit).
+  seed: 42                   # matches the project analysis seed (reproducible PCA / random order / bootstrap).
+  # Kernel provenance = leave-one-cell-out (LOCO): the length-scale used to score cell i is the
+  # across-cell median of the OTHER cells' fitted length-scales (no pooled leak, matches the plan's
+  # leave-one-cell-out variogram fit). This is a fixed PROTOCOL, not a tunable knob — it lives in
+  # field_reconstruction.loco_length_scales.
