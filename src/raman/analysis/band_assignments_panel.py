@@ -193,7 +193,7 @@ class _BandAssignmentsPanel:
         if _show_hdr is not None:        # say what the column does, and how it differs from the filters
             _show_hdr.setToolTip("Draw this band's shaded region on the plot. Independent of the "
                                  "Class/Confidence filters, which hide rows from the table entirely. "
-                                 "Use “Show all bands” to re-tick them all.")
+                                 "Use “Show All Bands” to re-tick them all.")
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QTableWidget.SelectRows)
         self._table.setSelectionMode(QTableWidget.SingleSelection)
@@ -393,6 +393,13 @@ class _BandAssignmentsPanel:
         self._plot.addItem(self._highlight)
         self._highlight.setVisible(False)
         self._band_spans = []
+        # A click-to-centre zoom (_on_cell_clicked) disables X autorange permanently; re-arm it here so
+        # any STRUCTURAL change (arm / filter / visibility) refits the full spectrum rather than leaving
+        # the user stuck in a ~60 cm⁻¹ window with no obvious way back.
+        try:
+            self._plot.enableAutoRange(axis="x")
+        except Exception:
+            _logger.debug("could not re-enable x autorange", exc_info=True)
 
         wn, mean, std, arm_label = self._spectrum()
         assignments = self._assignments
@@ -558,6 +565,11 @@ class _BandAssignmentsPanel:
         self._suppress_select = True
         try:
             self._table.selectRow(vis_row)
+            # scroll it into view — a selection you cannot see makes the band->row link invisible for
+            # most of the 40 rows (only ~9 fit on screen)
+            _it = self._table.item(vis_row, _C_CENTER)
+            if _it is not None:
+                self._table.scrollToItem(_it)
         finally:
             self._suppress_select = False
         self._selected_center = hit["center"]
