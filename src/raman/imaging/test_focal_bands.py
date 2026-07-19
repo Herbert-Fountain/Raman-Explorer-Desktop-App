@@ -56,6 +56,23 @@ def test_extrapolated_points_are_flagged():
     assert plan.extrapolated_indices == [1]
 
 
+def test_include_extrapolated_false_drops_out_of_hull_cells_from_bands():
+    """The safety gate the band export relies on (2026-07-19): with include_extrapolated=False a cell
+    OUTSIDE the focus-surface hull gets NO band, so it is never exported at an EXTRAPOLATED focus Z — only
+    flagged. This is what stops a corner landmark left without a focus Z (which makes the cell-clip hull a
+    superset of the surface hull) from letting a gap cell be acquired out of focus, a hazard the
+    curvature-aware surface amplifies vs the old plane."""
+    surf = _PlaneSurface(a=0.01, radius=100.0)
+    xy = np.array([[0.0, 0.0], [50.0, 0.0], [500.0, 0.0]])     # index 2 is outside the hull
+    plan = fb.assign_bands(xy, surf, tolerance_um=1.0, include_extrapolated=False)
+    banded = sorted(i for b in plan.bands for i in b.target_indices)
+    assert banded == [0, 1] and 2 not in banded, "the out-of-hull cell is NOT banded"
+    assert plan.extrapolated_indices == [2], "but it is still flagged (so the operator is warned)"
+    # control: the default (include_extrapolated=True) WOULD band it — proving the flag is what drops it
+    plan_incl = fb.assign_bands(xy, surf, tolerance_um=1.0)
+    assert 2 in sorted(i for b in plan_incl.bands for i in b.target_indices)
+
+
 def test_band_index_field_matches_assign_bands_edges():
     surf = _PlaneSurface(a=0.01)                       # z = 0.01*x
     cells_xy = np.column_stack([np.linspace(-500, 500, 51), np.zeros(51)])

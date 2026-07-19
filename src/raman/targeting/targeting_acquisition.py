@@ -426,7 +426,16 @@ class AcquisitionMixin(_Base):
             self._state["band_plan"] = None
             return False, note
         tol = float(self._band_tol_spin.value())
-        plan = _fbx.assign_bands(stg, surf, tol)
+        # include_extrapolated=False: a cell OUTSIDE the focus-surface hull (the Z-complete-landmark hull)
+        # has only an EXTRAPOLATED predicted Z, so it is NOT given a band and never exported. Otherwise it
+        # would be binned by a Z the surface only guessed and measured at that band's set-Z — and the
+        # curvature-aware surface makes that guess much larger than the old plane did (up to several µm,
+        # the exact focus error this surface work exists to remove). The cell hull-clip upstream uses the
+        # COMPLETE-landmark hull (pixel+stage, for the pixel→stage calibration); if a corner landmark has
+        # no focus Z, that hull is a superset of the surface hull, and only this gate stops a gap cell from
+        # being acquired out of focus. Herb's wells (all landmarks Z-complete) have no gap, so this is a
+        # no-op there and a safety net elsewhere.
+        plan = _fbx.assign_bands(stg, surf, tol, include_extrapolated=False)
         cell_band = {}
         band_cells = {}
         for i, cid in enumerate(ids.tolist()):
@@ -435,6 +444,11 @@ class AcquisitionMixin(_Base):
                 continue
             cell_band[int(cid)] = int(bidx)
             band_cells.setdefault(int(bidx), []).append(int(cid))
+        _n_extrap = len(plan.extrapolated_indices)
+        if _n_extrap:
+            self._log(f"[bands] {_n_extrap} gated cell(s) fall OUTSIDE the focus-surface hull and were "
+                      f"EXCLUDED from banding/export — their focus Z would be extrapolated. Add a landmark "
+                      f"with a focus Z near them (or they cannot be acquired in focus).", color="orange")
         # Distribute the PLACED blanks across the SAME bands by predicted Z, using
         # the cell plan's z0 + raw bins (via band_index_field, NOT a fresh
         # assign_bands) so blank band indices match the cells'. This is what makes

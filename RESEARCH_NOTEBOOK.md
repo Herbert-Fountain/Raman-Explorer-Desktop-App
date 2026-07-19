@@ -66,6 +66,18 @@ surface contract and save/restore. A residual ~17% of measured cells still fall 
 the *exact* collection surface (the quadratic is a close but not identical match to the collection-time TPS),
 which is why the per-well reconstructed snapshot remains the authoritative as-collected record.
 
+**Fast-follow (same day) — don't band a cell on an extrapolated Z.** The adversarial review flagged a
+pre-existing hull mismatch the curvature-aware surface makes riskier: cells are hull-clipped for banding
+against the COMPLETE-landmark hull (pixel + stage — the calibration trust region), but the focus surface is
+fit only on Z-complete landmarks (pixel + stage + Z). If a corner landmark is placed with a stage coordinate
+but no focus Z, the clip hull is a *superset* of the surface hull, and a cell in the gap would be binned by
+an EXTRAPOLATED Z and acquired at that band's set-Z — out of focus. The old flat plane extrapolated mildly;
+the quadratic can be several µm off, the exact error this work removes. `_compute_band_plan` now calls
+`assign_bands(..., include_extrapolated=False)`, so any cell outside the focus-surface hull gets **no band
+and is never exported** (only flagged), with an orange warning telling the operator to add a landmark Z near
+it. This is a **no-op on the real wells** (all 40 landmarks are Z-complete, so the two hulls coincide and 0
+cells are dropped — verified: identical z0/degree/band counts before and after) and a safety net elsewhere.
+
 ---
 
 ## 2026-07-19 — Reconstructing a legacy well's focal bands from its own save history
