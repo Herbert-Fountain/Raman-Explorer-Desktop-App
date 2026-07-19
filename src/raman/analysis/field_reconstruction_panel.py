@@ -14,10 +14,13 @@ injection mirrors the other four tabs (Ask / Clustering / Heatmap / Group Stats)
 
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
-                            QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView)
+                            QCheckBox, QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView)
+
+import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
 from raman.core import qt_worker as _qw
+from raman.analysis import sensor_power as _pw
 
 _logger = _get_logger("field_recon_panel")
 
@@ -79,9 +82,14 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                         ("Random", "random")):
         strat_combo.addItem(_name, _key)
     strat_combo.wheelEvent = lambda e: e.ignore()
+    compare_chk = QCheckBox("Compare greedy vs random")
+    compare_chk.setChecked(True)
+    compare_chk.setToolTip("Also run a random ordering on the SAME cells and score the placement "
+                           "advantage, paired per cell (adds compute time).")
     run_btn = QPushButton("Compute Reconstruction")
     crow.addWidget(QLabel("Point ordering:"))
     crow.addWidget(strat_combo)
+    crow.addWidget(compare_chk)
     crow.addWidget(run_btn)
     crow.addStretch(1)
     lay.addWidget(controls)
@@ -114,6 +122,31 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
     extra_lbl.setWordWrap(True)
     extra_lbl.setStyleSheet("color:#444; padding:2px;")
     lay.addWidget(extra_lbl)
+
+    # Precision (is this many cells enough?) + the greedy-vs-random placement advantage, both computed
+    # from the MEASURED cells at the plateau/knee — the empirical counterpart of the pre-run readout.
+    precision_lbl = QLabel("")
+    precision_lbl.setWordWrap(True)
+    precision_lbl.setStyleSheet("color:#111; padding:2px;")
+    precision_lbl.setVisible(False)
+    lay.addWidget(precision_lbl)
+    strategy_lbl = QLabel("")
+    strategy_lbl.setWordWrap(True)
+    strategy_lbl.setStyleSheet("color:#333; padding:2px;")
+    strategy_lbl.setVisible(False)
+    lay.addWidget(strategy_lbl)
+
+    save_row = QWidget()
+    srow = QHBoxLayout(save_row)
+    srow.setContentsMargins(0, 0, 0, 0)
+    save_btn = QPushButton("Save Result → Session")
+    save_btn.setEnabled(False)
+    csv_btn = QPushButton("Export Table CSV")
+    csv_btn.setEnabled(False)
+    srow.addWidget(save_btn)
+    srow.addWidget(csv_btn)
+    srow.addStretch(1)
+    lay.addWidget(save_row)
 
     caveat_box = QGroupBox("What This Measures")
     caveat_box.setCheckable(True)
@@ -156,6 +189,73 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
         else:
             extra_lbl.setText("")
 
+    _last = {"payload": None, "csv": None}
+
+    def _reference_N(res, rows, primary):
+        """The budget N at which to report PRECISION: the plateau knee (the operating budget) when
+        finite and scored, else the largest table row present. Keyed off the PRIMARY strategy the
+        operator actually ran — not a hardcoded 'greedy'."""
+        agg = res.aggregate.get(primary, {})
+        knee = agg.get("plateau", {}).get("mean_knee", float("nan"))
+        if knee == knee:
+            k = int(round(knee))
+            if k in agg.get("per_n", {}):
+                return k
+        present = [r["N"] for r in rows]
+        return present[-1] if present else None
+
+    def _summarize_and_save(res, rows, sentence, primary, comp):
+        """Empirical precision (at the operating-budget knee) + the placement advantage (at the N where
+        it is LARGEST, not the plateau where it vanishes), then stash the JSON payload + CSV. Everything
+        is keyed off the operator's SELECTED primary strategy and its comparison partner."""
+        pcfg = _pw.power_config(cfg)
+        conf, target = float(pcfg["conf"]), float(pcfg["target_ci_halfwidth"])
+        min_stop = int(pcfg["min_cells_for_stop"])
+        boot, seed = int(res.config.bootstrap_n), int(res.config.seed)
+        ref_N = _reference_N(res, rows, primary)
+        primary_r2 = fr_mod().per_cell_headline_at_N(res, primary, ref_N) if ref_N else np.zeros(0)
+        prec = _pw.empirical_precision(primary_r2, conf, boot, seed)
+        strat = None
+        gain_N = None
+        if prec["n"] >= 2:
+            hw = prec["halfwidth"]
+            met, kind = _pw.precision_verdict(hw, prec["n"], target, min_stop)
+            if kind == "met":
+                proj = "Precision target met — you could stop here."
+            elif kind == "too_few":
+                # A tight CI at tiny n is luck, not precision — the SD estimate itself is unreliable.
+                proj = (f"Only {prec['n']} cells — too few to judge precision reliably; keep acquiring "
+                        f"(aim for ≥{min_stop}).")
+            else:
+                need = _pw.cells_needed_projection(prec["n"], hw, target)
+                proj = f"For ±{target:g} you would need ~{need} cells (have {prec['n']})."
+            precision_lbl.setText(f"Precision at N={ref_N}: 95% CI ±{_fmt(hw)} on mean R² "
+                                  f"(n={prec['n']} cells). {proj}")
+            precision_lbl.setStyleSheet("color:%s; padding:2px;" % ("#1a7f37" if met else "#b26a00"))
+            precision_lbl.setVisible(True)
+        else:
+            precision_lbl.setVisible(False)
+        if comp is not None:
+            gain_N = fr_mod().peak_gain_N(res, primary, comp) or ref_N
+            a = fr_mod().per_cell_headline_at_N(res, primary, gain_N)
+            b = fr_mod().per_cell_headline_at_N(res, comp, gain_N)
+            strat = _pw.empirical_paired_gain(a, b, conf, boot, seed)
+            strat["N"] = gain_N
+            lo, hi = strat["ci"]
+            sig = "significant" if strat["significant"] else "not significant"
+            strategy_lbl.setText(
+                f"Placement advantage ({primary} − {comp}), largest at N={gain_N}: "
+                f"Δ={strat['mean_gain']:+.3f} [95% CI {lo:+.3f}, {hi:+.3f}], {sig} "
+                f"(paired across {strat['n']} cells; the advantage is greatest in the sparse-budget "
+                f"regime and shrinks toward the plateau).")
+            strategy_lbl.setVisible(True)
+        else:
+            strategy_lbl.setVisible(False)
+        _last["payload"] = _build_payload(res, rows, sentence, ref_N, prec, strat, primary)
+        _last["csv"] = fr_mod().deliverable_csv(res, primary)
+        save_btn.setEnabled(True)
+        csv_btn.setEnabled(True)
+
     def _run(*_a):
         # Snapshot every input on the MAIN thread — the compute runs on a worker and must touch no Qt
         # and no live state (qt_worker.run_task convention).
@@ -173,6 +273,7 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
         nucleus = st.get("nucleus_mask")
         mosaic = st.get("mosaic_cells") or []
         strategy = strat_combo.currentData() or "greedy"
+        compare = "random" if (compare_chk.isChecked() and strategy != "random") else None
 
         if not point_spectra or wn is None:
             status.setText("No per-point Raman spectra loaded. Load a session + band results in "
@@ -185,11 +286,14 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
             return
 
         _cfg = cfg
+        # A new run invalidates the previous saveable result.
+        save_btn.setEnabled(False)
+        csv_btn.setEnabled(False)
 
         def _compute():
-            from raman.analysis import field_reconstruction as _fr
-            return _fr.reconstruct_from_session(
-                point_spectra, wn, sample_points, labels, nucleus, mosaic, _cfg, strategy=strategy)
+            return fr_mod().reconstruct_from_session(
+                point_spectra, wn, sample_points, labels, nucleus, mosaic, _cfg,
+                strategy=strategy, compare=compare)
 
         def _error(_e):
             status.setText(f"Reconstruction failed: {_e}")
@@ -205,6 +309,8 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                     f"{n_skip} cell(s) skipped). This analysis requires a dense-grid "
                     f"sensor-placement acquisition (36–50+ points/cell).")
                 _render([], "", res)
+                precision_lbl.setVisible(False)
+                strategy_lbl.setVisible(False)
                 return
             status.setText(
                 f"{res.strategies[0]} ordering · {n_used} cell(s) used"
@@ -214,10 +320,97 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                    if res.n_points_dropped_no_xy else "")
                 + f" · targets: {', '.join(res.target_names)}.")
             _render(rows, sentence, res)
+            try:
+                primary = res.strategies[0]
+                comp = res.strategies[1] if len(res.strategies) > 1 else None
+                _summarize_and_save(res, rows, sentence, primary, comp)
+            except Exception:
+                _logger.warning("field-recon: precision/strategy summary failed", exc_info=True)
 
         _qw.run_task(_compute, on_done=_display, on_error=_error,
                      group="field-recon", name="field-recon",
                      busy=(run_btn, status, "Kriging + nested-greedy over each cell…"))
 
+    def _save(*_a):
+        if _last.get("payload") is None:
+            return
+        stt = getattr(_targeting_bridge, "state", None)
+        if stt is not None:
+            stt["field_reconstruction_result"] = _last["payload"]
+            status.setText(status.text() + "  ✓ saved to session.")
+
+    def _export_csv(*_a):
+        if not _last.get("csv"):
+            return
+        from qtpy.QtWidgets import QFileDialog
+        path, _f = QFileDialog.getSaveFileName(w, "Export deliverable table",
+                                               "field_reconstruction.csv", "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(_last["csv"])
+            status.setText(status.text() + f"  ✓ CSV → {path}")
+        except OSError as _e:
+            status.setText(f"CSV export failed: {_e}")
+
     run_btn.clicked.connect(_run)
+    save_btn.clicked.connect(_save)
+    csv_btn.clicked.connect(_export_csv)
     return w
+
+
+def fr_mod():
+    """Lazy import of the heavy analysis module (kept out of the panel's import path)."""
+    from raman.analysis import field_reconstruction as _fr
+    return _fr
+
+
+def _jsonable(v):
+    """Coerce numpy scalars / tuples to JSON-native for the session payload."""
+    if isinstance(v, (tuple, list)):
+        return [_jsonable(x) for x in v]
+    if hasattr(v, "item"):
+        return v.item()
+    if isinstance(v, float) and v != v:
+        return None
+    return v
+
+
+def _build_payload(res, rows, sentence, ref_N, prec, strat, primary="greedy"):
+    """A JSON-native, provenance-stamped record of the reconstruction result for the session save.
+    Keyed off the actual PRIMARY strategy so a maximin/random run persists its own table + plateau."""
+    import datetime as _dt
+    import os as _os
+    commit = "unknown"
+    try:
+        import subprocess as _sp
+        commit = _sp.check_output(["git", "rev-parse", "--short", "HEAD"],
+                                  cwd=_os.path.dirname(_os.path.abspath(__file__)),
+                                  stderr=_sp.DEVNULL).decode().strip() or "unknown"
+    except Exception:
+        _logger.debug("git commit provenance stamp left as unknown", exc_info=True)
+    cfg = res.config
+    return {
+        "table": [{k: _jsonable(v) for k, v in r.items()} for r in rows],
+        "plateau_sentence": sentence,
+        "plateau": {k: _jsonable(v) for k, v in res.aggregate.get(primary, {}).get("plateau", {}).items()},
+        "reference_N": _jsonable(ref_N),
+        "precision": {k: _jsonable(v) for k, v in (prec or {}).items()},
+        "strategy_comparison": ({k: _jsonable(v) for k, v in strat.items()} if strat else None),
+        "params": {
+            "primary_strategy": str(primary),
+            "target_names": list(res.target_names),
+            "strategies": list(res.strategies),
+            "n_cells_used": int(res.n_cells_used),
+            "n_cells_skipped": int(res.n_cells_skipped),
+            "n_points_used": int(res.n_points_used),
+            "pca_components": int(cfg.pca_components), "matern_nu": float(cfg.matern_nu),
+            "n_sweep": [int(cfg.n_min), int(cfg.n_max)], "min_heldout": int(cfg.min_heldout),
+            "plateau_frac": float(cfg.plateau_frac), "bootstrap_n": int(cfg.bootstrap_n),
+            "seed": int(cfg.seed), "kernel": "ConstantKernel*Matern(nu=1.5)+WhiteKernel",
+            "kernel_provenance": "leave-one-cell-out",
+            "git_commit": commit,
+            "saved_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        },
+    }

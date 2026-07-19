@@ -833,21 +833,89 @@ def plateau_sentence(result, strategy="greedy"):
             f"fitted asymptote).")
 
 
+def per_cell_headline_at_N(result, strategy, N):
+    """The per-cell headline R² (mean over the PCA components) at budget ``N`` for ``strategy``, as a
+    ``(n_cells_used,)`` array in ``used_cell_ids`` order (NaN where that cell has no score at ``N``).
+
+    This is the per-cell replicate vector the precision / strategy-power summaries operate on (the
+    cell is the unit of replication). Unknown strategy → empty array; an N never scored → all-NaN."""
+    per = result.per_cell.get(strategy)
+    if not per:
+        return np.zeros(0, dtype=float)
+    pca_idx = list(result.pca_idx)
+    out = []
+    for cid in result.used_cell_ids:
+        cv = per.get(cid, {})
+        rec = cv.get(int(N))
+        if rec is None:
+            out.append(float("nan"))
+        else:
+            out.append(_mean_finite(rec["r2"][pca_idx]) if pca_idx else float("nan"))
+    return np.asarray(out, dtype=float)
+
+
+def peak_gain_N(result, primary, comp, ns=None):
+    """The budget N (over the deliverable rows, or an explicit ``ns``) at which the mean paired
+    advantage of ``primary`` over ``comp`` is LARGEST.
+
+    Smart placement helps most in the sparse-to-mid-budget regime; at the plateau both strategies
+    have saturated and the advantage vanishes, so reporting the gain "at the knee" understates it.
+    Returns None when ``comp`` (or ``primary``) was not run, or no N has >=2 paired cells."""
+    per = result.per_cell or {}
+    if primary not in per or comp not in per or primary == comp:
+        return None
+    candidate = ns if ns is not None else [r["N"] for r in deliverable_table(result, primary)]
+    best_N, best_gain = None, -np.inf
+    for N in candidate:
+        a = per_cell_headline_at_N(result, primary, N)
+        b = per_cell_headline_at_N(result, comp, N)
+        m = np.isfinite(a) & np.isfinite(b)
+        if int(m.sum()) < 2:
+            continue
+        g = float(np.mean(a[m] - b[m]))
+        if g > best_gain:
+            best_gain, best_N = g, int(N)
+    return best_N
+
+
 def reconstruct_from_session(point_spectra, wavenumbers, sample_points, labels,
-                             nucleus_mask, mosaic_cells, cfg_dict, *, strategy="greedy"):
+                             nucleus_mask, mosaic_cells, cfg_dict, *, strategy="greedy",
+                             compare=None):
     """The Phase-2 wire, pure + Qt-free so the Results tab can run it on a worker thread.
 
     Builds per-point provenance from the PERSISTED ``sample_points`` (each spectrum's TRUE grid
     location) via ``point_provenance.provenance_from_cells(sample_points=...)``, runs the
-    reconstruction, and returns ``(result, deliverable_rows, plateau_sentence)``. ``sample_points``
-    None/empty → provenance recomputes positions from the cell outline exactly as the legacy path,
-    which yields too few located points for a dense-grid analysis, so the table comes back empty
-    (an honest 'no usable dense grid' outcome, not a crash)."""
+    reconstruction, and returns ``(result, deliverable_rows, plateau_sentence)``. ``compare`` (e.g.
+    ``"random"``) runs a second ordering strategy on the SAME cells so the panel can score the
+    greedy-vs-baseline placement advantage paired per cell. ``sample_points`` None/empty →
+    provenance recomputes positions from the cell outline exactly as the legacy path, which yields
+    too few located points for a dense-grid analysis, so the table comes back empty (an honest 'no
+    usable dense grid' outcome, not a crash)."""
     from raman.analysis import point_provenance as _pp
     cfg = FieldReconConfig.from_config(cfg_dict)
     prov = _pp.provenance_from_cells(point_spectra, mosaic_cells, labels,
                                      nucleus_mask=nucleus_mask, sample_points=sample_points)
-    res = run_field_reconstruction(point_spectra, wavenumbers, prov, cfg, strategies=(strategy,))
+    strategies = (strategy,) if (not compare or compare == strategy) else (strategy, compare)
+    res = run_field_reconstruction(point_spectra, wavenumbers, prov, cfg, strategies=strategies)
     rows = deliverable_table(res, strategy)
     sentence = plateau_sentence(res, strategy)
     return res, rows, sentence
+
+
+def deliverable_csv(result, strategy="greedy"):
+    """Render the §9 deliverable table to CSV text for export: a leading comment with the plateau
+    sentence, the column header, then one row per pre-registered N. Pure + JSON-free so it is
+    unit-testable and identical to what the panel shows."""
+    import csv as _csv
+    import io as _io
+    buf = _io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow([f"# {plateau_sentence(result, strategy)}"])
+    w.writerow(["N", "Mean R2", "Across-cell SD", "95% CI low", "95% CI high",
+                "Normalized RMSE", "Mean kriging SD", "Cells (n)",
+                "Worst PCA component R2", "CH-stretch band R2"])
+    for r in deliverable_table(result, strategy):
+        lo, hi = r["ci"]
+        w.writerow([r["N"], r["mean_r2"], r["sd"], lo, hi, r["nrmse"], r["mean_sd"],
+                    r["n_cells"], r["worst_component_r2"], r["band_r2"]])
+    return buf.getvalue()

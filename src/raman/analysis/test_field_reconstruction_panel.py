@@ -49,6 +49,11 @@ def _status_labels(w):
     return [lb.text() for lb in w.findChildren(QLabel)]
 
 
+def _button(w, needle):
+    from qtpy.QtWidgets import QPushButton
+    return next(b for b in w.findChildren(QPushButton) if needle in b.text())
+
+
 def test_panel_builds_and_computes_table(_app):
     explore, bridge = _sources()
     cfg = {"field_reconstruction": {"gp_restarts": 0}}
@@ -62,6 +67,55 @@ def test_panel_builds_and_computes_table(_app):
     assert _wait_for(lambda: table.rowCount() == 6)
     # N column of the six pre-registered rows
     assert [table.item(i, 0).text() for i in range(6)] == ["1", "3", "5", "8", "10", "15"]
+
+
+def test_panel_shows_precision_and_strategy_and_saves(_app):
+    import json
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    from qtpy.QtWidgets import QTableWidget
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()                              # compare checkbox is checked by default
+    assert _wait_for(lambda: table.rowCount() == 6)
+    texts = _status_labels(w)
+    assert any("Precision at N=" in t for t in texts)
+    assert any("Placement advantage (greedy − random)" in t for t in texts)
+    # Save → session writes a JSON-serializable payload under the persisted key.
+    save = _button(w, "Save Result")
+    assert save.isEnabled()
+    save.click()
+    payload = bridge.state.get("field_reconstruction_result")
+    assert payload is not None
+    json.dumps(payload)                                 # must be JSON-native (no numpy scalars/tuples)
+    assert payload["params"]["kernel_provenance"] == "leave-one-cell-out"
+    assert len(payload["table"]) == 6
+
+
+def test_panel_primary_maximin_populates_precision_and_csv(_app, tmp_path, monkeypatch):
+    # Regression: the precision/strategy/CSV/save block must key off the SELECTED strategy, not a
+    # hardcoded "greedy". With maximin as primary, precision must still populate and the CSV must
+    # carry data rows (a hardcoded "greedy" would leave both empty since greedy was never run).
+    from qtpy.QtWidgets import QComboBox, QCheckBox, QTableWidget
+    import qtpy.QtWidgets as _QW
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    combo = w.findChild(QComboBox)
+    combo.setCurrentIndex(combo.findData("maximin"))
+    w.findChild(QCheckBox).setChecked(False)                 # only maximin runs (no comparison)
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    assert any("Precision at N=" in t for t in _status_labels(w))     # NOT hidden → primary honored
+    out = tmp_path / "maximin.csv"
+    monkeypatch.setattr(_QW.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(out), "")))
+    _button(w, "Export Table CSV").click()
+    body = out.read_text(encoding="utf-8")
+    assert sum(1 for ln in body.splitlines() if ln[:1].isdigit()) == 6  # six real data rows, not empty
 
 
 def test_panel_guards_missing_spectra(_app):

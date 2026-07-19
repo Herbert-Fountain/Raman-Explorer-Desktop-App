@@ -473,6 +473,72 @@ def test_reconstruct_from_session_wires_sample_points_to_table():
     assert isinstance(sentence, str) and sentence
 
 
+def test_per_cell_headline_at_N_returns_aligned_r2():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=5, grid=(6, 6), pitch=6.0, seed=8)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)
+    r2 = fr.per_cell_headline_at_N(res, "greedy", 10)
+    # one value per used cell, in used_cell_ids order; the mean matches the aggregate mean_r2 at N=10
+    assert r2.shape == (res.n_cells_used,)
+    assert np.nanmean(r2) == pytest.approx(res.aggregate["greedy"]["per_n"][10]["mean_r2"], rel=1e-6)
+
+
+def test_peak_gain_N_is_mid_curve_not_the_plateau():
+    # The greedy-vs-random advantage is largest in the sparse-budget regime and vanishes at the
+    # plateau (both strategies saturate) — peak_gain_N must report where placement actually helps.
+    ps, wn, prov, _ = _multicell_fixture(n_cells=8, grid=(7, 6), pitch=6.0, wn_n=110, seed=2)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg, strategies=("greedy", "random"))
+    N = fr.peak_gain_N(res, "greedy", "random")
+    assert N in (1, 3, 5, 8, 10)                    # a sparse-to-mid N, NOT the saturated plateau (15)
+    # the gain at the peak N is the maximum over the table rows — in particular >= the near-plateau
+    # top row, where both strategies have converged and the advantage has vanished.
+    def _gain(n):
+        a = fr.per_cell_headline_at_N(res, "greedy", n)
+        b = fr.per_cell_headline_at_N(res, "random", n)
+        m = np.isfinite(a) & np.isfinite(b)
+        return float(np.mean(a[m] - b[m]))
+    assert _gain(N) >= _gain(15) - 1e-9
+    assert _gain(N) >= _gain(10) - 1e-9
+
+
+def test_peak_gain_N_none_without_comparison():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=4, grid=(6, 6), pitch=6.0, seed=2)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)     # greedy only
+    assert fr.peak_gain_N(res, "greedy", "random") is None
+
+
+def test_per_cell_headline_at_N_unknown_strategy_or_N_is_empty():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=4, grid=(6, 6), pitch=6.0, seed=8)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)
+    assert fr.per_cell_headline_at_N(res, "maximin", 10).size == 0     # strategy not run
+    assert np.all(~np.isfinite(fr.per_cell_headline_at_N(res, "greedy", 99)))  # N never scored
+
+
+def test_reconstruct_from_session_runs_comparison_strategy():
+    ps, wn, _, sample_points, labels, nucleus, mosaic = _multicell_fixture(
+        n_cells=4, grid=(6, 6), pitch=6.0, seed=12, with_masks=True)
+    cfg_dict = {"field_reconstruction": {"gp_restarts": 0}}
+    res, rows, _ = fr.reconstruct_from_session(
+        ps, wn, sample_points, labels, nucleus, mosaic, cfg_dict,
+        strategy="greedy", compare="random")
+    assert set(res.per_cell) == {"greedy", "random"}     # both ordered + scored
+    assert [r["N"] for r in rows] == [1, 3, 5, 8, 10, 15]  # table still the primary strategy
+
+
+def test_deliverable_csv_has_header_rows_and_plateau_line():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=5, grid=(6, 6), pitch=6.0, seed=13)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)
+    csv = fr.deliverable_csv(res, strategy="greedy")
+    lines = [ln for ln in csv.splitlines() if ln.strip()]
+    assert any(ln.startswith("N,") for ln in lines)              # the column header
+    assert sum(1 for ln in lines if ln[0:1].isdigit()) == 6      # six data rows (1,3,5,8,10,15)
+    assert any("plateau" in ln.lower() for ln in lines)          # the knee/plateau sentence is included
+
+
 def test_reconstruct_from_session_without_positions_returns_empty_table():
     # No sample_points (a normal, non-grid acquisition) → provenance recompute yields few points per
     # cell; every cell is skipped and the table is empty (honest, not a crash).

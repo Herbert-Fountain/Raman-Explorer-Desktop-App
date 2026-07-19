@@ -3999,3 +3999,28 @@ def test_apply_session_refreshes_the_round_ui_after_band_results_are_restored(_a
     assert seq.index("_restore_display") < len(seq) - 1 - seq[::-1].index("_refresh_round_ui"), (
         "the LAST _refresh_round_ui must come after _restore_display, or Append reads a None "
         "band_results and greys itself out on a measured well")
+
+
+# ---- cross-session leak of persisted analysis results (SessionMixin._restore_analysis_results) ----
+
+def test_restore_analysis_results_wipes_prior_session_before_restore(_app):
+    """Regression: self._state is reused across opens, so opening a session with NO saved result must
+    clear the previously-open session's result — else it silently re-persists under the wrong well."""
+    from unittest.mock import MagicMock
+    from raman.targeting.targeting_session import SessionMixin
+    ns = MagicMock()
+    ns._state = {"field_reconstruction_result": {"well": "A", "knee": 8},
+                 "group_stats_result": {"g": 1}, "ask_results": [1, 2]}
+    SessionMixin._restore_analysis_results(ns, {})            # new session carries no results
+    assert ns._state["field_reconstruction_result"] is None
+    assert ns._state["group_stats_result"] is None
+    assert ns._state["ask_results"] == []
+
+
+def test_restore_analysis_results_restores_present_result(_app):
+    from unittest.mock import MagicMock
+    from raman.targeting.targeting_session import SessionMixin
+    ns = MagicMock()
+    ns._state = {"field_reconstruction_result": {"well": "A"}}   # stale from a prior session
+    SessionMixin._restore_analysis_results(ns, {"field_reconstruction_result": {"well": "B"}})
+    assert ns._state["field_reconstruction_result"] == {"well": "B"}   # this session's own result

@@ -135,6 +135,13 @@ class SensorPlacementMixin(_Base):
         self._lbl_sensor_budget.setWordWrap(True)
         self._lbl_sensor_budget.setStyleSheet("font-size: 11px; color: #333;")
         v.addWidget(self._lbl_sensor_budget)
+        # Pre-run PRECISION + strategy POWER: whether this many cells will yield a usefully tight result
+        # BEFORE any acquisition time is spent (raman/analysis/sensor_power.py). Green when the expected
+        # CI half-width clears the target.
+        self._lbl_sensor_power = QLabel("")
+        self._lbl_sensor_power.setWordWrap(True)
+        self._lbl_sensor_power.setStyleSheet("font-size: 11px; color: #333;")
+        v.addWidget(self._lbl_sensor_power)
         self._lbl_sensor_warn = QLabel("")
         self._lbl_sensor_warn.setWordWrap(True)
         self._lbl_sensor_warn.setStyleSheet("font-size: 11px; color: #b26a00;")
@@ -421,6 +428,8 @@ class SensorPlacementMixin(_Base):
                 "No grid points yet — select cells and set a spacing "
                 + ("(calibrate landmarks to resolve µm→px)." if not scale else "."))
             self._lbl_sensor_budget.setText("")
+            if getattr(self, "_lbl_sensor_power", None):
+                self._lbl_sensor_power.setText("")
             self._lbl_sensor_warn.setText("")
             return
         self._lbl_sensor_counts.setText(
@@ -439,7 +448,45 @@ class SensorPlacementMixin(_Base):
             f"At {integ:g} s/spot → {_fd(secs)} integration (lower bound; excludes stage "
             f"travel + refocus). Within {budget_min:g} min: ~{n_fit} cells at this density.")
 
+        if getattr(self, "_lbl_sensor_power", None) is not None:
+            txt, ok = self._sensor_power_text()
+            self._lbl_sensor_power.setText(txt)
+            self._lbl_sensor_power.setStyleSheet(
+                "font-size: 11px; color: %s;" % ("#1a7f37" if ok else "#b26a00"))
+
         self._lbl_sensor_warn.setText(self._sensor_warning_text(cfg, st))
+
+    def _sensor_power_text(self):
+        """Pre-run precision + strategy-power line. Returns (text, is_ok) where is_ok means the expected
+        CI half-width already clears the target at the current usable-cell count. n = the number of
+        SELECTED cells whose grid will actually be scorable (>= the reconstruction's held-out
+        requirement); a smaller grid is skipped by the analysis, so it must not inflate n here."""
+        from raman.analysis import sensor_power as _pw
+        from raman.analysis.field_reconstruction import FieldReconConfig as _FRC
+        pcfg = _pw.power_config(self._cfg)
+        frc = _FRC.from_config(self._cfg)
+        need = int(frc.n_max) + int(frc.min_heldout)
+        n = sum(1 for pts in (self._sensor_grids or {}).values() if len(pts) >= need)
+        sd = float(pcfg["assumed_across_cell_sd"])
+        target = float(pcfg["target_ci_halfwidth"])
+        conf = float(pcfg["conf"])
+        if n < 2:
+            n_need = _pw.min_cells_for_halfwidth(sd, target, conf)
+            return (f"Precision: need ≥2 scorable cells (≥{need} points each) to estimate a CI; "
+                    f"~{n_need} cells give ±{target:g} on mean R² at assumed SD {sd:g}.", False)
+        hw = _pw.ci_halfwidth(sd, n, conf)
+        n_need = _pw.min_cells_for_halfwidth(sd, target, conf)
+        power = _pw.paired_power(pcfg["assumed_strategy_gain"], pcfg["assumed_strategy_gain_sd"],
+                                 n, pcfg["strategy_alpha"])
+        n_pow = _pw.paired_min_cells_for_power(pcfg["assumed_strategy_gain"],
+                                               pcfg["assumed_strategy_gain_sd"],
+                                               pcfg["target_power"], pcfg["strategy_alpha"])
+        ok = (hw == hw) and hw <= target       # hw==hw rejects NaN without importing numpy
+        verdict = "usable" if ok else f"loose — for ±{target:g} aim for ≥{n_need} cells"
+        return (f"Expected precision at n={n} scorable cell(s), assumed across-cell SD {sd:g}: "
+                f"95% CI ±{hw:.3f} on mean R² ({verdict}). "
+                f"Placement power (greedy vs random, assumed gain {pcfg['assumed_strategy_gain']:g}): "
+                f"{power:.0%} at n={n} (≥{pcfg['target_power']:.0%} needs {n_pow} cells).", bool(ok))
 
     def _sensor_warning_text(self, cfg, st):
         warns = []

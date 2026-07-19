@@ -13,6 +13,77 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Pre-experiment precision/power for sensor placement + the data round-trip
+
+**Motivation.** Before spending hours acquiring a dense grid, the operator should know whether the
+chosen number of cells will yield a usefully precise result — and not waste time on an underpowered
+experiment. This adds a statistical planning layer to the Optimal Sensor Placement work, plus makes the
+result exportable/traceable.
+
+**What is the right statistic (methodological decision).** The primary OSP deliverable is an *estimate*
+(the plateau/knee + a bootstrap CI across cells), not a reject/accept decision, so the a-priori quantity
+is **precision** — the expected width of the confidence interval — *not* classic hypothesis-test power.
+Precision has a clean closed form the science plan already uses: the 95% CI half-width on the across-cell
+mean R² is ≈ z·SD/√n (n = cells, the unit of replication). Classic **power** re-enters only for the
+*optional* greedy-vs-random placement comparison, which genuinely is a paired hypothesis test; that uses
+the exact noncentral-t paired power. Keeping these two as separate, correctly-typed functions is
+deliberate — conflating "how tight is my estimate" with "can I reject a null" is the most common way a
+power analysis goes wrong.
+
+**What was implemented.**
+- **`raman/analysis/sensor_power.py`** (pure numpy + scipy.stats): `ci_halfwidth`,
+  `min_cells_for_halfwidth`, the 1/√n sequential `cells_needed_projection`; the paired-test
+  `paired_power` / `paired_min_cells_for_power`; empirical summaries `empirical_precision` /
+  `empirical_paired_gain` from the measured cells; and `precision_verdict` (the stop/keep-going rule).
+- **Pre-run readout** in the Targeting "Optimal Sensor Placement" section: from the count of *scorable*
+  selected cells (those with ≥ n_max+min_heldout grid points) and the assumed across-cell SD prior, it
+  shows the expected CI half-width on mean R² (green when it clears the target) and the placement power
+  at an assumed effect — so an underpowered selection is flagged *before* acquisition.
+- **Live/empirical layer** in the Results "Field Reconstruction" tab: a "Compare greedy vs random"
+  checkbox, an empirical-precision line at the operating-budget knee with a sequential "you could stop /
+  need ~N more cells" projection, a paired greedy-minus-random advantage line, and **Save Result →
+  Session** (a new first-class `field_reconstruction_result` savable key mirroring `group_stats_result`)
+  + **Export Table CSV**.
+
+**Methodological decisions that affect the numbers (autonomous calls, all documented).**
+- *The across-cell SD is unknown before data*, so the pre-run readout uses an assumed prior (the plan's
+  0.05–0.15, default 0.10, adjustable in config), and the Results tab re-estimates it *empirically* from
+  the measured cells. The a-priori number is a normal approximation; the empirical one is the actual
+  percentile bootstrap.
+- *A tight CI at tiny n is luck, not precision* — the across-cell SD estimate itself is unreliable there.
+  So the "you could stop" green verdict requires BOTH the half-width ≤ target AND at least
+  `min_cells_for_stop` (default 10) cells; below the floor the readout stays provisional ("too few to
+  judge; keep acquiring"). Without this, a fluke-narrow CI at n=3 would tell the operator to stop.
+- *The placement advantage is reported where it is largest, not at the knee.* The greedy-vs-random gain
+  is a sparse-to-mid-budget phenomenon: at the plateau both strategies have saturated and the gain
+  vanishes (empirically the fixture's gain is +0.19 at N=8 but +0.005 at N≈knee). Reporting it "at the
+  knee" would understate it, so `peak_gain_N` reports the paired advantage at the N of maximum gain.
+  Precision, by contrast, stays reported at the knee — that is the operating budget the operator cares
+  about.
+
+**Two-persona adversarial review (10-agent workflow) — this one earned its keep, finding 5 real bugs the
+green suite missed, all confirmed and fixed:**
+- *(HIGH, dev + data-scientist)* the Results panel hardcoded "greedy" in the precision/strategy/CSV/save
+  path, so choosing Maximin or Random as the primary ordering left the precision line blank, printed a
+  nonsensical "Δ=nan across 0 cells" strategy claim, and **exported an empty CSV that silently
+  contradicted the on-screen table**. Fixed by keying everything off the actually-run
+  `res.strategies[0]`/`[1]`.
+- *(HIGH, dev)* `field_reconstruction_result` (and the pre-existing `group_stats_result`/`ask_results`)
+  **leaked across sessions**: the restore path set them only when present and never cleared, so opening a
+  well with no saved result inherited the previous well's provenance-stamped result and silently
+  re-saved it under the wrong sample. Fixed with a `_restore_analysis_results` that wipes each key to its
+  default before the truthy restore (the same rule `band_results` already followed) — this also closes
+  the two pre-existing leaks.
+- *(HIGH, data-scientist)* the empirical precision could fire the green "you could stop" at n=2–4 — fixed
+  by the `min_cells_for_stop` floor above.
+A focused re-verification workflow after the fixes returned all areas clean. Verification: TDD throughout
+(regression tests that a maximin primary populates precision + a non-empty CSV, that a no-result session
+wipes the prior leak, the `precision_verdict` boundary rule, and that `peak_gain_N` lands mid-curve not at
+the plateau); full fast suite 1749 green; both panels boot-checked on the real 1.6 GB session; the
+coverage golden fingerprint is unchanged.
+
+---
+
 ## 2026-07-19 — Optimal Sensor Placement, Phase 2: the accuracy-vs-N field-reconstruction analysis
 
 **Motivation.** Phase 1 lays a dense mask-clipped grid of Raman points over each selected cell and —

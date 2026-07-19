@@ -238,3 +238,21 @@ field_reconstruction:
   # across-cell median of the OTHER cells' fitted length-scales (no pooled leak, matches the plan's
   # leave-one-cell-out variogram fit). This is a fixed PROTOCOL, not a tunable knob — it lives in
   # field_reconstruction.loco_length_scales.
+
+  # Pre-experiment precision + strategy-comparison power (raman/analysis/sensor_power.py; shown BEFORE
+  # acquisition in the Targeting "Optimal Sensor Placement" section and LIVE in the Results tab). The
+  # primary deliverable is an ESTIMATE (plateau/knee + CI), so the a-priori quantity is PRECISION (the
+  # expected 95% CI half-width on the across-cell mean R², ≈ z·SD/√n) — NOT classic hypothesis power.
+  # Classic power applies only to the OPTIONAL greedy-vs-random paired placement comparison.
+  power:
+    assumed_across_cell_sd: 0.10   # prior for the across-cell SD of per-cell R² (plan §8: 0.05–0.15;
+                                   #   higher for heterogeneous primaries like pHDFs). Adjustable in-UI.
+    target_ci_halfwidth: 0.05      # a 95% CI half-width at/under this on mean R² is "usable" (green).
+    conf: 0.95                     # CI / test confidence level.
+    min_cells_for_stop: 10         # never call precision "met / you could stop" below this many cells —
+                                   #   at tiny n the across-cell SD (hence the CI) is itself too noisy
+                                   #   to trust, so a small CI there is luck, not real precision.
+    strategy_alpha: 0.05           # significance for the optional greedy-vs-random paired comparison.
+    assumed_strategy_gain: 0.05    # a-priori assumed greedy-minus-random mean R² gain (planning only).
+    assumed_strategy_gain_sd: 0.08 # a-priori assumed paired SD of that gain (planning only).
+    target_power: 0.80             # target power for the strategy-comparison sample-size readout.
