@@ -31,9 +31,13 @@ out of focus for those cells, so this needed to be visible.
 - *A colour-coded "Focus surface fit" readout* in the Focal Z-Banding panel (`_refresh_focus_accuracy`),
   mirroring the laser-spot "Fit accuracy" readout: it shows the surface's LOO RMS, the model (spline/plane),
   the landmark count, and the single worst landmark by name (mapped back through the finite filter + the
-  Z-complete subset to the operator's `L{n}` label). Green within `targeting.focus_surface_rms_warn_um`
-  (default 2.0 µm — roughly one band tolerance); above it, the line turns red with a ⚠, names the suspect
-  landmark, and an operator warning is logged.
+  Z-complete subset to the operator's `L{n}` label). It turns red with a ⚠ + an operator warning log when
+  the surface looks unreliable, gating on TWO thresholds (warn if either trips): the overall LOO RMS
+  (`focus_surface_rms_warn_um`, 2.0 µm — a generally-noisy surface) and — the important one — the WORST
+  single landmark's LOO residual (`focus_surface_worst_warn_um`, 4.0 µm ≈ one band width). An adversarial
+  review caught that gating on RMS ALONE fails the headline case: averaging a single +8 µm typo over 40
+  landmarks dilutes it to RMS ≈ 1.9 µm (< 2.0 → green), so one mistyped Z would slip through — the sibling
+  pixel→stage calibration gate thresholds the worst residual for exactly this reason, and this now does too.
 
 **Methodological decision.** The readout WARNS, it does not BLOCK banding/export — consistent with the
 calibration-scale check, which also warns and defers to the operator (hand-typed Z are deliberate

@@ -343,18 +343,28 @@ class AcquisitionMixin(_Base):
         rms = float(getattr(hm, "rms_residual_um", 0.0))
         _wk = int(_np_fa.argmax(res)); worst = float(res[_wk])
         _kind = "spline" if getattr(hm, "kind", "") == "tps" else "plane"
-        _warn = float(self._cfg.get("targeting", {}).get("focus_surface_rms_warn_um", 2.0))
+        _tc = self._cfg.get("targeting", {})
+        _warn_rms = float(_tc.get("focus_surface_rms_warn_um", 2.0))
+        _warn_worst = float(_tc.get("focus_surface_worst_warn_um", 4.0))
         _label = self._focus_worst_landmark_label(hm, _wk)
         _txt = (f"Focus surface fit: RMS {rms:.2f} µm ({_kind}, {hm.n_used} landmarks); "
                 f"worst {_label} off {worst:.1f} µm")
-        lbl.setToolTip("Leave-one-out RMS of the focus-Z surface over the landmarks; the 'worst' landmark is "
-                       "the one whose focus Z is least consistent with the others — a likely typo if large.")
-        if rms > _warn:
+        lbl.setToolTip("Leave-one-out reliability of the focus-Z surface. The 'worst' landmark is the one "
+                       "whose focus Z is least consistent with the others — a likely typo if large. A single "
+                       "bad landmark is flagged by ITS residual, not the averaged RMS (which would dilute it).")
+        # Warn on the WORST single landmark (the typo detector — one bad Z barely moves the averaged RMS on a
+        # many-landmark well) OR on a generally-noisy surface (RMS). Name whichever tripped.
+        _reasons = []
+        if worst > _warn_worst:
+            _reasons.append(f"{_label} is off {worst:.1f} µm (> {_warn_worst:.1f}) on leave-one-out — likely "
+                            f"a mistyped focus Z")
+        if rms > _warn_rms:
+            _reasons.append(f"overall RMS {rms:.2f} µm (> {_warn_rms:.1f}) — the focus surface is noisy")
+        if _reasons:
             lbl.setStyleSheet("color: #b00; font-weight: bold;")
-            lbl.setText(f"⚠ {_txt} — exceeds {_warn:.1f} µm; check {_label}'s focus Z.")
-            self._log(f"WARNING: focus-surface fit RMS {rms:.2f} µm exceeds {_warn:.1f} µm — the worst "
-                      f"landmark ({_label}) is off {worst:.1f} µm on leave-one-out. A mistyped focus Z there "
-                      f"would push cells into the wrong band; worth checking that coordinate.", color="red")
+            lbl.setText(f"⚠ {_txt} — " + "; ".join(_reasons) + ".")
+            self._log(f"WARNING: focus-surface fit unreliable — " + "; ".join(_reasons)
+                      + ". A wrong focus Z pushes cells into the wrong band; worth checking.", color="red")
         else:
             lbl.setStyleSheet("color: #0a6a0a;")
             lbl.setText(_txt)
@@ -467,6 +477,7 @@ class AcquisitionMixin(_Base):
         sel = self._gated_cells_for_banding()
         if sel is None:
             self._state["band_plan"] = None
+            self._refresh_focus_accuracy(None)   # no fit -> clear the readout (don't leave a stale green one)
             return False, "no gated cells / calibration not ready"
         cells, stg, ids, transform, cell_group = sel
         surf, note = self._focus_surface_or_none(transform)

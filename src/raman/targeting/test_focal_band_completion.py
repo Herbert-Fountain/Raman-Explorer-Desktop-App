@@ -94,22 +94,21 @@ def test_band_review_active_only_when_finished_round_and_no_draft():
     assert AcquisitionMixin._band_review_active(snap_planning) is False  # a draft still wins (show live)
 
 
-def test_focus_accuracy_readout_warns_and_names_the_worst_landmark():
-    """The focus-surface reliability readout: green + no log when the leave-one-out RMS is within the warn
-    threshold; RED, a ⚠ label naming the worst landmark, and an operator log when it exceeds the threshold;
-    hidden when there is no surface. This is what makes a mistyped landmark Z visible (an interpolating
-    spline otherwise absorbs it with a ~0 in-sample residual)."""
+def test_focus_accuracy_readout_gates_on_the_worst_landmark_not_just_rms():
+    """The readout must catch a SINGLE mistyped landmark, which is exactly the case the averaged RMS dilutes:
+    a big worst-residual with a LOW overall RMS must still go red (gate on the worst residual, like the sibling
+    calibration check). Green only when both are within threshold; hidden when there is no surface."""
     from unittest.mock import MagicMock
     import numpy as np
     from raman.targeting.targeting_acquisition import AcquisitionMixin
 
-    def _mk(res, rms):
+    def _mk(res, rms, label="L25"):
         ns = MagicMock()
-        ns._cfg = {"targeting": {"focus_surface_rms_warn_um": 2.0}}
-        ns._focus_worst_landmark_label.return_value = "L25"
+        ns._cfg = {"targeting": {"focus_surface_rms_warn_um": 2.0, "focus_surface_worst_warn_um": 4.0}}
+        ns._focus_worst_landmark_label.return_value = label
         return ns, MagicMock(loo_residuals_um=np.array(res), rms_residual_um=rms, kind="tps", n_used=len(res))
 
-    # good fit (RMS under 2.0) -> green, named worst, NO warning log
+    # good fit (both under threshold) -> green, named worst, NO warning log
     ns, hm = _mk([0.1, -0.5, 0.3], 0.4)
     AcquisitionMixin._refresh_focus_accuracy(ns, hm)
     txt = ns._lbl_focus_accuracy.setText.call_args[0][0]
@@ -117,17 +116,26 @@ def test_focus_accuracy_readout_warns_and_names_the_worst_landmark():
     ns._log.assert_not_called()
     ns._lbl_focus_accuracy.setVisible.assert_called_with(True)
 
-    # bad fit (RMS over 2.0) -> ⚠ red, names the suspect, AND logs a warning
-    ns2, hm2 = _mk([0.2, 6.1, 0.3], 3.6)
+    # THE REGRESSION THE REVIEW CAUGHT: a +8µm typo on a many-landmark well dilutes to a LOW rms (1.9 < 2.0)
+    # but a HIGH worst (8.0 > 4.0) — must go red + name the suspect + log, NOT stay green.
+    ns2, hm2 = _mk([0.2, 8.0, 0.1], 1.9)
     AcquisitionMixin._refresh_focus_accuracy(ns2, hm2)
     txt2 = ns2._lbl_focus_accuracy.setText.call_args[0][0]
-    assert txt2.startswith("⚠") and "L25" in txt2 and "exceeds 2.0" in txt2
+    assert txt2.startswith("⚠") and "L25" in txt2 and "mistyped" in txt2
     assert ns2._log.called
+    ns2._lbl_focus_accuracy.setStyleSheet.assert_called_with("color: #b00; font-weight: bold;")
+
+    # a generally-noisy surface (rms over, worst under) -> red via the RMS reason
+    ns3, hm3 = _mk([1.5, 1.8, 1.6], 2.6)
+    AcquisitionMixin._refresh_focus_accuracy(ns3, hm3)
+    txt3 = ns3._lbl_focus_accuracy.setText.call_args[0][0]
+    assert txt3.startswith("⚠") and "noisy" in txt3
+    assert ns3._log.called
 
     # no surface -> readout hidden
-    ns3 = MagicMock()
-    AcquisitionMixin._refresh_focus_accuracy(ns3, None)
-    ns3._lbl_focus_accuracy.setVisible.assert_called_with(False)
+    ns4 = MagicMock()
+    AcquisitionMixin._refresh_focus_accuracy(ns4, None)
+    ns4._lbl_focus_accuracy.setVisible.assert_called_with(False)
 
 
 def test_focus_worst_landmark_label_maps_through_the_finite_filter():
