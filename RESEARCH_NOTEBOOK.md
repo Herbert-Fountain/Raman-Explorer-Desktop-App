@@ -13,6 +13,115 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Optimal Sensor Placement, Phase 2: the accuracy-vs-N field-reconstruction analysis
+
+**Motivation.** Phase 1 lays a dense mask-clipped grid of Raman points over each selected cell and —
+the load-bearing part — persists each measured spectrum's true grid position end-to-end. Phase 2 turns
+that one dense acquisition per cell into a quantitative answer to the sampling-budget question: *how
+many Raman points per cell do we actually need?* Every sparse budget N is **simulated by hiding
+measured points** — one dense acquisition yields the whole accuracy-vs-N curve, and its plateau/knee
+sets the standard sampling budget for every future cell. This is the tie between our dense pilot and
+sparse-sensor virtual staining.
+
+**What was implemented.**
+- **`raman/analysis/field_reconstruction.py`** (pure, no Qt): target reduction (each point spectrum →
+  the first 3 pooled-PCA scores + the CH-stretch band intensity); kriging over cell **area** with a
+  `ConstantKernel·Matern(ν=1.5)+WhiteKernel` Gaussian process (GP == kriging, giving the per-location
+  predictive SD directly); nested-greedy submodular mutual-information point ordering
+  (Krause–Singh–Guestrin), plus maximin and random comparison strategies; the accuracy-vs-N sweep
+  (fit on the first N greedy points, predict every held-out point, score); and across-cell aggregation
+  with a bootstrap CI and a saturating-curve plateau/knee fit.
+- **`raman/analysis/field_reconstruction_panel.py`**: a fifth Results sub-tab ("Field Reconstruction")
+  next to Ask/Clustering/Heatmap/Group Stats. It wires the loaded `MergedResult.sample_points` (each
+  spectrum's persisted grid location) into `provenance_from_cells(sample_points=…)`, feeds the
+  per-point spectra + provenance into the reconstruction on a worker thread, and renders the deliverable
+  table (`N | Mean R² | Across-cell SD | 95% CI | Normalized RMSE | Mean kriging SD | Cells (n)`), the
+  plateau sentence, and the scientific-integrity caveats. The pure wire lives in a Qt-free
+  `reconstruct_from_session()` so it is unit-tested without the GUI.
+- The `field_reconstruction:` block in `configs/config.yaml` records every pre-registered knob.
+
+**Methodological decisions (these affect the quantitative results — read before reusing in methods).**
+- *Pre-registered before any real data (LOCKED):* krigeable target = the first 3 pooled-PCA scores (PCA
+  fit on the pooled preprocessed spectra across all cells, seeded with the project analysis seed) plus
+  the CH-stretch band (centre 2900, half-width 80) as a secondary interpretable check; kernel family =
+  Matern ν=1.5 (once-differentiable — the robust default for cellular chemical fields, neither
+  RBF-oversmooth nor exponential-rough) with length-scale + noise fit by marginal likelihood; N swept
+  1…15 with deliverable rows at N∈{1,3,5,8,10,15}; a cell needs ≥15 held-out points at the top N (so ≥30
+  grid points) or it is **skipped and counted**, never scored on an inadequate grid; the knee = the
+  smallest N at which R²(N) ≥ 0.95·A, A the fitted asymptote of R²(N)=A(1−exp(−N/τ)); bootstrap = 2000
+  resamples **across cells** (the cell is the unit of replication). The headline metric is the mean R²
+  across the 3 PCA components, and the worst component is also reported.
+- *Leave-one-cell-out kernel provenance — the honest scoring protocol, and an autonomous refinement of
+  it.* The plan requires that the kernel used to score a cell is never fit on that cell's own data. I
+  implemented this as: for each target component, fit a per-cell length-scale by marginal likelihood on
+  every OTHER cell, take the across-other-cell **median** length-scale, and freeze it (a fixed kernel
+  length-scale) when kriging the scored cell. The signal **amplitude** and **noise** are re-fit on the
+  scored cell's own training points (via `normalize_y`), because those are cell-specific scales — only
+  the spatial autocorrelation **range** is the transferable, potentially-leaking quantity, and it is the
+  one held out. This "transfer the range, re-fit the scale" reading was examined by the adversarial
+  review (below) and judged a faithful, non-leaking LOCO, not a violation.
+- *One greedy ordering per cell.* Greedy selection is over spatial positions, so there is one nested
+  ordered sequence per cell (the spec's "one ordered sequence per cell"), using a single per-cell
+  spatial scale = the median LOCO length-scale across the PCA components. Each component is then kriged
+  and scored with its **own** LOCO length-scale.
+- *Plateau fit bounds A to [0, 1].* An asymptotic R² cannot exceed 1, so the saturating-curve fit is
+  bounded accordingly. This is not cosmetic: a real per-cell R²-vs-N curve is S-shaped (R² near 0 or
+  negative at N=1–2 — correct behaviour, a one-point reconstruction is worse than predicting the cell
+  mean — then a rise, then saturation). The monotone-from-zero model cannot represent the negative dip;
+  with an unbounded A the optimizer drove A to a large value and the knee (0.95·A) became unreachable.
+  Bounding A to its physical support both regularizes the fit and keeps the knee defined, and the
+  negative dip is fit as the model's near-zero floor.
+- *Normalized RMSE* is normalized by each component's own across-the-cell standard deviation, so it is
+  comparable across components and cells. *Mean kriging SD* is the mean predictive SD over held-out
+  points — an absolute error magnitude in the component's value units (per the plan, "the model's own
+  estimate of its error", what enables extrapolation to never-densely-sampled cells); it is raw-averaged
+  across the PCA components, so it is dominated by PC1's scale and is a diagnostic that should **shrink
+  with N**, not a cross-component-comparable quantity (the normalized RMSE beside it is the comparable
+  one). Reported as-is deliberately; noted here so it is not over-read.
+- *Headline transparency (autonomous, review-endorsed).* The plateau sentence reports the plateau
+  **level** (the fitted asymptote R²) next to the knee — "plateaus at about N=8 (plateau R²≈0.90)" — so a
+  cell set that saturates at a low R² can never be misread as a real "N points suffice" result. The knee
+  alone is scale-free (it marks *where* the curve saturates, not *how well*); pairing it with the level
+  is the §8 "surface so results aren't over-read" safeguard.
+- *Caveats surfaced in the panel (§8 scientific integrity):* the single fixed hex pitch makes structure
+  finer than the spacing unidentifiable, so "N suffices" is conditional on that scale; edge-margin
+  erosion means every R²/RMSE is over the eroded **interior**, not the periphery; one-band cell selection
+  is a spatially clustered convenience sample, so the across-cell CI carries within-band variance only;
+  and a spacing below ~2× the laser-spot diameter risks pseudo-replication. The companion
+  marginal-gain knee (smallest N with R²(N+1)−R²(N)<0.01) is computed and available in the result object
+  but is deliberately **not** the headline, because on a noisy low-N curve it can fire early; the
+  asymptote-based knee is the deliverable.
+
+**Verification.**
+- TDD throughout: 30 co-located tests in `test_field_reconstruction.py` on a synthetic fixture that
+  plants three independent smooth chemical fields per cell (so all three pooled-PCA components track
+  real spatial structure). They assert kriging recovers a known field, the greedy ordering is a
+  permutation whose k-set is a strict subset of its (k+1)-set (the nesting property) and whose first pick
+  matches the KSG criterion by brute force, LOCO excludes a cell's own fitted scale, the accuracy curve
+  rises then plateaus, the plateau fit recovers a known asymptote and knee, the bootstrap CI is seeded
+  and stays under the R²=1 ceiling, and the whole thing flows fixture → `provenance_from_cells` →
+  reconstruction → deliverable table (the Phase-1 seam is exercised end-to-end). Panel wiring tests
+  (`test_field_reconstruction_panel.py`) drive the real tab: build → click Compute → the table fills,
+  plus the two disabled/empty guards (no per-point spectra; no grid positions).
+- Realistic-scale timing: 40 cells × 48 points × 668 wavenumbers at the default config runs in ~76 s
+  (recovering the planted field at mean R²≈0.97 by N=15); it runs on a worker thread so the UI stays
+  responsive.
+- Boot-checked in the real app on the 1.6 GB golden session via `gui_capture --scenario perplexity_live`
+  (opens Results and builds the full analysis panel, now including the new tab) — no crash, no blank
+  welcome.
+- **Two-persona adversarial review** (a developer lens on the diff + a data-scientist lens on the
+  domain, run as a 10-agent fan-out workflow with each finding adversarially verified): the developer
+  lenses found nothing; the five data-scientist findings all targeted the companion marginal-gain knee
+  and the raw-averaged Mean-kriging-SD column and were all **refuted** — they faithfully implement the
+  LOCKED pre-registered definitions (changing them post-hoc would be the researcher-degrees-of-freedom
+  move pre-registration exists to prevent), and the claimed harms do not materialize (the companion knee
+  is not surfaced in the UI; the "flat cell reports knee=1" input is unrealizable because a one-point
+  reconstruction of a structureless field gives R²≤0). The one review-endorsed non-defect improvement —
+  showing the plateau level in the headline — was adopted (above). Full fast suite green (1717 passed
+  before this addition; the new tests bring it higher), codebase-metrics and UI-title-case gates green.
+
+---
+
 ## 2026-07-19 — Surfacing focus-surface reliability + flagging a mistyped landmark
 
 **Motivation.** Restoring the interpolating thin-plate-spline (below) reintroduced a property the adversarial

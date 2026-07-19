@@ -919,6 +919,13 @@ def main():
         from raman.analysis import ask_panel as _panel   # extracted (roadmap E13-B); thin delegator
         return _panel.build_ask_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _draw_equiv_on=_draw_equiv_on, _gs_sig_mask=_gs_sig_mask)
 
+    def _build_field_reconstruction_widget(ctx=None):
+        # Phase-2 Optimal Sensor Placement tab: wires the loaded MergedResult.sample_points (each
+        # spectrum's true grid location) into provenance -> field_reconstruction -> the accuracy-vs-N
+        # deliverable table. Thin delegator, mirroring the four siblings above.
+        from raman.analysis import field_reconstruction_panel as _panel
+        return _panel.build_field_reconstruction_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css)
+
     def _build_help_widget():
         from raman.analysis import help_panel as _panel   # extracted (roadmap E13-B); thin delegator
         return _panel.build_help_widget()
@@ -937,6 +944,7 @@ def main():
     _analysis_panel = _ap.AnalysisPanel(
         build_ask=_build_ask_widget, build_clustering=_build_clustering_widget,
         build_heatmap=_build_heatmap_widget, build_group_stats=_build_group_stats_widget,
+        build_field_reconstruction=_build_field_reconstruction_widget,
         results_tab_state=_results_tab_state)
 
     def _make_analysis_panel(ctx=None, parent=None):
