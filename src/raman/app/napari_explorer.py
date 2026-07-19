@@ -687,6 +687,58 @@ def _install_save_button(menubar, qt_window, on_save):
     return btn
 
 
+def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targeting_shared, cfg,
+                                    _label_css, _emb, _cluster_palette, _tick_font,
+                                    _apply_selection_to_scatter):
+    """Assemble the Results/Analysis ``AnalysisPanel`` controller from ``main()``'s dependencies.
+
+    Lifted out of ``main()`` (2026-07-19) so it stays under the CI function-length ceiling
+    (``test_codebase_metrics.MAX_FN_LINES``) with headroom for a new analysis tab. The five per-tab
+    builder closures move here BYTE-FOR-BYTE — each free var is re-supplied as a same-named
+    keyword-only parameter, so only their enclosing scope changed. The module-level draw/colour
+    helpers they call (``_draw_diff_on`` / ``_draw_equiv_on`` / ``_gs_sig_mask`` / ``_color_for_cid`` /
+    ``_silhouette_indicator_html``) resolve as this module's globals, exactly as inside ``main()``.
+
+    Constructing the ``AnalysisPanel`` merely stores these callables (no Qt built until ``.build()``),
+    so it is safe to call this AFTER the bridge deps exist even though the old inline construction ran
+    earlier — the closures capture the deps by reference and fire only when Results opens.
+    """
+    from raman.analysis import analysis_panel as _ap
+
+    def _build_clustering_widget(ctx=None):
+        from raman.analysis import clustering_panel as _panel   # extracted cluster (roadmap E13-B); thin delegator
+        return _panel.build_clustering_widget(ctx, _cache_load_embedding=_emb.load_embedding, _cache_save_embedding=_emb.save_embedding, _cluster_palette=_cluster_palette, _embed_precompute=_emb.state, _embed_refresh=_emb.refresh, _embedding_fit=_emb.embedding_fit, _embedding_params_str=_emb.embedding_params_str, _label_css=_label_css, _results_tab_state=_results_tab_state, _tick_font=_tick_font, _color_for_cid=_color_for_cid, _silhouette_indicator_html=_silhouette_indicator_html, _apply_selection_to_scatter=_apply_selection_to_scatter)
+
+    def _build_heatmap_widget(ctx=None):
+        from raman.analysis import heatmap_panel as _panel   # extracted (roadmap E13-B); thin delegator
+        return _panel.build_heatmap_widget(ctx, _explore_source=_explore_source, _label_css=_label_css)
+
+    def _build_group_stats_widget(ctx=None):
+        from raman.analysis import group_stats_panel as _panel   # extracted (roadmap E13-B); thin delegator
+        return _panel.build_group_stats_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
+
+    def _build_ask_widget(ctx=None):
+        from raman.analysis import ask_panel as _panel   # extracted (roadmap E13-B); thin delegator
+        return _panel.build_ask_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _draw_equiv_on=_draw_equiv_on, _gs_sig_mask=_gs_sig_mask)
+
+    def _build_field_reconstruction_widget(ctx=None):
+        # Phase-2 Optimal Sensor Placement tab: wires the loaded MergedResult.sample_points (each
+        # spectrum's true grid location) into provenance -> field_reconstruction -> the accuracy-vs-N
+        # deliverable table. Thin delegator, mirroring the four siblings above.
+        from raman.analysis import field_reconstruction_panel as _panel
+        return _panel.build_field_reconstruction_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css)
+
+    # Remembers the last-open Results tab (top-level index) and Clustering sub-tab index across panel
+    # rebuilds (every Explore->Results switch rebuilds the panel), so the user returns to where they
+    # left off. Session-run scope only. Owned by this controller (nothing in main() reads it).
+    _results_tab_state = {"top": 0, "clustering": 0}
+    return _ap.AnalysisPanel(
+        build_ask=_build_ask_widget, build_clustering=_build_clustering_widget,
+        build_heatmap=_build_heatmap_widget, build_group_stats=_build_group_stats_widget,
+        build_field_reconstruction=_build_field_reconstruction_widget,
+        results_tab_state=_results_tab_state)
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
@@ -903,53 +955,10 @@ def main():
 
 
 
-    def _build_clustering_widget(ctx=None):
-        from raman.analysis import clustering_panel as _panel   # extracted cluster (roadmap E13-B); thin delegator
-        return _panel.build_clustering_widget(ctx, _cache_load_embedding=_emb.load_embedding, _cache_save_embedding=_emb.save_embedding, _cluster_palette=_cluster_palette, _embed_precompute=_emb.state, _embed_refresh=_emb.refresh, _embedding_fit=_emb.embedding_fit, _embedding_params_str=_emb.embedding_params_str, _label_css=_label_css, _results_tab_state=_results_tab_state, _tick_font=_tick_font, _color_for_cid=_color_for_cid, _silhouette_indicator_html=_silhouette_indicator_html, _apply_selection_to_scatter=_apply_selection_to_scatter)
-
-    def _build_heatmap_widget(ctx=None):
-        from raman.analysis import heatmap_panel as _panel   # extracted (roadmap E13-B); thin delegator
-        return _panel.build_heatmap_widget(ctx, _explore_source=_explore_source, _label_css=_label_css)
-
-    def _build_group_stats_widget(ctx=None):
-        from raman.analysis import group_stats_panel as _panel   # extracted (roadmap E13-B); thin delegator
-        return _panel.build_group_stats_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _gs_sig_mask=_gs_sig_mask)
-
-    def _build_ask_widget(ctx=None):
-        from raman.analysis import ask_panel as _panel   # extracted (roadmap E13-B); thin delegator
-        return _panel.build_ask_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _draw_diff_on=_draw_diff_on, _draw_equiv_on=_draw_equiv_on, _gs_sig_mask=_gs_sig_mask)
-
-    def _build_field_reconstruction_widget(ctx=None):
-        # Phase-2 Optimal Sensor Placement tab: wires the loaded MergedResult.sample_points (each
-        # spectrum's true grid location) into provenance -> field_reconstruction -> the accuracy-vs-N
-        # deliverable table. Thin delegator, mirroring the four siblings above.
-        from raman.analysis import field_reconstruction_panel as _panel
-        return _panel.build_field_reconstruction_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css)
-
     def _build_help_widget():
         from raman.analysis import help_panel as _panel   # extracted (roadmap E13-B); thin delegator
         return _panel.build_help_widget()
 
-    # Remembers the last-open Results tab (top-level index) and Clustering sub-tab
-    # index across panel rebuilds (every Explore->Results switch rebuilds the panel),
-    # so the user returns to where they left off. Session-run scope only.
-    _results_tab_state = {"top": 0, "clustering": 0}
-
-    # E13 stage A: the analysis tab panel is now the AnalysisPanel controller class
-    # (src/analysis_panel.py). The four per-tab builders stay as closures here and are injected as
-    # callables (their deep main()-capture surface never touches the class); _results_tab_state is
-    # shared by reference so the last-open tab persists across rebuilds. `_make_analysis_panel` stays
-    # a thin delegator so both call sites are unchanged.
-    from raman.analysis import analysis_panel as _ap
-    _analysis_panel = _ap.AnalysisPanel(
-        build_ask=_build_ask_widget, build_clustering=_build_clustering_widget,
-        build_heatmap=_build_heatmap_widget, build_group_stats=_build_group_stats_widget,
-        build_field_reconstruction=_build_field_reconstruction_widget,
-        results_tab_state=_results_tab_state)
-
-    def _make_analysis_panel(ctx=None, parent=None):
-        """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
-        return _analysis_panel.build(ctx, parent)
 
     def _set_active_mode_style(active):
         """Thin delegator to ModeStyler (roadmap E14). setFont(bold) is unreliable on QMenuBar, so the
@@ -1072,6 +1081,21 @@ def main():
     from raman.app import bridges as _bridges
     _explore_source = _bridges.ExploreDataSource(_explore_ops)
     _targeting_bridge = _bridges.TargetingBridge(_targeting_shared)
+
+    # Results/Analysis panel controller (roadmap E13; the builder closures + AnalysisPanel construction
+    # were lifted to module-level _make_analysis_panel_controller to keep main() under the CI length
+    # ceiling). Built HERE — after its bridge deps exist — since the closures capture them by reference
+    # and only fire when Results opens. `_make_analysis_panel` stays a thin delegator so both call
+    # sites (results panel populate + the ops dict) are unchanged.
+    _analysis_panel = _make_analysis_panel_controller(
+        _explore_source=_explore_source, _targeting_bridge=_targeting_bridge,
+        _targeting_shared=_targeting_shared, cfg=cfg, _label_css=_label_css, _emb=_emb,
+        _cluster_palette=_cluster_palette, _tick_font=_tick_font,
+        _apply_selection_to_scatter=_apply_selection_to_scatter)
+
+    def _make_analysis_panel(ctx=None, parent=None):
+        """Thin delegator to the extracted AnalysisPanel controller (roadmap E13)."""
+        return _analysis_panel.build(ctx, parent)
 
     def _menu_save_session():
         _open_targeting_setup_window()       # ensure panel + handlers exist
