@@ -1921,11 +1921,13 @@ def test_ensure_band_fill_keeps_parity_colors_for_collected_bands(_app):
     assert not _has_color(rgb, [150, 150, 150]), "a collected band is no longer greyed"
 
 
-def test_ensure_band_fill_still_ambers_exported_but_not_collected(_app):
-    # Band 2 exported for acquisition but with NO measured cells -> amber 'in-flight' marker. Derived
-    # from measured_ids now (immune to a stale bands_collected index), but the behaviour is the same.
+def test_ensure_band_fill_never_recolors_a_band_for_acquisition_state(_app):
+    # A band's fill colour is the FOCAL BANDING (index parity) and must NEVER encode acquisition state:
+    # an exported-but-not-collected band keeps its blue parity colour, not the old amber 'in-flight' tint,
+    # so the operator sees one consistent dark-blue/light-blue pattern regardless of what's been collected.
     rgb = _band_fill_ns(measured=set(), exported={2})
-    assert _has_color(rgb, [235, 160, 30]), "exported-not-collected band stays amber"
+    assert _has_color(rgb, [25, 65, 150]), "even band 2 keeps its dark-blue focal colour"
+    assert not _has_color(rgb, [235, 160, 30]), "no amber recolouring of an exported band anymore"
 
 
 def test_on_delete_cell_removes_the_selected_cell(_app):

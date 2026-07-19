@@ -12,6 +12,66 @@ def _tilt():
         z=np.array([0., 0., 1., 1.]))
 
 
+def _grid(n=6, span=100.0):
+    g = np.linspace(0.0, span, n)
+    gx, gy = np.meshgrid(g, g)
+    return np.column_stack([gx.ravel(), gy.ravel()])
+
+
+def test_fit_recovers_curvature_when_it_cross_validates_better():
+    """A genuinely CURVED well (a saddle/twist on top of a tilt, like a real coverslip) must be fit with
+    the degree-2 model, and the fit must predict the curvature a plane cannot. This is the 2026-07-19
+    regression fix: a plane flattens real focal curvature, straightening the bands and mis-planning focus."""
+    px = _grid(6)                                     # 36 landmarks — well over the 6 quadratic params
+    x, y = px[:, 0], px[:, 1]
+    z = 5.0 + 0.01 * x - 0.02 * y + 0.003 * x * y     # tilt + a strong twist (xy) a plane cannot represent
+    hm = HeightMap.fit_pixel_frame(px, z)
+    assert hm.degree == 2, "a curved well must select the curvature model"
+    assert len(hm.coef) == 6
+    true_corner = 5.0 + 0.01 * 100 - 0.02 * 100 + 0.003 * 100 * 100
+    assert abs(hm.predict_pixel([100.0, 100.0]) - true_corner) < 0.05   # curved fit nails the twist corner
+    A = np.column_stack([px, np.ones(len(px))])
+    pcoef, *_ = np.linalg.lstsq(A, z, rcond=None)
+    plane_corner = pcoef[0] * 100 + pcoef[1] * 100 + pcoef[2]
+    assert abs(plane_corner - true_corner) > 1.0, "the plane must genuinely miss the twist (test not vacuous)"
+
+
+def test_fit_stays_planar_when_curvature_does_not_help():
+    """A genuinely PLANAR well must NOT be promoted to a spurious curvature model — the LOOCV margin
+    keeps noise-level 'curvature' out, so a flat coverslip stays flat and future focus isn't perturbed."""
+    px = _grid(6)
+    z = 0.03 * px[:, 0] - 0.01 * px[:, 1] + 2.0        # an exact plane, no curvature
+    hm = HeightMap.fit_pixel_frame(px, z)
+    assert hm.degree == 1, "a planar well must stay a plane"
+    assert len(hm.coef) == 3
+
+
+def test_fit_drops_non_finite_landmarks_instead_of_poisoning_the_surface():
+    """A landmark with a NaN/inf focus Z must not poison the whole surface (an all-NaN coef would hand a
+    NaN Z to every in-hull cell, unflagged). It is dropped, and the fit proceeds on the finite ones."""
+    px = _grid(6)
+    x, y = px[:, 0], px[:, 1]
+    z = 0.03 * x - 0.01 * y + 2.0                     # a clean plane...
+    z[5] = np.nan                                     # ...with one poisoned landmark
+    z[7] = np.inf
+    hm = HeightMap.fit_pixel_frame(px, z)
+    assert hm.n_used == len(px) - 2                   # the two bad landmarks were dropped
+    assert np.isfinite(hm.coef).all()
+    assert np.isfinite(hm.predict_pixel([50.0, 50.0]))
+    # all-bad input still raises the too-few-points guard rather than returning a NaN surface
+    with pytest.raises(ValueError):
+        HeightMap.fit_pixel_frame(px, np.full(len(px), np.nan))
+
+
+def test_fit_stays_planar_with_too_few_points_even_if_curved():
+    """A sparse re-visit (only 4–6 landmarks) cannot estimate curvature stably, so it stays a plane
+    regardless of any apparent bend — curvature is only trusted with comfortably more points than params."""
+    px = np.array([[0, 0], [100, 0], [0, 100], [100, 100], [50, 50], [25, 75]], float)   # 6 < _QUAD_MIN_POINTS
+    x, y = px[:, 0], px[:, 1]
+    z = 0.0006 * x * y - 0.0004 * x * x + 0.01 * x + 5.0
+    assert HeightMap.fit_pixel_frame(px, z).degree == 1
+
+
 def test_height_map_predicts_in_pixel_frame_and_flags_out_of_hull():
     hm = _tilt()
     assert abs(hm.predict_pixel([5, 5]) - 0.5) < 1e-6         # mid-plane tilt value

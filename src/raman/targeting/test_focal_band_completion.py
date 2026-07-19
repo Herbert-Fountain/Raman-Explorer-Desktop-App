@@ -127,11 +127,35 @@ def test_refresh_band_overlay_suppressed_while_reviewing_a_finished_round():
     from raman.targeting.targeting_acquisition import AcquisitionMixin
     ns = MagicMock()
     ns._band_review_active.return_value = True
+    ns._state = {}                          # a finished MULTI-ROUND well: no paintable single-round snapshot
     ns._chk_show_bands.isChecked.return_value = True
     AcquisitionMixin._refresh_band_overlay(ns)
     ns._band_overlay_item.setVisible.assert_called_once_with(False)
     ns._ensure_band_fill.assert_not_called()
     ns._band_sel_edge_item.setData.assert_called_once_with([], [])
+
+
+def test_snapshot_review_paints_the_overlay_when_show_bands_on():
+    """A collected-band snapshot is paintable (its own z0 lines the stripes up with the band list), so
+    'Show bands on image' must actually PAINT the reconstructed bands in review mode — not silently hide
+    them the way the multi-round session review does."""
+    from unittest.mock import MagicMock
+    from raman.targeting.targeting_acquisition import AcquisitionMixin
+    ns = MagicMock()
+    ns._band_review_active.return_value = True
+    ns._state = {"collected_band_snapshot": {"z0_um": 0.5, "bands": [{"index": 4}, {"index": 9}]}}
+    ns._chk_show_bands.isChecked.return_value = True
+    ns._ensure_band_fill.return_value = (object(), (10, 10))     # a real (rgba, (W,H)) so paint proceeds
+    AcquisitionMixin._refresh_band_overlay(ns)
+    ns._ensure_band_fill.assert_called_once()                   # painted, not hidden
+    ns._band_overlay_item.setVisible.assert_called_with(True)
+    # and with Show-bands OFF the snapshot overlay hides (checkbox is still respected)
+    ns2 = MagicMock()
+    ns2._band_review_active.return_value = True
+    ns2._state = {"collected_band_snapshot": {"z0_um": 0.5, "bands": [{"index": 4}]}}
+    ns2._chk_show_bands.isChecked.return_value = False
+    AcquisitionMixin._refresh_band_overlay(ns2)
+    ns2._band_overlay_item.setVisible.assert_called_once_with(False)
 
 
 def test_two_round_provenance_join_has_no_collision():

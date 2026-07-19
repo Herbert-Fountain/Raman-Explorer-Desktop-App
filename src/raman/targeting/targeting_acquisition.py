@@ -261,14 +261,13 @@ class AcquisitionMixin(_Base):
             return _from_snapshot()
 
     def _ensure_band_fill(self):
-        """Build + cache the smoothed two-blue band FILL (dark = even band,
-        light = odd). The alternating parity colors show the FOCAL BANDING and
-        PERSIST through collection — collection is conveyed by the steel-blue
-        measured cells, not by recolouring the band. Only a band that has been
-        exported but not yet collected is tinted amber (an in-flight marker the
-        cells do not otherwise carry). This does the expensive bilinear
-        smoothing, so it is cached and only rebuilt when the plan or the
-        collected/exported set changes — NOT on selection. Returns (rgba, (W, H))."""
+        """Build + cache the smoothed two-blue band FILL (dark = even band, light = odd). The alternating
+        parity colours ARE the focal banding: a band's colour depends ONLY on its index parity and never
+        changes because the band was exported or collected. That acquisition state is shown by the
+        steel-blue measured cells + the band list — recolouring the stripe (the old amber 'in-flight'
+        tint) broke the very pattern the operator reads the banding from, so it is gone. Every cell-bearing
+        band in the CURRENT plan is painted (consistent across live AND review), using the plan's own idx
+        field so the stripes stay aligned. Cached; rebuilt only when the plan changes. Returns (rgba, (W, H))."""
         cached = self._state.get("band_fill_rgba")
         if cached is not None:
             return cached
@@ -281,31 +280,15 @@ class AcquisitionMixin(_Base):
         G = fld["G"]
         idx = _np_bo.asarray(fld["idx"]).reshape(G, G)
         inh = _np_bo.asarray(fld["inh"]).reshape(G, G)
-        in_band = _np_bo.isin(idx, _np_bo.array(
-            sorted(bp["band_cells"].keys()) or [-1]))
-        # "Collected" (has data) is derived from the MEASURED cells, not a stale bands_collected index,
-        # so the amber exported-but-awaiting marker reflects reality after a z0 shift.
-        from raman.imaging import focal_bands as _fbx_bf
-        _status = _fbx_bf.band_collection_status(bp["band_cells"], self._state.get("measured_ids"))
-        collected = {bi for bi, (nm, _tot) in _status.items() if nm > 0}
-        exported = self._state.get("bands_exported") or set()
-        is_coll = _np_bo.isin(idx, _np_bo.array(sorted(collected) or [-1]))
-        is_exp = (_np_bo.isin(idx, _np_bo.array(sorted(exported) or [-1]))
-                  & ~is_coll)
+        in_band = _np_bo.isin(idx, _np_bo.array(sorted(bp["band_cells"].keys()) or [-1]))
         rgba = _np_bo.zeros((G, G, 4), dtype=_np_bo.uint8)
-        # The focal-band parity colours cover live AND collected bands alike --
-        # collecting a band must not disturb the blue/light-blue pattern. Only the
-        # transient exported-but-not-collected state overrides them (amber).
-        paint = inh & in_band & ~is_exp
+        paint = inh & in_band
         _even = paint & (idx % 2 == 0)
         _odd = paint & (idx % 2 == 1)
-        rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue
+        rgba[_even, :3] = _np_bo.array([25, 65, 150], _np_bo.uint8)   # dark blue (even band)
         rgba[_even, 3] = 95
-        rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue
+        rgba[_odd, :3] = _np_bo.array([120, 180, 235], _np_bo.uint8)  # light blue (odd band)
         rgba[_odd, 3] = 95
-        _exp_m = inh & in_band & is_exp                     # exported, awaiting data
-        rgba[_exp_m, :3] = _np_bo.array([235, 160, 30], _np_bo.uint8)  # amber
-        rgba[_exp_m, 3] = 90
         try:                                  # bilinear upscale -> smooth edges
             rgba = _zoom(rgba, (4, 4, 1), order=1).astype(_np_bo.uint8)
         except Exception:
@@ -321,8 +304,11 @@ class AcquisitionMixin(_Base):
         the same surface through its own transform instead of stale day-0 stage coordinates. Returns
         (surface, note) on success or (None, reason). Requires >=6 focus-Z landmarks.
 
-        (Model note: this is an offset+tilt PLANE — the coverslip is optically near-planar over a well,
-        and a plane is robust with the sparse hand-typed landmark Z, superseding the stage-frame RBF.)"""
+        (Model note: the surface is self-tuning — an offset+tilt plane, upgraded to a degree-2 curvature
+        (saddle/twist) surface only when the landmarks support it and cross-validation says the curvature
+        generalises (HeightMap.fit_pixel_frame). A real coverslip carries a low-order curvature on top of
+        its tilt that a plane flattens; the pixel-frame fit keeps the re-mount robustness that superseded
+        the stage-frame RBF while no longer straightening genuinely-curved focal bands.)"""
         from raman.core import landmarks as _lmk
         from raman.imaging.height_map import HeightMap as _HM, stage_surface as _stage_surf
         px, z = _lmk.landmark_pixel_z_arrays(self._state["landmarks"])
@@ -1676,9 +1662,13 @@ class AcquisitionMixin(_Base):
                      or bool(self._state.get("collected_band_snapshot"))))
 
     def _refresh_band_overlay(self):
-        if self._band_review_active():
-            # Reviewing a finished round: the list shows that round's saved snapshot, so do NOT paint a
-            # live-recomputed overlay (a banding the operator never used) — hide it even with Show-bands on.
+        # A collected-band snapshot IS paintable (its own z0 lines the stripes up with the band list), so
+        # in that review state respect the Show-bands checkbox and paint the reconstructed geometry rather
+        # than hiding — otherwise "Show bands on image" would silently do nothing. A finished MULTI-ROUND
+        # well (session review, no single-round snapshot) has no paintable field here and stays hidden, so
+        # the live recompute the operator never used is never shown.
+        _snap_review = bool(self._band_review_active() and self._state.get("collected_band_snapshot"))
+        if self._band_review_active() and not _snap_review:
             self._band_overlay_item.setVisible(False)
             self._band_sel_edge_item.setData([], [])
             return
