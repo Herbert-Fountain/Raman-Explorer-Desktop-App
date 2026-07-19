@@ -118,6 +118,29 @@ only* — no prediction, no spectral decomposition, no new dependencies.
 - **Known follow-up:** the `RAMAN_GUI_GOLDEN` Results image/tree goldens intentionally drift (a new tab)
   and need one re-bless on the golden box. No scientific data path is affected.
 
+**Follow-up the same day — the tab shipped inert, and why nothing caught it.** On first real launch every
+control was dead: the spectrum-arm dropdown, the class/confidence filters, the label toggle, the
+Show-All button and the hover/select readout all did nothing, while the tab *rendered* perfectly. One
+root cause: `build_band_assignments_widget` returns `.root` and kept no reference to the
+`_BandAssignmentsPanel`, so Python garbage-collected the controller the moment the factory returned.
+Qt holds bound-method slots by **weak** reference, so every signal connection died at once; the widget
+tree survived because Qt owns it. The controller is now anchored to the widget it returns
+(`w._band_assignments_panel = self`) — the same explicit-retention trick `clustering_panel` already uses
+for the perplexity controller. The other analysis panels were never exposed to this because they connect
+nested *closures*, which the signal holds strongly.
+
+The verification lesson is worth recording, because two green signals were both blind to it: the headless
+`gui_capture` render exercises only the initial paint (static), and every unit test instantiated
+`_BandAssignmentsPanel` directly, which keeps a strong reference — precisely the case that works. Neither
+drove the **factory** path the app actually uses. The regression guard now builds through the factory,
+forces `gc.collect()`, and drives the widgets black-box; it was mutation-proved (removing the anchor
+turns three tests red). Also fixed from the same report: the X axis now spans exactly the measured
+window (the hidden highlight region parked at x=0 had dragged the view down to zero, opening an empty
+gap before ~370 cm⁻¹); band shading renders explicitly behind the spectrum with a user opacity slider
+(default 30 %, `extended` at half strength) so the curve reads through a dense 40-band overlay; the
+label toggle now honours an explicit opt-in instead of silently suppressing labels above a cap; and
+class/tier labels display Title Case ("Nucleic Acid", "Core") while the stored keys stay lowercase.
+
 ---
 
 ## 2026-07-19 — Pre-experiment precision/power for sensor placement + the data round-trip

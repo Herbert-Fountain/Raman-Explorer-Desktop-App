@@ -42,11 +42,27 @@ _C_SHOW, _C_CENTER, _C_RANGE, _C_MODE, _C_BIO, _C_SOURCE, _C_CONF = range(len(_C
 _LABEL_LANES = 4          # vertical lanes for staggered band labels (clutter management)
 _LABEL_MAX = 14           # above this many visible in-window bands, the all-labels overlay is a smear,
                           # so it is suppressed (filter down, or rely on the per-band selected label)
-_ALPHA_FULL = 150         # full region alpha (a fraction of this scales by source confidence)
+_DEFAULT_OPACITY_PCT = 30  # band-shading strength; light enough that the spectrum reads through 40 bands
+_TIER_ALPHA_SCALE = {"core": 1.0, "extended": 0.5}   # extended assignments tint at half strength
+
+# Z-order: regions/centre lines sit BEHIND the spectrum, the curve on top, highlight/labels above it.
+_Z_REGION, _Z_CENTERLINE, _Z_CURVE, _Z_HIGHLIGHT = -100, -90, 10, 20
 
 
 def _class_pen(rgb, width=1, style=Qt.SolidLine):
     return pg.mkPen(color=(rgb[0], rgb[1], rgb[2]), width=width, style=style)
+
+
+def _title(text):
+    """Display-only Title Case for a class/tier key ('nucleic acid' -> 'Nucleic Acid'). The stored keys
+    stay lowercase — they are matched against the asset's biomolecule text and pinned by tests."""
+    return " ".join(w[:1].upper() + w[1:] for w in str(text).split(" "))
+
+
+def _band_alpha(tier, opacity_pct):
+    """Region alpha for a confidence tier at the user's opacity setting."""
+    scale = _TIER_ALPHA_SCALE.get(tier, 0.35)
+    return max(8, min(255, int(round(255 * (opacity_pct / 100.0) * scale))))
 
 
 class _SortableItem(QTableWidgetItem):
@@ -79,6 +95,7 @@ class _BandAssignmentsPanel:
         # Live geometry for row↔plot linking — one dict {center, lo, hi, index} per currently-drawn
         # (visible + in-window) band; `index` is the row's index into self._assignments.
         self._band_spans = []
+        self._region_items = []        # (region, rgb, tier) — re-tinted in place by the opacity slider
         self._selected_center = None
         self._suppress_select = False  # guard against hover<->table selection recursion
         self._build()
@@ -123,10 +140,24 @@ class _BandAssignmentsPanel:
                                       "The Class/Confidence filters below are separate — they hide "
                                       "rows from the table entirely.")
         self._show_all_btn.clicked.connect(self._on_show_all)
+        # Band-shading opacity. The bands sit BEHIND the spectrum; this controls how strongly they
+        # tint it, so the curve stays readable through a dense 40-band overlay.
+        from qtpy.QtWidgets import QSlider
+        self._opacity_slider = QSlider(Qt.Horizontal)
+        self._opacity_slider.setRange(5, 100)
+        self._opacity_slider.setValue(_DEFAULT_OPACITY_PCT)
+        self._opacity_slider.setFixedWidth(110)
+        self._opacity_slider.setToolTip("How strongly the band regions tint the plot. They are always "
+                                        "drawn behind the spectrum; 'core' bands render at full "
+                                        "strength and 'extended' at half.")
+        self._opacity_slider.valueChanged.connect(self._on_opacity_changed)
         crow.addWidget(QLabel("Spectrum:"))
         crow.addWidget(self._arm_combo)
         crow.addWidget(self._labels_chk)
         crow.addWidget(self._show_all_btn)
+        crow.addSpacing(12)
+        crow.addWidget(QLabel("Band opacity:"))
+        crow.addWidget(self._opacity_slider)
         crow.addStretch(1)
         lay.addWidget(controls)
 
@@ -137,7 +168,7 @@ class _BandAssignmentsPanel:
         frow.addWidget(QLabel("Class:"))
         self._class_checks = {}
         for cls in _ba.CLASS_ORDER:
-            cb = QCheckBox(cls)
+            cb = QCheckBox(_title(cls))          # "nucleic acid" -> "Nucleic Acid" (display only)
             cb.setChecked(True)
             r, g, b = _ba.CLASS_COLORS[cls]
             # colour-coded swatch so the class↔colour mapping is legible without reading the plot
@@ -150,7 +181,7 @@ class _BandAssignmentsPanel:
         frow.addWidget(QLabel("Confidence:"))
         self._conf_checks = {}
         for tier in _ba.CONFIDENCE_TIERS:
-            cb = QCheckBox(tier)
+            cb = QCheckBox(_title(tier))         # "core" -> "Core" (display only; the key stays lower)
             cb.setChecked(True)
             cb.stateChanged.connect(self._on_filter_changed)
             self._conf_checks[tier] = cb
@@ -166,7 +197,7 @@ class _BandAssignmentsPanel:
         # Persistent selection-highlight region (repositioned on select; cheap, no redraw).
         self._highlight = pg.LinearRegionItem(values=(0, 0), movable=False,
                                               brush=(255, 214, 0, 60), pen=_class_pen((120, 90, 0), 1))
-        self._highlight.setZValue(20)
+        self._highlight.setZValue(_Z_HIGHLIGHT)
         self._highlight.setVisible(False)
         self._plot.addItem(self._highlight)
         self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
@@ -241,6 +272,13 @@ class _BandAssignmentsPanel:
         self._labels_chk.stateChanged.connect(self._on_structure_changed)
 
         self.root = w
+        # LIFETIME ANCHOR (load-bearing, do not remove). The factory returns `.root` and keeps no
+        # reference to this controller, so without this the panel object is garbage-collected the
+        # moment the factory returns. Qt/PySide6 holds bound-method slots by WEAK reference, so every
+        # connection above would then die silently: the tab still renders (Qt owns the widget tree),
+        # but the arm combo, filters, checkboxes, button and hover readout all become no-ops. Parking
+        # the controller on the widget ties its lifetime to the widget Qt is keeping alive.
+        w._band_assignments_panel = self
         self._populate_table()
         self._render_structure()
 
@@ -311,7 +349,7 @@ class _BandAssignmentsPanel:
                 _C_MODE: r.mode,
                 _C_BIO: r.biomolecule,
                 _C_SOURCE: r.source,
-                _C_CONF: f"{r.source_confidence} (n={r.n_sources})",
+                _C_CONF: f"{_title(r.source_confidence)} (n={r.n_sources})",
             }
             for col, txt in cells.items():
                 # Numeric columns sort on a key while keeping their formatted text (see _SortableItem);
@@ -393,13 +431,7 @@ class _BandAssignmentsPanel:
         self._plot.addItem(self._highlight)
         self._highlight.setVisible(False)
         self._band_spans = []
-        # A click-to-centre zoom (_on_cell_clicked) disables X autorange permanently; re-arm it here so
-        # any STRUCTURAL change (arm / filter / visibility) refits the full spectrum rather than leaving
-        # the user stuck in a ~60 cm⁻¹ window with no obvious way back.
-        try:
-            self._plot.enableAutoRange(axis="x")
-        except Exception:
-            _logger.debug("could not re-enable x autorange", exc_info=True)
+        self._region_items = []      # (region, rgb, tier) for in-place opacity updates
 
         wn, mean, std, arm_label = self._spectrum()
         assignments = self._assignments
@@ -426,11 +458,14 @@ class _BandAssignmentsPanel:
                                  f"(all marked outside the measured range until a spectrum is loaded).")
             return
 
-        # draw spectrum: mean line + ±std fill
+        # draw spectrum: mean line + ±std fill, ON TOP of the band shading (see the _Z_* constants)
         up = self._plot.plot(wn, mean + std, pen=None)
         dn = self._plot.plot(wn, mean - std, pen=None)
-        self._plot.addItem(pg.FillBetweenItem(up, dn, brush=(120, 120, 120, 60)))
-        self._plot.plot(wn, mean, pen=pg.mkPen((30, 30, 30), width=2))
+        _fill = pg.FillBetweenItem(up, dn, brush=(120, 120, 120, 60))
+        _fill.setZValue(_Z_CURVE - 1)
+        self._plot.addItem(_fill)
+        _curve = self._plot.plot(wn, mean, pen=pg.mkPen((30, 30, 30), width=2))
+        _curve.setZValue(_Z_CURVE)
 
         y_top = float(np.nanmax(mean + std)) if mean.size else 1.0
         y_bot = float(np.nanmin(mean - std)) if mean.size else 0.0
@@ -441,22 +476,25 @@ class _BandAssignmentsPanel:
         # label overlay can be suppressed when it would be a smear (a first-view clutter trade-off).
         visible = [(i, r) for i, r in enumerate(assignments)
                    if id(r) in inside_ids and self._filtered_in(r) and self._row_visible(i)]
-        draw_labels = show_labels and len(visible) <= _LABEL_MAX
+        # Honour the checkbox: it is OFF by default, so ticking it is a deliberate opt-in to the
+        # clutter. Suppressing labels behind a cap made the control look broken (it appeared to do
+        # nothing with all 40 bands shown). Lane-staggering below still spreads them out.
+        draw_labels = show_labels
 
         lane = 0
         for i, r in visible:
             lo, hi = _ba.range_to_region(r)
             rgb = r.color
-            alpha = int(round(_ALPHA_FULL * _ba.confidence_to_opacity(r.source_confidence) / 0.30))
-            alpha = max(25, min(_ALPHA_FULL, alpha))
+            alpha = _band_alpha(r.source_confidence, self._opacity_slider.value())
             region = pg.LinearRegionItem(values=(lo, hi), movable=False,
                                          brush=(rgb[0], rgb[1], rgb[2], alpha),
                                          pen=_class_pen(rgb, 1))
-            region.setZValue(-10)
+            region.setZValue(_Z_REGION)          # behind the spectrum
             self._plot.addItem(region)
+            self._region_items.append((region, rgb, r.source_confidence))
             cline = pg.InfiniteLine(pos=r.center_cm1, angle=90,
                                     pen=_class_pen(rgb, 1, Qt.DashLine))
-            cline.setZValue(-5)
+            cline.setZValue(_Z_CENTERLINE)
             self._plot.addItem(cline)
             if draw_labels:
                 y = y_top - (lane % _LABEL_LANES) * (y_span * 0.11) - y_span * 0.02
@@ -476,11 +514,27 @@ class _BandAssignmentsPanel:
         msg = (f"{arm_label}  ·  {len(visible)} band(s) overlaid in the {wn.min():.0f}–{wn.max():.0f} "
                f"cm⁻¹ measured window · {n_out} assignment(s) outside it (greyed in the table, not "
                f"dropped).")
-        if show_labels and not draw_labels:
-            msg += f"  Labels hidden ({len(visible)} > {_LABEL_MAX} bands) — filter to fewer to show them."
+        if draw_labels and len(visible) > _LABEL_MAX:
+            msg += f"  {len(visible)} labels shown — filter to a class or two if they crowd."
         self._status.setText(msg)      # (the readout above already prompts to hover/select a band)
+
+        # X axis spans EXACTLY the measured wavenumbers: no dead margin left of the first sample or
+        # right of the last. (Autorange padded the view, and the hidden highlight region parked at
+        # x=0 dragged the range down to zero, which is what opened the empty gap before ~370 cm⁻¹.)
+        self._plot.setXRange(float(wn.min()), float(wn.max()), padding=0)
         if self._selected_center is not None:
             self._emphasize(self._selected_center)
+
+    def _on_opacity_changed(self, *_a):
+        """Re-tint the existing band regions in place — no full redraw, so dragging the slider is
+        smooth even with 40 regions on the plot."""
+        pct = self._opacity_slider.value()
+        for region, rgb, tier in self._region_items:
+            try:
+                region.setBrush(pg.mkBrush(rgb[0], rgb[1], rgb[2], _band_alpha(tier, pct)))
+                region.update()
+            except Exception:
+                _logger.debug("could not restyle band region", exc_info=True)
 
     # ---- row↔plot linking ----------------------------------------------------------------------
 

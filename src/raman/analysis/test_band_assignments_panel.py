@@ -6,6 +6,7 @@ the class/confidence filters hide rows; the per-row visibility checkbox drops ju
 row→plot highlight fires; the Raw co-primary arm switches without crashing; and a no-data ctx degrades
 gracefully. conftest sets QT_QPA_PLATFORM=offscreen.
 """
+import gc
 from types import SimpleNamespace
 
 import numpy as np
@@ -56,6 +57,106 @@ def _regions(p):
     items = p._plot.getPlotItem().items
     # exclude the single persistent highlight region
     return [it for it in items if isinstance(it, pg.LinearRegionItem) and it is not p._highlight]
+
+
+def _factory_widget(ctx, bridge):
+    """Build through the FACTORY exactly as the app does, then force a collection.
+
+    This is the path that matters: the factory returns only ``.root``, so unless the controller is
+    anchored to that widget it is garbage-collected the moment the factory returns. Qt holds
+    bound-method slots by WEAK reference, so every signal connection then dies silently — the tab
+    still renders, but no control does anything. Instantiating the panel class directly (as most
+    tests below do) keeps a strong reference and hides the bug entirely.
+    """
+    w = build_band_assignments_widget(ctx, _targeting_bridge=bridge, cfg={}, _label_css={})
+    gc.collect()
+    return w
+
+
+def _status_text(w):
+    from qtpy.QtWidgets import QLabel
+    hits = [lb.text() for lb in w.findChildren(QLabel)
+            if lb.text().startswith(("Preprocessed", "Raw (co-primary"))]
+    return hits[0] if hits else ""
+
+
+def test_controls_stay_live_after_the_factory_returns(_app):
+    """Regression (shipped bug): every control was dead in the real app because the panel object was
+    collected once the factory returned. Drives the widgets black-box, after gc, like a user would."""
+    from qtpy.QtWidgets import QComboBox, QCheckBox, QPushButton
+    ctx, bridge = _fixture()
+    w = _factory_widget(ctx, bridge)
+
+    # 1. spectrum arm dropdown actually switches the arm
+    before = _status_text(w)
+    w.findChild(QComboBox).setCurrentIndex(1)
+    assert "Raw" in _status_text(w) and "Raw" not in before
+
+    # 2. a confidence filter actually filters
+    boxes = {cb.text(): cb for cb in w.findChildren(QCheckBox)}
+    w.findChild(QComboBox).setCurrentIndex(0)
+    p = w._band_assignments_panel
+    n_before = len(p._region_items)
+    boxes["Extended"].setChecked(False)
+    assert len(p._region_items) < n_before
+    boxes["Extended"].setChecked(True)
+
+    # 3. the Show-All button re-renders. Toggle an IN-WINDOW band (1004): hiding an out-of-window one
+    # cannot change the overlay count, so it would not discriminate.
+    idx_1004 = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1004)
+    n_all = len(p._region_items)
+    p._row_show_checks[idx_1004].setChecked(False)
+    assert len(p._region_items) == n_all - 1
+    next(b for b in w.findChildren(QPushButton) if b.text() == "Show All Bands").click()
+    assert len(p._region_items) == n_all
+
+
+def test_opacity_slider_retints_bands_without_redrawing(_app):
+    from qtpy.QtWidgets import QSlider
+    ctx, bridge = _fixture()
+    w = _factory_widget(ctx, bridge)
+    p = w._band_assignments_panel
+    region0 = p._region_items[0][0]
+    a_low = region0.brush.color().alpha()
+    w.findChild(QSlider).setValue(95)
+    assert region0 is p._region_items[0][0]          # same item: re-tinted in place, not rebuilt
+    assert region0.brush.color().alpha() > a_low
+
+
+def test_bands_render_behind_the_spectrum(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    curve_z = max(i.zValue() for i in p._plot.getPlotItem().items
+                  if isinstance(i, pg.PlotDataItem))
+    assert all(region.zValue() < curve_z for region, _rgb, _t in p._region_items)
+
+
+def test_x_axis_spans_exactly_the_measured_window(_app):
+    """No dead margin: the view must start at the first wavenumber and end at the last (the hidden
+    highlight region parked at x=0 used to drag the range down and open a gap before ~370 cm-1)."""
+    ctx, bridge = _fixture(wn_lo=374.0, wn_hi=3097.0)
+    p = _panel(ctx, bridge)
+    lo, hi = p._plot.getPlotItem().vb.viewRange()[0]
+    assert lo == pytest.approx(374.0, abs=1.0)
+    assert hi == pytest.approx(3097.0, abs=1.0)
+
+
+def test_all_band_labels_checkbox_actually_draws_labels(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    assert not [i for i in p._plot.getPlotItem().items if isinstance(i, pg.TextItem)]
+    p._labels_chk.setChecked(True)
+    assert [i for i in p._plot.getPlotItem().items if isinstance(i, pg.TextItem)]
+
+
+def test_class_and_tier_labels_are_title_case(_app):
+    from qtpy.QtWidgets import QCheckBox
+    ctx, bridge = _fixture()
+    w = _factory_widget(ctx, bridge)
+    labels = {cb.text() for cb in w.findChildren(QCheckBox)}
+    assert {"Protein", "Lipid", "Nucleic Acid", "Carbohydrate", "Other", "Core", "Extended"} <= labels
+    # the underlying keys stay lowercase (they match the asset text and are pinned by chem_priors tests)
+    assert set(w._band_assignments_panel._class_checks) == set(_ba.CLASS_ORDER)
 
 
 def test_builds_table_with_every_assignment(_app):
