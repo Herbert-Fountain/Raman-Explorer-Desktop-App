@@ -833,6 +833,27 @@ def plateau_sentence(result, strategy="greedy"):
             f"fitted asymptote).")
 
 
+def per_cell_headline_at_N(result, strategy, N):
+    """The per-cell headline R² (mean over the PCA components) at budget ``N`` for ``strategy``, as a
+    ``(n_cells_used,)`` array in ``used_cell_ids`` order (NaN where that cell has no score at ``N``).
+
+    This is the per-cell replicate vector the precision / strategy-power summaries operate on (the
+    cell is the unit of replication). Unknown strategy → empty array; an N never scored → all-NaN."""
+    per = result.per_cell.get(strategy)
+    if not per:
+        return np.zeros(0, dtype=float)
+    pca_idx = list(result.pca_idx)
+    out = []
+    for cid in result.used_cell_ids:
+        cv = per.get(cid, {})
+        rec = cv.get(int(N))
+        if rec is None:
+            out.append(float("nan"))
+        else:
+            out.append(_mean_finite(rec["r2"][pca_idx]) if pca_idx else float("nan"))
+    return np.asarray(out, dtype=float)
+
+
 def reconstruct_from_session(point_spectra, wavenumbers, sample_points, labels,
                              nucleus_mask, mosaic_cells, cfg_dict, *, strategy="greedy"):
     """The Phase-2 wire, pure + Qt-free so the Results tab can run it on a worker thread.

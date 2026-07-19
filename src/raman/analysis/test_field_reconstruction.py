@@ -473,6 +473,24 @@ def test_reconstruct_from_session_wires_sample_points_to_table():
     assert isinstance(sentence, str) and sentence
 
 
+def test_per_cell_headline_at_N_returns_aligned_r2():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=5, grid=(6, 6), pitch=6.0, seed=8)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)
+    r2 = fr.per_cell_headline_at_N(res, "greedy", 10)
+    # one value per used cell, in used_cell_ids order; the mean matches the aggregate mean_r2 at N=10
+    assert r2.shape == (res.n_cells_used,)
+    assert np.nanmean(r2) == pytest.approx(res.aggregate["greedy"]["per_n"][10]["mean_r2"], rel=1e-6)
+
+
+def test_per_cell_headline_at_N_unknown_strategy_or_N_is_empty():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=4, grid=(6, 6), pitch=6.0, seed=8)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)
+    assert fr.per_cell_headline_at_N(res, "maximin", 10).size == 0     # strategy not run
+    assert np.all(~np.isfinite(fr.per_cell_headline_at_N(res, "greedy", 99)))  # N never scored
+
+
 def test_reconstruct_from_session_without_positions_returns_empty_table():
     # No sample_points (a normal, non-grid acquisition) → provenance recompute yields few points per
     # cell; every cell is skipped and the table is empty (honest, not a crash).
