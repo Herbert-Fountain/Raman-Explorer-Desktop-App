@@ -367,7 +367,11 @@ class AcquisitionMixin(_Base):
         except Exception:
             return None
         fac = (self._state.get("stitch") or {}).get("overview_factor", 1) or 1
-        cells = [c for c in cells_all if not c.get("excluded")]
+        from raman.core.acquisition_session import banding_candidates as _band_cand
+        _has_draft = self._state.get("draft_round") is not None
+        cells = [c for c in _band_cand(
+            cells_all, self._state.get("acquisition_sessions") or [], _has_draft)
+            if not c.get("excluded")]
         _hull = _lmk.convex_hull_polygon(self._corner_pts())
         if _hull is not None and cells:
             cells, _ = _lmk.cells_inside_hull(cells, _hull, fac)

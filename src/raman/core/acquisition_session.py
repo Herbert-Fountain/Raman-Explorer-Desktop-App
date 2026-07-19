@@ -78,6 +78,16 @@ def candidate_cells(all_cells, sessions):
     return [c for c in (all_cells or []) if int(c.get("id")) not in measured]
 
 
+def banding_candidates(all_cells, sessions, has_draft):
+    """Cells the focal-band plan should be built over. When a NEW round is being planned
+    (``has_draft`` True), exclude cells measured in committed earlier rounds so the band plan (and its
+    z0) covers only this round's targets — bands are per-round and a re-mount renumbers them anyway.
+    With no draft (a single-round well, or reviewing a committed one) return all cells unchanged."""
+    if not has_draft:
+        return list(all_cells or [])
+    return candidate_cells(all_cells, sessions)
+
+
 def pretty_round_id(session_id):
     """A ``session_id`` formatted for the EYE: ``"session0"`` → ``"session 0"``, ``"r2"`` → ``"round 2"``.
 

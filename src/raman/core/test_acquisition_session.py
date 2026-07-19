@@ -355,3 +355,15 @@ def test_pretty_round_id_is_display_only_and_never_changes_the_stored_key():
     assert pretty_round_id("") == ""
     assert pretty_round_id(None) == ""
     assert pretty_round_id("custom_name") == "custom_name"     # unrecognised -> passed through
+
+
+def test_banding_candidates_filters_only_when_a_draft_is_active():
+    from raman.core.acquisition_session import banding_candidates, AcquisitionSession
+    cells = [{"id": 1}, {"id": 2}, {"id": 3}]
+    sessions = [AcquisitionSession(session_id="r1", acq_date="2026-07-05", measured_cell_ids=[1, 2])]
+    # no draft -> all cells (review / single-round unchanged)
+    assert [c["id"] for c in banding_candidates(cells, sessions, has_draft=False)] == [1, 2, 3]
+    # draft active -> exclude earlier-round-measured cells (candidate-only planning)
+    assert [c["id"] for c in banding_candidates(cells, sessions, has_draft=True)] == [3]
+    # no sessions -> all cells regardless (first round)
+    assert [c["id"] for c in banding_candidates(cells, [], has_draft=True)] == [1, 2, 3]
