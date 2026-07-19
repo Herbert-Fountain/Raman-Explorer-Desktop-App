@@ -1,0 +1,80 @@
+"""Headless wiring test for the Field Reconstruction Results tab.
+
+Drives the real panel: build → click Compute → the §9 deliverable table fills. Runs synchronous
+(conftest sets RAMAN_SYNC_COMPUTE=1) so the worker's compute + on_done complete by the time
+``.click()`` returns. Also checks the two disabled/empty guards (no per-point spectra; no grid
+positions) so a normal, non-grid session shows a clear message instead of crashing."""
+from types import SimpleNamespace
+
+import pytest
+
+from qtpy.QtWidgets import QApplication
+from qtpy.QtTest import QTest
+
+from raman.analysis.field_reconstruction_panel import build_field_reconstruction_widget
+from raman.analysis.test_field_reconstruction import _multicell_fixture
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+def _wait_for(pred, timeout_ms=20000):
+    waited = 0
+    while not pred() and waited < timeout_ms:
+        QTest.qWait(25)
+        waited += 25
+    return pred()
+
+
+def _sources(with_masks=True, with_positions=True, empty_art=False):
+    ps, wn, _, sample_points, labels, nucleus, mosaic = _multicell_fixture(
+        n_cells=4, grid=(6, 6), pitch=6.0, seed=11, with_masks=True)
+    art = {} if empty_art else {"point_spectra": ps, "wn": wn}
+    explore = SimpleNamespace(get_art=lambda: art)
+    br = SimpleNamespace(sample_points=(sample_points if with_positions else {}))
+    bridge = SimpleNamespace(state={"band_results": br, "labels": labels,
+                                    "nucleus_mask": nucleus, "mosaic_cells": mosaic})
+    return explore, bridge
+
+
+def _run_button(w):
+    from qtpy.QtWidgets import QPushButton
+    return next(b for b in w.findChildren(QPushButton) if "Compute" in b.text())
+
+
+def _status_labels(w):
+    from qtpy.QtWidgets import QLabel
+    return [lb.text() for lb in w.findChildren(QLabel)]
+
+
+def test_panel_builds_and_computes_table(_app):
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    from qtpy.QtWidgets import QTableWidget
+    table = w.findChild(QTableWidget)
+    assert table is not None
+    assert table.columnCount() == 7
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    # N column of the six pre-registered rows
+    assert [table.item(i, 0).text() for i in range(6)] == ["1", "3", "5", "8", "10", "15"]
+
+
+def test_panel_guards_missing_spectra(_app):
+    explore, bridge = _sources(empty_art=True)
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg={})
+    _run_button(w).click()
+    assert any("No per-point Raman spectra" in t for t in _status_labels(w))
+
+
+def test_panel_guards_missing_grid_positions(_app):
+    explore, bridge = _sources(with_positions=False)
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg={})
+    _run_button(w).click()
+    assert any("no persisted per-point grid positions" in t for t in _status_labels(w))

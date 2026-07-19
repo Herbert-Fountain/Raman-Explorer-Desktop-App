@@ -447,3 +447,30 @@ def test_cells_too_small_are_skipped_and_counted():
     res = fr.run_field_reconstruction(ps, wn, prov, cfg)
     assert res.n_cells_used == 0
     assert res.n_cells_skipped == 4
+
+
+# --------------------------------------------------------------------------- session convenience wire
+
+def test_reconstruct_from_session_wires_sample_points_to_table():
+    # The exact Phase-2 wire the Results tab runs on a worker: loaded sample_points + masks →
+    # provenance_from_cells(sample_points=) → run_field_reconstruction → deliverable table.
+    ps, wn, _, sample_points, labels, nucleus, mosaic = _multicell_fixture(
+        n_cells=4, grid=(6, 6), pitch=6.0, seed=5, with_masks=True)
+    cfg_dict = {"field_reconstruction": {"gp_restarts": 0}}
+    res, rows, sentence = fr.reconstruct_from_session(
+        ps, wn, sample_points, labels, nucleus, mosaic, cfg_dict, strategy="greedy")
+    assert res.n_cells_used == 4
+    assert [r["N"] for r in rows] == [1, 3, 5, 8, 10, 15]
+    assert isinstance(sentence, str) and sentence
+
+
+def test_reconstruct_from_session_without_positions_returns_empty_table():
+    # No sample_points (a normal, non-grid acquisition) → provenance recompute yields few points per
+    # cell; every cell is skipped and the table is empty (honest, not a crash).
+    ps, wn, _, _, labels, nucleus, mosaic = _multicell_fixture(
+        n_cells=3, grid=(6, 6), pitch=6.0, seed=6, with_masks=True)
+    cfg_dict = {"field_reconstruction": {"gp_restarts": 0}}
+    res, rows, _ = fr.reconstruct_from_session(
+        ps, wn, None, labels, nucleus, mosaic, cfg_dict, strategy="greedy")
+    assert res.n_cells_used == 0
+    assert rows == []

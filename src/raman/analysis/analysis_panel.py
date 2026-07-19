@@ -21,11 +21,15 @@ class AnalysisPanel:
     rebuilds (Results rebuilds on every Explore→Results switch); ``build`` is called per-rebuild."""
 
     def __init__(self, *, build_ask, build_clustering, build_heatmap, build_group_stats,
-                 results_tab_state):
+                 results_tab_state, build_field_reconstruction=None):
         self._build_ask = build_ask
         self._build_clustering = build_clustering
         self._build_heatmap = build_heatmap
         self._build_group_stats = build_group_stats
+        # Optional (default None keeps existing call sites/tests valid): the Phase-2 Optimal Sensor
+        # Placement "Field Reconstruction" tab. Added only when injected, so an isolated AnalysisPanel
+        # without it simply omits the tab.
+        self._build_field_reconstruction = build_field_reconstruction
         # Shared BY REFERENCE with main() — persists the last-open tab across rebuilds. A copy would
         # silently break "reopen where you left off".
         self._results_tab_state = results_tab_state
@@ -59,6 +63,8 @@ class AnalysisPanel:
         tabs.addTab(self._build_clustering(ctx), "Clustering")
         tabs.addTab(self._build_heatmap(ctx),    "Heatmap")
         tabs.addTab(self._build_group_stats(ctx), "Group Stats")
+        if self._build_field_reconstruction is not None:
+            tabs.addTab(self._build_field_reconstruction(ctx), "Field Reconstruction")
         # Refresh the Ask tab's pickers when switched to, AND remember the last-open tab so returning
         # to Results (which rebuilds the panel) reopens it.
         def _on_analysis_tab_changed(_i):

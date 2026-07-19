@@ -29,11 +29,14 @@ def _mk_builder(name):
     return _b
 
 
-def _panel(state):
+def _panel(state, with_field_recon=False):
+    kw = {}
+    if with_field_recon:
+        kw["build_field_reconstruction"] = _mk_builder("field_reconstruction")
     return analysis_panel.AnalysisPanel(
         build_ask=_mk_builder("ask"), build_clustering=_mk_builder("clustering"),
         build_heatmap=_mk_builder("heatmap"), build_group_stats=_mk_builder("group_stats"),
-        results_tab_state=state)
+        results_tab_state=state, **kw)
 
 
 class _Ctx:
@@ -50,6 +53,13 @@ def test_analysis_path_builds_four_tabs(_app):
     assert isinstance(tabs, QTabWidget) and tabs.count() == 4
     assert [tabs.tabText(i) for i in range(4)] == ["Ask", "Clustering", "Heatmap", "Group Stats"]
     assert tabs.minimumWidth() == 720
+
+
+def test_field_reconstruction_tab_added_when_injected(_app):
+    tabs = _panel({"top": 0}, with_field_recon=True).build(ctx=None, parent=None)
+    assert isinstance(tabs, QTabWidget) and tabs.count() == 5
+    assert [tabs.tabText(i) for i in range(5)] == [
+        "Ask", "Clustering", "Heatmap", "Group Stats", "Field Reconstruction"]
 
 
 def test_no_raman_guard_returns_placeholder(_app):

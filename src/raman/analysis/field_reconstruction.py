@@ -823,3 +823,23 @@ def plateau_sentence(result, strategy="greedy"):
     return (f"Reconstruction accuracy plateaus at about N={knee:.0f} points per cell{ci_txt} "
             f"(knee = smallest N reaching {float(result.config.plateau_frac):.0%} of the fitted "
             f"asymptote).")
+
+
+def reconstruct_from_session(point_spectra, wavenumbers, sample_points, labels,
+                             nucleus_mask, mosaic_cells, cfg_dict, *, strategy="greedy"):
+    """The Phase-2 wire, pure + Qt-free so the Results tab can run it on a worker thread.
+
+    Builds per-point provenance from the PERSISTED ``sample_points`` (each spectrum's TRUE grid
+    location) via ``point_provenance.provenance_from_cells(sample_points=...)``, runs the
+    reconstruction, and returns ``(result, deliverable_rows, plateau_sentence)``. ``sample_points``
+    None/empty → provenance recomputes positions from the cell outline exactly as the legacy path,
+    which yields too few located points for a dense-grid analysis, so the table comes back empty
+    (an honest 'no usable dense grid' outcome, not a crash)."""
+    from raman.analysis import point_provenance as _pp
+    cfg = FieldReconConfig.from_config(cfg_dict)
+    prov = _pp.provenance_from_cells(point_spectra, mosaic_cells, labels,
+                                     nucleus_mask=nucleus_mask, sample_points=sample_points)
+    res = run_field_reconstruction(point_spectra, wavenumbers, prov, cfg, strategies=(strategy,))
+    rows = deliverable_table(res, strategy)
+    sentence = plateau_sentence(res, strategy)
+    return res, rows, sentence
