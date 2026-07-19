@@ -406,6 +406,18 @@ class AcquisitionMixin(_Base):
                             for i, c in enumerate(cells)], dtype=int)
         return cells, stg, ids, cal.transform, cell_group
 
+    def _reset_band_lifecycle(self):
+        """A new round re-mounts the coverslip, so the previous round's band-INDEX-keyed state
+        (bands_collected / band_npts / band_timestamps) names bands that no longer exist. Clear it and
+        the cached plan/fill so the new round starts from a fresh recompute. cell_collect_z is NOT
+        cleared — it is per-cell provenance (new cells each round → accumulates without collision)."""
+        self._state["bands_collected"] = set()
+        self._state["band_npts"] = {}
+        self._state["band_timestamps"] = {}
+        self._state["band_plan"] = None
+        self._state["_band_plan_sig"] = None
+        self._state["band_fill_rgba"] = None
+
     def _compute_band_plan(self):
         """Fit the surface + assign bands for the gated cells; store in
         _state['band_plan']. Returns (True, note) or (False, reason)."""
@@ -1213,6 +1225,7 @@ class AcquisitionMixin(_Base):
         # 5. Commit to it: record the rounds, then clear the previous mount's calibration.
         self._state["acquisition_sessions"] = _sessions
         self._state["draft_round"] = _draft
+        self._reset_band_lifecycle()      # the previous mount's per-band index state is meaningless now
         # um_per_px is a ROUTED AppState field — set it to None, never pop it.
         self._state["um_per_px"] = None
         self._clear_all_landmarks()

@@ -53,3 +53,19 @@ def test_cell_collect_z_manifest_round_trip_is_json_native():
     saved = {str(k): float(v) for k, v in live.items()}
     restored = {int(k): float(v) for k, v in json.loads(json.dumps(saved)).items()}
     assert restored == live
+
+
+def test_reset_band_lifecycle_clears_index_keyed_state():
+    from raman.targeting.targeting_acquisition import AcquisitionMixin
+    class _H: pass
+    h = _H()
+    h._state = {"bands_collected": {4, 9}, "band_npts": {4: 3}, "band_timestamps": {4: "t"},
+                "band_plan": {"x": 1}, "_band_plan_sig": (1, 2, 3), "band_fill_rgba": ("cached",)}
+    AcquisitionMixin._reset_band_lifecycle(h)
+    assert h._state["bands_collected"] == set()
+    assert h._state["band_npts"] == {}
+    assert h._state["band_timestamps"] == {}
+    assert h._state["band_plan"] is None          # recomputed fresh for the new round's surface
+    assert h._state["_band_plan_sig"] is None
+    assert h._state["band_fill_rgba"] is None      # stale fill dropped
+    # cell_collect_z is NOT cleared — it is per-cell provenance that must accumulate across rounds
