@@ -13,6 +13,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Surfacing focus-surface reliability + flagging a mistyped landmark
+
+**Motivation.** Restoring the interpolating thin-plate-spline (below) reintroduced a property the adversarial
+review flagged: the spline fits the hand-typed landmark Z with NO outlier rejection, so a single mistyped Z
+carries full local authority — a plausible +5 µm typo can push hundreds of cells across band boundaries — yet
+the only reliability signal (the surface's leave-one-out RMS) was buried in a grey status string and, unlike
+the pixel→stage calibration RMS, was neither surfaced prominently nor gated. A wrong focus Z sends the laser
+out of focus for those cells, so this needed to be visible.
+
+**What was implemented.**
+- *Per-landmark leave-one-out residuals* (`imaging/height_map.py`): the fit now retains the signed LOO
+  residual for every landmark (`HeightMap.loo_residuals_um`, with a `kept_mask` recording which survived the
+  finite-Z filter). The RMS is derived from these. For an interpolating spline the in-sample residual is ~0
+  and tells the operator nothing; the leave-one-out residual is the honest per-landmark signal, and its worst
+  entry pinpoints the least-consistent landmark.
+- *A colour-coded "Focus surface fit" readout* in the Focal Z-Banding panel (`_refresh_focus_accuracy`),
+  mirroring the laser-spot "Fit accuracy" readout: it shows the surface's LOO RMS, the model (spline/plane),
+  the landmark count, and the single worst landmark by name (mapped back through the finite filter + the
+  Z-complete subset to the operator's `L{n}` label). It turns red with a ⚠ + an operator warning log when
+  the surface looks unreliable, gating on TWO thresholds (warn if either trips): the overall LOO RMS
+  (`focus_surface_rms_warn_um`, 2.0 µm — a generally-noisy surface) and — the important one — the WORST
+  single landmark's LOO residual (`focus_surface_worst_warn_um`, 4.0 µm ≈ one band width). An adversarial
+  review caught that gating on RMS ALONE fails the headline case: averaging a single +8 µm typo over 40
+  landmarks dilutes it to RMS ≈ 1.9 µm (< 2.0 → green), so one mistyped Z would slip through — the sibling
+  pixel→stage calibration gate thresholds the worst residual for exactly this reason, and this now does too.
+
+**Methodological decision.** The readout WARNS, it does not BLOCK banding/export — consistent with the
+calibration-scale check, which also warns and defers to the operator (hand-typed Z are deliberate
+measurements; the operator, not the code, adjudicates a flagged landmark). The threshold is config, not
+hard-coded.
+
+**Verification.** On the real well the readout renders green: "Focus surface fit: RMS 0.92 µm (spline, 40
+landmarks); worst L18 off 2.0 µm" (0.92 < 2.0 → green). A unit test injects a +8 µm typo into one of 36
+landmarks and confirms its leave-one-out residual is the largest (the in-sample fit would have hidden it);
+mock tests confirm the green/red/hidden states, the ⚠ + operator log above threshold, and the worst-landmark
+label mapping through a dropped landmark. Full fast suite green (1685). No behaviour change to banding for a
+clean landmark set — the readout is purely additive.
+
+---
+
 ## 2026-07-19 — Restoring the ORIGINAL thin-plate-spline focus surface (bands were still too straight)
 
 **Motivation.** After the plane→quadratic fix (below), the operator checked the software and reported the

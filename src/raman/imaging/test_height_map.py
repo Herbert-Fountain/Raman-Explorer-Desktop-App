@@ -35,6 +35,24 @@ def test_fit_uses_the_thin_plate_spline_with_enough_landmarks():
     assert plane_rms > 1.0, "the plane genuinely cannot fit the twist (test not vacuous)"
 
 
+def test_loo_residuals_flag_a_mistyped_landmark():
+    """The per-landmark leave-one-out residual pinpoints a mistyped focus Z. With an interpolating spline the
+    in-sample residual is ~0 everywhere, but leaving each landmark out exposes the inconsistent one — so its
+    worst entry is the suspect the operator should re-check."""
+    px = _grid(6)                                     # 36 landmarks
+    x, y = px[:, 0], px[:, 1]
+    z = 0.02 * x - 0.01 * y + 5.0                     # a smooth surface...
+    bad = 17
+    z[bad] += 8.0                                     # ...with one landmark's Z mistyped +8 µm
+    hm = HeightMap.fit_pixel_frame(px, z)
+    assert hm.kind == "tps"
+    assert hm.loo_residuals_um is not None and len(hm.loo_residuals_um) == len(px)
+    assert int(np.argmax(np.abs(hm.loo_residuals_um))) == bad, "the worst LOO residual is the mistyped landmark"
+    assert abs(hm.loo_residuals_um[bad]) > 4.0        # the typo is exposed (not absorbed as ~0 in-sample)
+    # the RMS shown to the operator is derived from exactly these residuals
+    assert abs(hm.rms_residual_um - float(np.sqrt(np.mean(hm.loo_residuals_um ** 2)))) < 1e-9
+
+
 def test_fit_drops_non_finite_landmarks_instead_of_poisoning_the_surface():
     """A landmark with a NaN/inf focus Z must not poison the whole surface (it would otherwise hand a NaN
     Z to every in-hull cell, unflagged). It is dropped, and the fit proceeds on the finite ones."""

@@ -1687,6 +1687,14 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         lbl_fb_status.setWordWrap(True)
         lbl_fb_status.setStyleSheet("font-size: 11px; color: #333;")
         grp_fb_l.addWidget(lbl_fb_status)
+        # Focus-surface reliability readout (like the laser-spot "Fit accuracy"): the leave-one-out RMS of
+        # the focus Z surface + the worst single landmark, coloured green/red against a threshold, so a
+        # mistyped landmark Z (which an interpolating spline would otherwise absorb invisibly) is caught.
+        lbl_focus_accuracy = QLabel("")
+        self._lbl_focus_accuracy = lbl_focus_accuracy   # set by _refresh_focus_accuracy
+        lbl_focus_accuracy.setWordWrap(True)
+        lbl_focus_accuracy.setVisible(False)
+        grp_fb_l.addWidget(lbl_focus_accuracy)
         chk_show_bands = QCheckBox("Show bands on image")
         self._chk_show_bands = chk_show_bands   # Phase-B: read by _refresh_band_overlay method
         grp_fb_l.addWidget(chk_show_bands)

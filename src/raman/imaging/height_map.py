@@ -40,34 +40,40 @@ def _plane_design(px: np.ndarray) -> np.ndarray:
     return np.column_stack([px[:, 0], px[:, 1], np.ones(len(px))])   # [x, y, 1] -> coef [a, b, c]
 
 
-def _plane_loocv_rms(px: np.ndarray, z: np.ndarray) -> float:
-    """Leave-one-out CV RMS of the offset+tilt plane."""
+def _plane_loo_residuals(px: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """Per-landmark leave-one-out SIGNED residual (z_i − plane_without_i(x_i)) — an empty array with
+    fewer than 4 points. The RMS is derived from these; the per-landmark values pinpoint a bad landmark."""
     n = len(z)
     if n < 4:
-        return float("inf")
+        return np.empty(0)
     idx = np.arange(n)
     err = np.empty(n)
     for i in range(n):
         m = idx != i
         coef, *_ = np.linalg.lstsq(_plane_design(px[m]), z[m], rcond=None)
         err[i] = z[i] - float((_plane_design(px[i:i + 1]) @ coef)[0])
-    return float(np.sqrt(np.mean(err ** 2)))
+    return err
 
 
-def _tps_loocv_rms(px: np.ndarray, z: np.ndarray, smoothing: float) -> float:
-    """Leave-one-out CV RMS of the thin-plate-spline — the honest reliability metric. Each point is
-    predicted from the OTHERS, so noisy/inconsistent landmark Z (which a near-interpolating spline would
-    otherwise absorb) shows up as a large RMS."""
+def _tps_loo_residuals(px: np.ndarray, z: np.ndarray, smoothing: float) -> np.ndarray:
+    """Per-landmark leave-one-out SIGNED residual of the thin-plate-spline — each landmark predicted from
+    the OTHERS. Because the spline INTERPOLATES with no outlier rejection, the in-sample residual is ~0 and
+    tells the operator nothing; this leave-one-out value is the honest per-landmark reliability signal, and
+    its worst entry flags a likely mistyped Z. Empty array with fewer than 4 points."""
     n = len(z)
     if n < 4:
-        return float("inf")
+        return np.empty(0)
     idx = np.arange(n)
     err = np.empty(n)
     for i in range(n):
         m = idx != i
         f = RBFInterpolator(px[m], z[m], kernel="thin_plate_spline", smoothing=smoothing)
         err[i] = z[i] - float(f(px[i:i + 1])[0])
-    return float(np.sqrt(np.mean(err ** 2)))
+    return err
+
+
+def _rms(residuals: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(residuals ** 2))) if residuals.size else float("inf")
 
 
 @dataclass
@@ -81,6 +87,10 @@ class HeightMap:
     kind: str = "plane"             # "tps" | "plane"
     coef: "np.ndarray | None" = None    # (3,) plane [a, b, c]; None for a TPS
     _rbf: "RBFInterpolator | None" = None   # the thin-plate-spline; None for a plane
+    # Per-landmark leave-one-out SIGNED residual (µm), aligned to the FINITE fit points in input order.
+    # Its worst entry flags a likely mistyped landmark Z; empty when there were too few points.
+    loo_residuals_um: np.ndarray = None    # (n_used,) or empty
+    kept_mask: np.ndarray = None           # bool over the INPUT points: which survived the finite filter
 
     @classmethod
     def fit_pixel_frame(cls, px, z) -> "HeightMap":
@@ -102,13 +112,15 @@ class HeightMap:
         if len(px) >= _TPS_MIN_POINTS:
             try:
                 rbf = RBFInterpolator(px, z, kernel="thin_plate_spline", smoothing=_TPS_SMOOTHING)
-                return cls(_hull=hull, rms_residual_um=_tps_loocv_rms(px, z, _TPS_SMOOTHING),
-                           n_used=int(len(px)), kind="tps", coef=None, _rbf=rbf)
+                _res = _tps_loo_residuals(px, z, _TPS_SMOOTHING)
+                return cls(_hull=hull, rms_residual_um=_rms(_res), n_used=int(len(px)),
+                           kind="tps", coef=None, _rbf=rbf, loo_residuals_um=_res, kept_mask=finite)
             except Exception:
                 pass                     # singular/degenerate spline -> fall back to the plane
         coef, *_ = np.linalg.lstsq(_plane_design(px), z, rcond=None)
-        return cls(_hull=hull, rms_residual_um=_plane_loocv_rms(px, z),
-                   n_used=int(len(px)), kind="plane", coef=np.asarray(coef, dtype=float), _rbf=None)
+        _res = _plane_loo_residuals(px, z)
+        return cls(_hull=hull, rms_residual_um=_rms(_res), n_used=int(len(px)), kind="plane",
+                   coef=np.asarray(coef, dtype=float), _rbf=None, loo_residuals_um=_res, kept_mask=finite)
 
     def predict_pixel(self, xy):
         """Predicted focus Z (µm) at pixel ``xy`` — a scalar for one point, a ``(N,)`` array for many.

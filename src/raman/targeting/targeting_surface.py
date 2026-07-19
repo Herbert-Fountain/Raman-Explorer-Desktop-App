@@ -95,6 +95,7 @@ class _TargetingSurface(Protocol):
     _lbl_readouts: "QLabel"
     _lbl_fit_accuracy: "QLabel"
     _lbl_fb_status: "QLabel"
+    _lbl_focus_accuracy: "QLabel"
     _lbl_fl_status: "QLabel"
     _lbl_laser_spot: "QLabel"
     _nuc_status: "QLabel"

@@ -150,6 +150,16 @@ targeting:
 
   # --- Landmark fit (landmark_fit.py) ---
   landmark_min_count: 3                  # minimum number of landmark pairs (4 grid corners is normal)
+  # Focus-surface reliability, shown in the Focal Z-Banding panel and turned RED (with the worst landmark
+  # named) when it looks unreliable. The focus surface INTERPOLATES the hand-typed Z with no outlier
+  # rejection, so a single mistyped landmark Z can move cells across bands. Two thresholds, warn if EITHER
+  # trips: the overall leave-one-out RMS (a generally-noisy surface), and — the important one for a typo —
+  # the WORST single landmark's leave-one-out residual, because averaging into the RMS dilutes one bad
+  # landmark below any RMS threshold on a well with many landmarks (the sibling calibration gate thresholds
+  # the worst residual for exactly this reason). The worst level is ~one band width (a landmark that
+  # disagrees with the others by a whole band is a likely typo).
+  focus_surface_rms_warn_um: 2.0
+  focus_surface_worst_warn_um: 4.0
   landmark_max_rms_residual_um: 5.0      # abort the pipeline if fit RMS > this (calibration is too noisy)
   # Lock-and-verify the pixel->stage SCALE across acquisition rounds (spec 3). um/pixel is an
   # optical constant of the objective and the same bit-identical BF image, so a re-visit INHERITS
