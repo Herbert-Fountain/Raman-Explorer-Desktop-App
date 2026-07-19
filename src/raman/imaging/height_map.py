@@ -91,8 +91,13 @@ class HeightMap:
         + 1 to over-determine it, and ≥3 non-collinear for a convex hull)."""
         px = np.asarray(px, dtype=float).reshape(-1, 2)
         z = np.asarray(z, dtype=float).reshape(-1)
+        # Drop any non-finite (pixel, z) sample first: a single NaN/inf landmark Z would otherwise make
+        # lstsq return an all-NaN coef, and predict_pixel would then hand a NaN focus Z to every in-hull
+        # cell (the hull is built from finite pixels, so needs_refocus would not flag it).
+        finite = np.isfinite(px).all(axis=1) & np.isfinite(z)
+        px, z = px[finite], z[finite]
         if len(px) < 4:
-            raise ValueError(f"need >= 4 pixel samples to fit a focus surface, got {len(px)}")
+            raise ValueError(f"need >= 4 finite pixel samples to fit a focus surface, got {len(px)}")
         loocv1 = _loocv_rms(px, z, 1)
         degree, rms = 1, loocv1
         if len(px) >= _QUAD_MIN_POINTS:

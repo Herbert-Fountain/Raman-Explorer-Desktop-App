@@ -46,6 +46,23 @@ def test_fit_stays_planar_when_curvature_does_not_help():
     assert len(hm.coef) == 3
 
 
+def test_fit_drops_non_finite_landmarks_instead_of_poisoning_the_surface():
+    """A landmark with a NaN/inf focus Z must not poison the whole surface (an all-NaN coef would hand a
+    NaN Z to every in-hull cell, unflagged). It is dropped, and the fit proceeds on the finite ones."""
+    px = _grid(6)
+    x, y = px[:, 0], px[:, 1]
+    z = 0.03 * x - 0.01 * y + 2.0                     # a clean plane...
+    z[5] = np.nan                                     # ...with one poisoned landmark
+    z[7] = np.inf
+    hm = HeightMap.fit_pixel_frame(px, z)
+    assert hm.n_used == len(px) - 2                   # the two bad landmarks were dropped
+    assert np.isfinite(hm.coef).all()
+    assert np.isfinite(hm.predict_pixel([50.0, 50.0]))
+    # all-bad input still raises the too-few-points guard rather than returning a NaN surface
+    with pytest.raises(ValueError):
+        HeightMap.fit_pixel_frame(px, np.full(len(px), np.nan))
+
+
 def test_fit_stays_planar_with_too_few_points_even_if_curved():
     """A sparse re-visit (only 4–6 landmarks) cannot estimate curvature stably, so it stays a plane
     regardless of any apparent bend — curvature is only trusted with comfortably more points than params."""

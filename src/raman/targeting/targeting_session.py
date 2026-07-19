@@ -914,7 +914,8 @@ class SessionMixin(_Base):
                 draft.focal_band_plan = _fbx_snap.band_plan_snapshot(
                     _bp["plan"].bands, _bp.get("band_cells") or {}, set(_round_ids),
                     tolerance_um=float(_bp.get("tolerance_um") or 0.0),
-                    z0_um=_bp.get("z0_um"), coeffs=_coef)
+                    z0_um=_bp.get("z0_um"), coeffs=_coef,
+                    surface_degree=getattr(_hm, "degree", None))
         except Exception as _snape:
             _logger.warning(f"[round] focal-band snapshot not attached: {_snape}")
         from raman.session.session_io import assemble_committed_round
