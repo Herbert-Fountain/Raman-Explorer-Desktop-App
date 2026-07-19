@@ -154,8 +154,16 @@ def test_analysis_to_dict_excludes_runtime_cache():
     a.band_field = "F"; a.band_fill_rgba = "R"
     d = a.to_dict()
     assert "band_field" not in d and "band_fill_rgba" not in d   # cache never serialized
-    assert set(d) == {"band_results_token", "group_stats_result",
+    assert set(d) == {"band_results_token", "group_stats_result", "field_reconstruction_result",
                       "ask_results", "selected_band"}
+
+
+def test_analysis_field_reconstruction_result_round_trips():
+    a = app_state.AnalysisState(field_reconstruction_result={"knee": 8, "table": [1, 2, 3]})
+    d = a.to_dict()
+    assert d["field_reconstruction_result"] == {"knee": 8, "table": [1, 2, 3]}
+    assert app_state.AnalysisState.from_dict(d).field_reconstruction_result == {"knee": 8,
+                                                                                "table": [1, 2, 3]}
 
 
 def test_analysis_from_dict_tolerates_none_and_coerces():

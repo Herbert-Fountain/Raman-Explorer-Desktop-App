@@ -213,3 +213,38 @@ def test_block_is_json_native_and_self_describing():
     assert restored["schema_version"] == sp.GRID_BLOCK_SCHEMA
     assert restored["grid_algo_version"] >= 1
     assert restored["seg_signature"] == "segsig" and restored["labels_sha256"] == "labhash"
+
+
+# ---- pre-run precision / power readout (SensorPlacementMixin._sensor_power_text) ----
+
+def _fake_panel(n_usable, points=40, cfg=None):
+    """A minimal stand-in carrying only what _sensor_power_text reads (its _cfg + _sensor_grids), so
+    the readout logic can be exercised without booting the whole TargetingWindow."""
+    from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+
+    class _F:
+        _cfg = cfg or {}
+        _sensor_grids = {i: [(0.0, 0.0)] * points for i in range(n_usable)}
+    f = _F()
+    return SensorPlacementMixin._sensor_power_text(f)
+
+
+def test_power_readout_flags_underpowered_selection():
+    # 3 cells with full grids: scorable, but the CI is loose vs the ±0.05 target → not ok.
+    txt, ok = _fake_panel(n_usable=3, points=40)
+    assert ok is False
+    assert "n=3" in txt and "±" in txt and "loose" in txt
+
+
+def test_power_readout_marks_a_precise_selection_usable():
+    # 20 cells at assumed SD 0.10 → ±0.044 < 0.05 target → usable.
+    txt, ok = _fake_panel(n_usable=20, points=40)
+    assert ok is True
+    assert "usable" in txt and "n=20" in txt
+
+
+def test_power_readout_excludes_cells_with_too_few_points():
+    # 10 cells but only 12 points each (< 30 needed) → none scorable → the "need >=2" branch.
+    txt, ok = _fake_panel(n_usable=10, points=12)
+    assert ok is False
+    assert "need ≥2 scorable cells" in txt

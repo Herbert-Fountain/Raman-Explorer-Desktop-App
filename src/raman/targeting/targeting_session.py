@@ -193,6 +193,10 @@ class SessionMixin(_Base):
             # + params + provenance stamp) so a statistical result is traceable
             # and reproducible from the session. JSON-friendly (lists/scalars).
             "group_stats_result": self._state.get("group_stats_result"),
+            # Saved Field-Reconstruction (Optimal Sensor Placement) result: the accuracy-vs-N
+            # deliverable table + plateau/knee + precision + strategy comparison + params/provenance,
+            # so the sampling-budget result is traceable and reproducible from the session.
+            "field_reconstruction_result": self._state.get("field_reconstruction_result"),
             # Saved Ask-tab Compare results (list of provenance-stamped, JSON-
             # friendly per-wavenumber records) so plain-language comparisons are
             # traceable and reproducible from the session.
@@ -498,6 +502,9 @@ class SessionMixin(_Base):
         _gsr = _disp.get("group_stats_result")
         if _gsr:                              # restore the saved statistical result
             self._state["group_stats_result"] = _gsr
+        _frr = _disp.get("field_reconstruction_result")
+        if _frr:                              # restore the saved sensor-placement reconstruction result
+            self._state["field_reconstruction_result"] = _frr
         _ar = _disp.get("ask_results")
         if _ar:                               # restore saved Ask-tab Compare records
             self._state["ask_results"] = list(_ar)

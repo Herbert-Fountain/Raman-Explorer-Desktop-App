@@ -491,6 +491,28 @@ def test_per_cell_headline_at_N_unknown_strategy_or_N_is_empty():
     assert np.all(~np.isfinite(fr.per_cell_headline_at_N(res, "greedy", 99)))  # N never scored
 
 
+def test_reconstruct_from_session_runs_comparison_strategy():
+    ps, wn, _, sample_points, labels, nucleus, mosaic = _multicell_fixture(
+        n_cells=4, grid=(6, 6), pitch=6.0, seed=12, with_masks=True)
+    cfg_dict = {"field_reconstruction": {"gp_restarts": 0}}
+    res, rows, _ = fr.reconstruct_from_session(
+        ps, wn, sample_points, labels, nucleus, mosaic, cfg_dict,
+        strategy="greedy", compare="random")
+    assert set(res.per_cell) == {"greedy", "random"}     # both ordered + scored
+    assert [r["N"] for r in rows] == [1, 3, 5, 8, 10, 15]  # table still the primary strategy
+
+
+def test_deliverable_csv_has_header_rows_and_plateau_line():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=5, grid=(6, 6), pitch=6.0, seed=13)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)
+    csv = fr.deliverable_csv(res, strategy="greedy")
+    lines = [ln for ln in csv.splitlines() if ln.strip()]
+    assert any(ln.startswith("N,") for ln in lines)              # the column header
+    assert sum(1 for ln in lines if ln[0:1].isdigit()) == 6      # six data rows (1,3,5,8,10,15)
+    assert any("plateau" in ln.lower() for ln in lines)          # the knee/plateau sentence is included
+
+
 def test_reconstruct_from_session_without_positions_returns_empty_table():
     # No sample_points (a normal, non-grid acquisition) → provenance recompute yields few points per
     # cell; every cell is skipped and the table is empty (honest, not a crash).

@@ -217,6 +217,7 @@ class _TargetingSurface(Protocol):
     _lbl_sensor_sel: "QLabel"
     _lbl_sensor_counts: "QLabel"
     _lbl_sensor_budget: "QLabel"
+    _lbl_sensor_power: "QLabel"
     _lbl_sensor_warn: "QLabel"
     _btn_sensor_export: "QPushButton"
     _sensor_grid_item: "pg.ScatterPlotItem"

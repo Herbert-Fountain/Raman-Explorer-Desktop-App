@@ -30,7 +30,8 @@ SAVABLE_KEYS = frozenset({
     "include_polys", "blank_px", "blank_ids", "blank_seq", "layer_display", "scale_bar", "stitch",
     "scan_path", "point_list_path", "band_results_npz", "band_results", "bands_exported",
     "bands_collected", "band_npts", "band_timestamps", "band_audit", "measured_ids", "cell_collect_z",
-    "group_stats_result", "ask_results", "subtract_background", "view_flip_h", "view_flip_v",
+    "group_stats_result", "field_reconstruction_result", "ask_results", "subtract_background",
+    "view_flip_h", "view_flip_v",
     "view_rot", "tsne_animation", "tsne_gif_store", "acquisition_sessions", "calibration_records",
     "round_backgrounds", "sensor_placement", "collected_band_snapshot",
 })
@@ -166,6 +167,7 @@ class AnalysisState:
     # persisted results
     band_results_token: str | None = None
     group_stats_result: dict | None = None
+    field_reconstruction_result: dict | None = None
     ask_results: list = field(default_factory=list)
     selected_band: int | None = None
     # runtime-only (never serialized)
@@ -192,6 +194,7 @@ class AnalysisState:
         return {
             "band_results_token": self.band_results_token,
             "group_stats_result": self.group_stats_result,
+            "field_reconstruction_result": self.field_reconstruction_result,
             "ask_results": list(self.ask_results),
             "selected_band": (int(_sb) if _sb is not None else None),
         }
@@ -203,6 +206,7 @@ class AnalysisState:
         return cls(
             band_results_token=d.get("band_results_token"),
             group_stats_result=d.get("group_stats_result"),
+            field_reconstruction_result=d.get("field_reconstruction_result"),
             ask_results=list(d.get("ask_results") or []),
             selected_band=(int(_sb) if _sb is not None else None),
         )
@@ -461,7 +465,8 @@ class AppState(MutableMapping):
     _ROUTED = {
         **{k: "analysis" for k in (
             "band_field", "band_fill_rgba", "selected_band", "band_results_token",
-            "group_stats_result", "ask_results", "band_results", "background_spectrum")},
+            "group_stats_result", "field_reconstruction_result", "ask_results", "band_results",
+            "background_spectrum")},
         **{k: "image" for k in (
             "bf_img", "bf_path", "bf_orig_name", "bf_base_levels", "um_per_px",
             # A4c-i: bf_overview_ds (default 1) + stitch (default None). Runtime BF-derived — ImageState has no
