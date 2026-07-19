@@ -1661,7 +1661,22 @@ class AcquisitionMixin(_Base):
             xs.append(float("nan")); ys.append(float("nan"))   # break contours
         self._band_sel_edge_item.setData(xs, ys, connect="finite")
 
+    def _band_review_active(self):
+        """True when REVIEWING a completed well: no draft round in progress AND at least one committed
+        round on record. In that state the band LIST shows the round's stored snapshot (the geometry it
+        was measured with), so the same "review" gate is used to suppress the band OVERLAY — which is a
+        LIVE recompute over the current surface and would otherwise paint a banding the operator never
+        used, silently disagreeing with the list. Single source of truth for the review condition."""
+        return (self._state.get("draft_round") is None
+                and bool(self._state.get("acquisition_sessions")))
+
     def _refresh_band_overlay(self):
+        if self._band_review_active():
+            # Reviewing a finished round: the list shows that round's saved snapshot, so do NOT paint a
+            # live-recomputed overlay (a banding the operator never used) — hide it even with Show-bands on.
+            self._band_overlay_item.setVisible(False)
+            self._band_sel_edge_item.setData([], [])
+            return
         if not self._chk_show_bands.isChecked():
             self._band_overlay_item.setVisible(False)
             self._band_sel_edge_item.setData([], [])

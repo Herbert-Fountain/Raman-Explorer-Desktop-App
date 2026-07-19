@@ -76,6 +76,34 @@ def test_reset_band_lifecycle_clears_index_keyed_state():
     # cell_collect_z is NOT cleared — it is per-cell provenance that must accumulate across rounds
 
 
+def test_band_review_active_only_when_finished_round_and_no_draft():
+    from raman.targeting.targeting_acquisition import AcquisitionMixin
+    class _H:
+        def __init__(self, st): self._state = st
+    review = _H({"draft_round": None, "acquisition_sessions": [{"session_id": "r1"}]})
+    planning = _H({"draft_round": object(), "acquisition_sessions": [{"session_id": "r1"}]})
+    fresh = _H({"draft_round": None, "acquisition_sessions": []})     # first round / fresh well
+    assert AcquisitionMixin._band_review_active(review) is True
+    assert AcquisitionMixin._band_review_active(planning) is False
+    assert AcquisitionMixin._band_review_active(fresh) is False
+
+
+def test_refresh_band_overlay_suppressed_while_reviewing_a_finished_round():
+    """In review mode the band list shows the round's stored snapshot, so the OVERLAY (a live recompute
+    over the current surface) must be hidden rather than paint a banding the operator never used —
+    otherwise the image disagrees with the list. Suppressed even with 'Show bands' ON, and the live fill
+    is never even built."""
+    from unittest.mock import MagicMock
+    from raman.targeting.targeting_acquisition import AcquisitionMixin
+    ns = MagicMock()
+    ns._band_review_active.return_value = True
+    ns._chk_show_bands.isChecked.return_value = True
+    AcquisitionMixin._refresh_band_overlay(ns)
+    ns._band_overlay_item.setVisible.assert_called_once_with(False)
+    ns._ensure_band_fill.assert_not_called()
+    ns._band_sel_edge_item.setData.assert_called_once_with([], [])
+
+
 def test_two_round_provenance_join_has_no_collision():
     """The cross-round-safe answer to 'different bands across rounds': never key on a band index —
     join per cell. round_of_cell (round per cell) + cell_collect_z (focus-Z per cell) reconstruct each
