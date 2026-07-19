@@ -8,8 +8,9 @@ visit's pixel→stage transform (Task 2.5b) instead of evaluating stale day-0 st
 re-mount has invalidated.
 
 **Model (2026-07-19): the ORIGINAL thin-plate-spline RBF, in the pixel frame.** The coverslip is NOT
-optically planar — over a well it carries real focal-plane topography (a saddle/twist measured at
-±2.9 µm here, 2026-07-04) that the operator's eye tracks as *wavy* focal bands. An interpolating
+optically planar — over a well the focus spans a large tilt (~0-80 µm across this well's landmarks) PLUS
+real focal-plane topography on top of it (a ±2.9 µm residual-after-tilt saddle/twist, 2026-07-04) that the
+operator's eye tracks as *wavy* focal bands. An interpolating
 thin-plate-spline (the model used before the 2026-07-16 plane rewrite, and before that a stage-frame RBF)
 follows that topography; a plane — or even a single quadratic bend — flattens it, straightening the bands
 and mis-planning focus. So with enough landmarks the surface is the **same thin-plate-spline RBF the

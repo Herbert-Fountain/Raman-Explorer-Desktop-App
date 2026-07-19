@@ -304,11 +304,11 @@ class AcquisitionMixin(_Base):
         the same surface through its own transform instead of stale day-0 stage coordinates. Returns
         (surface, note) on success or (None, reason). Requires >=6 focus-Z landmarks.
 
-        (Model note: the surface is self-tuning — an offset+tilt plane, upgraded to a degree-2 curvature
-        (saddle/twist) surface only when the landmarks support it and cross-validation says the curvature
-        generalises (HeightMap.fit_pixel_frame). A real coverslip carries a low-order curvature on top of
-        its tilt that a plane flattens; the pixel-frame fit keeps the re-mount robustness that superseded
-        the stage-frame RBF while no longer straightening genuinely-curved focal bands.)"""
+        (Model note: the surface is the ORIGINAL interpolating thin-plate-spline RBF (HeightMap.fit_pixel_frame
+        selects it with ≥10 landmarks, else a plane for a sparse re-visit). It follows the focal-plane
+        topography, so the focal bands undulate along the contour as they did before the 2026-07-16 plane
+        rewrite; the pixel frame keeps the re-mount robustness that superseded the stage-frame RBF, and a
+        thin-plate-spline is affine-covariant so the frame does not change its shape.)"""
         from raman.core import landmarks as _lmk
         from raman.imaging.height_map import HeightMap as _HM, stage_surface as _stage_surf
         px, z = _lmk.landmark_pixel_z_arrays(self._state["landmarks"])
