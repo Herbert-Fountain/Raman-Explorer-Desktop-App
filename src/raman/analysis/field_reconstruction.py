@@ -813,16 +813,24 @@ def deliverable_table(result, strategy="greedy"):
 
 
 def plateau_sentence(result, strategy="greedy"):
-    """One-line headline: 'plateau at N=8, 95% CI 7-10' (knee + its bootstrap CI across cells)."""
+    """One-line headline: 'plateau at N=8 (plateau R²≈0.90), 95% CI 7-10'.
+
+    The plateau LEVEL (the fitted asymptote ``mean_A``) is reported alongside the knee so a
+    low-quality plateau — a cell set that saturates at, say, R²≈0.05 — can never be read as a real
+    'N points suffice' result. The knee alone is scale-free (it marks WHERE the curve saturates,
+    not HOW WELL); pairing it with the level is the §8 'don't over-read' safeguard."""
     pl = result.aggregate.get(strategy, {}).get("plateau", {})
     knee = pl.get("mean_knee", float("nan"))
+    A = pl.get("mean_A", float("nan"))
     lo, hi = pl.get("ci_knee", (float("nan"), float("nan")))
+    level_txt = f" (plateau R²≈{A:.2f})" if np.isfinite(A) else ""
     if not np.isfinite(knee):
-        return "No plateau could be estimated (too few cells with a saturating curve)."
+        return ("No plateau could be estimated (too few cells with a saturating curve)"
+                + level_txt + ".")
     ci_txt = (f", 95% CI {lo:.0f}-{hi:.0f}" if np.isfinite(lo) and np.isfinite(hi) else "")
-    return (f"Reconstruction accuracy plateaus at about N={knee:.0f} points per cell{ci_txt} "
-            f"(knee = smallest N reaching {float(result.config.plateau_frac):.0%} of the fitted "
-            f"asymptote).")
+    return (f"Reconstruction accuracy plateaus at about N={knee:.0f} points per cell{level_txt}"
+            f"{ci_txt} (knee = smallest N reaching {float(result.config.plateau_frac):.0%} of the "
+            f"fitted asymptote).")
 
 
 def reconstruct_from_session(point_spectra, wavenumbers, sample_points, labels,

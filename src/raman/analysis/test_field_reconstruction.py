@@ -421,6 +421,15 @@ def test_deliverable_table_has_preregistered_rows_and_columns(recon_result):
     assert "plateau" in sentence.lower()
 
 
+def test_plateau_sentence_reports_the_plateau_level(recon_result):
+    # Surface the asymptote LEVEL so a low-quality plateau (e.g. R²≈0.05) can never be read as a real
+    # one — the §8 "don't over-read" mandate. The fitted-A value must appear in the headline.
+    s = fr.plateau_sentence(recon_result, strategy="greedy")
+    A = recon_result.aggregate["greedy"]["plateau"]["mean_A"]
+    assert f"{A:.2f}" in s
+    assert "R²" in s
+
+
 def test_seam_provenance_from_cells_feeds_reconstruction():
     # The Phase-2 wire: a loaded MergedResult.sample_points → provenance_from_cells(sample_points=)
     # → field_reconstruction. Prove the reconstruction reads the TRUE grid XY, not a recompute.
