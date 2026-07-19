@@ -288,7 +288,31 @@ resolve overlap. Reserve the Gaussian kernel for (i) modes lacking a compatible 
    as inherited from the original source, not from the library.
 5. The whole arm is a **complement**; if it doesn't beat raw‑only on LOBO, it stays as interpretation.
 
-### 6.5.9 Open questions
+### 6.5.9 Unannotated regions & the decomposition residual — nothing is discarded
+The chemical prior is **additive, never a projection.** Raw‑spectrum‑first (Part II) means the full
+resampled spectrum (~668 tested wavenumbers) is **always model input #1**; the chemical features
+(decomposition abundances, assignment‑kernel band integrals) are appended *alongside* it. So a wavenumber
+region with **no reference component and no band assignment is never dropped** — it is still fully present
+in the raw input every model sees. The only way an unannotated region could be lost is a *chemistry‑only*
+model, which is deliberately lossy and exists **only** as an ablation contrast against raw.
+
+Beyond "not discarded," unannotated regions are actively **preserved and spotlighted**, because they are
+where **novel markers** live (the platform goal):
+1. **Retain the decomposition residual** `res = raw − Σ_b c_b r_b` as its own signal/feature. The library
+   is never complete (you cannot enumerate every biomolecule × conformation), so a residual always exists
+   and is treated as **informative, not error** — it is the concentrated "everything the known chemistry
+   can't explain" channel.
+2. **Give the residual a compact learned representation** so the unannotated part is *structured*, not
+   just raw noise: a Milligan‑style **free/unconstrained component** alongside the fixed reference basis
+   (their basis‑restricted NMF already includes exactly this catch‑all factor), or a few **in‑fold**
+   PCA/NMF components fit on the residual. Fit‑on‑data ⇒ the split choke‑point, train‑fold only (§6.5.6).
+   MCR‑ALS (reference‑free) is the fallback for whole regions that have no reference component at all.
+3. **Annotation‑coverage map for interpretability.** A per‑wavenumber "coverage" vector (how much basis /
+   assignment weight lands on each channel) flags **important‑but‑unassigned** wavenumbers as
+   **novel‑marker candidates** — surfaced for investigation, never hidden. A model keying on an
+   unannotated band is a *discovery signal*, not a defect.
+
+### 6.5.10 Open questions
 - Route‑B basis membership: which biomolecules form the core basis for Huh7 vs pHDF, and how many
   components before the fit is under‑determined at ~668 tested wavenumbers.
 - Fixed vs learnable `M` (physics‑init‑then‑fine‑tune) — decide empirically once ≥2 batches exist.
