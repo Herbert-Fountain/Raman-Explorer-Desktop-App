@@ -93,6 +93,31 @@ def test_panel_shows_precision_and_strategy_and_saves(_app):
     assert len(payload["table"]) == 6
 
 
+def test_panel_primary_maximin_populates_precision_and_csv(_app, tmp_path, monkeypatch):
+    # Regression: the precision/strategy/CSV/save block must key off the SELECTED strategy, not a
+    # hardcoded "greedy". With maximin as primary, precision must still populate and the CSV must
+    # carry data rows (a hardcoded "greedy" would leave both empty since greedy was never run).
+    from qtpy.QtWidgets import QComboBox, QCheckBox, QTableWidget
+    import qtpy.QtWidgets as _QW
+    explore, bridge = _sources()
+    cfg = {"field_reconstruction": {"gp_restarts": 0}}
+    w = build_field_reconstruction_widget(None, _explore_source=explore,
+                                          _targeting_bridge=bridge, cfg=cfg)
+    combo = w.findChild(QComboBox)
+    combo.setCurrentIndex(combo.findData("maximin"))
+    w.findChild(QCheckBox).setChecked(False)                 # only maximin runs (no comparison)
+    table = w.findChild(QTableWidget)
+    _run_button(w).click()
+    assert _wait_for(lambda: table.rowCount() == 6)
+    assert any("Precision at N=" in t for t in _status_labels(w))     # NOT hidden → primary honored
+    out = tmp_path / "maximin.csv"
+    monkeypatch.setattr(_QW.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(out), "")))
+    _button(w, "Export Table CSV").click()
+    body = out.read_text(encoding="utf-8")
+    assert sum(1 for ln in body.splitlines() if ln[:1].isdigit()) == 6  # six real data rows, not empty
+
+
 def test_panel_guards_missing_spectra(_app):
     explore, bridge = _sources(empty_art=True)
     w = build_field_reconstruction_widget(None, _explore_source=explore,

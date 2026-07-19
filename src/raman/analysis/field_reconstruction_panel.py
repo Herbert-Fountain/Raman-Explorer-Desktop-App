@@ -191,55 +191,68 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
 
     _last = {"payload": None, "csv": None}
 
-    def _reference_N(res, rows):
-        """The budget N at which to report precision + the strategy advantage: the plateau knee when
-        finite and scored, else the largest table row present."""
-        pl = res.aggregate.get("greedy", {}).get("plateau", {})
-        per_n = res.aggregate.get("greedy", {}).get("per_n", {})
-        knee = pl.get("mean_knee", float("nan"))
+    def _reference_N(res, rows, primary):
+        """The budget N at which to report PRECISION: the plateau knee (the operating budget) when
+        finite and scored, else the largest table row present. Keyed off the PRIMARY strategy the
+        operator actually ran — not a hardcoded 'greedy'."""
+        agg = res.aggregate.get(primary, {})
+        knee = agg.get("plateau", {}).get("mean_knee", float("nan"))
         if knee == knee:
             k = int(round(knee))
-            if k in per_n:
+            if k in agg.get("per_n", {}):
                 return k
         present = [r["N"] for r in rows]
         return present[-1] if present else None
 
-    def _summarize_and_save(res, rows, sentence, ref_N):
-        """Empirical precision + strategy advantage at ``ref_N``, and stash the JSON payload + CSV for
-        the Save / Export buttons. Runs on the main thread (bootstrap is fast, Qt-free numpy)."""
+    def _summarize_and_save(res, rows, sentence, primary, comp):
+        """Empirical precision (at the operating-budget knee) + the placement advantage (at the N where
+        it is LARGEST, not the plateau where it vanishes), then stash the JSON payload + CSV. Everything
+        is keyed off the operator's SELECTED primary strategy and its comparison partner."""
         pcfg = _pw.power_config(cfg)
         conf, target = float(pcfg["conf"]), float(pcfg["target_ci_halfwidth"])
+        min_stop = int(pcfg["min_cells_for_stop"])
         boot, seed = int(res.config.bootstrap_n), int(res.config.seed)
-        greedy_r2 = fr_mod().per_cell_headline_at_N(res, "greedy", ref_N) if ref_N else np.zeros(0)
-        prec = _pw.empirical_precision(greedy_r2, conf, boot, seed)
+        ref_N = _reference_N(res, rows, primary)
+        primary_r2 = fr_mod().per_cell_headline_at_N(res, primary, ref_N) if ref_N else np.zeros(0)
+        prec = _pw.empirical_precision(primary_r2, conf, boot, seed)
         strat = None
+        gain_N = None
         if prec["n"] >= 2:
             hw = prec["halfwidth"]
-            if hw <= target:
+            met, kind = _pw.precision_verdict(hw, prec["n"], target, min_stop)
+            if kind == "met":
                 proj = "Precision target met — you could stop here."
+            elif kind == "too_few":
+                # A tight CI at tiny n is luck, not precision — the SD estimate itself is unreliable.
+                proj = (f"Only {prec['n']} cells — too few to judge precision reliably; keep acquiring "
+                        f"(aim for ≥{min_stop}).")
             else:
                 need = _pw.cells_needed_projection(prec["n"], hw, target)
                 proj = f"For ±{target:g} you would need ~{need} cells (have {prec['n']})."
             precision_lbl.setText(f"Precision at N={ref_N}: 95% CI ±{_fmt(hw)} on mean R² "
                                   f"(n={prec['n']} cells). {proj}")
-            precision_lbl.setStyleSheet("color:%s; padding:2px;" %
-                                        ("#1a7f37" if hw <= target else "#b26a00"))
+            precision_lbl.setStyleSheet("color:%s; padding:2px;" % ("#1a7f37" if met else "#b26a00"))
             precision_lbl.setVisible(True)
         else:
             precision_lbl.setVisible(False)
-        if "random" in res.per_cell and ref_N:
-            random_r2 = fr_mod().per_cell_headline_at_N(res, "random", ref_N)
-            strat = _pw.empirical_paired_gain(greedy_r2, random_r2, conf, boot, seed)
+        if comp is not None:
+            gain_N = fr_mod().peak_gain_N(res, primary, comp) or ref_N
+            a = fr_mod().per_cell_headline_at_N(res, primary, gain_N)
+            b = fr_mod().per_cell_headline_at_N(res, comp, gain_N)
+            strat = _pw.empirical_paired_gain(a, b, conf, boot, seed)
+            strat["N"] = gain_N
             lo, hi = strat["ci"]
             sig = "significant" if strat["significant"] else "not significant"
             strategy_lbl.setText(
-                f"Placement advantage (greedy − random) at N={ref_N}: Δ={strat['mean_gain']:+.3f} "
-                f"[95% CI {lo:+.3f}, {hi:+.3f}], {sig} (paired across {strat['n']} cells).")
+                f"Placement advantage ({primary} − {comp}), largest at N={gain_N}: "
+                f"Δ={strat['mean_gain']:+.3f} [95% CI {lo:+.3f}, {hi:+.3f}], {sig} "
+                f"(paired across {strat['n']} cells; the advantage is greatest in the sparse-budget "
+                f"regime and shrinks toward the plateau).")
             strategy_lbl.setVisible(True)
         else:
             strategy_lbl.setVisible(False)
-        _last["payload"] = _build_payload(res, rows, sentence, ref_N, prec, strat)
-        _last["csv"] = fr_mod().deliverable_csv(res, "greedy")
+        _last["payload"] = _build_payload(res, rows, sentence, ref_N, prec, strat, primary)
+        _last["csv"] = fr_mod().deliverable_csv(res, primary)
         save_btn.setEnabled(True)
         csv_btn.setEnabled(True)
 
@@ -308,7 +321,9 @@ def build_field_reconstruction_widget(ctx=None, *, _explore_source, _targeting_b
                 + f" · targets: {', '.join(res.target_names)}.")
             _render(rows, sentence, res)
             try:
-                _summarize_and_save(res, rows, sentence, _reference_N(res, rows))
+                primary = res.strategies[0]
+                comp = res.strategies[1] if len(res.strategies) > 1 else None
+                _summarize_and_save(res, rows, sentence, primary, comp)
             except Exception:
                 _logger.warning("field-recon: precision/strategy summary failed", exc_info=True)
 
@@ -362,8 +377,9 @@ def _jsonable(v):
     return v
 
 
-def _build_payload(res, rows, sentence, ref_N, prec, strat):
-    """A JSON-native, provenance-stamped record of the reconstruction result for the session save."""
+def _build_payload(res, rows, sentence, ref_N, prec, strat, primary="greedy"):
+    """A JSON-native, provenance-stamped record of the reconstruction result for the session save.
+    Keyed off the actual PRIMARY strategy so a maximin/random run persists its own table + plateau."""
     import datetime as _dt
     import os as _os
     commit = "unknown"
@@ -378,11 +394,12 @@ def _build_payload(res, rows, sentence, ref_N, prec, strat):
     return {
         "table": [{k: _jsonable(v) for k, v in r.items()} for r in rows],
         "plateau_sentence": sentence,
-        "plateau": {k: _jsonable(v) for k, v in res.aggregate.get("greedy", {}).get("plateau", {}).items()},
+        "plateau": {k: _jsonable(v) for k, v in res.aggregate.get(primary, {}).get("plateau", {}).items()},
         "reference_N": _jsonable(ref_N),
         "precision": {k: _jsonable(v) for k, v in (prec or {}).items()},
         "strategy_comparison": ({k: _jsonable(v) for k, v in strat.items()} if strat else None),
         "params": {
+            "primary_strategy": str(primary),
             "target_names": list(res.target_names),
             "strategies": list(res.strategies),
             "n_cells_used": int(res.n_cells_used),

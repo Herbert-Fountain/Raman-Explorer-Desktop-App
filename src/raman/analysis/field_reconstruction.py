@@ -854,6 +854,30 @@ def per_cell_headline_at_N(result, strategy, N):
     return np.asarray(out, dtype=float)
 
 
+def peak_gain_N(result, primary, comp, ns=None):
+    """The budget N (over the deliverable rows, or an explicit ``ns``) at which the mean paired
+    advantage of ``primary`` over ``comp`` is LARGEST.
+
+    Smart placement helps most in the sparse-to-mid-budget regime; at the plateau both strategies
+    have saturated and the advantage vanishes, so reporting the gain "at the knee" understates it.
+    Returns None when ``comp`` (or ``primary``) was not run, or no N has >=2 paired cells."""
+    per = result.per_cell or {}
+    if primary not in per or comp not in per or primary == comp:
+        return None
+    candidate = ns if ns is not None else [r["N"] for r in deliverable_table(result, primary)]
+    best_N, best_gain = None, -np.inf
+    for N in candidate:
+        a = per_cell_headline_at_N(result, primary, N)
+        b = per_cell_headline_at_N(result, comp, N)
+        m = np.isfinite(a) & np.isfinite(b)
+        if int(m.sum()) < 2:
+            continue
+        g = float(np.mean(a[m] - b[m]))
+        if g > best_gain:
+            best_gain, best_N = g, int(N)
+    return best_N
+
+
 def reconstruct_from_session(point_spectra, wavenumbers, sample_points, labels,
                              nucleus_mask, mosaic_cells, cfg_dict, *, strategy="greedy",
                              compare=None):

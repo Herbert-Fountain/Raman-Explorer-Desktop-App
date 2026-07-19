@@ -28,6 +28,9 @@ _POWER_DEFAULTS = {
     "assumed_across_cell_sd": 0.10,   # prior for the across-cell SD of per-cell R² (plan: 0.05–0.15).
     "target_ci_halfwidth": 0.05,      # a 95% CI half-width at/under this is "usable" (green).
     "conf": 0.95,                     # CI / test confidence level.
+    "min_cells_for_stop": 10,         # never declare precision "met / you could stop" below this many
+                                      #   cells: at tiny n the across-cell SD (hence the CI) is itself
+                                      #   too noisy to trust — a small CI there is luck, not precision.
     "strategy_alpha": 0.05,           # significance for the optional greedy-vs-random paired test.
     "assumed_strategy_gain": 0.05,    # a-priori assumed greedy-minus-random mean R² gain (planning).
     "assumed_strategy_gain_sd": 0.08, # a-priori assumed paired SD of that gain (planning).
@@ -73,6 +76,24 @@ def min_cells_for_halfwidth(sd, target_hw, conf=0.95):
     if target_hw <= 0 or float(sd) < 0:
         return float("nan")
     return int(np.ceil((_z(conf) * float(sd) / target_hw) ** 2))
+
+
+def precision_verdict(halfwidth, n, target_hw, min_cells_for_stop):
+    """Classify the live precision readout into ``(met, kind)`` with ``kind`` in
+    ``{"met", "too_few", "need_more"}``.
+
+    ``met`` (the green 'you could stop' verdict) requires BOTH a CI half-width at/under the target
+    AND at least ``min_cells_for_stop`` cells — because at tiny n the across-cell SD (and hence the
+    CI) is itself too noisy to trust, so a small CI there is luck, not real precision. ``too_few``
+    means keep acquiring regardless of the (unreliable) CI; ``need_more`` means the CI is honestly
+    too wide."""
+    hw = float(halfwidth)
+    n = int(n)
+    if n < int(min_cells_for_stop):
+        return (False, "too_few")
+    if hw <= float(target_hw):
+        return (True, "met")
+    return (False, "need_more")
 
 
 def cells_needed_projection(current_n, current_hw, target_hw):

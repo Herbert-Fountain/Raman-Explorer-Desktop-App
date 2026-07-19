@@ -490,6 +490,23 @@ class SessionMixin(_Base):
         except Exception as _de:
             _logger.warning(f"[session] display restore skipped: {_de}")
 
+    def _restore_analysis_results(self, disp):
+        """Clear, then restore, the persisted analysis results (Group Stats / Field Reconstruction /
+        Ask). ``self._state`` is REUSED across every session open, so each key is WIPED to its default
+        FIRST: a session whose manifest carries no result must not inherit the previously-open
+        session's — otherwise that earlier, provenance-stamped scientific result stays resident and is
+        silently re-written into THIS session's next save, mis-attributing it to the wrong well. This
+        is the same carryover rule the band_results block applies just below the caller."""
+        # Each key resets to its empty default, then takes the manifest's value only when present —
+        # so a missing result WIPES the carryover rather than inheriting it. (Looped to keep the
+        # per-key _state[...] writes to one site each.)
+        for key, default in (("group_stats_result", None),
+                             ("field_reconstruction_result", None),
+                             ("ask_results", [])):
+            val = disp.get(key)
+            self._state[key] = (list(val) if key == "ask_results" and val
+                                else (val if val else default))
+
     def _restore_display(self, bundle, manifest, names, path):
         import numpy as _np
         import os as _os
@@ -499,15 +516,7 @@ class SessionMixin(_Base):
         # exists on disk), so reopening a session restores the Raman analysis
         # instead of silently falling back to the empty cell/FL dot plot. The
         # actual art build happens on Explore entry (labels are restored by then).
-        _gsr = _disp.get("group_stats_result")
-        if _gsr:                              # restore the saved statistical result
-            self._state["group_stats_result"] = _gsr
-        _frr = _disp.get("field_reconstruction_result")
-        if _frr:                              # restore the saved sensor-placement reconstruction result
-            self._state["field_reconstruction_result"] = _frr
-        _ar = _disp.get("ask_results")
-        if _ar:                               # restore saved Ask-tab Compare records
-            self._state["ask_results"] = list(_ar)
+        self._restore_analysis_results(_disp)
         # Absence of band results must read as absence: clear any carryover from
         # a previously-open session BEFORE rehydrating this one, so opening a
         # session without Raman never leaves a prior session's spectra in _state.

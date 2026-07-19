@@ -135,6 +135,7 @@ def test_power_config_defaults_and_overlay():
     assert d["assumed_across_cell_sd"] == 0.10
     assert d["target_ci_halfwidth"] == 0.05
     assert d["conf"] == 0.95
+    assert d["min_cells_for_stop"] == 10
     assert d["strategy_alpha"] == 0.05
     assert d["target_power"] == 0.80
     d2 = sp.power_config({"field_reconstruction": {"power": {"assumed_across_cell_sd": 0.15,
@@ -142,3 +143,12 @@ def test_power_config_defaults_and_overlay():
     assert d2["assumed_across_cell_sd"] == 0.15
     assert d2["target_ci_halfwidth"] == 0.03
     assert d2["conf"] == 0.95                       # untouched keys keep defaults
+
+
+def test_precision_verdict_floor_blocks_stop_at_tiny_n():
+    # A tight CI (0.03 < 0.05 target) but only 4 cells → NOT met; the SD estimate is untrustworthy.
+    assert sp.precision_verdict(0.03, 4, target_hw=0.05, min_cells_for_stop=10) == (False, "too_few")
+    # Enough cells + tight CI → met (green, "you could stop").
+    assert sp.precision_verdict(0.03, 20, target_hw=0.05, min_cells_for_stop=10) == (True, "met")
+    # Enough cells but a loose CI → need more.
+    assert sp.precision_verdict(0.08, 20, target_hw=0.05, min_cells_for_stop=10) == (False, "need_more")

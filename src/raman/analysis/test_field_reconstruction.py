@@ -483,6 +483,32 @@ def test_per_cell_headline_at_N_returns_aligned_r2():
     assert np.nanmean(r2) == pytest.approx(res.aggregate["greedy"]["per_n"][10]["mean_r2"], rel=1e-6)
 
 
+def test_peak_gain_N_is_mid_curve_not_the_plateau():
+    # The greedy-vs-random advantage is largest in the sparse-budget regime and vanishes at the
+    # plateau (both strategies saturate) — peak_gain_N must report where placement actually helps.
+    ps, wn, prov, _ = _multicell_fixture(n_cells=8, grid=(7, 6), pitch=6.0, wn_n=110, seed=2)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg, strategies=("greedy", "random"))
+    N = fr.peak_gain_N(res, "greedy", "random")
+    assert N in (1, 3, 5, 8, 10)                    # a sparse-to-mid N, NOT the saturated plateau (15)
+    # the gain at the peak N is the maximum over the table rows — in particular >= the near-plateau
+    # top row, where both strategies have converged and the advantage has vanished.
+    def _gain(n):
+        a = fr.per_cell_headline_at_N(res, "greedy", n)
+        b = fr.per_cell_headline_at_N(res, "random", n)
+        m = np.isfinite(a) & np.isfinite(b)
+        return float(np.mean(a[m] - b[m]))
+    assert _gain(N) >= _gain(15) - 1e-9
+    assert _gain(N) >= _gain(10) - 1e-9
+
+
+def test_peak_gain_N_none_without_comparison():
+    ps, wn, prov, _ = _multicell_fixture(n_cells=4, grid=(6, 6), pitch=6.0, seed=2)
+    cfg = fr.FieldReconConfig(gp_restarts=0)
+    res = fr.run_field_reconstruction(ps, wn, prov, cfg)     # greedy only
+    assert fr.peak_gain_N(res, "greedy", "random") is None
+
+
 def test_per_cell_headline_at_N_unknown_strategy_or_N_is_empty():
     ps, wn, prov, _ = _multicell_fixture(n_cells=4, grid=(6, 6), pitch=6.0, seed=8)
     cfg = fr.FieldReconConfig(gp_restarts=0)
