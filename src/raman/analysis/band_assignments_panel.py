@@ -18,6 +18,7 @@ Design notes:
 """
 
 from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QTableWidgetItem
 import numpy as np
 import pyqtgraph as pg
 
@@ -46,6 +47,22 @@ _ALPHA_FULL = 150         # full region alpha (a fraction of this scales by sour
 
 def _class_pen(rgb, width=1, style=Qt.SolidLine):
     return pg.mkPen(color=(rgb[0], rgb[1], rgb[2]), width=width, style=style)
+
+
+class _SortableItem(QTableWidgetItem):
+    """Table cell that KEEPS its display text but sorts on a numeric key.
+
+    ``QTableWidgetItem`` aliases ``DisplayRole`` and ``EditRole``, so stashing the key in ``EditRole``
+    silently overwrites the shown text (it turned the Range cell "470–490" into a bare "470"). Sorting
+    is therefore done by overriding ``__lt__`` instead."""
+
+    def __init__(self, text, sort_key):
+        super().__init__(text)
+        self._sort_key = float(sort_key)
+
+    def __lt__(self, other):
+        key = getattr(other, "_sort_key", None)
+        return self._sort_key < key if key is not None else super().__lt__(other)
 
 
 class _BandAssignmentsPanel:
@@ -244,7 +261,7 @@ class _BandAssignmentsPanel:
     # ---- table ---------------------------------------------------------------------------------
 
     def _populate_table(self):
-        from qtpy.QtWidgets import QTableWidgetItem, QCheckBox
+        from qtpy.QtWidgets import QCheckBox
         self._table.setSortingEnabled(False)      # populate with sorting off, then re-enable
         rows = self._assignments
         self._table.setRowCount(len(rows))
@@ -266,12 +283,13 @@ class _BandAssignmentsPanel:
                 _C_CONF: f"{r.source_confidence} (n={r.n_sources})",
             }
             for col, txt in cells.items():
+                # Numeric columns sort on a key while keeping their formatted text (see _SortableItem);
+                # Range sorts by its low bound.
                 it = QTableWidgetItem(txt)
                 if col == _C_CENTER:
-                    # sort numerically, not lexically
                     it.setData(Qt.ItemDataRole.EditRole, float(r.center_cm1))
                 elif col == _C_RANGE:
-                    it.setData(Qt.ItemDataRole.EditRole, float(rng[0]))   # sort by lo bound, numerically
+                    it.setData(Qt.ItemDataRole.EditRole, float(rng[0]))
                 # stash the assignment index so selection maps back to the band regardless of sort
                 it.setData(Qt.ItemDataRole.UserRole, i)
                 # colour the center-cell text by biomolecule class (legend-free class cue)

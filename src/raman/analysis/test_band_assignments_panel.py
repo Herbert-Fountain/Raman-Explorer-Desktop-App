@@ -176,14 +176,22 @@ def test_window_styling_is_restored_when_returning_in_window(_app):
         p._assignments[idx].color
 
 
-def test_range_column_sorts_numerically(_app):
+def test_numeric_columns_sort_numerically_without_losing_their_text(_app):
+    """Regression: the sort key must NOT clobber the displayed text. QTableWidgetItem aliases
+    DisplayRole/EditRole, so stashing the key in EditRole turned the Range cell '470–490' into a bare
+    '470'. The key now lives on a _SortableItem.__lt__ instead."""
+    from raman.analysis.band_assignments_panel import _C_RANGE
     ctx, bridge = _fixture()
     p = _panel(ctx, bridge)
-    # the Range cell carries a numeric EditRole (its lo bound), so header sort is numeric not lexical
-    from raman.analysis.band_assignments_panel import _C_RANGE
-    vals = [p._table.item(r, _C_RANGE).data(pg.QtCore.Qt.ItemDataRole.EditRole)
-            for r in range(p._table.rowCount())]
-    assert all(isinstance(v, float) for v in vals)
+    idx = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1004)
+    vis = p._table_row_for_index(idx)
+    assert p._table.item(vis, _C_CENTER).text() == "1004"
+    assert p._table.item(vis, _C_RANGE).text() == "1000–1006"      # full range, not just the lo bound
+    # and the ordering is numeric, not lexical (lexically "1000" < "470")
+    a = p._table.item(p._table_row_for_index(idx), _C_RANGE)
+    idx480 = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 480)
+    b = p._table.item(p._table_row_for_index(idx480), _C_RANGE)
+    assert b < a and not (a < b)                                    # 470–490 sorts before 1000–1006
 
 
 def test_no_data_ctx_degrades_gracefully(_app):
