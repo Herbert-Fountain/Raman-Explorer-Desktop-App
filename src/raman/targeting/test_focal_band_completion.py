@@ -59,9 +59,14 @@ def test_reset_band_lifecycle_clears_index_keyed_state():
     from raman.targeting.targeting_acquisition import AcquisitionMixin
     class _H: pass
     h = _H()
-    h._state = {"bands_collected": {4, 9}, "band_npts": {4: 3}, "band_timestamps": {4: "t"},
-                "band_plan": {"x": 1}, "_band_plan_sig": (1, 2, 3), "band_fill_rgba": ("cached",)}
+    h._state = {"bands_exported": {4, 9}, "bands_collected": {4, 9}, "band_npts": {4: 3},
+                "band_timestamps": {4: "t"}, "band_plan": {"x": 1}, "_band_plan_sig": (1, 2, 3),
+                "band_fill_rgba": ("cached",)}
     AcquisitionMixin._reset_band_lifecycle(h)
+    # bands_exported is band-index-keyed exactly like bands_collected; because the reset nulls
+    # _band_plan_sig it also disables the _compute_band_plan self-heal that would clear it, so it
+    # MUST be cleared here or round-1 export markers bleed into round 2 (bands falsely 'exported').
+    assert h._state["bands_exported"] == set()
     assert h._state["bands_collected"] == set()
     assert h._state["band_npts"] == {}
     assert h._state["band_timestamps"] == {}

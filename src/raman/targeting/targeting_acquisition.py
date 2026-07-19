@@ -408,9 +408,14 @@ class AcquisitionMixin(_Base):
 
     def _reset_band_lifecycle(self):
         """A new round re-mounts the coverslip, so the previous round's band-INDEX-keyed state
-        (bands_collected / band_npts / band_timestamps) names bands that no longer exist. Clear it and
-        the cached plan/fill so the new round starts from a fresh recompute. cell_collect_z is NOT
-        cleared — it is per-cell provenance (new cells each round → accumulates without collision)."""
+        (bands_exported / bands_collected / band_npts / band_timestamps) names bands that no longer
+        exist. Clear it and the cached plan/fill so the new round starts from a fresh recompute.
+        bands_exported must be cleared here explicitly: nulling _band_plan_sig below disables the
+        _compute_band_plan self-heal (gated on the sig being non-None) that would otherwise drop it,
+        so a stale round's export markers would bleed into the new plan's band list/overlay.
+        cell_collect_z is NOT cleared — it is per-cell provenance (new cells each round → accumulates
+        without collision)."""
+        self._state["bands_exported"] = set()
         self._state["bands_collected"] = set()
         self._state["band_npts"] = {}
         self._state["band_timestamps"] = {}
