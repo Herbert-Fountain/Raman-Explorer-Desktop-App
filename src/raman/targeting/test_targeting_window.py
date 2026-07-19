@@ -1229,7 +1229,8 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     assert order == ["_restore_bf", "_restore_landmarks", "_restore_acquisition_sessions",
                      "_restore_params", "_restore_labels",
                      "_restore_point_list", "_restore_scan", "_restore_stitch", "_restore_cells",
-                     "_restore_gates_and_overlays", "_restore_fl", "_restore_display"], "documented restore order"
+                     "_restore_gates_and_overlays", "_restore_sensor_placement",
+                     "_restore_fl", "_restore_display"], "documented restore order"
     _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore
 
 

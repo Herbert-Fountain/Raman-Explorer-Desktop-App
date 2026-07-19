@@ -377,12 +377,19 @@ def format_plan_preview(summary, *, calibrated: bool, rms_um, rms_max: float,
 
 
 def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
-                          output_files, timestamp: str, git_commit: str) -> dict:
+                          output_files, timestamp: str, git_commit: str,
+                          sensor_placement=None) -> dict:
     """A JSON-serializable provenance manifest for one export, built from the
     plan's OWN summary plus the injected metadata (timestamp + git_commit are
-    passed in so this stays pure/testable)."""
+    passed in so this stays pure/testable).
+
+    ``sensor_placement`` (optional): an extra block recorded ONLY for the dense-grid
+    Optimal Sensor Placement export (grid config, the one constant ``set_z_um``, the
+    per-cell counts, and the per-point planned XY sidecar). It is purely additive — the
+    shared ``schema`` string is NOT bumped, so every normal-export consumer/golden is
+    byte-identical and simply never sees the key."""
     s = plan.summary
-    return {
+    man = {
         "schema": "raman-witec-export/1",
         "timestamp": timestamp,
         "git_commit": git_commit,
@@ -405,3 +412,6 @@ def build_export_manifest(plan, *, scope: str, gates_meta, fiducial_labels,
         },
         "groups": dict(s.groups),
     }
+    if sensor_placement is not None:
+        man["sensor_placement"] = sensor_placement
+    return man

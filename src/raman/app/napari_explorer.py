@@ -1451,6 +1451,7 @@ def main():
             "mode_styler": _mode_styler,
             "targeting_session_ops": _targeting_session_ops,
             "targeting_shared": _targeting_shared,
+            "targeting_window": _targeting_window_obj,   # capture-only: lets a scenario drive the controller
             "explore_source": _explore_source,
             "open_targeting_setup_window": _open_targeting_setup_window,
             "open_explore_window": _open_explore_window,

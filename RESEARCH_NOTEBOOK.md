@@ -13,6 +13,127 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Optimal Sensor Placement experiment (Phase 1: acquisition, export, provenance)
+
+**Motivation.** For a fixed measurement budget, where should Raman points be placed inside a cell to
+model its chemistry most accurately, and how many points suffice? This is the optimal-sensor-placement /
+optimal-experimental-design question (kriging + greedy submodular selection; Krause–Singh–Guestrin). The
+key experimental trick (planning doc `docs/planning/optimal_sensor_placement_raman_plan.md`) is that
+there is **no separate sparse acquisition**: every selected cell is sampled once on a *dense* grid, and
+every sparse-N scenario is then simulated by hiding measured points. Because greedy submodular selection
+is *nested*, one dense acquisition per cell yields the entire accuracy-versus-N curve in simulation — the
+cost of the sweep collapses from triangular (`n(n+1)/2`) to linear (`n`). This entry is **Phase 1**: the
+acquisition-planning, export, and provenance-persistence half. The kriging / R²-vs-N analysis (Phase 2)
+is deliberately deferred, but Phase 1 was built so as not to corner it.
+
+**What was implemented.**
+- **Pure dense-grid generator** (`imaging/grid_sampling.py`): a hexagonal (default) or square lattice at
+  a µm→px-resolved pitch, clipped to the cell's outline-rasterized mask and eroded by an edge margin
+  (distance transform ≥ margin). Unlike `cell_sampling.points_for_outline` (a sparse radial/medial
+  sampler that *prunes* to ≤N points), this keeps **every** lattice point inside the eroded mask — 36–50+
+  per cell. Deterministic and versioned (`GRID_ALGO_VERSION`); optional seeded jitter creates short-lag
+  point pairs for variogram estimation at no coverage cost.
+- **Pure experiment core** (`targeting/sensor_placement.py`): grid generation over selected cells, the
+  export-name → planned-XY sidecar, the honest time budget, the spot-independence ratio, and a
+  self-describing JSON-native persisted block.
+- **UI section** (`targeting/targeting_sensor_placement.py`, `SensorPlacementMixin`): an "Optimal Sensor
+  Placement" group in the Targeting Setup coverage column (after Focal Z-Banding). A new mutually-exclusive
+  "select cells" click mode, a spacing/margin/set-Z form, a live region-coloured grid preview (debounced),
+  a count + budget + adequacy/spot-independence readout, and a distinct "Export Sensor-Placement Grid"
+  button. It reuses the app's existing click-mode family, overlay idiom, and shared export planner/guards —
+  a thin handler, not a parallel exporter.
+- **Per-point XY provenance seam** (the Phase-2 unblocker): `pointlist_results.MergedResult` gained a
+  `sample_points` field; `merge_band_results` threads planned XY from the export sidecar keyed by point
+  name; `write/read_merged_npz` round-trip optional `point_x/point_y` arrays; `session_io._brhash` now
+  folds those arrays in; and `point_provenance.provenance_from_cells` prefers a passed map, else recomputes
+  exactly as before.
+- **Persistence** (`app_state.SAVABLE_KEYS` += `sensor_placement`, restored by a new
+  `_restore_sensor_placement`), config defaults (`configs/config.yaml → targeting.sensor_placement`), and a
+  `sensor_placement` gui_capture scenario.
+
+**Methodological decisions (several touch the scientific data — called out).**
+- **Per-point measured XY is now persisted, and this is the scientific spine.** Kriging needs each
+  spectrum's *true* measured location. Previously that location was *recomputed* from the point count via
+  the radial sampler — which for a mask-clipped grid is both the wrong pattern and non-reconstructible
+  (edge points are dropped, so count no longer determines geometry). The export writes a sidecar mapping
+  each point's export name (`c{cid}_p{k}`, the exact string WITec reads back) to its planned pixel `(x,y)`;
+  calibration guarantees planned == measured. That map is joined at merge time and persisted, so Phase-2
+  reads the real grid. The change is strictly additive/opt-in: a normal (non-grid) acquisition and every
+  legacy session behave byte-identically (the live `pointfl_colocalization_experiment` caller is
+  unchanged). Folding XY into the npz content hash was essential — otherwise the incremental-save
+  copy-forward would silently reuse a stale, XY-less bundle and drop the load-bearing positions.
+- **One constant Z for the whole experiment (not per-point Z).** A focal band *is* a set of cells within
+  one Z tolerance, so the experiment runs at a single operator-focused `set_z` (the selected band's Z,
+  auto-filled and editable). The grid generator produces XY only; the export is a single CSV at that one Z,
+  recorded once in the manifest. Kriging is over cell *area* only — wavenumber and Z are not interpolation
+  axes.
+- **The reconstruction is over the *eroded interior*, not the whole cell.** The edge margin (single-cell
+  purity — the laser must not straddle the boundary) removes a peripheral annulus, which is exactly the
+  cytoplasm/periphery that is hardest to reconstruct and where kriging extrapolates. Any future
+  "R²/RMSE over the cell area" is really over the sampled interior; this is surfaced as a panel caveat.
+- **Grid density is a µm spacing, giving a variable count per cell.** The time budget is therefore
+  computed from the *actual* exported point total × per-spot time (`n_cell_points`), never `n_cells ×
+  nominal`; the panel shows min/mean/max counts, warns when spacing drops below ~2× the laser spot
+  (pseudo-replication), and warns when a cell can't reach a useful N cap.
+- **Region (nuclear/cytoplasm) is derived live at read-back, never frozen** into the saved grid, so a
+  later nucleus re-draw cannot mislabel stored points; the export sidecar keeps an export-time region
+  snapshot only as a record.
+- **One-band selection is a spatially clustered convenience sample** (cells share a constant-Z stripe of a
+  tilted coverslip); per-cell kriging is unaffected, but any across-cell plateau CI carries within-band
+  variance only — a noted caveat, not a code issue.
+
+**Verification.** TDD throughout, with the repo's mutation-testing discipline on the load-bearing guards:
+the grid edge-margin guard and the `_brhash` XY-fold were each shown to turn the guarding test RED when
+neutralised and GREEN when restored. New pure tests: `test_grid_sampling.py` (count ∝ 1/spacing², all
+points inside the eroded mask, determinism, hex/square, seeded jitter, degenerate→[]),
+`test_sensor_placement.py` (generation, the export-name join, sidecar, budget, additive manifest block,
+JSON-native persisted block). Seam tests: the persisted grid ≠ the radial recompute, and provenance reads
+the persisted grid (`test_point_provenance.py`); XY survives the incremental copy-forward
+(`test_session_io.py`); the merge threads/round-trips XY (`test_pointlist_results.py`). Persistence is
+tested against a **real `AppState`** (savable-and-unrouted, whole-value write marks dirty, restore
+clears a prior session's grids, seg-signature drift warns without discarding). The full fast suite is
+green (1647 passed), including the codebase-metrics length gate and the restore-order pin (updated for the
+new `_restore_sensor_placement`). Critically, the panel was booted headless (`gui_capture --scenario
+coverage` and the new `--scenario sensor_placement`) — the fast suite never builds the panel, and the
+boot caught a real widget-ordering bug (`_pxsz_spin` read before its section is built) that no unit test
+would have. The end-to-end scenario exports a real grid (3 cells → ~900 points at one set-Z), writes the
+CSV + the per-point-sidecar manifest with the shared export `schema` string **unchanged** (additive
+block), and persists the experiment block.
+
+A final **5-agent adversarial review** of the seams (provenance, persistence, export, generator, UI)
+found seven real defects the green suite had missed — most importantly two data-integrity bugs: (a)
+session restore wrote the block into state but never rehydrated the runtime mirrors / spinners, so a
+reopened experiment was silently overwritten by the next edit and a re-export used the wrong constant Z;
+and (b) the grid mask was not False-padded on its min-x/min-y sides, so `distance_transform_edt`
+overestimated edge distance there and the edge-margin erosion silently failed on flat left/top cell edges
+(a single-cell-purity violation reproduced on a thin rectangle). Both were fixed with regression tests;
+the padding fix is mutation-consistent (it removes exactly the boundary-leaking points). Also fixed: the
+band set-Z read the wrong `band_plan` shape (`{'plan': …}`), band-click and cell-select were not mutually
+exclusive, the export region snapshot was taken against a stale preview grid, an empty `sample_points`
+map skipped the outline recompute, the XY join was by raw name rather than parsed `(cell,sub)` identity,
+and an absurdly small (mis-scaled) spacing could OOM the generator (now capped). The full fast suite is
+green after the fixes.
+
+A second, complementary **dual-persona review** (two developer lenses + two data-scientist lenses, each
+finding then adversarially refuting) confirmed five more real defects out of sixteen raw findings — the
+data-scientist lens earning its place by catching a domain bug the engineering pass missed: **(1)** after
+an export, nudging the spacing spinner plus any commit (a cell click, "use band Z", clear) overwrote the
+persisted grid, and since the merge joins acquired point names to the *persisted* grid, `c{cid}_p{k}`
+would silently re-map onto a different lattice position — every variogram corrupted with no error. Fixed
+by freezing the exported geometry into a separate `block['exported']` snapshot that preview edits never
+touch and the merge prefers. **(2)** The grid-density adequacy warning keyed on the *densest* cell, so one
+dense cell silenced it while most cells were too sparse — inverted logic (the ≥30-held-out rule is
+per-cell); now keys on the sparsest. **(3)** `make_block` copied config verbatim, but `margin_px =
+margin_um / abs(cal.transform.a)` is `np.float64` on the real calibrated path, which would make the
+manifest's `json.dumps` raise and abort the *entire* Save Session — now coerced to native. **(4)** A
+pre-existing sibling of the XY-hash bug: `session_io._brhash` also omitted `round_id/cell_round/
+blank_round`, so a round-only backfill could copy a stale npz forward and lose the cross-visit round
+binding — now folded in. **(5)** The generator's OOM cap only covered small spacing; a mis-scaled *large*
+edge margin blew up `np.pad` — now guarded symmetrically. All five fixed with regression tests
+(TDD/mutation where applicable); full fast suite green.
+
+---
+
 ## 2026-07-18 — Focal-band overlay: collection-independent color + smoothed boundary
 
 **Motivation.** Two operator-reported issues with the focal Z-band overlay in Targeting Setup (the

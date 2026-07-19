@@ -177,3 +177,22 @@ targeting:
                                          # biases the target toward cell interior so dots visually
                                          # align with cell body rather than (cluster-edge-shifted)
                                          # raw mask centroid. 0 disables.
+
+  # --- Optimal Sensor Placement experiment (sensor_placement.py + the Targeting
+  #     Setup "Optimal Sensor Placement" section). A DENSE mask-clipped grid per cell
+  #     (36-50+ pts) so one acquisition yields the whole accuracy-vs-N reconstruction
+  #     curve in simulation. Density is a µm SPACING (physically meaningful, ties to
+  #     laser-spot independence); a mask-clipped grid gives a VARIABLE count per cell.
+  sensor_placement:
+    grid_spacing_um: 3.0          # lattice pitch. MUST stay above the laser spot Ø (1.22·λ/NA, ~1.3 µm
+                                  #   at 532/0.5NA) for independent points; the panel warns if < ~2× spot.
+                                  #   3.0 may under-deliver the plan's 36-50 pts on small cells (see §8).
+    grid_edge_margin_um: 1.5      # keep points this far inside the cell boundary (single-cell purity;
+                                  #   NOTE: erodes the periphery kriging is worst at — a reporting caveat)
+    lattice: "hex"               # "hex" (most uniform coverage) | "square" (escape hatch)
+    grid_jitter_frac: 0.0         # optional seeded lattice jitter as a fraction of pitch (0 = pure lattice;
+                                  #   >0 adds short-lag pairs for variogram estimation, at no coverage cost)
+    default_time_budget_min: 120  # for the "cells within budget" readout
+    max_cells: 40                 # soft cap / warning; the operator picks N cells within one focal band
+    grid_algo_version: 1          # generator geometry version (invalidates replay if bumped)
+    block_schema_version: 1       # version of the persisted sensor_placement block itself

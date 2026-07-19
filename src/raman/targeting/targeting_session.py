@@ -262,6 +262,11 @@ class SessionMixin(_Base):
             # 0 for a fresh well). read_session exposes it so a later commit can arm the concurrent-
             # write guard (crit-5).
             "revision": int(self._state.get("_session_revision") or 0),
+            # Optimal Sensor Placement experiment (§5): the self-describing, JSON-native block
+            # (grid config + selected cells + the one constant set_z + the generated grid geometry +
+            # seg/labels signatures). Rides in the manifest — no array member needed (it is tiny). None
+            # when no experiment exists; _restore_sensor_placement clears any prior session's block first.
+            "sensor_placement": self._state.get("sensor_placement"),
         }
 
         # Per-cell table → CSV string (fast, pure data; done on main thread).
@@ -906,6 +911,56 @@ class SessionMixin(_Base):
         self._refresh_round_ui()
         self._refresh_segment_lock()
 
+    def _restore_sensor_placement(self, bundle, manifest, names, path):
+        """Restore the Optimal Sensor Placement experiment block (§5).
+
+        CROSS-SESSION CLEAR FIRST: unconditionally reset the in-memory key to its empty
+        default BEFORE the guarded restore, so opening a session with no experiment wipes
+        a previously-open session's grids (otherwise session A's grids leak into B and get
+        baked into B's next save). The whole body is guarded so a bad block never aborts
+        the rest of restore — the terminal ``_mark_clean()`` in _apply_session (not
+        suspend_dirty) resets the transient dirty these writes raise."""
+        self._state["sensor_placement"] = None          # empty default — clears any prior session
+        try:
+            block = manifest.get("sensor_placement")
+            if not block:
+                return
+            if not isinstance(block, dict):              # a malformed block stays CLEARED, not half-set
+                _logger.warning("[session] sensor-placement block was not a mapping; ignored")
+                return
+            self._state["sensor_placement"] = block
+            n_cells = len(block.get("selected_cell_ids") or [])
+            self._log(f"  restored sensor-placement experiment ({n_cells} cell(s))")
+            # SEGMENTATION-DRIFT GUARD: the grid XY are pinned to the segmentation they were
+            # generated on. If the current cells' signature differs, WARN (never silently
+            # discard) — the stored grid may no longer match the masks on screen.
+            try:
+                from raman.core import sample_pts_cache as _spc
+                cur = _spc.seg_signature(self._state.get("mosaic_cells") or [])
+                old = block.get("seg_signature")
+                if old and cur and old != cur:
+                    self._log("  ⚠ segmentation changed since the sensor-placement grid was "
+                              "generated — regenerate the grid before exporting.", color="orange")
+            except Exception:
+                _logger.debug("sensor-placement seg-signature check skipped", exc_info=True)
+            # Rehydrate the runtime mirrors + spinners from the block, THEN redraw the preview
+            # (getattr-guarded: the mixin may be absent in a reduced build). The hydrate is
+            # load-bearing — without it the next edit rebuilds an EMPTY block over the saved one.
+            _hydrate = getattr(self, "_hydrate_sensor_from_block", None)
+            if callable(_hydrate):
+                try:
+                    _hydrate(block)
+                except Exception:
+                    _logger.debug("sensor-placement hydrate after restore skipped", exc_info=True)
+            _refresh = getattr(self, "_refresh_grid_preview", None)
+            if callable(_refresh):
+                try:
+                    _refresh()
+                except Exception:
+                    _logger.debug("sensor-placement preview redraw after restore skipped", exc_info=True)
+        except Exception as _spe:
+            _logger.warning(f"[session] sensor-placement restore skipped: {_spe}")
+
     def _restore_params(self, bundle, manifest, names, path):
         # 4. Params
         if manifest.get("pixel_size_um") is not None:
@@ -1044,6 +1099,7 @@ class SessionMixin(_Base):
         self._restore_stitch(bundle, manifest, names, path)
         self._restore_cells(bundle, manifest, names, path)
         self._restore_gates_and_overlays(bundle, manifest, names, path)
+        self._restore_sensor_placement(bundle, manifest, names, path)
         self._restore_fl(bundle, manifest, names, path)
         self._restore_display(bundle, manifest, names, path)
 

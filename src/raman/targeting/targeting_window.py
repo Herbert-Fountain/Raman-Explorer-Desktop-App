@@ -32,9 +32,10 @@ from raman.targeting.targeting_registration import RegistrationMixin
 from raman.targeting.targeting_gating import GatingMixin
 from raman.targeting.targeting_display import DisplayMixin
 from raman.targeting.targeting_session import SessionMixin
+from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
 
 
-class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin):
+class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, GatingMixin, DisplayMixin, SessionMixin, SensorPlacementMixin):
     """Builds the Targeting Setup central widget. Singleton via the injected ``targeting_setup_windows``
     registry: the first ``open()`` builds + registers ``(central, plot)``; later calls return the same
     ``central`` (matching the original closure's guard)."""
@@ -327,6 +328,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         cov_layout.addWidget(grp_cov)
 
         self._build_focal_z_banding(_SIDE_PANEL_W, cov_layout, cov_scroll, left_scroll, splitter, viewer_widget)
+        # Optimal Sensor Placement experiment — a specialized branch AFTER Focal Z-Banding
+        # (it reads the selected band's Z + segmented cells). Inserts before the trailing stretch.
+        self._build_sensor_placement_section(cov_layout)
 
         # ---- Section 1: Load BF -------------------------------------------
         grp1 = QGroupBox("Load Bright Field Image")
@@ -1602,6 +1606,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         from raman.core import canvas_click as _cc
 
         _click_dispatcher = (_cc.CanvasClickDispatcher()
+                             .register("sensor_select", lambda: _state.get("sensor_select_mode"), self._click_sensor_select)
                              .register("cell_edit", lambda: _state.get("cell_edit_mode"), self._click_cell_edit)
                              .register("nucleus_edit", lambda: _state.get("nucleus_edit_mode"), self._click_nucleus_edit)
                              .register("region_poly", lambda: _state.get("region_poly_mode"), self._click_region_poly)
@@ -1613,6 +1618,9 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._click_dispatcher = _click_dispatcher   # Phase-B: read by the converted _on_plot_mouse_clicked
 
         plot.scene().sigMouseClicked.connect(self._on_plot_mouse_clicked)
+        # Sensor-placement select-cells mode: turning ON any sibling click mode turns it OFF
+        # (all sibling checkboxes exist by now). Getattr-guarded inside.
+        self._wire_sensor_mutual_exclusion()
 
     def _build_fit_accuracy_section(self, cfg, cov_layout):
         """Build the Section-3 fit-accuracy controls (residual label, error-circle toggle) and invoke the
@@ -1683,6 +1691,7 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         self._chk_show_bands = chk_show_bands   # Phase-B: read by _refresh_band_overlay method
         grp_fb_l.addWidget(chk_show_bands)
         chk_band_click = QCheckBox("Highlight band (click a region)")
+        self._chk_band_click = chk_band_click   # stored so the sensor-placement mode is mutually exclusive with it
         chk_band_click.setToolTip("When on, click a band region on the image (or a "
                                   "row below) to select that band, then use the "
                                   "'Export WITec coordinates' button below.")
