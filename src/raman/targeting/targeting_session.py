@@ -874,6 +874,10 @@ class SessionMixin(_Base):
         if draft is None:
             return
         # P2-2: stamp the region this round COVERED, derived from the cells it actually measured.
+        # _round_ids is initialized BEFORE the try so the focal-band-snapshot block below (which reuses
+        # it) never depends on this best-effort region block having succeeded — otherwise a failure here
+        # would leave _round_ids unbound and silently drop the snapshot.
+        _round_ids = []
         try:
             from raman.core.acquisition_session import region_for_cells as _rfc
             _br_now = self._state.get("band_results")

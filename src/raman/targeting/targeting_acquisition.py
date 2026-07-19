@@ -1262,6 +1262,8 @@ class AcquisitionMixin(_Base):
             self._log(f"Invalid date {_date!r} — use an ISO date (YYYY-MM-DD).", color="red")
             return
         self._state["draft_round"] = draft
+        self._reset_band_lifecycle()      # a new round re-mounts the coverslip → prior per-band index
+                                          # state names bands that no longer exist (mirror _on_append_acquisition)
         self._log(f"Started draft acquisition round {draft.session_id} (date {draft.acq_date}). "
                   f"Re-register the re-mounted slide, then target the un-measured cells.",
                   color="green")
