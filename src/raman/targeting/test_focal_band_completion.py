@@ -74,3 +74,17 @@ def test_reset_band_lifecycle_clears_index_keyed_state():
     assert h._state["_band_plan_sig"] is None
     assert h._state["band_fill_rgba"] is None      # stale fill dropped
     # cell_collect_z is NOT cleared — it is per-cell provenance that must accumulate across rounds
+
+
+def test_two_round_provenance_join_has_no_collision():
+    """The cross-round-safe answer to 'different bands across rounds': never key on a band index —
+    join per cell. round_of_cell (round per cell) + cell_collect_z (focus-Z per cell) reconstruct each
+    cell's (round, collection-Z) with no band identity and no id collision (new cells each round)."""
+    from raman.core.acquisition_session import AcquisitionSession, round_of_cell
+    # round 1 measured {1,2} at focus 20.6; round 2 (a different mount) measured {3,4} at focus 18.6
+    sessions = [AcquisitionSession(session_id="r1", acq_date="2026-07-05", measured_cell_ids=[1, 2]),
+                AcquisitionSession(session_id="r2", acq_date="2026-07-12", measured_cell_ids=[3, 4])]
+    cell_round = round_of_cell(sessions)                # one-cell-one-round (raises on a cross-round dup)
+    cell_collect_z = {1: 20.6, 2: 20.6, 3: 18.6, 4: 18.6}
+    joined = {c: (cell_round[c], cell_collect_z[c]) for c in cell_round}
+    assert joined == {1: ("r1", 20.6), 2: ("r1", 20.6), 3: ("r2", 18.6), 4: ("r2", 18.6)}

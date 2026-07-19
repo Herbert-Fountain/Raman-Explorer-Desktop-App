@@ -13,6 +13,53 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-18 — Multi-round focal bands: per-round scoping + per-cell provenance
+
+**Motivation.** Acquisition proceeds in rounds: the operator returns to the same glued coverslip on later
+dates and measures **new** cells (a cell is never re-hit — re-measuring records laser dose, not storage
+time). Each round the coverslip is re-mounted and re-registered, so the focus surface — and therefore
+every focal band's set-Z, boundaries, and index numbering — is genuinely different, and the candidate cell
+set differs too. "Band 3" in round 1 is not the same physical Z-slice as "band 3" in round 2. This is the
+same failure class as the completion bug fixed earlier the same day (band state keyed to a recompute-
+dependent index), but across rounds the renumbering is guaranteed, not incidental.
+
+**Principle (the design lesson made structural).** Focal bands are per-round, ephemeral acquisition
+scaffolding. The durable, cross-round-safe record lives on the CELLS: each measured cell carries its round
+(`round_of_cell`) and the focus-Z it was collected at (`cell_collect_z`). Cross-round questions join per
+cell, never per band index. Because a cell belongs to exactly one round, these accumulate collision-free.
+
+**What was implemented** (spec + plan in `docs/superpowers/specs|plans/2026-07-18-multi-round-focal-bands*`):
+- *Draft-gated candidate scoping* (`acquisition_session.banding_candidates`): when a NEW round is being
+  planned (a draft round is active), the band plan is built over only that round's unmeasured cells, so its
+  `z0` and partition cover this round's targets; with no draft (single-round wells, reviewing a completed
+  one) all cells are used — byte-unchanged from before, so legacy behaviour cannot regress.
+- *Transient band-state reset* on a new round (`_reset_band_lifecycle`): the previous mount's band-index-
+  keyed lifecycle state (`bands_exported`/`bands_collected`/`band_npts`/`band_timestamps`) and the cached
+  plan/fill are cleared, since those indices name bands that no longer exist. `cell_collect_z` is **not**
+  cleared — it is the per-cell provenance that must accumulate across rounds.
+- *Per-round band-geometry snapshot* (`focal_bands.band_plan_snapshot` → `AcquisitionSession.focal_band_plan`):
+  on commit, a compact JSON-native record (tolerance, z0, band-width, per-band set-Z + this round's cell
+  counts, and the fitted plane coeffs when available) is written into the round's `acquisition_session`, so
+  the round's focal geometry is faithfully reconstructable later — never re-derived from a mutable,
+  mount-dependent recompute.
+- *Snapshot review*: reopening a fully-collected well (no draft) shows the newest round's stored snapshot
+  read-only, headed by the round id/date, instead of a blank list or a mislabeled current-surface plan.
+
+**Methodological decisions.** No spectrum, coordinate transform, or focus math changed — this is provenance
+and display correctness only. Cross-round comparison is explicitly cell-keyed; bands are never aligned or
+renumbered across mounts (physically meaningless). The snapshot stores counts + set-Z (O(n_bands)), leaning
+on `cell_collect_z` for the per-cell Z, so it stays small.
+
+**Verification.** Built via subagent-driven development (a fresh opus-4.8 implementer per task, TDD), with a
+developer + data-scientist persona review after each task standing in for the operator. Those reviews caught
+two real HIGH defects the implementer missed — the reset omitted `bands_exported` (round-1 export markers
+would bleed into round 2), and the snapshot-review branch was gated on the wrong condition (`band_plan is
+None`, which never fires under draft-gated scoping, instead of `draft_round is None`) — both fixed and
+mutation-verified. Pure unit tests for `banding_candidates`, `band_plan_snapshot`, `snapshot_review_rows`,
+and `_reset_band_lifecycle`; a two-round provenance-join test proving per-cell (round, Z) reconstructs with
+no band identity and no id collision; headless `_refresh_band_list` tests for the review mode. Full fast
+suite green.
+
 ## 2026-07-18 — Snapshot-review panel: gate on draft state, name the round being reviewed
 
 **Motivation.** Reviewing a completed multi-round well (reopened with no new draft) is supposed to show
