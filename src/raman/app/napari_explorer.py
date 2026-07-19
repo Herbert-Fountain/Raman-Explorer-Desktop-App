@@ -728,6 +728,12 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
         from raman.analysis import field_reconstruction_panel as _panel
         return _panel.build_field_reconstruction_widget(ctx, _explore_source=_explore_source, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css)
 
+    def _build_band_assignments_widget(ctx=None):
+        # Band Assignments viewer (ML-spec §6.5 Route-A, display only): mean±std spectrum + cited
+        # literature band overlays + linked table. Thin delegator, mirroring the siblings above.
+        from raman.analysis import band_assignments_panel as _panel
+        return _panel.build_band_assignments_widget(ctx, _targeting_bridge=_targeting_bridge, cfg=cfg, _label_css=_label_css)
+
     # Remembers the last-open Results tab (top-level index) and Clustering sub-tab index across panel
     # rebuilds (every Explore->Results switch rebuilds the panel), so the user returns to where they
     # left off. Session-run scope only. Owned by this controller (nothing in main() reads it).
@@ -735,6 +741,7 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
     return _ap.AnalysisPanel(
         build_ask=_build_ask_widget, build_clustering=_build_clustering_widget,
         build_heatmap=_build_heatmap_widget, build_group_stats=_build_group_stats_widget,
+        build_band_assignments=_build_band_assignments_widget,
         build_field_reconstruction=_build_field_reconstruction_widget,
         results_tab_state=_results_tab_state)
 

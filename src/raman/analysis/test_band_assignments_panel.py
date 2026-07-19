@@ -132,6 +132,8 @@ def test_row_selection_emphasizes_band(_app):
     assert p._highlight.isVisible()
     lo, hi = p._highlight.getRegion()
     assert lo <= 1004 <= hi
+    # the readout below the plot names the selected band (text, not just colour)
+    assert "1004" in p._sel_info.text() and "phenylalanine" in p._sel_info.text()
 
 
 def test_raw_arm_switches_without_crash(_app):

@@ -39,6 +39,8 @@ _COLS = ["Show", "Center (cm⁻¹)", "Range (cm⁻¹)", "Vibrational mode", "Bio
 _C_SHOW, _C_CENTER, _C_RANGE, _C_MODE, _C_BIO, _C_SOURCE, _C_CONF = range(len(_COLS))
 
 _LABEL_LANES = 4          # vertical lanes for staggered band labels (clutter management)
+_LABEL_MAX = 14           # above this many visible in-window bands, the all-labels overlay is a smear,
+                          # so it is suppressed (filter down, or rely on the per-band selected label)
 _ALPHA_FULL = 150         # full region alpha (a fraction of this scales by source confidence)
 
 
@@ -91,8 +93,10 @@ class _BandAssignmentsPanel:
         self._arm_combo.addItem("Preprocessed (L2)", "preprocessed")
         self._arm_combo.addItem("Raw (co-primary)", "raw")
         self._arm_combo.wheelEvent = lambda e: e.ignore()
-        self._labels_chk = QCheckBox("Band labels")
-        self._labels_chk.setChecked(True)
+        self._labels_chk = QCheckBox("All band labels")
+        self._labels_chk.setChecked(False)   # off by default — 40 labels overlap into a smear
+        self._labels_chk.setToolTip("Label every visible in-window band. Best after filtering to a "
+                                    "class or two; the selected/hovered band is always labelled.")
         crow.addWidget(QLabel("Spectrum:"))
         crow.addWidget(self._arm_combo)
         crow.addWidget(self._labels_chk)
@@ -140,6 +144,15 @@ class _BandAssignmentsPanel:
         self._plot.addItem(self._highlight)
         self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
         lay.addWidget(self._plot, 1)
+
+        # Selected/hovered band details — a text readout below the plot (always legible, no clipping,
+        # and text not just colour, so it reads for colour-blind users) paired with the on-plot
+        # highlight region that marks WHERE the band is.
+        self._sel_info = QLabel("Hover or select a band to see its assignment here.")
+        self._sel_info.setWordWrap(True)
+        self._sel_info.setStyleSheet("padding:3px 4px; background:#f4f4f4; border:1px solid #ddd; "
+                                     "color:#555;")
+        lay.addWidget(self._sel_info)
 
         self._status = QLabel("")
         self._status.setWordWrap(True)
@@ -336,12 +349,16 @@ class _BandAssignmentsPanel:
         y_bot = float(np.nanmin(mean - std)) if mean.size else 0.0
         y_span = (y_top - y_bot) or 1.0
 
-        n_drawn = 0
+        # The visible, in-window, filtered bands as (index, row) pairs — computed up front (via the
+        # in-window id-set, so it is index-correct even if two rows were ever field-equal) so the label
+        # overlay can be suppressed when it would be a smear (a first-view clutter trade-off).
+        inside_id_set = {id(r) for r in inside}
+        visible = [(i, r) for i, r in enumerate(assignments)
+                   if id(r) in inside_id_set and self._filtered_in(r) and self._row_visible(i)]
+        draw_labels = show_labels and len(visible) <= _LABEL_MAX
+
         lane = 0
-        for r in inside:
-            i = assignments.index(r)
-            if not self._filtered_in(r) or not self._row_visible(i):
-                continue
+        for i, r in visible:
             lo, hi = _ba.range_to_region(r)
             rgb = r.color
             alpha = int(round(_ALPHA_FULL * _ba.confidence_to_opacity(r.source_confidence) / 0.30))
@@ -355,7 +372,7 @@ class _BandAssignmentsPanel:
                                     pen=_class_pen(rgb, 1, Qt.DashLine))
             cline.setZValue(-5)
             self._plot.addItem(cline)
-            if show_labels:
+            if draw_labels:
                 y = y_top - (lane % _LABEL_LANES) * (y_span * 0.11) - y_span * 0.02
                 lane += 1
                 short = r.biomolecule.split(" (")[0].split(";")[0]
@@ -368,12 +385,16 @@ class _BandAssignmentsPanel:
                 self._plot.addItem(lbl)
             self._band_spans.append({"center": float(r.center_cm1), "lo": float(lo), "hi": float(hi),
                                      "index": i})
-            n_drawn += 1
 
         n_out = len(out_idx)
-        self._status.setText(
-            f"{arm_label}  ·  {n_drawn} band(s) overlaid in the {wn.min():.0f}–{wn.max():.0f} cm⁻¹ "
-            f"measured window · {n_out} assignment(s) outside it (greyed in the table, not dropped).")
+        msg = (f"{arm_label}  ·  {len(visible)} band(s) overlaid in the {wn.min():.0f}–{wn.max():.0f} "
+               f"cm⁻¹ measured window · {n_out} assignment(s) outside it (greyed in the table, not "
+               f"dropped).")
+        if show_labels and not draw_labels:
+            msg += f"  Labels hidden ({len(visible)} > {_LABEL_MAX} bands) — filter to fewer to show them."
+        elif not show_labels:
+            msg += "  Hover or select a band for its label."
+        self._status.setText(msg)
         if self._selected_center is not None:
             self._emphasize(self._selected_center)
 
@@ -420,13 +441,22 @@ class _BandAssignmentsPanel:
         self._emphasize(self._selected_center)
 
     def _emphasize(self, center):
-        """Move the single highlight region onto the band with this centre (cheap; no redraw)."""
+        """Move the single highlight region onto the band with this centre and write its details to the
+        readout below the plot (cheap; no full redraw). Only bands currently drawn (visible +
+        in-window) can be emphasized."""
         span = next((s for s in self._band_spans if abs(s["center"] - center) < 1e-6), None)
         if span is None:
             self._highlight.setVisible(False)
             return
         self._highlight.setRegion((span["lo"], span["hi"]))
         self._highlight.setVisible(True)
+        r = self._assignments[span["index"]]
+        cr, cg, cb = r.color
+        lo, hi = _ba.range_to_region(r)
+        self._sel_info.setText(
+            f"<b style='color:rgb({cr},{cg},{cb});'>{r.center_cm1:g} cm⁻¹</b> "
+            f"({lo:g}–{hi:g}) · <b>{r.biomolecule}</b> · {r.mode} · "
+            f"{r.source} ({r.source_confidence}, n={r.n_sources})")
 
     def _on_mouse_moved(self, pos):
         """Hovering a band selects its table row (decision 4). Cheap: only changes selection when the
