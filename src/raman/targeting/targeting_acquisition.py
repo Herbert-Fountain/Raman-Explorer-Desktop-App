@@ -325,6 +325,54 @@ class AcquisitionMixin(_Base):
         return surf, (f"surface: {hm.n_used} landmarks used, "
                       f"RMS {hm.rms_residual_um:.2f} µm (BF-pixel frame)")
 
+    def _refresh_focus_accuracy(self, hm):
+        """Surface the focus-Z surface's leave-one-out reliability — its RMS and the single worst landmark —
+        in the Focal Z-Banding panel, coloured green/red against ``targeting.focus_surface_rms_warn_um``. The
+        surface INTERPOLATES the hand-typed landmark Z with no outlier rejection, so a mistyped Z would move
+        cells across bands while the in-sample residual stays ~0; this leave-one-out readout is the honest
+        signal, and naming the worst landmark points the operator straight at a suspect coordinate. ``hm`` is
+        the fitted HeightMap (or None to clear the readout)."""
+        lbl = getattr(self, "_lbl_focus_accuracy", None)
+        if lbl is None:
+            return
+        import numpy as _np_fa
+        res = None if hm is None else getattr(hm, "loo_residuals_um", None)
+        if res is None or len(res) == 0:
+            lbl.setText(""); lbl.setToolTip(""); lbl.setVisible(False); return
+        res = _np_fa.abs(_np_fa.asarray(res, dtype=float))
+        rms = float(getattr(hm, "rms_residual_um", 0.0))
+        _wk = int(_np_fa.argmax(res)); worst = float(res[_wk])
+        _kind = "spline" if getattr(hm, "kind", "") == "tps" else "plane"
+        _warn = float(self._cfg.get("targeting", {}).get("focus_surface_rms_warn_um", 2.0))
+        _label = self._focus_worst_landmark_label(hm, _wk)
+        _txt = (f"Focus surface fit: RMS {rms:.2f} µm ({_kind}, {hm.n_used} landmarks); "
+                f"worst {_label} off {worst:.1f} µm")
+        lbl.setToolTip("Leave-one-out RMS of the focus-Z surface over the landmarks; the 'worst' landmark is "
+                       "the one whose focus Z is least consistent with the others — a likely typo if large.")
+        if rms > _warn:
+            lbl.setStyleSheet("color: #b00; font-weight: bold;")
+            lbl.setText(f"⚠ {_txt} — exceeds {_warn:.1f} µm; check {_label}'s focus Z.")
+            self._log(f"WARNING: focus-surface fit RMS {rms:.2f} µm exceeds {_warn:.1f} µm — the worst "
+                      f"landmark ({_label}) is off {worst:.1f} µm on leave-one-out. A mistyped focus Z there "
+                      f"would push cells into the wrong band; worth checking that coordinate.", color="red")
+        else:
+            lbl.setStyleSheet("color: #0a6a0a;")
+            lbl.setText(_txt)
+        lbl.setVisible(True)
+
+    def _focus_worst_landmark_label(self, hm, k):
+        """Display label ('L{n}') of the k-th FIT landmark — mapping the residual index back through the
+        finite filter and the Z-complete subset to the operator's landmark list. Best-effort ('#k')."""
+        from raman.core import landmarks as _lmk_fa
+        zc = _lmk_fa.z_complete_landmarks(self._state.get("landmarks") or [])
+        kept = getattr(hm, "kept_mask", None)
+        if kept is not None:
+            kept = list(kept)
+            zc = [zc[j] for j in range(len(zc)) if j < len(kept) and kept[j]]
+        if 0 <= k < len(zc):
+            return str(zc[k].get("label") or f"#{k + 1}")
+        return f"#{k + 1}"
+
     def _gated_cells_for_banding(self):
         """(cells, stage_xy (N,2), cell_ids (N,), transform, cell_group) for the
         CURRENT gated selection — the SAME cells the gated export would produce:
@@ -422,6 +470,7 @@ class AcquisitionMixin(_Base):
             return False, "no gated cells / calibration not ready"
         cells, stg, ids, transform, cell_group = sel
         surf, note = self._focus_surface_or_none(transform)
+        self._refresh_focus_accuracy(getattr(surf, "_hm", None))   # surface reliability readout + worst-landmark flag
         if surf is None:
             self._state["band_plan"] = None
             return False, note
