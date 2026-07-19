@@ -473,6 +473,12 @@ class SensorPlacementMixin(_Base):
 
     def _sensor_use_band_z(self, *_a, quiet=False):
         """Fill the set-Z spinner from the currently selected focal band (§6 option a)."""
+        # In review mode the band list is a read-only snapshot whose row indices do not map to the live
+        # (possibly z0-renumbered) band_plan, so reading `plan.bands[row]` here would grab the wrong band's
+        # Z. This handler is also wired to the list's itemClicked, so a stray click on a read-only row must
+        # not silently move the sensor set-Z. Do nothing in review mode.
+        if self._band_review_active():
+            return
         z = None
         try:
             bp = self._state.get("band_plan")

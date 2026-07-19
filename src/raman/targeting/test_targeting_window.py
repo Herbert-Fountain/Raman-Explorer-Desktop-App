@@ -2444,6 +2444,7 @@ def test_on_excl_vis_toggles_the_excluded_overlay_visibility(_app):
 def test_on_band_row_clicked_highlights_the_clicked_row_band(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
+    ns._band_review_active.return_value = False              # live mode (rows act); review mode is inert
     _band = MagicMock(); _band.index = 7                     # the band at list-row 1 has plan-index 7
     _plan = MagicMock(); _plan.bands = [MagicMock(), _band, MagicMock()]
     ns._state = {"band_plan": {"plan": _plan}}
@@ -2455,6 +2456,7 @@ def test_on_band_row_clicked_highlights_the_clicked_row_band(_app):
 def test_on_band_row_clicked_noop_without_a_band_plan(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
+    ns._band_review_active.return_value = False              # isolate the no-band-plan path from the review guard
     ns._state = {"band_plan": None}
     targeting_window.TargetingWindow._on_band_row_clicked(ns)
     assert not ns._select_band.called, "no band plan -> clicking a row highlights nothing"

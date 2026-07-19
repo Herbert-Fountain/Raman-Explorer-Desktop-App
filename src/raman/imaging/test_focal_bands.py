@@ -205,3 +205,17 @@ def test_snapshot_review_header_names_the_round():
     # missing date -> no parenthetical; missing id -> a placeholder rather than "None"
     assert fb.snapshot_review_header("r2", None) == "Reviewing round r2 — read-only"
     assert fb.snapshot_review_header(None, None) == "Reviewing round ? — read-only"
+
+
+def test_collected_review_header_flags_reconstructed():
+    from raman.imaging import focal_bands as fb
+    # a plain (recorded-live) collected snapshot: no RECONSTRUCTED marker
+    assert fb.collected_review_header({"n_bands": 2}) == "Collected focal bands — read-only"
+    assert fb.collected_review_header(None) == "Collected focal bands — read-only"
+    # a reconstructed snapshot MUST announce itself + its source, so it cannot be mistaken for live geometry
+    h = fb.collected_review_header({"reconstructed": True, "reconstructed_from": "incremental saves 13-20"})
+    assert h == "Collected focal bands — RECONSTRUCTED (from incremental saves 13-20) — read-only"
+    assert "RECONSTRUCTED" in h
+    # reconstructed flag but no source -> still marked, just without the parenthetical
+    assert fb.collected_review_header({"reconstructed": True}) == \
+        "Collected focal bands — RECONSTRUCTED — read-only"

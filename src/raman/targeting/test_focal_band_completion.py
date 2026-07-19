@@ -86,6 +86,36 @@ def test_band_review_active_only_when_finished_round_and_no_draft():
     assert AcquisitionMixin._band_review_active(review) is True
     assert AcquisitionMixin._band_review_active(planning) is False
     assert AcquisitionMixin._band_review_active(fresh) is False
+    # A single-round / legacy well carrying a display-only collected_band_snapshot (no session) is ALSO in
+    # review — the list shows that stored/reconstructed banding, so the live overlay must be suppressed.
+    snap_review = _H({"draft_round": None, "acquisition_sessions": [], "collected_band_snapshot": {"n_bands": 6}})
+    snap_planning = _H({"draft_round": object(), "collected_band_snapshot": {"n_bands": 6}})
+    assert AcquisitionMixin._band_review_active(snap_review) is True     # NEW: snapshot -> review
+    assert AcquisitionMixin._band_review_active(snap_planning) is False  # a draft still wins (show live)
+
+
+def test_review_mode_band_rows_are_inert():
+    """The read-only review rows (finished round OR reconstructed legacy snapshot) must NOT act on a click:
+    their indices do not map to the live, possibly z0-renumbered band_plan, so selecting/using them would
+    bind to the WRONG band and dirty the session. Both itemClicked handlers must no-op in review mode."""
+    from unittest.mock import MagicMock
+    from raman.targeting.targeting_acquisition import AcquisitionMixin
+    from raman.targeting.targeting_sensor_placement import SensorPlacementMixin
+    # band-row click: no selection into the live plan
+    ns = MagicMock(); ns._band_review_active.return_value = True
+    AcquisitionMixin._on_band_row_clicked(ns)
+    ns._select_band.assert_not_called()
+    # sensor "use band Z" click: no set-Z move, no dirty-marking commit
+    ns2 = MagicMock(); ns2._band_review_active.return_value = True
+    SensorPlacementMixin._sensor_use_band_z(ns2)
+    ns2._sensor_setz_spin.setValue.assert_not_called()
+    ns2._commit_sensor_block.assert_not_called()
+    # control (proves the guard is what blocks it): NOT in review -> a click DOES select the band
+    ns3 = MagicMock(); ns3._band_review_active.return_value = False
+    ns3._state.get.return_value = {"plan": MagicMock(bands=[MagicMock(index=7)])}
+    ns3._band_list.currentRow.return_value = 0
+    AcquisitionMixin._on_band_row_clicked(ns3)
+    ns3._select_band.assert_called_once_with(7)
 
 
 def test_refresh_band_overlay_suppressed_while_reviewing_a_finished_round():

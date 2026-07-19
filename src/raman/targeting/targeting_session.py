@@ -223,6 +223,12 @@ class SessionMixin(_Base):
             # index that a later z0 shift renumbers). JSON-native {str(cell_id): float(z_um)}.
             "cell_collect_z": {str(k): float(v) for k, v in
                                (self._state.get("cell_collect_z") or {}).items()},
+            # Display-only collected-band snapshot for a single-round / legacy well that has no per-round
+            # AcquisitionSession (the multi-round path carries its geometry in the session instead). A
+            # JSON-native band_plan_snapshot; may be flagged reconstructed. Absent -> None -> normal
+            # live band list. Kept off the acquisition-session path so it never reclassifies the well as
+            # committed (which would invalidate calibration + make orphan cells fatal in analysis ingest).
+            "collected_band_snapshot": self._state.get("collected_band_snapshot") or None,
         }
 
         manifest = {
@@ -591,6 +597,8 @@ class SessionMixin(_Base):
                     set(self._state.get("measured_ids") or set()) | _mids)
             self._state["cell_collect_z"] = {
                 int(k): float(v) for k, v in (_disp.get("cell_collect_z") or {}).items()}
+            # Display-only collected-band snapshot (single-round / legacy wells); None -> live band list.
+            self._state["collected_band_snapshot"] = _disp.get("collected_band_snapshot") or None
             if _disp.get("focal_bands_computed"):
                 # None → the layout-change clear inside _compute_band_plan is
                 # skipped, so it can't wipe the lifecycle state restored above.
