@@ -13,6 +13,61 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Restoring a curvature-aware focus surface (undoing the 2026-07-16 plane flattening)
+
+**Motivation.** The operator noticed his focal bands, on reopening a completed well, now look "more
+straight" — they used to follow the focal-plane contour (wavy). A 4-agent quantitative investigation traced
+this to commit `e59252b` (2026-07-16), which rewired the band planner's focus surface from a **curved
+thin-plate-spline** to a **flat tilted plane** `z = a·x + b·y + c` (bundled with a genuine improvement: a
+stage→BF-pixel frame change that lets a re-mounted slide re-register). Only a flag + the landmarks are saved,
+not the surface, so **every reopened pre-7/16 well is re-fit with today's model** — the curved surface the
+cells were collected under is regenerated flat.
+
+**Why it mattered (quantified on the real 40 landmarks).** This coverslip is genuinely non-planar, not just
+tilted: the plane's held-out (leave-one-out) RMS is **1.54 µm** vs a curved fit's **0.80–0.92 µm** (~1.7×
+worse); its residuals are spatially clustered (permutation p=0.0005, i.e. real structure, not autofocus
+noise); and the flat vs curved prediction disagrees by up to **3.7 µm ≈ 0.9 of a 4 µm band** at the field
+edges. This is not merely cosmetic: a **fresh export** planned on the plane would send the instrument to a Z
+up to ~4 µm off for worst-case interior cells — beyond a high-NA objective's ~1–2 µm depth of field. It also
+directly contradicts this project's own 2026-07-04 measurement, which had already called a planar model
+"quantitatively inadequate" (±2.9 µm saddle/twist) for this rig.
+
+**What was implemented.** `imaging/height_map.py` `HeightMap.fit_pixel_frame` is now **self-tuning**: it fits
+an offset+tilt plane, then upgrades to a degree-2 curvature (saddle/twist) surface **only when** there are
+comfortably more landmarks than the 6 quadratic parameters (`_QUAD_MIN_POINTS=10`) AND the curvature
+cross-validates meaningfully better than the plane (LOOCV ≥5% lower). The chosen model is recorded in a new
+`degree` field; `predict_pixel` evaluates whichever was selected. Everything downstream (`_focus_surface_or_none`,
+`focal_bands.assign_bands`, the stage-frame adapter) is unchanged — it consumes the surface through the same
+interface.
+
+**Methodological decisions (these touch the quantitative focus data).**
+- *A quadratic, not a thin-plate-spline.* On these landmarks a degree-2 surface cross-validated **better** than
+  the TPS (LOOCV 0.80 vs 0.92 µm) and is far more robust: it is a 6-parameter global fit that cannot discard
+  landmarks (the old RBF drops 16 of 40 under MAD outlier rejection on this steep well) and has no smoothing
+  knob to tune. A "saddle/twist" — exactly what the 7/04 entry measured — *is* a quadratic, so degree 2 is the
+  physically-motivated order; the TPS's extra flexibility was fitting noise (hence its worse held-out error).
+- *Self-tuning by cross-validation, not a hard-coded model.* A genuinely planar well, or a sparse re-visit
+  with only 4–6 landmarks, stays a plane (verified) — so the change cannot inject false curvature or
+  destabilise the re-acquisition path, where few landmarks are the norm.
+- *The pixel frame is kept.* The 7/16 stage→pixel change is a real fix (re-mount re-registration) and is
+  retained; only the *model* (curved→flat) is reverted. We did **not** go back to the stage-frame RBF, which
+  would reintroduce the day-0 staleness bug.
+- *Scope: display AND future planning.* Reopened pre-7/16 wells now draw contoured bands, and — the real
+  reason to fix it — new exports are planned on the accurate surface. **No already-collected spectrum is
+  touched**: collection focus was set live at the instrument on the collection date; the surface only feeds
+  band drawing and export planning.
+
+**Verification.** On the real well: the new fit selects **degree 2, LOOCV 0.80 µm** (vs plane 1.54), and the
+surface bends up to 4.7 µm from the plane. Reopening the un-repaired session now recomputes **z0 = 0.43 µm**
+(≈ the collection's 0.5, vs the plane's 2.6) with band set-Z matching the 7/5 plan within 0.1 µm — i.e. the
+z0 shift that had scattered the band list is gone at its root. A genuinely-planar control set stays degree 1;
+a curved 6-point set stays degree 1 (too sparse). Full fast suite green (1680 passed) including the mypy
+surface contract and save/restore. A residual ~17% of measured cells still fall in an adjacent band versus
+the *exact* collection surface (the quadratic is a close but not identical match to the collection-time TPS),
+which is why the per-well reconstructed snapshot remains the authoritative as-collected record.
+
+---
+
 ## 2026-07-19 — Reconstructing a legacy well's focal bands from its own save history
 
 **Motivation.** Reopening a completed collection (`Save_Session_21`, well HDF7_2D_26; 2051 cells in six
@@ -40,8 +95,13 @@ was measured in focus at its band's set-Z; only the band *bookkeeping* drifted.
 - *Display-only provenance, deliberately NOT an acquisition round.* The reconstruction is stored as a new
   `collected_band_snapshot` state key (a `band_plan_snapshot`, restored from `manifest.display`) plus a
   per-cell `cell_collect_z`. A new read-only branch in `_refresh_band_list` renders it, and
-  `_band_review_active` treats its presence as review mode so the live (scattered) overlay is suppressed.
-  It is kept **off** the `AcquisitionSession` path on purpose (see decision below).
+  `_band_review_active` treats its presence as review mode. The on-image band **overlay** is repainted
+  from the snapshot's own `z0` (surface + transform are frame-invariant, so only the binning origin comes
+  from the snapshot), so the stripes line up with the reconstructed list instead of the scattered live
+  recompute — "Show bands on image" works in review, it does not silently do nothing. (A finished
+  *multi-round* well, whose geometry lives inside an `AcquisitionSession`, still hides its overlay: there
+  is no single-round field to paint.) The mechanism is kept **off** the `AcquisitionSession` path on
+  purpose (see decision below).
 - The repair writes a **new** `*_REPAIRED.zip`; the originals are untouched and every data file in the copy
   is byte-identical (only `manifest.json` gains the two provenance keys).
 
@@ -70,8 +130,10 @@ was measured in focus at its band's set-Z; only the band *bookkeeping* drifted.
 caught the committed-well blocker in the first approach, and drove the honesty disclosures now in place.
 After the fix, loading the repaired file through the real app confirms: `committed=False`; Explore and
 Results build without error; `um_per_px` preserved (0.7566 µm/px); the band list shows the six clean bands
-with the RECONSTRUCTED marker and fallback note; the live overlay is suppressed. Full fast suite green
-(1675 passed) with new unit tests for `collected_review_header` and the extended `_band_review_active`.
+with the RECONSTRUCTED marker and fallback note; and "Show bands on image" repaints the on-image stripes
+from the snapshot's z0 (verified visually — the stripes match the six reconstructed bands, isolated at
+4/9/15 and contiguous at 11–12–13). Full fast suite green with new unit tests for `collected_review_header`,
+the extended `_band_review_active`, the inert review-mode click handlers, and the snapshot overlay paint.
 
 ---
 
