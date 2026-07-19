@@ -13,6 +13,46 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Restoring the ORIGINAL thin-plate-spline focus surface (bands were still too straight)
+
+**Motivation.** After the plane→quadratic fix (below), the operator checked the software and reported the
+focal bands were *still* straighter than he remembered — they used to *undulate* along the focal-plane
+contour. He is right: a single quadratic is one smooth global bend, whereas the surface used before the
+2026-07-16 plane rewrite (and before that in the stage frame) was an **interpolating thin-plate-spline RBF**,
+which follows the *local* topography and so draws visibly wavy bands. He asked to restore the original method.
+
+**What was implemented.** `imaging/height_map.py` `HeightMap.fit_pixel_frame` now fits the **original
+thin-plate-spline** (`scipy.interpolate.RBFInterpolator`, `kernel="thin_plate_spline"`, `smoothing=1.0`, ALL
+landmarks — no outlier rejection, matching the pre-2026-07-16 band-path call) once there are
+`_TPS_MIN_POINTS`(=10) landmarks; a sparser re-visit (4–9 landmarks) still falls back to an offset+tilt plane,
+which an interpolating spline cannot be trusted to replace without wild swings. The quadratic model is
+removed. `HeightMap` now records `kind` ("tps"/"plane") instead of `degree`; the round snapshot records the
+surface kind honestly (a spline has no closed-form coefficients, so `coeffs` is `None` for a "tps").
+
+**Methodological decisions (these touch the quantitative focus data).**
+- *Spline over quadratic — deferring to the operator's domain knowledge, corroborated by the data.* The
+  quadratic cross-validated marginally better (LOOCV 0.80 vs the spline's 0.92 µm) and I had chosen it on that
+  basis. But the operator's eye — that the real focal surface is *wavier* than one quadratic bend — is borne
+  out: reopening the well with the spline reproduces the 2026-07-05 collection's per-band cell counts almost
+  EXACTLY (323/283/360/345/385/353 vs the 7/5 screenshot's 323/283/361/345/385/354 — 2 cells of 2051), because
+  the spline **is** the surface the cells were collected under, whereas the quadratic drifted ~345 cells (17%)
+  into adjacent bands. So the spline is not just what the operator prefers visually; it is the faithful
+  reconstruction of the collection geometry. The ~0.12 µm-higher LOOCV is the price of that fidelity and is
+  well within the band tolerance.
+- *Pixel frame kept.* The spline is fit in the BF-pixel frame (not the pre-2026-07-16 stage frame), so the
+  re-mount re-registration fix is retained; a thin-plate-spline is affine-covariant, so this does not change
+  its shape. The RBF extrapolates steeply outside the landmark hull, which makes the same-day hull-gate fix
+  (a cell outside the focus-surface hull is never banded/exported) more important, not less.
+
+**Verification.** On the real well the fit selects the spline (`kind="tps"`, LOOCV 0.92, all 40 landmarks
+kept — the original's MAD outlier rejection is disabled here, so none are dropped), z0 recomputes to 0.45 µm
+(≈ the collection's 0.5), and the bands render **wavy** (confirmed by rendering the overlay — the stripes
+undulate along the contour). Per-band counts match the 7/5 plan within 2 cells. Planar and sparse (<10-
+landmark) controls fall back to a plane. Full fast suite green (1682). No collected spectrum is touched —
+the surface only drives band drawing and future-export focus planning.
+
+---
+
 ## 2026-07-19 — Restoring a curvature-aware focus surface (undoing the 2026-07-16 plane flattening)
 
 **Motivation.** The operator noticed his focal bands, on reopening a completed well, now look "more

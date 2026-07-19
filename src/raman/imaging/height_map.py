@@ -1,131 +1,128 @@
 """height_map.py — a BF-PIXEL-FRAME focus (Z) surface for cross-session re-acquisition.
 
-A focus surface ``z(x, y)`` fit to a sparse set of ``(pixel, z)`` autofocus/landmark samples, living
-in the **bright-field pixel frame** rather than the WITec stage frame. This is the key difference from
-the stage-frame :class:`~raman.imaging.focus_surface.FocusSurface` it supersedes (P1-6): because the
-surface is parameterised in BF pixels — which are frozen with the cell masks — a later visit can re-map
-it through THIS visit's pixel→stage transform (Task 2.5b) instead of evaluating stale day-0 stage
-coordinates that a re-mount has invalidated.
+A focus surface ``z(x, y)`` fit to a sparse set of ``(pixel, z)`` landmark samples, living in the
+**bright-field pixel frame** rather than the WITec stage frame. This is the key difference from the
+stage-frame :class:`~raman.imaging.focus_surface.FocusSurface` (P1-6): because the surface is
+parameterised in BF pixels — frozen with the cell masks — a later visit can re-map it through THIS
+visit's pixel→stage transform (Task 2.5b) instead of evaluating stale day-0 stage coordinates that a
+re-mount has invalidated.
 
-**Model (self-tuning, 2026-07-19).** An offset+tilt PLANE ``z = a·x + b·y + c`` is the base model, but
-a real coverslip is not perfectly planar — over a well it carries a low-order **saddle/twist**
-curvature on top of the dominant tilt (measured at ±2.9 µm on this rig, 2026-07-04). A pure plane
-FLATTENS that curvature, which both misdraws the focal bands (straight where they should follow the
-contour) and, worse, mis-plans focus for a fresh export by up to a full band width near the field
-edges. So the fit UPGRADES to a degree-2 curvature surface — but only when (a) there are comfortably
-more landmarks than the 6 quadratic parameters and (b) leave-one-out cross-validation says the
-curvature genuinely GENERALISES (its LOOCV RMS is meaningfully lower than the plane's). A genuinely
-planar well, or a sparse re-visit with only 4–6 landmarks, therefore stays a plane; a curved well
-recovers its curvature. The model is chosen by the data, with no manual smoothing knob and without
-discarding any landmark (unlike an RBF/TPS under MAD outlier rejection).
-
-``needs_refocus`` refuses to trust the surface OUTSIDE the fit's convex hull (extrapolation), and
-``rms_residual_um`` is the selected model's leave-one-out CV metric a caller can threshold. Pure
-numpy/scipy — no instrument, no Qt.
+**Model (2026-07-19): the ORIGINAL thin-plate-spline RBF, in the pixel frame.** The coverslip is NOT
+optically planar — over a well it carries real focal-plane topography (a saddle/twist measured at
+±2.9 µm here, 2026-07-04) that the operator's eye tracks as *wavy* focal bands. An interpolating
+thin-plate-spline (the model used before the 2026-07-16 plane rewrite, and before that a stage-frame RBF)
+follows that topography; a plane — or even a single quadratic bend — flattens it, straightening the bands
+and mis-planning focus. So with enough landmarks the surface is the **same thin-plate-spline RBF the
+original used** (``scipy.interpolate.RBFInterpolator``, ``kernel='thin_plate_spline'``, ``smoothing=1.0``,
+ALL landmarks — no outlier rejection), only fit in the pixel frame so the re-mount re-mapping still works.
+A sparse re-visit (fewer than ``_TPS_MIN_POINTS`` landmarks) cannot support an interpolating spline without
+wild swings, so it falls back to an offset+tilt plane. ``needs_refocus`` refuses to trust the surface
+OUTSIDE the fit's convex hull — important here because an RBF extrapolates steeply — and
+``rms_residual_um`` is a leave-one-out CV metric a caller can threshold. Pure numpy/scipy — no instrument.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.interpolate import RBFInterpolator
 from scipy.spatial import Delaunay
 
-# Adopt the degree-2 curvature only with comfortably more landmarks than its 6 parameters (so a fold's
-# fit stays over-determined and the LOOCV is meaningful), and only when the curvature's cross-validated
-# error is at least this factor below the plane's — a margin that keeps marginal, noise-level "curvature"
-# from being adopted on a well that is really planar.
-_QUAD_MIN_POINTS = 10
-_QUAD_IMPROVE = 0.95
+# Interpolating spline only with comfortably more than a plane's 3 dof; a sparser set (a 4-6-landmark
+# re-visit) gets the robust plane instead. smoothing=1.0 matches the original band-path RBF.
+_TPS_MIN_POINTS = 10
+_TPS_SMOOTHING = 1.0
 
 
-def _design_matrix(px: np.ndarray, degree: int) -> np.ndarray:
-    """Polynomial design matrix in the pixel frame. degree 1 = offset+tilt plane ``[x, y, 1]``;
-    degree 2 = + curvature (saddle/twist) ``[x, y, x², xy, y², 1]``. The constant column is placed so
-    that a degree-1 ``coef`` is exactly the old plane ``[a, b, c]`` (z = a·x + b·y + c), keeping every
-    pre-existing HeightMap and stored snapshot valid."""
+def _plane_design(px: np.ndarray) -> np.ndarray:
     px = np.asarray(px, dtype=float).reshape(-1, 2)
-    x, y = px[:, 0], px[:, 1]
-    if degree <= 1:
-        return np.column_stack([x, y, np.ones(len(px))])
-    return np.column_stack([x, y, x * x, x * y, y * y, np.ones(len(px))])
+    return np.column_stack([px[:, 0], px[:, 1], np.ones(len(px))])   # [x, y, 1] -> coef [a, b, c]
 
 
-def _n_params(degree: int) -> int:
-    return 3 if degree <= 1 else 6
-
-
-def _loocv_rms(px: np.ndarray, z: np.ndarray, degree: int) -> float:
-    """Leave-one-out CV RMS of a degree-``degree`` polynomial surface — the honest reliability metric
-    AND the model-selection criterion. Each sample is predicted from the OTHERS, so inconsistent
-    autofocus (or curvature the model cannot represent) shows up as a large RMS; the in-sample residual
-    would under-report because the fit near-interpolates its own samples. Returns ``inf`` when there are
-    too few points to leave one out and still over-determine the fit at this degree."""
+def _plane_loocv_rms(px: np.ndarray, z: np.ndarray) -> float:
+    """Leave-one-out CV RMS of the offset+tilt plane."""
     n = len(z)
-    if n < _n_params(degree) + 1:
+    if n < 4:
         return float("inf")
     idx = np.arange(n)
     err = np.empty(n)
     for i in range(n):
         m = idx != i
-        A = _design_matrix(px[m], degree)
-        coef, *_ = np.linalg.lstsq(A, z[m], rcond=None)
-        err[i] = z[i] - float((_design_matrix(px[i:i + 1], degree) @ coef)[0])
+        coef, *_ = np.linalg.lstsq(_plane_design(px[m]), z[m], rcond=None)
+        err[i] = z[i] - float((_plane_design(px[i:i + 1]) @ coef)[0])
+    return float(np.sqrt(np.mean(err ** 2)))
+
+
+def _tps_loocv_rms(px: np.ndarray, z: np.ndarray, smoothing: float) -> float:
+    """Leave-one-out CV RMS of the thin-plate-spline — the honest reliability metric. Each point is
+    predicted from the OTHERS, so noisy/inconsistent landmark Z (which a near-interpolating spline would
+    otherwise absorb) shows up as a large RMS."""
+    n = len(z)
+    if n < 4:
+        return float("inf")
+    idx = np.arange(n)
+    err = np.empty(n)
+    for i in range(n):
+        m = idx != i
+        f = RBFInterpolator(px[m], z[m], kernel="thin_plate_spline", smoothing=smoothing)
+        err[i] = z[i] - float(f(px[i:i + 1])[0])
     return float(np.sqrt(np.mean(err ** 2)))
 
 
 @dataclass
 class HeightMap:
-    """A fitted BF-pixel-frame Z(x, y) focus surface plus its reliability metrics. ``degree`` records
-    which model the cross-validated fit selected: 1 = offset+tilt plane, 2 = + curvature."""
-    coef: np.ndarray            # (3,) plane [a,b,c]  OR  (6,) quadratic [a,b,d,e,f,c]
+    """A fitted BF-pixel-frame Z(x, y) focus surface plus its reliability metrics. ``kind`` records which
+    model the fit selected: ``"tps"`` = thin-plate-spline RBF (curved, follows topography),
+    ``"plane"`` = offset+tilt plane (the sparse-landmark fallback)."""
     _hull: "Delaunay | None"
-    rms_residual_um: float      # leave-one-out CV RMS of the SELECTED model
+    rms_residual_um: float          # leave-one-out CV RMS of the SELECTED model
     n_used: int
-    degree: int = 1             # 1 = offset+tilt plane, 2 = + curvature (saddle/twist)
+    kind: str = "plane"             # "tps" | "plane"
+    coef: "np.ndarray | None" = None    # (3,) plane [a, b, c]; None for a TPS
+    _rbf: "RBFInterpolator | None" = None   # the thin-plate-spline; None for a plane
 
     @classmethod
     def fit_pixel_frame(cls, px, z) -> "HeightMap":
-        """Fit the self-tuning focus surface (see the module docstring): an offset+tilt plane, upgraded
-        to a degree-2 curvature surface only when there are ≥``_QUAD_MIN_POINTS`` landmarks AND the
-        curvature cross-validates meaningfully better than the plane. Needs ≥4 points (3 for the plane
-        + 1 to over-determine it, and ≥3 non-collinear for a convex hull)."""
+        """Fit the focus surface: a thin-plate-spline RBF (the original method) once there are
+        ≥``_TPS_MIN_POINTS`` landmarks, else an offset+tilt plane for a sparse re-visit. Needs ≥4 finite
+        points (3 for the plane + 1 to over-determine it, and ≥3 non-collinear for a convex hull)."""
         px = np.asarray(px, dtype=float).reshape(-1, 2)
         z = np.asarray(z, dtype=float).reshape(-1)
-        # Drop any non-finite (pixel, z) sample first: a single NaN/inf landmark Z would otherwise make
-        # lstsq return an all-NaN coef, and predict_pixel would then hand a NaN focus Z to every in-hull
-        # cell (the hull is built from finite pixels, so needs_refocus would not flag it).
+        # Drop any non-finite (pixel, z) sample: a single NaN/inf landmark Z would otherwise poison the
+        # whole fit and hand a NaN focus Z to every in-hull cell (the hull is built from finite pixels).
         finite = np.isfinite(px).all(axis=1) & np.isfinite(z)
         px, z = px[finite], z[finite]
         if len(px) < 4:
             raise ValueError(f"need >= 4 finite pixel samples to fit a focus surface, got {len(px)}")
-        loocv1 = _loocv_rms(px, z, 1)
-        degree, rms = 1, loocv1
-        if len(px) >= _QUAD_MIN_POINTS:
-            loocv2 = _loocv_rms(px, z, 2)
-            # LOOCV already penalises overfitting; the extra margin keeps noise-level gains from
-            # promoting a planar well to a spurious curvature.
-            if np.isfinite(loocv2) and loocv2 <= loocv1 * _QUAD_IMPROVE:
-                degree, rms = 2, loocv2
-        A = _design_matrix(px, degree)
-        coef, *_ = np.linalg.lstsq(A, z, rcond=None)
         try:
             hull = Delaunay(px)
         except Exception:
             hull = None
-        return cls(coef=np.asarray(coef, dtype=float), _hull=hull,
-                   rms_residual_um=float(rms), n_used=int(len(px)), degree=int(degree))
+        if len(px) >= _TPS_MIN_POINTS:
+            try:
+                rbf = RBFInterpolator(px, z, kernel="thin_plate_spline", smoothing=_TPS_SMOOTHING)
+                return cls(_hull=hull, rms_residual_um=_tps_loocv_rms(px, z, _TPS_SMOOTHING),
+                           n_used=int(len(px)), kind="tps", coef=None, _rbf=rbf)
+            except Exception:
+                pass                     # singular/degenerate spline -> fall back to the plane
+        coef, *_ = np.linalg.lstsq(_plane_design(px), z, rcond=None)
+        return cls(_hull=hull, rms_residual_um=_plane_loocv_rms(px, z),
+                   n_used=int(len(px)), kind="plane", coef=np.asarray(coef, dtype=float), _rbf=None)
 
     def predict_pixel(self, xy):
         """Predicted focus Z (µm) at pixel ``xy`` — a scalar for one point, a ``(N,)`` array for many.
-        Evaluates whichever model (plane or curvature) the fit selected."""
+        Evaluates whichever model (spline or plane) the fit selected."""
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
-        z = _design_matrix(xy, self.degree) @ self.coef
+        if self._rbf is not None:
+            z = np.asarray(self._rbf(xy), dtype=float).reshape(-1)
+        else:
+            z = _plane_design(xy) @ self.coef
         return float(z[0]) if z.size == 1 else z
 
     def needs_refocus(self, xy):
-        """``True`` where ``xy`` is OUTSIDE the fit's convex hull — there the surface is extrapolating,
-        so acquire a fresh autofocus instead of trusting it. Scalar ``bool`` for one point, a boolean
-        mask for many. No hull (degenerate/collinear fit) → conservatively ``True``."""
+        """``True`` where ``xy`` is OUTSIDE the fit's convex hull — there the surface is extrapolating
+        (an RBF steeply so), so acquire a fresh autofocus instead of trusting it. Scalar ``bool`` for one
+        point, a boolean mask for many. No hull (degenerate/collinear fit) → conservatively ``True``."""
         xy = np.asarray(xy, dtype=float).reshape(-1, 2)
         if self._hull is None:
             out = np.ones(xy.shape[0], dtype=bool)
