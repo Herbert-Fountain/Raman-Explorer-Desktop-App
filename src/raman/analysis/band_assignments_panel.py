@@ -1,0 +1,483 @@
+"""band_assignments_panel.py — the Results "Band Assignments" viewer tab (ML-spec §6.5 Route A,
+display only).
+
+A thin Qt shell over the Qt-free ``chem_priors.band_assignments`` module. It plots the loaded
+session's mean ± std Raman spectrum (preprocessed L2, or the truly-raw co-primary arm) and overlays
+cited literature band assignments as shaded ``[lo, hi]`` regions (opacity ∝ source confidence,
+colour = biomolecule class, Okabe-Ito colour-blind-safe) with a linked, sortable, filterable table
+below. It predicts nothing and decomposes nothing — everything ML-facing is deferred to §6.5.
+
+Design notes:
+  * The *structure* (spectrum + region/line/label items) is rebuilt only when the arm, a filter, or a
+    row's visibility changes; row↔plot *selection emphasis* moves a single highlight item, so hovering
+    a band (which selects its table row) never triggers a full redraw (no UI stutter).
+  * Overlap is honoured: a region may carry several biomolecules and several rows may cover one span —
+    never collapsed. Out-of-window assignments are listed greyed-out, never dropped (decision 5).
+  * ``main()`` keeps a thin delegator; the AnalysisPanel injection mirrors the other tabs. Class-wrap
+    (_BandAssignmentsPanel) + ``build_band_assignments_widget`` factory returning ``.root``.
+"""
+
+from qtpy.QtCore import Qt
+import numpy as np
+import pyqtgraph as pg
+
+from raman.core.app_logging import get_logger as _get_logger
+from raman.analysis.chem_priors import band_assignments as _ba
+
+_logger = _get_logger("band_assignments")
+
+_INTRO = ("<b>Band Assignments — what chemistry the Raman bands report.</b><br>"
+          "The session mean spectrum (± std across non-excluded cells) with cited literature "
+          "vibrational-mode / biomolecule assignments overlaid. Assignments are <i>soft and "
+          "non-specific</i>: a band can report several biomolecules (overlap is shown, never collapsed), "
+          "and the shaded width is the cross-study assignment <i>range</i> of the peak centre, not the "
+          "intrinsic line width. Band positions transfer to 532&nbsp;nm; relative intensities do not.")
+
+_COLS = ["Show", "Center (cm⁻¹)", "Range (cm⁻¹)", "Vibrational mode", "Biomolecule(s)",
+         "Source", "Confidence"]
+# Column indices (single source of truth so sort/formatting stay aligned with _COLS).
+_C_SHOW, _C_CENTER, _C_RANGE, _C_MODE, _C_BIO, _C_SOURCE, _C_CONF = range(len(_COLS))
+
+_LABEL_LANES = 4          # vertical lanes for staggered band labels (clutter management)
+_ALPHA_FULL = 150         # full region alpha (a fraction of this scales by source confidence)
+
+
+def _class_pen(rgb, width=1, style=Qt.SolidLine):
+    return pg.mkPen(color=(rgb[0], rgb[1], rgb[2]), width=width, style=style)
+
+
+class _BandAssignmentsPanel:
+    def __init__(self, ctx=None, *, _targeting_bridge=None, cfg=None, _label_css=None):
+        self.ctx = ctx
+        self._targeting_bridge = _targeting_bridge
+        self.cfg = cfg
+        self._label_css = _label_css or {}
+        self.root = None
+        # Loaded once; the asset is a fixed literature prior (not fit on data).
+        self._assignments = []
+        self._asset = None
+        self._load_error = None
+        # Live geometry for row↔plot linking: parallel to the *table row order*.
+        self._band_spans = []          # list of dicts {center, lo, hi, row_index, in_window}
+        self._selected_center = None
+        self._suppress_select = False  # guard against hover<->table selection recursion
+        self._build()
+
+    # ---- construction --------------------------------------------------------------------------
+
+    def _build(self):
+        from qtpy.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
+                                    QCheckBox, QTableWidget, QHeaderView, QGroupBox)
+        try:
+            self._asset = _ba.load_band_assignment_asset()
+            self._assignments = self._asset.assignments
+        except Exception as e:                                   # never let a bad asset crash the tab
+            self._load_error = str(e)
+            _logger.warning("could not load band-assignment asset", exc_info=True)
+
+        w = QWidget()
+        lay = QVBoxLayout(w)
+
+        intro = QLabel(_INTRO)
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color:#222; padding:2px 2px 6px 2px;")
+        lay.addWidget(intro)
+
+        # ---- controls: spectrum arm + label toggle -----------------------------------------
+        controls = QWidget()
+        crow = QHBoxLayout(controls)
+        crow.setContentsMargins(0, 0, 0, 0)
+        self._arm_combo = QComboBox()
+        self._arm_combo.addItem("Preprocessed (L2)", "preprocessed")
+        self._arm_combo.addItem("Raw (co-primary)", "raw")
+        self._arm_combo.wheelEvent = lambda e: e.ignore()
+        self._labels_chk = QCheckBox("Band labels")
+        self._labels_chk.setChecked(True)
+        crow.addWidget(QLabel("Spectrum:"))
+        crow.addWidget(self._arm_combo)
+        crow.addWidget(self._labels_chk)
+        crow.addStretch(1)
+        lay.addWidget(controls)
+
+        # ---- filters: biomolecule class + confidence tier ----------------------------------
+        filt = QGroupBox("Filters")
+        frow = QHBoxLayout(filt)
+        frow.setContentsMargins(8, 2, 8, 4)
+        frow.addWidget(QLabel("Class:"))
+        self._class_checks = {}
+        for cls in _ba.CLASS_ORDER:
+            cb = QCheckBox(cls)
+            cb.setChecked(True)
+            r, g, b = _ba.CLASS_COLORS[cls]
+            # colour-coded swatch so the class↔colour mapping is legible without reading the plot
+            cb.setStyleSheet(f"QCheckBox {{ color:#222; }} "
+                             f"QCheckBox::indicator {{ border:2px solid rgb({r},{g},{b}); }}")
+            cb.stateChanged.connect(self._on_filter_changed)
+            self._class_checks[cls] = cb
+            frow.addWidget(cb)
+        frow.addSpacing(12)
+        frow.addWidget(QLabel("Confidence:"))
+        self._conf_checks = {}
+        for tier in _ba.CONFIDENCE_TIERS:
+            cb = QCheckBox(tier)
+            cb.setChecked(True)
+            cb.stateChanged.connect(self._on_filter_changed)
+            self._conf_checks[tier] = cb
+            frow.addWidget(cb)
+        frow.addStretch(1)
+        lay.addWidget(filt)
+
+        # ---- the spectrum plot -------------------------------------------------------------
+        self._plot = pg.PlotWidget()
+        self._plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **self._label_css)
+        self._plot.setLabel("left", "Mean ± std intensity", **self._label_css)
+        self._plot.setMinimumHeight(280)
+        # Persistent selection-highlight region (repositioned on select; cheap, no redraw).
+        self._highlight = pg.LinearRegionItem(values=(0, 0), movable=False,
+                                              brush=(255, 214, 0, 60), pen=_class_pen((120, 90, 0), 1))
+        self._highlight.setZValue(20)
+        self._highlight.setVisible(False)
+        self._plot.addItem(self._highlight)
+        self._plot.scene().sigMouseMoved.connect(self._on_mouse_moved)
+        lay.addWidget(self._plot, 1)
+
+        self._status = QLabel("")
+        self._status.setWordWrap(True)
+        self._status.setStyleSheet("color:#333; padding:2px;")
+        lay.addWidget(self._status)
+
+        # ---- the linked table --------------------------------------------------------------
+        self._table = QTableWidget(0, len(_COLS))
+        self._table.setHorizontalHeaderLabels(_COLS)
+        self._table.verticalHeader().setVisible(False)
+        self._table.setSelectionBehavior(QTableWidget.SelectRows)
+        self._table.setSelectionMode(QTableWidget.SingleSelection)
+        self._table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._table.setSortingEnabled(True)
+        try:
+            hh = self._table.horizontalHeader()
+            hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+            hh.setSectionResizeMode(_C_MODE, QHeaderView.Stretch)
+            hh.setSectionResizeMode(_C_BIO, QHeaderView.Stretch)
+        except Exception:
+            _logger.debug("table header resize mode unavailable", exc_info=True)
+        self._table.setMinimumHeight(180)
+        self._table.itemSelectionChanged.connect(self._on_selection_changed)
+        self._table.cellClicked.connect(self._on_cell_clicked)
+        lay.addWidget(self._table, 1)
+
+        # ---- provenance footer -------------------------------------------------------------
+        self._sources_lbl = QLabel(self._sources_html())
+        self._sources_lbl.setWordWrap(True)
+        self._sources_lbl.setOpenExternalLinks(False)
+        self._sources_lbl.setStyleSheet("color:#555; font-size:11px; padding:2px;")
+        lay.addWidget(self._sources_lbl)
+
+        self._arm_combo.currentIndexChanged.connect(self._on_structure_changed)
+        self._labels_chk.stateChanged.connect(self._on_structure_changed)
+
+        self.root = w
+        self._populate_table()
+        self._render_structure()
+
+    # ---- data ----------------------------------------------------------------------------------
+
+    def _spectrum(self):
+        """(wn, mean, std, arm_label) for the selected arm, snapshotted on the main thread, or
+        (None, None, None, reason) when no spectra are loaded / the raw arm is unavailable. The
+        compute is a trivial column mean, so it runs synchronously."""
+        arm = self._arm_combo.currentData()
+        ctx = self.ctx
+        try:
+            spec, ids = ctx.get_data() if ctx is not None else (None, None)
+        except Exception:
+            spec, ids = None, None
+        wn = None if ctx is None else getattr(ctx, "wavenumbers", None)
+        if spec is None or wn is None:
+            return None, None, None, "No Raman spectra loaded — load band results in Targeting Setup, then reopen Results."
+        wn = np.asarray(wn, dtype=float)
+        if arm == "raw":
+            st = getattr(self._targeting_bridge, "state", None) or {}
+            br = st.get("band_results")
+            bg = st.get("background_spectrum")
+            if br is None:
+                return None, None, None, "Raw co-primary needs loaded band results (none in this session)."
+            try:
+                from raman.analysis import coprimary as _cop
+                rc = _cop.raw_coprimary_matrix(br, np.asarray(ids), wn, bg)
+            except Exception:
+                rc = None
+            if rc is None or rc.X is None or rc.wn is None or not rc.wn.size:
+                return None, None, None, "Raw co-primary arm unavailable (id mismatch or empty window); showing nothing for Raw."
+            X = np.asarray(rc.X, dtype=float)
+            return rc.wn, X.mean(0), X.std(0), "Raw (co-primary, background-subtracted)"
+        X = np.asarray(spec, dtype=float)
+        if X.ndim != 2 or X.shape[0] == 0:
+            return None, None, None, "Loaded spectra are empty."
+        return wn, X.mean(0), X.std(0), "Preprocessed (baseline-removed, L2-normalized)"
+
+    def _filtered_in(self, row):
+        """A row passes the filters if ANY of its biomolecule classes is checked (overlap-aware) AND
+        its confidence tier is checked."""
+        cls_ok = any(self._class_checks.get(c) is not None and self._class_checks[c].isChecked()
+                     for c in row.classes)
+        conf_cb = self._conf_checks.get(row.source_confidence)
+        conf_ok = conf_cb is not None and conf_cb.isChecked()
+        return cls_ok and conf_ok
+
+    # ---- table ---------------------------------------------------------------------------------
+
+    def _populate_table(self):
+        from qtpy.QtWidgets import QTableWidgetItem, QCheckBox
+        self._table.setSortingEnabled(False)      # populate with sorting off, then re-enable
+        rows = self._assignments
+        self._table.setRowCount(len(rows))
+        self._row_show_checks = []
+        for i, r in enumerate(rows):
+            # visibility checkbox (col 0)
+            cb = QCheckBox()
+            cb.setChecked(True)
+            cb.stateChanged.connect(self._on_structure_changed)
+            self._row_show_checks.append(cb)
+            self._table.setCellWidget(i, _C_SHOW, cb)
+            rng = _ba.range_to_region(r)
+            cells = {
+                _C_CENTER: f"{r.center_cm1:g}",
+                _C_RANGE: f"{rng[0]:g}–{rng[1]:g}",
+                _C_MODE: r.mode,
+                _C_BIO: r.biomolecule,
+                _C_SOURCE: r.source,
+                _C_CONF: f"{r.source_confidence} (n={r.n_sources})",
+            }
+            for col, txt in cells.items():
+                it = QTableWidgetItem(txt)
+                if col == _C_CENTER:
+                    # sort numerically, not lexically
+                    it.setData(Qt.ItemDataRole.EditRole, float(r.center_cm1))
+                # stash the assignment index so selection maps back to the band regardless of sort
+                it.setData(Qt.ItemDataRole.UserRole, i)
+                # colour the center-cell text by biomolecule class (legend-free class cue)
+                if col == _C_CENTER:
+                    cr, cg, cb2 = r.color
+                    it.setForeground(pg.mkColor(cr, cg, cb2))
+                self._table.setItem(i, col, it)
+        self._table.setSortingEnabled(True)
+
+    def _grey_out_of_window(self, out_of_window_indices):
+        """Grey the rows whose centre is outside the measured window and tag them so nothing is
+        silently dropped (decision 5)."""
+        from qtpy.QtGui import QColor
+        grey = QColor(150, 150, 150)
+        out = set(out_of_window_indices)
+        for vis_row in range(self._table.rowCount()):
+            it = self._table.item(vis_row, _C_CENTER)
+            if it is None:
+                continue
+            idx = it.data(Qt.ItemDataRole.UserRole)
+            greyed = idx in out
+            for col in range(1, len(_COLS)):
+                cell = self._table.item(vis_row, col)
+                if cell is None:
+                    continue
+                if greyed:
+                    cell.setForeground(grey)
+            mode_cell = self._table.item(vis_row, _C_MODE)
+            if greyed and mode_cell is not None and "outside measured range" not in mode_cell.text():
+                mode_cell.setText(self._assignments[idx].mode + "  · outside measured range")
+
+    # ---- rendering -----------------------------------------------------------------------------
+
+    def _on_structure_changed(self, *_a):
+        self._render_structure()
+
+    def _on_filter_changed(self, *_a):
+        self._render_structure()
+
+    def _render_structure(self):
+        """Rebuild the plot: spectrum + shaded regions/lines/labels for the visible, in-window,
+        filtered rows. Also refreshes the table's filtered/greyed state. Called on arm/filter/
+        visibility change (NOT on hover/selection)."""
+        self._plot.clear()
+        self._plot.addItem(self._highlight)
+        self._highlight.setVisible(False)
+        self._band_spans = []
+
+        wn, mean, std, arm_label = self._spectrum()
+        assignments = self._assignments
+
+        # window partition (independent of filters — honesty about coverage)
+        inside, outside = _ba.assignments_in_window(assignments, wn)
+        inside_ids = {id(r) for r in inside}
+        out_idx = [i for i, r in enumerate(assignments) if id(r) not in inside_ids]
+
+        # table: hide filtered-out rows, grey out-of-window rows
+        show_labels = self._labels_chk.isChecked()
+        for i, r in enumerate(assignments):
+            vis_row = self._table_row_for_index(i)
+            if vis_row is not None:
+                self._table.setRowHidden(vis_row, not self._filtered_in(r))
+        self._grey_out_of_window(out_idx)
+
+        if wn is None or mean is None:
+            self._status.setText(arm_label or "")
+            n_shown = sum(1 for r in assignments if self._filtered_in(r))
+            self._status.setText((arm_label or "") +
+                                 f"  ·  {n_shown}/{len(assignments)} assignments shown in the table "
+                                 f"(all marked outside the measured range until a spectrum is loaded).")
+            return
+
+        # draw spectrum: mean line + ±std fill
+        up = self._plot.plot(wn, mean + std, pen=None)
+        dn = self._plot.plot(wn, mean - std, pen=None)
+        self._plot.addItem(pg.FillBetweenItem(up, dn, brush=(120, 120, 120, 60)))
+        self._plot.plot(wn, mean, pen=pg.mkPen((30, 30, 30), width=2))
+
+        y_top = float(np.nanmax(mean + std)) if mean.size else 1.0
+        y_bot = float(np.nanmin(mean - std)) if mean.size else 0.0
+        y_span = (y_top - y_bot) or 1.0
+
+        n_drawn = 0
+        lane = 0
+        for r in inside:
+            i = assignments.index(r)
+            if not self._filtered_in(r) or not self._row_visible(i):
+                continue
+            lo, hi = _ba.range_to_region(r)
+            rgb = r.color
+            alpha = int(round(_ALPHA_FULL * _ba.confidence_to_opacity(r.source_confidence) / 0.30))
+            alpha = max(25, min(_ALPHA_FULL, alpha))
+            region = pg.LinearRegionItem(values=(lo, hi), movable=False,
+                                         brush=(rgb[0], rgb[1], rgb[2], alpha),
+                                         pen=_class_pen(rgb, 1))
+            region.setZValue(-10)
+            self._plot.addItem(region)
+            cline = pg.InfiniteLine(pos=r.center_cm1, angle=90,
+                                    pen=_class_pen(rgb, 1, Qt.DashLine))
+            cline.setZValue(-5)
+            self._plot.addItem(cline)
+            if show_labels:
+                y = y_top - (lane % _LABEL_LANES) * (y_span * 0.11) - y_span * 0.02
+                lane += 1
+                short = r.biomolecule.split(" (")[0].split(";")[0]
+                lbl = pg.TextItem(text=short, color=(rgb[0], rgb[1], rgb[2]), anchor=(0.5, 1.0))
+                lbl.setPos(r.center_cm1, y)
+                try:
+                    f = lbl.textItem.font(); f.setPointSize(8); lbl.textItem.setFont(f)
+                except Exception:
+                    _logger.debug("band label font tweak unavailable", exc_info=True)
+                self._plot.addItem(lbl)
+            self._band_spans.append({"center": float(r.center_cm1), "lo": float(lo), "hi": float(hi),
+                                     "index": i})
+            n_drawn += 1
+
+        n_out = len(out_idx)
+        self._status.setText(
+            f"{arm_label}  ·  {n_drawn} band(s) overlaid in the {wn.min():.0f}–{wn.max():.0f} cm⁻¹ "
+            f"measured window · {n_out} assignment(s) outside it (greyed in the table, not dropped).")
+        if self._selected_center is not None:
+            self._emphasize(self._selected_center)
+
+    # ---- row↔plot linking ----------------------------------------------------------------------
+
+    def _table_row_for_index(self, index):
+        """Visible table row currently showing assignment ``index`` (sorting-independent)."""
+        for vis_row in range(self._table.rowCount()):
+            it = self._table.item(vis_row, _C_CENTER)
+            if it is not None and it.data(Qt.ItemDataRole.UserRole) == index:
+                return vis_row
+        return None
+
+    def _row_visible(self, index):
+        cb = self._row_show_checks[index] if index < len(self._row_show_checks) else None
+        return cb is None or cb.isChecked()
+
+    def _selected_index(self):
+        items = self._table.selectedItems()
+        if not items:
+            return None
+        it = self._table.item(items[0].row(), _C_CENTER)
+        return None if it is None else it.data(Qt.ItemDataRole.UserRole)
+
+    def _on_selection_changed(self):
+        if self._suppress_select:
+            return
+        idx = self._selected_index()
+        if idx is None:
+            return
+        self._selected_center = float(self._assignments[idx].center_cm1)
+        self._emphasize(self._selected_center)
+
+    def _on_cell_clicked(self, _row, _col):
+        # explicit table click also RE-CENTERS the plot on the band (hover only selects/emphasizes)
+        idx = self._selected_index()
+        if idx is None:
+            return
+        r = self._assignments[idx]
+        lo, hi = _ba.range_to_region(r)
+        pad = max(60.0, (hi - lo) * 3.0)
+        self._plot.setXRange(lo - pad, hi + pad, padding=0)
+        self._selected_center = float(r.center_cm1)
+        self._emphasize(self._selected_center)
+
+    def _emphasize(self, center):
+        """Move the single highlight region onto the band with this centre (cheap; no redraw)."""
+        span = next((s for s in self._band_spans if abs(s["center"] - center) < 1e-6), None)
+        if span is None:
+            self._highlight.setVisible(False)
+            return
+        self._highlight.setRegion((span["lo"], span["hi"]))
+        self._highlight.setVisible(True)
+
+    def _on_mouse_moved(self, pos):
+        """Hovering a band selects its table row (decision 4). Cheap: only changes selection when the
+        cursor enters a different band's span."""
+        if not self._band_spans:
+            return
+        try:
+            vb = self._plot.getPlotItem().vb
+            if not self._plot.sceneBoundingRect().contains(pos):
+                return
+            x = float(vb.mapSceneToView(pos).x())
+        except Exception:
+            return
+        hit = next((s for s in self._band_spans if s["lo"] <= x <= s["hi"]), None)
+        if hit is None:
+            return
+        if self._selected_center is not None and abs(hit["center"] - self._selected_center) < 1e-6:
+            return
+        vis_row = self._table_row_for_index(hit["index"])
+        if vis_row is None:
+            return
+        self._suppress_select = True
+        try:
+            self._table.selectRow(vis_row)
+        finally:
+            self._suppress_select = False
+        self._selected_center = hit["center"]
+        self._emphasize(hit["center"])
+
+    # ---- provenance footer ---------------------------------------------------------------------
+
+    def _sources_html(self):
+        if self._load_error:
+            return f"<span style='color:#a00;'>Band-assignment asset failed to load: {self._load_error}</span>"
+        if not self._asset:
+            return ""
+        parts = []
+        for name, meta in (self._asset.sources or {}).items():
+            doi = (meta or {}).get("doi", "")
+            parts.append(f"{name} (doi:{doi})" if doi else name)
+        n = len(self._assignments)
+        fp = (self._asset.fingerprint or "")[:8]
+        return ("Sources: " + " · ".join(parts) +
+                f".<br>{n} cited assignments (schema v{self._asset.schema_version}, "
+                f"fingerprint {fp}). Positions transfer to 532 nm; intensities do not. "
+                "Assignments are soft/non-specific — overlaps are shown, not resolved.")
+
+
+def build_band_assignments_widget(ctx=None, *, _targeting_bridge=None, cfg=None, _label_css=None):
+    """Thin factory for the Band Assignments tab — mirrors the sibling ``build_*_widget`` builders,
+    returning the panel's root ``QWidget`` so ``main()``'s delegator + the AnalysisPanel injection are
+    unchanged."""
+    return _BandAssignmentsPanel(ctx, _targeting_bridge=_targeting_bridge, cfg=cfg,
+                                 _label_css=_label_css).root

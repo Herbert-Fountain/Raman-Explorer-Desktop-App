@@ -1,0 +1,149 @@
+"""Headless (offscreen) wiring test for the Band Assignments Results tab.
+
+Builds the real ``_BandAssignmentsPanel`` and checks: the table lists every cited assignment; the
+in-window bands are overlaid on the plot while out-of-window ones are greyed + tagged (never dropped);
+the class/confidence filters hide rows; the per-row visibility checkbox drops just its overlay; the
+row→plot highlight fires; the Raw co-primary arm switches without crashing; and a no-data ctx degrades
+gracefully. conftest sets QT_QPA_PLATFORM=offscreen.
+"""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import pyqtgraph as pg
+
+from qtpy.QtWidgets import QApplication, QTableWidget, QCheckBox
+
+from raman.analysis.band_assignments_panel import (build_band_assignments_widget,
+                                                   _BandAssignmentsPanel, _C_CENTER, _C_MODE)
+from raman.analysis.chem_priors import band_assignments as _ba
+
+
+@pytest.fixture(scope="module")
+def _app():
+    return QApplication.instance() or QApplication([])
+
+
+class _Ctx:
+    def __init__(self, spectra, wn, ids):
+        self._spectra = spectra
+        self.wavenumbers = wn
+        self._ids = ids
+
+    def get_data(self):
+        return (self._spectra, self._ids)
+
+
+def _fixture(wn_lo=600.0, wn_hi=1750.0, n_wn=400, n_cells=5):
+    ids = [10, 20, 30, 40, 50][:n_cells]
+    wn = np.linspace(wn_lo, wn_hi, n_wn)
+    rng = np.random.default_rng(0)
+    spec = rng.normal(size=(n_cells, n_wn))
+    ctx = _Ctx(spec, wn, ids)
+    # band_results for the RAW co-primary arm (wider native axis, cropped to the preproc window)
+    br = SimpleNamespace(cell_ids=list(ids),
+                         spectra=rng.normal(size=(n_cells, 512)),
+                         wavenumbers=np.linspace(400.0, 3200.0, 512))
+    bridge = SimpleNamespace(state={"band_results": br, "background_spectrum": None})
+    return ctx, bridge
+
+
+def _panel(ctx, bridge):
+    return _BandAssignmentsPanel(ctx, _targeting_bridge=bridge, cfg={}, _label_css={})
+
+
+def _regions(p):
+    items = p._plot.getPlotItem().items
+    # exclude the single persistent highlight region
+    return [it for it in items if isinstance(it, pg.LinearRegionItem) and it is not p._highlight]
+
+
+def test_builds_table_with_every_assignment(_app):
+    ctx, bridge = _fixture()
+    w = build_band_assignments_widget(ctx, _targeting_bridge=bridge, cfg={}, _label_css={})
+    table = w.findChild(QTableWidget)
+    assert table is not None
+    assert table.rowCount() == len(_ba.load_band_assignments())
+    assert table.columnCount() == 7
+
+
+def test_in_window_bands_overlaid_out_of_window_greyed(_app):
+    ctx, bridge = _fixture(wn_lo=600.0, wn_hi=1750.0)
+    p = _panel(ctx, bridge)
+    assignments = p._assignments
+    inside, outside = _ba.assignments_in_window(assignments, np.linspace(600.0, 1750.0, 400))
+    # one region per in-window, visible, filtered row (all filters on by default)
+    assert len(_regions(p)) == len(inside)
+    assert outside, "fixture window should leave some bands outside (e.g. 2850, 480)"
+    # every out-of-window row is greyed AND tagged in the table
+    out_centers = {r.center_cm1 for r in outside}
+    tagged = 0
+    for vis in range(p._table.rowCount()):
+        it = p._table.item(vis, _C_CENTER)
+        idx = it.data(pg.QtCore.Qt.ItemDataRole.UserRole)
+        if assignments[idx].center_cm1 in out_centers:
+            assert "outside measured range" in p._table.item(vis, _C_MODE).text()
+            tagged += 1
+    assert tagged == len(outside)
+
+
+def test_class_filter_hides_rows_and_overlays(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    before = len(_regions(p))
+    p._class_checks[_ba.CLASS_LIPID].setChecked(False)   # triggers re-render
+    after = len(_regions(p))
+    assert after < before
+    # a lipid-only row (e.g. 2850 is out-of-window; use in-window 1300 CH2 twist) is hidden
+    idx_1300 = next(i for i, r in enumerate(p._assignments)
+                    if r.center_cm1 == 1300 and r.classes == [_ba.CLASS_LIPID])
+    vis = p._table_row_for_index(idx_1300)
+    assert p._table.isRowHidden(vis)
+
+
+def test_confidence_filter_hides_extended(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    p._conf_checks["extended"].setChecked(False)
+    # a known extended, in-window row (1032 Phe C-H bend) is hidden; a core one (1004) stays
+    idx_ext = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1032)
+    idx_core = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1004)
+    assert p._table.isRowHidden(p._table_row_for_index(idx_ext))
+    assert not p._table.isRowHidden(p._table_row_for_index(idx_core))
+
+
+def test_per_row_visibility_drops_only_its_overlay(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    before = len(_regions(p))
+    # uncheck the visibility box of an in-window row (1004)
+    idx = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1004)
+    p._row_show_checks[idx].setChecked(False)
+    assert len(_regions(p)) == before - 1
+    # the row is still present (not hidden) in the table
+    assert not p._table.isRowHidden(p._table_row_for_index(idx))
+
+
+def test_row_selection_emphasizes_band(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    idx = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1004)
+    p._table.selectRow(p._table_row_for_index(idx))
+    assert p._highlight.isVisible()
+    lo, hi = p._highlight.getRegion()
+    assert lo <= 1004 <= hi
+
+
+def test_raw_arm_switches_without_crash(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    p._arm_combo.setCurrentIndex(1)   # Raw (co-primary)
+    assert "Raw" in p._status.text()
+    assert _regions(p)                # still overlays bands on the raw window
+
+
+def test_no_data_ctx_degrades_gracefully(_app):
+    p = _BandAssignmentsPanel(None, _targeting_bridge=None, cfg={}, _label_css={})
+    assert p._table.rowCount() == len(_ba.load_band_assignments())
+    assert not _regions(p)            # nothing to overlay without a spectrum
+    assert "outside the measured range" in p._status.text()
