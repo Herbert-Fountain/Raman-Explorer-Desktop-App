@@ -57,8 +57,11 @@ _CLASS_KEYWORDS = (
     (CLASS_LIPID, ("lipid", "fatty", "acyl", "choline", "ester", "phospholipid", "cholesterol",
                    "triglyceride", "=c-h")),
     (CLASS_CARB, ("carbohydrate", "glycogen", "glucose", "saccharide", "glycosidic")),
+    # NB: no bare "backbone" — it collides with the nucleic-acid phosphodiester "DNA/RNA backbone"
+    # (bands 785/1094), which would spuriously tag those pure nucleic-acid rows as protein. The two
+    # genuine protein-backbone rows (936, 940) already carry the literal "protein" token.
     (CLASS_PROTEIN, ("protein", "amide", "phenylalanine", "tyrosine", "tryptophan", "proline",
-                     "cystine", "cysteine", "backbone", "c-n")),
+                     "cystine", "cysteine", "c-n")),
 )
 
 # Confidence-tier -> membership weight kappa in (0, 1] (§6.5.4/§6.5.5): an uncertain assignment

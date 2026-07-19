@@ -59,8 +59,9 @@ class _BandAssignmentsPanel:
         self._assignments = []
         self._asset = None
         self._load_error = None
-        # Live geometry for row↔plot linking: parallel to the *table row order*.
-        self._band_spans = []          # list of dicts {center, lo, hi, row_index, in_window}
+        # Live geometry for row↔plot linking — one dict {center, lo, hi, index} per currently-drawn
+        # (visible + in-window) band; `index` is the row's index into self._assignments.
+        self._band_spans = []
         self._selected_center = None
         self._suppress_select = False  # guard against hover<->table selection recursion
         self._build()
@@ -179,11 +180,13 @@ class _BandAssignmentsPanel:
         self._table.cellClicked.connect(self._on_cell_clicked)
         lay.addWidget(self._table, 1)
 
-        # ---- provenance footer -------------------------------------------------------------
+        # ---- provenance footer (with the full caveats on hover) ----------------------------
         self._sources_lbl = QLabel(self._sources_html())
         self._sources_lbl.setWordWrap(True)
         self._sources_lbl.setOpenExternalLinks(False)
         self._sources_lbl.setStyleSheet("color:#555; font-size:11px; padding:2px;")
+        if self._asset and self._asset.provenance_caveats:
+            self._sources_lbl.setToolTip("\n\n".join("• " + c for c in self._asset.provenance_caveats))
         lay.addWidget(self._sources_lbl)
 
         self._arm_combo.currentIndexChanged.connect(self._on_structure_changed)
@@ -267,6 +270,8 @@ class _BandAssignmentsPanel:
                 if col == _C_CENTER:
                     # sort numerically, not lexically
                     it.setData(Qt.ItemDataRole.EditRole, float(r.center_cm1))
+                elif col == _C_RANGE:
+                    it.setData(Qt.ItemDataRole.EditRole, float(rng[0]))   # sort by lo bound, numerically
                 # stash the assignment index so selection maps back to the band regardless of sort
                 it.setData(Qt.ItemDataRole.UserRole, i)
                 # colour the center-cell text by biomolecule class (legend-free class cue)
@@ -276,10 +281,13 @@ class _BandAssignmentsPanel:
                 self._table.setItem(i, col, it)
         self._table.setSortingEnabled(True)
 
-    def _grey_out_of_window(self, out_of_window_indices):
-        """Grey the rows whose centre is outside the measured window and tag them so nothing is
-        silently dropped (decision 5)."""
-        from qtpy.QtGui import QColor
+    def _apply_window_styling(self, out_of_window_indices):
+        """Style every row for the CURRENT window: grey + tag "outside measured range" the rows whose
+        centre is outside it (decision 5, nothing silently dropped), and RESTORE the normal foreground
+        + strip the tag for rows that are inside. Symmetric — called every render — so switching to an
+        arm with no spectrum (all outside) and back (all inside) recovers the table exactly, rather than
+        leaving it permanently greyed/mis-tagged."""
+        from qtpy.QtGui import QColor, QBrush
         grey = QColor(150, 150, 150)
         out = set(out_of_window_indices)
         for vis_row in range(self._table.rowCount()):
@@ -287,16 +295,18 @@ class _BandAssignmentsPanel:
             if it is None:
                 continue
             idx = it.data(Qt.ItemDataRole.UserRole)
+            r = self._assignments[idx]
             greyed = idx in out
-            for col in range(1, len(_COLS)):
+            # center cell: grey when out-of-window, else back to its biomolecule-class colour cue
+            cr, cg, cb = r.color
+            it.setForeground(grey if greyed else QColor(cr, cg, cb))
+            for col in range(2, len(_COLS)):    # Range..Confidence — grey out, or default (empty brush)
                 cell = self._table.item(vis_row, col)
-                if cell is None:
-                    continue
-                if greyed:
-                    cell.setForeground(grey)
+                if cell is not None:
+                    cell.setForeground(grey if greyed else QBrush())
             mode_cell = self._table.item(vis_row, _C_MODE)
-            if greyed and mode_cell is not None and "outside measured range" not in mode_cell.text():
-                mode_cell.setText(self._assignments[idx].mode + "  · outside measured range")
+            if mode_cell is not None:            # always set from the base text (idempotent both ways)
+                mode_cell.setText(r.mode + "  · outside measured range" if greyed else r.mode)
 
     # ---- rendering -----------------------------------------------------------------------------
 
@@ -329,7 +339,7 @@ class _BandAssignmentsPanel:
             vis_row = self._table_row_for_index(i)
             if vis_row is not None:
                 self._table.setRowHidden(vis_row, not self._filtered_in(r))
-        self._grey_out_of_window(out_idx)
+        self._apply_window_styling(out_idx)
 
         if wn is None or mean is None:
             self._status.setText(arm_label or "")
@@ -499,10 +509,15 @@ class _BandAssignmentsPanel:
             parts.append(f"{name} (doi:{doi})" if doi else name)
         n = len(self._assignments)
         fp = (self._asset.fingerprint or "")[:8]
-        return ("Sources: " + " · ".join(parts) +
+        # "source" is each row's PRIMARY citation; the registry lists every consulted review, and
+        # n_sources counts corroboration across them (so a review can appear here yet be no row's
+        # primary source). Full caveats are on this line's tooltip.
+        return ("Sources consulted: " + " · ".join(parts) +
                 f".<br>{n} cited assignments (schema v{self._asset.schema_version}, "
-                f"fingerprint {fp}). Positions transfer to 532 nm; intensities do not. "
-                "Assignments are soft/non-specific — overlaps are shown, not resolved.")
+                f"fingerprint {fp}). Each row's <i>Source</i> is its primary citation; <i>n</i> counts "
+                "corroborating reviews. Positions transfer to 532 nm; intensities do not. Assignments "
+                "are soft/non-specific — overlaps are shown (region colour = primary class; the table "
+                "lists every contributor), not resolved. Hover for full caveats.")
 
 
 def build_band_assignments_widget(ctx=None, *, _targeting_bridge=None, cfg=None, _label_css=None):

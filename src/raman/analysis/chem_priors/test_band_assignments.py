@@ -186,6 +186,22 @@ def test_biomolecule_classes_single_and_overlap():
     assert ba.biomolecule_classes("nonsense") == [ba.CLASS_OTHER]
 
 
+def test_backbone_keyword_does_not_leak_protein_into_nucleic_acid():
+    # regression: "DNA/RNA backbone" must NOT be classed as protein (the phosphodiester backbone is
+    # nucleic-acid), while a genuine "protein (backbone)" row still is.
+    assert ba.biomolecule_classes("nucleic acid (DNA/RNA backbone)") == [ba.CLASS_NUCLEIC]
+    assert ba.biomolecule_classes("nucleic acid (cytosine); also DNA/RNA backbone") == [ba.CLASS_NUCLEIC]
+    assert ba.biomolecule_classes("protein (backbone)") == [ba.CLASS_PROTEIN]
+
+
+def test_shipped_pure_nucleic_bands_are_nucleic_only():
+    # 785 (pyrimidine/backbone) and 1094 (PO2- phosphodiester) are pure nucleic-acid — no protein class.
+    rows = {int(r.center_cm1): r for r in ba.load_band_assignments()}
+    for c in (785, 1094):
+        assert rows[c].classes == [ba.CLASS_NUCLEIC], f"band {c} misclassified: {rows[c].classes}"
+        assert rows[c].primary_class == ba.CLASS_NUCLEIC
+
+
 def test_class_colors_are_distinct_and_cover_every_class():
     for cls in ba.CLASS_ORDER:
         assert cls in ba.CLASS_COLORS

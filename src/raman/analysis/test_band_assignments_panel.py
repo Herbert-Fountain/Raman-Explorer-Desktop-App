@@ -144,6 +144,48 @@ def test_raw_arm_switches_without_crash(_app):
     assert _regions(p)                # still overlays bands on the raw window
 
 
+def _n_tagged_outside(p):
+    return sum(1 for r in range(p._table.rowCount())
+               if "outside measured range" in p._table.item(r, _C_MODE).text())
+
+
+def test_window_styling_is_restored_when_returning_in_window(_app):
+    """Regression: switching to an UNAVAILABLE Raw arm makes every band out-of-window (no spectrum);
+    switching back to Preprocessed must RESTORE the table. Previously the greying/tagging was
+    monotonic, so the coverage table stayed permanently greyed and mis-tagged 'outside measured
+    range' while the plot overlaid all bands — the decision-5 honesty readout silently lied."""
+    ctx, _ = _fixture()
+    bridge = SimpleNamespace(state={})          # no band_results -> the Raw arm is unavailable
+    p = _panel(ctx, bridge)
+    in_window = len(_ba.assignments_in_window(p._assignments, np.linspace(600.0, 1750.0, 400))[0])
+    tagged_pre = _n_tagged_outside(p)
+    assert tagged_pre == len(p._assignments) - in_window     # only the genuinely out-of-window ones
+
+    p._arm_combo.setCurrentIndex(1)                          # Raw -> unavailable -> no spectrum
+    assert "Raw" in p._status.text()
+    assert _n_tagged_outside(p) == len(p._assignments)        # everything now outside
+    assert not _regions(p)
+
+    p._arm_combo.setCurrentIndex(0)                          # back to Preprocessed
+    assert _n_tagged_outside(p) == tagged_pre                 # tags restored exactly
+    assert len(_regions(p)) == in_window                      # overlays back
+    # the class-colour cue on the centre cell is restored too (not left grey)
+    idx = next(i for i, r in enumerate(p._assignments) if r.center_cm1 == 1004)
+    vis = p._table_row_for_index(idx)
+    assert p._table.item(vis, _C_CENTER).foreground().color().getRgb()[:3] == \
+        p._assignments[idx].color
+
+
+def test_range_column_sorts_numerically(_app):
+    ctx, bridge = _fixture()
+    p = _panel(ctx, bridge)
+    # the Range cell carries a numeric EditRole (its lo bound), so header sort is numeric not lexical
+    from raman.analysis.band_assignments_panel import _C_RANGE
+    vals = [p._table.item(r, _C_RANGE).data(pg.QtCore.Qt.ItemDataRole.EditRole)
+            for r in range(p._table.rowCount())]
+    assert all(isinstance(v, float) for v in vals)
+
+
 def test_no_data_ctx_degrades_gracefully(_app):
     p = _BandAssignmentsPanel(None, _targeting_bridge=None, cfg={}, _label_css={})
     assert p._table.rowCount() == len(_ba.load_band_assignments())
