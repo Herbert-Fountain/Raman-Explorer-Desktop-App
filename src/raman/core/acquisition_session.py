@@ -31,6 +31,8 @@ class AcquisitionSession:
     # `storage_days` it would invent sub-day storage differences the experiment does not claim. It is
     # machine-stamped and never operator-edited (the opposite of acq_date, which is operator-confirmed
     # precisely because the machine cannot know it). None on any session written before it existed.
+    focal_band_plan: object = None         # per-round band geometry snapshot (focal_bands.band_plan_snapshot),
+                                           # None on rounds/sessions written before it existed.
 
     def validate(self):
         _dt.date.fromisoformat(self.acq_date)   # raises ValueError on a bad date

@@ -179,6 +179,31 @@ def band_collection_status(band_cells, measured_ids):
     return out
 
 
+def band_plan_snapshot(bands, band_cells, round_cell_ids, *, tolerance_um, z0_um, coeffs=None):
+    """A compact, JSON-native record of a round's focal-band geometry, for the round's acquisition_session.
+    ``bands`` is the plan's Band list (each with ``index`` + ``set_z_um``); ``band_cells`` is
+    ``{band_idx: [cell_id...]}`` from the plan; ``round_cell_ids`` is the set of cells THIS round measured.
+    ``coeffs`` is the fitted surface plane [a,b,c] in the BF-pixel frame (optional). O(n_bands) — the
+    per-cell Z lives in cell_collect_z, so this stores only counts + set-Z per band, not cell lists."""
+    rc = {int(c) for c in (round_cell_ids or ())}
+    out_bands = []
+    for b in bands:
+        cids = [int(c) for c in (band_cells or {}).get(int(b.index), [])]
+        out_bands.append({"index": int(b.index), "set_z_um": float(b.set_z_um),
+                          "n_round_cells": sum(1 for c in cids if c in rc)})
+    snap = {
+        "tolerance_um": float(tolerance_um),
+        "band_width_um": 2.0 * float(tolerance_um),
+        "z0_um": (None if z0_um is None else float(z0_um)),
+        "n_bands": len(out_bands),
+        "bands": out_bands,
+    }
+    if coeffs is not None:
+        snap["surface"] = {"frame": "bf_pixel", "kind": "plane",
+                           "coeffs": [float(x) for x in coeffs]}
+    return snap
+
+
 def identify_collected_band(cell_ids, cell_band):
     """Which band a loaded result file belongs to. `cell_ids` = source_label ints
     found in the file; `cell_band` = {cell_id: band_idx} from the current plan.

@@ -304,6 +304,15 @@ def test_the_audit_timestamp_round_trips_and_is_optional():
     assert legacy[0].opened_at is None                     # absent -> None, never a fabricated time
 
 
+def test_acquisition_session_round_trips_focal_band_plan():
+    from raman.core.acquisition_session import (AcquisitionSession, sessions_to_jsonable,
+                                                sessions_from_jsonable)
+    s = AcquisitionSession(session_id="r2", acq_date="2026-07-12", measured_cell_ids=[4, 5],
+                           focal_band_plan={"n_bands": 2, "bands": [{"index": 4, "set_z_um": 20.6}]})
+    back = sessions_from_jsonable(sessions_to_jsonable([s]))[0]
+    assert back.focal_band_plan == {"n_bands": 2, "bands": [{"index": 4, "set_z_um": 20.6}]}
+
+
 # ---- Append Acquisition is only meaningful on a well that HAS been measured ----
 
 def _br(point_spectra):

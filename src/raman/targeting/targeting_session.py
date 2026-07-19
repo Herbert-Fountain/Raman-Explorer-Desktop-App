@@ -885,6 +885,21 @@ class SessionMixin(_Base):
                 draft.coverslip_region = _rfc(self._state.get("mosaic_cells") or [], _round_ids)
         except Exception as _rge:
             _logger.warning(f"[round] coverslip region not derived: {_rge}")
+        try:
+            from raman.imaging import focal_bands as _fbx_snap
+            _bp = self._state.get("band_plan")
+            if isinstance(_bp, dict) and _bp.get("plan") is not None:
+                _coef = None
+                _surf = _bp.get("surface")
+                _hm = getattr(_surf, "height_map", None) or getattr(_surf, "_hm", None)
+                if _hm is not None and getattr(_hm, "coef", None) is not None:
+                    _coef = list(_hm.coef)
+                draft.focal_band_plan = _fbx_snap.band_plan_snapshot(
+                    _bp["plan"].bands, _bp.get("band_cells") or {}, set(_round_ids),
+                    tolerance_um=float(_bp.get("tolerance_um") or 0.0),
+                    z0_um=_bp.get("z0_um"), coeffs=_coef)
+        except Exception as _snape:
+            _logger.warning(f"[round] focal-band snapshot not attached: {_snape}")
         from raman.session.session_io import assemble_committed_round
         upd = assemble_committed_round(
             loaded_band_results=self._state.get("band_results"),

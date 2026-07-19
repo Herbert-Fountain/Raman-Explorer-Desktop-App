@@ -167,3 +167,23 @@ def test_band_collection_status_edge_cases():
     # ids coerced to int; duplicates in band_cells counted once per unique cell is NOT assumed —
     # band_cells holds unique cell ids per band by construction, so total == len.
     assert fb.band_collection_status({7: [10, 11]}, {10}) == {7: (1, 2)}
+
+
+def test_band_plan_snapshot_is_json_native():
+    import json
+    from raman.imaging import focal_bands as fb
+    # minimal Band/BandPlan-shaped inputs
+    class B:
+        def __init__(self, i, z): self.index, self.set_z_um = i, z
+    bands = [B(3, 16.6), B(4, 20.6)]
+    band_cells = {3: [1, 2], 4: [4, 5, 6]}     # current plan's per-band cells
+    round_cell_ids = {2, 4, 5}                  # cells THIS round measured
+    snap = fb.band_plan_snapshot(bands, band_cells, round_cell_ids,
+                                 tolerance_um=2.0, z0_um=2.645, coeffs=[0.01, 0.0, 2.6])
+    json.dumps(snap)                            # must not raise
+    assert snap["tolerance_um"] == 2.0 and snap["band_width_um"] == 4.0 and snap["z0_um"] == 2.645
+    assert snap["surface"] == {"frame": "bf_pixel", "kind": "plane", "coeffs": [0.01, 0.0, 2.6]}
+    # per band: set_z + how many of THIS round's cells landed there
+    by_idx = {b["index"]: b for b in snap["bands"]}
+    assert by_idx[3]["set_z_um"] == 16.6 and by_idx[3]["n_round_cells"] == 1   # only cell 2
+    assert by_idx[4]["set_z_um"] == 20.6 and by_idx[4]["n_round_cells"] == 2   # cells 4,5
