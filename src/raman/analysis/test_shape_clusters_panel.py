@@ -95,6 +95,9 @@ def test_too_few_cells_refuses_with_the_count_and_the_floor(_app):
 
 
 def test_the_floor_comes_from_config_not_a_literal(_app):
+    """Only the BUTTON gate — see test_the_configured_floor_reaches_the_ANALYSIS_not_just_the_button
+    for the half that matters. This test alone was vacuous: it certified a knob that moved the button
+    while the analysis kept refusing at the module constant."""
     p = _panel({"mosaic_cells": _cells(n_per=4)}, cfg={"shape_clustering": {"min_n_to_cluster": 9}})
     assert p._btn.isEnabled(), "12 cells should clear a floor of 9"
 
@@ -363,3 +366,73 @@ def test_clear_result_cache_has_a_production_caller(_app):
              for n in ast.walk(tree) if isinstance(n, ast.Call)]
     assert any("clear_result_cache" in str(n) or n == "_csc" for n in names), \
         "no production caller clears the shape-cluster cache on session load"
+
+
+# ---------------------------------------------------------------- adversarial-review findings
+def test_showing_the_tab_re_evaluates_staleness(_app):
+    """BLOCKING finding. `_check_stale`'s other call sites both run right after a compute, where the
+    comparison is sig == sig by construction — so without a trigger the amber bar could never fire.
+
+    The panel instance really does outlive a segmentation edit: `_switch_to_results` REUSES the built
+    Results widget whenever `_results_token()` is unchanged, and that token hashes each cell's id and
+    FL readouts, never its outline. A redraw — same id, new geometry — is exactly the case.
+
+    Drives the SHOW EVENT rather than calling `_check_stale` directly; the earlier version of this
+    test did the latter and was green while the feature was unreachable."""
+    from qtpy.QtGui import QShowEvent
+    state = {"mosaic_cells": _cells()}
+    p = _panel(state)
+    p._on_compute()
+    assert p._stale.isHidden()
+    moved = np.asarray(state["mosaic_cells"][0]["outline"], dtype=float) + 9.0
+    state["mosaic_cells"][0]["outline"] = moved.tolist()      # redraw: same id, new outline
+    p.root.showEvent(QShowEvent())                            # what switching back to Results does
+    assert not p._stale.isHidden(), "the amber bar did not fire on re-show after a redraw"
+
+
+def test_a_refusal_clears_the_previous_runs_scatter(_app):
+    """MAJOR finding, and the feature's own headline failure mode rendered literally: the refusal
+    path early-returned before clearing the scatter, so "this looks like a continuum" was painted
+    directly above a scatter still showing three cluster colours from the previous run."""
+    ctx = _ctx()
+    p = _panel({"mosaic_cells": _cells()}, ctx=ctx)
+    p._apply_selection_to_scatter = lambda entry, c: None
+    p._on_compute()
+    assert p._scatter_lay.count() == 1 and len(ctx.scatters) == 1 and p._cards
+
+    p._res = {"k": None, "message": "No reliable cluster structure — this looks like a continuum.",
+              "structure": {"passed": False}, "promote_warnings": [], "dropped": {}, "sweep": [],
+              "profile": {}, "counts": {}, "display_names": {}, "labels": {}, "n_clustered": 0,
+              "stability": {"per_cluster": {}, "mean_ari": 0.0}}
+    p._render()
+    assert p._scatter_lay.count() == 0, "the previous run's scatter survived a refusal"
+    assert ctx.scatters == [], "and its entry survived in the shared registry"
+    assert p._cards == []
+
+
+def test_a_successful_compute_leaves_a_terminal_status_not_the_busy_message(_app):
+    """MAJOR finding. qt_worker's busy convention re-enables the widget but does not restore the
+    label, so every sibling panel writes its own terminal message. The cancel and error paths already
+    did; success was the only one leaving 'Computing shape classes…' on screen for the session."""
+    p = _computed(_app)
+    assert "Computing" not in p._status.text(), p._status.text()
+    assert p._status.text(), "the status line must say something after a successful run"
+
+
+def test_the_configured_floor_reaches_the_ANALYSIS_not_just_the_button(_app):
+    """MINOR finding, and the vacuous half of an earlier test: it asserted the button enabled at a
+    configured floor and stopped there, never driving Compute — certifying a knob that could not
+    reach the analysis. Drives the whole pipeline and asserts the refusal quotes the SAME number."""
+    cfg = {"shape_clustering": {"min_n_to_cluster": 90}}
+    p = _panel({"mosaic_cells": _cells()}, cfg=cfg)     # 66 cells, floor 90
+    assert not p._btn.isEnabled(), "the button gate must use the configured floor"
+
+    cfg2 = {"shape_clustering": {"min_n_to_cluster": 60}}
+    p2 = _panel({"mosaic_cells": _cells(n_per=21)}, cfg=cfg2)   # 63 cells, floor 60
+    assert p2._btn.isEnabled()
+    p2._on_compute()
+    assert p2._res is not None
+    assert "at least 60" not in (p2._res.get("message") or ""), \
+        "63 cells should clear a floor of 60"
+    assert "at least 50" not in (p2._res.get("message") or ""), \
+        "the analysis must not fall back to the module constant"

@@ -300,6 +300,10 @@ shape_clustering:
                              #   feature set for that run (still shown as a descriptive median).
                              #   Standard morphometrics practice. Do NOT relax it to keep a descriptor.
   min_n_to_cluster: 50       # below this, refuse outright rather than report a weak answer.
+                             #   Gates BOTH the panel's Compute button and the analysis floor —
+                             #   they are the same number by construction, threaded through as a
+                             #   parameter. When they were independent, a configured 30 enabled
+                             #   Compute at 35 cells and then refused with "needs at least 50".
   min_n_to_promote: 150      # promotion to a grouping variable needs more than mere computability;
   min_cluster_n_to_promote: 20  #   with ~29-35 features and k up to 8, smaller floors fit noise.
   min_cluster_frac: 0.03     # a k whose smallest class falls below max(min_cluster_n, frac*n) is

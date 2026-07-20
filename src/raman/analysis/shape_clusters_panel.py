@@ -221,6 +221,23 @@ class _ShapeClustersPanel:
         lay.addWidget(self._profile)
 
         lay.addStretch(1)
+
+        # THE STALE CHECK NEEDS A TRIGGER. Its two other call sites both run immediately after a
+        # compute, where the comparison is sig == sig by construction, so without this the amber bar
+        # could never fire in production. And the panel instance genuinely does outlive a
+        # segmentation edit: `_switch_to_results` REUSES the built Results widget whenever
+        # `_results_token()` is unchanged, and that token hashes each cell's id and FL readouts —
+        # never its outline. A redraw is exactly the case `_seg_signature` exists for.
+        _orig_show = self.root.showEvent
+
+        def _on_show(ev):
+            _orig_show(ev)
+            try:
+                self._refresh_state()
+            except Exception:
+                _logger.debug("shape panel refresh on show failed", exc_info=True)
+
+        self.root.showEvent = _on_show
         self._refresh_state()
 
     def _polish(self, plot):
@@ -421,6 +438,10 @@ class _ShapeClustersPanel:
             order_min=int(self._knob("efd_order_min", 4)),
             n_null=int(self._knob("n_null", 100)),
             n_boot=int(self._knob("n_boot", 100)),
+            # The panel gate and the analysis floor must be the SAME number. Reading the knob only
+            # for the button meant a configured floor of 30 enabled Compute at 35 cells and then
+            # refused with "needs at least 50", a floor the user believed they had changed.
+            min_n=int(self._knob("min_n_to_cluster", 50)),
         )
 
         from raman.core import qt_worker as _qw
@@ -454,6 +475,14 @@ class _ShapeClustersPanel:
             _RESULT_CACHE[params] = res
             self._res, self._sig = res, sig
             self._render()
+            # qt_worker's busy convention re-enables the widget but does NOT restore the label, so
+            # every sibling panel writes its own terminal message. Without this the status line
+            # reads "Computing shape classes…" for the rest of the session — the cancel and error
+            # paths already set it, so success was the only one leaving a lie on screen.
+            self._status.setText(
+                res.get("message") or
+                (f"Done — {res['k']} shape classes from {res['n_clustered']} cells."
+                 if res.get("k") else "Done."))
 
         def _err(exc):
             self._progress.setVisible(False)
@@ -484,6 +513,11 @@ class _ShapeClustersPanel:
             self._banner.setVisible(True)
             self._legend_box.setVisible(False)
             self._profile.setVisible(False)
+            # AND the scatter, which the early return used to skip. Leaving it would paint the
+            # previous run's cluster colours directly beneath the sentence "this looks like a
+            # continuum" — the feature's own headline failure mode, rendered literally.
+            self._clear_scatter()
+            self._cards = []
             self._render_sweep(res)
             self._btn_promote.setEnabled(False)
             self._promote_why.setText(
@@ -590,23 +624,28 @@ class _ShapeClustersPanel:
         self._cards.append((cidx, card))
         return card
 
+    def _clear_scatter(self):
+        """Retire our entry from the SHARED registry, then drop the widget. One place, so the
+        refusal path and the error path cannot each forget a different half."""
+        if self.ctx is not None and getattr(self, "_entry", None) is not None:
+            try:
+                self.ctx.scatters.remove(self._entry)
+            except ValueError:
+                pass
+        self._entry = None
+        while self._scatter_lay.count():
+            item = self._scatter_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
     def _render_scatter(self, res):
         # Drop OUR previous entry from the shared registry before deleting its widget. ctx.scatters
         # is owned by ResultsWindow and iterated by its _refresh on every selection change; an entry
         # left behind after a recompute points at a deleted C++ object, so every later refresh does
         # wasted work on a dead widget (swallowed by _refresh's except, hence silent) and the list
         # grows by one per recompute for the life of the Results panel.
-        if self.ctx is not None and getattr(self, "_entry", None) is not None:
-            try:
-                self.ctx.scatters.remove(self._entry)
-            except ValueError:
-                pass
-            self._entry = None
-        while self._scatter_lay.count():
-            item = self._scatter_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        self._clear_scatter()
         coords = res.get("coords")
         if coords is None or self.ctx is None or self._apply_selection_to_scatter is None:
             return
@@ -623,7 +662,12 @@ class _ShapeClustersPanel:
                 _color_for_cid=(self._color_for_cid or (lambda cid, c: (120, 120, 120, 200))),
                 _label_css=self._label_css)
         except Exception:
+            # scatter_widget appends the entry BEFORE its initial paint, so a raise in that paint
+            # leaves an orphan in ctx.scatters that our retire-guard would never find. Adopt it so
+            # the next render can retire it.
             _logger.warning("shape scatter build skipped", exc_info=True)
+            if self.ctx is not None and self.ctx.scatters and self._entry is None:
+                self._entry = self.ctx.scatters[-1]
             return
         # This tab does NOT use the shared modal "Select Cluster" toggle: a dot click is always the
         # one cell, and class selection is the (much larger) glyph card. Leaving
