@@ -7,6 +7,7 @@ import pyqtgraph as pg
 import numpy as np
 
 from raman.core.app_logging import get_logger as _get_logger
+from raman.analysis.embedding_scatter import scatter_widget as _scatter_widget
 
 _logger = _get_logger("clustering")
 
@@ -530,123 +531,18 @@ class _ClusteringPanel:
 
     def _embedding_widget(self, coords, ids, x_label, y_label, color_overrides=None,
                           ctx=None):
-        """Generic 2-D embedding scatter — used by all four methods.
-        color_overrides (per-cell) supersedes the group/selection palette
-        (used by PCA + K-means to color by cluster ID). Dots are clickable
-        and selection-aware: clicking toggles the cell in the context selection,
-        the cyan outline appears on the image, AND the dot itself gets a
-        cyan pen + larger size (matching the cell-side outline)."""
-        # capture-binding preamble: re-bind free vars as same-named locals (verbatim body below)
-        _analysis_plot_polish = self._analysis_plot_polish
-        _apply_selection_to_scatter = self._apply_selection_to_scatter
-        _cluster_palette = self._cluster_palette
-        _color_for_cid = self._color_for_cid
-        _label_css = self._label_css
-        plot = pg.PlotWidget()
-        plot.setLabel("bottom", x_label, **_label_css)
-        plot.setLabel("left",   y_label, **_label_css)
-        plot.showGrid(x=True, y=True, alpha=0.3)
-        plot.getPlotItem().layout.setContentsMargins(15, 10, 15, 10)
-        # Constrain to square-ish bounds so all embedding scatters share
-        # the same visual footprint. Range is 420-560 px so the plot
-        # adapts to dock width but stays close to square.
-        plot.setMinimumSize(QSize(420, 420))
-        plot.setMaximumSize(QSize(560, 560))
-        _analysis_plot_polish(plot)
-        # Selection plumbing — read the context's own sets (Results). `sel`/`colors`
-        # are the SAME objects the rest of that context mutates, so set operations
-        # below stay in sync. `do_refresh` repaints the owning view (the Explore BF);
-        # `reg` is the per-context scatter registry.
-        sel        = ctx.selected
-        colors     = ctx.selected_colors
-        do_refresh = ctx.refresh
-        reg        = ctx.scatters
-        # Build base spots (position + base color). Pen + size get added
-        # in _apply_selection_to_scatter based on current selection.
-        base_spots = []
-        for i, cid in enumerate(ids):
-            cid_i = int(cid)
-            col = color_overrides[i] if color_overrides else _color_for_cid(cid_i, ctx)
-            base_spots.append({"pos": (float(coords[i, 0]), float(coords[i, 1])),
-                               "data": cid_i, "brush": pg.mkBrush(col)})
-        dots = pg.ScatterPlotItem(
-            hoverable=True,
-            hoverPen=pg.mkPen("cyan", width=2), hoverBrush=pg.mkBrush("white"),
-        )
+        """Generic 2-D embedding scatter — used by all four methods. Thin delegator: the body moved
+        VERBATIM to `embedding_scatter.scatter_widget` so the Shape Clusters tab can build the same
+        selection-aware scatter without subclassing this panel. The five deps that were re-bound
+        here by the capture-binding preamble are now passed as same-named keyword args."""
+        return _scatter_widget(
+            coords, ids, x_label, y_label, color_overrides, ctx,
+            _analysis_plot_polish=self._analysis_plot_polish,
+            _apply_selection_to_scatter=self._apply_selection_to_scatter,
+            _cluster_palette=self._cluster_palette,
+            _color_for_cid=self._color_for_cid,
+            _label_css=self._label_css)
 
-        # Build the entry first so the click handler can read cluster-mode
-        # state via closure. _add_clustering_overlay later writes into
-        # entry["_cluster_labels"] and entry["_select_cluster_btn"] when the
-        # user picks a clustering method — the click handler then auto-switches
-        # to "toggle whole cluster" mode without any rewiring.
-        entry = {"dots": dots, "base_spots": base_spots, "ids": ids,
-                 "_cluster_labels": None, "_select_cluster_btn": None}
-
-        def _on_dot_clicked(plot_item, points):
-            if not len(points):
-                return
-            btn = entry.get("_select_cluster_btn")
-            labels = entry.get("_cluster_labels")
-            in_cluster_mode = (btn is not None and btn.isChecked()
-                               and labels is not None)
-            if in_cluster_mode:
-                # Use the first clicked dot to identify the target cluster,
-                # then toggle every cell with that same cluster label.
-                cid_clicked = int(points[0].data())
-                try:
-                    idx = list(entry["ids"]).index(cid_clicked)
-                except ValueError:
-                    return
-                target = int(labels[idx])
-                cluster_cids = {
-                    int(c) for i, c in enumerate(entry["ids"])
-                    if int(labels[i]) == target
-                }
-                # Match the cluster's palette color so the image-canvas
-                # outline matches the dot color the user clicked. -1 is the
-                # HDBSCAN noise bucket (grey in the embedding plot).
-                if target == -1:
-                    cluster_rgba_01 = (128/255, 128/255, 128/255, 1.0)
-                else:
-                    pal = _cluster_palette[target % len(_cluster_palette)]
-                    cluster_rgba_01 = (pal[0]/255, pal[1]/255, pal[2]/255, 1.0)
-                # Whole-cluster toggle: if any member is currently selected,
-                # remove them all; otherwise add them all.
-                if cluster_cids & sel:
-                    sel.difference_update(cluster_cids)
-                    # Color cleanup happens in _selection_overlay_image_only.
-                    _logger.debug(f"[cluster-deselect] cluster {target}: "
-                          f"removed {len(cluster_cids)} cells")
-                else:
-                    sel.update(cluster_cids)
-                    for cid in cluster_cids:
-                        colors[cid] = cluster_rgba_01
-                    _logger.debug(f"[cluster-select] cluster {target}: "
-                          f"added {len(cluster_cids)} cells "
-                          f"(outline RGB={tuple(int(c*255) for c in cluster_rgba_01[:3])})")
-            else:
-                # Read the per-cell spectrum hook LIVE, not the value captured at build time:
-                # ResultsWindow hard-sets ctx.print_diag=None, and _ClusteringPanel registers
-                # _show_cell_spectrum onto the SAME ctx only AFTER this scatter is built. A
-                # build-time capture would freeze the None and the spectrum would never show.
-                _diag = getattr(ctx, "print_diag", None)
-                for p in points:
-                    cid = int(p.data())
-                    _logger.debug(f"[clustering-click] cell {cid}")
-                    if _diag is not None:
-                        _diag(cid)
-                    if cid in sel:
-                        sel.discard(cid)
-                    else:
-                        sel.add(cid)
-            do_refresh()
-        dots.sigClicked.connect(_on_dot_clicked)
-        plot.addItem(dots)
-
-        # Register this scatter so selection refreshes can re-style its dots.
-        reg.append(entry)
-        _apply_selection_to_scatter(entry, ctx)  # initial paint reflects current selection
-        return plot
 
     def _make_loadings_widget(self, components, wavenumbers):
         """Stacked PC1 + PC2 loadings vs wavenumber. Each PC is a linear

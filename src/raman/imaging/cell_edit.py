@@ -6,8 +6,18 @@ Coordinates are full-resolution brightfield pixels, matching mosaic_cells.
 """
 
 
-def polygon_area(verts):
-    """Shoelace area (absolute, px²) of [(x, y), ...]. 0 for fewer than 3 pts."""
+def signed_polygon_area(verts):
+    """SIGNED shoelace area (px²) of [(x, y), ...]. 0.0 for fewer than 3 pts.
+
+    Positive when the ring is counter-clockwise in a y-up frame, negative when clockwise — so the
+    sign is the ring's ORIENTATION. Shape descriptors need that orientation (an EFD run on a
+    clockwise ring conjugates every harmonic), while `polygon_area` only ever wanted the magnitude.
+    Extracted so there is ONE shoelace implementation rather than a second copy that could drift;
+    `polygon_area` is now `abs()` of this.
+
+    NOTE the frame: brightfield pixel coordinates are y-DOWN, so a ring that looks counter-clockwise
+    on screen has a NEGATIVE signed area here. Callers that want a consistent traversal direction
+    should compare the sign against a fixed convention, not against visual intuition."""
     v = [(float(x), float(y)) for x, y in verts]
     n = len(v)
     if n < 3:
@@ -17,7 +27,12 @@ def polygon_area(verts):
         x0, y0 = v[i]
         x1, y1 = v[(i + 1) % n]
         s += x0 * y1 - x1 * y0
-    return abs(s) / 2.0
+    return s / 2.0
+
+
+def polygon_area(verts):
+    """Shoelace area (absolute, px²) of [(x, y), ...]. 0 for fewer than 3 pts."""
+    return abs(signed_polygon_area(verts))
 
 
 def polygon_centroid(verts):

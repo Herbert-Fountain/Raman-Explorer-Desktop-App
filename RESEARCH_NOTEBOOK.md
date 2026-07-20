@@ -13,6 +13,283 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Shape clustering, phase 1: outline descriptors, and a structure gate that actually rejects a continuum
+
+**Motivation.** Herb's cells show visibly distinct morphologies — round Huh7, spindly pHDFs, and
+within each line a spread that may reflect real state (spreading, stress, senescence, division). Yet
+the only morphology number that currently reaches analysis is the scalar `area`. We want three
+things: an unsupervised answer to "how many distinct shape classes are in this well", *including the
+honest answer "none, this is a continuum"*; a first-class `{cell_id: label}` grouping variable that
+the existing stats machinery can compare on fluorescence or Raman spectra; and inspectable classes —
+a drawn prototype outline with an automatically-derived descriptive name. Beyond the plot, a shape
+class is a candidate covariate and stratifier for the virtual-staining models: if Raman→stain
+prediction differs in spindly versus round cells that is a finding, and if the classes turn out to be
+a proxy for cell area, focus, or hand-editing, that is a confound that must be surfaced rather than
+buried.
+
+This entry covers the pure analysis layer. The Results tab, persistence, and the grouping-variable
+wiring follow in later phases.
+
+### What was implemented
+
+Three Qt-free modules with co-located tests: `raman/imaging/shape_descriptors.py` (contour
+acquisition, arc-length resampling, elliptic Fourier descriptors and their invariants, five
+interpretable scalars, two quality gates, medoid prototypes), `raman/analysis/shape_clustering.py`
+(scaling, block weighting, PCA, the structure gate, k selection, bootstrap stability, descriptive
+naming, and a persisted fitted transform), and `raman/analysis/shape_confounds.py` (an inferential
+test of a continuous variable across groups, covariate contingency with Cramér's V, per-cell
+covariate extraction, and a size-leakage report). 117 tests.
+
+Ahead of them, three no-behaviour-change refactors: the embedding scatter was lifted out of the
+clustering panel into `analysis/embedding_scatter.py` so a second panel can reuse the Results
+selection spine, `AnalysisPanel.build()` was restructured so the tab widget always exists (its old
+short-circuit would have blocked the shape tab in exactly its primary use case — a segmented well
+with no band results yet), and the CI function-length ceiling was ratcheted 827 → 793.
+
+### Methodological decisions
+
+**The stored outline polygon is the sole source of shape.** `segment_mosaic` is block-streaming and
+never builds a full label array; `state["labels"]` is *always* a reconstruction from these same
+outlines via `fl_channels.outlines_to_labels`, whose rasterization is documented last-writer-wins on
+overlap. There is no flag distinguishing an original mask from a reconstruction, and — found during
+this work and filed separately — nothing ever clears the key, so a re-segmented well can hold a mask
+keyed to the *old* cell numbering. Where a raster is genuinely needed (solidity; the perturbation
+gate) exactly one cell's polygon is rasterized into a local bounding box, never the shared array.
+
+**Two lossy upstream steps are recorded and mitigated, not assumed away.**
+`segment_mosaic._cell_outline` keeps only the longest `find_contours` ring — holes and secondary
+components are discarded — then applies `approximate_polygon(tolerance=1.0)`, Douglas–Peucker at 1 px,
+which removes exactly the high-frequency boundary detail that perimeter-like descriptors depend on,
+and removes it in a size-dependent way. Outlines are re-serialized to CSV at 2 decimal places, a
+precision that is load-bearing: it is shared with `sample_pts_cache.seg_signature`, whose docstring
+records that a coarser digest double-rounds the CSV values and disagrees ~19 %/cell. The mitigations
+are arc-length resampling and wrapped smoothing, both verified rather than asserted (below).
+
+**Rotation invariance via the complex phasor formulation, replacing Kuhl–Giardina phase alignment.**
+The classical start-phase estimate is undefined as the first harmonic ellipse approaches a circle —
+that is, for every round Huh7. Measured on 200 near-circles with 2 % radius noise, sd(psi) = 0.850
+rad, spanning nearly the full range; that noise randomly rotates every higher harmonic, inflating
+round cells' descriptor variance and manufacturing spurious "Round A / Round B" classes. The shipped
+formulation scores max per-column sd = 0.0063 on the same inputs.
+
+The obvious repair — phase differences `cos(phi_n − n·phi_1)` — is *not rotation invariant*, and this
+was caught by prototype before any of it shipped. Rotation acts on the **left** of the coefficient
+matrix while a start-vertex shift acts on the **right** by `R(n·tau)`, so under a rotation theta the
+difference picks up `theta·(1 − n)`; measured error under a 37° rotation was 5.6e-02. Writing
+`z(t) = x + iy = Σ [p_n e^{int} + q_n e^{−int}]` turns every nuisance transform into a pure phase
+factor, and the shipped columns — `|p_n|`, `|q_n|`, and the real and absolute-imaginary parts of
+`w_n·conj(w_1)/|w_1|` where `w_n = p_n q_n` — are invariant to all of them while retaining the
+relative-phase information that magnitudes alone discard. Verified exact to 1e-15 for translation,
+scale, rotation, start vertex and reflection when no interpolation intervenes.
+
+**Harmonic 1 is retained.** The planning draft called it constant and proposed dropping it. Under
+Kuhl–Giardina normalization A1 = 1 and B1 = C1 = 0 (verified to 1e-32), but D1 is the first ellipse's
+aspect ratio and is among the most informative single numbers available: 1.0000 / 0.5869 / 0.3252 /
+0.1704 for aspect 1:1 / 2:1 / 4:1 / 8:1, strictly monotone. A test checking only A1/B1/C1 would have
+passed while silently certifying its loss.
+
+**Reflection invariance was adopted** as a sign convention. No biological chirality is under test, it
+costs zero descriptor dimensions under the phasor formulation, and without it a mosaic axis flip
+would re-cluster the whole well and a shape plus its mirror could appear as two classes.
+
+**Scale invariance plus one separable size column, default OFF.** Every descriptor is dimensionless
+except a single optional `log10_area_px`. Area is a downstream *response* variable and an ML
+stratifier, so including it would contaminate every shape-class comparison and reduce the confound
+panel's headline row to a disclaimer; with it off, "do the classes differ in size?" is a clean,
+testable question. The pipeline never reads `um_per_px` — it is unpersisted, is a routed AppState
+field that can only be set to None, and is forcibly cleared when a committed well is reopened —
+and `log10(area_px)` is monotone in `log10(area_µm²)` up to a constant the scaler removes.
+
+**RobustScaler and variance-equalized block weighting.** `log10_area_px` and `elongation` have heavy
+right tails from debris and doublets that would dominate every Euclidean distance under a mean/SD
+z-score. Nothing else in this codebase's clustering scales anything, because spectra are commensurate
+across channels; these features are not. Blocks are scaled to unit *total variance* rather than by
+`1/sqrt(p)`: when a block's columns are correlated — the roughness scalars move together — its
+effective dimension is far below its column count, and `1/sqrt(p)` over-shrinks it.
+
+**"No clusters" is a first-class result, and the gap test alone does not deliver it.** This was the
+central finding of the phase. Built as specified, the gap test passed *everything*: a realistic
+continuum, an explicit 1-D curve, and genuine three-class mixtures all scored p = 0.0244, the floor
+for the number of null draws used. The cause is structural rather than a coding slip — a gap test
+detects departure from a **uniform** reference, and any continuum with curvature departs from
+uniform. Cell shape descriptors are exactly that shape: a handful of biological parameters varying
+smoothly, tracing a curved manifold in a 29-column space.
+
+The structure verdict is therefore a **conjunction**. The second leg targets the real question — is
+this boundary a valley, or a cut through one cloud? Each cluster *pair* is projected onto its
+centroid-joining line, and a two-component Gaussian mixture is compared against a one-component fit
+by BIC on that projection, normalized per cell so one threshold works at any sample size. Calibrated
+across four continuum seeds and three mixture seeds: continuum 0.027 / 0.186 / 0.302 / 0.365 versus
+genuine classes 4.023 / 4.451 / 4.678 — an 11× gap with nothing in between, and the threshold sits
+near the geometric midpoint. The check **qualifies k during the sweep** rather than only vetoing the
+final answer, which matters: on a clean three-class fixture at n = 120, silhouette-argmax prefers
+k = 4, splitting one true class into 25 + 15 with a pairwise separation of 0.12. Disqualifying that k
+during the sweep lets the correct k = 3 win, instead of rejecting the whole result at the end.
+
+A known and documented limitation: a *degenerate* continuum — one parameter varying with zero noise,
+tracing a sharply curved 1-D manifold — still passes, because projecting two arcs of a curve onto
+their joining line really is bimodal. That configuration requires zero segmentation noise and exactly
+one varying biological attribute, and is not physically realizable; the realistic case, which is the
+actual scientific risk, is rejected with margin.
+
+When the structure gate fails, promotion to a grouping variable is disabled with **no override**.
+Every other gate — per-cluster bootstrap Jaccard below 0.75, the sample-size floors — is soft and
+forces an explicit acknowledgement instead.
+
+**The cell is the unit of analysis, and the primary null is stratified.** Shape classes differ in
+cell size almost by construction, and size drives both Raman amplitude and fluorescence, so an
+unrestricted label shuffle tests "are labels exchangeable at all", which they are not. The primary
+null shuffles *within* area-quantile and focal-band strata. Kruskal–Wallis H and Cramér's V are both
+evaluated against permutation nulls rather than their chi-square approximations, which are unreliable
+at the per-class sample sizes here, and pairwise follow-ups carry a max-statistic FWER correction
+that accounts for the dependence between pairs sharing a group. Because spectra are stored per
+*point* with several points per cell, the spectral path must aggregate to a per-cell spectrum or
+permute at the cell level keeping the point blocks intact; point-level rows carrying cell-level
+labels would inflate n by the points-per-cell factor.
+
+**Fluorescence is not geometry-independent, and the panel will say so.** `cell_mean_intensity`
+integrates FL *inside the mask*, so FL and every shape descriptor are two functions of the same
+boundary. The planning document's headline sentence — that FL is measured independently of the
+segmentation geometry and the test is therefore non-circular — is false. The wording adopted is: *FL
+is a different measurement channel but is extracted over the same geometry; shape→FL tests are valid
+under label exchangeability but are confounded by segmentation error.* An eroded-mask sensitivity arm
+accompanies it, and a total-intensity arm is refused outright because total FL scales with area.
+
+**Clustering on brightfield geometry and testing Raman spectra gives valid inference but confounded
+interpretation.** The measurements are different, so the label-shuffle test has valid type-I error
+under the sharp null of exchangeability — but that does not license "shape predicts biochemical
+composition", because shared nuisances (cell thickness driving both projected shape and Raman signal,
+focus z, well position, confluency) produce a true-but-uninteresting dependence.
+`feature_provenance()` records the feature source as `brightfield_outline`, so that the spectral run
+paths can refuse to test a grouping variable derived from the spectra themselves: a grouping
+variable's input features must be disjoint from the tested measurement.
+
+To be precise about what is built, because an earlier draft of this entry was not: the provenance is
+**recorded**, and the refusal is **not yet enforced**. Nothing outside this module's own tests reads
+it, and the assertion belongs at the Group Stats / Ask spectral entry points, which are wired in a
+later phase. An adversarial review caught the overclaim — and also that the accompanying test is
+tautological, asserting only that the function returns the string it hardcodes, so it could never go
+red on the circularity hazard it was cited for. The hazard is real and the policy stands; the
+mechanism is pending.
+
+**Class names are descriptive shorthand for a data-derived partition, not cell types.** They come
+only from the interpretable-scalar medians, never from the cluster index or anything stochastic.
+Collisions are broken by a descriptor-space sort key, so "Long Skinny A" is always the less elongated
+of the two on every rerun, even though k-means permutes its integer labels freely. Names are
+**well-local** until cross-well assignment is exercised on real multi-well data, and carry the
+session id.
+
+### Descriptor quality gates, and what they caught
+
+Two gates run on the real cells rather than against a hardcoded blocklist — which descriptors survive
+is a property of a given well's segmentation quality, not a universal constant. Both caught real
+problems that were invisible by inspection.
+
+*Repeatability across object size.* Every descriptor claims scale invariance; the gate sweeps
+pixel-snapped disks and ellipses from r = 6 to 60 px and fails the build on a monotone trend, because
+digitization inflates a small object's perimeter proportionally more and a naive circularity
+therefore encodes size. It caught the curvature-extrema count: with peak prominence taken relative to
+the curvature *range*, a perfect disk reported 16–56 "protrusions" at every smoothing level tried,
+because on a smooth shape the range collapses to noise and the threshold collapses with it.
+Prominence is now relative to mean |curvature| — 1/R for a circle, which does not collapse — and a
+disk gives 0 protrusions at every radius tested while a 4:1 ellipse gives exactly 2.
+
+*Reproducibility under a ±1 px boundary perturbation (ICC).* A descriptor that cannot survive a
+one-pixel wobble is measuring the segmenter. This forced the smoothing default: mean ICC runs 0.790
+at σ=0, 0.813 at σ=1, 0.887 at σ=2 and 0.886 at σ=3, so σ=2 is the knee — past it the gain flattens
+while circularity begins washing out (0.883 → 0.870). At σ=2 all five scalars clear the 0.75 floor.
+The curvature count drives the choice (0.40 → 0.91), being a second derivative that amplifies exactly
+the digitization noise the smoothing exists to suppress.
+
+This entry has now explained those figures wrongly **twice**, and the second attempt is the more
+instructive error, so both are recorded.
+
+The first draft reported the response as **non-monotonic** — σ=1 *worse* than no smoothing — and
+explained it as "enough to distort, not enough to denoise". A review then found that the curvature
+derivatives were being taken with `np.gradient`, which one-sides the two endpoints of what is a
+closed ring: rolling an already-resampled ring, changing nothing but which sample is called first,
+moved the protrusion count on **74 of 1,290** trials. Fixing that to a wrapped stencil took it to 0
+of 1,290 — and the σ numbers moved, and the non-monotonicity disappeared. The second draft therefore
+attributed the σ response to the one-sided endpoints.
+
+That was wrong too, and wrong in the way worth guarding against: a bug was fixed, a number moved, and
+the movement was attributed to the property that had been fixed — without ablating the *other*
+property that changed alongside it. `np.gradient` applied twice gives, on the interior,
+`(p[i+2] − 2p[i] + p[i−2])/4`, a **wider** second difference than the `p[i+1] − 2p[i] + p[i−1]` that
+replaced it, and a wider stencil low-passes the curvature for free. A stencil that is fully periodic
+but keeps that width reproduces the old non-monotonicity exactly (0.881 at σ=0 against 0.826 at σ=1)
+while being perfectly start-invariant.
+
+So the two effects are separable, and neither is what the earlier drafts said: **periodicity buys
+start-invariance**, and the σ=0 ICC fell from 0.862 to 0.790 because the tight stencil stops
+smoothing the *unsmoothed* contour for free. σ=0 only ever looked good because the derivative was
+secretly smoothing it. At σ ≥ 2 the explicit smoothing dominates and all three stencils agree, which
+is why the shipped σ has never changed — only the account of why.
+The gate also exposed a fixture error of our own: the unperturbed reference ring was analytic while
+both perturbed variants were rasterized, which confounded the perturbation with the rasterization and
+understated the curvature count's ICC by ~0.3 — enough to have wrongly gated out a good descriptor.
+All three variants now take the identical round trip.
+
+`n_resample` was raised from the proposed 128 to 256 on the same kind of evidence: the descriptor's
+residual dependence on the arbitrary contour start vertex, which carries no shape information, falls
+as O(N^−2) — 4.1e-3 at 128 against 7.8e-4 at 256 — and EFD is O(N·order), so the extra samples are
+free.
+
+### Why elliptic Fourier descriptors rather than Procrustes
+
+The real competitor is generalized Procrustes analysis on sliding arc-length semilandmarks, the
+standard in geometric morphometrics, and that is the comparison a reviewer will make. It is the wrong
+tool here for three reasons specific to this data. There is no **homology**: a Huh7 and a pHDF share
+no corresponding boundary points, and the sliding step optimizes bending energy, a criterion that
+presumes correspondence is meaningful — on unlabeled cell outlines it manufactures an arbitrary but
+confident-looking alignment. The sliding optimization is **iterative and reference-dependent**, so
+one cell's descriptor depends on the rest of the sample, and adding cells changes existing cells'
+coordinates — which would silently break the persisted transform and the cross-well assignment it
+exists to enable; EFD is a per-cell closed-form transform. And Procrustes superimposition solves the
+same rotation/scale/reflection nuisance that the phasor invariants solve in closed form, but by
+*estimation*, inheriting the same ill-conditioning on near-circular shapes that killed phase
+alignment — and Huh7 are near-circular by construction. The cost is that EFD coefficients are less
+directly interpretable than landmark displacements, and that is paid explicitly: the auto-namer and
+the whole cluster-profile table read the interpretable scalars, not the EFD columns, and the
+prototype glyph is a drawn medoid outline rather than a coefficient plot. If a future question
+genuinely needs landmark homology, Procrustes on semilandmarks is the right method to add then.
+
+### Verification
+
+117 tests across the three modules, plus the full fast suite (1800 passed, 11 skipped) and a headless
+boot check after the panel restructure. Invariance is probed on a genuinely asymmetric polygon — a
+symmetric one passes rotation and reflection trivially — and every positive claim is paired with a
+control that must fail: three different shapes must give different descriptors, a pure rotation must
+be recognized as the *same* shape, stratification must still detect a genuine within-stratum effect,
+and separated blobs must all clear the stability floor.
+
+Every new guard is mutation-proved RED on the bug it guards. The repeatability gate is shown to catch
+a raw-staircase perimeter *and* to pass the correctly-measured descriptor on the same radii, so its
+failure is attributable to the mutation rather than to a strict threshold. The ICC gate is exercised
+with an injected failing score, so it keeps testing the mechanism now that every real descriptor
+passes. The no-Raman panel guard is proved by un-gating one tab. The three extractions carry static
+proofs that the moved body is byte-identical.
+
+Two fixture bugs were found by measurement rather than assumed away, and both are now recorded in the
+tests so they are not reintroduced. The continuum fixture originally varied elongation alone with
+zero roughness, which is not a filled cloud but a sharply curved 1-D manifold, and it made the
+negative control look broken when the fixture was at fault. And several plausible-sounding "unstable
+cluster" fixtures turned out to be perfectly stable under 80 % subsampling — k-means partitions them
+identically every time — because diffuse is not the same as ambiguously partitioned; only genuine
+partition ambiguity destabilizes.
+
+### Decisions to revisit
+
+- The **degenerate 1-D continuum** limitation above. If real wells ever produce descriptor clouds
+  close to one-dimensional, the separation leg will need a third check.
+- **Bootstrap sensitivity.** Clusterboot at 80 % subsampling with a fixed k-means seed is on the
+  conservative side — it separated an ambiguous partition (0.73) from clean blobs (0.98), but the
+  margin is not large. If unstable classes start slipping through on real data, a true bootstrap with
+  replacement is the stronger perturbation.
+- **`curvature_extrema` remains borderline.** It clears the floor at 0.91 with the shipped smoothing,
+  but it is an integer count, so its ICC is structurally lower than the continuous descriptors'. It
+  is the first descriptor the runtime gate will drop on a poorly-segmented well.
+
 ## 2026-07-20 — Two shared-state bugs around the cell label mask: a stale mask after re-segmentation, and blanks that could land on cells
 
 **Motivation.** Both were found during the prerequisite verification pass for the shape-clustering
