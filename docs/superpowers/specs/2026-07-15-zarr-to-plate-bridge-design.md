@@ -102,7 +102,7 @@ zarr transition first. Several are **the same work.** Mapping them:
 | **A6/A8 — persist per-point provenance (measured xy/region/ELLA)** | The zarr schema provides the **storage slot** (`band_results/point_xy`, `point_region`, …, B.2) | **Storage done; capture remains.** Threading *measured positions* from the acquisition/export round-trip is still a plate/ML task, not format work |
 | **A7 — P0 integrity net (spectra/gating/ingest god-functions)** | Zarr preserves the choke-points and doesn't edit those functions | **Orthogonal.** Still respect it before ML |
 | **A9 — spectral-QC gate** | Independent of the persistence format | **Unchanged plate/ML task** |
-| **A1/A2 — main() headroom & the 827-line gate** | UI wiring; independent of zarr | **Unchanged** (needed for the Experiment tab) |
+| **A1/A2 — main() headroom & the function-length gate** (now **793**, zero headroom as of 2026-07-19) | UI wiring; independent of zarr | **Unchanged** (needed for the Experiment tab; extract `mode_wiring.py` first) |
 | **A5 — per-well UI/widget state on swap** | Independent of zarr (it's Qt state) — but the well store gives it a clean home (`config/` + manifest) | **Unchanged**, slightly eased |
 | **A10 — `ml`/`ml-export` deps** | Independent | **Unchanged** |
 | **A12 — port the ML baseline (grouped CV, Pipeline)** | Independent | **Unchanged** |

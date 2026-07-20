@@ -4,6 +4,15 @@
 **Date:** 2026-07-14
 **Author:** Herb + design session
 
+> **AMENDED (2026-07-20, Herb-accepted):** `docs/superpowers/specs/2026-07-20-plate-plan-codebase-review.md`
+> is the canonical top layer. It changes two things in this spec: (1) **§3.1 `batch_id`** — no longer a
+> free-typed "one batch per experiment" field; it is **derived from/validated against
+> `AcquisitionSession.acq_date` + the Seed event and reconciled with the already-shipped `round_id`**
+> (a round = a measurement visit; a batch = a biological prep; the split reads the coarsest grouping
+> present, well ⊃ round ⊃ batch; migration never maps round→well). (2) The per-cell metadata mechanism
+> (§3.2, §12) is now **proven twice** in shipped code (`gate_group` + `round_id`) — generalize it, don't
+> build a parallel keying path.
+
 ---
 
 ## 1. Motivation
@@ -63,8 +72,12 @@ file (not the filename — files move). Points inherit their cell's key plus a s
 **`batch_id` is a first-class field, distinct from well/experiment.** A batch = one physical
 prep/day/operator run — the unit across which biological/technical variation is NOT controlled.
 A plate's wells are often *one* batch (same prep/day), so **well ≠ batch and plate ≠ batch in
-general**; the user records `batch_id` explicitly (default: one batch per experiment, overridable
-per well-group). This is the grouping the ML tab's honest cross-validation requires (ML spec §7),
+general**. **[2026-07-20 accepted:]** `batch_id` is **not** a free-typed field — it is **derived from and
+validated against `AcquisitionSession.acq_date` + the Seed/prep event, and reconciled with the shipped
+`round_id`** (`core/acquisition_session.py`; a re-acquisition round is a measurement *visit*, a batch is a
+biological *prep* — they don't nest cleanly, so analysis reads the **coarsest grouping present, well ⊃ round
+⊃ batch**, and migration maps an old multi-round session to **one well with multiple rounds, never
+round→well**). This is the grouping the ML tab's honest cross-validation requires (ML spec §7),
 and it is why "grouping by cell" (a leakage control) must not be confused with "leaving out a
 batch" (a generalization estimate).
 
@@ -436,10 +449,13 @@ Grounded in the current architecture (for the eventual coding agents):
   `__init__`, body in `_build`, exposed via `.root`); keep a thin `_build_experiment_widget()`
   delegator in `main()`. Forms use the `QGroupBox → QVBoxLayout → QFormLayout` pattern from
   `targeting_window.py`.
-- **Per-cell metadata columns:** extend `RamanDataset` obs (generalize `gate_group`); thread a
-  `sample_meta` / per-cell tags through the **single choke-point**
-  `analysis_ingest.build_art_from_merged`, which already pulls `excluded_ids` and joins FL by
-  cell id and validates via `RamanDataset.from_art(...).validate_or_raise(...)`.
+- **Per-cell metadata columns:** extend `RamanDataset` obs (generalize `gate_group` — **and now
+  `round_id`, a second live per-cell grouping column added since this spec was written**, so the
+  N-columns mechanism is already proven twice); thread a `sample_meta` / per-cell tags through the
+  **single choke-point** `analysis_ingest.build_art_from_merged`, which already pulls `excluded_ids`,
+  stamps `round_id`, joins FL by cell id, and validates via
+  `RamanDataset.from_art(...).validate_or_raise(...)`. Reuse `round_filter.py`'s view-selection pattern
+  for the analysis-surface scope selector rather than inventing a second one.
 - **Open cell-dict schema:** `mosaic_cells` dicts already accept ad-hoc keys (`fl`, `excluded`,
   `outline`, `provenance`) — per-cell sample tags stamp on here with no schema change.
 - **Persistence:** experiment/plate/sample metadata + color schemes into the session store

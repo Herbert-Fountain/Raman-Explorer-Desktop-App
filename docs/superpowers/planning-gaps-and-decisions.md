@@ -1,9 +1,14 @@
 # Planning gaps & decision register (2026-07-15)
 
 > **AMENDED (2026-07-19):** several gaps/decisions here are updated by
-> `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md` (the current canonical
+> `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md` (the then-canonical
 > ML-plan layer). Note also that the `docs/planning-consolidated` branch this register refers to no
 > longer exists — the companion specs live on `main` now.
+>
+> **AMENDED AGAIN (2026-07-20):** `docs/superpowers/specs/2026-07-20-plate-plan-codebase-review.md` is now
+> the canonical top layer (Herb-accepted). It **resolves** Gap #3/Decision #1 (D1 aggregation), Gap #4/
+> Decision #2 (batch_id policy), and Gap #20 (replication doctrine) — see the new "Resolutions (confirmed by
+> Herb, 2026-07-20)" block below, which supersedes the corresponding 2026-07-15 resolutions where they differ.
 
 Output of a three-lens completeness audit (integration/execution, within-plan, scientific/domain)
 across all the plate/ML/zarr planning artifacts. Two parts: **(A)** a prioritized gap log with a
@@ -45,6 +50,45 @@ acquired data becomes impossible after that).
 
 ---
 
+## Resolutions (confirmed by Herb, 2026-07-20)
+
+Fold-in of the accepted three-lens codebase-state review
+(`specs/2026-07-20-plate-plan-codebase-review.md`). These **supersede** the 2026-07-15 resolutions where
+they differ.
+
+- **D2 batch_id — SUPERSEDED.** No longer "a required, prompted, one-per-experiment field." **`batch_id` is
+  a coarser grouping DERIVED FROM and validated against `AcquisitionSession.acq_date` + the Seed/prep event**
+  (`core/acquisition_session.py`), **reconciled with the already-shipped `round_id`** — not a free-typed
+  column parallel to it. A re-acquisition **round** = a measurement *visit* (a day, below the well); a
+  **batch** = a biological *prep*. They don't nest cleanly (one prep can span days; two preps can share a
+  day), so the governed split reads the **coarsest grouping present (well ⊃ round ⊃ batch)** and the advisor
+  **labels** leave-one-round-out ("cross-day measurement reproducibility") vs leave-one-batch-out
+  ("cross-batch biological generalization"). **Migration is a hard rule: an old multi-round session → one
+  well with multiple rounds/batches, NEVER round→well.** ⇒ **Gap #4 and Decision #2 are RESOLVED.**
+- **D1 canonical spectrum — REFINED.** Do **not** pre-freeze `mean(preprocess)`. Run the `preprocess(mean)`
+  vs `mean(preprocess)` A/B on real data with a **pre-registered** selection metric (held-out / CV, decided
+  a-priori — not the in-sample ρ that looks best); if within CI, default to the physically-motivated operator
+  and report both as a sensitivity arm. This work is **pulled forward to gate the Phase-3 analysis surface**
+  (it taints shipped Group-Stats / nucleus-cytoplasm numbers today), not left in Phase-4 ML prep. ⇒ **Gap #3
+  / Decision #1 disposition updated (still ★, still needs the recorded A/B before the baseline trains).**
+- **Gap #20 replication doctrine — RESOLVED (direction):** unify on "read the coarsest grouping present";
+  when compared wells share one batch, the advisor reports the well count only *with* a "1 batch: within-prep,
+  not generalizable" qualifier, mirroring the ML `n_batches==1` refusal (which stays constructive — still
+  shows the within-batch value, loudly labeled).
+- **Sequencing — new accepted decision:** **decouple the plate data-model spine from the (still-unwired)
+  zarr transition.** Build the composite-key / `batch_id` / metadata columns on the current session format now
+  (additive obs columns + `(experiment_id, well_id)` attrs), keep the bridge's B.5 namespace reservations so
+  zarr is a later drop-in backend. Zarr is what the spine migrates *onto*, not a prerequisite.
+- **`main()` headroom — corrected fact:** `main()` = **793** and `MAX_FN_LINES` was ratcheted **827→793**
+  (2026-07-19) → **zero** headroom. `mode_wiring.py` extraction (Task 0.1) is a **hard blocker** before any
+  Experiment-tab code and must add a **delegator table** so future tabs cost ~1 line each. (Corrects the
+  stale `main()`=827/1091 figures in Gap #6/D4.)
+- **Generalize, don't parallel-build:** the "N metadata columns" mechanism is already proven twice
+  (`gate_group` + `round_id` through the `analysis_ingest` choke-point + the typed `RamanDataset` obs
+  contract) — extend it; do not invent a second per-cell keying path.
+
+---
+
 ## A. Gap log (prioritized)
 
 **Disposition key:** `HERB` = needs Herb's decision · `PLAN` = fold a task/test into a named plan ·
@@ -60,8 +104,8 @@ acquired data becomes impossible after that).
 |---|---|---|
 | 1 | **Branch topology broken for an executor.** Docs *used to* live on 3 diverged branches (`docs/plate-ml-specs`, `docs/planning-consolidated`) with `main` past the cited line numbers. | ✅ **RESOLVED (2026-07-20):** all the plans + specs are on `main` now; both old branches are gone. Every plan header and the ralph protocol updated to say "execute on a fresh branch off current `main`." Only remaining care: cited line numbers may have drifted as `main` advanced — re-derive them against the current files before relying on them. |
 | 2 | **A6 AppState persistence boundary is unbuilt and unowned.** The plate's lazy per-well handles + the A5 swap-serialization + zarr bridge B.4 all need `AppState.to_persisted()/from_persisted() + PERSISTED_KEYS` — which doesn't exist and is no Phase-0 task. Without it, a well swap silently shows the previous well's ~35 widget values. | PLAN (add A6 as an explicit plate Phase-1 prerequisite; reconcile A5+A6 into one `PERSISTED_KEYS` contract; key-set guard on the REAL AppState). |
-| 3 | **Canonical per-cell spectrum is unresolved AND already inconsistent in code.** `analysis_ingest` ships `preprocess(mean(points))`; the nucleus/cyto paired test uses `mean(preprocess(points))`; the ML tab adds a 3rd (pooled tokens). The ML manifest records the preprocessor but *not* the aggregation → a model isn't reproducible-to-number. "Not frozen in the format" hides that it's already frozen *differently* in every published number. | **HERB** + PLAN (ratify one representation before the ML baseline trains; add aggregation to the manifest; add a relationship test). REG #1. |
-| 4 | **`batch_id` default erases batch structure + no acquisition capture.** Default "one batch per experiment" will silently label a multi-day plate as single-batch, defeating the LOBO honesty the whole ML validity story rests on. Can't be reconstructed after acquisition. | **HERB** + PLAN (prompted required field tied to the Seed/prep event; warn when wells span days but share a batch_id; log the batch map in every run manifest). REG #2. |
+| 3 | **Canonical per-cell spectrum is unresolved AND already inconsistent in code.** `analysis_ingest` ships `preprocess(mean(points))`; the nucleus/cyto paired test uses `mean(preprocess(points))`; the ML tab adds a 3rd (pooled tokens). The ML manifest records the preprocessor but *not* the aggregation → a model isn't reproducible-to-number. "Not frozen in the format" hides that it's already frozen *differently* in every published number. | **HERB** + PLAN — **updated 2026-07-20:** run the `preprocess(mean)` vs `mean(preprocess)` A/B with a **pre-registered** (held-out/CV) selection metric — do **not** pre-freeze `mean(preprocess)`; **pull forward to gate Phase 3** (it taints shipped Group-Stats/nucleus numbers today); record the operator per artifact. REG #1. |
+| 4 | **`batch_id` default erases batch structure + no acquisition capture.** Default "one batch per experiment" will silently label a multi-day plate as single-batch, defeating the LOBO honesty the whole ML validity story rests on. Can't be reconstructed after acquisition. | ✅ **RESOLVED (2026-07-20):** `batch_id` **derived from/validated against `AcquisitionSession.acq_date` + the Seed event** and **reconciled with the shipped `round_id`** (not a parallel free-typed field); split reads coarsest grouping well⊃round⊃batch; migration never round→well. See "Resolutions (2026-07-20)". |
 | 5 | **No 2nd/3rd-batch acquisition roadmap.** Every ML validity claim gates on ≥2–3 batches, but acquiring them — the actual bottleneck — is unplanned and unowned. | **HERB** (a first-class data-acquisition roadmap: how many, what varies vs replicates, the N-cells trigger, when). REG #3. |
 
 ### P1 — close before the default flip / plate freeze
@@ -82,7 +126,7 @@ acquired data becomes impossible after that).
 | 17 | **Measured-vs-requested position capture conflated.** The WITec round-trip carries *no* XY; Task 0.5 threads *requested* positions and calls them measured → re-introduces the region-mislabel it's meant to fix. | PLAN (a Phase-0 investigation: does the WITec export report measured XY at all? If not, `provenance_complete=False` and gate region features out). |
 | 18 | **Legacy in-memory session → Experiment container construction unspecified** (the "1-well experiment" degenerate case). | PLAN (a legacy-import task: `.zip` → AppState → adopt a v1 `.rmz` well store → register as the sole WellHandle). |
 | 19 | **7 data-model prerequisites** (canonical provenance/staleness signature — two incompatible `built_from` schemes today; id-keyed obs; single `Cell` construct) are deferred by the 1:1 port but assumed present by the plate/ML specs. | **HERB**/PLAN (schedule the load-bearing ones before the default flip, or record the risk). REG #15. |
-| 20 | **Well-vs-batch replication doctrine inconsistent** — stats §10.2 blesses well-level as "population"; ML §7 says only batch-level generalizes. Under the one-batch default a scientist can publish a single-batch "population" claim. | PLAN (unify: the stats advisor applies the same batch-awareness / n_batches==1 caution). |
+| 20 | **Well-vs-batch replication doctrine inconsistent** — stats §10.2 blesses well-level as "population"; ML §7 says only batch-level generalizes. Under the one-batch default a scientist can publish a single-batch "population" claim. | ✅ **RESOLVED direction (2026-07-20):** unify on "read the coarsest grouping present (well ⊃ round ⊃ batch)"; advisor qualifies a shared-batch well count as "1 batch: within-prep, not generalizable", mirroring the ML `n_batches==1` refusal. PLAN the implementation. |
 | 21 | **Unstained-control well-group not enforced in plate design** — the stain-artifact loop hard-requires it; can't retrofit. | PLAN (design-time warning in the Experiment tab when a plate lacks unstained controls). |
 | 22 | **Multi-week incremental acquisition vs whole-file rewrite unreconciled** — a growing plate rewritten whole on every well-completion over weeks is unbudgeted I/O + a crash-exposure window on expensive data. | **HERB**/PLAN (analyze per-well durability; the bridge's separate per-well stores already enable sealing a completed well). REG #6. |
 | 23 | **ML split-choke-point invariant only partially guarded in Phase 0** — Task 0.9 tests batch-grouping + FL-leak, not the scaler/feature-selection in-fold. | PLAN (extend Task 0.9 to all classical-baseline fitting steps). |
@@ -107,9 +151,9 @@ published numbers → needs Herb sign-off before the code path that bakes it in 
 
 | # | Decision | Owner | ★ | Current default / leaning | Blocks |
 |---|---|---|:--:|---|---|
-| 1 | **Canonical per-cell spectrum** (`preprocess(mean)` vs `mean(preprocess)` vs pooled tokens) | Herb | ★ | *inconsistent today* (analysis = `preprocess(mean)`; paired test = `mean(preprocess)`) | ML baseline (Task 0.9), stats |
-| 2 | **`batch_id` acquisition-capture policy** | Herb | ★ (validity) | "one per experiment" (unsafe) | plate Phase 1, ML |
-| 3 | **2nd/3rd-batch acquisition roadmap** (count, design, N-cells trigger) | Herb | — | unplanned | ML Phase 5 |
+| 1 | **Canonical per-cell spectrum** (`preprocess(mean)` vs `mean(preprocess)` vs pooled tokens) | Herb | ★ | ✅ **RESOLVED 2026-07-20:** decide by **pre-registered cross-validated predictive ρ** (held-out cells, bootstrap CI; tie → physically-motivated operator); on the current batch now, re-confirm under LOBO at batch 2; **pulled forward to gate Phase 3** | Phase-3 analysis surface, ML baseline (Task 0.9), stats |
+| 2 | **`batch_id` acquisition-capture policy** | Herb | ★ (validity) | ✅ RESOLVED 2026-07-20: derived from `acq_date` + reconciled with `round_id` (not free-typed) | plate Phase 1, ML |
+| 3 | **Batch acquisition roadmap** (count, design, N-cells trigger) | Herb | — | ✅ **DIRECTION SET 2026-07-20:** ≥2 independent batches (independent preps, not extra wells) to unlock LOBO; data model scales to **N** + growing projects; single-batch modeling allowed with generalization claims gated. Exact 2nd/3rd-batch design + N-cells trigger still Herb's to schedule. | ML Phase 5 |
 | 4 | **Equivalence-gate data access** (AWS box / synthetic proxy / Herb-gated) | Herb | — | undecided | zarr Z3/Z6 |
 | 5 | **Ralph-loop coordination** during the migration (pause / carve tracks) | Herb | — | active loop, conflicts | zarr/plate execution |
 | 6 | **Store type for multi-week durability** (ZipStore-only vs directory autosave vs per-well sealing) | Herb/impl | — | ZipStore-only (locked v1) but acquisition durability unanalyzed | plate acquisition |

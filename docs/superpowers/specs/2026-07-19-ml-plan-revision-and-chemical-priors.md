@@ -1,7 +1,12 @@
 # ML plan — 2026‑07‑19 revision + chemical‑prior design (§6.5)
 
-> **START HERE for ML work — this is the current canonical ML-plan layer.** It sits on top of the
-> two 2026‑07‑15 docs below; read it first, then those for the parts it does not touch. Where they
+> **START HERE for ML work — this is the canonical ML-plan layer.** It sits on top of the
+> two 2026‑07‑15 docs below; read it first, then those for the parts it does not touch.
+> **Newer still (2026‑07‑20, Herb-accepted):** `specs/2026-07-20-plate-plan-codebase-review.md` is the
+> canonical top layer for the plate/data-model deltas — it **corrects D6** (`main()` is now **793** = the
+> gate, **zero** headroom, not "6 lines") and **expands D8** (`round_id`/`AcquisitionSession` is the batch
+> precedent, so `batch_id` is a *reconciliation* — see that doc's Part III for the accepted policy). Read it
+> alongside this one. Where they
 > differ, this revision wins. (Note: the `chem_features_A` pure module it calls for in §6.5 now
 > exists on `main` as `raman/analysis/chem_priors/band_scores.py`, salvaged from the shelved
 > band-score feature.)
@@ -93,8 +98,12 @@ preprocessed `X`** (no raw field; `raman_dataset.py:37`), recomputing raw from `
 **A19** ("persist raw in the typed contract") can build on `coprimary`'s approach, and the **D1 A/B**
 (`preprocess(mean)` vs `mean(preprocess)`) remains mandatory *before* any baseline trains.
 
-### D6 — `main()` headroom is now 6 lines — Task 0.1 (extract mode‑wiring) is urgent
-`main()` = **821** lines vs the CI gate `MAX_FN_LINES = 827` (`test_codebase_metrics.py:17`). No
+### D6 — `main()` headroom is now ZERO — Task 0.1 (extract mode‑wiring) is a hard blocker
+> **[2026-07-20 correction]** The gate was ratcheted **827→793** the day after this was written
+> (shape-clustering Phase 0a), and `main()` is now **exactly 793 = the gate → zero headroom** (not the
+> "6 lines" below). Extraction must add a **delegator table** so future tabs cost ~1 line each.
+
+`main()` = **793** lines vs the CI gate `MAX_FN_LINES = 793` (`test_codebase_metrics.py:17`). No
 `mode_wiring.py` was extracted. OSP's new "Field Reconstruction" tab wiring consumed headroom. Any ML
 tab added inline trips CI immediately — extract first.
 

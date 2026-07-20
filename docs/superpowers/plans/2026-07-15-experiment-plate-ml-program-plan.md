@@ -1,10 +1,14 @@
 # Experiment/Plate + ML Tab — Program Implementation Plan
 
-> **AMENDED (2026-07-19) — read the revision first.** The "current reality" this plan assumes is
-> revised by `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md` (Part I
-> deltas — e.g. Optimal Sensor Placement has since delivered a prerequisite, and "no supervised ML
-> in the app" now needs a qualifier). That revision is the current canonical ML-plan layer; read it
-> before executing anything here.
+> **AMENDED (2026-07-19, then 2026-07-20) — read the newest layer first.** The "current reality" this plan
+> assumes is revised by `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md` (Part I
+> deltas — e.g. Optimal Sensor Placement delivered a prerequisite, and "no supervised ML in the app" needs a
+> qualifier) and then by the **Herb-accepted** `docs/superpowers/specs/2026-07-20-plate-plan-codebase-review.md`,
+> which is now the **canonical top layer**. The 2026-07-20 layer re-baselines three things this plan states as
+> fact: **A2** (`main()` is now **793** = the gate, **zero** headroom, not 827); **A1** (a batch/replicate
+> concept **does** exist now — `round_id`/`AcquisitionSession` — so `batch_id` is a *reconciliation*, not a
+> greenfield build); and the **"zarr first"** sequencing (the data-model spine is now decoupled from the
+> unwired zarr transition). Read the 2026-07-20 layer before executing anything here.
 
 > **For agentic workers:** This is a **program plan** — a prioritized pre-development
 > challenge list plus a phased decomposition into subsystem sub-plans. Each phase becomes its
@@ -65,8 +69,14 @@ ref + small obs table); materialize **only the active well** (optionally +neighb
 24 live `AppState`s. **Benchmark peak RSS with a real mosaic before committing the container
 shape.** This decision precedes all Phase-1 work and interacts with zarr sequencing (A9).
 
-**A1. ★ No batch identity → "honest LOBO" is undefined and currently unachievable.** There is no
-`batch`/`replicate` concept anywhere in `src/`; the data is single-batch; the reference baseline
+**A1. ★ No batch identity → "honest LOBO" is undefined and currently unachievable.**
+> **[2026-07-20 correction]** This is no longer true: a batch/replicate axis **does** exist —
+> `round_id` (per-cell obs), backed by `AcquisitionSession(session_id, operator-confirmed `acq_date`,
+> machine_stamp)` in `core/acquisition_session.py`, threaded through the `analysis_ingest` choke-point.
+> So `batch_id` is a **reconciliation** with `round_id`/`acq_date` (see the 2026-07-20 layer, Part III),
+> **not** a from-scratch column. The rest of A1 (random cell-level CV in the reference baseline) still holds.
+There was no
+`batch`/`replicate` concept anywhere in `src/` *when this was written*; the data is single-batch; the reference baseline
 uses random cell-level `StratifiedKFold` (`livedead_ml_experiment.py:134`). "Grouped CV" conflates
 *cell*-grouping (a multiple-instance leakage control) with *batch*-grouping (a generalization
 estimate) — they are different guarantees.
@@ -76,9 +86,10 @@ grouping** and **refuses to emit a "generalization" metric when `n_batches == 1`
 loudly *within-batch / optimistic*. Separate the two grouping concerns in code and docs. Cross-batch
 claims are deferred until ≥2–3 batches exist.
 
-**A2. `main()` has zero headroom against the 827-line function gate.** `napari_explorer.py:main`
-= exactly 827 = `MAX_FN_LINES` (`test_codebase_metrics.py:17`). Any net line fails CI; a new mode
-needs ~15–20.
+**A2. `main()` has zero headroom against the function-length gate.** `napari_explorer.py:main`
+= exactly **793** = `MAX_FN_LINES` (`test_codebase_metrics.py:17`; the gate was ratcheted **827→793** on
+2026-07-19, shape-clustering Phase 0a — so this remains a hard zero-headroom blocker at the new number).
+Any net line fails CI; a new mode needs ~15–20.
 *Resolution:* extract a cohesive block out of `main()` first (Task 0.1). Extract **enough for the
 known Phase-2/4 additions with margin**, and adopt a delegator-table so each new tab adds ~1 line,
 not 15–20. Ratchet the gate only deliberately, with a documented reason.
