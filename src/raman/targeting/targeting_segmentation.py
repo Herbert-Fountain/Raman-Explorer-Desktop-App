@@ -22,7 +22,17 @@ class SegmentationMixin(_Base):
     def _ensure_blank_labels(self):
         """Return the label mask, reconstructing it from the cell outlines (and
         caching it) when the single-tiff segmentation left _state['labels']
-        unset. Used by auto-pick + the place-blank cell-safety check."""
+        unset. Used by auto-pick + the place-blank cell-safety check.
+
+        THE GUARD IS ``labels is None``, so this is a fill-an-empty-key path and NOT a repair path:
+        a mask left over from a previous, differently-numbered segmentation is indistinguishable
+        from a correctly-cached one and would be returned as-is. Every writer that RENUMBERS cells
+        must therefore clear the key itself — see `_apply_segmentation_result`, and
+        `test_resegment_invalidation.py` for the regression guard.
+
+        Rasterizes EVERY cell in ``mosaic_cells``, including excluded ones: the mask records where
+        cells physically are, and `_auto_pick_blanks` reads label 0 as background when choosing
+        blank-reference pixels. Omitting an excluded cell would let a blank land on top of it."""
         labels = self._state.get("labels")
         if (labels is None and self._state.get("mosaic_cells")
                 and self._state.get("bf_img") is not None):
@@ -35,6 +45,49 @@ class SegmentationMixin(_Base):
                 _logger.warning(f"[blanks] mask reconstruction failed: {_le}")
                 labels = None
         return labels
+
+    def _apply_segmentation_result(self, cells):
+        """Install a fresh segmentation result into state, invalidating everything keyed to the OLD
+        cell numbering.
+
+        Extracted from the ``_finish_ok`` closure inside ``_on_segment_mosaic`` so the invalidation
+        set is a single testable unit — as a nested closure it could not be exercised without
+        standing up the whole Qt window and running Cellpose.
+
+        ``segment_mosaic_iter`` renumbers every cell ``i + 1``, so cell id 7 after a re-segmentation
+        is a DIFFERENT physical cell from id 7 before it. Anything keyed on the old ids is therefore
+        not merely stale but actively WRONG, and must be dropped here rather than left for a
+        consumer to trip over."""
+        self._state["mosaic_cells"] = cells
+        self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
+        # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
+        # `labels[y, x] -> cid` (the Results BF click handler) and `labels == cid` (the BF overlays),
+        # so a mask left over from the previous segmentation silently resolves the WRONG CELL rather
+        # than failing. It cannot be repaired lazily either — `_ensure_blank_labels` rebuilds only
+        # when the key is None, so a stale array is indistinguishable from a valid cached one and
+        # would survive for the rest of the session and into the saved zip.
+        #
+        # Clearing (rather than rebuilding here) keeps this cheap: rasterizing every outline over a
+        # gigapixel mosaic is expensive, and the lazy reconstruction already exists for consumers
+        # that actually need the mask.
+        self._state["labels"] = None
+        # Per-cell NUCLEUS STATUS is a {cell_id: "auto"|"relaxed"|"none"} map, so it is stale in the
+        # same way — and it converts into something worse than a wrong highlight. `_on_exclude_no_
+        # nucleus` excludes every cell whose status is "none", and an excluded cell's Raman is
+        # dropped from every downstream viewer and statistic at the ingest choke-point, with an audit
+        # row recording it as a legitimate no-nucleus exclusion. A stale map therefore removes the
+        # WRONG cells from the dataset permanently, plausibly and auditably, with no error.
+        #
+        # It is also invisible at re-segmentation time: `_recompute_spatial_gates` reads the map, but
+        # fresh cells carry no `excl_reason`, so nothing looks wrong until the operator later clicks
+        # "Exclude cells with no nucleus". The nucleus MASK itself is a pixel mask and stays
+        # spatially valid — only the id-keyed status has to be re-derived.
+        self._state["nucleus_cell_status"] = None
+        # New cell IDs → manual excludes are gone, but the spatial gates
+        # (include/exclude polygons) still apply; re-derive them.
+        self._recompute_spatial_gates()
+        self._show_mosaic_cells()
+        self._refresh_readouts_indicator()   # new cells → readouts now stale
 
     def _point_on_cell(self, x, y):
         """True if (x, y) full-res px falls inside any cell outline."""
@@ -257,13 +310,7 @@ class SegmentationMixin(_Base):
             dlg.setValue(done)
 
         def _finish_ok(cells):
-            self._state["mosaic_cells"] = cells
-            self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
-            # New cell IDs → manual excludes are gone, but the spatial gates
-            # (include/exclude polygons) still apply; re-derive them.
-            self._recompute_spatial_gates()
-            self._show_mosaic_cells()
-            self._refresh_readouts_indicator()   # new cells → readouts now stale
+            self._apply_segmentation_result(cells)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
@@ -425,11 +472,26 @@ class SegmentationMixin(_Base):
         # visible indicator; the window may read "busy" during a long compute.
         flatfield_on = self._chk_flatfield.isChecked()
         method = self._ff_method_combo.currentData() or "local"
-        labels = self._state.get("labels")
-        cmask = (labels > 0) if labels is not None else None
+        # Route through the lazy rebuild, NOT the raw key. `cell_mask` is the term that removes cell
+        # pixels from the background sample in `estimate_flatfield`; with None it silently skips
+        # cell exclusion, so the illumination model is fitted over a background that still contains
+        # every (bright, stained) cell and the divisor comes out inflated where cells are dense —
+        # biasing the stored per-cell FL LOW exactly there. Those values are not display: they are
+        # persisted onto each cell, joined onto the Raman art by id, drive the FL gating axis, and
+        # are the continuous ML target. The checkbox tooltip also promises "cells excluded".
+        #
+        # This was the ONE direct reader of the key in this file — lines 509, 618 and 871 all use
+        # the rebuild. It mattered little while the key was only ever empty on a fresh segmentation,
+        # but `_apply_segmentation_result` now clears it deliberately, and its own last line tells
+        # the operator the readouts are stale — i.e. prompts exactly the recompute that was degraded.
         self._state["_readouts_running"] = True
         self._mark_dirty()                            # per-cell FL readouts are a saved change
         self._show_loading("Computing per-cell readouts …")
+        # AFTER the busy dialog: the rebuild is now the first expensive step (a full-mosaic int32
+        # allocation plus a per-cell polygon rasterization), and the comment above promises the
+        # indicator is painted first. It was briefly placed before it.
+        labels = self._ensure_blank_labels()
+        cmask = (labels > 0) if labels is not None else None
         try:
             for idx, name in chans:
                 img = stack[idx]
