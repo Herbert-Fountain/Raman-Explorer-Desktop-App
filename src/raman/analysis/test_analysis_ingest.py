@@ -2,6 +2,8 @@ import numpy as np
 import pytest
 
 from raman.analysis import analysis_ingest as ai
+from raman.analysis import analysis_ingest          # plan-verbatim alias for the spine tests
+from raman.core.acquisition_session import AcquisitionSession
 
 
 class _StubPre:
@@ -423,3 +425,44 @@ def test_build_art_fl_round_keeps_every_label_when_all_cells_are_from_that_round
         round_of_cell={1: "r1", 2: "r1"}, fl_round="r1")
     assert art["gate_group"] == {1: "live", 2: "dead"}
     assert art["n_gate_out_of_round"] == 0
+
+
+# --- Task B3/C2: plate/experiment spine + first-class raw at the ingest choke-point ---
+
+class _IdentityPre:
+    wavenumbers_ = np.array([100.0, 200.0])
+
+    def fit_transform(self, X, wn):
+        self.wavenumbers_ = np.asarray(wn, float)
+        return np.asarray(X, float)
+
+    def transform(self, X):
+        return np.asarray(X, float)
+
+
+def _tiny_inputs():
+    labels = np.zeros((4, 4), dtype=int); labels[0, 0] = 1; labels[1, 1] = 2
+    return dict(
+        cell_ids=np.array([1, 2]), wavenumbers=np.array([100.0, 200.0]),
+        spectra=np.array([[1.0, 2.0], [3.0, 4.0]]), point_spectra={}, groups={},
+        labels=labels, um_per_px=None,
+        preprocessor=analysis_ingest._identity_preprocessor()
+        if hasattr(analysis_ingest, "_identity_preprocessor") else _IdentityPre(),
+    )
+
+
+def test_ingest_stamps_batch_and_identity():
+    art = analysis_ingest.build_art_from_merged(
+        **_tiny_inputs(),
+        round_of_cell={1: "r1", 2: "r1"},
+        sessions=[AcquisitionSession(session_id="r1", acq_date="2026-05-01")],
+        experiment_id="exp-1", well_id="A1",
+    )
+    assert list(art["batch_id"]) == ["batch:2026-05-01", "batch:2026-05-01"]
+    assert art["experiment_id"] == "exp-1" and art["well_id"] == "A1"
+
+
+def test_ingest_batch_defaults_to_legacy_without_sessions():
+    art = analysis_ingest.build_art_from_merged(**_tiny_inputs())
+    assert list(art["batch_id"]) == ["batch0", "batch0"]
+    assert art["experiment_id"] is None and art["well_id"] is None
