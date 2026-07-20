@@ -757,6 +757,69 @@ def _make_analysis_panel_controller(*, _explore_source, _targeting_bridge, _targ
         results_tab_state=_results_tab_state)
 
 
+def _make_experiment_controller(*, cluster_palette, show_central_override, set_active_mode_style,
+                                open_targeting_setup_window, open_explore_window, router,
+                                targeting_window, explore_window):
+    """Assemble the Experiment-tab (24-well plate) controller (Phase-2 Task 1).
+
+    Lifted to module scope — like ``_make_analysis_panel_controller`` — so wiring the Experiment mode
+    into ``main()`` costs it a compact construction + one ModeSpec/styler/register line each, NOT a full
+    ``_switch_to_experiment`` closure body (``main()`` is at the CI function-length ceiling).
+
+    The container is the Phase-2 M1 bootstrap: the CURRENT single-session bundle read as a 1-well
+    ``Experiment`` (well ``A1``). It is derived LAZILY through a holder keyed on the loaded session path
+    (``session_io._current_session_path``) rather than captured once at startup — because at construction
+    time no session is loaded yet, and a later ``Open Session`` must be reflected. Before any load the
+    plate shows an empty 24-well grid (no ``bundle_path`` → nothing acquired → ``Open`` disabled).
+
+    ``on_open_well`` drives the already-built active-well swap (``well_swap.WellSwapDriver`` +
+    ``session/experiment.swap_active``): it first ensures BOTH windows are built (the driver reaches into
+    their live load/save + transient-state surfaces), performs the swap, and — unless the swap
+    guard-aborts (``None``: a dirty-decline or save-timeout) — routes to Targeting Setup so the operator
+    lands on the freshly-materialized well. The plate is rebuilt on each ``switch()`` so it always
+    reflects the live container (cheap: a scatter + a form)."""
+    from types import SimpleNamespace
+    from raman.app.experiment_panel import build_experiment_widget
+    from raman.app.well_swap import WellSwapDriver
+    from raman.session import experiment as _exp_mod
+
+    _holder = {"exp": None, "path": None}          # lazily-bootstrapped Experiment, keyed by session path
+    _driver = {"obj": None}
+
+    def _get_experiment():
+        from raman.session import session_io as _sio
+        path = getattr(_sio, "_current_session_path", None)
+        if _holder["exp"] is None or _holder["path"] != path:
+            _holder["exp"] = (_exp_mod.import_legacy_session(path, well_id="A1") if path
+                              else _exp_mod.new_experiment(name="Experiment"))
+            _holder["path"] = path
+        return _holder["exp"]
+
+    def _swap_driver():
+        if _driver["obj"] is None:                 # the two windows must be BUILT before it is exercised
+            _driver["obj"] = WellSwapDriver(targeting_window, explore_window)
+        return _driver["obj"]
+
+    def _on_open_well(well_id):
+        open_targeting_setup_window()              # ensure the single-session load/save surface exists
+        open_explore_window()                      # ensure the Explore transient-state/build surface exists
+        res = _exp_mod.swap_active(_get_experiment(), well_id, _swap_driver())
+        if res is None:
+            return                                 # guarded abort — leave the active well + mode unchanged
+        router.switch("Targeting Setup")
+
+    def build_widget():
+        return build_experiment_widget(get_experiment=_get_experiment, on_open_well=_on_open_well,
+                                       cluster_palette=cluster_palette)
+
+    def switch():
+        show_central_override(build_widget())
+        set_active_mode_style("Experiment")
+
+    return SimpleNamespace(switch=switch, build_widget=build_widget, on_open_well=_on_open_well,
+                           get_experiment=_get_experiment)
+
+
 def main():
     # Install crash capture FIRST — before any window, import, or data load — so
     # an early or silent close still leaves a trace in <repo>/logs/crash.log.
