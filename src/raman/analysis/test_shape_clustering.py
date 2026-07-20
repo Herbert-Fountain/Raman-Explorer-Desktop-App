@@ -573,18 +573,26 @@ def test_descriptor_kwargs_filters_to_the_callee_signature():
     assert got == {"order": 8, "n_resample": 256}
 
 
-def test_curvature_count_is_independent_of_the_contour_start_vertex():
-    """`np.gradient` one-sides the two endpoints, so the curvature at the ring's arbitrary start
-    vertex came from an extrapolated edge — a fake low-curvature notch whose POSITION carries no
-    shape information. Rolling an already-resampled ring changes nothing but the start index, so the
-    protrusion count must not move."""
-    rng = np.random.default_rng(11)
+def test_the_shipped_curvature_count_is_start_invariant_on_the_exposing_fixture():
+    """Start-invariance of the SHIPPED function, on the fixture that can actually distinguish the
+    stencils.
+
+    A near-identical test on the module's general `_ring` fixture was DELETED rather than kept
+    alongside this one: it measured 0 flips under `np.gradient` too, so it could never go red on the
+    bug it described and made the suite look like it covered start-invariance twice when only one
+    test did. Coverage that cannot fail is not coverage."""
     flips = 0
-    for s in range(24):
-        ring = _ring(35.0, 1.0, 0.14, 700 + s)
-        pts = sd.smooth_ring(sd.resample_arclength(ring, NRS), sd.DEFAULT_SMOOTH_SIGMA)
+    for s in range(30):
+        rng = np.random.default_rng(300 + s)
+        t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+        r = (1 + 0.12 * np.cos(4 * t + rng.uniform(0, 2 * np.pi))
+             + 0.09 * np.cos(7 * t + rng.uniform(0, 2 * np.pi)))
+        r = r * (1 + rng.normal(0, 0.03, t.size))
+        p = np.column_stack([35 * r * np.cos(t), 35 * r * np.sin(t)])
+        pts = sd.smooth_ring(sd.resample_arclength(np.vstack([p, p[0]]), NRS),
+                             sd.DEFAULT_SMOOTH_SIGMA)
         base = sd._curvature_extrema(pts)
-        for off in (1, 37, 91, 150, 200):
+        for off in range(0, NRS, 6):
             if sd._curvature_extrema(np.roll(pts, off, axis=0)) != base:
                 flips += 1
     assert flips == 0, f"{flips} start-vertex rotations changed the protrusion count"

@@ -20,8 +20,9 @@ high-frequency boundary detail perimeter-like descriptors depend on, and destroy
 size-dependent way. Outlines are then re-serialized to CSV at 2 decimal places. The mitigations are
 the arc-length resample (DP spaces vertices by curvature, not arc length) plus light smoothing along
 arc length, and they are not taken on faith: `descriptor_repeatability` FAILS THE BUILD if any
-descriptor drifts monotonically with object radius, and `perturbation_icc` drops any descriptor that
-is not reproducible under a +/-1 px mask perturbation.
+descriptor drifts monotonically with object radius, and `perturbation_icc` drops any of the FIVE
+INTERPRETABLE SCALARS that is not reproducible under a +/-1 px mask perturbation (it does not
+evaluate the EFD columns — see `shape_feature_matrix`'s SCOPE LIMIT note).
 
 UNITS. Everything is in PIXELS and every descriptor is dimensionless except the single optional
 `log10_area_px` column. The pipeline must NEVER read `um_per_px`: it is unpersisted, is a routed
@@ -61,12 +62,26 @@ MIN_AREA_PX = 20.0
 #: curvature count drives the choice, being a SECOND derivative that amplifies exactly the
 #: digitization noise the smoothing exists to suppress.
 #:
-#: HISTORICAL NOTE, kept because it cost a round of debugging. Before the curvature derivatives were
-#: made periodic, this response was NON-monotonic — sigma 1.0 measured 0.813 against 0.862 for no
-#: smoothing at all, and was written up as "enough to distort, not enough to denoise". That inversion
-#: was largely an artifact of the one-sided endpoints rather than of the smoothing: with the wrapped
-#: stencil the response is monotonic up to the knee. The shipped value is unchanged; the explanation
-#: was wrong.
+#: HISTORICAL NOTE, kept because the explanation was wrong TWICE and the second attempt is the more
+#: instructive error. These figures replaced an earlier set in which the response was NON-monotonic
+#: (sigma 1.0 at 0.813 against 0.862 for no smoothing), first explained as "sigma 1 distorts without
+#: denoising" and then, after the curvature derivatives were made periodic and the numbers moved, as
+#: an artifact of the one-sided endpoints. Both were wrong, and the second was wrong in the more
+#: seductive way: a bug was fixed, a number moved, and the movement was attributed to the property
+#: that had been fixed WITHOUT ablating the other property that changed with it.
+#:
+#: Ablated, the cause is stencil WIDTH, not periodicity. `np.gradient` applied twice gives, on the
+#: interior, d2 = (p[i+2] - 2p[i] + p[i-2])/4 — a WIDER second difference than the shipped
+#: p[i+1] - 2p[i] + p[i-1], which low-passes the curvature for free. A stencil that is fully periodic
+#: but keeps that width reproduces the old non-monotonicity exactly (0.881 at sigma 0 against 0.826
+#: at sigma 1) while being perfectly start-invariant. So:
+#:
+#:   * periodicity buys START-INVARIANCE (0 of 1290 trials flip, against 74 for np.gradient);
+#:   * the sigma-0 ICC fell 0.862 -> 0.790 because the tight stencil stops smoothing the UNSMOOTHED
+#:     contour for free. sigma 0 only ever looked good because the derivative was secretly smoothing
+#:     it. At sigma >= 2 the explicit smoothing dominates and all three stencils agree.
+#:
+#: The shipped sigma has never changed; only the account of why.
 DEFAULT_SMOOTH_SIGMA = 2.0
 
 
@@ -426,11 +441,16 @@ def _curvature_extrema(pts, prominence=CURV_PROMINENCE, smooth_frac=CURV_SMOOTH_
     # PERIODIC central differences w.r.t. the (uniform) arc-length parameter.
     #
     # `np.gradient` is NOT periodic: it one-sides the two endpoints, so k[0] and k[-1] came from
-    # extrapolated edges even though the ring has no endpoints. On a disk (r=30, n=256, sigma=2.0)
-    # that put k[0] at 0.0035 and k[-1] at 0.0126 against a median of 0.0307 — a fake low-curvature
-    # notch sitting at the arbitrary contour start vertex. Rolling an already-resampled ring, i.e.
-    # changing nothing but the start index, flipped the protrusion count on 9 of 60 noisy blobs.
-    # np.roll gives the genuinely wrapped stencil the original comment claimed.
+    # extrapolated edges even though a closed ring has no endpoints. The consequence that matters is
+    # not a wrong value at one index but a START-DEPENDENT COUNT: rolling an already-resampled ring,
+    # i.e. changing nothing whatsoever except which sample is called first, moved the protrusion
+    # count on 74 of 1290 trials (30 rings x 43 offsets). With this stencil it is 0 of 1290.
+    #
+    # Deliberately NOT cited as evidence: the low k[0] on a snapped disk. That was in an earlier
+    # version of this comment, and it does not survive its control — the shipped stencil gives
+    # k[0] = 0.0034 against the old 0.0038, so the notch is the pixel staircase at that point of the
+    # ring, not an endpoint artifact. Only k[-1] genuinely improves (0.0133 -> 0.0069). Under a
+    # periodic stencil index 0 is not a seam at all, so singling it out cannot show anything.
     d1 = (np.roll(p, -1, axis=0) - np.roll(p, 1, axis=0)) / 2.0
     d2 = np.roll(p, -1, axis=0) - 2.0 * p + np.roll(p, 1, axis=0)
     num = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
@@ -777,7 +797,11 @@ def perturbation_icc(rings, delta_px=1, **kw):
     than between perturbations of the same cell. A descriptor that cannot survive a one-pixel
     boundary wobble is measuring segmentation noise, and any clustering built on it would be
     clustering the segmenter. Anything below 0.75 is DROPPED from the feature set, not merely
-    flagged."""
+    flagged.
+
+    Reports the five SCALAR_COLS only. The ~29 EFD columns are not evaluated and so can never be
+    dropped, however irreproducible they are — see `shape_feature_matrix`'s SCOPE LIMIT note for why
+    that is a deliberate present limitation rather than an oversight."""
     per_cell = []
     for ring in rings:
         # The UNPERTURBED ring goes through the SAME rasterize -> find_contours round trip as the

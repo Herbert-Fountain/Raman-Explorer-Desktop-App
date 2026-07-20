@@ -252,12 +252,16 @@ Cells with no `outline` key are dropped with reason `no_outline` and counted. **
    non-periodic filter would flatten the ring exactly at the arbitrary start vertex, inventing a
    low-curvature region whose position carries no shape information.
 
-   **[SUPERSEDED, kept because it cost a debugging round]** These figures replace an earlier set in
-   which the response was **non-monotonic** (σ=1 measured 0.813 against 0.862 for no smoothing), and
-   which was written up as "σ=1 distorts without denoising". That inversion was largely an artifact
-   of the curvature derivatives being computed with `np.gradient`, which one-sides the two endpoints
-   of what is a closed ring. With a genuinely wrapped stencil the response is monotonic up to the
-   knee. The shipped value is unchanged; the explanation for it was wrong.
+   **[SUPERSEDED TWICE — the second error is the instructive one]** These figures replace an earlier
+   set in which the response was **non-monotonic** (σ=1 at 0.813 against 0.862 for no smoothing),
+   explained first as "σ=1 distorts without denoising" and then, after the curvature derivatives were
+   made periodic and the numbers moved, as an artifact of the one-sided endpoints. Ablation shows the
+   cause is stencil **width**, not periodicity: `np.gradient` applied twice is
+   `(p[i+2] − 2p[i] + p[i−2])/4`, wider than the replacement, and a wider stencil low-passes the
+   curvature for free. A periodic-but-wide stencil reproduces the old non-monotonicity exactly
+   (0.881 at σ=0 vs 0.826 at σ=1) while being perfectly start-invariant. Periodicity buys
+   start-invariance (0 of 1290 trials flip, vs 74 for `np.gradient`); the σ=0 ICC fell because the
+   tight stencil stops smoothing the unsmoothed contour for free. The shipped σ never changed.
 3. **Nyquist coupling:** config validation enforces `n_resample >= 8 * efd_order`.
 4. **Perimeter is measured on the smoothed, resampled ring.** `cell_geometry.morphometrics` takes
    perimeter from `regionprops` on a raster — a different definition. They must not be mixed.
@@ -578,10 +582,16 @@ classes differ in cell size; the raw-arm difference may be an amplitude effect, 
 
 **Forbidden — hard block.** Clustering on any Raman-derived feature and then testing the spectra.
 Generalized policy: **a grouping variable's input features must be disjoint from the tested
-measurement.** Encoded as a data check, not a comment:
+measurement.** To be encoded as a data check rather than a comment:
 `shape_clustering.feature_provenance() -> {"source": "brightfield_outline", "features": [...]}`, with
 the Group Stats / Ask run path asserting `provenance["source"] != "raman"` before any spectral test.
-Mutation-proved.
+
+> **Status: the provenance is RECORDED (Phase 1); the assertion is NOT implemented.** It belongs at
+> the spectral run paths, which are wired in Phase 4, and must be mutation-proved *there*. A test
+> that only checks `feature_provenance()` returns its own hardcoded string is tautological and
+> cannot substitute for it, because it never invokes a run path — an earlier version of this spec
+> called exactly such a test "mutation-proved". Flagged as a later phase, matching the convention
+> H10 already uses in the hazard table.
 
 ### 6.4 Pseudoreplication — the unit of analysis is the CELL
 

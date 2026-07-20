@@ -201,14 +201,30 @@ while circularity begins washing out (0.883 → 0.870). At σ=2 all five scalars
 The curvature count drives the choice (0.40 → 0.91), being a second derivative that amplifies exactly
 the digitization noise the smoothing exists to suppress.
 
-An earlier draft of this entry reported those figures as **non-monotonic**, with σ=1 *worse* than no
-smoothing, and explained it as "enough to distort, not enough to denoise". A later review found the
-real cause: the curvature derivatives were being taken with `np.gradient`, which one-sides the two
-endpoints of what is a closed ring, putting a spurious low-curvature notch at the arbitrary contour
-start vertex. Rolling an already-resampled ring — changing nothing but the start index — moved the
-protrusion count on 160 of 1,290 trials. With a genuinely wrapped stencil that drops to 0, and the
-σ response becomes monotonic up to the knee. The shipped σ is unchanged; the explanation for it was
-wrong, which is worth recording because the wrong explanation was the more interesting-sounding one.
+This entry has now explained those figures wrongly **twice**, and the second attempt is the more
+instructive error, so both are recorded.
+
+The first draft reported the response as **non-monotonic** — σ=1 *worse* than no smoothing — and
+explained it as "enough to distort, not enough to denoise". A review then found that the curvature
+derivatives were being taken with `np.gradient`, which one-sides the two endpoints of what is a
+closed ring: rolling an already-resampled ring, changing nothing but which sample is called first,
+moved the protrusion count on **74 of 1,290** trials. Fixing that to a wrapped stencil took it to 0
+of 1,290 — and the σ numbers moved, and the non-monotonicity disappeared. The second draft therefore
+attributed the σ response to the one-sided endpoints.
+
+That was wrong too, and wrong in the way worth guarding against: a bug was fixed, a number moved, and
+the movement was attributed to the property that had been fixed — without ablating the *other*
+property that changed alongside it. `np.gradient` applied twice gives, on the interior,
+`(p[i+2] − 2p[i] + p[i−2])/4`, a **wider** second difference than the `p[i+1] − 2p[i] + p[i−1]` that
+replaced it, and a wider stencil low-passes the curvature for free. A stencil that is fully periodic
+but keeps that width reproduces the old non-monotonicity exactly (0.881 at σ=0 against 0.826 at σ=1)
+while being perfectly start-invariant.
+
+So the two effects are separable, and neither is what the earlier drafts said: **periodicity buys
+start-invariance**, and the σ=0 ICC fell from 0.862 to 0.790 because the tight stencil stops
+smoothing the *unsmoothed* contour for free. σ=0 only ever looked good because the derivative was
+secretly smoothing it. At σ ≥ 2 the explicit smoothing dominates and all three stencils agree, which
+is why the shipped σ has never changed — only the account of why.
 The gate also exposed a fixture error of our own: the unperturbed reference ring was analytic while
 both perturbed variants were rasterized, which confounded the perturbation with the rasterization and
 understated the curvature count's ICC by ~0.3 — enough to have wrongly gated out a good descriptor.
