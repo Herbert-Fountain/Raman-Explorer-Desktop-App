@@ -52,6 +52,8 @@ def _full_art():
         "batch_id": np.array(["batch:2026-05-01", "batch:2026-05-01", "batch:2026-06-15"], dtype=object),
         "experiment_id": "exp-abc",
         "well_id": "A1",
+        "spectra_raw": np.arange(12, dtype=float).reshape(3, 4) + 0.5,
+        "point_spectra_raw": {1: {0: np.ones(4) * 3, 1: np.full(4, 4.0)}, 2: {0: np.full(4, 5.0)}},
     }
 
 
@@ -221,7 +223,7 @@ def test_validate_flags_duplicate_and_nonfinite_ids():
 
 def test_round_id_survives_roundtrip_and_validates():
     from raman.session.raman_dataset import RamanDataset, ALL_KEYS
-    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 16
+    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 18
     art = {"ids": np.array([1, 2]), "wn": np.array([1.0]), "spectra": np.array([[1.], [2.]]),
            "xs": np.array([0, 1]), "ys": np.array([0, 0]), "area": np.array([1, 1]),
            "round_id": np.array(["r1", "r2"], dtype=object)}
@@ -264,3 +266,22 @@ def test_batch_id_length_is_validated():
     ds = rd.RamanDataset(ids=np.array([1, 2]), batch_id=np.array(["b"], dtype=object))  # wrong length
     ok, problems = ds.validate()
     assert not ok and any("batch_id" in p for p in problems)
+
+
+# ---- Task C1: first-class raw per-cell + per-point spectra (A19) ----
+
+def test_raw_arrays_round_trip_and_validate():
+    import numpy as np
+    from raman.session.raman_dataset import RamanDataset, ALL_KEYS
+    art = {
+        "ids": np.array([1, 2]), "wn": np.array([100.0, 200.0]), "spectra": np.zeros((2, 2)),
+        "spectra_raw": np.ones((2, 2)),
+        "point_spectra_raw": {1: {0: np.array([1.0, 2.0])}},
+    }
+    ds = RamanDataset.from_art(art)
+    assert ds["spectra_raw"].shape == (2, 2)
+    assert {"spectra_raw", "point_spectra_raw"} <= ALL_KEYS
+    # X_raw row-count is validated against n_obs
+    bad = RamanDataset(ids=np.array([1, 2]), X_raw=np.ones((1, 2)))
+    ok, problems = bad.validate()
+    assert not ok and any("spectra_raw" in p or "X_raw" in p for p in problems)
