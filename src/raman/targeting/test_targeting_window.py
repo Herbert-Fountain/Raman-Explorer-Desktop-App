@@ -1234,6 +1234,93 @@ def test_apply_session_restores_all_datasets_in_order_then_commits(_app, monkeyp
     _sio.commit_session_scratch.assert_called_once()   # exactly one commit after a successful restore
 
 
+# --- M2 Task 2: no cross-well state bleed on a load (CHARACTERIZATION) ---------------------------------
+#
+# The active-well swap reuses the single-session load path (_apply_session mutates the ONE shared _state
+# in place). If a savable key from well A survived into well B when B's bundle omits it, the swap would
+# show / re-save A's data under B. This pins the wipe-then-restore discipline the swap depends on.
+#
+# The review VERIFIED (by reading the code) that a load does not bleed: _restore_bf → _apply_bf_loaded
+# wipes stitch + fl (image + per-cell readouts) for the new field-of-view, and _restore_display
+# unconditionally clears band_results before rehydrating. This test EXERCISES those real wipes rather
+# than trusting the read: it seeds well-A data into the shared _state (the "A is active" precondition),
+# then drives the REAL _apply_session with a well-B bundle that omits stitch/fl/band_results, and asserts
+# none of A's values survive. The wipe-bearing _restore_* are bound real; the rest stay no-op mocks
+# (well B omits their data, so real-vs-mock is immaterial to the probe). Expected to PASS with no fix.
+
+def _bleed_ns(seed_state):
+    """A MagicMock stand-in for TargetingWindow whose WIPE-bearing _restore_* run for real against a real
+    _state dict, with the widget surface _apply_bf_loaded touches stubbed (mirrors the existing
+    _apply_bf_loaded test's scaffolding)."""
+    ns = MagicMock()
+    ns._state = dict(seed_state)
+    # Bind the real methods that perform the FOV / band-results wipes (+ the analysis-result wipe).
+    for _m in ("_restore_bf", "_apply_bf_loaded", "_restore_stitch",
+               "_restore_display", "_restore_analysis_results"):
+        setattr(ns, _m, types.MethodType(getattr(targeting_window.TargetingWindow, _m), ns))
+    # Widget surface _apply_bf_loaded reads (the rest are auto-mocks).
+    ns._bc_vals = {}
+    ns._lod_detail_region = {}
+    ns._cell_fill_items = {}
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    ns._bc_target.return_value = "bf"
+    return ns
+
+
+def _bundle_b(*, stitch=None):
+    """A well-B bundle carrying a fresh brightfield but NO stitch / fl / band_results (unless a stitch is
+    passed, to prove replacement rather than mere wiping)."""
+    import numpy as np
+    bf = {"path": "/data/wellB.tif", "img": np.zeros((4, 4), dtype=np.float32),
+          "ov": np.zeros((2, 2), dtype=np.float32), "ds": 2, "lo": 1.0, "hi": 2.0, "W": 4, "H": 4}
+    bundle = {"manifest": {"bright_field": {"stored_as": "wellB.tif", "filename": "wellB.tif"},
+                           "display": {}},
+              "names": [], "path": "/data/wellB.zip", "warnings": [], "skipped": [], "bf": bf}
+    if stitch is not None:
+        bundle["stitch"] = stitch
+        bundle["stitch_ntiles"] = 1
+    return bundle
+
+
+def test_apply_session_does_not_bleed_well_a_savable_keys_into_well_b(_app, monkeypatch):
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    # Well A is the active session: stitch, an FL overlay (+ per-cell readouts), and band results all live.
+    a_state = {
+        "stitch": {"tiles": 7, "overview_factor": 2},
+        "fl": {"stack": "A_STACK", "path": "a.tif", "orig_name": "a-fl",
+               "readout_flatfield": {"ch0": "X"}, "channels": []},
+        "band_results": object(), "band_results_token": "A_TOKEN", "band_results_npz": "a.npz",
+        "mosaic_cells": [{"id": 1, "fl": {"mean": 5.0}, "fl_raw": {"mean": 5.0}}],
+    }
+    ns = _bleed_ns(a_state)
+    # Load well B (omits stitch / fl / band_results) through the REAL orchestrator.
+    targeting_window.TargetingWindow._apply_session(ns, _bundle_b())
+    # band_results: unconditionally wiped in _restore_display, not rehydrated (B has none).
+    assert ns._state["band_results"] is None
+    assert ns._state["band_results_token"] is None
+    assert ns._state["band_results_npz"] is None
+    # stitch: wiped for the new FOV in _apply_bf_loaded, not restored (B has none).
+    assert ns._state["stitch"] is None
+    # fl overlay + per-cell readouts: invalidated for the new FOV.
+    assert ns._state["fl"]["stack"] is None
+    assert ns._state["fl"]["path"] is None
+    assert ns._state["fl"]["orig_name"] is None
+    assert "readout_flatfield" not in ns._state["fl"]
+    assert "fl" not in ns._state["mosaic_cells"][0]
+    assert "fl_raw" not in ns._state["mosaic_cells"][0]
+
+
+def test_apply_session_replaces_well_a_stitch_with_well_b_stitch(_app, monkeypatch):
+    # The complement: when well B DOES carry a stitch, it replaces A's (not merely wiped to None) — proving
+    # the wipe-then-restore order (_apply_bf_loaded clears, _restore_stitch — which runs after — restores).
+    from raman.session import session_io as _sio
+    monkeypatch.setattr(_sio, "commit_session_scratch", MagicMock())
+    ns = _bleed_ns({"stitch": {"tiles": 7, "overview_factor": 2}, "mosaic_cells": []})
+    targeting_window.TargetingWindow._apply_session(ns, _bundle_b(stitch={"tiles": 3}))
+    assert ns._state["stitch"] == {"tiles": 3}, "well B's stitch replaces well A's, not a stale carryover"
+
+
 def test_restore_acquisition_sessions_applies_safe_state_default_on_a_committed_well(_app):
     # Reopening a COMMITTED well restores its session list AND enters the safe-state-default:
     # invalidate the day-0 calibration (um_per_px None) + reduce landmarks to pixels-only, so export
