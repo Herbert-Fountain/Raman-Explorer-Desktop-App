@@ -1280,13 +1280,22 @@ class ExploreWindow:
                                "Targeting Setup first.")
             self._lbl_status.setStyleSheet("color: #b00;")
             return
-        # Reconstruct a label mask from the cell outlines if the session has
-        # none, so the BF gate overlay works (and a re-save includes it). Done
-        # once; a real segmentation mask always takes precedence.
+        # Reconstruct a label mask from the cell outlines if the session has none, so the BF gate
+        # overlay works (and a re-save includes it). Done once, only when the key is empty.
+        #
+        # RASTERIZE EVERY CELL, not the excluded-filtered `cells` list above. The mask is a PHYSICAL
+        # FACT about where cells are, and it is written into the SHARED state key that
+        # targeting's `_ensure_blank_labels` consumers read — including `_auto_pick_blanks`, which
+        # picks background pixels for blank reference spectra by looking for label 0. If this path
+        # populated the key first with excluded cells omitted, their pixels would read as background
+        # and a blank could be placed ON TOP OF A REAL CELL, contaminating the background reference.
+        # Exclusion is a gating decision and belongs at draw/analysis time: `_redraw_bf_fills` builds
+        # a zero-initialized LUT and fills only measured ids, so cells absent from the analysis set
+        # render transparent whether or not they are in the mask.
         if labels is None:
             try:
                 from raman.imaging import fl_channels as _flc_e
-                labels = _flc_e.outlines_to_labels(cells, bf.shape[:2])
+                labels = _flc_e.outlines_to_labels(st.get("mosaic_cells") or [], bf.shape[:2])
                 st["labels"] = labels
                 _logger.info("[Explore] reconstructed cell mask from outlines for "
                       "the BF overlay.")

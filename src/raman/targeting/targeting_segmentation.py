@@ -22,7 +22,17 @@ class SegmentationMixin(_Base):
     def _ensure_blank_labels(self):
         """Return the label mask, reconstructing it from the cell outlines (and
         caching it) when the single-tiff segmentation left _state['labels']
-        unset. Used by auto-pick + the place-blank cell-safety check."""
+        unset. Used by auto-pick + the place-blank cell-safety check.
+
+        THE GUARD IS ``labels is None``, so this is a fill-an-empty-key path and NOT a repair path:
+        a mask left over from a previous, differently-numbered segmentation is indistinguishable
+        from a correctly-cached one and would be returned as-is. Every writer that RENUMBERS cells
+        must therefore clear the key itself — see `_apply_segmentation_result`, and
+        `test_resegment_invalidation.py` for the regression guard.
+
+        Rasterizes EVERY cell in ``mosaic_cells``, including excluded ones: the mask records where
+        cells physically are, and `_auto_pick_blanks` reads label 0 as background when choosing
+        blank-reference pixels. Omitting an excluded cell would let a blank land on top of it."""
         labels = self._state.get("labels")
         if (labels is None and self._state.get("mosaic_cells")
                 and self._state.get("bf_img") is not None):
@@ -35,6 +45,37 @@ class SegmentationMixin(_Base):
                 _logger.warning(f"[blanks] mask reconstruction failed: {_le}")
                 labels = None
         return labels
+
+    def _apply_segmentation_result(self, cells):
+        """Install a fresh segmentation result into state, invalidating everything keyed to the OLD
+        cell numbering.
+
+        Extracted from the ``_finish_ok`` closure inside ``_on_segment_mosaic`` so the invalidation
+        set is a single testable unit — as a nested closure it could not be exercised without
+        standing up the whole Qt window and running Cellpose.
+
+        ``segment_mosaic_iter`` renumbers every cell ``i + 1``, so cell id 7 after a re-segmentation
+        is a DIFFERENT physical cell from id 7 before it. Anything keyed on the old ids is therefore
+        not merely stale but actively WRONG, and must be dropped here rather than left for a
+        consumer to trip over."""
+        self._state["mosaic_cells"] = cells
+        self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
+        # The label MASK is keyed on cell id too, and is the one that bites hardest: consumers do
+        # `labels[y, x] -> cid` (the Results BF click handler) and `labels == cid` (the BF overlays),
+        # so a mask left over from the previous segmentation silently resolves the WRONG CELL rather
+        # than failing. It cannot be repaired lazily either — `_ensure_blank_labels` rebuilds only
+        # when the key is None, so a stale array is indistinguishable from a valid cached one and
+        # would survive for the rest of the session and into the saved zip.
+        #
+        # Clearing (rather than rebuilding here) keeps this cheap: rasterizing every outline over a
+        # gigapixel mosaic is expensive, and the lazy reconstruction already exists for consumers
+        # that actually need the mask.
+        self._state["labels"] = None
+        # New cell IDs → manual excludes are gone, but the spatial gates
+        # (include/exclude polygons) still apply; re-derive them.
+        self._recompute_spatial_gates()
+        self._show_mosaic_cells()
+        self._refresh_readouts_indicator()   # new cells → readouts now stale
 
     def _point_on_cell(self, x, y):
         """True if (x, y) full-res px falls inside any cell outline."""
@@ -257,13 +298,7 @@ class SegmentationMixin(_Base):
             dlg.setValue(done)
 
         def _finish_ok(cells):
-            self._state["mosaic_cells"] = cells
-            self._invalidate_sample_pts_cache()   # ids re-numbered → old points stale
-            # New cell IDs → manual excludes are gone, but the spatial gates
-            # (include/exclude polygons) still apply; re-derive them.
-            self._recompute_spatial_gates()
-            self._show_mosaic_cells()
-            self._refresh_readouts_indicator()   # new cells → readouts now stale
+            self._apply_segmentation_result(cells)
             self._log(f"✓ Segmented {len(cells)} cells in {_fmt_dur(_t.time()-t0)}."
                  f" Now pick the 4 corners + enter stage coords, then Run "
                  f"pipeline to export targets.")
