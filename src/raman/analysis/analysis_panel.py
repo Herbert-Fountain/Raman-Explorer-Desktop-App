@@ -23,7 +23,8 @@ class AnalysisPanel:
     rebuilds (Results rebuilds on every Explore→Results switch); ``build`` is called per-rebuild."""
 
     def __init__(self, *, build_ask, build_clustering, build_heatmap, build_group_stats,
-                 results_tab_state, build_field_reconstruction=None, build_band_assignments=None):
+                 results_tab_state, build_field_reconstruction=None, build_band_assignments=None,
+                 build_shape_clusters=None):
         self._build_ask = build_ask
         self._build_clustering = build_clustering
         self._build_heatmap = build_heatmap
@@ -35,6 +36,12 @@ class AnalysisPanel:
         # Placement "Field Reconstruction" tab. Added only when injected, so an isolated AnalysisPanel
         # without it simply omits the tab.
         self._build_field_reconstruction = build_field_reconstruction
+        # Optional: the "Shape Clusters" tab. Appended LAST and never inserted before an existing
+        # tab — `_results_tab_state["top"]` is a raw INDEX with no index→label mapping anywhere, so
+        # inserting mid-order would silently change which tab "reopen where you left off" restores.
+        # It is also the one tab that needs no Raman data, which is why `build()` constructs the tab
+        # widget even when the ctx carries no spectra.
+        self._build_shape_clusters = build_shape_clusters
         # Shared BY REFERENCE with main() — persists the last-open tab across rebuilds. A copy would
         # silently break "reopen where you left off".
         self._results_tab_state = results_tab_state
@@ -78,6 +85,10 @@ class AnalysisPanel:
         if self._build_field_reconstruction is not None:
             tabs.addTab(self._no_raman_placeholder(parent) if _no_raman
                         else self._build_field_reconstruction(ctx), "Field Reconstruction")
+        # LAST, and NOT gated on _no_raman: shape classes come from the segmentation outlines, so a
+        # segmented well with no band results yet is exactly when this tab is wanted.
+        if self._build_shape_clusters is not None:
+            tabs.addTab(self._build_shape_clusters(ctx), "Shape Clusters")
         # Refresh the Ask tab's pickers when switched to, AND remember the last-open tab so returning
         # to Results (which rebuilds the panel) reopens it.
         def _on_analysis_tab_changed(_i):
