@@ -2,7 +2,23 @@ import numpy as np
 import pytest
 
 from raman.analysis import analysis_ingest as ai
+from raman.analysis.build_recipe import from_parts
 from raman.core.acquisition_session import AcquisitionSession
+
+
+def _build(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px=None,
+           preprocessor=None, background_on=False, excluded_ids=None, round_of_cell=None,
+           committed=False, fl_round=None, sessions=None, experiment_id=None, well_id=None,
+           fl_by_id=None):
+    """Adapter: the historical loose-arg build call → BuildRecipe → build. The recipe now carries
+    ``background_on`` (a bool) and the build derives the blank from ``point_spectra``; the old
+    arbitrary-``background``-vector capability was app-unused and is gone (see the two background
+    tests, rewritten to the derived-blank contract)."""
+    r = from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px,
+                   preprocessor, background_on=background_on, excluded_ids=excluded_ids,
+                   round_of_cell=round_of_cell, committed=committed, fl_round=fl_round,
+                   sessions=sessions, experiment_id=experiment_id, well_id=well_id, fl_by_id=fl_by_id)
+    return ai.build_art_from_merged(r)
 
 
 class _StubPre:
@@ -41,7 +57,7 @@ def _merged(ids=(1, 2), n_wn=5):
 
 def test_build_maps_ids_spectra_wn_aligned():
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["ids"].tolist() == [1, 2]
     assert art["wn"].tolist() == wn.tolist()
@@ -55,7 +71,7 @@ def test_unmatched_cell_id_is_dropped_and_counted():
     wn = np.linspace(600, 1800, 4)
     spectra = np.array([[1.]*4, [2.]*4, [3.]*4])
     ps = {("cell", 1): {0: np.ones(4)}, ("cell", 3): {0: np.ones(4)}}
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, {}, _labels(),
+    art = _build(ids, wn, spectra, ps, {}, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["ids"].tolist() == [1, 2]           # 3 dropped
     assert art["n_unmatched"] == 1
@@ -64,7 +80,7 @@ def test_unmatched_cell_id_is_dropped_and_counted():
 
 def test_centroids_and_area_px_vs_um():
     ids, wn, spectra, ps, groups = _merged()
-    art_px = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art_px = _build(ids, wn, spectra, ps, groups, _labels(),
                                       um_per_px=None, preprocessor=_StubPre())
     # cell 1 = 4 px, cell 2 = 3 px
     assert art_px["area"].tolist() == [4.0, 3.0]
@@ -73,7 +89,7 @@ def test_centroids_and_area_px_vs_um():
     i1 = art_px["ids"].tolist().index(1)
     assert art_px["xs"][i1] == pytest.approx(1.5)
     assert art_px["ys"][i1] == pytest.approx(1.5)
-    art_um = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art_um = _build(ids, wn, spectra, ps, groups, _labels(),
                                       um_per_px=2.0, preprocessor=_StubPre())
     assert art_um["area"].tolist() == [16.0, 12.0]   # ×2²
     assert art_um["area_label"].endswith("(µm²)")
@@ -81,7 +97,7 @@ def test_centroids_and_area_px_vs_um():
 
 def test_point_spectra_retained_cells_only_and_transformed():
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     pspec = art["point_spectra"]
     assert set(pspec.keys()) == {1, 2}               # blank 7 ignored
@@ -92,33 +108,32 @@ def test_point_spectra_retained_cells_only_and_transformed():
 
 def test_gate_group_passthrough():
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["gate_group"] == {1: "live", 2: "dead"}
 
 
 def test_background_subtracted_before_preprocessing():
-    # With the identity preprocessor, art spectra == raw means; passing a background
-    # must subtract it from BOTH the per-cell means and the per-point spectra.
+    # With the identity preprocessor, art spectra == raw means; background_on must subtract the
+    # DERIVED mean blank (from the 'blank' point_spectra) from BOTH the per-cell means and the
+    # per-point spectra. _merged()'s single blank point is 99.0, so the subtracted vector is 99.0.
     ids, wn, spectra, ps, groups = _merged()
-    b = np.linspace(0.5, 1.5, wn.size)
-    art0 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
-                                    um_per_px=None, preprocessor=_StubPre())
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
-                                   um_per_px=None, preprocessor=_StubPre(),
-                                   background=b)
+    b = np.full(wn.size, 99.0)                          # == mean_blank_spectrum(ps)
+    art0 = _build(ids, wn, spectra, ps, groups, _labels(),
+                  um_per_px=None, preprocessor=_StubPre())
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
+                 um_per_px=None, preprocessor=_StubPre(), background_on=True)
     assert np.allclose(art["spectra"], art0["spectra"] - b)
     assert np.allclose(art["point_spectra"][1][0],
                        art0["point_spectra"][1][0] - b)
 
 
-def test_background_none_matches_no_arg():
+def test_background_off_matches_default():
     ids, wn, spectra, ps, groups = _merged()
-    a1 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
-                                  um_per_px=None, preprocessor=_StubPre())
-    a2 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
-                                  um_per_px=None, preprocessor=_StubPre(),
-                                  background=None)
+    a1 = _build(ids, wn, spectra, ps, groups, _labels(),
+                um_per_px=None, preprocessor=_StubPre())
+    a2 = _build(ids, wn, spectra, ps, groups, _labels(),
+                um_per_px=None, preprocessor=_StubPre(), background_on=False)
     assert np.allclose(a1["spectra"], a2["spectra"])
 
 
@@ -128,7 +143,7 @@ def test_all_unmatched_returns_clean_empty_art():
     wn = np.linspace(600, 1800, 4)
     spectra = np.array([[1.] * 4, [2.] * 4])
     ps = {("cell", 98): {0: np.ones(4)}}
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, {}, _labels(),
+    art = _build(ids, wn, spectra, ps, {}, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["ids"].size == 0
     assert art["n_unmatched"] == 2
@@ -140,7 +155,7 @@ def test_excluded_ids_drop_cell_from_every_array():
     # A cell flagged excluded (e.g. a segmented artifact whose Raman was measured)
     # must vanish from ids/spectra/point_spectra/gate_group — the analysis choke-point.
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre(),
                                    excluded_ids={1})
     assert art["ids"].tolist() == [2]                 # cell 1 gone
@@ -154,9 +169,9 @@ def test_excluded_ids_drop_cell_from_every_array():
 
 def test_excluded_ids_none_matches_default():
     ids, wn, spectra, ps, groups = _merged()
-    a1 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    a1 = _build(ids, wn, spectra, ps, groups, _labels(),
                                   um_per_px=None, preprocessor=_StubPre())
-    a2 = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    a2 = _build(ids, wn, spectra, ps, groups, _labels(),
                                   um_per_px=None, preprocessor=_StubPre(),
                                   excluded_ids=None)
     assert a1["ids"].tolist() == a2["ids"].tolist()
@@ -166,7 +181,7 @@ def test_excluded_ids_none_matches_default():
 
 def test_excluded_all_returns_clean_empty_art():
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre(),
                                    excluded_ids={1, 2})
     assert art["ids"].size == 0
@@ -178,7 +193,7 @@ def test_excluded_all_returns_clean_empty_art():
 def test_excluded_id_absent_from_mask_is_noop():
     # excluding an id that isn't in the label mask changes nothing (already unmatched).
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre(),
                                    excluded_ids={999})
     assert art["ids"].tolist() == [1, 2]
@@ -196,7 +211,7 @@ def test_real_preprocessor_crop_applies_to_cells_and_points():
     pre = RamanPreprocessor(crop_enabled=True, crop_range=(600.0, 1800.0),
                             despike_enabled=False, baseline_enabled=False,
                             denoise_enabled=False, normalize_enabled=False)
-    art = ai.build_art_from_merged(np.array([1, 2]), wn, spectra, ps, {}, _labels(),
+    art = _build(np.array([1, 2]), wn, spectra, ps, {}, _labels(),
                                    um_per_px=None, preprocessor=pre)
     n = art["wn"].size
     assert 0 < n < 30                                    # crop dropped edge points
@@ -224,7 +239,7 @@ def test_build_art_feeds_group_stats_end_to_end():
     spectra = np.ones((6, n_wn), dtype=float)
     spectra[3:6, 4] = 1.5                     # dead cells bumped at index 4
     groups = {1: "live", 2: "live", 3: "live", 4: "dead", 5: "dead", 6: "dead"}
-    art = ai.build_art_from_merged(ids, wn, spectra, {}, groups, _labels6(),
+    art = _build(ids, wn, spectra, {}, groups, _labels6(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["ids"].tolist() == [1, 2, 3, 4, 5, 6]
     # build the group-B mask from the art exactly as the app's Group-Stats tab does
@@ -248,14 +263,14 @@ def test_stored_spectra_and_point_spectra_are_float32():
     ._STORE_DTYPE). Guards the storage dtype for BOTH the per-cell matrix and every per-point sub-spectrum.
     Mutation-checked: setting _STORE_DTYPE back to np.float64 turns this RED."""
     ids, wn, spectra, ps, groups = _merged()
-    art = ai.build_art_from_merged(ids, wn, spectra, ps, groups, _labels(),
+    art = _build(ids, wn, spectra, ps, groups, _labels(),
                                    um_per_px=None, preprocessor=_StubPre())
     assert art["spectra"].dtype == np.float32
     # every retained per-point sub-spectrum is float32 too (the larger array in the real app)
     pt_dtypes = {sub.dtype for cell in art["point_spectra"].values() for sub in cell.values()}
     assert pt_dtypes == {np.dtype(np.float32)}, pt_dtypes
     # empty-dataset branch also returns a float32 matrix (no dtype surprise on the no-match path)
-    empty = ai.build_art_from_merged(np.array([999]), wn, spectra[:1], {}, {}, _labels(),
+    empty = _build(np.array([999]), wn, spectra[:1], {}, {}, _labels(),
                                      um_per_px=None, preprocessor=_StubPre())
     assert empty["ids"].size == 0 and empty["spectra"].dtype == np.float32
 
@@ -340,7 +355,7 @@ def test_float32_storage_does_not_change_paired_decisions():
 # --- Task 1.2: per-cell round_id column at the ingest choke-point (crit-1) ---
 
 def test_build_art_emits_round_id_aligned_to_ids():
-    art = ai.build_art_from_merged(
+    art = _build(
         cell_ids=[1, 2], wavenumbers=np.array([100.0, 101.0, 102.0]),
         spectra=np.array([[1., 2., 3.], [4., 5., 6.]]), point_spectra={}, groups={},
         labels=np.array([[1, 2]], dtype=np.int32), um_per_px=1.0, preprocessor=_StubPre(),
@@ -352,10 +367,9 @@ def test_build_art_emits_round_id_aligned_to_ids():
 # --- Task 1.7: committed-well n_unmatched is a hard error; legacy stays a soft status ---
 
 def test_build_art_committed_well_unmatched_cell_raises():
-    from raman.analysis.analysis_ingest import build_art_from_merged
     from raman.session.raman_dataset import DataModelError
     with pytest.raises(DataModelError, match="orphan|no matching|unmatched"):
-        build_art_from_merged(
+        _build(
             cell_ids=[1, 3], wavenumbers=np.array([1.0, 2.0]),
             spectra=np.array([[1., 1.], [3., 3.]]), point_spectra={}, groups={},
             labels=np.array([[1]], dtype=np.int32),        # only cell 1 in mask; cell 3 unmatched
@@ -363,8 +377,7 @@ def test_build_art_committed_well_unmatched_cell_raises():
 
 
 def test_build_art_legacy_unmatched_cell_is_soft_status_not_raise():
-    from raman.analysis.analysis_ingest import build_art_from_merged
-    art = build_art_from_merged(                            # committed defaults to False (legacy)
+    art = _build(                            # committed defaults to False (legacy)
         cell_ids=[1, 3], wavenumbers=np.array([1.0, 2.0]),
         spectra=np.array([[1., 1.], [3., 3.]]), point_spectra={}, groups={},
         labels=np.array([[1]], dtype=np.int32), um_per_px=1.0, preprocessor=_StubPre())
@@ -372,7 +385,7 @@ def test_build_art_legacy_unmatched_cell_is_soft_status_not_raise():
 
 
 def test_build_art_round_id_defaults_to_session0():
-    art = ai.build_art_from_merged(
+    art = _build(
         cell_ids=[1], wavenumbers=np.array([100.0, 101.0]), spectra=np.array([[1., 2.]]),
         point_spectra={}, groups={}, labels=np.array([[1]], dtype=np.int32),
         um_per_px=1.0, preprocessor=_StubPre())                 # round_of_cell omitted
@@ -386,8 +399,7 @@ def test_build_art_drops_gate_labels_for_cells_measured_outside_the_fl_round():
     # later visit. Applying that stale label to a day-21 Raman spectrum is a TIME-CORRELATED
     # mislabeling: the cell's state may have changed over storage, and the fluorophore itself
     # bleaches/degrades. The label is scoped to the round its FL was imaged in.
-    from raman.analysis.analysis_ingest import build_art_from_merged
-    art = build_art_from_merged(
+    art = _build(
         cell_ids=[1, 2], wavenumbers=np.array([1.0, 2.0]),
         spectra=np.array([[1., 1.], [2., 2.]]), point_spectra={},
         groups={1: "live", 2: "live"},                      # BOTH carry a day-0 FL gate label
@@ -402,21 +414,19 @@ def test_build_art_drops_gate_labels_for_cells_measured_outside_the_fl_round():
 def test_build_art_without_fl_round_is_exactly_the_prior_behavior():
     # THE invariant: fl_round=None (the default) must leave the choke-point byte-identical, so every
     # legacy single-round well and every existing caller is untouched.
-    from raman.analysis.analysis_ingest import build_art_from_merged
     kw = dict(cell_ids=[1, 2], wavenumbers=np.array([1.0, 2.0]),
               spectra=np.array([[1., 1.], [2., 2.]]), point_spectra={},
               groups={1: "live", 2: "dead"}, labels=np.array([[1, 2]], dtype=np.int32),
               um_per_px=None, preprocessor=_StubPre(), round_of_cell={1: "r1", 2: "r2"})
-    art = build_art_from_merged(**kw)
+    art = _build(**kw)
     assert art["gate_group"] == {1: "live", 2: "dead"}      # both labels survive, as before
     assert art["n_gate_out_of_round"] == 0
-    explicit_none = build_art_from_merged(**kw, fl_round=None)
+    explicit_none = _build(**kw, fl_round=None)
     assert explicit_none["gate_group"] == art["gate_group"]
 
 
 def test_build_art_fl_round_keeps_every_label_when_all_cells_are_from_that_round():
-    from raman.analysis.analysis_ingest import build_art_from_merged
-    art = build_art_from_merged(
+    art = _build(
         cell_ids=[1, 2], wavenumbers=np.array([1.0, 2.0]),
         spectra=np.array([[1., 1.], [2., 2.]]), point_spectra={},
         groups={1: "live", 2: "dead"}, labels=np.array([[1, 2]], dtype=np.int32),
@@ -450,7 +460,7 @@ def _tiny_inputs():
 
 
 def test_ingest_stamps_batch_and_identity():
-    art = ai.build_art_from_merged(
+    art = _build(
         **_tiny_inputs(),
         round_of_cell={1: "r1", 2: "r1"},
         sessions=[AcquisitionSession(session_id="r1", acq_date="2026-05-01")],
@@ -461,7 +471,7 @@ def test_ingest_stamps_batch_and_identity():
 
 
 def test_ingest_batch_defaults_to_legacy_without_sessions():
-    art = ai.build_art_from_merged(**_tiny_inputs())
+    art = _build(**_tiny_inputs())
     assert list(art["batch_id"]) == ["batch0", "batch0"]
     assert art["experiment_id"] is None and art["well_id"] is None
 
@@ -482,7 +492,7 @@ def test_ingest_populates_raw_before_preprocessing():
 
     inp["preprocessor"] = _Doubler()
     inp["point_spectra"] = {("cell", 1): {0: np.array([1.0, 2.0])}}
-    art = ai.build_art_from_merged(**inp)
+    art = _build(**inp)
     assert np.allclose(art["spectra_raw"], [[1.0, 2.0], [3.0, 4.0]])   # raw, undoubled
     assert np.allclose(art["spectra"], [[2.0, 4.0], [6.0, 8.0]])       # processed, doubled
     assert np.allclose(art["point_spectra_raw"][1][0], [1.0, 2.0])     # raw point
@@ -507,7 +517,7 @@ def test_ingest_emits_wn_raw_on_the_native_uncropped_axis():
     inp = _tiny_inputs()
     inp["preprocessor"] = _Cropper()
     wn_in = np.asarray(inp["wavenumbers"], float)      # native input axis (length 2)
-    art = ai.build_art_from_merged(**inp)
+    art = _build(**inp)
     assert art["spectra_raw"].shape[1] == len(wn_in)          # raw stays native width
     assert art["spectra"].shape[1] == len(art["wn"]) < len(wn_in)   # processed is cropped
     assert np.array_equal(art["wn_raw"], wn_in)              # wn_raw == the native/uncropped axis
@@ -517,7 +527,7 @@ def test_ingest_empty_match_emits_native_wn_raw():
     # The no-match early return must also carry wn_raw (the native axis), same shape contract.
     inp = _tiny_inputs()
     inp["cell_ids"] = np.array([98, 99])                 # neither is in the tiny label mask (1, 2)
-    art = ai.build_art_from_merged(**inp)
+    art = _build(**inp)
     assert art["ids"].size == 0
     assert np.array_equal(art["wn_raw"], np.asarray(inp["wavenumbers"], float))
 
@@ -526,7 +536,7 @@ def test_ingest_empty_match_still_emits_raw_slots():
     # No id matches the label mask → clean empty art must still carry the raw keys (drop-in shape).
     inp = _tiny_inputs()
     inp["cell_ids"] = np.array([98, 99])                 # neither is in the tiny label mask (1, 2)
-    art = ai.build_art_from_merged(**inp)
+    art = _build(**inp)
     assert art["ids"].size == 0
     assert art["spectra_raw"].shape == (0, 2) and art["spectra_raw"].dtype == np.float32
     assert art["point_spectra_raw"] == {}
