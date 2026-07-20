@@ -466,3 +466,35 @@ def test_ingest_batch_defaults_to_legacy_without_sessions():
     art = analysis_ingest.build_art_from_merged(**_tiny_inputs())
     assert list(art["batch_id"]) == ["batch0", "batch0"]
     assert art["experiment_id"] is None and art["well_id"] is None
+
+
+def test_ingest_populates_raw_before_preprocessing():
+    inp = _tiny_inputs()
+
+    # a preprocessor that DOUBLES, so raw != processed proves raw is pre-preprocessing.
+    class _Doubler:
+        wavenumbers_ = np.array([100.0, 200.0])
+
+        def fit_transform(self, X, wn):
+            self.wavenumbers_ = np.asarray(wn, float)
+            return np.asarray(X, float) * 2
+
+        def transform(self, X):
+            return np.asarray(X, float) * 2
+
+    inp["preprocessor"] = _Doubler()
+    inp["point_spectra"] = {("cell", 1): {0: np.array([1.0, 2.0])}}
+    art = analysis_ingest.build_art_from_merged(**inp)
+    assert np.allclose(art["spectra_raw"], [[1.0, 2.0], [3.0, 4.0]])   # raw, undoubled
+    assert np.allclose(art["spectra"], [[2.0, 4.0], [6.0, 8.0]])       # processed, doubled
+    assert np.allclose(art["point_spectra_raw"][1][0], [1.0, 2.0])     # raw point
+
+
+def test_ingest_empty_match_still_emits_raw_slots():
+    # No id matches the label mask → clean empty art must still carry the raw keys (drop-in shape).
+    inp = _tiny_inputs()
+    inp["cell_ids"] = np.array([98, 99])                 # neither is in the tiny label mask (1, 2)
+    art = analysis_ingest.build_art_from_merged(**inp)
+    assert art["ids"].size == 0
+    assert art["spectra_raw"].shape == (0, 2) and art["spectra_raw"].dtype == np.float32
+    assert art["point_spectra_raw"] == {}

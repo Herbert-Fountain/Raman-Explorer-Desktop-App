@@ -82,11 +82,13 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     Returns
     -------
-    dict with keys ``ids, wn, spectra, xs, ys, area, area_label, point_spectra,
-    gate_group, round_id, batch_id, experiment_id, well_id, n_unmatched``. ``round_id`` and
-    ``batch_id`` are ``(N,) object`` arrays aligned to ``ids`` (session_id strings, and
-    ``acq_date``-derived batch labels). ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
-    (cells only), preprocessed identically to the per-cell means.
+    dict with keys ``ids, wn, spectra, spectra_raw, xs, ys, area, area_label, point_spectra,
+    point_spectra_raw, gate_group, round_id, batch_id, experiment_id, well_id, n_unmatched``.
+    ``round_id`` and ``batch_id`` are ``(N,) object`` arrays aligned to ``ids`` (session_id strings,
+    and ``acq_date``-derived batch labels). ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
+    (cells only), preprocessed identically to the per-cell means. ``spectra_raw`` /
+    ``point_spectra_raw`` are the first-class RAW (background-subtracted, pre-preprocessing) counterparts
+    (A19), stored float32.
     """
     from scipy import ndimage as _ndi
 
@@ -131,6 +133,10 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
     # per-point spectra below with the same vector, so the whole analysis is consistent.
     from raman.imaging import background as _bg
     means_raw = _bg.subtract_background(means_raw, background)
+    # First-class RAW per-cell means (A19): the background-subtracted spectra captured BEFORE
+    # preprocessing, so the model layer can vary preprocessing independently of the stored means.
+    # Stored float32 like the preprocessed matrix (analysis_ingest._STORE_DTYPE).
+    spectra_raw = np.asarray(means_raw, dtype=_STORE_DTYPE)
 
     if ids.size == 0:                      # nothing matched this segmentation
         wn0 = np.asarray(wavenumbers, dtype=float)
@@ -139,6 +145,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                 "area_label": "Cell Area (µm²)" if um_per_px else "Cell Area (px²)",
                 "point_spectra": {}, "gate_group": {}, "round_id": round_id,
                 "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
+                "spectra_raw": spectra_raw, "point_spectra_raw": {},
                 "n_unmatched": n_unmatched, "n_excluded": n_excluded}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
@@ -167,9 +174,12 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         area = area_px
         area_label = "Cell Area (px²)"
 
-    # Retain per-point spectra (cells only, matched ids), preprocessed the same way.
+    # Retain per-point spectra (cells only, matched ids), preprocessed the same way. Also retain the
+    # first-class RAW per-point block (A19) — the SAME background-subtracted rows, captured BEFORE
+    # preprocessor.transform, under identical {cid: {sub: ...}} keys and stored float32.
     kept_ids = set(int(c) for c in ids)
     pspec: dict = {}
+    point_spectra_raw: dict = {}
     for key, subs in (point_spectra or {}).items():
         kind, cid = key
         if kind != "cell" or int(cid) not in kept_ids:
@@ -178,6 +188,9 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         stack = np.asarray([np.asarray(subs[s], dtype=float) for s in order],
                            dtype=float)
         stack = _bg.subtract_background(stack, background)   # same raw background
+        # capture the RAW per-point block here, before transform doubles/preprocesses it.
+        point_spectra_raw[int(cid)] = {int(s): np.asarray(stack[j], dtype=_STORE_DTYPE)
+                                       for j, s in enumerate(order)}
         # transform computes in float64 (stack stays float64); STORED per-point narrowed.
         proc_pts = np.asarray(preprocessor.transform(stack), dtype=_STORE_DTYPE)
         pspec[int(cid)] = {int(s): proc_pts[j] for j, s in enumerate(order)}
@@ -205,6 +218,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         "area": area, "area_label": area_label,
         "point_spectra": pspec, "gate_group": gate_group, "round_id": round_id,
         "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
+        "spectra_raw": spectra_raw, "point_spectra_raw": point_spectra_raw,
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
         "n_gate_out_of_round": n_gate_out_of_round,
     }
