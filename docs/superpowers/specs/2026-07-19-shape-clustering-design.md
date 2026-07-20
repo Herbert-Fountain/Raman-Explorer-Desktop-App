@@ -232,8 +232,25 @@ Cells with no `outline` key are dropped with reason `no_outline` and counted. **
 
 1. **Arc-length uniform resample** to `n_resample` points. `approximate_polygon` spaces vertices by
    curvature, not arc length, so resampling is mandatory.
-2. **Light Gaussian smoothing along arc length** (`contour_smooth_sigma`, default 1.0 samples) before
-   descriptors — the mitigation for §2.2's DP simplification plus pixel staircase.
+2. **Gaussian smoothing along arc length**, wrapped at the seam (`contour_smooth_sigma`, default
+   **2.0** samples) before descriptors — the mitigation for §2.2's DP simplification plus pixel
+   staircase.
+
+   **[CORRECTED — measured]** The originally-proposed 1.0 is the *worst* available setting. Mean
+   perturbation ICC across the five scalars, and the curvature count specifically:
+
+   | σ | mean ICC | `curvature_extrema` |
+   |---|---|---|
+   | 0.0 | 0.862 | 0.759 |
+   | 1.0 | 0.813 | **0.524** — worse than no smoothing |
+   | **2.0** | **0.887** | **0.910** |
+   | 3.0 | 0.886 | 0.920 (circularity washing out: 0.883 → 0.870) |
+
+   The response is **not monotonic**: σ=1 is enough smoothing to distort the boundary but not enough
+   to suppress the digitization noise that curvature — a second derivative — amplifies. 2.0 is the
+   knee. Wrapping matters independently: a non-periodic filter would flatten the ring exactly at the
+   arbitrary start vertex, inventing a low-curvature region whose position carries no shape
+   information.
 3. **Nyquist coupling:** config validation enforces `n_resample >= 8 * efd_order`.
 4. **Perimeter is measured on the smoothed, resampled ring.** `cell_geometry.morphometrics` takes
    perimeter from `regionprops` on a raster — a different definition. They must not be mixed.
@@ -332,13 +349,22 @@ order is recorded in `params` and rendered in the panel.
 | `elongation` | `cell_sampling._elongation_and_axis` | `sqrt(l1/l2)` of the coordinate covariance. Already the platform's ONE principal-axis definition — import it, never re-derive. Can return `inf`; clip to `[1, 20]`. Biased upward for small/pixelated objects. |
 | `solidity` | `regionprops` on a **single-cell rasterization of this cell's polygon** into a local bbox | Never from the shared `labels` array. |
 | `circularity` | `4πA/P²` from the **smoothed resampled ring**, clamped ≤ 1 | Own perimeter definition. |
-| `curvature_extrema` | Count of significant curvature extrema on the smoothed contour | Replaces `convexity_defect_frac`, which is largely redundant with `solidity`. Protrusion count is what separates a spindly pHDF from a lobed one. |
+| `curvature_extrema` | Count of significant curvature maxima on the smoothed contour | Replaces `convexity_defect_frac`, which is largely redundant with `solidity`. Protrusion count is what separates a spindly pHDF from a lobed one. **Prominence is relative to MEAN \|curvature\|, not its range** — see below. |
 | `radial_sd` | SD ÷ mean of centroid→boundary distance on the resampled ring | Scale-invariant roughness. |
 | `log10_area_px` | `log10(max(area_px, 1))` from the polygon's **own shoelace area** | The one size column. Default **OFF**. |
 
 `cell_geometry.morphometrics` is **not** extended — its 4-key contract is asserted by
 `test_cell_geometry.py` and hand-mirrored in a `point_provenance` fallback. Note its `area` is a raw
 pixel **count**, not the polygon shoelace area, so the two must not be mixed.
+
+**Curvature prominence — a correction the gates forced.** The natural first implementation sets peak
+prominence relative to the curvature *range*. That self-defeats on a smooth shape: for a disk the
+true curvature is constant, so the range collapses to noise and `0.15 × range` admits every noise
+wiggle. Measured, that version reported **16–56 "protrusions" on a perfect disk** at every smoothing
+level tried, and scored ICC 0.18 — it was measuring the segmenter. Prominence is now relative to
+**mean |curvature|**, which is `1/R` for a circle and does not collapse. With the shipped constants a
+disk gives **0** protrusions at r = 10, 20, 40, 60; a 4:1 ellipse gives exactly **2** (its tips); and
+6-harmonic synthetic blobs give 5–6.
 
 ### 3.6 Quality gates (all Phase 1, none optional)
 
@@ -349,6 +375,18 @@ pixel **count**, not the polygon shoelace area, so the two must not be mixed.
 2. **Perturbation ICC** — ±1 px morphological dilate/erode of each cell's rasterized mask, recompute,
    report per-descriptor ICC. Any descriptor with **ICC < 0.75 is dropped from the feature set**, not
    shipped. Rendered in the panel's Details disclosure.
+
+   The gate runs **at runtime on the actual cells**, not against a hardcoded blocklist — which
+   descriptors survive is a property of *this well's* segmentation quality, not a universal
+   constant. At the shipped σ all five scalars clear the floor on synthetic data (mean 0.887, lowest
+   0.764 for solidity). A descriptor gated out on a particular well is still computed and still shown
+   in the cluster-profile table as a descriptive median; it just gets no vote in the clustering.
+
+   **Fixture correctness matters here and is itself tested.** The unperturbed ring must go through
+   the *same* rasterize → `find_contours` round trip as the two perturbed variants. Comparing an
+   analytic reference against two rasterized variants confounds the perturbation with the
+   rasterization, and did: it understated the curvature count's ICC by ~0.3 — enough to have wrongly
+   gated out a good descriptor.
 3. **`size_leakage_report()`** — regress each descriptor on `log10_area`; any with **R² > 0.25** is
    rendered as "size-linked". This is what makes `include_size=False` an honest claim.
 
