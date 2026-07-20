@@ -207,7 +207,7 @@ class _ExperimentPanel:
         )
         grp_lay.addWidget(self._plate)
 
-        insp_box = QGroupBox("Selected well")
+        insp_box = QGroupBox("Selected Well")
         self._inspector_form = QFormLayout(insp_box)
         grp_lay.addWidget(insp_box)
 
