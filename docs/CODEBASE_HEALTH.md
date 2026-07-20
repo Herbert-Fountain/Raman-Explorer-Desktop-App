@@ -441,6 +441,17 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-20 — **Shape clustering phase 2: the Shape Clusters tab.** New Results sub-tab
+  (`analysis/shape_clusters_panel.py`, 24 tests) wired via ONE delegator in the existing
+  `_make_analysis_panel_controller` factory, so `main()` grew by zero lines and `MAX_FN_LINES`
+  stays at 793. Appended LAST deliberately: `_results_tab_state["top"]` is a raw index with no
+  index→label mapping, so a mid-order insert would silently change which tab the last-open-tab
+  restore reopens. It is also the one tab NOT gated on the no-Raman guard — shape classes come from
+  outlines, which is what phase 0c restructured `build()` to permit. Reuses the phase-0 extracted
+  `embedding_scatter.scatter_widget` for the Results selection spine rather than duplicating it,
+  and `sample_pts_cache.seg_signature` for the staleness key rather than adding a second geometry
+  hash. Full fast suite 1963 green; boot check green.
+
 - 2026-07-20 — **Shape clustering phases 0-1: three no-behaviour-change extractions, then a pure
   analysis layer.** `MAX_FN_LINES` 827 → **793**, a pure ratchet with no code moved: the baseline had
   gone stale after the `_build_*_widget` delegator family was lifted into the module-level

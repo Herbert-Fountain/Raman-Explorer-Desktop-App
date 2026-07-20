@@ -13,6 +13,83 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Shape clustering, phase 2: the Shape Clusters tab
+
+**Motivation.** Phase 1 built the analysis; nothing could see it. This adds the Results sub-tab that
+runs it and shows the answer — including, importantly, the answer "these cells do not divide into
+classes", which for a monoculture is the expected outcome and has to look like a result rather than a
+failure.
+
+### What was implemented
+
+`analysis/shape_clusters_panel.py`, wired in as the last tab of the Results `QTabWidget` via one
+delegator in the existing panel-controller factory. 24 co-located tests. View only: nothing is
+promoted to a grouping variable yet.
+
+### Presentation decisions that carry scientific weight
+
+**The legend of drawn prototypes comes first, above the scatter.** A screenshot of the top of the
+panel should be a complete result. The glyph row answers "what shapes are in my well" — each card
+shows the medoid outline (a real cell, not a reconstruction), the EFD-median dashed behind it, the
+10th/90th percentile shapes as a spread band, the class name, n, median area, the two headline
+descriptors and the bootstrap Jaccard. The embedding scatter is evidence for that, not the headline.
+Cards are ordered by ascending elongation, so the row reads left-to-right as round → spindly and the
+ordering itself carries information.
+
+Shape is therefore also the **redundant channel for colour**: no class is distinguished by colour
+alone. The palette is a reordering of the existing cluster palette rather than a new one, chosen so
+red does not appear until k = 7 and is never adjacent to green. (A first ordering only *delayed* the
+collision, placing them at positions 4 and 5 — still neighbours. The test caught it.)
+
+**Every refusal states its reason.** No segmentation, too few cells, a continuum, a stale result:
+each renders the sentence that justifies it, and disabled controls carry a tooltip. A greyed control
+with no explanation is indistinguishable from a bug, and in this feature several of the refusals are
+the scientifically correct outcome, so they must not read as breakage. The stale state keeps the
+glyphs on screen for comparison rather than blanking the panel.
+
+**Promotion is two-tier, matching the gates.** The structure gate is a wall with no override — a
+continuum reported as classes is the failure mode the whole feature exists to prevent. Per-cluster
+stability and the sample-size floors are warnings that travel with the result instead. Nothing is
+actually promoted in this phase, and the button says so rather than being silently dead.
+
+### Two wiring constraints, both load-bearing
+
+The tab is appended **last**. `_results_tab_state["top"]` is a raw index with no index-to-label
+mapping anywhere in the repo, so inserting mid-order would silently change which tab "reopen where
+you left off" restores.
+
+The tab is **not** gated on the no-Raman guard. Shape classes come from outlines, so a segmented well
+with no band results yet is this tab's primary use case — precisely the state that phase 0 had to
+restructure `AnalysisPanel.build()` to allow.
+
+### Threading and caching
+
+The whole compute runs in one `qt_worker` task over a deep-copied snapshot taken on the main thread,
+with determinate progress and real cancellation; the worker touches no Qt and no live AppState.
+Results are cached by the **outline signature**, reusing `sample_pts_cache.seg_signature` verbatim
+rather than inventing a second geometry hash — that module documents that a coarser digest
+double-rounds the persisted values and disagrees ~19 %/cell. Keying on the outline rather than the
+cell id is what makes the cache correct: the redraw path mutates a cell's outline in place under a
+stable id, so an id-keyed cache would serve stale features for a redrawn cell for the rest of the
+session, and the same signature drives the amber "segmentation changed" bar.
+
+### Verification
+
+24 tests asserting on the **strings** the panel shows, not merely on widget existence, since "the
+refusal explains itself" is the actual contract. Plus the structural gates, and the headless boot
+check — which is not optional here, because a green fast suite never boots the app and a
+widget-wiring mistake can crash the panel build while every unit test passes.
+
+One testing note worth recording, because it produced two false failures: `isVisible()` is `False`
+for *any* widget whose top-level window was never shown, so it cannot distinguish "the panel hid
+this" from "there is no window on screen". `isHidden()` reflects the explicit `setVisible(False)` the
+panel actually makes, and is the right query in an offscreen test.
+
+Labels follow the repo's Title Case UI gate, which is an operator preference recorded in the codebase
+and overrides the sentence-case wording used in the design spec.
+
+---
+
 ## 2026-07-20 — Shape clustering, phase 1: outline descriptors, and a structure gate that actually rejects a continuum
 
 **Motivation.** Herb's cells show visibly distinct morphologies — round Huh7, spindly pHDFs, and
