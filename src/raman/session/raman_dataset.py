@@ -6,11 +6,14 @@ name-keyed FL readouts, with ``area_label``/``built_from`` as metadata. The stra
 ``from_art``/``as_art`` — a LOSSLESS round-trip so the ~15 existing ``art`` consumers migrate one at a
 time. Pure numpy; no Qt.
 
-The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 13 keys —
+The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 16 keys —
 9 skeleton keys present-with-``None`` (``ids, wn, spectra, xs, ys, area, built_from, point_spectra,
 gate_group``) + 3 post-build keys read with ``.get`` defaults (``area_label``→``"Cell Area"``,
 ``fl``→``{}``, ``fl_cid``→``{}``) + ``round_id`` (the cross-session re-acquisition obs column, ``None``
-for legacy single-round wells). ``as_art`` always emits all 13. Canonical set: module ``ALL_KEYS``.
+for legacy single-round wells) + the plate/experiment spine keys ``batch_id`` (per-cell batch obs column,
+derived from ``acq_date``) and the dataset-level identity scalars ``experiment_id``/``well_id`` (the
+composite ``(experiment, well, cell)`` key). ``as_art`` always emits all 16. Canonical set: module
+``ALL_KEYS``.
 
 Phase 1 is behaviour-preserving: ``fl`` stays name-keyed (NOT re-keyed by cid — that fix, and the
 content-hash ``built_from`` and enforced row-alignment, are deferred behaviour-CHANGES) and
@@ -45,6 +48,9 @@ class RamanDataset(MutableMapping):
     area_label: str = "Cell Area"
     built_from: object = None     # str | None (verbatim — feeds staleness equality checks)
     round_id: object = None       # (N,) object — per-cell acquisition-round id | None (legacy)
+    batch_id: object = None       # (N,) object — per-cell batch id (derived from acq_date) | None
+    experiment_id: object = None  # str | None — stable experiment UUID (dataset-level identity)
+    well_id: object = None        # str | None — well id, e.g. "A1" (dataset-level identity)
     _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
 
     # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 13-key
@@ -55,6 +61,7 @@ class RamanDataset(MutableMapping):
         "area_label": "area_label", "built_from": "built_from",
         "point_spectra": "point_spectra", "gate_group": "gate_group",
         "fl": "fl", "fl_cid": "fl_cid", "round_id": "round_id",
+        "batch_id": "batch_id", "experiment_id": "experiment_id", "well_id": "well_id",
     }
 
     # --- MutableMapping surface: makes an instance the live `art` (E17 Phase 4). Only the 4 ops the
@@ -107,6 +114,9 @@ class RamanDataset(MutableMapping):
             area_label=art.get("area_label", "Cell Area"),
             built_from=art.get("built_from"),
             round_id=art.get("round_id"),      # .get: legacy art lacks it → None (surfaced by as_art)
+            batch_id=art.get("batch_id"),
+            experiment_id=art.get("experiment_id"),
+            well_id=art.get("well_id"),
         )
 
     def as_art(self) -> dict:
@@ -135,7 +145,7 @@ class RamanDataset(MutableMapping):
         n = self.n_obs
         # round_id (cross-session obs column) is length-checked WHEN PRESENT; None (legacy) is skipped.
         for name, v in (("xs", self.xs), ("ys", self.ys), ("area", self.area),
-                        ("round_id", self.round_id)):
+                        ("round_id", self.round_id), ("batch_id", self.batch_id)):
             if v is not None and len(v) != n:
                 problems.append(f"{name} length {len(v)} != n_obs {n}")
         if self.X is not None and getattr(self.X, "shape", (0,))[0] != n:
@@ -195,5 +205,6 @@ class RamanDataset(MutableMapping):
 
 
 # The canonical art-key contract, derived from the routing table so the count can never drift out of
-# sync with the dataclass. 13 keys = the original 12 + `round_id` (cross-session re-acquisition).
+# sync with the dataclass. 16 keys = the original 12 + `round_id` (cross-session re-acquisition) +
+# the plate/experiment spine keys `batch_id`/`experiment_id`/`well_id` (composite-key identity).
 ALL_KEYS = frozenset(RamanDataset._KEY_TO_ATTR)

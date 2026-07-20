@@ -49,6 +49,9 @@ def _full_art():
         "fl": {"Live/Dead": np.array([0.1, 0.2, 0.3])},
         "fl_cid": {"Live/Dead": "0"},
         "round_id": np.array(["r1", "r1", "r2"], dtype=object),
+        "batch_id": np.array(["batch:2026-05-01", "batch:2026-05-01", "batch:2026-06-15"], dtype=object),
+        "experiment_id": "exp-abc",
+        "well_id": "A1",
     }
 
 
@@ -218,7 +221,7 @@ def test_validate_flags_duplicate_and_nonfinite_ids():
 
 def test_round_id_survives_roundtrip_and_validates():
     from raman.session.raman_dataset import RamanDataset, ALL_KEYS
-    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 13
+    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 16
     art = {"ids": np.array([1, 2]), "wn": np.array([1.0]), "spectra": np.array([[1.], [2.]]),
            "xs": np.array([0, 1]), "ys": np.array([0, 0]), "area": np.array([1, 1]),
            "round_id": np.array(["r1", "r2"], dtype=object)}
@@ -235,3 +238,29 @@ def test_round_id_length_mismatch_raises():
     assert ok is False and any("round_id" in p for p in problems)
     with pytest.raises(rd.DataModelError):
         bad.validate_or_raise("ingest")
+
+
+# ---- Task B2: batch_id obs column + experiment_id/well_id identity scalars (composite key) ----
+
+def test_spine_keys_round_trip():
+    from raman.session.raman_dataset import RamanDataset, ALL_KEYS
+    art = {
+        "ids": np.array([1, 2]), "wn": np.array([100.0, 200.0]),
+        "spectra": np.zeros((2, 2)), "xs": np.zeros(2), "ys": np.zeros(2), "area": np.zeros(2),
+        "batch_id": np.array(["batch0", "batch0"], dtype=object),
+        "experiment_id": "exp-abc", "well_id": "A1",
+    }
+    ds = RamanDataset.from_art(art)
+    assert list(ds["batch_id"]) == ["batch0", "batch0"]
+    assert ds["experiment_id"] == "exp-abc"
+    assert ds["well_id"] == "A1"
+    # lossless: as_art re-emits the new keys
+    out = ds.as_art()
+    assert out["experiment_id"] == "exp-abc" and out["well_id"] == "A1"
+    assert {"batch_id", "experiment_id", "well_id"} <= ALL_KEYS
+
+
+def test_batch_id_length_is_validated():
+    ds = rd.RamanDataset(ids=np.array([1, 2]), batch_id=np.array(["b"], dtype=object))  # wrong length
+    ok, problems = ds.validate()
+    assert not ok and any("batch_id" in p for p in problems)
