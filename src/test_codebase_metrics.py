@@ -196,8 +196,12 @@ MAX_SUBSCRIPTS = 423       # `_state[` / `art[` across src non-test modules (437
                            # and `labels == cid`, and it also feeds per-cell area/centroids/membership at the
                            # analysis choke-point) and `nucleus_cell_status` (a stale {cell_id: status} map makes
                            # "exclude cells with no nucleus" drop the wrong cells, permanently and auditably). Net
-                           # +2 writes but only +1 here: the labels clear replaced an existing subscript. Same class
-                           # of deliberate data-integrity raise as the um_per_px entry above — NOT refactor bloat)
+                           # +2 writes, and the ceiling moved only +1 because the previous ceiling already
+                           # carried a unit of slack over the actual count (421 measured against a 422 ceiling).
+                           # NOTE: an earlier version of this comment claimed the labels clear "replaced an
+                           # existing subscript" — it did not. The read it replaced was `_state.get("labels")`,
+                           # which this counter (matching `_state\[`) never counted. Same class of deliberate
+                           # data-integrity raise as the um_per_px entry above — NOT refactor bloat)
 
 
 def _src_modules():

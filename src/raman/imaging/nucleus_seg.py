@@ -279,6 +279,22 @@ def status_from_mask(mask, labels, cell_ids, prev_status=None):
     mask = np.asarray(mask, dtype=bool)
     labels = np.asarray(labels)
     ids = [int(c) for c in cell_ids]
+    # ABSENT MAP and MISSING CELL are different situations and must not share a default.
+    #
+    #   prev_status is a dict, cid absent  -> this cell just GAINED a nucleus, and the only way that
+    #                                         happens between two states of the same map is an edit.
+    #                                         "manual" is right.
+    #   prev_status is None                -> there is no record at all, because the map was
+    #                                         INVALIDATED (a re-segmentation renumbers every cell, so
+    #                                         the old map keys mean nothing). The overlaps then come
+    #                                         from the retained segmenter mask, not from an edit, so
+    #                                         "manual" would record an aiSEGcell result as
+    #                                         operator-drawn — in the field that IS the provenance,
+    #                                         and which is persisted to nucleus_cell_status.json.
+    #
+    # Conflating them via `prev_status or {}` meant the first hand-edit after a re-segmentation
+    # rewrote the ENTIRE map to "manual". Nothing surfaced it: gating only tests != "none".
+    default = "manual" if prev_status is not None else "auto"
     prev = prev_status or {}
     out = {}
     if not ids:
@@ -287,7 +303,7 @@ def status_from_mask(mask, labels, cell_ids, prev_status=None):
     for cid, h in zip(ids, hits):
         if float(h) > 0:
             p = prev.get(cid, prev.get(str(cid)))
-            out[cid] = p if p in ("auto", "relaxed", "manual") else "manual"
+            out[cid] = p if p in ("auto", "relaxed", "manual") else default
         else:
             out[cid] = "none"
     return out

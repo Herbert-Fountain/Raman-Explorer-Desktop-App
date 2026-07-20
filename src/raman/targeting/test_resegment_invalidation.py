@@ -250,11 +250,15 @@ def test_flatfield_cell_mask_survives_the_labels_clear():
     import textwrap
     src = textwrap.dedent(inspect.getsource(SegmentationMixin._on_compute_readouts))
     tree = ast.parse(src)
+    # BOTH access forms: a plain `self._state["labels"]` subscript would reintroduce the exact bug
+    # and sail past a .get()-only walker.
     reads_raw_key = [
         n for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-        and n.func.attr == "get" and n.args
-        and isinstance(n.args[0], ast.Constant) and n.args[0].value == "labels"
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "get" and n.args
+            and isinstance(n.args[0], ast.Constant) and n.args[0].value == "labels")
+        or (isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant)
+            and n.slice.value == "labels")
     ]
     assert not reads_raw_key, (
         "_on_compute_readouts reads state['labels'] directly; it must go through "
@@ -263,3 +267,35 @@ def test_flatfield_cell_mask_survives_the_labels_clear():
     assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                and n.func.attr == "_ensure_blank_labels" for n in ast.walk(tree)), \
         "_on_compute_readouts must obtain the mask via _ensure_blank_labels()"
+
+
+def test_status_from_mask_does_not_forge_manual_provenance_after_an_invalidation():
+    """A cleared status map must not make the next nucleus edit relabel everything as operator-drawn.
+
+    `status_from_mask` defaults an overlapping cell with no prior entry to "manual", which is right
+    when the map EXISTS and this one cell just gained a nucleus by editing. But after a
+    re-segmentation the whole map is invalidated, so EVERY cell has no prior entry, and the first
+    hand-edit rewrote the entire map to "manual" — recording an aiSEGcell segmentation as
+    operator-drawn, in the field that is precisely the provenance, and persisting it.
+
+    Nothing surfaced it: gating only tests != "none", so the forged values changed no behaviour.
+
+    Distinct sentinel statuses in the prior map so the preserve path is checked at the same time."""
+    from raman.imaging import nucleus_seg
+
+    labels = np.zeros((10, 30), dtype=np.int32)
+    labels[2:8, 2:8] = 1
+    labels[2:8, 12:18] = 2
+    labels[2:8, 22:28] = 3
+    mask = np.zeros((10, 30), dtype=bool)
+    mask[3:7, 3:7] = True             # cell 1 has a nucleus
+    mask[3:7, 13:17] = True           # cell 2 has a nucleus
+    #                                   cell 3 has none
+
+    # map ABSENT (post-invalidation): overlaps came from the retained segmenter mask, not an edit
+    got = nucleus_seg.status_from_mask(mask, labels, [1, 2, 3], None)
+    assert got == {1: "auto", 2: "auto", 3: "none"}, got
+
+    # map PRESENT but this cell missing: it genuinely just gained a nucleus by editing
+    got2 = nucleus_seg.status_from_mask(mask, labels, [1, 2, 3], {1: "relaxed"})
+    assert got2 == {1: "relaxed", 2: "manual", 3: "none"}, got2

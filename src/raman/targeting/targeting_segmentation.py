@@ -484,11 +484,14 @@ class SegmentationMixin(_Base):
         # the rebuild. It mattered little while the key was only ever empty on a fresh segmentation,
         # but `_apply_segmentation_result` now clears it deliberately, and its own last line tells
         # the operator the readouts are stale — i.e. prompts exactly the recompute that was degraded.
-        labels = self._ensure_blank_labels()
-        cmask = (labels > 0) if labels is not None else None
         self._state["_readouts_running"] = True
         self._mark_dirty()                            # per-cell FL readouts are a saved change
         self._show_loading("Computing per-cell readouts …")
+        # AFTER the busy dialog: the rebuild is now the first expensive step (a full-mosaic int32
+        # allocation plus a per-cell polygon rasterization), and the comment above promises the
+        # indicator is painted first. It was briefly placed before it.
+        labels = self._ensure_blank_labels()
+        cmask = (labels > 0) if labels is not None else None
         try:
             for idx, name in chans:
                 img = stack[idx]
