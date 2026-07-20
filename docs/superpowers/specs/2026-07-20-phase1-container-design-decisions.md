@@ -80,7 +80,88 @@ acceptance test* (below). The footprint of one resident well is whatever a singl
 
 ---
 
-## Milestones (each its own bite-sized plan when built)
+## Design-review corrections (2026-07-20 — SUPERSEDES the Decisions/Milestones/Risks below where they differ)
+
+A 2-persona design review (dev-architect + data-scientist) **verified the linchpin against the real code**
+(CONFIRMED: one `AppState`, published by identity, reloaded in place via the order-pinned `_restore_*`
+pipeline; the identity-published `_art` is mutated in place and safe — `targeting_session.py:493-499`,
+`explore_window.py:2222`, `results_window.py:92`). But it caught the corollary "reuse save/load captures ALL
+per-well state" as **FALSE**, plus several corrections. All folded in here:
+
+- **C1 (verified gap — PULL INTO M1). The Phase-0 spine columns never reach the analysis-facing `self._art`.**
+  `explore_window._apply` (`:1559-1578`) syncs only 13 legacy keys into `self._art`; the spine keys
+  (`batch_id`/`experiment_id`/`well_id`/`spectra_raw`/`point_spectra_raw`/`wn_raw`/`sample_meta`/`point_*`)
+  land only in `self._art_raw`, which **no analysis panel reads** (get_art→`_art`; get_raw_art→`_art_raw` is
+  rounds-table/banners only). Grep confirms **zero** production assignments of spine keys onto `_art`. So
+  pooled analysis / the split-governor / `n_batches` would silently see `None`/`batch0`. **Fix:** extend the
+  `_apply` sync to copy the (round-filtered) spine + raw keys into `self._art` **in place** — this completes
+  Phase-0's intent and is a prerequisite for any spine consumer. Add as an **M1** task (small, high-value).
+
+- **C2 (correctness, not speed — RESTRUCTURES M2/M4). Explore/Results transient state is NOT saved.**
+  `_groups` (manually-named groups — a real Group-Stats input, `group_stats_panel.py:110`), `_axis_state`,
+  `_gate`, `_view_mode`, `_heat`, and Results `_grp_a/_grp_b/_sel` live on the window, are **cleared on every
+  art rebuild** (`explore_window.py:1600`, which a swap triggers), and are **never persisted**
+  (`results_window.rehydrate` is a stub). So a naive swap silently resets named groups + view state — the
+  exact silent cross-sample contamination the plate review flagged (P1#5). **Decision (made, no reset
+  allowed):** the swap **captures this transient state into the in-memory `WellHandle` on swap-out and
+  restores it on swap-in** — a *correctness* requirement of **M2**, not the M4 speed optimization. M3 then
+  persists it to disk. (So the PERSISTED_KEYS enumeration is an M2 correctness construct, not M4-only.)
+
+- **C3 (swap precondition — ADD TO M2). In-flight background workers must be quiesced.** The dirty-guard
+  covers unsaved *edits*, not in-flight *compute*. A Group-Stats / embeddings / Ask / field-reconstruction
+  run started on well A whose main-thread `on_done` fires after a swap to B applies A's provenance-stamped
+  result onto B (`group_stats_panel` writes `_state['group_stats_result']`). **Fix:** the swap cancels/
+  quiesces in-flight `qt_worker` tasks OR stamps each `on_done` with the active `well_id` and drops the apply
+  on mismatch. State it as a swap precondition.
+
+- **C4 (pooling identity — specify now, enforce in Phase 3). `cell_id` and `round_id` are WELL-LOCAL.**
+  `ids` are per-segmentation label ids; `session0` recurs in every well; `batch:{acq_date}` collapses two
+  *different* wells measured the same day. **Fix:** the pooling layer keys cells as `(well_id, cell_id)` and
+  rounds as `(well_id, round_id)`; `batch_id`-from-`acq_date` is **not** a cross-well grouping until the
+  Phase-1 Seed event (consistent with plate-review §3a); add a pooled-identity guard that refuses
+  concatenation of unqualified ids.
+
+- **C5 (RESTATE Decision #2). Persist only what is non-derivable.** `batch_id` and the raw arrays
+  (`spectra_raw`/`point_spectra_raw`/`wn_raw`) are **re-derived at ingest** (from the already-persisted
+  `acquisition_sessions` + `band_results`) — **do NOT store them** (double-sourcing risks disagreement). The
+  genuinely non-derivable spine field Decision #2 omitted is **`sample_meta`** (cascade-filled metadata).
+  Identity (`experiment_id`/`well_id`) is owned by the `WellHandle`/index and re-stamped at ingest, so it
+  need not live in the bundle (persist for standalone-bundle robustness only). The schema bump, if done,
+  touches **BOTH** `targeting_common._SESSION_SCHEMA_VERSION` (writer, `:41`→stamped `targeting_session.py:239`)
+  **and** `session_io._KNOWN_SCHEMA_VERSION` (reader, `:30`) **plus a migrate-on-read branch**. The earlier
+  `session_zarr.py:73-77` citation was mis-applied (that is the dormant zero-caller zarr store, not the live
+  `.zip` path, which never serializes `art` at all).
+
+- **C6 (RE-TARGET the warm-swap goal). Swap-IN dominates, not the mosaic rewrite.** Materializing the next
+  well re-runs arPLS+L2 preprocessing over every cell, napari `setImage`s the ~700 MB mosaic+overview, and
+  fires UMAP/t-SNE precompute (`explore_window.py:1618`) — none of which `to_persisted()` (a swap-*out* cost)
+  reduces. **Fix:** M2's benchmark measures **swap-out and swap-in separately**; the `<500 ms` target is
+  against the swap-IN floor. To actually hit it, **cache the built `art` for the resident well and/or
+  short-circuit the rebuild when `band_results` token is unchanged** — the mosaic-rewrite skip is necessary
+  but not sufficient.
+
+- **C7 (invariant — ADD TO M2/M4). Scratch persist-before-commit.** `_apply_session` calls
+  `commit_session_scratch()` which deletes the previous well's extracted `bf_path`; `write_session_zip`
+  re-reads `bf_path` to re-embed the mosaic. **Pin the invariant:** a swap-out's persist must fully complete
+  (re-reading the still-live scratch) before the next load's commit drops it; a warm swap-out that skips the
+  mosaic rewrite must guarantee the well's `.zip` already holds its bytes. Add a swap-out→swap-back
+  re-save test.
+
+### Corrected milestones
+
+- **M1 — container + handles + 1-well import + C1 spine→`_art` propagation.** `Experiment`/`WellHandle`
+  (Qt-free, unit-tested); wrap a legacy session as a 1-well experiment (round-trip w/ art identity); **and
+  fix C1** so the spine keys reach `self._art`. No swap yet. *(C1 could alternatively ship as a tiny
+  standalone Phase-0b commit before M1 — decide when planning M1; it is small and unblocks every consumer.)*
+- **M2 — activate/evict swap** (mutate-in-place reload) **+ C2 transient-state capture-to-handle
+  (correctness) + C3 in-flight-worker quiesce + dirty-guard + C7 scratch invariant + C6 separated
+  swap-out/swap-in timing benchmark** on Herb's session.
+- **M3 — persistence:** experiment index file + `sample_meta` + identity persistence + (optional) `.zip`
+  schema bump touching **both** version constants + migrate-on-read; round-trip tests. (NOT `batch_id`/raw.)
+- **M4 — warm-swap performance** (per-well `art` cache / token short-circuit + `to_persisted()` mosaic-skip)
+  + per-well singleton keying (embedding cache, scratch, exclusions log) + **C4 pooled-identity guard**.
+
+## Milestones (superseded — see "Corrected milestones" above)
 
 - **M1 — container + handles + 1-well import.** `Experiment`/`WellHandle` (Qt-free, unit-tested); wrap a
   legacy session as a 1-well experiment; round-trip test (import → the sole handle → back to today's load
