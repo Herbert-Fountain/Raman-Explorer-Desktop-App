@@ -33,7 +33,13 @@ def derive_batch_id(round_id, sessions):
 
 
 def n_batches(batch_id):
-    """Number of distinct batches present (0 for None/empty)."""
+    """Number of distinct REAL batches present (0 for None/empty).
+
+    ``LEGACY_BATCH`` is the "unknown acq_date" sentinel, not a batch, so it is EXCLUDED from the
+    count: a well of all-undated cells has 0 identified batches (nothing to leave out in
+    leave-one-batch-out), and a well with one dated batch plus some undated cells counts as 1."""
     if batch_id is None:
         return 0
-    return len(set(np.asarray(batch_id, dtype=object).reshape(-1).tolist()))
+    labels = set(np.asarray(batch_id, dtype=object).reshape(-1).tolist())
+    labels.discard(LEGACY_BATCH)          # the undated-sentinel is "unknown", not a batch
+    return len(labels)
