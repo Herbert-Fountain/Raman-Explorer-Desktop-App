@@ -264,7 +264,9 @@ def test_load_builds_dest_art_before_restore_which_survives_async_apply(_app):
     try:
         d.load("/b.zip")                        # _load_session_path (async kick) + forced sync rebuild
         # Post-condition of load(): the destination well's art is fully built on return.
-        assert ew._art.get("built_from") == "tok-B|bg=0|rv=all"
+        from raman.analysis.build_recipe import recipe_from_explore_state
+        assert ew._art.get("built_from") == recipe_from_explore_state(
+            ew._targeting_bridge.state, ew._cfg).signature()
         assert set(int(i) for i in ew._art["ids"]) == {5}       # it is B's art, not A's
         assert ew._groups == {}                 # the sync rebuild's _apply wiped groups (expected)
         d.restore(snap)                         # restore well-A groups onto the built dest art
