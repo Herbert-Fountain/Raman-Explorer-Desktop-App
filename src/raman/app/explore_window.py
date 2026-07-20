@@ -1562,6 +1562,23 @@ class ExploreWindow:
             self._art["point_spectra"] = out["point_spectra"]   # per-point retained
             self._art["gate_group"] = out["gate_group"]
             self._art["round_id"] = out["round_id"]              # per-cell acquisition round (crit-1)
+            # Plate/experiment SPINE + first-class RAW keys (Phase 1 C1). analysis_ingest.build_art_from_merged
+            # stamps these at the choke-point, but the 13-key legacy sync above only ever reached self._art_raw
+            # (rounds table / banners) — the analysis-facing self._art (read by every Results/Ask/Clustering
+            # panel via get_art()) was left with the RamanDataset defaults (None/{}), so pooled analysis / the
+            # split-governor / n_batches would silently read a None spine even after ingest computed real values.
+            # Copy EXACTLY the spine+raw keys build_art_from_merged emits, sourced from the round-filtered `out`
+            # so the per-cell arrays (batch_id, spectra_raw) and the cid-keyed per-point raw layer stay aligned
+            # to the filtered `ids` — NOT from self._art_raw, which is unfiltered. In place (self._art["k"]=…),
+            # never a rebind: Results captures this object BY IDENTITY (results_window get_art()), and the
+            # dataset routes these onto typed fields. `out.get` is defensive; identity scalars pass through
+            # verbatim (None on the current app path, correct on the RamanDataset).
+            self._art["batch_id"] = out.get("batch_id")           # per-cell batch obs (spine)
+            self._art["experiment_id"] = out.get("experiment_id") # dataset-level identity scalar
+            self._art["well_id"] = out.get("well_id")             # dataset-level identity scalar
+            self._art["spectra_raw"] = out.get("spectra_raw")     # first-class RAW per-cell means (A19)
+            self._art["point_spectra_raw"] = out.get("point_spectra_raw")  # first-class RAW per-point
+            self._art["wn_raw"] = out.get("wn_raw")               # native/uncropped axis for the raw spectra
             self._art["built_from"] = _token
             # Stash the mean-blank vector (or None) so the co-primary RAW path in
             # Group Stats / Ask subtracts the same background when the toggle is on.

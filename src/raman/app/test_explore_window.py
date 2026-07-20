@@ -489,6 +489,77 @@ def test_bridge_registers_a_rebuilt_listener_before_ops_are_populated(_app):
     assert ops.get("art_rebuilt_listeners") == [_cb]
 
 
+# --- the plate/experiment SPINE + first-class RAW keys reach the analysis art (Phase 1 C1) -----------
+#
+# Phase 0 added the spine keys (batch_id / experiment_id / well_id) and the first-class RAW spectra
+# (spectra_raw / point_spectra_raw / wn_raw) to the art contract and STAMPS them at the ingest
+# choke-point (analysis_ingest.build_art_from_merged). But `self._art` — the analysis-facing object every
+# Results/Ask/Clustering panel reads via get_art() — is populated by _apply's per-key sync, which used to
+# copy only the 13 LEGACY keys off `out`. The spine + raw keys landed only in `self._art_raw` (read by the
+# rounds table / banners, NOT by analysis panels), so pooled analysis / the split-governor / n_batches
+# would silently read None/{} for the spine even after ingest computed real values. These pin that the
+# sync copies them onto the analysis art too, IN PLACE (so Results' by-identity capture stays valid), and
+# that round-filtering keeps the per-cell spine arrays + per-point raw layer aligned to the filtered ids.
+
+def test_spine_and_raw_keys_reach_the_analysis_art_after_a_band_build(_app):
+    import numpy as np
+    ew, explore_ops, _ = _mk(_two_round_state())     # all rounds combined (no round_view)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    art = ew._art
+    ids = [int(c) for c in art["ids"]]
+    assert ids == [1, 2]
+
+    # first-class RAW per-cell means: present, obs-aligned, on the native wn_raw axis, and carrying the
+    # actual raw counts (cell 1 measured ones(64) in r1; cell 2 measured 2.0 in r2 — background off).
+    sr = art["spectra_raw"]
+    assert sr is not None, "spectra_raw must be copied onto the analysis art, not left None"
+    wn_raw = art["wn_raw"]
+    assert wn_raw is not None
+    assert sr.shape == (len(ids), len(wn_raw))
+    by_id = {c: sr[k] for k, c in enumerate(ids)}
+    assert np.allclose(by_id[1], 1.0)
+    assert np.allclose(by_id[2], 2.0)
+
+    # per-cell batch spine: present + obs-aligned (one label per kept cell).
+    bid = art["batch_id"]
+    assert bid is not None, "batch_id must be copied onto the analysis art, not left None"
+    assert len(bid) == len(ids)
+
+    # per-point RAW layer: present, cid-keyed to exactly the kept cells.
+    psr = art["point_spectra_raw"]
+    assert psr is not None
+    assert {int(k) for k in psr} == {1, 2}
+
+    # identity scalars: whatever ingest emitted (None on this app path today) is carried through, not the
+    # stale value a prior build might have left — copied verbatim from `out`.
+    assert art["experiment_id"] == ew._art_raw["experiment_id"]
+    assert art["well_id"] == ew._art_raw["well_id"]
+
+    # MUST be the same object Results/Ask capture by identity (get_art), so the copy is visible there.
+    assert explore_ops["get_art"]()["spectra_raw"] is sr
+
+
+def test_round_filtering_keeps_spine_and_raw_keys_aligned_to_filtered_ids(_app):
+    import numpy as np
+    st = _two_round_state()
+    st["round_view"] = "r2"                           # view only round 2's cell (cell 2)
+    ew, _, _ = _mk(st)
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    art = ew._art
+    ids = [int(c) for c in art["ids"]]
+    assert ids == [2], "only r2's cell should be fed to the analysis art"
+
+    # the per-cell spine arrays came from the ROUND-FILTERED `out`, so they subset to the filtered id.
+    sr = art["spectra_raw"]
+    assert sr is not None and sr.shape == (1, len(art["wn_raw"]))
+    assert np.allclose(sr[0], 2.0)                    # cell 2's raw counts, on the surviving row
+    assert len(art["batch_id"]) == 1
+    # the cid-keyed RAW point layer is filtered by cell id, so only cell 2 survives (not cell 1 from r1).
+    assert {int(k) for k in art["point_spectra_raw"]} == {2}
+
+
 def test_round_view_banner_names_the_subset_not_all_combined(_app):
     # The banner is computed on the unfiltered art, so a strict subset reads "... only", never
     # "all rounds combined" (the silent-wrong-subset error the banner exists to prevent). Before the
