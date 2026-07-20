@@ -317,3 +317,92 @@ def test_the_truncated_flag_survives_the_session_round_trip():
     assert _parse({"truncated": ""}) is False
     assert _parse({}) is False, "a session written before this column must not come back tagged"
     assert _parse({"truncated": None}) is False
+
+
+def test_two_touching_cells_are_not_merged_by_a_sliver_of_shared_pixels():
+    """RE-REVIEW blocking finding. `_same_object` originally returned True on ONE shared pixel.
+
+    The premise "different cells never share pixels" holds within a SINGLE Cellpose call, whose
+    masks are disjoint by construction, but not across two calls on different crops: Cellpose is
+    context-dependent, so where it puts the boundary between two abutting cells shifts by a pixel or
+    two between blocks. In a confluent field — which is the normal case — that unions two real cells.
+
+    Measured separation: same cell across blocks IoU 1.000; two touching cells with 1-3 px of run
+    disagreement IoU 0.013-0.037. The threshold sits between."""
+    from raman.imaging.segment_mosaic import _same_object, MIN_OVERLAP_IOU, _pack
+
+    def frag(mask, bbox):
+        return {"_mask": _pack(mask), "_bbox": bbox, "area_px": int(mask.sum())}
+
+    # two abutting cells whose two views disagree on the boundary by 3 px
+    left = np.zeros((40, 160), dtype=bool);  left[10:30, 0:153] = True
+    right = np.zeros((40, 160), dtype=bool); right[10:30, 147:160] = True
+    assert not _same_object(frag(left, (0, 0, 160, 40)), frag(right, (0, 0, 160, 40))), \
+        "a boundary sliver was treated as object identity"
+
+    # CONTROL: the same cell seen from two overlapping blocks must still unify
+    cell = np.zeros((40, 300), dtype=bool); cell[10:30, :] = True
+    a = frag(cell[:, 0:200].copy(), (0, 0, 200, 40))
+    b = frag(cell[:, 120:300].copy(), (120, 0, 300, 40))
+    assert _same_object(a, b), "two views of one cell were not unified"
+    assert 0.0 < MIN_OVERLAP_IOU < 1.0
+
+
+def test_kept_side_identity_tolerates_a_few_pixels_of_run_disagreement():
+    """The kept-side test used to require bbox CONTAINMENT with 1 px of slack, which assumed two
+    independent Cellpose runs agree on a boundary to within a pixel. At 2 px the containment fails,
+    the fragment is not credited to the kept cell, and the seam DUPLICATE returns. Identity is now
+    pixel overlap alone, which does not care where the bboxes fall."""
+    from raman.imaging.segment_mosaic import _same_object, _pack
+
+    def frag(mask, bbox):
+        return {"_mask": _pack(mask), "_bbox": bbox, "area_px": int(mask.sum())}
+
+    whole = np.zeros((40, 200), dtype=bool); whole[10:30, 20:180] = True
+    # the same cell as the other run saw it: shifted 3 px, and its bbox does NOT contain the other
+    piece = np.zeros((40, 200), dtype=bool); piece[10:30, 23:183] = True
+    assert _same_object(frag(whole, (0, 0, 200, 40)), frag(piece, (3, 0, 203, 40)))
+
+
+def test_masks_are_stored_bit_packed():
+    """Fragments accumulate across the WHOLE run before they can be resolved, and a bool mask costs
+    bbox AREA — which for a diagonal spindly cell is mostly empty. The review measured ~1.1 GB per
+    gigapixel; packing is an 8x reduction for an exact representation."""
+    from raman.imaging.segment_mosaic import _pack, _unpack
+    m = np.zeros((97, 131), dtype=bool)
+    m[10:60, 20:90] = True
+    packed = _pack(m)
+    assert packed["packed"].dtype == np.uint8
+    assert packed["packed"].nbytes < m.nbytes / 7, "packing did not shrink the mask"
+    assert np.array_equal(_unpack(packed), m), "packing is not round-trip exact"
+
+
+@pytest.mark.parametrize("p0,p1,tag", [
+    ((100, 100), (300, 300), "45-degree diagonal"),
+    ((100, 150), (300, 200), "shallow diagonal"),
+    ((100, 200), (300, 200), "horizontal control"),
+])
+def test_the_overlap_metric_holds_for_diagonal_cells(p0, p1, tag):
+    """The case to be most suspicious of: a DIAGONAL cell, whose axis-aligned bboxes contain mostly
+    empty space, so a naive area ratio would be dominated by background.
+
+    It holds because the IoU is computed inside the bbox INTERSECTION WINDOW, where both fragments
+    describe the same cell pixels — measured 1.000 for all three. That is the property that makes the
+    metric safe for spindly cells, which are the whole reason this fix exists."""
+    from raman.imaging.segment_mosaic import _same_object, _pack
+
+    m = np.zeros((H, W), dtype=bool)
+    (x0, y0), (x1, y1) = p0, p1
+    for t in np.linspace(0, 1, 900):
+        cx, cy = int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t)
+        m[cy - 4:cy + 5, cx - 4:cx + 5] = True
+
+    def view(rx0, rx1):
+        sub = m[:, rx0:rx1]
+        ys, xs = np.nonzero(sub)
+        bb = (rx0 + int(xs.min()), int(ys.min()), rx0 + int(xs.max()) + 1, int(ys.max()) + 1)
+        return {"_mask": _pack(sub[ys.min():ys.max() + 1, xs.min():xs.max() + 1]),
+                "_bbox": bb, "area_px": 0}
+
+    assert _same_object(view(0, 220), view(180, 400)), \
+        f"{tag}: two views of one cell were not unified — it would be split"

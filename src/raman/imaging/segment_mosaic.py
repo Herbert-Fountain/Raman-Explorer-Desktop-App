@@ -70,24 +70,48 @@ def _bbox_contains(outer, inner, pad=1):
             and inner[2] <= outer[2] + pad and inner[3] <= outer[3] + pad)
 
 
+#: Minimum intersection-over-union, measured INSIDE the two bounding boxes' overlap window, for two
+#: fragments to be judged the same physical cell. CALIBRATED, not guessed:
+#:
+#:     same cell seen from two blocks              IoU 1.000
+#:     two TOUCHING cells, 1-3 px run disagreement  IoU 0.013 - 0.037
+#:     an unrelated cell inside a long bbox         IoU 0.000
+#:
+#: A single shared pixel is NOT sufficient. The premise "different cells never share pixels" holds
+#: within one Cellpose call, whose masks are disjoint by construction, but NOT across two calls on
+#: different crops: Cellpose is context-dependent, so where it puts the boundary between two abutting
+#: cells shifts by a pixel or two between blocks. In a confluent field that would union two real
+#: cells into one. 0.5 sits ~30x above the touching-cell regime while tolerating far more genuine
+#: disagreement than the two runs actually produce.
+MIN_OVERLAP_IOU = 0.5
+
+
+def _unpack(m):
+    """Bool mask from the packed form. Masks are stored bit-packed (8x smaller) because fragments
+    accumulate across the WHOLE run before they can be resolved, and a bool array costs bbox AREA —
+    which for a diagonal spindly cell is mostly empty space. Measured worst case fell from ~1.1 GB
+    per gigapixel to ~140 MB. Unpacking happens only for pairs that already passed the cheap bbox
+    test, which rejects the overwhelming majority."""
+    return np.unpackbits(m["packed"], count=m["shape"][0] * m["shape"][1]).astype(bool).reshape(
+        m["shape"])
+
+
+def _pack(mask):
+    return {"packed": np.packbits(mask), "shape": tuple(mask.shape)}
+
+
 def _same_object(a, b):
-    """Do these two fragments share PIXELS? The only sound test of object identity here.
+    """Do these two fragments describe the same physical cell?
 
-    BBOX INTERSECTION IS NOT IDENTITY, and using it as one re-introduced the very double-count this
-    module exists to prevent. Two failure modes, both reproduced:
+    BBOX GEOMETRY IS NOT IDENTITY, and every version of this that used it as a proxy was wrong in a
+    way that only a neighbour reveals — an unrelated cell inside a long fragment's bbox split one
+    cell into several, and two diagonal cells with intersecting bboxes collapsed into one. Both are
+    worst for spindly cells, whose axis-aligned bboxes are mostly empty space.
 
-    * an unrelated small cell sitting inside a long fragment's bbox suppressed that fragment, after
-      which the remaining fragments of the real cell no longer overlapped each other and were ALL
-      recovered — one cell returned as several;
-    * two different clipped cells whose axis-aligned bboxes intersect collapsed to one, silently
-      deleting a whole cell.
-
-    Both are worst for exactly the motivating case: spindly cells are diagonal, so their bboxes are
-    mostly empty space and intersect their neighbours' constantly, while round cells have tight
-    bboxes and are largely unaffected.
-
-    Fragments of the SAME cell are seen from adjacent blocks whose read regions overlap by the halo,
-    so in that shared strip both fragments contain the same pixels. Different cells never do."""
+    So identity is pixel OVERLAP, and specifically a SUBSTANTIAL one (see MIN_OVERLAP_IOU): fragments
+    of the same cell are seen from adjacent blocks whose read regions overlap by the halo, so within
+    that strip they describe the same pixels, while two abutting cells overlap only along a boundary
+    sliver as wide as the two runs disagree."""
     ba, bb = a["_bbox"], b["_bbox"]
     if not _bbox_overlaps(ba, bb):
         return False
@@ -95,11 +119,14 @@ def _same_object(a, b):
     x1, y1 = min(ba[2], bb[2]), min(ba[3], bb[3])
     if x1 <= x0 or y1 <= y0:
         return False
-    sa = a["_mask"][y0 - ba[1]:y1 - ba[1], x0 - ba[0]:x1 - ba[0]]
-    sb = b["_mask"][y0 - bb[1]:y1 - bb[1], x0 - bb[0]:x1 - bb[0]]
+    sa = _unpack(a["_mask"])[y0 - ba[1]:y1 - ba[1], x0 - ba[0]:x1 - ba[0]]
+    sb = _unpack(b["_mask"])[y0 - bb[1]:y1 - bb[1], x0 - bb[0]:x1 - bb[0]]
     if sa.shape != sb.shape or sa.size == 0:
         return False
-    return bool(np.any(sa & sb))
+    union = int(np.count_nonzero(sa | sb))
+    if union == 0:
+        return False
+    return (int(np.count_nonzero(sa & sb)) / union) >= MIN_OVERLAP_IOU
 
 
 def _recover_truncated(fragments, kept):
@@ -114,17 +141,13 @@ def _recover_truncated(fragments, kept):
     direction matters: a complete cell's bbox contains its own clipped view, but an unrelated cell
     that merely happens to sit inside a long fragment's bbox does not contain the fragment, and so
     can no longer suppress it. Grouping between fragments uses shared pixels, not bboxes."""
-    # A fragment is credited to a kept cell only when the kept cell's bbox CONTAINS it AND they
-    # actually share pixels. Containment alone is still a bbox proxy for identity, and `pad=1` is
-    # exactly what makes it bite: a fragment's bbox by definition REACHES its block's read edge,
-    # while a complete kept cell stops at least 1 px short of it — so a single pixel of slack is
-    # precisely enough for an unrelated kept cell to swallow a fragment. Measured on a three-cell
-    # canvas: pad=0 returned 3 cells, pad=1 returned 2. That is a SILENT DELETION of a real cell,
-    # strictly worse than the duplicate this module was written to remove, which at least left the
-    # cell present and detectable by its half area.
-    orphans = [f for f in fragments
-               if not any(_bbox_contains(k["_bbox"], f["_bbox"]) and _same_object(f, k)
-                          for k in kept)]
+    # A fragment is credited to a kept cell purely by PIXEL identity. The previous version also
+    # required the kept cell's bbox to CONTAIN the fragment, which is a bbox proxy wearing a
+    # different hat: `pad=1` assumed two independent Cellpose runs agree on the boundary to within a
+    # pixel, and at 2 px of disagreement the containment fails and the seam duplicate comes back.
+    # The overlap test already rejects the case containment was added for — an unrelated cell inside
+    # a long fragment's bbox scores IoU 0.000.
+    orphans = [f for f in fragments if not any(_same_object(f, k) for k in kept)]
     if not orphans:
         return []
 
@@ -144,7 +167,11 @@ def _recover_truncated(fragments, kept):
 
     for i in range(n):
         for j in range(i + 1, n):
-            if _find(i) != _find(j) and _same_object(orphans[i], orphans[j]):
+            # bbox first: four integer comparisons reject the overwhelming majority far more
+            # cheaply than two path-compressing _find calls.
+            if (_bbox_overlaps(orphans[i]["_bbox"], orphans[j]["_bbox"])
+                    and _find(i) != _find(j)
+                    and _same_object(orphans[i], orphans[j])):
                 parent[_find(i)] = _find(j)
 
     groups = {}
@@ -177,7 +204,7 @@ def _merge_group(members):
     union = np.zeros((y1 - y0, x1 - x0), dtype=bool)
     for m in members:
         bx0, by0, bx1, by1 = m["_bbox"]
-        union[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0] |= m["_mask"]
+        union[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0] |= _unpack(m["_mask"])
     ys, xs = np.nonzero(union)
     best = max(members, key=lambda m: m["area_px"])
     out = dict(best)
@@ -270,7 +297,7 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
                     # Kept ONLY for fragments (see below), and dropped before returning. This is the
                     # footprint `_same_object` intersects; it is bounded by the cell's own bbox, and
                     # fragments are a small minority of cells, so the memory is incidental.
-                    cell["_mask"] = (lab[sl] == cid)
+                    cell["_mask"] = _pack(lab[sl] == cid)
                     if outlines:
                         poly = _cell_outline(lab, cid, sl, rx0, ry0)
                         if poly is not None:
