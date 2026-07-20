@@ -13,6 +13,212 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-19 — Band-score axes SHELVED, and two findings that outlive them
+
+**Decision.** Herb's call: the band-score axes are not useful enough to pursue. The work was fully
+built and reviewed on `feat/band-score-axes` (17 commits, 1828 tests green) and is **not merged**; the
+branch is parked, and the spec and plan carry a SHELVED banner so neither is picked up and executed by
+mistake. Only the lab record and the audit figure were brought onto `main` — a negative result is still
+a result, and the point of writing it down is that nobody spends another day rediscovering it.
+
+**Two things worth keeping, both independent of the shelved feature.**
+
+1. **The D1 evidence is a real result about the assignment table, not about the axes.** On this
+   session, including multi-class ("shared") rows makes the protein and lipid projections almost the
+   same variable (per-cell r = **+0.93**); restricting to class-specific rows decouples them
+   (r = **−0.25**), against a structural kernel overlap of 0.251. Any future work that projects
+   spectra onto these band sets — the ML chemical prior in ML-spec §6.5 included — should restrict to
+   class-specific bands, and should quote the kernel overlap rather than assert independence. The
+   residual coupling is one physical collision that no band-window method can remove: protein amide I
+   (1655, 1670) sits on the lipid C=C stretch (1660).
+
+2. **The nucleus mask has quality issues worth a look on their own terms.** Independent of the axes:
+   8366 connected components for ~6400 cells with a tail of tiny blobs (10th percentile = 3 px), and
+   46.5 % of nuclear pixels lying outside any cell — the latter mostly where *cell* segmentation missed
+   a cell whose nucleus was still detected. The overlay (`docs/audit/2026-07-19-nucleus-mask-audit.png`)
+   shows the mask is fundamentally working (one centrally-placed nucleus per cell), so this is a
+   cleanup question, not a correctness emergency. Note explicitly: the earlier suspicion that the
+   shipped "Nuclear Vs Cytoplasm" Ask template was compromised is **withdrawn** — the labelling was
+   shown to be faithful (7.6 % of points nuclear against an 8.7 % nuclear area fraction).
+
+**Latent hazard noted while auditing, not triggered here.**
+`nucleus_points.reconstruct_point_positions` documents its return as "Full-res BF-pixel position", but
+it returns whatever frame the *outline* is in — `cell_sampling.points_for_outline` is explicit that it
+works in the outline's own frame. The nucleus mask, by contrast, is always segmented on full-res
+`bf_img`. These agree only while `stitch.overview_factor` is 1, which is the case for this session
+(it is unset) — but a session stitched with an overview factor > 1 would silently mislabel every point
+by that factor, with no error. The acquisition path already multiplies by `overview_factor` in six
+places; this path does not. Worth either applying the factor or asserting the frames match, whichever
+is cheaper, next time anything touches that chain.
+
+---
+
+## 2026-07-19 — Band-score axes: real-data validation gate — the biological positive control FAILED
+
+**Motivation.** The band-score axes (protein-/lipid-/nucleic-acid-associated bands, spec
+`docs/superpowers/specs/2026-07-19-band-score-axes-design.md`) project each cell's spectrum onto
+confidence-weighted, class-specific kernels built from the cited `band_assignments.json` asset. Tasks
+1–7 built and wired that layer (Explore axes, BF heatmap, CSV export, Ask template). Spec §6
+pre-registered a **gate**: before the axes ship, a biological positive control must show the
+nucleic-acid score is *higher* in nuclear points than in cytoplasmic points of the same cell. If it
+fails, the axes ship disabled or not at all rather than shipping a labelled artefact.
+
+**What was implemented.** A `band_scores` scenario in `src/raman/app/gui_capture.py`, registered in
+`_SCENARIOS` with a bit-rot guard in `src/raman/app/test_gui_capture_scenarios.py`. The Explore `art`
+has no standalone loader — it is assembled by `analysis_ingest` inside the running app — so the
+validation runs through the headless capture harness on a real session bundle.
+
+**Deviation from the plan (an improvement).** The plan ran only the *diagnostic* in the scenario and
+asked for the positive control to be performed by hand in the app. The session
+`Save_Session_21_Date_7_7_26.zip` ships both `nucleus_mask` and per-point spectra, so the control was
+moved into the scenario as well: it now runs headlessly, reproducibly, and re-runs on demand. Each
+acquired point is re-registered with `nucleus_points.reconstruct_point_positions` (the same
+deterministic acquisition sampler), labelled nuclear/cytoplasm against the mask, reduced to its three
+class scores, paired within cell by `paired_cell_deltas` (which is dimension-generic — it does not
+care that the "spectrum" is now a 3-vector), and tested with
+`group_stats.paired_permutation_test(n_perm=10000, alpha=0.05, seed=0)`.
+
+**Methodological decisions.** The all-bands control variant is built from the *public*
+band-assignment API only (`row.classes` + `membership_kernel`), with a row belonging to k classes
+contributing to each with weight 1/k, and the same confidence-weighted-mean normalisation as the
+shipped path — so the only difference between the two correlations is the shared-row policy (D1),
+nothing else. Nothing in the scenario is hardcoded: the kernel overlap is read off the measured
+`score_matrix(...).overlap`, and any branch that cannot be computed records *why* in the JSON rather
+than emitting a number.
+
+**Measured results** (`out/gate/band_scores_diagnostic.json`, n = 2044 cells):
+
+| quantity | value |
+|---|---|
+| kernel cosine overlap, protein↔lipid (D1, measured) | **0.251** |
+| empirical per-cell correlation, protein↔lipid (specific-only, shipped) | **−0.2493** |
+| empirical per-cell correlation, protein↔lipid (all-bands control) | **+0.9275** |
+| ratio undefined | 2 cells non-positive denominator, 0 below ε |
+
+D1 is strongly vindicated on real data: keeping shared rows (1450 cm⁻¹ CH₂ and friends) makes the two
+axes nearly the same variable (r = 0.93); dropping them decouples them completely (r = −0.25). The
+measured kernel overlap of 0.251 is the structural, session-independent number and matches the
+pre-registered value — the two numbers answer different questions and both belong in the record.
+
+**Positive control — 259 paired cells (1785 cells excluded as single-region), 400 nuclear points vs
+4839 cytoplasm points.** Mean paired delta (nuclear − cytoplasm) with its bootstrap 95 % CI
+(n_boot = 2000), the matched-pairs rank-biserial effect size, and — the operative decision rule for
+this project — significance **under dependence** (max-statistic FWER, primary; permutation-FDR,
+secondary) rather than the raw p:
+
+| class | Δ (nuclear − cytoplasm) | 95 % CI | rank-biserial | FWER @0.05 | FDR @0.05 | raw p | median point score (IQR) |
+|---|---|---|---|---|---|---|---|
+| protein-associated | +0.001449 | [+0.00119, +0.00172] | +0.647 | **no** | yes | <1e-4 | 0.0136 (0.0032) |
+| lipid-associated | +0.009486 | [+0.00828, +0.01065] | +0.877 | yes | yes | <1e-4 | 0.0242 (0.0210) |
+| **nucleic-acid-associated** | **−0.005435** | [−0.00610, −0.00473] | **−0.892** | **yes** | yes | <1e-4 | 0.0303 (0.0088) |
+
+Two reporting points that matter for how these numbers are quoted. First, **all three raw p-values
+sit at the permutation resolution floor**: with 10 000 sign-flips, `p_raw = (count_ge+1)/(n_perm+1)`
+and zero permutations reached the observed statistic, so the honest statement is *p < 1e-4*, bounded
+below by the permutation count — not an exact p of 1e-4. The JSON flags this per class with
+`p_at_permutation_floor` and `p_floor`. Second, **the protein-associated class does not survive the
+max-statistic FWER** (|Δ| = 0.001449 against a max-null threshold of 0.001643); it survives only the
+permutation-FDR. Since this project decides significance under dependence, protein must be reported
+as an FDR-only result, and any argument that leans on protein moving *up* is correspondingly weak.
+The rank-biserial column supplies the magnitude the raw L2-unit delta cannot: the nucleic-acid
+reversal is not a marginal wobble — it is a −0.89 matched-pairs effect, i.e. nearly every paired
+cell moves the same (wrong) way, and it is about 18 % of the median nucleic-acid point score.
+
+**Gate decision: FAILED — do not ship the axes as-is.** The pre-registered prediction was a
+*positive* nucleic-acid delta. The measured delta is negative and, under the FWER rule, reliable:
+the nucleic-acid score is *lower* inside the nucleus. Low power does not explain it (n = 259 paired
+cells, rank-biserial −0.89). Per spec §6 this is evidence that either the projection or the
+point→cell registration needs work before these axes can be labelled and trusted. Candidate
+explanations to work through before any re-run: (a) the nucleic-acid specific-band set after the D1
+shared-row drop may be dominated by bands that are not nucleus-selective at 532 nm in these cells;
+(b) the `reconstruct_point_positions` re-registration may be mislabelling points (only 400 of 5239
+points land inside the mask — a low nuclear fraction worth auditing independently); (c) the
+per-point spectra carry acquisition confounds (focus, dwell, depth-of-field) that the scores do not
+correct for; **(d) compositional closure** — the spectra are L2-normalised (spec §1.1), so the three
+scores live under a sum-like constraint and a rise in one class mechanically depresses another with
+no underlying change in it. The observed pattern (two classes up, one down, deltas summing to
++0.0055) is exactly what a closed system produces, so closure is the candidate that would invalidate
+the gate's *design* rather than the data. Note this is a sum constraint, not a common additive
+offset: the earlier draft of this entry argued closure away by pointing out that the classes move in
+opposite directions, which does not bear on the mechanism at all — that sentence has been withdrawn.
+
+**Closure-immune companion.** The lipid/protein *ratio* is provably invariant to the L2 scale factor
+(D6), so the scenario now also runs the paired test on it. Result: Δ(ratio) = **+0.504** [95 % CI
++0.397, +0.611], rank-biserial +0.606, FWER-significant, on 258 paired cells (7 points had a
+non-positive protein denominator and were dropped). So there *is* a genuine, norm-invariant
+lipid-vs-protein compositional shift between the two regions — that part is not an artefact of the
+normalisation. It does not, however, rescue the nucleic-acid axis: the ratio says nothing about the
+third class, and the gate verdict stands. The axes remain implemented but must **not** be presented
+as meaningful until this resolves.
+
+**CORRECTION (same day, after auditing the labelling).** The paragraph below was written before the
+audit and **two of its claims are wrong**. They are struck here rather than deleted, because the
+reasoning error is worth keeping:
+
+1. *"only 400 of 5239 points (7.6 %) are labelled nuclear; for round Huh7 the nucleus occupies a far
+   larger share"* — **wrong on both counts.** These cells are not round Huh7: measured bounding-box
+   aspect ratio is median 1.50, p90 2.75, and the brightfield shows spindly fibroblast-like cells with
+   long thin extensions. And the mask itself only marks **8.7 %** of the median cell's area as nuclear
+   (median nucleus 365 px vs median cell 4192 px). An observed **7.6 %** nuclear-point rate against an
+   **8.7 %** nuclear area fraction means **the point labelling is behaving exactly as the mask geometry
+   predicts.** I inferred a bug from a number that was in fact the expected number, using the wrong
+   cell type as the reference.
+2. *"a biologically backwards lipid result points at the region labels"* — **unsupported.** Lipid
+   rising near the nucleus is not backwards: the perinuclear region is where ER, Golgi and mitochondria
+   concentrate, so a point sampling the thick perinuclear volume plausibly sees more lipid signal.
+
+**What the audit actually established.** The nucleus mask was rendered over the brightfield with the
+cell outlines (`nucleus_mask_audit.png`): nuclei are detected roughly one per cell, centrally placed,
+inside the outlines. The coordinate frames are consistent — `labels.npz` and `nucleus_mask.npz` are
+both 13294×14375, this session's `overview_factor` is unset (=1), and `points_in_mask` indexes
+`mask[y, x]` correctly with bounds checking. **There is no coordinate-frame bug and no gross labelling
+defect.** Two genuine mask-quality issues remain, neither large enough to explain a −0.89 effect:
+8366 connected components for ~6400 cells with a long tail of tiny blobs (p10 = 3 px), and 46.5 % of
+nuclear pixels falling outside any cell — the latter mostly where *cell* segmentation missed a cell
+whose nucleus was still detected, i.e. a cell-segmentation gap rather than a nucleus error.
+
+**So the gate failure is not a code defect, and the leading explanation is that the control's premise
+was wrong.** The "nucleic-acid-associated" set (785, 1094, 1578 …) reports **RNA as well as DNA**, and
+the cytoplasm is dense with ribosomal RNA. Per unit sampled volume there is no strong reason to expect
+more nucleic-acid Raman signal inside the nucleus than in translating cytoplasm — so a *negative*
+delta is a plausible biological result rather than evidence the axis is broken. The pre-registered
+prediction was naive about what the band set measures. A defensible nuclear-specific control would need
+a DNA-selective contrast (or an orthogonal DNA stain), not "nucleic-acid-associated bands". Secondary,
+still-uncontrolled candidate: nuclear points sample a thick region and peripheral points a very thin
+one, so the two populations differ in how much cell versus substrate is in the probe volume, which
+under L2 closure moves all three scores.
+
+**Status: the gate result stands as recorded (do not ship the axes as validated), but the reason is
+now "the control cannot decide this" rather than "the axes are wrong".** Re-running the same control
+would answer the same mis-posed question. The next step is to design a control the band scores could
+actually fail.
+
+~~**This implicates more than the new axes.**~~ (superseded — retained for the record) Candidate (b) is not confined to this feature: the
+already-shipped Ask template "Nuclear Vs Cytoplasm" builds its result from the *same*
+`reconstruct_point_positions` → `label_points` → `paired_cell_deltas` chain. If the nuclear labelling
+is wrong, every result that template has produced is wrong in the same way, and nothing about the new
+band scores caused it — the scores merely surfaced it. Two observations sharpen the suspicion. First,
+only **400 of 5239 points (7.6 %)** are labelled nuclear; for round Huh7 the nucleus occupies a far
+larger share of the projected cell footprint than that, so either the mask is very conservative or the
+re-registered point positions are offset. Second, the **lipid**-associated score is the one that rises
+most inside the "nuclear" region (Δ +0.0095, rank-biserial +0.88) — nuclei are not lipid-rich relative
+to cytoplasm, where the ER, membranes and lipid droplets live. A biologically backwards lipid result
+points at the region labels rather than at the projection. **Auditing the nuclear point labelling is
+therefore the first thing to do, ahead of any change to the scores**, and it should be treated as a
+possible defect in existing, shipped analysis rather than as a new-feature problem.
+
+**Self-describing artefact.** `band_scores_diagnostic.json` now carries the pre-registered
+`prediction`, a `gate_result` *derived* from the measured control (not asserted in text), a
+one-sentence `interpretation`, a `score_definition`, and fully qualified class keys
+(`nucleic_acid_associated_bands`, never `nucleic acid`) per the spec's labelling rule. A reader
+opening only the JSON can now see that this gate failed.
+
+**Verification.** `python -m pytest src/raman/app/test_gui_capture_scenarios.py -q` green;
+`ruff check` clean; the scenario ran for real against the session above and reported `1/1 captured`,
+writing `out/gate/band_scores_diagnostic.json` and `out/gate/explore_band_scores.png`.
+
+---
+
 ## 2026-07-19 — Band Assignments viewer tab (Results): a cited literature chemical prior, display only
 
 **Motivation.** Before building the ML chemical-prior layer (ML-spec §6.5), we want to QC literature

@@ -1,5 +1,13 @@
 # Design — per-cell band-score axes in Explore (Route A, relative)
 
+> **STATUS: SHELVED (2026-07-19).** This was fully built on branch `feat/band-score-axes` and then
+> **not merged**. The pre-registered biological gate failed (nucleic-acid-associated score came out
+> LOWER in nuclear points), and the follow-up audit concluded the control was mis-specified rather
+> than the code defective — "nucleic-acid-associated" bands report RNA as well as DNA, and cytoplasm
+> is dense with ribosomal RNA. Herb's call was that the feature is not useful enough to pursue.
+> **Do not execute this document.** See the 2026-07-19 entries in `RESEARCH_NOTEBOOK.md` for the
+> measured results, the correction, and what would be needed to revisit it.
+
 **Status:** design, approved in brainstorming 2026-07-19. Not yet implemented.
 **Builds on:** the shipped `analysis/chem_priors` asset + loader (ML-spec §6.5 Route A) and the
 Results "Band Assignments" viewer.

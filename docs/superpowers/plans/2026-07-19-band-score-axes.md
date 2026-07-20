@@ -1,5 +1,13 @@
 # Band-Score Axes Implementation Plan
 
+> **STATUS: SHELVED (2026-07-19).** This was fully built on branch `feat/band-score-axes` and then
+> **not merged**. The pre-registered biological gate failed (nucleic-acid-associated score came out
+> LOWER in nuclear points), and the follow-up audit concluded the control was mis-specified rather
+> than the code defective — "nucleic-acid-associated" bands report RNA as well as DNA, and cytoplasm
+> is dense with ribosomal RNA. Herb's call was that the feature is not useful enough to pursue.
+> **Do not execute this document.** See the 2026-07-19 entries in `RESEARCH_NOTEBOOK.md` for the
+> measured results, the correction, and what would be needed to revisit it.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the Explore scatter plot, gate, colour and export cells by *relative* signal in curated,
