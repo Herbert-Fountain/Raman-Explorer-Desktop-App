@@ -46,6 +46,50 @@ def iter_core_blocks(W: int, H: int, block: int, margin: int):
             yield rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1
 
 
+def _touches_artificial_edge(sl, rx0, ry0, rx1, ry1, W, H):
+    """True when this label's bbox reaches a read-region edge that is NOT a mosaic edge.
+
+    Such a cell is CUT BY THE TILING rather than by the specimen, so everything measured from it in
+    this block — area, and crucially the centroid — describes a fragment, not the cell."""
+    y0, y1 = sl[0].start, sl[0].stop
+    x0, x1 = sl[1].start, sl[1].stop
+    return bool((x0 == 0 and rx0 > 0)                 # left read edge, not the mosaic edge
+                or (y0 == 0 and ry0 > 0)
+                or (x1 == (rx1 - rx0) and rx1 < W)    # right read edge, not the mosaic edge
+                or (y1 == (ry1 - ry0) and ry1 < H))
+
+
+def _bbox_overlaps(a, b):
+    """Axis-aligned bbox intersection test on (x0, y0, x1, y1) tuples."""
+    return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+
+
+def _recover_truncated(fragments, kept):
+    """Recover cells that were clipped in EVERY block, one per spatial group.
+
+    The centroid-in-core rule only assigns a cell correctly when the centroid it is applied to is
+    the cell's real one. A cell bigger than the halo is clipped in every block that sees it, so no
+    block holds its true centroid and — with the clipped-fragment rule in `segment_mosaic_iter` —
+    no block keeps it. Rather than lose it silently, the largest fragment is kept and TAGGED, so a
+    consumer can tell that its area and outline describe part of a cell.
+
+    Fragments already covered by a properly-kept (unclipped) cell are dropped: that cell is the same
+    object, measured correctly, from the block that saw all of it."""
+    kept_boxes = [k["_bbox"] for k in kept]
+    orphans = [f for f in fragments
+               if not any(_bbox_overlaps(f["_bbox"], kb) for kb in kept_boxes)]
+    orphans.sort(key=lambda f: -f["area_px"])
+    out = []
+    for f in orphans:
+        # one representative per spatial group; the largest fragment is the most complete view
+        if any(_bbox_overlaps(f["_bbox"], g["_bbox"]) for g in out):
+            continue
+        f = dict(f)
+        f["truncated"] = True
+        out.append(f)
+    return out
+
+
 def _cell_outline(lab, cid, sl, ox, oy, tol=1.0):
     """Largest boundary polygon of label `cid` within slice `sl` of the block
     label array `lab`, returned as [[x, y], ...] in GLOBAL pixels (offset by the
@@ -85,6 +129,7 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
     blocks = list(iter_core_blocks(int(W), int(H), int(block), int(margin)))
     n = len(blocks)
     cells = []
+    fragments = []          # clipped by the TILING; resolved after every block is seen
     for bi, (rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1) in enumerate(blocks):
         img = read_block(rx0, ry0, rx1, ry1)
         lab = run_seg(img)
@@ -96,22 +141,42 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
             if ids:
                 coms = _ndi.center_of_mass(np.ones_like(lab, dtype=np.uint8),
                                            lab, ids)
-                slices = _ndi.find_objects(lab) if outlines else None
+                # Needed unconditionally now (not only for outlines): the bbox is what tells us
+                # whether this label was cut by the tiling.
+                slices = _ndi.find_objects(lab)
                 for cid, (ry, rx) in zip(ids, coms):
                     gx = rx0 + float(rx)
                     gy = ry0 + float(ry)
-                    # Keep only cells whose centroid is in this block's core.
-                    if cx0 <= gx < cx1 and cy0 <= gy < cy1:
-                        cell = {"x": gx, "y": gy, "area_px": int(areas[cid])}
-                        if slices is not None:
-                            sl = (slices[cid - 1]
-                                  if cid - 1 < len(slices) else None)
-                            if sl is not None:
-                                poly = _cell_outline(lab, cid, sl, rx0, ry0)
-                                if poly is not None:
-                                    cell["outline"] = poly
+                    sl = slices[cid - 1] if cid - 1 < len(slices) else None
+                    if sl is None:
+                        continue
+                    cell = {"x": gx, "y": gy, "area_px": int(areas[cid]),
+                            "_bbox": (rx0 + sl[1].start, ry0 + sl[0].start,
+                                      rx0 + sl[1].stop, ry0 + sl[0].stop)}
+                    if outlines:
+                        poly = _cell_outline(lab, cid, sl, rx0, ry0)
+                        if poly is not None:
+                            cell["outline"] = poly
+                    # THE CENTROID-IN-CORE RULE IS ONLY VALID ON A COMPLETE CELL. A cell cut by the
+                    # tiling has a centroid pulled away from the cut, and for anything longer than
+                    # ~2x the halo that shift is enough to drag the fragment's centroid into the
+                    # NEIGHBOURING core — so both blocks kept it and one cell became two, each with
+                    # a wrong (partial) area. Measured on a 20x100 px bar across a seam at
+                    # margin=20: two cells of 1400 px against a true 2000.
+                    #
+                    # Cells clipped by the MOSAIC edge are genuinely truncated by the specimen, not
+                    # by us, and keep the old behaviour.
+                    if _touches_artificial_edge(sl, rx0, ry0, rx1, ry1, int(W), int(H)):
+                        fragments.append(cell)
+                    elif cx0 <= gx < cx1 and cy0 <= gy < cy1:
                         cells.append(cell)
         yield bi + 1, n
+    # A cell larger than the halo is clipped in EVERY block, so the rule above keeps it nowhere.
+    # Recover one representative per such cell rather than dropping it silently, tagged so a
+    # consumer can tell its area describes a fragment.
+    cells.extend(_recover_truncated(fragments, cells))
+    for c in cells:
+        c.pop("_bbox", None)
     for i, c in enumerate(cells):
         c["id"] = i + 1
     return cells
