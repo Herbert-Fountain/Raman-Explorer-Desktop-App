@@ -68,6 +68,74 @@ def test_fl_channels_are_filtered_per_channel():
     assert list(out["fl"]["Live&Dead"]) == [2.0, 3.0, 4.0]
 
 
+def _spine_art(n_r1=2, n_r2=3):
+    """`_art` plus the plate/experiment spine keys a re-acquired well now carries: a per-cell
+    `sample_meta` column (POSITIONAL, {col: (N,) array}), the RAW spectra, and the cid-keyed point
+    layers (`point_spectra_raw` + the reserved `point_xy`/`point_region`/`point_fl`). Distinct
+    per-cell values so a positional mislabel is caught, not hidden by equal values."""
+    n = n_r1 + n_r2
+    a = _art(n_r1, n_r2)
+    ids = a["ids"]
+    a["batch_id"] = np.array(["b1"] * n_r1 + ["b2"] * n_r2, dtype=object)   # ndarray -> generic branch
+    a["spectra_raw"] = np.arange(n * 4, dtype=float).reshape(n, 4) + 0.5    # ndarray -> generic branch
+    a["sample_meta"] = {"cell_type": np.array([f"type{int(i)}" for i in ids], dtype=object)}
+    a["point_spectra_raw"] = {int(i): {0: np.ones(4)} for i in ids}
+    a["point_xy"] = {int(i): {0: (float(i), float(i))} for i in ids}
+    a["point_region"] = {int(i): {0: "nuclear"} for i in ids}
+    a["point_fl"] = {int(i): {0: 0.5} for i in ids}
+    a["fl_cid"] = {"Live&Dead": "0"}                                        # keep fl/fl_cid keysets equal
+    return a
+
+
+def test_sample_meta_columns_are_masked_positionally_like_the_per_cell_arrays():
+    # sample_meta is {col: (N,) POSITIONAL array}; a round view must mask each column with the same
+    # keep mask as ids, or a filtered view leaves the column full-length while ids is subset -> silent
+    # mislabel. Distinct per-cell values prove the surviving column ALIGNS to the kept ids.
+    a = _spine_art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    col = out["sample_meta"]["cell_type"]
+    assert len(col) == len(out["ids"])                       # column masked to the kept-cell count
+    assert list(col) == [f"type{int(i)}" for i in out["ids"]]  # and aligned to the kept ids
+
+
+def test_cid_keyed_point_layers_are_filtered_by_cell_id():
+    # point_spectra_raw + the reserved point_xy/point_region/point_fl are cid-keyed dicts, filtered to
+    # the kept ids exactly like point_spectra (never left carrying dropped-round cells).
+    a = _spine_art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    keep = set(int(i) for i in out["ids"])
+    for k in ("point_spectra_raw", "point_xy", "point_region", "point_fl"):
+        assert set(out[k]) <= keep and set(out[k]) == keep, k
+
+
+def test_fl_cid_channel_metadata_passes_through_a_round_filter_unchanged():
+    # fl_cid is {channel_name: cid} — channel-level metadata, NOT a per-cell array or a cid-keyed
+    # layer. A round view must pass it through untouched; treating it as cid-keyed (int(channel_name))
+    # crashed on any art with a populated fl_cid.
+    a = _spine_art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    assert out["fl_cid"] == {"Live&Dead": "0"}
+
+
+def test_batch_id_and_spectra_raw_ndarrays_are_masked_by_the_generic_branch():
+    # batch_id + spectra_raw are plain per-cell ndarrays already covered by the generic per-cell branch;
+    # verify they mask (no double-handling needed) so the filtered art stays row-aligned.
+    a = _spine_art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    assert list(out["batch_id"]) == ["b2", "b2", "b2"]
+    assert out["spectra_raw"].shape == (3, 4)
+
+
+def test_filtered_spine_art_still_validates_with_no_length_problems():
+    # The end-to-end contract: a single-round view of the full spine art must pass the data-model
+    # integrity check (every per-cell column masked to the same length, no stray point-layer cells).
+    from raman.session.raman_dataset import RamanDataset
+    a = _spine_art(n_r1=2, n_r2=3)
+    out = rf.filter_art(a, "r2")
+    ok, problems = RamanDataset.from_art(out).validate()
+    assert ok, problems
+
+
 def test_several_rounds_can_be_combined():
     a = _art()
     out = rf.filter_art(a, ["r1", "r2"])

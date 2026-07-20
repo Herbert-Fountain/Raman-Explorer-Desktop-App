@@ -100,9 +100,16 @@ def filter_art(art, selected):
     not a copy — the common path must cost nothing and must not break identity for callers that hold
     the live art.
 
-    Subsets every per-cell array/dict aligned to ``ids`` and passes the rest through untouched:
-    ``wn`` is a shared axis, and the per-cell dicts (``point_spectra``, ``gate_group``, ``fl_cid``) are
-    keyed BY CELL ID, so they are filtered by key rather than position."""
+    Subsets every per-cell entry aligned to ``ids`` and passes the rest through untouched:
+      - per-cell ARRAYS (``spectra``, ``xs``/``ys``/``area``, ``round_id``, ``batch_id``,
+        ``spectra_raw``) are masked positionally by the generic ndarray/list branch;
+      - per-cell POSITIONAL column-dicts (``fl`` = ``{channel: (N,) values}`` and ``sample_meta`` =
+        ``{col: (N,) values}``) have each column masked;
+      - cid-keyed layers (``point_spectra``/``gate_group`` and the raw + reserved point layers
+        ``point_spectra_raw``/``point_xy``/``point_region``/``point_fl``) are filtered BY CELL ID;
+      - shared / dataset-level entries pass through untouched: the ``wn`` axis, the ``area_label``,
+        the identity scalars ``experiment_id``/``well_id``, and ``fl_cid`` (``{channel: cid}`` channel
+        metadata — NOT per-cell, so masking or cid-filtering it would wrongly drop FL channels)."""
     if selected is ALL_ROUNDS or art is None or not len(art):
         return art
     mask = round_mask(art, selected)
@@ -112,16 +119,20 @@ def filter_art(art, selected):
     keep_ids = {int(i) for i in ids[mask]}
     out = dict(art)
     for k, v in art.items():
-        if v is None or k in ("wn", "area_label"):
+        # `fl_cid` is {channel_name: cid} channel metadata (not per-cell / not cid-keyed); pass it
+        # through with the shared axis + label + identity scalars rather than trying to index it.
+        if v is None or k in ("wn", "area_label", "fl_cid"):
             continue
         if isinstance(v, np.ndarray) and v.shape[:1] == mask.shape:
             out[k] = v[mask]
         elif isinstance(v, list) and len(v) == mask.size:
             out[k] = [x for x, m in zip(v, mask) if m]
-        elif isinstance(v, dict) and k in ("point_spectra", "gate_group", "fl_cid"):
+        elif isinstance(v, dict) and k in ("point_spectra", "gate_group", "point_spectra_raw",
+                                           "point_xy", "point_region", "point_fl"):
+            # cid-keyed layers (per-point spectra/regions + reserved slots) — filter by CELL ID.
             out[k] = {c: s for c, s in v.items() if int(c) in keep_ids}
-        elif isinstance(v, dict) and k == "fl":
-            # {channel: (n_cells,) values} — each channel is per-cell, so each is masked.
+        elif isinstance(v, dict) and k in ("fl", "sample_meta"):
+            # {channel/col: (n_cells,) values} — each column is per-cell POSITIONAL, so each is masked.
             out[k] = {ch: (np.asarray(a)[mask] if a is not None and len(np.asarray(a)) == mask.size
                            else a) for ch, a in v.items()}
     return out
