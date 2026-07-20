@@ -1,6 +1,12 @@
 # ML tab — virtual-staining model development, evaluation & registry: design
 
-**Status:** Design (polished, not yet planned or implemented)
+> **AMENDED (2026-07-19) — read the revision alongside this.** §6.5 (chemical priors) and several
+> "current reality" claims here are updated by
+> `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md`, which is the current
+> canonical ML-plan layer. It *extends and amends* this design rather than replacing it, so read both
+> — but where they differ, the 2026-07-19 revision wins.
+
+**Status:** Design (polished, not yet planned or implemented) — **amended 2026-07-19, see banner above**
 **Date:** 2026-07-15
 **Companion docs:**
 - Data model / plate architecture: `docs/superpowers/specs/2026-07-14-experiment-plate-architecture-design.md`

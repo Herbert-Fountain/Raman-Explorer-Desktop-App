@@ -1,5 +1,11 @@
 # ML plan — 2026‑07‑19 revision + chemical‑prior design (§6.5)
 
+> **START HERE for ML work — this is the current canonical ML-plan layer.** It sits on top of the
+> two 2026‑07‑15 docs below; read it first, then those for the parts it does not touch. Where they
+> differ, this revision wins. (Note: the `chem_features_A` pure module it calls for in §6.5 now
+> exists on `main` as `raman/analysis/chem_priors/band_scores.py`, salvaged from the shelved
+> band-score feature.)
+
 **Status:** Design revision (not yet an implementation plan; no code written). Extends and amends,
 does **not** replace, the existing ML program:
 - `docs/superpowers/specs/2026-07-15-ml-tab-design.md` (the ML‑tab design; this doc adds **§6.5**)

@@ -1,5 +1,11 @@
 # Experiment/Plate + ML Tab — Program Implementation Plan
 
+> **AMENDED (2026-07-19) — read the revision first.** The "current reality" this plan assumes is
+> revised by `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md` (Part I
+> deltas — e.g. Optimal Sensor Placement has since delivered a prerequisite, and "no supervised ML
+> in the app" now needs a qualifier). That revision is the current canonical ML-plan layer; read it
+> before executing anything here.
+
 > **For agentic workers:** This is a **program plan** — a prioritized pre-development
 > challenge list plus a phased decomposition into subsystem sub-plans. Each phase becomes its
 > own detailed, bite-sized plan (via superpowers:writing-plans) when next to be built. Phase 0

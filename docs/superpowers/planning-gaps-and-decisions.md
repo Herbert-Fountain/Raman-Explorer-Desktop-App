@@ -1,5 +1,10 @@
 # Planning gaps & decision register (2026-07-15)
 
+> **AMENDED (2026-07-19):** several gaps/decisions here are updated by
+> `docs/superpowers/specs/2026-07-19-ml-plan-revision-and-chemical-priors.md` (the current canonical
+> ML-plan layer). Note also that the `docs/planning-consolidated` branch this register refers to no
+> longer exists — the companion specs live on `main` now.
+
 Output of a three-lens completeness audit (integration/execution, within-plan, scientific/domain)
 across all the plate/ML/zarr planning artifacts. Two parts: **(A)** a prioritized gap log with a
 disposition for each; **(B)** a decision register for the deferred/`🔒` decisions scattered across
