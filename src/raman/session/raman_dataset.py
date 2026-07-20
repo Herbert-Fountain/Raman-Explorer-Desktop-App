@@ -53,7 +53,7 @@ class RamanDataset(MutableMapping):
     batch_id: object = None       # (N,) object — per-cell batch id (derived from acq_date) | None
     experiment_id: object = None  # str | None — stable experiment UUID (dataset-level identity)
     well_id: object = None        # str | None — well id, e.g. "A1" (dataset-level identity)
-    X_raw: object = None              # (N, n_wn) RAW per-cell mean spectra (== art["spectra_raw"]) | None
+    X_raw: object = None              # (N, n_wn) RAW per-cell mean spectra (the spectra_raw art key) | None
     point_spectra_raw: object = None  # {cid: {sub: raw ndarray}} | None
     sample_meta: dict = field(default_factory=dict)   # {field_name: (N,) object array} — N metadata cols
     point_xy: object = None            # {cid: {sub: (x, y)}} — measured positions (reserved; empty at v1)
