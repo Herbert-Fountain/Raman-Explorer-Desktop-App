@@ -1700,7 +1700,27 @@ class ExploreWindow:
         # isinstance(payload, Exception) branch handles failure — no on_error needed. The generation
         # guard in _apply drops a superseded build; run_task keeps the task alive until _apply fires
         # (retiring the manual self._build_busy["sig"] keep-alive + the GC footgun it guarded).
-        _qw.run_task(_compute, on_done=_apply, name="band-build")
+        # group="band-build" lets the active-well swap quiesce an in-flight build via
+        # cancel_build() (which also un-strands _build_busy). A superseding same-group task
+        # cancels the prior — the SAME coalescing intent as the _build_busy guard, which is
+        # kept as the in-window debounce; the group only adds an external cancel handle.
+        _qw.run_task(_compute, on_done=_apply, name="band-build", group="band-build")
+
+
+    def cancel_build(self):
+        """Quiesce an in-flight band-build for the active-well swap (BLOCKER-FIX B).
+
+        Cancelling the task alone is NOT enough: ``_apply`` is the ONLY place ``_build_busy['on']`` is
+        reset, and a cancelled task's ``_apply`` never fires, so a bare ``cancel_group('band-build')``
+        would leave ``on`` stuck ``True``. The next well's ``autobuild()`` would then see ``on==True`` +
+        async, set ``pending``, and return WITHOUT building — Explore keeps showing the OLD well. So we
+        also clear the busy flag (and its coalesce ``pending``) and hide the busy dialog here, leaving the
+        window ready to rebuild for the destination well. Idempotent and safe when nothing is in flight."""
+        from raman.core import qt_worker as _qw
+        _qw.cancel_group("band-build")
+        self._build_busy["on"] = False
+        self._build_busy["pending"] = False
+        self._ex_hide_busy()
 
 
     def _on_subtract_bg(self, _checked):

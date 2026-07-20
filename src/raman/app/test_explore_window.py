@@ -126,6 +126,97 @@ def test_get_acquisition_sessions_exposes_the_state_list(_app):
     assert ops2["get_acquisition_sessions"]() == []
 
 
+# --- M2 Task 1: cancel_build() quiesces an in-flight band-build without stranding _build_busy ------
+#
+# BLOCKER-FIX B: a bare cancel_group("band-build") suppresses the build's _apply, but _apply is the
+# ONLY place _build_busy['on'] is reset, so after a bare cancel `on` stays True and the destination
+# well's async autobuild sees on==True, sets `pending`, and returns WITHOUT building — Explore keeps
+# showing the OLD well. cancel_build() must ALSO reset the busy flag (+ hide the dialog) so the next
+# well rebuilds. The sync-compute path hides the strand (a sync build supersedes past the on-guard),
+# so the strand itself is proven with an ASYNC build; the unit guard pins the flag reset directly.
+
+def test_cancel_build_resets_build_busy_flag(_app):
+    # Unit-level guard (runs under the conftest sync default): cancel_build() clears the busy flag +
+    # its coalesce `pending` and does not raise when nothing is in flight. Dropping the `on=False`
+    # reset from cancel_build() makes this go RED.
+    ew, _, _ = _mk(_two_round_state())
+    ew.open()
+    ew._build_busy["on"] = True
+    ew._build_busy["pending"] = True
+    ew.cancel_build()
+    assert ew._build_busy["on"] is False
+    assert ew._build_busy["pending"] is False
+    ew.cancel_build()                               # idempotent / safe when idle
+
+
+def test_cancel_build_then_async_autobuild_actually_rebuilds(_app, monkeypatch):
+    # The review's critical async test. With a REAL band-build in flight (async), cancel_build(), then
+    # trigger autobuild() and assert the art was ACTUALLY rebuilt (built_from moved to the token). Under
+    # a bare cancel_group the stranded on==True would make the async autobuild a no-op — the destination
+    # build is never kicked (calls stays 1) and built_from stays None → this times out → RED. That is
+    # precisely the strand cancel_build() removes; the sync path can't test it (a sync build supersedes
+    # past the on-guard), hence this async case + the on-reset unit guard above.
+    from qtpy.QtTest import QTest
+    from raman.core import qt_worker
+    from raman.analysis import analysis_ingest as _ai
+
+    st = _two_round_state()
+    ew, _, _ = _mk(st)
+    ew.open()
+
+    # Warm the heavy preprocessing (numba/scipy) ONCE on the MAIN thread: its first-ever JIT compile
+    # deadlocks when triggered from a worker thread under the offscreen test harness. After warming,
+    # reset built_from to None to represent the destination well whose art is not yet built, so the
+    # post-cancel autobuild must genuinely rebuild.
+    ew._build_from_band_results(sync=True)
+    assert ew._art.get("built_from") is not None
+    ew._art["built_from"] = None
+
+    # Block ONLY the first build's compute so it stays genuinely IN FLIGHT; the destination-well
+    # (second) build passes straight through. Blocking only the first call keeps the cancelled worker
+    # off the CPU until teardown, so the two builds never contend.
+    import threading
+    reached_first = threading.Event()      # first worker entered compute
+    release_first = threading.Event()      # gate the first worker waits on
+    calls = {"n": 0}
+    lock = threading.Lock()
+    _real_build = _ai.build_art_from_merged
+
+    def _gated_build(*a, **k):
+        with lock:
+            calls["n"] += 1
+            n = calls["n"]
+        if n == 1:
+            reached_first.set()
+            release_first.wait(60.0)       # first (cancelled) build blocks here until teardown
+        return _real_build(*a, **k)
+
+    monkeypatch.setattr(_ai, "build_art_from_merged", _gated_build)
+
+    prev = qt_worker.set_synchronous(False)         # force ASYNC so the on-guard is live
+    try:
+        ew._build_from_band_results()               # async → on=True, worker blocks in compute
+        assert reached_first.wait(3.0), "first band-build should reach compute (be in flight)"
+        assert ew._build_busy["on"] is True
+        ew.cancel_build()                           # quiesce: cancel + un-strand the busy flag
+        assert ew._build_busy["on"] is False
+        _expect = f"{st['band_results_token']}|bg=0|rv=all"
+        ew._maybe_autobuild()                       # the destination-well rebuild (async, passes the gate)
+        ok = False
+        for _ in range(150):
+            QTest.qWait(20)
+            if ew._art.get("built_from") == _expect:
+                ok = True
+                break
+        assert calls["n"] == 2, "autobuild must actually kick a destination build (not short-circuit on a stranded flag)"
+        assert ok, "after cancel_build(), an async autobuild must actually rebuild (built_from moved)"
+        assert set(ew._art["round_id"]) == {"r1", "r2"}
+    finally:
+        release_first.set()                         # let the cancelled worker drain (its _apply is suppressed)
+        qt_worker.set_synchronous(prev)
+        QTest.qWait(50)
+
+
 # --- P0 integrity choke-points (2026-07-10) -------------------------------------------------------
 #
 # `art` is where a Raman row and a fluorescence value are married. The FL gate thresholds on that
