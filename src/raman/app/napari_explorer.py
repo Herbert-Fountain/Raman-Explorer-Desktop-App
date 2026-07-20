@@ -1103,6 +1103,7 @@ def main():
     # as the prior explicit connects did) — behaviourally identical wiring.
     from raman.app.mode_wiring import build_mode_actions, ModeSpec
     _mode_handle = build_mode_actions(_menubar, [
+        ModeSpec("Experiment", "&Experiment", lambda: _safe_switch_mode(_mode_router, "Experiment")),
         ModeSpec("Targeting Setup", "&Targeting Setup", lambda: _safe_switch_mode(_mode_router, "Targeting Setup")),
         ModeSpec("Explore", "&Explore", lambda: _safe_switch_mode(_mode_router, "Explore")),
         ModeSpec("Results", "&Results", lambda: _safe_switch_mode(_mode_router, "Results")),
@@ -1119,6 +1120,7 @@ def main():
     # _set_active_mode_style closure above delegates to it. Built here, once the six mode actions exist.
     from raman.app import app_shell as _ash
     _mode_styler = _ash.ModeStyler([
+        ("Experiment", _mode_handle.actions["Experiment"], "&Experiment"),
         ("Targeting Setup", _targeting_setup_action, "&Targeting Setup"),
         ("Explore", _explore_action, "&Explore"),
         ("Results", _results_action, "&Results"),
@@ -1495,6 +1497,12 @@ def main():
     _mode_router.register("Targeting Setup", _switch_to_targeting_setup, kind="central")
     _mode_router.register("Explore", _switch_to_explore, kind="central")
     _mode_router.register("Results", _switch_to_results, kind="central")
+    # Phase-2 Experiment tab (24-well plate + cascade inspector + active-well swap): switch/build/open
+    # closures live in the module-level _make_experiment_controller factory to keep main() at the ceiling.
+    _experiment_controller = _make_experiment_controller(
+        cluster_palette=_cluster_palette, show_central_override=_show_central_override, set_active_mode_style=_set_active_mode_style, router=_mode_router,
+        open_targeting_setup_window=_open_targeting_setup_window, open_explore_window=_open_explore_window, targeting_window=_targeting_window_obj, explore_window=_explore_window_obj)
+    _mode_router.register("Experiment", _experiment_controller.switch, kind="central")
 
     # Hide napari's built-in Layer List + Layer Controls docks at startup
     # so the segmentation panel takes the full left height. The user can

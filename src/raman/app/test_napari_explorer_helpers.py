@@ -221,3 +221,18 @@ def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatc
     monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: None)   # guarded abort
     ctrl.on_open_well("A1")
     assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
+
+
+def test_experiment_mode_is_wired_first_into_the_menubar():
+    """Static guard on the Phase-2 wiring (main() can't be exercised without booting): the Experiment
+    ModeSpec is FIRST — so the menubar reads File · Experiment · Targeting Setup · Explore · Results —
+    and it is registered as a central-swap mode + carries a styler tuple. Mirrors the source-grep style
+    of test_switch_handlers_apply_orientation_synchronously_not_deferred above."""
+    import os
+    src = open(os.path.join(os.path.dirname(ne.__file__), "napari_explorer.py"),
+               encoding="utf-8").read()
+    i_exp = src.index('ModeSpec("Experiment"')
+    i_tgt = src.index('ModeSpec("Targeting Setup"')
+    assert i_exp < i_tgt, "Experiment must be the FIRST ModeSpec (left of Targeting Setup)"
+    assert '_mode_router.register("Experiment", _experiment_controller.switch, kind="central")' in src
+    assert '("Experiment", _mode_handle.actions["Experiment"], "&Experiment")' in src

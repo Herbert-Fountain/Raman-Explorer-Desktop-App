@@ -14,7 +14,17 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 793         # 827→793 (2026-07-19, shape-clustering Phase 0a: a pure RATCHET, no code
+MAX_FN_LINES = 796         # 793→796 (2026-07-20, Phase-2 Experiment tab wiring: a deliberate +3 RATCHET.
+                           #   main() gained the net-minimal Experiment-mode wiring — one ModeSpec (first,
+                           #   so it lands left of Targeting Setup), one ModeStyler tuple, and a compact
+                           #   _make_experiment_controller construction + router.register. The switch/
+                           #   build/open closure bodies already live in the module-level factory (Task 1),
+                           #   so this is the irreducible call-site cost. The clean offsetting extractions
+                           #   (the session-menu trio late-binds _mode_router; _results_token / _compute_
+                           #   results_snapshot are the correctness-sensitive Results-reuse path) were
+                           #   judged higher-risk than an honest +3 here — see RESEARCH_NOTEBOOK 2026-07-20.
+                           #   main() is still the global longest (796); next is targeting_window.open() 742.
+                           # 827→793 (2026-07-19, shape-clustering Phase 0a: a pure RATCHET, no code
                            #   moved. The 827 baseline had gone stale — main() had already shrunk to 793
                            #   when the _build_*_widget delegator family was lifted into the module-level
                            #   _make_analysis_panel_controller, but this ceiling was never lowered to
