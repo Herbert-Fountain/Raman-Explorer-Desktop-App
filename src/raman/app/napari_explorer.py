@@ -1034,24 +1034,23 @@ def main():
                 _after_file_action = _top_actions[_i + 1]
             break
 
-    # Targeting Setup, then Explore, sit right after File rather than at the end.
-    _targeting_setup_action = QAction("&Targeting Setup", _menubar)
-    _explore_action = QAction("&Explore", _menubar)
-    _results_action = QAction("&Results", _menubar)
+    # Targeting Setup · Explore · Results, built from a declarative spec list
+    # (mode_wiring.build_mode_actions) so a new central-swap mode is ONE ModeSpec. Each
+    # enter dispatches through _safe_switch_mode / _mode_router (late-bound below, exactly
+    # as the prior explicit connects did) — behaviourally identical wiring.
+    from raman.app.mode_wiring import build_mode_actions, ModeSpec
+    _mode_handle = build_mode_actions(_menubar, [
+        ModeSpec("Targeting Setup", "&Targeting Setup", lambda: _safe_switch_mode(_mode_router, "Targeting Setup")),
+        ModeSpec("Explore", "&Explore", lambda: _safe_switch_mode(_mode_router, "Explore")),
+        ModeSpec("Results", "&Results", lambda: _safe_switch_mode(_mode_router, "Results")),
+    ], after_action=_after_file_action)
+    _targeting_setup_action = _mode_handle.actions["Targeting Setup"]
+    _explore_action = _mode_handle.actions["Explore"]
+    _results_action = _mode_handle.actions["Results"]
     # Help is also a full-window mode; created here so the active-mode styler can
     # reference it. Inserted into the menubar (where napari's Help menu sits) and
     # wired to _switch_to_help further below.
     _help_action = QAction("&Help", _menubar)
-    if _after_file_action is not None:
-        # insertAction puts each item BEFORE the reference, so inserting in this
-        # order yields: File · Targeting Setup · Explore · Results · …
-        _menubar.insertAction(_after_file_action, _targeting_setup_action)
-        _menubar.insertAction(_after_file_action, _explore_action)
-        _menubar.insertAction(_after_file_action, _results_action)
-    else:
-        _menubar.addAction(_targeting_setup_action)
-        _menubar.addAction(_explore_action)
-        _menubar.addAction(_results_action)
 
     # E14: the active-mode menubar styling is now ModeStyler (src/app_shell.py); the
     # _set_active_mode_style closure above delegates to it. Built here, once the six mode actions exist.
@@ -1419,12 +1418,8 @@ def main():
     else:
         _menubar.addAction(_help_action)
 
-    # Top-level "Targeting Setup" menubar action. Wrap in try/except so any
-    # silent Qt exception surfaces to the console instead of clicking-into-the-
-    # void with no feedback.
-    _targeting_setup_action.triggered.connect(lambda: _safe_switch_mode(_mode_router, "Targeting Setup"))
-    _explore_action.triggered.connect(lambda: _safe_switch_mode(_mode_router, "Explore"))
-    _results_action.triggered.connect(lambda: _safe_switch_mode(_mode_router, "Results"))  # Results mode (after Explore)
+    # (The three central actions' triggered->_safe_switch_mode connections are made inside
+    # build_mode_actions above; Help is wired just above.)
 
     # E14: centralized mode dispatch (src/app_shell.py). Each mode's enter is the verbatim _switch_to_*
     # closure above; the router just looks it up, calls it, and records the current mode (the seam E15's
