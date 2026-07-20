@@ -107,9 +107,12 @@ def filter_art(art, selected):
         ``{col: (N,) values}``) have each column masked;
       - cid-keyed layers (``point_spectra``/``gate_group`` and the raw + reserved point layers
         ``point_spectra_raw``/``point_xy``/``point_region``/``point_fl``) are filtered BY CELL ID;
-      - shared / dataset-level entries pass through untouched: the ``wn`` axis, the ``area_label``,
-        the identity scalars ``experiment_id``/``well_id``, and ``fl_cid`` (``{channel: cid}`` channel
-        metadata — NOT per-cell, so masking or cid-filtering it would wrongly drop FL channels)."""
+      - shared / dataset-level entries pass through untouched: the ``wn`` and ``wn_raw`` axes, the
+        ``area_label``, the identity scalars ``experiment_id``/``well_id``, and ``fl_cid``
+        (``{channel: cid}`` channel metadata — NOT per-cell, so masking or cid-filtering it would wrongly
+        drop FL channels). ``wn_raw`` is the native/uncropped axis (length = #wavenumbers, NOT #cells) and
+        must be protected explicitly: were a well ever to have #cells == #wavenumbers, the generic
+        ndarray branch would otherwise mask it as if it were per-cell."""
     if selected is ALL_ROUNDS or art is None or not len(art):
         return art
     mask = round_mask(art, selected)
@@ -121,7 +124,7 @@ def filter_art(art, selected):
     for k, v in art.items():
         # `fl_cid` is {channel_name: cid} channel metadata (not per-cell / not cid-keyed); pass it
         # through with the shared axis + label + identity scalars rather than trying to index it.
-        if v is None or k in ("wn", "area_label", "fl_cid"):
+        if v is None or k in ("wn", "wn_raw", "area_label", "fl_cid"):
             continue
         if isinstance(v, np.ndarray) and v.shape[:1] == mask.shape:
             out[k] = v[mask]

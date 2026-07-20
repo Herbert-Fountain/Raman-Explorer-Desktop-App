@@ -13,6 +13,36 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Phase-1 prep: the data-model spine now actually reaches the analysis art
+
+**Motivation.** A design review of the forthcoming multi-well "Experiment container" verified against the
+code that the Phase-0 spine columns, though correctly stamped at the ingest choke-point, were **not reaching
+the object every analysis panel reads.** The Explore window builds its analysis art (`self._art`, a
+`RamanDataset` read via `get_art()` by Group Stats, Ask, Results, the heatmap and field-reconstruction) on a
+separate path that synced only the 13 legacy keys; the new spine keys landed in a sibling object no analysis
+panel consumes. So any future pooled/cross-well analysis would have silently seen `batch_id`, identity, and
+the raw spectra as `None`.
+
+**What was implemented.** Two small, additive corrections. (1) The Explore art-build now copies the six
+ingest-emitted spine/raw keys — `batch_id`, `experiment_id`, `well_id`, `spectra_raw`, `point_spectra_raw`,
+`wn_raw` — onto `self._art` **in place** (never rebinding it, because Results holds it by identity), sourcing
+them from the round-filtered output so they stay aligned to the on-screen cells. (2) A guard in the
+round-view filter: the native raw wavenumber axis `wn_raw` is a shared axis, not a per-cell array, and is now
+protected from positional masking — closing a latent case where a well with exactly as many cells as
+wavenumbers (plausible for a dense well, ~668) would have had its raw axis silently corrupted on a
+round-filtered view.
+
+**Methodological note (affects the data).** These make the first-class raw spectra and the composite-key
+identity genuinely available to the analysis layer, which is the prerequisite for the per-point / number-of-
+spectra studies and honest pooled statistics. No published number changes today (nothing consumes the spine
+yet, and the app path still supplies placeholder identity), but the plumbing is now correct end-to-end.
+
+**Verification.** Two new headless Explore tests assert the spine/raw keys reach `get_art()` and stay
+round-aligned; a new round-filter test pins the `wn_raw` protection in the collision case. Both are
+mutation-verified (removing the fix turns the guarding test RED). Full fast suite green.
+
+---
+
 ## 2026-07-20 — Experiment/plate Phase-0 foundations: the per-cell data-model spine
 
 **Motivation.** The app is moving from a single-document tool (one saved session = one implicit

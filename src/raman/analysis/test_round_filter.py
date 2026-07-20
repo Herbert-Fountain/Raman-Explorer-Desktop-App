@@ -54,6 +54,26 @@ def test_the_shared_wavenumber_axis_is_never_filtered():
     assert out["area_label"] == "Area (px²)"                  # a label passes through
 
 
+def test_wn_raw_is_a_shared_axis_even_when_its_length_equals_the_cell_count():
+    # wn_raw is the native/uncropped spectral axis, NOT per-cell. It must pass through a round filter
+    # untouched even in the degenerate case where #wavenumbers == #cells — which would otherwise trip the
+    # generic ndarray-masking branch that keys off the first dimension and silently corrupt the axis.
+    n_r1, n_r2 = 2, 3
+    n = n_r1 + n_r2                                            # 5 cells
+    wn_raw = np.linspace(300.0, 3100.0, n)                    # length 5 == n_cells: the collision case
+    a = {
+        "ids": np.arange(1, n + 1),
+        "wn": np.linspace(400.0, 1800.0, 3),
+        "spectra": np.zeros((n, 3), dtype=float),
+        "wn_raw": wn_raw,
+        "round_id": np.array(["r1"] * n_r1 + ["r2"] * n_r2, dtype=object),
+    }
+    out = rf.filter_art(a, "r2")
+    assert list(out["ids"]) == [3, 4, 5]                      # cells subset...
+    assert np.array_equal(out["wn_raw"], wn_raw)              # ...but wn_raw (shared axis) is untouched
+    assert len(out["wn_raw"]) == n                            # NOT masked down to n_kept
+
+
 def test_per_cell_dicts_are_filtered_by_CELL_ID_not_by_position():
     # point_spectra / gate_group are keyed by cell id, so a positional mask would keep the WRONG cells.
     a = _art(n_r1=2, n_r2=3)
