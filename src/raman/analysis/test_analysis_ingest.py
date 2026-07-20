@@ -490,6 +490,40 @@ def test_ingest_populates_raw_before_preprocessing():
     assert np.allclose(art["point_spectra_raw"][1][0], [1.0, 2.0])     # raw point
 
 
+def test_ingest_emits_wn_raw_on_the_native_uncropped_axis():
+    # spectra_raw / point_spectra_raw are captured BEFORE preprocessing, so they live on the NATIVE
+    # (input) wavenumber axis, NOT the cropped art["wn"]. wn_raw must be that native axis, so a
+    # consumer can align the raw spectra. Uses a CROPPING preprocessor (drops the first column) to
+    # make native != cropped observable.
+    class _Cropper:
+        wavenumbers_ = None
+
+        def fit_transform(self, X, wn):
+            wn = np.asarray(wn, float)
+            self.wavenumbers_ = wn[1:]                 # crop: drop the first column
+            return np.asarray(X, float)[:, 1:]
+
+        def transform(self, X):
+            return np.asarray(X, float)[:, 1:]
+
+    inp = _tiny_inputs()
+    inp["preprocessor"] = _Cropper()
+    wn_in = np.asarray(inp["wavenumbers"], float)      # native input axis (length 2)
+    art = ai.build_art_from_merged(**inp)
+    assert art["spectra_raw"].shape[1] == len(wn_in)          # raw stays native width
+    assert art["spectra"].shape[1] == len(art["wn"]) < len(wn_in)   # processed is cropped
+    assert np.array_equal(art["wn_raw"], wn_in)              # wn_raw == the native/uncropped axis
+
+
+def test_ingest_empty_match_emits_native_wn_raw():
+    # The no-match early return must also carry wn_raw (the native axis), same shape contract.
+    inp = _tiny_inputs()
+    inp["cell_ids"] = np.array([98, 99])                 # neither is in the tiny label mask (1, 2)
+    art = ai.build_art_from_merged(**inp)
+    assert art["ids"].size == 0
+    assert np.array_equal(art["wn_raw"], np.asarray(inp["wavenumbers"], float))
+
+
 def test_ingest_empty_match_still_emits_raw_slots():
     # No id matches the label mask → clean empty art must still carry the raw keys (drop-in shape).
     inp = _tiny_inputs()

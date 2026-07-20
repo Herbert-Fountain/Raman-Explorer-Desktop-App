@@ -53,6 +53,7 @@ def _full_art():
         "experiment_id": "exp-abc",
         "well_id": "A1",
         "spectra_raw": np.arange(12, dtype=float).reshape(3, 4) + 0.5,
+        "wn_raw": np.linspace(500.0, 1900.0, 4),          # native/uncropped axis (distinct from wn)
         "point_spectra_raw": {1: {0: np.ones(4) * 3, 1: np.full(4, 4.0)}, 2: {0: np.full(4, 5.0)}},
         "sample_meta": {"cell_type": np.array(["Huh7", "Huh7", "pHDF"], dtype=object)},
         "point_xy": {1: {0: (1.0, 2.0)}, 2: {0: (3.0, 4.0)}},
@@ -227,7 +228,7 @@ def test_validate_flags_duplicate_and_nonfinite_ids():
 
 def test_round_id_survives_roundtrip_and_validates():
     from raman.session.raman_dataset import RamanDataset, ALL_KEYS
-    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 22
+    assert "round_id" in ALL_KEYS and len(ALL_KEYS) == 23
     art = {"ids": np.array([1, 2]), "wn": np.array([1.0]), "spectra": np.array([[1.], [2.]]),
            "xs": np.array([0, 1]), "ys": np.array([0, 0]), "area": np.array([1, 1]),
            "round_id": np.array(["r1", "r2"], dtype=object)}
@@ -289,6 +290,20 @@ def test_raw_arrays_round_trip_and_validate():
     bad = RamanDataset(ids=np.array([1, 2]), X_raw=np.ones((1, 2)))
     ok, problems = bad.validate()
     assert not ok and any("spectra_raw" in p or "X_raw" in p for p in problems)
+
+
+# ---- Task C1b: wn_raw — the native/uncropped axis for spectra_raw/point_spectra_raw ----
+
+def test_wn_raw_native_axis_round_trips():
+    from raman.session.raman_dataset import RamanDataset, ALL_KEYS
+    assert "wn_raw" in ALL_KEYS and len(ALL_KEYS) == 23
+    # spectra_raw is on the NATIVE axis (3 cols) while the preprocessed wn is cropped (2 cols); wn_raw
+    # carries that native axis so the raw spectra stay interpretable independent of the crop.
+    art = {"ids": np.array([1, 2]), "wn": np.array([100.0, 200.0]), "spectra": np.zeros((2, 2)),
+           "spectra_raw": np.ones((2, 3)), "wn_raw": np.array([90.0, 100.0, 200.0])}
+    ds = RamanDataset.from_art(art)
+    assert np.array_equal(ds["wn_raw"], [90.0, 100.0, 200.0])
+    assert np.array_equal(ds.as_art()["wn_raw"], [90.0, 100.0, 200.0])   # lossless re-emit
 
 
 # ---- Task D1: open sample_meta columns + reserved per-point xy/region/fl slots ----
