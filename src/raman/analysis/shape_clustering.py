@@ -514,7 +514,8 @@ def display_names(auto, order_key):
 def shape_clusters_from_cells(cells, *, include_size=False, k=None, image_shape=None,
                               exclude_border=True, analysis_mode="rigorous",
                               seed=ANALYSIS_SEED, n_null=100, n_boot=100,
-                              method="kmeans", progress=None, cancelled=None, **desc_kw):
+                              method="kmeans", min_n=MIN_N_TO_CLUSTER,
+                              progress=None, cancelled=None, **desc_kw):
     """End-to-end: cell dicts in, a labelled+named+gated result out. Qt-free, thread-safe.
 
     ``progress(frac, message)`` and ``cancelled()`` are plain callables so the whole thing can run
@@ -561,10 +562,13 @@ def shape_clusters_from_cells(cells, *, include_size=False, k=None, image_shape=
                           "passed": False, "gap_passed": False, "separation_passed": False,
                           "min_pair_separation": float("nan"), "pair_separation": {},
                           "n_null": 0}}
-    if n < MIN_N_TO_CLUSTER:
+    # `min_n` is a PARAMETER, not the module constant, so the panel's Compute gate and this refusal
+    # are guaranteed to be the same number. When they were independent, a configured floor moved the
+    # button but not the analysis: Compute enabled at 35 cells, then refused with "needs at least 50".
+    if n < int(min_n):
         return {**base, "k": None, "message": (
             f"Only {n} cells have usable outlines. Shape classes need at least "
-            f"{MIN_N_TO_CLUSTER} cells to be meaningful.")}
+            f"{int(min_n)} cells to be meaningful.")}
 
     _tick(0.3, "Computing shape descriptors…")
     rows = []
@@ -592,7 +596,7 @@ def shape_clusters_from_cells(cells, *, include_size=False, k=None, image_shape=
     # persisted: fit on a seeded random half, assign the rest by nearest centroid, and run the
     # confound / FL / Raman tests on the held-out half only.
     rng = np.random.default_rng(seed)
-    if analysis_mode == "rigorous" and n >= 2 * MIN_N_TO_CLUSTER:
+    if analysis_mode == "rigorous" and n >= 2 * int(min_n):
         perm = rng.permutation(n)
         fit_idx = np.sort(perm[: n // 2])
         held_idx = np.sort(perm[n // 2:])
