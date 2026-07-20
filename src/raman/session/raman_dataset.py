@@ -6,15 +6,16 @@ name-keyed FL readouts, with ``area_label``/``built_from`` as metadata. The stra
 ``from_art``/``as_art`` — a LOSSLESS round-trip so the ~15 existing ``art`` consumers migrate one at a
 time. Pure numpy; no Qt.
 
-The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 18 keys —
+The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 22 keys —
 9 skeleton keys present-with-``None`` (``ids, wn, spectra, xs, ys, area, built_from, point_spectra,
 gate_group``) + 3 post-build keys read with ``.get`` defaults (``area_label``→``"Cell Area"``,
 ``fl``→``{}``, ``fl_cid``→``{}``) + ``round_id`` (the cross-session re-acquisition obs column, ``None``
 for legacy single-round wells) + the plate/experiment spine keys ``batch_id`` (per-cell batch obs column,
 derived from ``acq_date``) and the dataset-level identity scalars ``experiment_id``/``well_id`` (the
 composite ``(experiment, well, cell)`` key) + first-class RAW spectra ``spectra_raw`` (per-cell means,
-pre-preprocessing) and ``point_spectra_raw`` (per-point). ``as_art`` always emits all 18. Canonical set:
-module ``ALL_KEYS``.
+pre-preprocessing) and ``point_spectra_raw`` (per-point) + open metadata ``sample_meta`` (N per-cell
+columns) and the reserved per-point slots ``point_xy``/``point_region``/``point_fl`` (empty at v1).
+``as_art`` always emits all 22. Canonical set: module ``ALL_KEYS``.
 
 Phase 1 is behaviour-preserving: ``fl`` stays name-keyed (NOT re-keyed by cid — that fix, and the
 content-hash ``built_from`` and enforced row-alignment, are deferred behaviour-CHANGES) and
@@ -54,6 +55,10 @@ class RamanDataset(MutableMapping):
     well_id: object = None        # str | None — well id, e.g. "A1" (dataset-level identity)
     X_raw: object = None              # (N, n_wn) RAW per-cell mean spectra (== art["spectra_raw"]) | None
     point_spectra_raw: object = None  # {cid: {sub: raw ndarray}} | None
+    sample_meta: dict = field(default_factory=dict)   # {field_name: (N,) object array} — N metadata cols
+    point_xy: object = None            # {cid: {sub: (x, y)}} — measured positions (reserved; empty at v1)
+    point_region: object = None        # {cid: {sub: region}} — nucleus/cytoplasm etc. (reserved)
+    point_fl: object = None            # {cid: {sub: fl_value}} — per-point FL (reserved)
     _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
 
     # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 13-key
@@ -66,6 +71,8 @@ class RamanDataset(MutableMapping):
         "fl": "fl", "fl_cid": "fl_cid", "round_id": "round_id",
         "batch_id": "batch_id", "experiment_id": "experiment_id", "well_id": "well_id",
         "spectra_raw": "X_raw", "point_spectra_raw": "point_spectra_raw",
+        "sample_meta": "sample_meta",
+        "point_xy": "point_xy", "point_region": "point_region", "point_fl": "point_fl",
     }
 
     # --- MutableMapping surface: makes an instance the live `art` (E17 Phase 4). Only the 4 ops the
@@ -123,6 +130,9 @@ class RamanDataset(MutableMapping):
             well_id=art.get("well_id"),
             X_raw=art.get("spectra_raw"),
             point_spectra_raw=art.get("point_spectra_raw"),
+            sample_meta=dict(art.get("sample_meta") or {}),
+            point_xy=art.get("point_xy"), point_region=art.get("point_region"),
+            point_fl=art.get("point_fl"),
         )
 
     def as_art(self) -> dict:
@@ -186,6 +196,11 @@ class RamanDataset(MutableMapping):
         for name, v in self.fl.items():
             if v is not None and len(v) != n:
                 problems.append(f"fl[{name!r}] length {len(v)} != n_obs {n}")
+        # open metadata columns: each sample_meta column is a per-cell obs array, so every column must
+        # be obs-aligned exactly like xs/round_id/fl — a misaligned column silently mislabels cells.
+        for col, v in (self.sample_meta or {}).items():
+            if v is not None and len(v) != n:
+                problems.append(f"sample_meta[{col!r}] length {len(v)} != n_obs {n}")
         if set(self.fl) != set(self.fl_cid):
             problems.append(f"fl keys {set(self.fl)} != fl_cid keys {set(self.fl_cid)}")
         # Point-level layers must reference only cells that exist in `ids` (obs). Guard the int() coercion:
@@ -214,7 +229,8 @@ class RamanDataset(MutableMapping):
 
 
 # The canonical art-key contract, derived from the routing table so the count can never drift out of
-# sync with the dataclass. 18 keys = the original 12 + `round_id` (cross-session re-acquisition) +
+# sync with the dataclass. 22 keys = the original 12 + `round_id` (cross-session re-acquisition) +
 # the plate/experiment spine keys `batch_id`/`experiment_id`/`well_id` (composite-key identity) +
-# first-class RAW spectra `spectra_raw`/`point_spectra_raw` (A19).
+# first-class RAW spectra `spectra_raw`/`point_spectra_raw` (A19) + open `sample_meta` columns +
+# reserved per-point `point_xy`/`point_region`/`point_fl` slots.
 ALL_KEYS = frozenset(RamanDataset._KEY_TO_ATTR)
