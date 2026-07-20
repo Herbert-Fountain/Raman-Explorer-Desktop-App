@@ -79,10 +79,52 @@ def test_band_assignments_and_field_reconstruction_order(_app):
         "Ask", "Clustering", "Heatmap", "Group Stats", "Band Assignments", "Field Reconstruction"]
 
 
-def test_no_raman_guard_returns_placeholder(_app):
+def test_no_raman_guard_still_builds_the_tab_widget(_app):
+    """CONTRACT CHANGE (shape-clustering Phase 0c): the no-Raman path used to return a BARE
+    placeholder widget before the QTabWidget existed. It now always returns the QTabWidget, with the
+    placeholder inside each spectral tab — so a spectra-free tab (Shape Clusters) is still reachable
+    on a session that has segmentation but no band results, which is its primary use case."""
     w = _panel({"top": 0}).build(ctx=_Ctx(None, None), parent=None)
-    assert isinstance(w, QWidget) and not isinstance(w, QTabWidget)
-    assert w.findChild(QLabel) is not None
+    assert isinstance(w, QTabWidget)
+    assert [w.tabText(i) for i in range(w.count())] == [
+        "Ask", "Clustering", "Heatmap", "Group Stats"]
+    # every spectral tab shows the placeholder, and the message is UNCHANGED from the old guard
+    for i in range(w.count()):
+        lbl = w.widget(i).findChild(QLabel)
+        assert lbl is not None, f"tab {w.tabText(i)} has no placeholder label"
+        assert lbl.text().startswith("No Raman spectra loaded yet.")
+
+
+def test_no_raman_guard_does_not_invoke_the_spectral_builders(_app):
+    """The whole point of the guard: the spectral tab builders would crash on the missing wavenumber
+    axis, so they must NOT be called. Distinct sentinel per builder so a wrong-binding (e.g. calling
+    'ask' four times) cannot pass by accident."""
+    called = []
+
+    def _mk_spy(name):
+        def _b(ctx):
+            called.append(name)
+            raise AssertionError(f"{name} builder must not run without spectra")
+        return _b
+
+    panel = analysis_panel.AnalysisPanel(
+        build_ask=_mk_spy("ask"), build_clustering=_mk_spy("clustering"),
+        build_heatmap=_mk_spy("heatmap"), build_group_stats=_mk_spy("group_stats"),
+        build_band_assignments=_mk_spy("band_assignments"),
+        build_field_reconstruction=_mk_spy("field_reconstruction"),
+        results_tab_state={"top": 0})
+    w = panel.build(ctx=_Ctx(None, None), parent=None)
+    assert called == [], f"spectral builders ran without spectra: {called}"
+    assert w.count() == 6      # all six tabs present, all placeholders
+
+
+def test_no_raman_ask_refresh_hook_is_absent_not_crashing(_app):
+    """The tab-changed handler calls getattr(ask_tab, '_ask_refresh', None). The placeholder has no
+    such attribute; switching tabs must be a no-op, not an AttributeError."""
+    w = _panel({"top": 0}).build(ctx=_Ctx(None, None), parent=None)
+    w.setCurrentIndex(1)
+    w.setCurrentIndex(0)       # would raise if the hook were called unguarded
+    assert not hasattr(w.widget(0), "_ask_refresh")
 
 
 def test_populated_ctx_builds_tabs(_app):

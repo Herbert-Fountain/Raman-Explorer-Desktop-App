@@ -14,7 +14,17 @@ import os
 HERE = os.path.dirname(__file__)
 
 # --- baselines (2026-07-09) ---------------------------------------------------------------
-MAX_FN_LINES = 827         # 927→827 (D5: lifted the embedding-precompute closures out of main() into
+MAX_FN_LINES = 793         # 827→793 (2026-07-19, shape-clustering Phase 0a: a pure RATCHET, no code
+                           #   moved. The 827 baseline had gone stale — main() had already shrunk to 793
+                           #   when the _build_*_widget delegator family was lifted into the module-level
+                           #   _make_analysis_panel_controller, but this ceiling was never lowered to
+                           #   match. Set to main()'s true current AST span so the guard is as tight as
+                           #   the code actually is. Next binding constraint below this is
+                           #   targeting_window.open() at 742, so main() must shed ~51 more lines before
+                           #   the ceiling can fall again. NOTE: the shape-clustering "Shape Clusters" tab
+                           #   deliberately adds its delegator to _make_analysis_panel_controller, NOT to
+                           #   main(), so it costs main() zero lines.)
+                           # 927→827 (D5: lifted the embedding-precompute closures out of main() into
                            #   analysis/embedding_runner.EmbeddingPrecompute; main() is still the AST global
                            #   longest, now 827. Behavior-preserving — verbatim move + late-bound getter.)
                            # 929→927 (guard switched from a regex/indent heuristic to AST span measurement —

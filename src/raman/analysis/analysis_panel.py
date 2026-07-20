@@ -1,8 +1,10 @@
 """analysis_panel.py — the Analysis/Results tab panel as a controller class (roadmap E13, stage A).
 
 `AnalysisPanel` is the extracted shell of napari_explorer.main()'s `_make_analysis_panel`: it
-assembles the [Ask, Clustering, Heatmap, Group Stats] tab widget shared by the Analysis tab and the
-Results tab. The four per-tab builders stay as closures in `main()` and are **injected as callables**
+assembles the [Ask, Clustering, Heatmap, Group Stats, Band Assignments, Field Reconstruction,
+Shape Clusters] tab widget shared by the Analysis tab and the Results tab — the first four are
+mandatory, the rest are added only when their builder is injected. The per-tab builders live in
+`napari_explorer._make_analysis_panel_controller` and are **injected as callables**
 — their deep `main()`-capture surface (bridges, cfg, embed registries, draw helpers) never touches
 this class, which keeps the extraction safe: the whole dependency surface is the five injected
 objects, and the Qt classes are imported here at module level (they live inside `main()` in the
@@ -38,39 +40,44 @@ class AnalysisPanel:
         self._results_tab_state = results_tab_state
 
     def build(self, ctx=None, parent=None):
-        """Build the [Ask, Clustering, Heatmap, Group Stats] ``QTabWidget`` (or a no-Raman
-        placeholder ``QWidget``). ``ctx`` None → Analysis tab (area-scan artifacts + napari-canvas
-        sync); populated → Results tab over the Explore targeted-scan data. Identical contract to the
-        original ``_make_analysis_panel``."""
+        """Build the analysis ``QTabWidget``. ALWAYS returns a ``QTabWidget`` — when the ctx has no
+        spectra the spectral tabs each hold a placeholder instead (see the guard below), rather than
+        the whole panel collapsing to one bare label as it did before Phase 0c.
+
+        ``ctx`` None → Analysis tab; populated → Results tab over the Explore targeted-scan data."""
         # No-Raman guard: a populated ctx without spectra/wavenumbers (cells-mode Explore, or a
-        # session with no band results) would crash the tab builders on the missing wavenumber axis;
-        # show a placeholder so Results always renders something useful.
+        # session with no band results) would crash the SPECTRAL tab builders on the missing
+        # wavenumber axis.
+        #
+        # This used to `return` a bare placeholder widget BEFORE the QTabWidget existed. That was
+        # wrong for any tab that does not need spectra at all: Shape Clusters reads only the
+        # segmentation outlines, and "a segmented well with no band results yet" is precisely its
+        # primary use case — the very state the old short-circuit blocked. So the tab widget is now
+        # ALWAYS constructed and each spectral tab contributes its own placeholder instead. A tab
+        # that needs no spectra is added unconditionally and simply works.
+        _no_raman = False
         if ctx is not None:
             try:
                 _sp0, _ = ctx.get_data()
             except Exception:
                 _sp0 = None
-            if _sp0 is None or getattr(ctx, "wavenumbers", None) is None:
-                _ph = QWidget(parent); _phl = QVBoxLayout(_ph)
-                _lbl0 = QLabel("No Raman spectra loaded yet.\n\nLoad band results in "
-                               "Targeting Setup (or collect a band), then reopen "
-                               "Results — the clustering, heatmap, and Group Stats "
-                               "tabs analyze the acquired Raman spectra.")
-                _lbl0.setWordWrap(True)
-                _lbl0.setStyleSheet("color:#666; padding:28px; font-size:13px;")
-                _phl.addWidget(_lbl0); _phl.addStretch(1)
-                return _ph
+            _no_raman = (_sp0 is None or getattr(ctx, "wavenumbers", None) is None)
         tabs = QTabWidget(parent)
-        _ask_tab = self._build_ask(ctx)
+        _ask_tab = self._no_raman_placeholder(parent) if _no_raman else self._build_ask(ctx)
         tabs.addTab(_ask_tab, "Ask")
-        tabs.addTab(self._build_clustering(ctx), "Clustering")
-        tabs.addTab(self._build_heatmap(ctx),    "Heatmap")
-        tabs.addTab(self._build_group_stats(ctx), "Group Stats")
+        tabs.addTab(self._no_raman_placeholder(parent) if _no_raman
+                    else self._build_clustering(ctx), "Clustering")
+        tabs.addTab(self._no_raman_placeholder(parent) if _no_raman
+                    else self._build_heatmap(ctx),    "Heatmap")
+        tabs.addTab(self._no_raman_placeholder(parent) if _no_raman
+                    else self._build_group_stats(ctx), "Group Stats")
         # Band Assignments sits immediately right of Group Stats (pre-registered decision).
         if self._build_band_assignments is not None:
-            tabs.addTab(self._build_band_assignments(ctx), "Band Assignments")
+            tabs.addTab(self._no_raman_placeholder(parent) if _no_raman
+                        else self._build_band_assignments(ctx), "Band Assignments")
         if self._build_field_reconstruction is not None:
-            tabs.addTab(self._build_field_reconstruction(ctx), "Field Reconstruction")
+            tabs.addTab(self._no_raman_placeholder(parent) if _no_raman
+                        else self._build_field_reconstruction(ctx), "Field Reconstruction")
         # Refresh the Ask tab's pickers when switched to, AND remember the last-open tab so returning
         # to Results (which rebuilds the panel) reopens it.
         def _on_analysis_tab_changed(_i):
@@ -86,6 +93,24 @@ class AnalysisPanel:
         # Wider so a square scatter (~520 px) fits with room for scree + controls.
         tabs.setMinimumWidth(720)
         return tabs
+
+    @staticmethod
+    def _no_raman_placeholder(parent=None):
+        """The 'no Raman spectra' placeholder, as a per-tab widget.
+
+        Was a single early `return` from ``build()``; it is now built once per SPECTRAL tab so the
+        ``QTabWidget`` itself always exists and a spectra-free tab (Shape Clusters) can still be
+        reached on a session that has segmentation but no band results. Text is unchanged from the
+        original short-circuit so the message users know is the message they still see."""
+        _ph = QWidget(parent); _phl = QVBoxLayout(_ph)
+        _lbl0 = QLabel("No Raman spectra loaded yet.\n\nLoad band results in "
+                       "Targeting Setup (or collect a band), then reopen "
+                       "Results — the clustering, heatmap, and Group Stats "
+                       "tabs analyze the acquired Raman spectra.")
+        _lbl0.setWordWrap(True)
+        _lbl0.setStyleSheet("color:#666; padding:28px; font-size:13px;")
+        _phl.addWidget(_lbl0); _phl.addStretch(1)
+        return _ph
 
     def rehydrate(self, state_slice):
         """E16 seam: restore persisted sub-tab / analysis state from a typed slice. Stub for now —
