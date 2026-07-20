@@ -56,6 +56,41 @@ suites (`test_experiment`, `test_well_swap`, `test_explore_window`) green.
 
 ---
 
+## 2026-07-20 — Phase-1 M2: the active-well swap, with cross-well contamination guards
+
+**Motivation.** The multi-well platform must let a scientist switch which well is "active" and have the
+existing Targeting/Explore/Results views follow — without one well's analysis silently bleeding onto another.
+A design review verified that the app already keeps exactly one shared in-memory session state and reloads
+into it, so a swap can reuse the existing load path (materialise the destination well in place); the risk is
+not memory but **contamination**.
+
+**What was implemented (machinery only — not yet wired to a user-facing tab; that is Phase 2).** A pure
+swap orchestration (`session/experiment.swap_active`) over a small injected "driver" protocol, plus the real
+adapter (`app/well_swap.WellSwapDriver`) binding it to the live windows. The sequence: dirty-guard → wait for
+any in-flight save → cancel in-flight compute → snapshot the outgoing well's transient view/group state →
+load the destination well → restore its snapshot → activate.
+
+**Methodological decisions (these protect the data a scientist sees).** Two contamination bugs the design
+review caught, both guarded and regression-tested:
+1. **Restored groups can't be silently wiped.** Loading a well kicks an *asynchronous* rebuild that would fire
+   *after* the restore and clear the named cell-groups/gate. Named groups are a real analysis input (they feed
+   Group Stats), so this would let well A's grouping vanish or well A's data linger on well B's screen. The
+   swap forces a *synchronous* rebuild so the destination art is fully built (and cleared) *before* the
+   restore — the restore is now the last word.
+2. **In-flight calculations can't land on the wrong well.** A background computation (spectra-build, embedding,
+   Group Stats, Ask, field reconstruction, shape clusters) started on well A is cancelled on swap so its result
+   never applies to well B; a static guard test enumerates every background worker so a newly-added one cannot
+   silently escape this. Cross-well cell-group/gate bleed is prevented by snapshotting per well.
+
+**Verification.** 59 co-located tests, including an *async-mode* test (not just the deterministic inline mode)
+that reproduces the wipe race and proves the restored groups survive — mutation-verified RED when the
+synchronous-rebuild fix is removed. End-to-end on the real 1.6 GB session (`scripts/bench_swap.py`, native
+GL): the swap completes correctly. **Measured cost: swap-in ≈ 12.6 s** (re-load + re-preprocess the whole
+well), swap-out ≈ 0 ms — correct but not yet smooth. That latency is the entire motivation for the next step
+(persistent, staleness-keyed caching of the built art/embeddings so a revisit reloads rather than recomputes).
+
+---
+
 ## 2026-07-20 — Phase-1 prep: the data-model spine now actually reaches the analysis art
 
 **Motivation.** A design review of the forthcoming multi-well "Experiment container" verified against the

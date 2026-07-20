@@ -93,6 +93,13 @@ product priority.
 is currently **rebuilt** from `band_results` on every Explore entry (arPLS+L2 preprocessing over every cell) —
 the prime new caching candidate (it is also the swap-in latency the review flagged, C6).
 
+**MEASURED (2026-07-20, `scripts/bench_swap.py` on the real 1.6 GB session, native GL):** a correct M2
+self-swap is **swap-out ≈ 0 ms, swap-in ≈ 12.6 s** (load + forced-sync rebuild + restore), vs the <500 ms
+target. So M2 is CORRECT but far from smooth, and the cost is entirely swap-**in** (re-load + re-preprocess) —
+exactly what this caching decision + M4 address. This number is the M4 baseline; the `to_persisted()`
+mosaic-rewrite skip (a swap-OUT cost) would not have helped, confirming the review's C6 point. M4 must reload
+the built art (and embeddings) from the signature-keyed cache to approach the target.
+
 **The one hard safety requirement (scientific integrity):** every cached result MUST be keyed by a
 **content/provenance staleness signature** of its inputs (the `built_from`-style token: `band_results`
 content + preprocessing config + excluded-cell set + FL/round scope). A cached result is reloaded **only** when
