@@ -160,9 +160,17 @@ interpretation.** The measurements are different, so the label-shuffle test has 
 under the sharp null of exchangeability — but that does not license "shape predicts biochemical
 composition", because shared nuisances (cell thickness driving both projected shape and Raman signal,
 focus z, well position, confluency) produce a true-but-uninteresting dependence.
-`feature_provenance()` declares the feature source as `brightfield_outline`, and the spectral run
-paths assert it is not `raman` before any test: a grouping variable's input features must be disjoint
-from the tested measurement.
+`feature_provenance()` records the feature source as `brightfield_outline`, so that the spectral run
+paths can refuse to test a grouping variable derived from the spectra themselves: a grouping
+variable's input features must be disjoint from the tested measurement.
+
+To be precise about what is built, because an earlier draft of this entry was not: the provenance is
+**recorded**, and the refusal is **not yet enforced**. Nothing outside this module's own tests reads
+it, and the assertion belongs at the Group Stats / Ask spectral entry points, which are wired in a
+later phase. An adversarial review caught the overclaim — and also that the accompanying test is
+tautological, asserting only that the function returns the string it hardcodes, so it could never go
+red on the circularity hazard it was cited for. The hazard is real and the policy stands; the
+mechanism is pending.
 
 **Class names are descriptive shorthand for a data-derived partition, not cell types.** They come
 only from the interpretable-scalar medians, never from the cluster index or anything stochastic.
@@ -187,11 +195,20 @@ Prominence is now relative to mean |curvature| — 1/R for a circle, which does 
 disk gives 0 protrusions at every radius tested while a 4:1 ellipse gives exactly 2.
 
 *Reproducibility under a ±1 px boundary perturbation (ICC).* A descriptor that cannot survive a
-one-pixel wobble is measuring the segmenter. This forced the smoothing default: the response is **not
-monotonic**, and the originally-proposed sigma = 1.0 is the worst of the options — mean ICC 0.813
-against 0.862 for *no* smoothing, because it is enough to distort the boundary without suppressing
-the noise that curvature, a second derivative, amplifies. At sigma = 2.0 mean ICC is 0.887 and all
-five scalars clear the 0.75 floor; past ~3 the gain flattens while circularity begins washing out.
+one-pixel wobble is measuring the segmenter. This forced the smoothing default: mean ICC runs 0.790
+at σ=0, 0.813 at σ=1, 0.887 at σ=2 and 0.886 at σ=3, so σ=2 is the knee — past it the gain flattens
+while circularity begins washing out (0.883 → 0.870). At σ=2 all five scalars clear the 0.75 floor.
+The curvature count drives the choice (0.40 → 0.91), being a second derivative that amplifies exactly
+the digitization noise the smoothing exists to suppress.
+
+An earlier draft of this entry reported those figures as **non-monotonic**, with σ=1 *worse* than no
+smoothing, and explained it as "enough to distort, not enough to denoise". A later review found the
+real cause: the curvature derivatives were being taken with `np.gradient`, which one-sides the two
+endpoints of what is a closed ring, putting a spurious low-curvature notch at the arbitrary contour
+start vertex. Rolling an already-resampled ring — changing nothing but the start index — moved the
+protrusion count on 160 of 1,290 trials. With a genuinely wrapped stencil that drops to 0, and the
+σ response becomes monotonic up to the knee. The shipped σ is unchanged; the explanation for it was
+wrong, which is worth recording because the wrong explanation was the more interesting-sounding one.
 The gate also exposed a fixture error of our own: the unperturbed reference ring was analytic while
 both perturbed variants were rasterized, which confounded the perturbation with the rasterization and
 understated the curvature count's ICC by ~0.3 — enough to have wrongly gated out a good descriptor.

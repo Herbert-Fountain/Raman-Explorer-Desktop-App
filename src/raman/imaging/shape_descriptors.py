@@ -52,15 +52,21 @@ MIN_AREA_PX = 20.0
 #: Gaussian sigma (in resampled-ring samples) applied along arc length before descriptors. MEASURED,
 #: not guessed. Mean perturbation ICC across the five scalars, and the curvature count specifically:
 #:
-#:     sigma  0.0 -> mean 0.862, curvature 0.759
-#:     sigma  1.0 -> mean 0.813, curvature 0.524   <- WORSE THAN NO SMOOTHING
+#:     sigma  0.0 -> mean 0.790, curvature 0.402
+#:     sigma  1.0 -> mean 0.813, curvature 0.524
 #:     sigma  2.0 -> mean 0.887, curvature 0.910   <- shipped
 #:     sigma  3.0 -> mean 0.886, curvature 0.920   (circularity starts washing out: 0.883 -> 0.870)
 #:
-#: The response is NOT monotonic, which is why the originally-proposed 1.0 is the worst of the four:
-#: it is enough smoothing to distort the boundary but not enough to suppress the digitization noise
-#: the curvature (a SECOND derivative) amplifies. 2.0 is the knee — past it the ICC gain flattens
-#: while circularity begins to lose real signal.
+#: 2.0 is the knee: past it the ICC gain flattens while circularity begins losing real signal. The
+#: curvature count drives the choice, being a SECOND derivative that amplifies exactly the
+#: digitization noise the smoothing exists to suppress.
+#:
+#: HISTORICAL NOTE, kept because it cost a round of debugging. Before the curvature derivatives were
+#: made periodic, this response was NON-monotonic — sigma 1.0 measured 0.813 against 0.862 for no
+#: smoothing at all, and was written up as "enough to distort, not enough to denoise". That inversion
+#: was largely an artifact of the one-sided endpoints rather than of the smoothing: with the wrapped
+#: stencil the response is monotonic up to the knee. The shipped value is unchanged; the explanation
+#: was wrong.
 DEFAULT_SMOOTH_SIGMA = 2.0
 
 
@@ -417,9 +423,16 @@ def _curvature_extrema(pts, prominence=CURV_PROMINENCE, smooth_frac=CURV_SMOOTH_
     from scipy.signal import find_peaks
     from scipy.ndimage import gaussian_filter1d
     p = np.asarray(pts, dtype=float)
-    # wrapped first/second derivatives w.r.t. the (uniform) arc-length parameter
-    d1 = np.gradient(p, axis=0, edge_order=2)
-    d2 = np.gradient(d1, axis=0, edge_order=2)
+    # PERIODIC central differences w.r.t. the (uniform) arc-length parameter.
+    #
+    # `np.gradient` is NOT periodic: it one-sides the two endpoints, so k[0] and k[-1] came from
+    # extrapolated edges even though the ring has no endpoints. On a disk (r=30, n=256, sigma=2.0)
+    # that put k[0] at 0.0035 and k[-1] at 0.0126 against a median of 0.0307 — a fake low-curvature
+    # notch sitting at the arbitrary contour start vertex. Rolling an already-resampled ring, i.e.
+    # changing nothing but the start index, flipped the protrusion count on 9 of 60 noisy blobs.
+    # np.roll gives the genuinely wrapped stencil the original comment claimed.
+    d1 = (np.roll(p, -1, axis=0) - np.roll(p, 1, axis=0)) / 2.0
+    d2 = np.roll(p, -1, axis=0) - 2.0 * p + np.roll(p, 1, axis=0)
     num = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
     den = (d1[:, 0] ** 2 + d1[:, 1] ** 2) ** 1.5
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -554,11 +567,21 @@ def shape_feature_matrix(cells, *, include_size=False, order=None, n_resample=25
 
     THE ICC GATE RUNS ON THE REAL CELLS, not against a hardcoded blocklist. Which descriptors
     survive a +/-1 px boundary perturbation is a property of THIS well's segmentation quality, not a
-    universal constant, so it is measured per run and reported in the panel's Details disclosure. At
-    the shipped defaults all five scalars clear the floor on synthetic data (mean ICC 0.887, lowest
-    0.764 for solidity); a descriptor that fails on a particular well is dropped from the FEATURE
-    SET for that run only. Dropped descriptors are still computed and still shown in the
-    cluster-profile table as descriptive medians — they just get no vote in the clustering."""
+    universal constant, so it is measured per run and reported. At the shipped defaults all five
+    scalars clear the floor on synthetic data (mean ICC 0.887, lowest 0.764 for solidity); a
+    descriptor that fails on a particular well is dropped from the FEATURE SET for that run only.
+    Dropped descriptors are still computed and still shown in the cluster-profile table as
+    descriptive medians — they just get no vote in the clustering.
+
+    SCOPE LIMIT, stated because the phrase "the feature set" overstates it: `perturbation_icc`
+    reports only the ``SCALAR_COLS``, so the gate can drop at most those 5 of the ~34 columns. The
+    ~29 EFD columns are NEVER evaluated and can never be dropped, however irreproducible they are —
+    and the high harmonics are exactly where +/-1 px boundary noise lands hardest. Extending the ICC
+    to the EFD block is the obvious improvement; it is not done here because the EFD columns are not
+    individually interpretable, so dropping a scattered subset of harmonics would leave a descriptor
+    whose length and meaning vary per run. The honest present position is that the gate protects the
+    interpretable scalars and the block-variance weighting limits what an unreliable EFD block can
+    contribute overall."""
     cells = list(cells or [])
     rows, ids, dropped, orders, rings = [], [], {}, [], []
     for c in cells:
@@ -858,7 +881,20 @@ def touches_border(cell, image_shape, margin=1.0):
 
     Excluded by default: a clipped cell's boundary is partly the IMAGE frame, not the cell, so its
     solidity, circularity and high harmonics are alien to every intact cell. Left in, they reliably
-    form their own spurious "class"."""
+    form their own spurious "class".
+
+    KNOWN GAP — this only catches the OUTER mosaic frame. `segment_mosaic` runs Cellpose in
+    overlapping blocks, and a cell clipped at an INTERNAL block seam is truncated in exactly the same
+    way while sitting nowhere near the mosaic edge, so it passes this check. Worse, clipping shifts a
+    truncated fragment's centroid away from the cut, which can land it inside each neighbouring
+    block's own core region and defeat the centroid-based dedup — turning one cell into two half-cells
+    with wrong areas rather than one.
+
+    Not fixed here because the block grid is not recorded per cell, so this function cannot see the
+    seams; catching them needs either that geometry threaded through or a duplicate-detection pass
+    over near-coincident fragments. Filed separately. The practical mitigation today is that such
+    fragments must reach MIN_CLUSTER_N_TO_PROMOTE (20) before a class containing them can be promoted,
+    and the confound panel's area row is where a class of half-sized objects would show up."""
     raw = cell.get("outline") if hasattr(cell, "get") else None
     if raw is None or len(raw) == 0 or image_shape is None:
         return False

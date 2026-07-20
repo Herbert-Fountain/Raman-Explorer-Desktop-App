@@ -441,6 +441,26 @@ new edits.
 
 ## Progress log (append-only — newest first)
 
+- 2026-07-20 — **Shape clustering phases 0-1: three no-behaviour-change extractions, then a pure
+  analysis layer.** `MAX_FN_LINES` 827 → **793**, a pure ratchet with no code moved: the baseline had
+  gone stale after the `_build_*_widget` delegator family was lifted into the module-level
+  `_make_analysis_panel_controller`, and was never lowered to match. Next binding constraint is
+  `targeting_window.open()` at 742, so `main()` must shed ~51 more lines before it falls again. The
+  planning document called for a new `panel_builders.py` to buy headroom for a new analysis tab; that
+  was **obsolete on arrival** — the extraction it asked for had already happened, and moving an
+  already-module-level function to a new file would not change `main()`'s length. Skipped as churn,
+  and the new tab's delegator goes into the controller factory, costing `main()` zero lines.
+  `_ClusteringPanel._embedding_widget` → `analysis/embedding_scatter.scatter_widget` (body
+  byte-identical, 102 non-blank lines compared; four static proofs) so a second panel can reuse the
+  Results `ctx.scatters` selection spine without subclassing the clustering panel.
+  `AnalysisPanel.build()` no longer short-circuits before the `QTabWidget` exists — a deliberate
+  contract change, since the old bare-placeholder return would have blocked a spectra-free tab in
+  exactly its primary use case (a segmented well with no band results yet). Three new pure modules
+  (`imaging/shape_descriptors.py`, `analysis/shape_clustering.py`, `analysis/shape_confounds.py`),
+  117 tests, all Qt-free — asserted, since the whole compute runs inside one `qt_worker` task. Full
+  fast suite green. Note for whoever touches the metrics guard next: a comment-only edit inside a
+  length-gated function has tripped it before, so re-run `test_codebase_metrics` after any edit there.
+
 - 2026-07-13 — **Panel CLASS-WRAP: the two last closure-heavy panel builders → controller classes (the "design
   call" from the 2026-07-11 note below, now MADE = controller-class wrap).** `build_clustering_widget` (553 L,
   9 closures) → `_ClusteringPanel` (commit 856d7ac); `build_ask_widget` (790 L, 10 closures) → `_AskPanel`

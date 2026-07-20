@@ -14,11 +14,15 @@ Raman comparison that is really a size and focus difference.
 So the structure (gap) test runs BEFORE k selection and, if it fails, promotion is disabled with NO
 override. "These cells do not divide into classes" is a first-class result here, not a failure.
 
-WHAT MAY AND MAY NOT BE CLUSTERED ON. `feature_provenance()` declares that these features come from
-brightfield geometry. The Group Stats / Ask run paths assert that source is not "raman" before any
-spectral test, because clustering on a Raman-derived feature and then testing the spectra is
-circular. The general policy: a grouping variable's input features must be DISJOINT from the tested
-measurement.
+WHAT MAY AND MAY NOT BE CLUSTERED ON. `feature_provenance()` RECORDS that these features come from
+brightfield geometry, so that a later consumer can refuse to run a spectral test against a grouping
+variable derived from the spectra themselves — clustering on a Raman-derived feature and then testing
+those spectra is circular. The general policy: a grouping variable's input features must be DISJOINT
+from the tested measurement.
+
+**That check is NOT yet enforced anywhere.** Nothing outside this module's own tests imports it; the
+Group Stats / Ask assertion lands with the grouping-variable wiring in a later phase. Until then the
+provenance dict is a recorded fact, not a guard.
 """
 from __future__ import annotations
 
@@ -46,12 +50,30 @@ STRUCTURE_ALPHA = 0.05
 K_RANGE = (2, 8)
 
 
-def feature_provenance(names=None):
-    """Declare where the clustering features came from. A DATA CHECK, not a comment.
+def _descriptor_kwargs(kw):
+    """Subset of ``kw`` that ``shape_descriptors.cell_descriptors`` actually accepts.
 
-    The Group Stats / Ask spectral paths assert ``source != "raman"`` before running any test, so
-    the ban on clustering-then-testing the same measurement is enforced mechanically rather than by
-    reviewer vigilance."""
+    ``shape_clusters_from_cells`` takes one ``**desc_kw`` bag and forwards it to two functions with
+    different signatures — ``shape_feature_matrix`` (which owns the ICC-gate knobs) and
+    ``cell_descriptors`` (which does not). Introspecting the callee keeps the caller from having to
+    know which layer a knob belongs to, and cannot drift if either signature changes."""
+    import inspect
+    allowed = set(inspect.signature(_sd.cell_descriptors).parameters) - {"cell"}
+    return {k: v for k, v in (kw or {}).items() if k in allowed}
+
+
+def feature_provenance(names=None):
+    """Record where the clustering features came from, for a consumer that has not been built yet.
+
+    THE INTENT is that the Group Stats / Ask spectral paths refuse to run when
+    ``source == "raman"``, so the ban on clustering-then-testing the same measurement is mechanical
+    rather than a matter of reviewer vigilance.
+
+    THE STATE TODAY is that no such assertion exists. This function has no callers outside this
+    module and its tests, and no panel consumes the result. The check belongs at the spectral run
+    path, and lands with the grouping-variable wiring in a later phase; a test that merely asserts
+    this function returns its own hardcoded string cannot stand in for it, because it never invokes
+    a run path and so can never go red on the hazard."""
     return {"source": "brightfield_outline", "features": list(names or [])}
 
 
@@ -312,7 +334,12 @@ def sweep_k(Z, k_range=K_RANGE, *, seed=ANALYSIS_SEED, method="kmeans",
         counts = np.bincount(labs, minlength=k)
         smallest = int(counts.min())
         if len(np.unique(labs)) < 2:
+            # `centers` is carried even on this disqualified row so every row has ONE shape. The
+            # forced-k branch guards on `labels is None`, and this row's labels are a real array, so
+            # a missing key here surfaced as KeyError('centers') instead of the documented
+            # "k = N could not be computed on these cells" early exit.
             rows.append({"k": k, "silhouette": None, "labels": labs,
+                         "centers": km.cluster_centers_,
                          "reason": f"k = {k} collapsed to a single class"})
             continue
         sil = float(silhouette_score(Z, labs))
@@ -545,7 +572,12 @@ def shape_clusters_from_cells(cells, *, include_size=False, k=None, image_shape=
         cid = c.get("id")
         if cid is None or int(cid) not in set(ids):
             continue
-        r, _ = _sd.cell_descriptors(c, **desc_kw)
+        # **desc_kw is a single bag forwarded to TWO functions whose signatures diverge:
+        # shape_feature_matrix accepts the ICC-gate knobs, cell_descriptors does not. Passing one of
+        # them raised TypeError here, after the whole feature-matrix pass had already run. Filter to
+        # the parameters this callee actually declares rather than requiring callers to know which
+        # knob belongs to which layer.
+        r, _ = _sd.cell_descriptors(c, **_descriptor_kwargs(desc_kw))
         if r is not None:
             rows.append((int(cid), r))
     rows.sort(key=lambda t: ids.index(t[0]))
@@ -573,7 +605,11 @@ def shape_clusters_from_cells(cells, *, include_size=False, k=None, image_shape=
     sweep = sweep_k(Z_fit, seed=seed)
     if k is not None:
         chosen = next((r for r in sweep if r["k"] == int(k)), None)
-        if chosen is None or chosen.get("labels") is None:
+        # Also reject a row that HAS labels but no usable partition (the collapsed-to-one-class
+        # case): its labels array is real, so a labels-only guard let it through to the centroid
+        # read below.
+        if (chosen is None or chosen.get("labels") is None
+                or chosen.get("centers") is None or chosen.get("silhouette") is None):
             return {**base, "k": None, "sweep": sweep,
                     "message": f"k = {k} could not be computed on these cells."}
     else:

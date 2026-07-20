@@ -241,16 +241,23 @@ Cells with no `outline` key are dropped with reason `no_outline` and counted. **
 
    | σ | mean ICC | `curvature_extrema` |
    |---|---|---|
-   | 0.0 | 0.862 | 0.759 |
-   | 1.0 | 0.813 | **0.524** — worse than no smoothing |
+   | 0.0 | 0.790 | 0.402 |
+   | 1.0 | 0.813 | 0.524 |
    | **2.0** | **0.887** | **0.910** |
    | 3.0 | 0.886 | 0.920 (circularity washing out: 0.883 → 0.870) |
 
-   The response is **not monotonic**: σ=1 is enough smoothing to distort the boundary but not enough
-   to suppress the digitization noise that curvature — a second derivative — amplifies. 2.0 is the
-   knee. Wrapping matters independently: a non-periodic filter would flatten the ring exactly at the
-   arbitrary start vertex, inventing a low-curvature region whose position carries no shape
-   information.
+   2.0 is the knee — past it the gain flattens while circularity begins losing real signal. The
+   curvature count drives the choice, being a second derivative that amplifies exactly the
+   digitization noise the smoothing exists to suppress. Wrapping matters independently: a
+   non-periodic filter would flatten the ring exactly at the arbitrary start vertex, inventing a
+   low-curvature region whose position carries no shape information.
+
+   **[SUPERSEDED, kept because it cost a debugging round]** These figures replace an earlier set in
+   which the response was **non-monotonic** (σ=1 measured 0.813 against 0.862 for no smoothing), and
+   which was written up as "σ=1 distorts without denoising". That inversion was largely an artifact
+   of the curvature derivatives being computed with `np.gradient`, which one-sides the two endpoints
+   of what is a closed ring. With a genuinely wrapped stencil the response is monotonic up to the
+   knee. The shipped value is unchanged; the explanation for it was wrong.
 3. **Nyquist coupling:** config validation enforces `n_resample >= 8 * efd_order`.
 4. **Perimeter is measured on the smoothed, resampled ring.** `cell_geometry.morphometrics` takes
    perimeter from `regionprops` on a raster — a different definition. They must not be mixed.
@@ -689,7 +696,7 @@ then, and `feature_provenance()` is the seam it would register through.
 | H10 | k>2 rendered as 2 groups on the Results BF | LUT extended in Phase 4; **no BF colouring at all** in Phases 1–3 | — (absence) |
 | H11 | Shape labels corrupt Explore/Results gating | Parallel `get/set_shape_groups`; never write `_groups` | 36 |
 | H12 | Pseudoreplication: point rows with cell labels | Cell-level aggregation or block permutation, asserted in code | 37 (mutation-proved) |
-| H13 | Clustering on Raman then testing Raman | `feature_provenance()` asserted at the run path | 25 (mutation-proved) |
+| H13 | Clustering on Raman then testing Raman | `feature_provenance()` records the source; the run-path assertion lands with the grouping-variable wiring | — (Phase 4; NOT yet enforced) |
 | H14 | CSV column misaligned with ids | `[finite]` index + length guard | 39 (mutation-proved) |
 | H15 | Excluded cell still reaches analysis | Column emitted after the `keep` mask | 34 (mutation-proved) |
 | H16 | Names drift when KMeans permutes indices | Deterministic descriptor-space sort key for suffixes | 17 (mutation-proved) |

@@ -527,3 +527,127 @@ def test_module_does_not_import_qt():
     importlib.reload(sc)
     after = {m for m in sys.modules if m.startswith(("qtpy", "PySide6", "PyQt"))}
     assert after <= before, f"shape_clustering pulled in Qt: {after - before}"
+
+
+# ---------------------------------------------------------------- adversarial-review findings
+def test_forced_k_on_a_degenerate_well_returns_the_message_not_a_crash():
+    """A collapsed sweep row carries real labels but no usable partition. The forced-k guard checked
+    only `labels is None`, so that row reached the centroid read and raised KeyError('centers')
+    instead of the documented early exit.
+
+    Trigger: every cell byte-identical, so KMeans returns a single distinct label."""
+    ring = _ring(30, 1.0, 0.0, 5)
+    cells = [{"id": i + 1, "outline": ring.tolist()} for i in range(60)]
+    res = _run(cells, k=3, n_null=5, n_boot=5)
+    assert res["k"] is None
+    assert "could not be computed" in (res["message"] or "")
+    assert res["promote_allowed"] is False
+
+
+def test_sweep_rows_all_carry_the_same_keys():
+    """The structural invariant behind the crash above: every row shape must be uniform, so a
+    consumer never has to branch on which disqualification it got."""
+    rng = np.random.default_rng(3)
+    Z = np.vstack([rng.normal(-5, 0.3, size=(40, 3)), rng.normal(5, 0.3, size=(40, 3))])
+    for r in sc.sweep_k(Z, seed=ANALYSIS_SEED):
+        if r.get("labels") is not None:
+            assert "centers" in r, f"k={r['k']} row has labels but no centers: {sorted(r)}"
+
+
+@pytest.mark.parametrize("knob", [{"icc_gate": False}, {"icc_sample_n": 8}])
+def test_icc_knobs_do_not_crash_the_orchestrator(knob):
+    """`**desc_kw` is forwarded to two functions with DIFFERENT signatures — shape_feature_matrix
+    owns the ICC knobs, cell_descriptors does not — so passing one raised TypeError after the whole
+    feature-matrix pass had already run."""
+    cells, _ = synthetic_shapes(n_per=25)
+    res = sc.shape_clusters_from_cells(cells, n_null=5, n_boot=5, analysis_mode="all",
+                                       **{**DKW, **knob})
+    assert res is not None and res["message"] is None
+
+
+def test_descriptor_kwargs_filters_to_the_callee_signature():
+    """Unit-level, with a distinct sentinel per case so a pass-everything or drop-everything
+    implementation cannot look correct."""
+    got = sc._descriptor_kwargs({"order": 8, "icc_gate": False, "icc_sample_n": 4,
+                                 "n_resample": 256, "not_a_param": 1})
+    assert got == {"order": 8, "n_resample": 256}
+
+
+def test_curvature_count_is_independent_of_the_contour_start_vertex():
+    """`np.gradient` one-sides the two endpoints, so the curvature at the ring's arbitrary start
+    vertex came from an extrapolated edge — a fake low-curvature notch whose POSITION carries no
+    shape information. Rolling an already-resampled ring changes nothing but the start index, so the
+    protrusion count must not move."""
+    rng = np.random.default_rng(11)
+    flips = 0
+    for s in range(24):
+        ring = _ring(35.0, 1.0, 0.14, 700 + s)
+        pts = sd.smooth_ring(sd.resample_arclength(ring, NRS), sd.DEFAULT_SMOOTH_SIGMA)
+        base = sd._curvature_extrema(pts)
+        for off in (1, 37, 91, 150, 200):
+            if sd._curvature_extrema(np.roll(pts, off, axis=0)) != base:
+                flips += 1
+    assert flips == 0, f"{flips} start-vertex rotations changed the protrusion count"
+
+
+def test_the_wrapped_stencil_is_what_makes_the_count_start_invariant():
+    """SELF-CONTROLLING mutation proof: run the SAME curvature pipeline with both stencils and show
+    the invariance is attributable to the wrapped one.
+
+    Note what this deliberately does NOT assert. An earlier attempt compared k[0] against the ring's
+    median curvature, which is ill-posed twice over: with a periodic stencil index 0 is not a seam at
+    all, so singling it out is meaningless; and on a pixel-snapped outline the local curvature
+    genuinely varies around the ring, so both stencils deviate there (measured 0.16 and 0.18 of the
+    median). On a smooth analytic circle, meanwhile, np.gradient's second-order one-sided formula is
+    accurate to 5e-4 and shows no artifact worth asserting on. The artifact is only visible in the
+    property that actually matters — whether the COUNT moves when nothing but the start index does."""
+    from scipy.signal import find_peaks
+    from scipy.ndimage import gaussian_filter1d
+
+    def count(pts, stencil):
+        p = np.asarray(pts, float)
+        if stencil == "wrap":
+            d1 = (np.roll(p, -1, axis=0) - np.roll(p, 1, axis=0)) / 2.0
+            d2 = np.roll(p, -1, axis=0) - 2.0 * p + np.roll(p, 1, axis=0)
+        else:
+            d1 = np.gradient(p, axis=0, edge_order=2)
+            d2 = np.gradient(d1, axis=0, edge_order=2)
+        num = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+        den = (d1[:, 0] ** 2 + d1[:, 1] ** 2) ** 1.5
+        k = np.nan_to_num(np.where(den > 1e-12, num / den, 0.0))
+        k = gaussian_filter1d(k, max(sd.CURV_SMOOTH_FRAC * len(k), 1.0), mode="wrap")
+        scale = float(np.mean(np.abs(k)))
+        if scale <= 0:
+            return 0
+        trip = np.concatenate([k, k, k])
+        pk, _ = find_peaks(trip, prominence=sd.CURV_PROMINENCE * scale)
+        n = len(k)
+        return int(np.sum((pk >= n) & (pk < 2 * n)))
+
+    def blob(seed):
+        """The fixture parameters MATTER, and were arrived at by measurement rather than guessed.
+        On the module's general `_ring` fixture BOTH stencils are start-invariant, so the control
+        registered nothing and the test proved nothing. Two mid harmonics plus a few percent radial
+        noise is what puts a marginal peak near the seam often enough to expose the one-sided
+        endpoints."""
+        rng = np.random.default_rng(seed)
+        t = np.linspace(0, 2 * np.pi, 400, endpoint=False)
+        r = (1 + 0.12 * np.cos(4 * t + rng.uniform(0, 2 * np.pi))
+             + 0.09 * np.cos(7 * t + rng.uniform(0, 2 * np.pi)))
+        r = r * (1 + rng.normal(0, 0.03, t.size))
+        p = np.column_stack([35 * r * np.cos(t), 35 * r * np.sin(t)])
+        return np.vstack([p, p[0]])
+
+    offsets = list(range(0, NRS, 6))
+    flips = {"wrap": 0, "grad": 0}
+    for s in range(30):
+        pts = sd.smooth_ring(sd.resample_arclength(blob(300 + s), NRS), sd.DEFAULT_SMOOTH_SIGMA)
+        for stencil in ("wrap", "grad"):
+            base = count(pts, stencil)
+            for off in offsets:
+                if count(np.roll(pts, off, axis=0), stencil) != base:
+                    flips[stencil] += 1
+    assert flips["wrap"] == 0, f"the shipped stencil is not start-invariant: {flips}"
+    assert flips["grad"] > 0, (
+        f"np.gradient showed no start-dependence on this fixture ({flips}); the test would then "
+        "prove nothing about why the stencil was changed")

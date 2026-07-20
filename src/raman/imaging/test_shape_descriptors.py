@@ -422,10 +422,14 @@ def test_icc_improves_with_smoothing_at_the_shipped_sigma():
     """Smoothing is the stated mitigation for the upstream Douglas-Peucker simplification and the
     pixel staircase; if it does not measurably improve reproducibility it is not earning its place.
 
-    The sigma=1.0 leg is asserted too, because the response is NOT monotonic and that is exactly why
-    the shipped default is 2.0 rather than the originally-proposed 1.0: sigma=1 is enough smoothing
-    to distort the boundary but not enough to suppress the noise the curvature (a SECOND derivative)
-    amplifies, so it scores WORSE than no smoothing at all."""
+    The shipped sigma must beat both no smoothing and the originally-proposed 1.0, and the curvature
+    count — the descriptor the smoothing exists for, being a second derivative — must improve most.
+
+    NOTE for anyone reading the history: an earlier version of this test asserted that sigma=1.0 was
+    WORSE than sigma=0, which measured true at the time and was written up as a real
+    non-monotonicity. It was largely an artifact of the curvature derivatives being taken with
+    `np.gradient` on a closed ring. With the wrapped stencil the response is monotonic up to the
+    knee, so that assertion is gone rather than merely relaxed."""
     rings = _icc_rings()
     kw = dict(order=ORDER, n_resample=NRS)
     icc0 = sd.perturbation_icc(rings, smooth_sigma=0.0, **kw)
@@ -433,10 +437,10 @@ def test_icc_improves_with_smoothing_at_the_shipped_sigma():
     icc2 = sd.perturbation_icc(rings, smooth_sigma=sd.DEFAULT_SMOOTH_SIGMA, **kw)
     m = lambda d: float(np.mean([d[k] for k in sd.SCALAR_COLS]))
     assert m(icc2) > m(icc0), f"shipped sigma did not beat no smoothing: {m(icc2)} vs {m(icc0)}"
-    assert m(icc1) < m(icc0), (
-        "sigma=1.0 was expected to be WORSE than no smoothing (the non-monotonicity that justifies "
-        f"the 2.0 default); got {m(icc1)} vs {m(icc0)}")
-    assert icc2["curvature_extrema"] > icc1["curvature_extrema"]
+    assert m(icc2) > m(icc1), f"shipped sigma did not beat sigma=1: {m(icc2)} vs {m(icc1)}"
+    assert icc2["curvature_extrema"] > icc0["curvature_extrema"], (
+        "the curvature count is the descriptor smoothing exists for; it must be the clearest "
+        f"beneficiary. got {icc2['curvature_extrema']} vs {icc0['curvature_extrema']}")
 
 
 def test_feature_matrix_applies_the_icc_gate_and_reports_it(monkeypatch):

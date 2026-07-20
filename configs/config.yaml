@@ -257,11 +257,17 @@ field_reconstruction:
     assumed_strategy_gain_sd: 0.08 # a-priori assumed paired SD of that gain (planning only).
     target_power: 0.80             # target power for the strategy-comparison sample-size readout.
 
-# Shape clustering (raman/imaging/shape_descriptors.py + raman/analysis/shape_clustering.py, shown in
-# the Results "Shape Clusters" tab). Groups cells by the shape of their stored segmentation OUTLINE —
-# no Raman data is involved, which is what makes a shape class a legitimate grouping variable to then
-# test spectra against. Design record:
+# Shape clustering (raman/imaging/shape_descriptors.py + raman/analysis/shape_clustering.py, to be
+# shown in the Results "Shape Clusters" tab). Groups cells by the shape of their stored segmentation
+# OUTLINE — no Raman data is involved, which is what makes a shape class a legitimate grouping
+# variable to then test spectra against. Design record:
 #   docs/superpowers/specs/2026-07-19-shape-clustering-design.md
+#
+# ⚠ NOT YET READ BY ANY CODE. The pure analysis layer (phase 1) carries these as module constants;
+# this block lands as their source when the panel is wired (phase 2), which is also when a reader
+# must validate `n_resample >= 8 * efd_order_max` (the Nyquist coupling below). Until then, editing a
+# value here changes nothing — the module constant is what runs. Recorded now so the values and the
+# reasoning behind them live together rather than only in a docstring.
 shape_clustering:
   n_resample: 256            # points per outline, spaced uniformly along ARC LENGTH before the harmonic
                              #   transform. Not 128: the descriptor's residual dependence on the
@@ -270,10 +276,11 @@ shape_clustering:
                              #   so the extra samples are free.
   contour_smooth_sigma: 2.0  # Gaussian sigma (in resampled samples) along arc length, WRAPPED at the
                              #   seam. The mitigation for the upstream Douglas-Peucker simplification
-                             #   at 1 px plus the pixel staircase. MEASURED, and NOT monotonic: mean
-                             #   perturbation ICC is 0.862 at sigma 0, 0.813 at sigma 1 (worse than no
-                             #   smoothing — enough to distort, not enough to denoise), 0.887 at 2.0.
-                             #   Above ~3 the gain flattens while circularity starts washing out.
+                             #   at 1 px plus the pixel staircase. MEASURED: mean perturbation ICC is
+                             #   0.790 at sigma 0, 0.813 at 1, 0.887 at 2.0, 0.886 at 3.0 — so 2.0 is
+                             #   the knee; past it the gain flattens while circularity washes out.
+                             #   The curvature count drives the choice (0.40 → 0.91), being a second
+                             #   derivative that amplifies digitization noise.
   efd_order_max: 8           # harmonic order cap. Order is chosen per run by cumulative Fourier power
   efd_order_min: 4           #   (keep harmonics to 99% of power, clamped to [min, max]) — a FIXED
   efd_power_frac: 0.99       #   order spends its top harmonics encoding digitization noise on a
