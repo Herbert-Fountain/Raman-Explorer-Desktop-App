@@ -540,41 +540,15 @@ def write_session_zip(data):
     _br = data.get("band_results")
     if _br is not None:
         try:
-            # COMPLETE content hash: cover every array write_merged_npz
-            # serializes — the per-cell means, axis, ids, the gate-group
-            # labels, per-point sub-spectra, AND the per-point planned XY
-            # (sample_points). Omitting any of these would let a re-merge that
-            # changed only that field (same per-cell mean) copy the STALE bundle
-            # forward. In particular a deferred sidecar-join can populate XY while
-            # point_spectra is unchanged, so the XY MUST be hashed or the
-            # load-bearing Phase-2 grid positions never reach disk. Mirrors
-            # labels.npz hashing its full array bytes.
-            _brhash = _hashlib.sha256()
-            for _a in (_br.spectra, _br.wavenumbers, _br.cell_ids):
-                _brhash.update(_np.ascontiguousarray(_a).tobytes())
-            _brhash.update(repr(sorted(
-                (int(_k), str(_v))
-                for _k, _v in (_br.groups or {}).items())).encode())
-            for (_knd, _cid), _subs in sorted(
-                    (_br.point_spectra or {}).items()):
-                for _s in sorted(_subs):
-                    _brhash.update(f"{_knd}:{_cid}:{_s}:".encode())
-                    _brhash.update(
-                        _np.ascontiguousarray(_subs[_s]).tobytes())
-            for _cid, _subs in sorted((getattr(_br, "sample_points", None) or {}).items()):
-                for _s in sorted(_subs):
-                    _x, _y = _subs[_s]
-                    _brhash.update(f"xy:{int(_cid)}:{int(_s)}:{float(_x)!r}:{float(_y)!r}:".encode())
-            # Round provenance (round_id/cell_round/blank_round) is ALSO serialized by write_merged_npz,
-            # so it too must be hashed — else a round-only backfill (a legacy well's round-1 assignment,
-            # same spectra) hashes identically and copyforward reuses the stale, round-less npz, silently
-            # dropping the cross-visit round binding.
-            _brhash.update(repr((
-                str(getattr(_br, "round_id", None)),
-                sorted((int(_c), str(_r)) for _c, _r in (getattr(_br, "cell_round", None) or {}).items()),
-                sorted((int(_b), str(_r)) for _b, _r in (getattr(_br, "blank_round", None) or {}).items()),
-            )).encode())
-            _br_h = _brhash.hexdigest()
+            # COMPLETE content hash covering every array write_merged_npz serializes — the per-cell
+            # means, axis, ids, gate-group labels, per-point sub-spectra, per-point planned XY
+            # (sample_points), AND round provenance (round_id/cell_round/blank_round). Omitting any
+            # would let a re-merge that changed only that field copy the STALE bundle forward. Now the
+            # SINGLE-SOURCE helper shared with the Explore staleness signature (build_recipe), so the
+            # persistence hash and the cache key can never drift. Byte-compatible with the prior inline
+            # block (pinned by test_pointlist_content_hash).
+            from raman.session.pointlist_results import band_results_content_hash as _brhash_fn
+            _br_h = _brhash_fn(_br)
 
             def _produce_band_results(_r=_br):
                 from raman.session import pointlist_results as _plr_w
