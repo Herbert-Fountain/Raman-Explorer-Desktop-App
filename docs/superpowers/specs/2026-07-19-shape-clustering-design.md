@@ -1,5 +1,11 @@
 # Shape clustering — design
 
+> **BUILD STATUS (2026-07-20): paused after phase 2 — see
+> [`2026-07-19-shape-clustering-STATUS.md`](2026-07-19-shape-clustering-STATUS.md).** The tab is live
+> as a VIEWER; phases 3–5 (persistence, grouping-variable + confound panel, Explore polish) are not
+> built, by Herb's decision ("right now it's just nice to eyeball the shapes"). Read the STATUS note
+> before resuming.
+
 **Date:** 2026-07-19
 **Status:** approved direction (decisions confirmed by Herb 2026-07-19); spec written after a
 26-agent verification + adversarial re-check pass over every prerequisite claim

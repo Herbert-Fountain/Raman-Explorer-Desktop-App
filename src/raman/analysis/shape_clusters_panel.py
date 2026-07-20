@@ -25,6 +25,11 @@ THREE PRESENTATION RULES THAT ARE NOT COSMETIC:
 THIS TAB NEEDS NO RAMAN DATA. It reads segmentation outlines only, which is why
 `AnalysisPanel.build()` had to be restructured to construct the tab widget even when the ctx carries
 no spectra — a segmented well with no band results yet is this tab's primary use case.
+
+BUILD STATUS (2026-07-20): VIEW ONLY, paused after phase 2 by decision. The "Use as Group Variable"
+button is intentionally a placeholder — promoting a shape class to a grouping variable, and the
+confound panel that must accompany it, are phase 4 and are NOT built. Resume note:
+`docs/superpowers/specs/2026-07-19-shape-clustering-STATUS.md`.
 """
 from __future__ import annotations
 
