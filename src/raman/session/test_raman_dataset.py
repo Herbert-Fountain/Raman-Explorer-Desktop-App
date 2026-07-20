@@ -325,3 +325,16 @@ def test_sample_meta_and_point_slots_round_trip_and_validate():
                        sample_meta={"treatment": np.array(["Dox"], dtype=object)})
     ok, problems = bad.validate()
     assert not ok and any("sample_meta" in p and "treatment" in p for p in problems)
+
+
+def test_validate_flags_stray_cids_in_the_new_point_layers():
+    from raman.session.raman_dataset import RamanDataset
+    # point_spectra_raw / point_xy / point_region / point_fl are cid-keyed layers; a key absent from
+    # ids is a dangling reference the same way a stray point_spectra key is, and must be flagged.
+    for layer in ("point_spectra_raw", "point_xy", "point_region", "point_fl"):
+        ds = RamanDataset(ids=np.array([1, 2]), **{layer: {99: {0: 0.5}}})   # 99 not in ids
+        ok, problems = ds.validate()
+        assert not ok and any(layer in p for p in problems), (layer, problems)
+    # a point_fl referencing ONLY present cells passes (guard is not a blanket reject)
+    good = RamanDataset(ids=np.array([1, 2]), point_fl={1: {0: 0.5}})
+    assert good.validate() == (True, [])

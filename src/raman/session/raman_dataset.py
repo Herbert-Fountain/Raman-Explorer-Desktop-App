@@ -214,7 +214,9 @@ class RamanDataset(MutableMapping):
             obs = set(int(c) for c in self.ids) if self.ids is not None else set()
         except (ValueError, TypeError):
             obs = None
-        for name, d in (("point_spectra", self.point_spectra), ("gate_group", self.gate_group)):
+        for name, d in (("point_spectra", self.point_spectra), ("gate_group", self.gate_group),
+                        ("point_spectra_raw", self.point_spectra_raw), ("point_xy", self.point_xy),
+                        ("point_region", self.point_region), ("point_fl", self.point_fl)):
             if d and obs is not None:
                 stray = set(int(k) for k in d) - obs
                 if stray:
