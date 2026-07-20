@@ -82,13 +82,15 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
 
     Returns
     -------
-    dict with keys ``ids, wn, spectra, spectra_raw, xs, ys, area, area_label, point_spectra,
+    dict with keys ``ids, wn, wn_raw, spectra, spectra_raw, xs, ys, area, area_label, point_spectra,
     point_spectra_raw, gate_group, round_id, batch_id, experiment_id, well_id, n_unmatched``.
     ``round_id`` and ``batch_id`` are ``(N,) object`` arrays aligned to ``ids`` (session_id strings,
     and ``acq_date``-derived batch labels). ``point_spectra`` is ``{cell_id: {sub_idx: proc}}``
     (cells only), preprocessed identically to the per-cell means. ``spectra_raw`` /
     ``point_spectra_raw`` are the first-class RAW (background-subtracted, pre-preprocessing) counterparts
-    (A19), stored float32.
+    (A19), stored float32. ``wn_raw`` is the NATIVE/uncropped input ``wavenumbers`` axis those raw
+    spectra live on (``wn`` is the cropped preprocessed axis — the two differ whenever the preprocessor
+    crops).
     """
     from scipy import ndimage as _ndi
 
@@ -146,6 +148,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
                 "point_spectra": {}, "gate_group": {}, "round_id": round_id,
                 "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
                 "spectra_raw": spectra_raw, "point_spectra_raw": {},
+                "wn_raw": np.asarray(wavenumbers, dtype=float),
                 "n_unmatched": n_unmatched, "n_excluded": n_excluded}
 
     # Preprocess per-cell means (fit sets the wavenumber crop); reuse the SAME
@@ -219,6 +222,7 @@ def build_art_from_merged(cell_ids, wavenumbers, spectra, point_spectra, groups,
         "point_spectra": pspec, "gate_group": gate_group, "round_id": round_id,
         "batch_id": batch_id, "experiment_id": experiment_id, "well_id": well_id,
         "spectra_raw": spectra_raw, "point_spectra_raw": point_spectra_raw,
+        "wn_raw": np.asarray(wavenumbers, dtype=float),
         "n_unmatched": n_unmatched, "n_excluded": n_excluded,
         "n_gate_out_of_round": n_gate_out_of_round,
     }

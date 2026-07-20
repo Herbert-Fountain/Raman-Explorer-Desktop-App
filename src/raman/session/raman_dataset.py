@@ -6,16 +6,17 @@ name-keyed FL readouts, with ``area_label``/``built_from`` as metadata. The stra
 ``from_art``/``as_art`` — a LOSSLESS round-trip so the ~15 existing ``art`` consumers migrate one at a
 time. Pure numpy; no Qt.
 
-The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 22 keys —
+The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 23 keys —
 9 skeleton keys present-with-``None`` (``ids, wn, spectra, xs, ys, area, built_from, point_spectra,
 gate_group``) + 3 post-build keys read with ``.get`` defaults (``area_label``→``"Cell Area"``,
 ``fl``→``{}``, ``fl_cid``→``{}``) + ``round_id`` (the cross-session re-acquisition obs column, ``None``
 for legacy single-round wells) + the plate/experiment spine keys ``batch_id`` (per-cell batch obs column,
 derived from ``acq_date``) and the dataset-level identity scalars ``experiment_id``/``well_id`` (the
 composite ``(experiment, well, cell)`` key) + first-class RAW spectra ``spectra_raw`` (per-cell means,
-pre-preprocessing) and ``point_spectra_raw`` (per-point) + open metadata ``sample_meta`` (N per-cell
-columns) and the reserved per-point slots ``point_xy``/``point_region``/``point_fl`` (empty at v1).
-``as_art`` always emits all 22. Canonical set: module ``ALL_KEYS``.
+pre-preprocessing) and ``point_spectra_raw`` (per-point) with ``wn_raw`` (the native/uncropped axis
+they live on — NOT the cropped ``wn``) + open metadata ``sample_meta`` (N per-cell columns) and the
+reserved per-point slots ``point_xy``/``point_region``/``point_fl`` (empty at v1).
+``as_art`` always emits all 23. Canonical set: module ``ALL_KEYS``.
 
 Phase 1 is behaviour-preserving: ``fl`` stays name-keyed (NOT re-keyed by cid — that fix, and the
 content-hash ``built_from`` and enforced row-alignment, are deferred behaviour-CHANGES) and
@@ -53,25 +54,26 @@ class RamanDataset(MutableMapping):
     batch_id: object = None       # (N,) object — per-cell batch id (derived from acq_date) | None
     experiment_id: object = None  # str | None — stable experiment UUID (dataset-level identity)
     well_id: object = None        # str | None — well id, e.g. "A1" (dataset-level identity)
-    X_raw: object = None              # (N, n_wn) RAW per-cell mean spectra (the spectra_raw art key) | None
+    X_raw: object = None              # (N, n_wn_native) RAW per-cell mean, on the wn_raw (native/uncropped) axis — NOT wn; background-subtracted, pre-preprocess | None
     point_spectra_raw: object = None  # {cid: {sub: raw ndarray}} | None
+    wn_raw: object = None             # (n_wn_native,) the native/uncropped wavenumber axis for spectra_raw/point_spectra_raw
     sample_meta: dict = field(default_factory=dict)   # {field_name: (N,) object array} — N metadata cols
     point_xy: object = None            # {cid: {sub: (x, y)}} — measured positions (reserved; empty at v1)
     point_region: object = None        # {cid: {sub: region}} — nucleus/cytoplasm etc. (reserved)
     point_fl: object = None            # {cid: {sub: fl_value}} — per-point FL (reserved)
     _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
 
-    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 22-key
+    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 23-key
     # art contract (12 + round_id + the plate/experiment spine batch_id/experiment_id/well_id + raw
-    # spectra_raw/point_spectra_raw + sample_meta + reserved point_xy/point_region/point_fl); every
-    # other key falls through to `_extra`.
+    # spectra_raw/point_spectra_raw/wn_raw + sample_meta + reserved point_xy/point_region/point_fl);
+    # every other key falls through to `_extra`.
     _KEY_TO_ATTR = {
         "ids": "ids", "wn": "wn", "spectra": "X", "xs": "xs", "ys": "ys", "area": "area",
         "area_label": "area_label", "built_from": "built_from",
         "point_spectra": "point_spectra", "gate_group": "gate_group",
         "fl": "fl", "fl_cid": "fl_cid", "round_id": "round_id",
         "batch_id": "batch_id", "experiment_id": "experiment_id", "well_id": "well_id",
-        "spectra_raw": "X_raw", "point_spectra_raw": "point_spectra_raw",
+        "spectra_raw": "X_raw", "point_spectra_raw": "point_spectra_raw", "wn_raw": "wn_raw",
         "sample_meta": "sample_meta",
         "point_xy": "point_xy", "point_region": "point_region", "point_fl": "point_fl",
     }
@@ -131,15 +133,16 @@ class RamanDataset(MutableMapping):
             well_id=art.get("well_id"),
             X_raw=art.get("spectra_raw"),
             point_spectra_raw=art.get("point_spectra_raw"),
+            wn_raw=art.get("wn_raw"),
             sample_meta=dict(art.get("sample_meta") or {}),
             point_xy=art.get("point_xy"), point_region=art.get("point_region"),
             point_fl=art.get("point_fl"),
         )
 
     def as_art(self) -> dict:
-        """Reconstruct the art dict — always all 22 keys (the 9 skeleton keys present-with-``None``-
+        """Reconstruct the art dict — always all 23 keys (the 9 skeleton keys present-with-``None``-
         or-value + the 3 post-build keys with their defaults + ``round_id`` + the plate/experiment spine
-        + raw spectra + ``sample_meta`` + reserved point slots), a real dict so ``bool()`` / ``or {}``
+        + raw spectra (+ ``wn_raw``) + ``sample_meta`` + reserved point slots), a real dict so ``bool()`` / ``or {}``
         behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
         ``art.get("post_build_key", default)`` and no consumer compares/iterates the whole dict."""
         d = {key: getattr(self, attr) for key, attr in self._KEY_TO_ATTR.items()}
@@ -211,7 +214,9 @@ class RamanDataset(MutableMapping):
             obs = set(int(c) for c in self.ids) if self.ids is not None else set()
         except (ValueError, TypeError):
             obs = None
-        for name, d in (("point_spectra", self.point_spectra), ("gate_group", self.gate_group)):
+        for name, d in (("point_spectra", self.point_spectra), ("gate_group", self.gate_group),
+                        ("point_spectra_raw", self.point_spectra_raw), ("point_xy", self.point_xy),
+                        ("point_region", self.point_region), ("point_fl", self.point_fl)):
             if d and obs is not None:
                 stray = set(int(k) for k in d) - obs
                 if stray:
@@ -231,8 +236,8 @@ class RamanDataset(MutableMapping):
 
 
 # The canonical art-key contract, derived from the routing table so the count can never drift out of
-# sync with the dataclass. 22 keys = the original 12 + `round_id` (cross-session re-acquisition) +
+# sync with the dataclass. 23 keys = the original 12 + `round_id` (cross-session re-acquisition) +
 # the plate/experiment spine keys `batch_id`/`experiment_id`/`well_id` (composite-key identity) +
-# first-class RAW spectra `spectra_raw`/`point_spectra_raw` (A19) + open `sample_meta` columns +
-# reserved per-point `point_xy`/`point_region`/`point_fl` slots.
+# first-class RAW spectra `spectra_raw`/`point_spectra_raw` with `wn_raw` (their native axis) (A19) +
+# open `sample_meta` columns + reserved per-point `point_xy`/`point_region`/`point_fl` slots.
 ALL_KEYS = frozenset(RamanDataset._KEY_TO_ATTR)

@@ -61,8 +61,20 @@ def _new_array(group, name, data):
 def write_dataset_zarr(ds, path) -> None:
     """Write a RamanDataset (or an art dict) to a single-file zarr zip store at `path`.
 
-    Lossless for every field the RamanDataset carries. `ds` may be a RamanDataset or a plain art dict
-    (wrapped via RamanDataset.from_art). None fields are simply omitted and reconstructed as None."""
+    Phase-0 scope — this serializes the CORE analysis payload and is bit-lossless for each of those
+    arrays (dtype preserved). PERSISTED: the preprocessed spectra ``X`` (the ``spectra`` key) and the
+    ``wn`` axis, the per-cell obs columns ``ids``/``xs``/``ys``/``area`` and the ``round_id``
+    categorical, the name-keyed ``fl`` channels with ``fl_cid``, the ragged ``point_spectra`` layer,
+    the ``gate_group`` map, and the ``area_label``/``built_from`` scalars. `ds` may be a RamanDataset
+    or a plain art dict (wrapped via RamanDataset.from_art); None fields are omitted and reconstructed
+    as None.
+
+    DEFERRED — NOT written yet (persistence of the plate/experiment spine is Phase-0b): ``batch_id``,
+    ``experiment_id``, ``well_id``, ``spectra_raw``, ``point_spectra_raw``, ``wn_raw``, ``sample_meta``,
+    ``point_xy``, ``point_region``, ``point_fl``. Dropping them is acceptable for Phase 0 (``batch_id``
+    and the raw spectra/``wn_raw`` are re-derived at the ingest choke-point on load; the reserved point
+    slots are empty at v1) — the guard test_persisted_and_deferred_keys_partition_all_keys keeps this
+    split honest so no future persisted field is silently dropped."""
     from raman.session import raman_dataset as _rd
     if not isinstance(ds, _rd.RamanDataset):
         ds = _rd.RamanDataset.from_art(ds)
