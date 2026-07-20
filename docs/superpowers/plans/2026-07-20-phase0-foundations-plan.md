@@ -28,10 +28,17 @@ stamping (Tracks B–D). Every task is headless and unit-tested; no session file
 hardware.
 
 **Explicit follow-ons (NOT this plan):**
-- **Phase 0b — persistence:** minting/saving `experiment_id`/`well_id` and `sample_meta` into the session
-  file (needs a `session_io` save/load pass). `batch_id` and the raw arrays need *no* new persistence —
-  `batch_id` is re-derived at the choke-point on every load, and raw per-point spectra already live in
-  `band_results` (`MergedResult`).
+- **Phase 0b — persistence + caller wiring:** minting/saving `experiment_id`/`well_id` and `sample_meta`
+  into the session file (needs a `session_io` save/load pass), **and threading `sessions=` into the
+  `build_art_from_merged` caller** (`explore_window`). `batch_id` and the raw arrays need *no* new
+  persistence — `batch_id` is re-derived at the choke-point on every load. **Post-review correction
+  (2026-07-20):** the caller does not yet pass `sessions=`, so production `batch_id` is uniformly `"batch0"`
+  today — which is the *correct* single-batch state for the current single-prep data. More importantly,
+  `batch:{acq_date}` is a **placeholder isomorphic to `round_id`, NOT a biological batch** (see review-doc
+  Part 0 item 3a); wiring it as-is would over-split a re-acquired prep. The real prep axis + caller wiring
+  land with **Phase 1's Seed/prep event** — do not treat the acq_date labels as the LOBO unit before then.
+  Raw per-point spectra already live in `band_results` (`MergedResult`); the typed layer now also carries a
+  `wn_raw` axis so `spectra_raw` is self-describing.
 - **Phase 2 — UI:** the Experiment tab that *fills* `sample_meta`, and the color library.
 - **Later:** measured per-point positions for normal radial acquisitions (Task 0.5), per-point FL
   computation (the pre-registered per-point-FL feature), and the `coarsest_grouping` stats rule (Phase 3).

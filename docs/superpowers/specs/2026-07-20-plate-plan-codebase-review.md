@@ -35,6 +35,15 @@ Locked in a Q&A planning pass after this review was accepted. These drive the fi
    differences — the split choke-point refuses only the *generalization label* at `n_batches==1` and still
    shows the within-batch value, loudly labeled "within-batch / optimistic." Generalization claims wait for
    ≥2 batches. (Resolves Decision #3 direction.)
+   - **3a. Phase-0 `batch_id` is a PLACEHOLDER (adjudicated 2026-07-20 after the integration review).** The
+     Phase-0 spine derives `batch_id` from `acq_date` only (no Seed/prep event exists yet). That is
+     **isomorphic to `round_id` (a measurement visit), NOT a biological prep** — a re-acquired well (one
+     prep, two days) would over-split into two acq_date labels, which if used as LOBO batches would leak.
+     **Decision:** do NOT wire the acq_date derivation into the running caller at Phase 0; leave production
+     `batch_id` = the single `"batch0"` (the *correct* one-batch state for the current single-prep data).
+     The real biological-prep axis + the `sessions=` caller wiring land with **Phase 1's Seed/prep event**;
+     only then is `batch_id` the honest LOBO unit. The derivation mechanism + column exist now so the data
+     model is ready; the semantics are honestly labeled a placeholder until Phase 1.
 4. **Canonical aggregation A/B → decided by cross-validated predictive ρ** (held-out cells, bootstrap CIs;
    tie → physically-motivated operator), pre-registered before looking at outcomes, decided on the current
    batch now and re-confirmed under LOBO at batch 2. (Resolves Decision #1 / Gap #3.)

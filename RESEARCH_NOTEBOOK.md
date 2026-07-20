@@ -13,6 +13,80 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Experiment/plate Phase-0 foundations: the per-cell data-model spine
+
+**Motivation.** The app is moving from a single-document tool (one saved session = one implicit
+sample) toward a plate-based, multi-sample platform. Before any of that UI can exist, the *data model*
+has to carry the structure that pooled, multi-sample, statistically honest analysis will need — and
+several of those columns are impossible to reconstruct after acquisition, so they must be laid down
+first. This entry records the "foundations-first" layer: the plumbing, deliberately with no user-facing
+tab yet. (Design and the accepted decisions are in
+`docs/superpowers/specs/2026-07-20-plate-plan-codebase-review.md`; the executed plan is
+`docs/superpowers/plans/2026-07-20-phase0-foundations-plan.md`.)
+
+### What was implemented
+
+Two independent tracks, built in parallel and merged.
+
+- **Menubar mode-wiring extracted** out of `napari_explorer.main()` into `app/mode_wiring.py`
+  (`ModeSpec` + `build_mode_actions` + a delegator table). This is purely structural: it drops
+  `main()` from the CI function-length ceiling (793 lines, zero headroom) to 788 with room to add the
+  future Experiment tab as a one-line entry. Menu order and mode dispatch are behaviour-identical.
+- **The per-cell data-model spine.** The typed `RamanDataset` contract grows from 13 to 22 keys, and
+  every new column is stamped at the single ingest choke-point `analysis_ingest.build_art_from_merged`
+  (so it appears identically on fresh acquisition and on session load):
+  - `batch_id` — a per-cell batch label (new pure module `analysis/batch_grouping.py`);
+  - `experiment_id` / `well_id` — the identity half of the eventual composite `(experiment, well, cell)`
+    key;
+  - `sample_meta` — an open dict of N per-cell metadata columns (generalizing the single `gate_group`
+    label into arbitrary recorded/derived variables);
+  - `spectra_raw` / `point_spectra_raw` — first-class **raw** per-cell and per-point spectra;
+  - `point_xy` / `point_region` / `point_fl` — reserved (empty) per-point slots.
+
+### Methodological decisions (these touch the quantitative data)
+
+- **`batch_id` is *derived*, never typed by hand.** It is computed from each cell's acquisition-session
+  `acq_date` (the operator-confirmed measurement date in `core/acquisition_session.py`) and reconciled
+  with the already-shipped `round_id`. The distinction is deliberate and load-bearing for later
+  statistics: a *round* is a measurement **visit** (a day the coverslip went on the scope; re-acquisition
+  cells accumulate in the same well tagged by `round_id`), whereas a *batch* is an independent **prep**.
+  Cells sharing an `acq_date` are grouped into one batch; a legacy/unknown well is a single `"batch0"`.
+  **This is a deliberate Phase-0 *placeholder*, not yet a biological batch, and it is not the honest
+  leave-one-batch-out unit.** An `acq_date` grouping is isomorphic to a measurement *visit* (`round_id`),
+  so for a re-acquired well — one prep imaged on two days — it would *over-split* a single prep into two
+  labels; treating those as independent batches in a leave-one-batch-out split would leak (the held-out
+  "batch" shares the prep). A true biological batch needs the plate's Seed/prep event, which lands in
+  Phase 1; only then does `batch_id` become the honest generalization unit. **The mechanism is also not
+  wired into the running app yet** (the sole `build_art_from_merged` caller passes no `sessions=`), so
+  production `batch_id` is uniformly `"batch0"` — which is the *correct* single-batch state for the
+  current single-prep dataset. **Nothing gates on batch count:** single-batch modelling stays fully
+  allowed (`n_batches()` is exposed only so a later advisor can *label* a single-batch result
+  "within-batch / optimistic," never to block exploration).
+- **Raw per-point spectra are now first-class and never collapsed to the mean.** The raw per-cell mean
+  (`spectra_raw`) is captured *before* preprocessing, and each raw per-point spectrum
+  (`point_spectra_raw`) is captured from the background-subtracted block *before* the preprocessing
+  transform, keyed identically to the preprocessed `point_spectra`. This is what makes two planned
+  studies possible: how model performance varies with the *number* of spectra per cell, and the
+  per-point-FL vs. cell-level-FL comparison (the reserved `point_fl`/`point_xy` slots). Note the raw
+  already lived in `band_results`; this surfaces it into the typed analysis contract so nothing is lost.
+- **Additive and round-trip-lossless.** Every existing consumer reads `art[...]`/`art.get(...)`, so the
+  new keys are invisible to them (the same reasoning by which `round_id` was previously added). Every new
+  per-cell array (`batch_id`, `spectra_raw` rows, each `sample_meta` column) is length-checked in
+  `RamanDataset.validate`, so the `validate_or_raise` choke-point still refuses a misaligned dataset.
+
+### Verification
+
+Test-driven throughout. The spine's pure logic has 53 co-located unit tests
+(`batch_grouping`/`raman_dataset`/`analysis_ingest`), including a doubler-preprocessor test proving
+`spectra_raw` is genuinely pre-preprocessing while `spectra` is transformed, and a mutation check
+confirming the `batch_id` length guard goes RED when removed. The full fast suite passed
+(**2003 passed, 41 skipped**) on the integrated branch, and — because the fast suite never boots the app —
+the real offscreen GUI harness (`gui_capture --scenario coverage`, native platform + real GL, on a
+1.6 GB acquired session) booted the app, built the menubar and all panels, and produced the coverage
+capture cleanly, confirming the mode-wiring refactor did not break the panel build.
+
+---
+
 ## 2026-07-20 — Shape clustering, phase 2: the Shape Clusters tab
 
 **Motivation.** Phase 1 built the analysis; nothing could see it. This adds the Results sub-tab that
