@@ -5,6 +5,7 @@ just holds the plate map. See specs/2026-07-20-phase1-container-design-decisions
 """
 from __future__ import annotations
 
+import time as _time
 import uuid as _uuid
 from dataclasses import dataclass, field
 
@@ -25,6 +26,11 @@ class WellHandle:
     bundle_path: str | None = None       # the well's on-disk session bundle, or None (not yet acquired)
     status: str = "empty"                # derived via well_status(); stored for display
     metadata: dict = field(default_factory=dict)
+    # Per-well transient Explore view+group state (named groups / gate / axes / heat), captured on the
+    # way OUT of this well by the active-well swap and re-applied on the way back IN (M2 C2). A plain,
+    # Qt-free, deep-copied dict (see ExploreWindow.capture_transient_state) or None (never visited).
+    # In-memory only at M2 — persisting it to the on-disk index is M3.
+    handle_transient: dict | None = None
 
 
 def well_status(handle: "WellHandle") -> str:
@@ -85,3 +91,70 @@ def import_legacy_session(bundle_path: str, well_id: str = "A1",
     e.add_well(handle)
     e.set_active(well_id)
     return e
+
+
+# Default bound on how long the swap will wait for an in-flight save to settle before ABORTING (never
+# swap into a half-written well). Generous — a real save of Herb's ~1.6 GB session is seconds, not
+# tens of seconds; the point of the bound is to fail visibly rather than hang forever.
+SWAP_SAVE_TIMEOUT_S = 30.0
+
+
+def swap_active(exp: "Experiment", well_id: str, driver, *,
+                save_timeout_s: float = SWAP_SAVE_TIMEOUT_S) -> "dict | None":
+    """Switch the active well to ``well_id`` by reusing the single-session load path in place, WITHOUT
+    contaminating the destination well. Pure orchestration over an injected ``driver`` protocol so the
+    call-order + the two contamination guards are unit-testable with no Qt (the real adapter is
+    :class:`raman.app.well_swap.WellSwapDriver`).
+
+    Ordered protocol contract:
+      1. ``is_dirty()`` — if the current well has unsaved edits, ``confirm()``; a decline ABORTS
+         (returns ``None``, active well unchanged).
+      2. ``is_saving()`` — if a save is mid-flight, ``wait_for_save(timeout)`` PUMPS the event loop
+         until it settles; a timeout ABORTS (returns ``None``, active unchanged) — never swap into a
+         half-written well (C7).
+      3. ``quiesce_workers()`` — cancel in-flight compute so a stale worker can't apply well-A's
+         result onto well-B (C3).
+      4. ``capture()`` — snapshot the OUTGOING well's transient Explore state; stored on its
+         ``WellHandle`` (C2).
+      5. ``load(path)`` — the verbatim single-session load of the DESTINATION bundle. **Post-condition
+         (BLOCKER-FIX A): the destination well's art is fully built on return** (the adapter's ``load``
+         does ``_load_session_path`` THEN a forced SYNCHRONOUS rebuild, so a trailing async band-build
+         cannot wipe the state restored next).
+      6. ``restore(snap)`` — re-apply the DESTINATION well's own stored snapshot (or ``None`` if never
+         visited), AFTER its art is built.
+      7. Advance the active pointer.
+
+    Returns a timing dict ``{"out_ms", "in_ms", "well_id"}`` (swap-out = quiesce+capture, swap-in =
+    load+restore; measured apart per C6, where swap-in dominates), or ``None`` if a guard aborted.
+    """
+    if well_id not in exp.wells:
+        raise ValueError(f"cannot swap to unknown well {well_id!r}")
+    dest = exp.wells[well_id]
+    if not dest.bundle_path:
+        raise ValueError(f"cannot swap to well {well_id!r}: it has no session bundle (not acquired)")
+
+    # 1. Dirty guard — a decline leaves the active well untouched.
+    if driver.is_dirty() and not driver.confirm():
+        return None
+
+    # 2. Block on an in-flight save (pumped, non-blocking); a timeout aborts the swap.
+    if driver.is_saving() and not driver.wait_for_save(save_timeout_s):
+        return None
+
+    # 3+4. SWAP-OUT: quiesce workers, then snapshot the outgoing well onto its own handle.
+    _t_out = _time.perf_counter()
+    driver.quiesce_workers()
+    current = exp.active
+    if current is not None:
+        current.handle_transient = driver.capture()
+    out_ms = (_time.perf_counter() - _t_out) * 1000.0
+
+    # 5+6. SWAP-IN: materialize the destination (art fully built on return), then restore ITS snapshot.
+    _t_in = _time.perf_counter()
+    driver.load(dest.bundle_path)
+    driver.restore(dest.handle_transient)
+    in_ms = (_time.perf_counter() - _t_in) * 1000.0
+
+    # 7. Commit the active pointer only after a clean materialize+restore.
+    exp.set_active(well_id)
+    return {"out_ms": out_ms, "in_ms": in_ms, "well_id": well_id}
