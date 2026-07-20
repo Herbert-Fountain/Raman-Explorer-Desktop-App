@@ -1199,8 +1199,24 @@ class ExploreWindow:
         self._sel["cid"] = None
         self._highlight_gated()
 
-    def _finish_gate(self):
+    def _rebuild_gate_outline_from_verts(self):
+        """(Re)draw the closed polygon-gate OUTLINE from ``self._gate['verts']`` and wire it so a later
+        drag re-gates via ``_apply_gate``. Shared by ``_finish_gate`` (fresh draw) and
+        ``restore_transient_state`` (swap-back). It does NOT recompute ``_gated`` — membership is owned by
+        ``_gated`` (finalized by the caller: _finish_gate calls _apply_gate after; restore keeps the
+        restored set). No-op for a degenerate (<3-vertex) gate. Returns the ROI (or None)."""
         import pyqtgraph as _pg
+        verts = list(self._gate["verts"])
+        if len(verts) < 3:
+            return None
+        roi = _pg.PolyLineROI([list(v) for v in verts], closed=True,
+                              pen=_pg.mkPen('orange', width=2))
+        self._scat_plot.addItem(roi)
+        self._gate["roi"] = roi
+        roi.sigRegionChanged.connect(self._apply_gate)
+        return roi
+
+    def _finish_gate(self):
         verts = list(self._gate["verts"])
         for k in ("line", "dots"):
             if self._gate[k] is not None:
@@ -1208,11 +1224,7 @@ class ExploreWindow:
         self._gate["mode"] = "idle"
         if len(verts) < 3:
             self._lbl_status.setText("Gate needs at least 3 points."); return
-        roi = _pg.PolyLineROI([list(v) for v in verts], closed=True,
-                              pen=_pg.mkPen('orange', width=2))
-        self._scat_plot.addItem(roi)
-        self._gate["roi"] = roi
-        roi.sigRegionChanged.connect(self._apply_gate)
+        self._rebuild_gate_outline_from_verts()
         self._apply_gate()
 
 
@@ -1717,7 +1729,81 @@ class ExploreWindow:
         # isinstance(payload, Exception) branch handles failure — no on_error needed. The generation
         # guard in _apply drops a superseded build; run_task keeps the task alive until _apply fires
         # (retiring the manual self._build_busy["sig"] keep-alive + the GC footgun it guarded).
-        _qw.run_task(_compute, on_done=_apply, name="band-build")
+        # group="band-build" lets the active-well swap quiesce an in-flight build via
+        # cancel_build() (which also un-strands _build_busy). A superseding same-group task
+        # cancels the prior — the SAME coalescing intent as the _build_busy guard, which is
+        # kept as the in-window debounce; the group only adds an external cancel handle.
+        _qw.run_task(_compute, on_done=_apply, name="band-build", group="band-build")
+
+
+    def cancel_build(self):
+        """Quiesce an in-flight band-build for the active-well swap (BLOCKER-FIX B).
+
+        Cancelling the task alone is NOT enough: ``_apply`` is the ONLY place ``_build_busy['on']`` is
+        reset, and a cancelled task's ``_apply`` never fires, so a bare ``cancel_group('band-build')``
+        would leave ``on`` stuck ``True``. The next well's ``autobuild()`` would then see ``on==True`` +
+        async, set ``pending``, and return WITHOUT building — Explore keeps showing the OLD well. So we
+        also clear the busy flag (and its coalesce ``pending``) and hide the busy dialog here, leaving the
+        window ready to rebuild for the destination well. Idempotent and safe when nothing is in flight."""
+        from raman.core import qt_worker as _qw
+        _qw.cancel_group("band-build")
+        self._build_busy["on"] = False
+        self._build_busy["pending"] = False
+        self._ex_hide_busy()
+
+
+    def capture_transient_state(self):
+        """Snapshot the per-well Explore view + group state for the active-well swap (M2 C2 / Herb's Q2 =
+        restore exactly as left). Returns a PLAIN, deep-copied, Qt-free dict — it holds NONE of the live
+        pyqtgraph handles (``_gate['roi']/'line'/'dots'``), only the gate ``mode`` + ``verts``, so the
+        WellHandle can carry it (and it pickles). The band-build ``_apply`` wipes ``_groups``/``_gated``/
+        ``_gate`` on rebuild (explore_window ~1617), so the swap captures this BEFORE loading the next
+        well and restores it after the destination art is built."""
+        import copy
+        return {
+            "sel": copy.deepcopy(self._sel),
+            "groups": copy.deepcopy(self._groups),
+            "gated": [int(c) for c in self._gated],          # membership set → list (Qt-free, ordered)
+            "axis_state": copy.deepcopy(self._axis_state),
+            "view_mode": copy.deepcopy(self._view_mode),
+            "heat": copy.deepcopy(self._heat),
+            # ONLY the polygon geometry + mode — never the live ROI/line/dots items.
+            "gate": {"mode": self._gate["mode"],
+                     "verts": [list(v) for v in (self._gate["verts"] or [])]},
+        }
+
+    def restore_transient_state(self, snap):
+        """Re-apply a ``capture_transient_state`` snapshot after the destination well's art is built.
+        Repopulates ``_sel``/``_groups``/``_gated``/``_axis_state``/``_view_mode``/``_heat`` IN PLACE (the
+        Explore ops — e.g. ``get_groups`` — captured these objects by identity, so they must be mutated,
+        not rebound), forces the gate ``mode`` to ``idle``, then re-applies the visuals via the existing
+        redraws and redraws the polygon OUTLINE from ``verts``. Restoring the ``_gated`` MEMBERSHIP SET is
+        what re-gates cells (every downstream consumer reads ``_gated``, not the polygon), so the outline
+        is cosmetic and we do NOT recompute it. A falsy snapshot is a no-op."""
+        if not snap:
+            return
+        self._sel.clear(); self._sel.update(snap.get("sel") or {"cid": None})
+        self._groups.clear()
+        self._groups.update({int(k): v for k, v in (snap.get("groups") or {}).items()})
+        self._gated.clear()
+        self._gated.update(int(c) for c in (snap.get("gated") or []))
+        _ax = snap.get("axis_state") or {"x": "band_a", "y": "band_b"}
+        self._axis_state.clear(); self._axis_state.update(_ax)
+        self._view_mode.clear(); self._view_mode.update(snap.get("view_mode") or {"mode": None})
+        self._heat.clear(); self._heat.update(snap.get("heat") or {})
+        # Gate: reset the live items, restore the geometry, force idle. _clear_gate keeps the full key
+        # structure (roi/line/dots→None) that _clear_gate/_finish_gate rely on.
+        _gsnap = snap.get("gate") or {}
+        self._clear_gate()
+        self._gate["verts"] = [list(v) for v in (_gsnap.get("verts") or [])]
+        self._gate["mode"] = "idle"
+        # Re-apply the axis / heat / group visuals via the existing redraws (they READ the attrs set
+        # above), then re-highlight the restored gated membership.
+        self._redraw_bf_fills()
+        self._recompute_scatter()
+        self._highlight_gated()
+        # Cosmetic: redraw the polygon outline from the restored verts (does not touch _gated).
+        self._rebuild_gate_outline_from_verts()
 
 
     def _on_subtract_bg(self, _checked):

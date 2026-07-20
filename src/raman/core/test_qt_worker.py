@@ -222,6 +222,26 @@ def test_group_cancels_prior_and_suppresses_its_on_done(_app, _sync_off):
     assert b_done == ["B"]
 
 
+def test_cancel_group_cancels_current_task_and_suppresses_on_done(_app, _sync_off):
+    # M2 quiesce primitive: cancel_group("g") cancels the group's in-flight task and its on_done
+    # must never fire (the same suppression a superseding same-group task gives, but with no successor).
+    release = threading.Event()
+    done = []
+    task = qt_worker.run_task(lambda: release.wait(2.0), on_done=done.append, group="g", name="cg")
+    assert qt_worker._current_group_task("g") is task
+    qt_worker.cancel_group("g")
+    assert task.cancelled is True
+    # Let the blocked worker finish; its terminal callback must be suppressed (cancelled).
+    release.set()
+    assert _wait_for(lambda: task not in qt_worker._LIVE)
+    assert done == [], "a cancel_group'd task must not deliver its result"
+
+
+def test_cancel_group_is_a_noop_for_an_absent_group(_app, _sync_off):
+    # No group registered under this name → cancel_group must not raise.
+    qt_worker.cancel_group("no-such-group")   # must be a silent no-op
+
+
 def test_group_registry_tracks_only_the_current_task(_app, _sync_off):
     release = threading.Event()
     a = qt_worker.run_task(lambda: release.wait(2.0), group="solo", name="a")

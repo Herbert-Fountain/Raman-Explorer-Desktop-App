@@ -82,6 +82,18 @@ def _current_group_task(group):
         return _GROUPS.get(group)
 
 
+def cancel_group(group):
+    """Cancel the current in-flight task registered under ``group`` (if any) and suppress its terminal
+    callback — the same effect a superseding same-group ``run_task`` gives, but with no successor. This
+    is the quiesce primitive the active-well swap uses to stop an in-flight worker from applying well-A's
+    result onto well-B. A missing / already-finished group is a silent no-op. The task drops itself out
+    of ``_GROUPS`` when it delivers (or when superseded); we leave the slot alone here so a concurrent
+    supersede can't be clobbered — cancelling is all the caller asked for."""
+    task = _current_group_task(group)
+    if task is not None:
+        task.cancel()
+
+
 # ---- busy convention --------------------------------------------------------
 class _Busy:
     """Disable a trigger widget + optionally show a status message while a task runs; re-enable on the

@@ -123,7 +123,9 @@ class EmbeddingPrecompute:
             if self.state.get("token") == token:
                 self.state["in_flight"] = False
 
-        # No group=: overlap across successive band-loads is governed by
-        # embed_needs_compute + in_flight, so concurrency is IDENTICAL to the
-        # pre-Task raw worker (one task fits both methods sequentially).
-        _qw.run_task(_fit, on_progress=self.dispatch, name="embed-precompute")
+        # group="embed-precompute": overlap across successive band-loads is still governed by
+        # embed_needs_compute + in_flight (unchanged coalescing — one task fits both methods
+        # sequentially), and the token guard already makes a superseded task a no-op for consumers.
+        # The group only adds an external cancel handle so the active-well swap can quiesce an
+        # in-flight precompute (cancel_group) before loading the next well.
+        _qw.run_task(_fit, on_progress=self.dispatch, name="embed-precompute", group="embed-precompute")
