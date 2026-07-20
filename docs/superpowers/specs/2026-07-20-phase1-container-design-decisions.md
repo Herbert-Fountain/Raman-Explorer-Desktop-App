@@ -80,6 +80,38 @@ acceptance test* (below). The footprint of one resident well is whatever a singl
 
 ---
 
+## Persistent derived-result caching — DECIDED (Herb, 2026-07-20)
+
+**Principle:** expensive derived results that rarely change (UMAP/t-SNE **embeddings**, the **built/preprocessed
+art**, and on-demand analysis outputs) should be **persisted and RELOADED on swap, not recomputed every time.**
+Herb accepts **larger well bundles** for a smoother-feeling app. This makes M4 (warm-swap) a **persistent**
+cache (disk-backed, travels with the well), not merely in-memory, and elevates smooth well-switching as a
+product priority.
+
+**What already caches today (extend, don't reinvent):** the Results embedding cache is disk-backed (keyed by
+`current_session_key()`); `labels`, `band_results`, `group_stats_result` persist in the bundle. The built art
+is currently **rebuilt** from `band_results` on every Explore entry (arPLS+L2 preprocessing over every cell) —
+the prime new caching candidate (it is also the swap-in latency the review flagged, C6).
+
+**The one hard safety requirement (scientific integrity):** every cached result MUST be keyed by a
+**content/provenance staleness signature** of its inputs (the `built_from`-style token: `band_results`
+content + preprocessing config + excluded-cell set + FL/round scope). A cached result is reloaded **only** when
+its inputs are unchanged, and **recomputed** — never shown stale — when the user excludes a cell, re-segments,
+or changes preprocessing. A path-keyed cache alone is unsafe (excluding a cell would not invalidate it). This
+**elevates register gap-19 (unify to ONE canonical staleness signature) to a prerequisite** for the caching
+work: land the signature before persisting derived results, or a reload could silently show a stale figure.
+
+**How it fits the milestones (no change to in-flight M2 stage-1):**
+- **M2:** keeps its correctness contract — the destination art is fully materialized *before* restore — but
+  "materialize" becomes **rebuild-OR-reload-from-cache** behind ONE seam, so M4 can swap in the reload path
+  without touching the swap logic. The M2 stage-1 primitives (cancel_build / capture-restore / state-bleed) are
+  caching-independent — unaffected.
+- **M3:** persist the signature-keyed cache into the well bundle (bigger bundles are acceptable per this
+  decision); make the embedding cache **per-well** and content-keyed (fixes the path-only key).
+- **M4:** the warm-swap reloads the cached art/embeddings when the signature matches; recompute only on a miss.
+
+---
+
 ## Design-review corrections (2026-07-20 — SUPERSEDES the Decisions/Milestones/Risks below where they differ)
 
 A 2-persona design review (dev-architect + data-scientist) **verified the linchpin against the real code**
