@@ -64,27 +64,89 @@ def _bbox_overlaps(a, b):
     return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
 
 
+def _bbox_contains(outer, inner, pad=1):
+    """True when `inner` lies inside `outer` (with a pixel of slack for the clip boundary)."""
+    return (inner[0] >= outer[0] - pad and inner[1] >= outer[1] - pad
+            and inner[2] <= outer[2] + pad and inner[3] <= outer[3] + pad)
+
+
+def _same_object(a, b):
+    """Do these two fragments share PIXELS? The only sound test of object identity here.
+
+    BBOX INTERSECTION IS NOT IDENTITY, and using it as one re-introduced the very double-count this
+    module exists to prevent. Two failure modes, both reproduced:
+
+    * an unrelated small cell sitting inside a long fragment's bbox suppressed that fragment, after
+      which the remaining fragments of the real cell no longer overlapped each other and were ALL
+      recovered — one cell returned as several;
+    * two different clipped cells whose axis-aligned bboxes intersect collapsed to one, silently
+      deleting a whole cell.
+
+    Both are worst for exactly the motivating case: spindly cells are diagonal, so their bboxes are
+    mostly empty space and intersect their neighbours' constantly, while round cells have tight
+    bboxes and are largely unaffected.
+
+    Fragments of the SAME cell are seen from adjacent blocks whose read regions overlap by the halo,
+    so in that shared strip both fragments contain the same pixels. Different cells never do."""
+    ba, bb = a["_bbox"], b["_bbox"]
+    if not _bbox_overlaps(ba, bb):
+        return False
+    x0, y0 = max(ba[0], bb[0]), max(ba[1], bb[1])
+    x1, y1 = min(ba[2], bb[2]), min(ba[3], bb[3])
+    if x1 <= x0 or y1 <= y0:
+        return False
+    sa = a["_mask"][y0 - ba[1]:y1 - ba[1], x0 - ba[0]:x1 - ba[0]]
+    sb = b["_mask"][y0 - bb[1]:y1 - bb[1], x0 - bb[0]:x1 - bb[0]]
+    if sa.shape != sb.shape or sa.size == 0:
+        return False
+    return bool(np.any(sa & sb))
+
+
 def _recover_truncated(fragments, kept):
-    """Recover cells that were clipped in EVERY block, one per spatial group.
+    """Recover cells that were clipped in EVERY block, one representative per real cell.
 
-    The centroid-in-core rule only assigns a cell correctly when the centroid it is applied to is
-    the cell's real one. A cell bigger than the halo is clipped in every block that sees it, so no
-    block holds its true centroid and — with the clipped-fragment rule in `segment_mosaic_iter` —
-    no block keeps it. Rather than lose it silently, the largest fragment is kept and TAGGED, so a
-    consumer can tell that its area and outline describe part of a cell.
+    The centroid-in-core rule only assigns a cell correctly when the centroid it is applied to is the
+    cell's real one. A cell bigger than the halo is clipped in every block that sees it, so no block
+    holds its true centroid and none keeps it. Rather than lose it silently, the largest fragment is
+    kept and TAGGED, so a consumer can tell its area and outline describe part of a cell.
 
-    Fragments already covered by a properly-kept (unclipped) cell are dropped: that cell is the same
-    object, measured correctly, from the block that saw all of it."""
+    A fragment is dropped as already-covered only when a properly-kept cell's bbox CONTAINS it. That
+    direction matters: a complete cell's bbox contains its own clipped view, but an unrelated cell
+    that merely happens to sit inside a long fragment's bbox does not contain the fragment, and so
+    can no longer suppress it. Grouping between fragments uses shared pixels, not bboxes."""
     kept_boxes = [k["_bbox"] for k in kept]
     orphans = [f for f in fragments
-               if not any(_bbox_overlaps(f["_bbox"], kb) for kb in kept_boxes)]
-    orphans.sort(key=lambda f: -f["area_px"])
+               if not any(_bbox_contains(kb, f["_bbox"]) for kb in kept_boxes)]
+    if not orphans:
+        return []
+
+    # CONNECTED COMPONENTS over "shares pixels", not a greedy pass against accepted representatives.
+    # Identity is TRANSITIVE and the relation is not complete: a cell long enough to span three
+    # blocks yields end fragments that share no pixels with each other, only with the middle one. A
+    # greedy loop accepts the largest, rejects the middle for overlapping it, then accepts the far
+    # end as a separate cell — returning one cell as two. Measured: 3 cells for 2 real ones.
+    n = len(orphans)
+    parent = list(range(n))
+
+    def _find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _find(i) != _find(j) and _same_object(orphans[i], orphans[j]):
+                parent[_find(i)] = _find(j)
+
+    groups = {}
+    for i, f in enumerate(orphans):
+        groups.setdefault(_find(i), []).append(f)
+
     out = []
-    for f in orphans:
-        # one representative per spatial group; the largest fragment is the most complete view
-        if any(_bbox_overlaps(f["_bbox"], g["_bbox"]) for g in out):
-            continue
-        f = dict(f)
+    for members in groups.values():
+        # the largest fragment is the most complete view of that cell
+        f = dict(max(members, key=lambda m: m["area_px"]))
         f["truncated"] = True
         out.append(f)
     return out
@@ -153,6 +215,10 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
                     cell = {"x": gx, "y": gy, "area_px": int(areas[cid]),
                             "_bbox": (rx0 + sl[1].start, ry0 + sl[0].start,
                                       rx0 + sl[1].stop, ry0 + sl[0].stop)}
+                    # Kept ONLY for fragments (see below), and dropped before returning. This is the
+                    # footprint `_same_object` intersects; it is bounded by the cell's own bbox, and
+                    # fragments are a small minority of cells, so the memory is incidental.
+                    cell["_mask"] = (lab[sl] == cid)
                     if outlines:
                         poly = _cell_outline(lab, cid, sl, rx0, ry0)
                         if poly is not None:
@@ -169,6 +235,7 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
                     if _touches_artificial_edge(sl, rx0, ry0, rx1, ry1, int(W), int(H)):
                         fragments.append(cell)
                     elif cx0 <= gx < cx1 and cy0 <= gy < cy1:
+                        cell.pop("_mask", None)     # complete cells never need the footprint
                         cells.append(cell)
         yield bi + 1, n
     # A cell larger than the halo is clipped in EVERY block, so the rule above keeps it nowhere.
@@ -177,6 +244,7 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
     cells.extend(_recover_truncated(fragments, cells))
     for c in cells:
         c.pop("_bbox", None)
+        c.pop("_mask", None)
     for i, c in enumerate(cells):
         c["id"] = i + 1
     return cells

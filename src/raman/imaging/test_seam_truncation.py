@@ -142,3 +142,85 @@ def test_the_internal_bbox_key_does_not_leak_into_the_cell_dicts():
     for c in cells:
         assert "_bbox" not in c
         assert set(c) <= {"id", "x", "y", "area_px", "outline", "truncated"}
+
+
+# --------------------------------------------------------------------------------------------
+# Findings from the adversarial review. Every seam test above places the straddling cell in
+# ISOLATION, which is why none of them caught these: the defects need a NEIGHBOUR.
+# --------------------------------------------------------------------------------------------
+def _diag(m, p0, p1, w=9):
+    """A thin diagonal bar — the 'spindly' geometry. Its axis-aligned bbox is mostly empty space,
+    which is exactly why bbox-based identity fails on it and not on round cells."""
+    (x0, y0), (x1, y1) = p0, p1
+    for t in np.linspace(0, 1, 900):
+        cx, cy = int(x0 + (x1 - x0) * t), int(y0 + (y1 - y0) * t)
+        m[max(0, cy - w // 2):cy + w // 2 + 1, max(0, cx - w // 2):cx + w // 2 + 1] = 1
+    return m
+
+
+def _n_true(mask):
+    return int(ndi.label(mask > 0)[1])
+
+
+def test_an_unrelated_neighbour_inside_a_fragments_bbox_does_not_split_the_cell():
+    """The first blocking review finding.
+
+    Dropping a fragment because it overlaps ANY kept cell's bbox used bbox intersection as a proxy
+    for object identity. A small unrelated cell inside a long fragment's bbox deleted the fragment
+    that best represented the real cell; the surviving end fragments no longer overlapped EACH OTHER
+    and were all recovered, so one cell came back as several — the very double-count this module
+    exists to prevent, now conditional on the neighbourhood instead of on cell length."""
+    m = np.zeros((H, W), dtype=np.int32)
+    _diag(m, (100, 60), (300, 180))
+    yy, xx = np.ogrid[:H, :W]
+    m[(yy - 105) ** 2 + (xx - 275) ** 2 <= 9 ** 2] = 1        # separate object, inside that bbox
+    assert _n_true(m) == 2, "fixture must contain exactly two objects"
+    cells = segment_mosaic(_mosaic(m), W, H, _run_seg, block=BLOCK, margin=20)
+    assert len(cells) == 2, f"one cell came back as {len(cells) - 1} pieces"
+
+
+def test_two_distinct_clipped_cells_with_intersecting_bboxes_both_survive():
+    """The second blocking review finding: the greedy suppression deleted a whole cell.
+
+    Two parallel diagonals never touch, but their axis-aligned bboxes intersect heavily. Under
+    bbox-based grouping the larger fragment suppressed the other cell entirely — no warning, and a
+    contiguous 1..N id sequence that looks healthy."""
+    m = np.zeros((H, W), dtype=np.int32)
+    _diag(m, (100, 60), (300, 180))
+    _diag(m, (100, 100), (300, 220))
+    assert _n_true(m) == 2
+    cells = segment_mosaic(_mosaic(m), W, H, _run_seg, block=BLOCK, margin=20)
+    assert len(cells) == 2, f"expected both cells, got {len(cells)}"
+
+
+def test_a_cell_spanning_four_blocks_is_still_one_cell():
+    """Identity is TRANSITIVE and the relation is not complete. A cell long enough to span several
+    blocks yields end fragments sharing no pixels with each other, only with the middle one — so a
+    greedy pass against accepted representatives returns it as two. Grouping must be by connected
+    components."""
+    m = np.zeros((H, W), dtype=np.int32)
+    _diag(m, (30, 30), (370, 370))
+    assert _n_true(m) == 1
+    cells = segment_mosaic(_mosaic(m), W, H, _run_seg, block=BLOCK, margin=20)
+    assert len(cells) == 1, f"a single long cell came back as {len(cells)}"
+
+
+def test_a_dense_field_of_clipped_diagonals_preserves_the_cell_count():
+    """The realistic version of both findings at once: several spindly cells crossing seams near
+    each other, so fragments and unrelated kept cells are interleaved throughout."""
+    m = np.zeros((H, W), dtype=np.int32)
+    for dy in (0, 45, 90):
+        _diag(m, (60, 40 + dy), (260, 160 + dy), w=7)
+    n = _n_true(m)
+    cells = segment_mosaic(_mosaic(m), W, H, _run_seg, block=BLOCK, margin=20)
+    assert len(cells) == n, f"expected {n} cells, got {len(cells)}"
+
+
+def test_the_internal_mask_scratch_key_does_not_leak():
+    """`_mask` is the footprint the identity test intersects; like `_bbox` it must not reach
+    mosaic_cells, where it would be a large array in the cell table."""
+    m = np.zeros((H, W), dtype=np.int32)
+    _diag(m, (100, 60), (300, 180))
+    cells = segment_mosaic(_mosaic(m), W, H, _run_seg, block=BLOCK, margin=20, outlines=True)
+    for c in cells:
+        assert "_mask" not in c and "_bbox" not in c
