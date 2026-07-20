@@ -1,0 +1,218 @@
+"""well_swap.py — the REAL driver adapter for the active-well swap (Phase-1 M2).
+
+:func:`raman.session.experiment.swap_active` is a pure orchestration over a small ``driver`` protocol
+(``is_dirty`` / ``confirm`` / ``is_saving`` / ``wait_for_save`` / ``quiesce_workers`` / ``capture`` /
+``load`` / ``restore``). This module binds that protocol to the live app objects — the
+:class:`~raman.targeting.targeting_window.TargetingWindow` (the single-session load/save/state surface,
+via its ``SessionMixin``) and the :class:`~raman.app.explore_window.ExploreWindow` (the transient
+view+group state + the band-build worker). Keeping the adapter separate from the orchestration is what
+lets the call-order + the two contamination guards be unit-tested with no Qt (a fake driver), while this
+thin adapter is exercised by the offscreen round-trip + the async BLOCKER-FIX-A test.
+
+Two design-review blocker fixes live here:
+
+* **BLOCKER-FIX A — the destination art is fully built BEFORE restore.** ``_load_session_path`` kicks an
+  ASYNC autobuild that returns before the band-build completes, and that build's ``_apply`` WIPES
+  ``_groups``/``_gated``/``_gate``. So :meth:`load` runs ``_load_session_path`` THEN a FORCED SYNCHRONOUS
+  rebuild (``_maybe_autobuild(sync=True)``), whose inline ``_apply`` supersedes the pending async one and
+  does the wipe BEFORE :meth:`restore` runs. Post-condition of :meth:`load`: the destination well's art
+  is fully built on return.
+* **BLOCKER-FIX B — quiesce cancels the band-build via ``cancel_build()``, not a bare
+  ``cancel_group``.** A bare cancel would strand ``_build_busy['on']=True`` (its only reset is in the
+  ``_apply`` a cancel suppresses), and the destination autobuild would then no-op. ``ExploreWindow.
+  cancel_build`` cancels the task AND un-strands the busy flag.
+
+M4 seam: :meth:`_materialize_destination` is the ONE place that turns a bundle path into a live,
+built art. A future warm-swap milestone can replace the load-from-disk here with a per-well cache
+reload without touching the orchestration or the guards. No caching is built now.
+"""
+from __future__ import annotations
+
+import logging
+
+_logger = logging.getLogger("raman.app.well_swap")
+
+
+class WellSwapDriver:
+    """Binds the :func:`swap_active` driver protocol to the live ``TargetingWindow`` + ``ExploreWindow``.
+
+    Parameters
+    ----------
+    targeting_window
+        The ``TargetingWindow`` controller (``_targeting_window_obj``). Supplies ``_load_session_path``,
+        the shared ``_state`` (``_dirty`` / ``_saving`` flags), and the ``_show_loading`` /
+        ``_hide_loading`` busy indicator reused for the mid-save wait.
+    explore_window
+        The ``ExploreWindow`` controller (``_explore_window_obj``). Supplies ``cancel_build``,
+        ``capture_transient_state`` / ``restore_transient_state``, and the forced-sync rebuild entry
+        ``_maybe_autobuild(sync=True)``.
+    confirm
+        The confirm dialog callable (defaults to :func:`raman.app.dialogs.confirm`); injected so the
+        dirty-guard is unit-testable without a real dialog.
+    owner
+        The dialog-parent widget for ``confirm`` (defaults to ``targeting_window``).
+    """
+
+    # Grouped compute workers cancelled via qt_worker.cancel_group on a swap. The band-build is NOT in
+    # this list: it is quiesced via ExploreWindow.cancel_build() (BLOCKER-FIX B). Kept as a class
+    # attribute so the worker-quiesce guard test can assert the adapter's coverage matches the groups
+    # actually used in the codebase (anti-drift).
+    CANCEL_GROUPS = (
+        "embed-precompute",     # embedding_runner: UMAP/t-SNE precompute
+        "ask",                  # ask_panel: compare / correlate / nuc-vs-cyt / equivalence
+        "group-stats",          # group_stats_panel: per-wavenumber permutation test
+        "field-recon",          # field_reconstruction_panel: kriging field reconstruction
+        "shape_clusters",       # shape_clusters_panel: morphology clustering
+    )
+    # The full set of worker groups a swap quiesces (band-build via cancel_build + the CANCEL_GROUPS).
+    QUIESCED_GROUPS = ("band-build",) + CANCEL_GROUPS
+
+    def __init__(self, targeting_window, explore_window, *, confirm=None, owner=None):
+        self._tw = targeting_window
+        self._ew = explore_window
+        if confirm is None:
+            from raman.app import dialogs
+            confirm = dialogs.confirm
+        self._confirm_fn = confirm
+        self._owner = owner if owner is not None else targeting_window
+
+    # ---- guards / state reads --------------------------------------------------------------------
+    def is_dirty(self) -> bool:
+        """True if the current well has unsaved edits (the AppState ``_dirty`` flag)."""
+        return bool(self._tw._state.get("_dirty"))
+
+    def confirm(self) -> bool:
+        """Ask the operator whether to discard unsaved changes before swapping. True = proceed."""
+        return bool(self._confirm_fn(
+            self._owner,
+            "The current well has unsaved changes. Switch wells and discard them?",
+            destructive=True))
+
+    def is_saving(self) -> bool:
+        """True while a session save is writing to disk (the ``_saving`` flag)."""
+        return bool(self._tw._state.get("_saving"))
+
+    def wait_for_save(self, timeout_s: float) -> bool:
+        """Wait for an in-flight save to finish, PUMPING the Qt event loop (Herb's Q3).
+
+        A plain blocking wait would DEADLOCK: ``_saving`` clears in the save task's ``_on_done``, a
+        main-thread QUEUED callback that only runs when the event loop is pumped. So this drives
+        ``QApplication.processEvents`` (which lets that callback fire) behind a non-modal
+        "Finishing save…" indicator, and returns:
+
+        * ``True`` once ``_saving`` clears (the save completed), or
+        * ``False`` if ``timeout_s`` elapses first — the caller then ABORTS the swap, so we never swap
+          into a half-written well.
+        """
+        if not self.is_saving():
+            return True
+        from qtpy.QtWidgets import QApplication
+        from qtpy.QtCore import QElapsedTimer, QEventLoop
+
+        self._show_progress("Finishing save…")
+        clock = QElapsedTimer()
+        clock.start()
+        budget_ms = max(0, int(timeout_s * 1000))
+        try:
+            while self.is_saving():
+                if clock.elapsed() >= budget_ms:
+                    _logger.warning("wait_for_save timed out after %.1fs — aborting swap", timeout_s)
+                    return False
+                # AllEvents with a 50 ms cap yields the CPU AND dispatches the queued _on_done that
+                # clears _saving; a bare processEvents() with no wait would busy-spin.
+                QApplication.processEvents(QEventLoop.AllEvents, 50)
+            return True
+        finally:
+            self._hide_progress()
+
+    # ---- worker quiesce (C3 / BLOCKER-FIX B) ------------------------------------------------------
+    def quiesce_workers(self) -> None:
+        """Cancel every in-flight compute worker that could apply well-A's result onto well-B.
+
+        The band-build goes through :meth:`ExploreWindow.cancel_build` (cancel + un-strand the busy
+        flag); the remaining grouped workers via :func:`qt_worker.cancel_group`. Un-grouped Targeting /
+        perplexity workers are NOT reached here — they are classified documented-safe by the
+        worker-quiesce guard test (see ``test_well_swap.py``); the forced-sync destination rebuild
+        overwrites ``_art`` regardless, and the fully fail-safe per-swap epoch stamp is deferred (plan
+        WORKER-QUIESCE ROBUSTNESS note)."""
+        from raman.core import qt_worker as _qw
+        # Band-build: cancel AND clear the stranded busy flag so the destination autobuild rebuilds.
+        try:
+            self._ew.cancel_build()
+        except Exception:
+            _logger.debug("cancel_build during quiesce failed", exc_info=True)
+        for group in self.CANCEL_GROUPS:
+            try:
+                _qw.cancel_group(group)
+            except Exception:
+                _logger.debug("cancel_group(%r) during quiesce failed", group, exc_info=True)
+
+    # ---- transient state (C2) ---------------------------------------------------------------------
+    def capture(self):
+        """Snapshot the outgoing well's transient Explore view+group state (Qt-free dict)."""
+        return self._ew.capture_transient_state()
+
+    def restore(self, snap) -> None:
+        """Re-apply the destination well's stored snapshot (or ``None``) after its art is built."""
+        self._ew.restore_transient_state(snap)
+
+    # ---- materialize the destination (BLOCKER-FIX A) ----------------------------------------------
+    def load(self, path: str) -> None:
+        """Materialize the destination well and GUARANTEE its art is fully built on return.
+
+        Splits into the M4 seam :meth:`_materialize_destination` (bundle path → live built art) so a
+        future warm-swap can swap in a cache reload without touching the orchestration."""
+        self._materialize_destination(path)
+
+    def _materialize_destination(self, path: str) -> None:
+        """SEAM (M4): turn a bundle path into a live, fully-built destination art.
+
+        Today: the verbatim single-session load (``_load_session_path``) THEN a forced SYNCHRONOUS
+        rebuild. The sync rebuild supersedes the async autobuild ``_load_session_path`` kicked, and its
+        inline ``_apply`` does the ``_groups``/``_gated``/``_gate`` wipe BEFORE the caller restores the
+        destination snapshot (BLOCKER-FIX A). A future milestone may replace this body with a per-well
+        art-cache reload — the post-condition (art built on return) is all callers depend on."""
+        self._tw._load_session_path(path)
+        self._force_sync_rebuild()
+
+    def _force_sync_rebuild(self) -> None:
+        """Force the Explore art to (re)build synchronously for the just-loaded well, so it is fully
+        built on return. ``_maybe_autobuild(sync=True)`` rebuilds when the build signature changed
+        (band-results OR the cell/FL dot-plot path) and is a cheap no-op when it did not — either way
+        the art is current and no async band-build is left pending."""
+        self._ew._maybe_autobuild(sync=True)
+
+    # ---- progress indicator -----------------------------------------------------------------------
+    def _show_progress(self, msg: str) -> None:
+        show = getattr(self._tw, "_show_loading", None)
+        if callable(show):
+            try:
+                show(msg)
+            except Exception:
+                _logger.debug("save-wait progress show failed", exc_info=True)
+
+    def _hide_progress(self) -> None:
+        hide = getattr(self._tw, "_hide_loading", None)
+        if callable(hide):
+            try:
+                hide()
+            except Exception:
+                _logger.debug("save-wait progress hide failed", exc_info=True)
+
+    # ---- convenience -----------------------------------------------------------------------------
+    @classmethod
+    def from_capture_objs(cls, objs, **kw) -> "WellSwapDriver":
+        """Build a driver from the ``gui_capture`` / ``_CAPTURE_READY`` ``objs`` dict (used by the
+        manual bench). The ExploreWindow controller is recovered via the ``autobuild`` op, which is a
+        bound method of the live ExploreWindow instance (``_explore_ops['autobuild'] =
+        self._maybe_autobuild``); ``objs['open_explore_window']()`` is called first to guarantee the
+        Explore window is built and its ops registered."""
+        opener = objs.get("open_explore_window")
+        if callable(opener):
+            opener()
+        src = objs["explore_source"]
+        autobuild_op = src._ops.get("autobuild")
+        if autobuild_op is None or not hasattr(autobuild_op, "__self__"):
+            raise RuntimeError("Explore window not built — cannot recover the ExploreWindow controller")
+        explore_window = autobuild_op.__self__
+        return cls(objs["targeting_window"], explore_window, **kw)
