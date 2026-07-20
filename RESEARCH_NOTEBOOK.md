@@ -115,14 +115,53 @@ fails), and a field of ordinary cells must preserve both count and total area ex
 the four-block corner, a cell spanning four blocks, a dense field of interleaved diagonals, contiguous
 ids after recovery, and that neither internal scratch key reaches the cell table.
 
-### Known gaps, deliberately not closed here
+### A third wrong version, and what finally made it right
 
-The `truncated` tag is written in memory but is **not persisted** — the mosaic-cells CSV writer uses a
-fixed header and the reader an allow-list, so the tag is dropped on save. Nothing consumes it yet
-either. Until both are wired, a recovered fragment reloads looking like an ordinary complete cell with
-a partial area, and `touches_border` will not exclude it from shape clustering because it is nowhere
-near the mosaic frame. Recovered fragments are also still exported for acquisition at the *fragment*
-centroid, which for a non-convex fragment need not lie on the cell. Both are follow-on work.
+Two further review rounds followed, and both found the fix still defective — in the same way each
+time. Recording that pattern is the most useful thing in this entry.
+
+The second round found that **bounding-box geometry was still standing in for object identity** on
+the kept-cell side, with `pad=1` of slack. That tolerance is exactly what made it bite: a fragment's
+bbox by definition *reaches* its block's read edge, while a complete cell stops at least 1 px short,
+so one pixel of slack is precisely enough for an unrelated kept cell to swallow a fragment whose rows
+it happens to span. That was **worse than the original bug** — the duplicate at least left the cell
+present and detectable by its half area, whereas this deleted it outright behind a contiguous 1..N id
+sequence.
+
+The third round found the remaining assumption, which had never been stated aloud: that **the two
+Cellpose runs either side of a seam agree with each other.** `_same_object` unioned two fragments on
+a *single* shared pixel, justified by "different cells never share pixels". That holds within one
+Cellpose call, whose masks are disjoint by construction, but not across two calls on different crops
+— Cellpose is context-dependent, so the boundary between two abutting cells shifts a pixel or two
+between blocks. In a confluent field, the normal case, that would union two real cells into one. The
+same assumption was hiding inside `pad=1` on the kept side.
+
+Identity is now an intersection-over-union computed inside the two bounding boxes' overlap window,
+with the threshold measured rather than chosen: the same cell seen from two blocks scores **1.000**,
+two touching cells with 1–3 px of run disagreement score **0.013–0.037**, and an unrelated cell
+inside a long bbox scores **0.000**. The threshold sits about thirty times above the false-positive
+regime. It holds on diagonal cells too — 1.000 for 45°, shallow and horizontal alike — because the
+metric is confined to the intersection window, where both fragments describe the same pixels rather
+than the mostly-empty bbox around them.
+
+The methodological point, three times over: **a plausible geometric proxy for object identity is not
+object identity.** Each version failed on a different configuration and each failure needed a
+neighbour to reveal it. Grounding the test in something physical — do these two masks actually cover
+the same pixels — is what ended the sequence.
+
+### What is now closed, and what is not
+
+The `truncated` tag persists (CSV writer and reader), and it has the consumer it was created for:
+`shape_feature_matrix` drops seam-truncated cells under the same `exclude_border` setting that
+excludes frame-clipped ones, with reason `seam_truncated`. Their area and centroid are exact after
+reassembly, but the *outline* is re-traced from a reassembly that is exact only for a cell its
+fragments fully cover, and every shape descriptor is a boundary measurement.
+
+Still open: reassembled cells are exported for acquisition like any other. That is now much less
+concerning than it was — the centroid is the whole cell's, not a fragment's — but a reassembled
+outline is still the sampling region for multi-point acquisition, so a cell that extends past the
+outermost read region would be sampled over the part that was seen. Worth revisiting if
+multi-point-per-cell acquisition on very large cells becomes routine.
 
 ---
 
