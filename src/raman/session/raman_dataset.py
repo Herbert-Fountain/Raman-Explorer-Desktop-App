@@ -61,9 +61,10 @@ class RamanDataset(MutableMapping):
     point_fl: object = None            # {cid: {sub: fl_value}} — per-point FL (reserved)
     _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
 
-    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 13-key
-    # art contract (12 + round_id, the cross-session re-acquisition obs column); every other key falls
-    # through to `_extra`.
+    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 22-key
+    # art contract (12 + round_id + the plate/experiment spine batch_id/experiment_id/well_id + raw
+    # spectra_raw/point_spectra_raw + sample_meta + reserved point_xy/point_region/point_fl); every
+    # other key falls through to `_extra`.
     _KEY_TO_ATTR = {
         "ids": "ids", "wn": "wn", "spectra": "X", "xs": "xs", "ys": "ys", "area": "area",
         "area_label": "area_label", "built_from": "built_from",
@@ -136,9 +137,10 @@ class RamanDataset(MutableMapping):
         )
 
     def as_art(self) -> dict:
-        """Reconstruct the art dict — always all 13 keys (the 9 skeleton keys present-with-``None``-
-        or-value + the 3 post-build keys with their defaults + ``round_id``), a real dict so ``bool()``
-        / ``or {}`` behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
+        """Reconstruct the art dict — always all 22 keys (the 9 skeleton keys present-with-``None``-
+        or-value + the 3 post-build keys with their defaults + ``round_id`` + the plate/experiment spine
+        + raw spectra + ``sample_meta`` + reserved point slots), a real dict so ``bool()`` / ``or {}``
+        behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
         ``art.get("post_build_key", default)`` and no consumer compares/iterates the whole dict."""
         d = {key: getattr(self, attr) for key, attr in self._KEY_TO_ATTR.items()}
         d.update(self._extra)     # normally empty; defensive round-trip of any un-routed key
