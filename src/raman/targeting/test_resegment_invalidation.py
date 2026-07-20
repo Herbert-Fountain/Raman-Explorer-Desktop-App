@@ -194,3 +194,72 @@ def test_explore_reconstruction_uses_the_unfiltered_cell_list():
             f"explore_window rasterizes {arg!r} into the SHARED labels key; it must pass the full "
             "mosaic_cells so excluded cells still occupy their pixels (blank placement reads "
             "label 0 as background)")
+
+
+# --------------------------------------------------------------------------------------------
+# Findings from the adversarial review of the first version of this fix.
+# --------------------------------------------------------------------------------------------
+def test_nucleus_cell_status_is_invalidated_too():
+    """`nucleus_cell_status` is a {cell_id: "auto"|"relaxed"|"none"} map, so it is stale in exactly
+    the same way as the mask — and it converts into something worse than a wrong highlight.
+
+    `_on_exclude_no_nucleus` excludes every cell whose status is "none", and an excluded cell's
+    Raman is dropped from EVERY downstream viewer and statistic at the ingest choke-point, with an
+    audit row recording it as a legitimate no-nucleus exclusion. A stale map therefore removes the
+    WRONG cells from the dataset permanently, plausibly, and auditably — with no error raised.
+
+    Invisible at re-segmentation time: `_recompute_spatial_gates` reads the map, but fresh cells
+    carry no `excl_reason`, so nothing looks wrong until the operator later clicks "Exclude cells
+    with no nucleus"."""
+    ns = _ns({"nucleus_cell_status": {1: "auto", 2: "none", 3: "relaxed"},
+              "mosaic_cells": [{"id": i} for i in (1, 2, 3)]})
+    ns._apply_segmentation_result([{"id": 1}, {"id": 2}])
+    assert ns._state["nucleus_cell_status"] is None, (
+        "a cell-id-keyed nucleus status map survived re-segmentation; the next "
+        "'exclude cells with no nucleus' would drop the WRONG cells from all analysis")
+
+
+def test_the_nucleus_pixel_mask_is_NOT_cleared():
+    """CONTROL, and a real distinction: the nucleus MASK is a pixel mask and stays spatially valid
+    across a re-segmentation — only the ID-KEYED status has to be re-derived. Clearing the mask
+    would throw away an expensive aiSEGcell run for no reason."""
+    mask = np.ones((8, 8), dtype=bool)
+    ns = _ns({"nucleus_mask": mask, "nucleus_cell_status": {1: "auto"}})
+    ns._apply_segmentation_result([{"id": 1}])
+    assert ns._state["nucleus_mask"] is mask
+
+
+def test_flatfield_cell_mask_survives_the_labels_clear():
+    """REGRESSION GUARD for a bug this fix ITSELF introduced.
+
+    `_on_compute_readouts` was the one place in this module that read `state["labels"]` directly
+    instead of through `_ensure_blank_labels()` (lines 509/618/871 all use the rebuild). `cell_mask`
+    is the term that removes cell pixels from the background sample in `estimate_flatfield`; passing
+    None silently skips cell exclusion, so the illumination model is fitted over a background that
+    still contains every bright stained cell and the divisor is inflated where cells are dense —
+    biasing the stored per-cell FL LOW exactly there.
+
+    That mattered little while the key was only ever empty on a fresh segmentation. But clearing it
+    deliberately made the degraded path reachable in the one case where a real mask HAD been
+    present, and `_apply_segmentation_result` ends by telling the operator the readouts are stale —
+    i.e. prompts exactly the recompute that was degraded.
+
+    Static, because the compute path needs a Qt window, an FL stack and a real flat-field fit."""
+    import ast
+    import inspect
+    import textwrap
+    src = textwrap.dedent(inspect.getsource(SegmentationMixin._on_compute_readouts))
+    tree = ast.parse(src)
+    reads_raw_key = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "get" and n.args
+        and isinstance(n.args[0], ast.Constant) and n.args[0].value == "labels"
+    ]
+    assert not reads_raw_key, (
+        "_on_compute_readouts reads state['labels'] directly; it must go through "
+        "_ensure_blank_labels() so the flat-field estimate still excludes cells after the mask "
+        "has been cleared by a re-segmentation")
+    assert any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr == "_ensure_blank_labels" for n in ast.walk(tree)), \
+        "_on_compute_readouts must obtain the mask via _ensure_blank_labels()"

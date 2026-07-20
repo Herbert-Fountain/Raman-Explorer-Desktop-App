@@ -46,12 +46,27 @@ A telling detail: `_finish_ok` already invalidated the sample-point cache, with 
 re-numbered → old points stale"*. The reasoning was sitting right there; it simply had not been
 applied to the mask.
 
-**What this could have affected.** Selection and display, not stored measurements. A click on the
-brightfield could have selected and shown the spectrum of a different cell than the one under the
-cursor, and the coloured cell footprints could have been drawn on the wrong cells. Acquired spectra
-and their per-point coordinates are stored independently of the mask and are unaffected. Exposure was
-narrowed — though not removed — by the existing confirm dialog on re-segmenting after acquisition;
-the pre-acquisition path was unguarded.
+**What this could have affected — corrected after review.** My first write-up of this said
+"selection and display, not stored measurements". That was too narrow, and an adversarial review of
+the fix caught it. The raw spectra and their per-point coordinates are indeed stored independently of
+the mask and are unaffected. But `build_art_from_merged`, the single analysis choke-point, derives
+three *quantitative* things from the mask: cell **membership** (which measured cells enter the
+analysis at all), per-cell **centroids**, and per-cell **area** (a `bincount` over the mask). Area is
+a scatter axis in Explore's area × FL gating plot, travels in the art that Group Stats, Ask,
+clustering and Results all read, and is written into results snapshots. A mismatched mask therefore
+reached derived per-cell quantities, not just highlighting.
+
+The reachable route is narrower than it first appears, and worth stating precisely because the
+obvious scenario is wrong. Band-result cell ids are `source_label` values stamped at acquisition, so
+in a "save → reopen → re-segment → load old band results" sequence the ids and the stale mask are
+*both* from the old segmentation and pair correctly. The sequence that genuinely corrupts is:
+segment, save, reopen, **re-segment while no Raman exists yet** (so neither the committed-well hard
+lock nor the confirm dialog applies), then acquire and load band results keyed to the *new*
+numbering — at which point each new cell is given the area and centroid of an old cell, silently,
+with nothing unmatched to flag it.
+
+Anyone who re-segmented mid-session before this fix should treat per-cell **areas** in results
+snapshots exported from that session as suspect. Spectra themselves are fine.
 
 ### Bug 2 — blank reference pixels could be chosen on top of a real cell
 
@@ -74,8 +89,31 @@ complete changes no display.
 
 ### What was changed
 
-`state["labels"]` is cleared where `mosaic_cells` is replaced, letting the existing lazy
-reconstruction rebuild against the new outlines. Clearing rather than eagerly rebuilding keeps it
+`state["labels"]` is cleared where `mosaic_cells` is replaced, so the existing lazy
+reconstruction rebuilds against the new outlines the next time a consumer needs the mask. That repair
+is less automatic than "lazy rebuild" suggests, and the review was right to press on it: Explore's
+band-results path does not reconstruct at all, it bails when the mask is absent. So immediately after
+a re-segmentation with band results loaded, Explore declines to build rather than silently rebuilding.
+Refusing is the correct failure mode here — the alternative is assigning areas and centroids across a
+numbering change — but it is a refusal, not a repair.
+
+Two further consequences the review surfaced, both now handled. `nucleus_cell_status` is a
+`{cell_id: status}` map and is stale in the same way; worse, `_on_exclude_no_nucleus` excludes every
+cell whose status is `"none"`, and an excluded cell's Raman is dropped from every downstream statistic
+with an audit row recording it as a legitimate exclusion — so a stale map removes the **wrong cells**
+permanently, plausibly and auditably. It is now cleared alongside the mask. The nucleus *pixel* mask
+is deliberately **not** cleared: it stays spatially valid across a re-segmentation, and discarding it
+would throw away an expensive aiSEGcell run.
+
+And the fix initially introduced a regression of its own. `_on_compute_readouts` was the one place in
+the module reading `state["labels"]` directly rather than through the lazy rebuild. `cell_mask` is
+what removes cell pixels from the background sample in the flat-field estimate; with it absent, the
+illumination model is fitted over a background still containing every bright stained cell, inflating
+the divisor where cells are dense and biasing the stored per-cell FL **low** exactly there — values
+that are persisted, joined onto the Raman art, drive the FL gating axis, and are the continuous ML
+target. Clearing the mask made that path reachable in the one case where a real mask had been
+present, and the fix's own closing call tells the operator the readouts are stale — prompting exactly
+the recompute that was degraded. That call site now uses the rebuild, matching its three siblings. Clearing rather than eagerly rebuilding keeps it
 cheap: rasterizing every outline over a gigapixel mosaic is not free, and the repair path already
 exists — it just could never fire while a stale array occupied the key. The Explore reconstruction
 now rasterizes the full cell list. Both are documented at `_ensure_blank_labels`, whose `labels is

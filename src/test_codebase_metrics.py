@@ -180,7 +180,7 @@ MAX_FN_LINES = 827         # 927→827 (D5: lifted the embedding-precompute clos
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 422       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 423       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds
@@ -189,7 +189,15 @@ MAX_SUBSCRIPTS = 422       # `_state[` / `art[` across src non-test modules (437
                            # dots repaint. Raised on purpose per this guard's own contract; NOT refactor bloat;
                            # 421→422 on 2026-07-11: the stale-fit FIX (task_48230369) clears the ROUTED AppState
                            # field um_per_px via `self._state["um_per_px"] = None` (a routed key can't be popped),
-                           # so nothing reads a µm/px calibration from a deleted landmark fit. Also deliberate)
+                           # so nothing reads a µm/px calibration from a deleted landmark fit. Also deliberate;
+                           # 422→423 on 2026-07-20: the stale-labels FIX — re-segmentation renumbers every cell
+                           # `i + 1`, so `_apply_segmentation_result` must clear the two ID-KEYED state values that
+                           # would otherwise resolve to the WRONG cell: `labels` (consumers do `labels[y, x] -> cid`
+                           # and `labels == cid`, and it also feeds per-cell area/centroids/membership at the
+                           # analysis choke-point) and `nucleus_cell_status` (a stale {cell_id: status} map makes
+                           # "exclude cells with no nucleus" drop the wrong cells, permanently and auditably). Net
+                           # +2 writes but only +1 here: the labels clear replaced an existing subscript. Same class
+                           # of deliberate data-integrity raise as the um_per_px entry above — NOT refactor bloat)
 
 
 def _src_modules():

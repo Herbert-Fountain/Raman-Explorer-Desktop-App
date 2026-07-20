@@ -71,6 +71,18 @@ class SegmentationMixin(_Base):
         # gigapixel mosaic is expensive, and the lazy reconstruction already exists for consumers
         # that actually need the mask.
         self._state["labels"] = None
+        # Per-cell NUCLEUS STATUS is a {cell_id: "auto"|"relaxed"|"none"} map, so it is stale in the
+        # same way — and it converts into something worse than a wrong highlight. `_on_exclude_no_
+        # nucleus` excludes every cell whose status is "none", and an excluded cell's Raman is
+        # dropped from every downstream viewer and statistic at the ingest choke-point, with an audit
+        # row recording it as a legitimate no-nucleus exclusion. A stale map therefore removes the
+        # WRONG cells from the dataset permanently, plausibly and auditably, with no error.
+        #
+        # It is also invisible at re-segmentation time: `_recompute_spatial_gates` reads the map, but
+        # fresh cells carry no `excl_reason`, so nothing looks wrong until the operator later clicks
+        # "Exclude cells with no nucleus". The nucleus MASK itself is a pixel mask and stays
+        # spatially valid — only the id-keyed status has to be re-derived.
+        self._state["nucleus_cell_status"] = None
         # New cell IDs → manual excludes are gone, but the spatial gates
         # (include/exclude polygons) still apply; re-derive them.
         self._recompute_spatial_gates()
@@ -460,7 +472,19 @@ class SegmentationMixin(_Base):
         # visible indicator; the window may read "busy" during a long compute.
         flatfield_on = self._chk_flatfield.isChecked()
         method = self._ff_method_combo.currentData() or "local"
-        labels = self._state.get("labels")
+        # Route through the lazy rebuild, NOT the raw key. `cell_mask` is the term that removes cell
+        # pixels from the background sample in `estimate_flatfield`; with None it silently skips
+        # cell exclusion, so the illumination model is fitted over a background that still contains
+        # every (bright, stained) cell and the divisor comes out inflated where cells are dense —
+        # biasing the stored per-cell FL LOW exactly there. Those values are not display: they are
+        # persisted onto each cell, joined onto the Raman art by id, drive the FL gating axis, and
+        # are the continuous ML target. The checkbox tooltip also promises "cells excluded".
+        #
+        # This was the ONE direct reader of the key in this file — lines 509, 618 and 871 all use
+        # the rebuild. It mattered little while the key was only ever empty on a fresh segmentation,
+        # but `_apply_segmentation_result` now clears it deliberately, and its own last line tells
+        # the operator the readouts are stale — i.e. prompts exactly the recompute that was degraded.
+        labels = self._ensure_blank_labels()
         cmask = (labels > 0) if labels is not None else None
         self._state["_readouts_running"] = True
         self._mark_dirty()                            # per-cell FL readouts are a saved change
