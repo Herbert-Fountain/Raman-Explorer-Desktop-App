@@ -25,3 +25,17 @@ from raman.analysis.chem_priors.band_assignments import (  # noqa: F401
     load_band_assignment_asset,
     load_band_assignments,
 )
+# NOTE: the ``band_scores`` FUNCTION is deliberately not re-exported here — that name would shadow
+# the ``band_scores`` SUBMODULE on this package, which consumers import as
+# ``from raman.analysis.chem_priors import band_scores as bs``. Reach it via the module.
+from raman.analysis.chem_priors.band_scores import (  # noqa: F401
+    SCORE_CLASSES,
+    RATIO_EPS_FRAC,
+    RATIO_KEY,
+    ScoreMatrix,
+    specific_bands,
+    score_matrix,
+    lipid_protein_ratio,
+    score_labels,
+    score_columns,
+)
