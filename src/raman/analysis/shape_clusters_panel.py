@@ -64,9 +64,12 @@ _RESULT_CACHE = {}
 
 
 def clear_result_cache():
-    """Drop every cached shape-clustering result. Called on session load — the cache is keyed by
-    outline signature, so a stale entry cannot be *served* wrongly, but holding results for a session
-    that is no longer open is just a leak."""
+    """Drop every cached shape-clustering result.
+
+    Called from the session-restore path the instant the cell list is replaced, alongside the
+    sample-point cache invalidation that sits one line above it and for the same reason. The cache is
+    keyed by the outline signature, so a stale entry could never be *served* wrongly — but holding
+    results for a session that is no longer open is a straight leak."""
     _RESULT_CACHE.clear()
 
 
@@ -115,6 +118,7 @@ class _ShapeClustersPanel:
         self._res = None                 # the last computed result dict
         self._sig = None                 # signature the result was computed against
         self._cards = []                 # glyph cards, index-parallel with class index order
+        self._entry = None               # our entry in the SHARED ctx.scatters registry
         self._selected_class = None
         self.root = None
         self._build()
@@ -587,6 +591,17 @@ class _ShapeClustersPanel:
         return card
 
     def _render_scatter(self, res):
+        # Drop OUR previous entry from the shared registry before deleting its widget. ctx.scatters
+        # is owned by ResultsWindow and iterated by its _refresh on every selection change; an entry
+        # left behind after a recompute points at a deleted C++ object, so every later refresh does
+        # wasted work on a dead widget (swallowed by _refresh's except, hence silent) and the list
+        # grows by one per recompute for the life of the Results panel.
+        if self.ctx is not None and getattr(self, "_entry", None) is not None:
+            try:
+                self.ctx.scatters.remove(self._entry)
+            except ValueError:
+                pass
+            self._entry = None
         while self._scatter_lay.count():
             item = self._scatter_lay.takeAt(0)
             w = item.widget()
@@ -618,6 +633,7 @@ class _ShapeClustersPanel:
             entry["_cluster_labels"] = np.asarray(
                 [labels.get(int(i), -1) for i in ids])
             entry["_select_cluster_btn"] = None
+            self._entry = entry          # so the next render can retire exactly this one
         self._scatter_lay.addWidget(plot)
 
     def _render_sweep(self, res):

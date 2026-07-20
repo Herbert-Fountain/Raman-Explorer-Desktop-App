@@ -697,6 +697,14 @@ class SessionMixin(_Base):
             # exists — otherwise a session with no "display" block would reuse
             # the previous session's points against these (id-reused) cells.
             self._invalidate_sample_pts_cache()
+            # Same reasoning, one cache along: the shape-clustering results are keyed by the outline
+            # signature, so a stale entry can never be SERVED wrongly — but holding results for a
+            # session that is no longer open is a straight leak.
+            try:
+                from raman.analysis.shape_clusters_panel import clear_result_cache as _csc
+                _csc()
+            except Exception:
+                _logger.debug("shape-cluster cache clear skipped", exc_info=True)
             try:
                 self._show_mosaic_cells()
             except Exception:

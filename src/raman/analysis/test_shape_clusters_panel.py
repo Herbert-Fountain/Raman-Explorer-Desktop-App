@@ -332,3 +332,34 @@ def test_the_tab_is_appended_last_and_survives_a_ctx_with_no_spectra(_app):
     assert tabs.tabText(tabs.count() - 1) == "Shape Clusters"
     assert tabs.widget(tabs.count() - 1).objectName() == "shape", \
         "the shape tab must be REAL even without spectra, not the no-Raman placeholder"
+
+
+def test_recomputing_retires_the_previous_scatter_entry(_app):
+    """ctx.scatters is owned by ResultsWindow and iterated by its _refresh on EVERY selection change.
+    An entry left behind after a recompute points at a deleted C++ object, so each later refresh does
+    wasted work on a dead widget — silently, because _refresh wraps each call in try/except — and the
+    list grows by one per recompute for the life of the Results panel."""
+    ctx = _ctx()
+    p = _panel({"mosaic_cells": _cells()}, ctx=ctx)
+    p._apply_selection_to_scatter = lambda entry, c: None
+    p._on_compute()
+    assert len(ctx.scatters) == 1
+    first = ctx.scatters[0]
+    p._render()                              # re-render, as a recompute or a palette change does
+    assert len(ctx.scatters) == 1, f"stale entries accumulated: {len(ctx.scatters)}"
+    assert ctx.scatters[0] is not first, "the entry should have been replaced, not reused"
+
+
+def test_clear_result_cache_has_a_production_caller(_app):
+    """The docstring says it is called from the session-restore path. An earlier version claimed that
+    while having no caller outside these tests — the same class of false documentation claim this
+    feature has produced before, so it is now asserted rather than asserted-in-prose."""
+    import ast
+    import os
+    src = os.path.join(os.path.dirname(__file__), "..", "targeting", "targeting_session.py")
+    with open(src, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    names = [n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")
+             for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert any("clear_result_cache" in str(n) or n == "_csc" for n in names), \
+        "no production caller clears the shape-cluster cache on session load"
