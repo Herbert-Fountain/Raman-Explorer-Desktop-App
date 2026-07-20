@@ -630,3 +630,5 @@ def test_curvature_stencil_recovers_the_true_curvature_of_a_circle():
     e256 = abs(float(curvature(30.0, 256).mean()) - 1 / 30.0)
     e512 = abs(float(curvature(30.0, 512).mean()) - 1 / 30.0)
     assert e512 < e256 / 3.0, f"not second-order accurate: {e256:.2e} -> {e512:.2e}"
+
+

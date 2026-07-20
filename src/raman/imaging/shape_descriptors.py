@@ -914,11 +914,10 @@ def touches_border(cell, image_shape, margin=1.0):
     block's own core region and defeat the centroid-based dedup — turning one cell into two half-cells
     with wrong areas rather than one.
 
-    Not fixed here because the block grid is not recorded per cell, so this function cannot see the
-    seams; catching them needs either that geometry threaded through or a duplicate-detection pass
-    over near-coincident fragments. Filed separately. The practical mitigation today is that such
-    fragments must reach MIN_CLUSTER_N_TO_PROMOTE (20) before a class containing them can be promoted,
-    and the confound panel's area row is where a class of half-sized objects would show up."""
+    This function still cannot see the seams — the block grid is not recorded per cell. The gap is
+    closed from the other end instead: `segment_mosaic` detects cells cut by its own tiling and, when
+    no block saw one whole, REPORTS it rather than emitting a partial cell. So a seam-truncated cell
+    does not reach the descriptors at all, even though this check would not have caught it."""
     raw = cell.get("outline") if hasattr(cell, "get") else None
     if raw is None or len(raw) == 0 or image_shape is None:
         return False
