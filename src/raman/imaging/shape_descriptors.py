@@ -100,24 +100,45 @@ def _segments_properly_intersect(p1, p2, p3, p4):
 def is_simple_polygon(ring):
     """True when no two non-adjacent edges of the closed ring cross.
 
-    O(M^2) segment-pair scan. `shapely` is NOT a declared dependency of this project (and `cv2` is
-    importable only transitively via cellpose, so using it would silently violate the pinned
-    requirements), so this is deliberately hand-rolled rather than delegated. M is at most a few
-    hundred per cell, so the quadratic cost is irrelevant."""
+    `shapely` is NOT a declared dependency of this project (and `cv2` is importable only
+    transitively via cellpose, so using it would silently violate the pinned requirements), so this
+    is deliberately hand-rolled rather than delegated.
+
+    VECTORIZED over edge pairs. The scan is inherently O(M^2), and real outlines are small — the
+    upstream `approximate_polygon(tolerance=1.0)` leaves ~40 vertices on a typical cell — so a
+    Python double loop is fine in production. It is NOT fine in the tail: this runs per cell on the
+    compute path, and a pathological outline with several hundred vertices costs ~10^5 Python-level
+    segment tests, enough to be felt. numpy keeps the same complexity with a ~100x constant."""
     p = np.asarray(ring, dtype=float)
     if len(p) > 1 and np.allclose(p[0], p[-1]):
         p = p[:-1]
     m = len(p)
     if m < 4:
         return True
+    a = p
+    b = np.roll(p, -1, axis=0)
+
+    def _orient(p0, p1, p2):
+        v = ((p1[:, 0] - p0[:, 0]) * (p2[:, 1] - p0[:, 1])
+             - (p1[:, 1] - p0[:, 1]) * (p2[:, 0] - p0[:, 0]))
+        return np.sign(np.where(np.abs(v) < 1e-12, 0.0, v))
+
     for i in range(m):
-        a, b = p[i], p[(i + 1) % m]
-        # skip the two edges adjacent to edge i (they legitimately share an endpoint)
-        for j in range(i + 2, m):
-            if i == 0 and j == m - 1:
-                continue
-            if _segments_properly_intersect(a, b, p[j], p[(j + 1) % m]):
-                return False
+        # edges i+2 .. m-1, minus the wrap-around neighbour of edge 0
+        js = np.arange(i + 2, m)
+        if i == 0 and js.size:
+            js = js[js != m - 1]
+        if js.size == 0:
+            continue
+        a_i = np.repeat(a[i][None, :], js.size, axis=0)
+        b_i = np.repeat(b[i][None, :], js.size, axis=0)
+        o1 = _orient(a_i, b_i, a[js])
+        o2 = _orient(a_i, b_i, b[js])
+        o3 = _orient(a[js], b[js], a_i)
+        o4 = _orient(a[js], b[js], b_i)
+        cross = (o1 != o2) & (o3 != o4) & (o1 != 0) & (o2 != 0) & (o3 != 0) & (o4 != 0)
+        if np.any(cross):
+            return False
     return True
 
 
