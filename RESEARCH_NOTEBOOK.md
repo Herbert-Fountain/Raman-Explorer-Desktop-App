@@ -66,7 +66,10 @@ numbering — at which point each new cell is given the area and centroid of an 
 with nothing unmatched to flag it.
 
 Anyone who re-segmented mid-session before this fix should treat per-cell **areas** in results
-snapshots exported from that session as suspect. Spectra themselves are fine.
+snapshots exported from that session as suspect — and should also re-check any *no-nucleus exclusions* made after such a
+re-segmentation, since the stale `nucleus_cell_status` map excluded cells by their old ids. The audit
+log records those as legitimate, so they are not distinguishable after the fact without re-deriving
+the nucleus status. Spectra themselves are fine in both cases.
 
 ### Bug 2 — blank reference pixels could be chosen on top of a real cell
 
@@ -113,7 +116,18 @@ the divisor where cells are dense and biasing the stored per-cell FL **low** exa
 that are persisted, joined onto the Raman art, drive the FL gating axis, and are the continuous ML
 target. Clearing the mask made that path reachable in the one case where a real mask had been
 present, and the fix's own closing call tells the operator the readouts are stale — prompting exactly
-the recompute that was degraded. That call site now uses the rebuild, matching its three siblings. Clearing rather than eagerly rebuilding keeps it
+the recompute that was degraded. That call site now uses the rebuild, matching its three siblings.
+
+A second self-inflicted problem, found by the same re-review: clearing `nucleus_cell_status` made
+the next nucleus edit **forge provenance**. `status_from_mask` defaults an overlapping cell with no
+prior entry to `"manual"`, which is right when the map exists and one cell has just gained a nucleus
+by editing — but after an invalidation *every* cell has no prior entry, so the first hand-edit
+rewrote the whole map to `"manual"`, recording an aiSEGcell segmentation as operator-drawn in the
+very field that is the provenance, and persisting it. Nothing surfaced it, because gating only tests
+`!= "none"`. An absent map and a missing cell are now distinguished: absent means the overlaps came
+from the retained segmenter mask (`"auto"`), missing means this one cell was edited (`"manual"`).
+
+Clearing rather than eagerly rebuilding keeps it
 cheap: rasterizing every outline over a gigapixel mosaic is not free, and the repair path already
 exists — it just could never fire while a stale array occupied the key. The Explore reconstruction
 now rasterizes the full cell list. Both are documented at `_ensure_blank_labels`, whose `labels is
