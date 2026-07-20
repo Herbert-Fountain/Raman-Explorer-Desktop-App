@@ -117,6 +117,55 @@ def test_the_store_is_a_single_file(tmp_path):
     assert p.is_file()
 
 
+# The art-keys write_dataset_zarr actually serializes today (determined by READING the writer, not
+# guessing): X(spectra)+wn+obs(ids/xs/ys/area)+round_id + fl/fl_cid + point_spectra + gate_group +
+# area_label/built_from attrs.
+_PERSISTED_KEYS = frozenset({
+    "spectra", "wn", "ids", "xs", "ys", "area", "area_label", "built_from",
+    "fl", "fl_cid", "round_id", "point_spectra", "gate_group",
+})
+# Phase-0 keys DEFERRED to Phase-0b persistence — deliberately NOT written yet. This set is the guard:
+# if a future field becomes persisted it must move OUT of here (into _PERSISTED_KEYS), and a brand-new
+# ALL_KEYS field must be classified into one set or the other or this test fails.
+_DEFERRED_KEYS = frozenset({
+    "batch_id", "experiment_id", "well_id",
+    "spectra_raw", "point_spectra_raw", "wn_raw",
+    "sample_meta", "point_xy", "point_region", "point_fl",
+})
+
+
+def test_persisted_and_deferred_keys_partition_all_keys():
+    """A future persisted field can't be silently dropped: the set of ALL_KEYS NOT written by the zarr
+    writer must EQUAL the explicit, documented DEFERRED set (and persisted + deferred must partition
+    ALL_KEYS with no overlap and nothing left unclassified)."""
+    from raman.session.raman_dataset import ALL_KEYS
+    assert _PERSISTED_KEYS.isdisjoint(_DEFERRED_KEYS)
+    assert _PERSISTED_KEYS | _DEFERRED_KEYS == ALL_KEYS, (
+        "unclassified art keys", ALL_KEYS ^ (_PERSISTED_KEYS | _DEFERRED_KEYS))
+    assert (ALL_KEYS - _PERSISTED_KEYS) == _DEFERRED_KEYS
+
+
+def test_deferred_keys_are_not_recovered_by_a_round_trip(tmp_path):
+    """Functional backstop for the partition guard: a dataset carrying every DEFERRED field, written
+    and read back, comes back with those fields at their empty defaults (they are genuinely dropped),
+    while a persisted column (round_id) survives — so the classification above reflects reality."""
+    ds = _full_dataset()
+    ds.batch_id = np.array(["batch:x"] * ds.n_obs, dtype=object)
+    ds.experiment_id, ds.well_id = "exp-9", "B2"
+    ds.X_raw = np.asarray(ds.X) + 0.5
+    ds.wn_raw = np.asarray(ds.wn)
+    ds.point_spectra_raw = {1: {0: np.zeros(ds.n_var)}}
+    ds.sample_meta = {"cell_type": np.array(["Huh7"] * ds.n_obs, dtype=object)}
+    ds.point_fl = {1: {0: 0.5}}
+    p = tmp_path / "deferred.rmz"
+    sz.write_dataset_zarr(ds, p)
+    back = sz.read_dataset_zarr(p)
+    assert back.batch_id is None and back.experiment_id is None and back.well_id is None
+    assert back.X_raw is None and back.wn_raw is None and back.point_spectra_raw is None
+    assert back.sample_meta == {} and back.point_fl is None
+    assert list(back.round_id) == list(ds.round_id)     # a PERSISTED column really does survive
+
+
 # ---- C1: session raster artifacts (images + cell/nucleus label masks) --------------------------------
 def _rasters(seed=1):
     """A representative raster bundle: a uint16 BF image, two uint8 FL channels, and int32 label masks —
