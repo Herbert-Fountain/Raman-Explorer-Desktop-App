@@ -35,3 +35,40 @@ def well_status(handle: "WellHandle") -> str:
     if handle.metadata:
         return "configured"
     return "empty"
+
+
+@dataclass
+class Experiment:
+    """A 24-well plate = one experiment. Holds lightweight WellHandles; only the active well is
+    materialized into the shared AppState (M2). Persistence (the on-disk index) is M3 — this is in-memory."""
+    experiment_id: str
+    name: str = ""
+    wells: dict = field(default_factory=dict)         # well_id -> WellHandle, insertion-ordered
+    active_well_id: str | None = None
+    plate_meta: dict = field(default_factory=dict)    # plate-default metadata / timeline / groups (later)
+
+    def add_well(self, handle: "WellHandle") -> "WellHandle":
+        if handle.well_id not in set(plate_well_ids()):
+            raise ValueError(f"{handle.well_id!r} is not a 24-well plate id (A1..D6)")
+        if handle.well_id in self.wells:
+            raise ValueError(f"well {handle.well_id!r} already present")
+        self.wells[handle.well_id] = handle
+        return handle
+
+    def well(self, well_id: str) -> "WellHandle":
+        return self.wells[well_id]
+
+    def set_active(self, well_id: str) -> None:
+        if well_id not in self.wells:
+            raise ValueError(f"cannot activate unknown well {well_id!r}")
+        self.active_well_id = well_id
+
+    @property
+    def active(self) -> "WellHandle | None":
+        return self.wells.get(self.active_well_id) if self.active_well_id else None
+
+
+def new_experiment(name: str = "", experiment_id: str | None = None) -> "Experiment":
+    """Create an empty experiment with a stable ``experiment_id`` (minted if not supplied — inject it in
+    tests for determinism)."""
+    return Experiment(experiment_id=experiment_id or _uuid.uuid4().hex, name=name)
