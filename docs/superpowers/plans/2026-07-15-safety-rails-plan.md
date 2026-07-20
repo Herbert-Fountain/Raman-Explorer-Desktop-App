@@ -1,8 +1,9 @@
 # Safety-Rails Implementation Plan (H1–H15) — enforcement for autonomous Ralph execution
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development /
-> executing-plans. TDD, checkbox tasks. **Execute on `docs/planning-consolidated` (rebased onto
-> current `main`).** This plan **builds the enforcement layer** the autonomous loop needs; the loop
+> executing-plans. TDD, checkbox tasks. **Execute on a fresh branch off current `main`** (the old
+> `docs/planning-consolidated` branch this used to name no longer exists; its content is on `main`).
+> This plan **builds the enforcement layer** the autonomous loop needs; the loop
 > stays **supervised-only** until Phase S1–S4 pass their own guard tests and a *seeded-violation
 > abort* is demonstrated. Companion: `ralph-execution-protocol.md` §9 (H1–H15); zarr plan Phase Z0
 > summarizes the P0 subset (H1–H6).

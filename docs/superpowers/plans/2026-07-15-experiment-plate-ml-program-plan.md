@@ -9,8 +9,9 @@
 > **For agentic workers:** This is a **program plan** — a prioritized pre-development
 > challenge list plus a phased decomposition into subsystem sub-plans. Each phase becomes its
 > own detailed, bite-sized plan (via superpowers:writing-plans) when next to be built. Phase 0
-> is detailed here because it gates everything. **Read on the `docs/planning-consolidated` branch**,
-> where the companion specs live (see Task 0.0). Steps use checkbox (`- [ ]`) syntax.
+> is detailed here because it gates everything. The companion specs and this plan all live on
+> **`main`** now (the old `docs/planning-consolidated` consolidation branch no longer exists);
+> execute the work on a fresh branch off current `main`. Steps use checkbox (`- [ ]`) syntax.
 >
 > **Revised 2026-07-15 after a dual-perspective adversarial review** (developer + data-scientist
 > lenses); see §D. The review found one missed P0 (memory model) and one P0 methodology gap
@@ -31,8 +32,9 @@ keys on `(experiment, well, cell)` and carries an explicit **`batch_id`**.
 mandatory in-fold), **torch 2.11 + CUDA already installed** (cellpose backend), MLflow local
 file-store for run tracking, new opt-in `ml`/`ml-export` extras.
 
-**Companion specs** (all on branch `docs/planning-consolidated`; see `planning-gaps-and-decisions.md`
-gap #1 — this branch must be rebased onto current `main` before execution so cited line numbers agree):
+**Companion specs** (all on `main` now; the old `docs/planning-consolidated` branch is gone — see
+`planning-gaps-and-decisions.md` gap #1. Cited line numbers may have drifted as `main` advanced;
+re-derive them against the current files before relying on them):
 `specs/2026-07-14-experiment-plate-architecture-design.md`,
 `specs/2026-07-15-ml-tab-design.md`, `specs/2026-07-09-per-cell-data-model-design.md`,
 `research/2026-07-15-percell-image-token-lit-review.md`.
@@ -194,10 +196,11 @@ The **data-sufficiency engine moves into Phase 4** (it's useful on one batch) bu
 **Goal:** remove every structural blocker (A0–A13) so plate/ML work is safe. TDD, commit per task,
 headless tests only.
 
-### Task 0.0 — Land specs + plan on the working branch
-- [ ] Ensure `docs/planning-consolidated` holds the three specs + lit review (done: commit 83d5183) and
-  **commit this plan** there; all worker sessions execute on this branch so every cited artifact
-  resolves. Fix any dangling section references. Commit: `docs(plan): program plan on spec branch`.
+### Task 0.0 — Land specs + plan on the working branch — ✅ effectively DONE
+- [x] The three specs + lit review and this plan all live on **`main`** now (the consolidation onto a
+  single branch happened, and that branch was later folded into `main` — `docs/planning-consolidated`
+  no longer exists). Every cited artifact resolves from `main`. A worker starts from a fresh branch
+  off current `main`; only re-derive any drifted section/line references before relying on them.
 
 ### Task 0.1 — Extract `main()` mode-wiring for headroom (A2)
 **Files:** Create `src/raman/app/mode_wiring.py`; Modify `napari_explorer.py:392-1218`; Test `test_mode_wiring.py`.
@@ -259,8 +262,8 @@ the source and confirmed them. Findings below with disposition; ✅ = folded int
    materialize active only, RSS benchmark; Task 0.4).
 2. **[DS] Batch identity / honest LOBO undefined & unachievable; cell-group ≠ batch-group.** ✅ →
    **A1** (`batch_id`; split choke-point refuses generalization at `n_batches==1`; Task 0.9).
-3. **[BOTH] Specs/plan not reliably on the execution branch.** ✅ → **Task 0.0** (execute on
-   `docs/planning-consolidated`; commit the plan there).
+3. **[BOTH] Specs/plan not reliably on the execution branch.** ✅ → **Task 0.0** (now resolved: all
+   specs + this plan live on `main`; execute on a fresh branch off `main`).
 
 ### P1
 4. **[DEV] Swap latency rebuilds the startup bottleneck.** ✅ → **A6** (view-state cache, qt_worker,

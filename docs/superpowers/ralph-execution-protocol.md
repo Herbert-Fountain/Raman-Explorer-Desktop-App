@@ -145,8 +145,9 @@ machine-checkable, not a human stop:
 
 ## 6. Environment & scope
 
-- **Execution branch:** `docs/planning-consolidated`, **rebased onto current `main`** first (so
-  cited line numbers agree — see `planning-gaps-and-decisions.md` gap #1).
+- **Execution branch:** a fresh branch off current `main` (the old `docs/planning-consolidated`
+  branch this used to name no longer exists; all the plans + specs are on `main`). Re-derive any
+  cited line numbers against the current files first — see `planning-gaps-and-decisions.md` gap #1.
 - **Active plan order:** the zarr transition plan first (it's the foundation), then the plate/ML
   program plan's Phase 0, then later phases (each gets its own detailed plan when reached).
 - **Retire the overlapping `ARCH_BACKLOG` Ralph tracks** (`C2` zarr wiring, `A6` persistence

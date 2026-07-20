@@ -2,8 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development
 > (recommended) or superpowers:executing-plans to implement this task-by-task. Steps use
-> checkbox (`- [ ]`) syntax. **Read/execute on branch `docs/planning-consolidated`** (worktree
-> `C:/Code/raman-planning-docs`).
+> checkbox (`- [ ]`) syntax. **Execute on a fresh branch off current `main`** (the old
+> `docs/planning-consolidated` branch and its `C:/Code/raman-planning-docs` worktree no longer
+> exist; the plan and its companion specs are on `main`).
 >
 > **Revised 2026-07-15 after a dual-perspective adversarial review** (migration-engineer +
 > scientific-data-integrity lenses). The review found **three P0s** and several P1s, all folded
