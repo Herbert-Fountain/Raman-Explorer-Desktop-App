@@ -13,6 +13,91 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Two shared-state bugs around the cell label mask: a stale mask after re-segmentation, and blanks that could land on cells
+
+**Motivation.** Both were found during the prerequisite verification pass for the shape-clustering
+feature, by an agent tasked with *refuting* an earlier claim about how `state["labels"]` is
+populated. Neither is in that feature's scope, and neither produces an error message — which is
+precisely why they are worth a notebook entry: both fail silently, and one of them can quietly
+contaminate a background reference spectrum.
+
+### Bug 1 — a stale label mask survives re-segmentation
+
+Nothing in `src/` ever cleared `state["labels"]`. The only assignment of `None` anywhere was
+`session_io` initializing the load *bundle*, not the state.
+
+The mask is only ever a **reconstruction**: `segment_mosaic` is block-streaming and never builds a
+full label array, so the array is rasterized on demand from the stored cell outlines by one of three
+lazy sites and cached back into the state key. If the key was already populated — restored from a
+session zip, or filled by one of those sites — and the operator then re-segmented,
+`_finish_ok` replaced `mosaic_cells` while `segment_mosaic_iter` renumbered every cell `i + 1`. The
+mask left behind was keyed to the **old** numbering.
+
+This does not fail loudly. Consumers resolve a cell *by indexing the mask* — `labels[y, x] -> cid` in
+the Results brightfield click handler, `labels == cid` in the overlays — so a leftover mask returns
+the **wrong cell** rather than nothing. Nor could it heal itself: the lazy reconstruction rebuilds
+only when the key is `None`, so a stale array is indistinguishable from a correctly-cached one, and
+would survive the rest of the session and be written into the next saved session zip.
+
+The **same-count** re-segmentation is the worst case rather than a safe one: the id range still
+matches, so nothing downstream can detect a mismatch, while the cells behind those ids have moved.
+
+A telling detail: `_finish_ok` already invalidated the sample-point cache, with the comment *"ids
+re-numbered → old points stale"*. The reasoning was sitting right there; it simply had not been
+applied to the mask.
+
+**What this could have affected.** Selection and display, not stored measurements. A click on the
+brightfield could have selected and shown the spectrum of a different cell than the one under the
+cursor, and the coloured cell footprints could have been drawn on the wrong cells. Acquired spectra
+and their per-point coordinates are stored independently of the mask and are unaffected. Exposure was
+narrowed — though not removed — by the existing confirm dialog on re-segmenting after acquisition;
+the pre-acquisition path was unguarded.
+
+### Bug 2 — blank reference pixels could be chosen on top of a real cell
+
+Checking whether the three reconstruction sites agree on what belongs in the shared key turned up a
+second, more consequential inconsistency. The Explore path rasterized only **non-excluded** cells;
+targeting's `_ensure_blank_labels` rasterized **all** of them. Same state key, two different notions
+of cell membership, and whichever path ran first won.
+
+That key feeds `_auto_pick_blanks`, which chooses pixels for **blank reference spectra** by looking
+for label 0, i.e. background. If Explore populated the key first, an excluded cell's pixels read as
+background, and a blank could be placed **on top of a real cell** — so the "background" reference
+would actually contain cell signal.
+
+The methodological point is that **excluding a cell is a gating decision about analysis; it does not
+stop the cell physically being there.** A mask that records where cells are must include every cell.
+Exclusion belongs at draw and analysis time, and already is applied there: the Explore fill renderer
+builds a zero-initialized lookup table and fills only measured ids, so cells outside the analysis set
+render transparent whether or not they appear in the mask — which is why making the reconstruction
+complete changes no display.
+
+### What was changed
+
+`state["labels"]` is cleared where `mosaic_cells` is replaced, letting the existing lazy
+reconstruction rebuild against the new outlines. Clearing rather than eagerly rebuilding keeps it
+cheap: rasterizing every outline over a gigapixel mosaic is not free, and the repair path already
+exists — it just could never fire while a stale array occupied the key. The Explore reconstruction
+now rasterizes the full cell list. Both are documented at `_ensure_blank_labels`, whose `labels is
+None` guard makes it a *fill-an-empty-key* path and **not** a repair path — so every writer that
+renumbers cells must clear the key itself.
+
+To make the invalidation set testable at all, the state-mutation half of the `_finish_ok` closure was
+extracted to `SegmentationMixin._apply_segmentation_result`; as a nested closure inside the
+segmentation handler it could not be exercised without standing up the whole Qt window and running
+Cellpose.
+
+### Verification
+
+10 tests, with both guards mutation-proved: removing the clear turns four of them RED, and reverting
+Explore to the filtered list turns the static guard RED. The blank-placement test asserts the hazard
+is **real before** asserting it is fixed — blanks *do* land on the excluded cell under the filtered
+mask, and none land on any cell under the full one — so it cannot pass vacuously. Distinct cell ids
+(7 kept, 9 excluded) are used so a wrong binding cannot pass by coincidence. Plus the full fast suite
+and `gui_capture --scenario coverage` on a real session.
+
+---
+
 ## 2026-07-19 — Band-score axes SHELVED, and two findings that outlive them
 
 **Decision.** Herb's call: the band-score axes are not useful enough to pursue. The work was fully
