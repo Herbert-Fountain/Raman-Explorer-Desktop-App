@@ -72,3 +72,16 @@ def new_experiment(name: str = "", experiment_id: str | None = None) -> "Experim
     """Create an empty experiment with a stable ``experiment_id`` (minted if not supplied — inject it in
     tests for determinism)."""
     return Experiment(experiment_id=experiment_id or _uuid.uuid4().hex, name=name)
+
+
+def import_legacy_session(bundle_path: str, well_id: str = "A1",
+                          experiment_id: str | None = None, name: str = "") -> "Experiment":
+    """Wrap an existing single-session bundle (.zip) as a 1-well experiment. M1 records the bundle
+    reference + identity ONLY — it does not open the bundle (materialization is M2, via the existing
+    load path). A legacy session already IS a complete well, so status is 'acquired'."""
+    e = new_experiment(name=name or "Imported experiment", experiment_id=experiment_id)
+    handle = WellHandle(well_id=well_id, bundle_path=bundle_path)
+    handle.status = well_status(handle)               # 'acquired' — a bundle is present
+    e.add_well(handle)
+    e.set_active(well_id)
+    return e

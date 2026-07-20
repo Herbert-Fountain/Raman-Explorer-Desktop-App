@@ -1,6 +1,7 @@
 from raman.session.experiment import (
     Experiment,
     WellHandle,
+    import_legacy_session,
     new_experiment,
     plate_well_ids,
     well_status,
@@ -49,3 +50,21 @@ def test_set_active_rejects_an_unknown_well():
     e = new_experiment("x", experiment_id="exp-1")
     with pytest.raises(ValueError):
         e.set_active("A1")                              # not added
+
+
+def test_import_legacy_session_wraps_a_bundle_as_a_1_well_experiment(tmp_path):
+    bundle = tmp_path / "Save_Session_legacy.zip"
+    bundle.write_bytes(b"PK\x03\x04")                 # a stand-in .zip (M1 does not open it)
+    e = import_legacy_session(str(bundle), well_id="A1", experiment_id="exp-legacy", name="legacy")
+    assert e.experiment_id == "exp-legacy"
+    assert list(e.wells) == ["A1"]
+    w = e.well("A1")
+    assert w.bundle_path == str(bundle)
+    assert w.status == "acquired"                     # a real bundle -> acquired
+    assert e.active_well_id == "A1"                   # the sole well is active
+
+
+def test_import_legacy_session_defaults_well_A1_and_mints_an_id(tmp_path):
+    bundle = tmp_path / "s.zip"; bundle.write_bytes(b"PK\x03\x04")
+    e = import_legacy_session(str(bundle))
+    assert list(e.wells) == ["A1"] and len(e.experiment_id) >= 32
