@@ -24,56 +24,75 @@ Existing correct-hash templates to reuse: the `band_results.npz` content hash (`
 spectra+wn+ids+groups+point_spectra+provenance) and `embedding_cache.data_fingerprint` (full-matrix hash,
 already invalidates on exclude/preprocess).
 
-## Decision
+## Decision (REVISED after design-review 2026-07-20 — both reviewers `ready_with_changes`)
 
-**Introduce ONE canonical staleness signature** — a pure helper (Qt-free, beside `analysis_ingest`), computed
-**once at the ingest event**, that hashes the *complete* set of inputs `_compute`/`build_art_from_merged`
-actually consume:
+The review VERIFIED the incompleteness claim **and found my first-draft input set was itself incomplete** —
+it missed inputs that change the built art, each of which would make a cache reload show a **stale scientific
+figure**. The complete, correct signature:
+
+**ONE canonical signature helper** (pure, Qt-free, beside `analysis_ingest`), computed **once at the ingest
+event**, over a **structured (not `|`-joined) record** with an explicit **mode tag**, composed from
+**pre-stored cheap tokens** (hash the expensive content/labels ONCE at ingest; the comparer recombines cheap
+terms — never re-hashes the spectra matrix per compare):
 
 ```
-signature = sha256(
-    band_results_content_hash        # reuse the session_io:552-577 recipe (spectra+wn+ids+point_spectra+provenance)
-  ⊕ sorted(excluded_ids)             # the exclusion set — the missing input (crit)
-  ⊕ preprocess_config_hash           # arPLS/L2/despike params from self._cfg — the other missing input (crit)
-  ⊕ background_on flag               # bg subtraction on/off
-  ⊕ round_view / fl_scope tokens     # which rounds/FL are in scope
-)
+signature = sha256(canonical_struct(
+    mode                      = "band" | "cells"          # explicit domain separator (avoid cross-scheme collision)
+    band_content_hash         = session_io:552-577 recipe  # CONTENT hash (NOT the live generation counter — the
+                                                           #   counter isn't stable across reload → unusable as a
+                                                           #   persistent cache key). "cells" mode: absent.
+    excluded_ids              = sorted(tuple)               # applied on BOTH paths, consistently
+    preprocess_config_hash    = arPLS + L2 + despike + **crop_enabled/crop_range** + denoise/normalize
+                                                           #   (crop changes BOTH wn and the matrix). "cells": absent.
+    background_on             = bool
+    round_view / fl_in_scope  = which rounds / FL channels are present
+    per_cell_FL_digest        = id → FL VALUES  (the cells_content_token digest) — on BOTH paths (see F3)
+    per_cell_geometry_digest  = id → (area_px, xs, ys)     # covers outline/mask edits that reshape a cell
+    labels_fingerprint        = hash of the segmentation mask (once at ingest) — drives kept-set/centroids/area
+    um_per_px                 = round(scale, 6)             # scales area + flips area_label; mutable via re-calibration
+    # forward: sessions / fl_round / experiment_id / well_id  — None today, but the C1 spine will pass them;
+    #   extend the signature IN LOCKSTEP when it does, or batch_id/fl-scope changes go uncached-stale.
+))
 ```
 
-This value becomes the **single `built_from`** written onto the art at ingest and compared by
-`explore_window._maybe_autobuild`. The cells-only path degrades gracefully: its inputs are (ids + FL),
-preprocess/bg absent → those terms are empty, so the same helper produces a valid signature for both.
+**Why each was added (review findings, all verified against code):**
+- **`um_per_px` (BLOCKER)** — `area = area_px·um_per_px²` + sets `area_label` (`analysis_ingest.py:173-178`);
+  mutated by landmark re-fit / recalibration (`targeting_registration.py:211`, `targeting_acquisition.py:1506`)
+  with no token move.
+- **`labels_fingerprint` + `per_cell_geometry` (BLOCKER)** — centroids/area_px/kept-set come from the mask
+  (`analysis_ingest.py:102-106,164-172`); an outline edit that RESHAPES a still-present cell is silent (the
+  committed-well guard only catches DROPPED cells).
+- **`per_cell_FL_digest` on the BAND path (BLOCKER/MAJOR)** — `art["fl"]` is joined from `mosaic_cells`
+  readouts (`explore_window.py:1706-1713`), NOT from `band_results`; "Compute Per-Cell Readouts"
+  (`targeting_segmentation.py:515`) changes FL values with no token move. The cells-only token already hashes
+  FL values, so the band signature must too (my "identical for shared inputs" claim was false).
+- **mode tag + structured serialization (MAJOR)** — avoid cross-scheme hash collision and `|`-delimiter
+  ambiguity; do NOT "degrade to empty `|`-joined terms."
+- **content-hash not generation counter (MAJOR)** — the live `band_results_token` is a per-session counter
+  (`targeting_acquisition.py:1982`); a persistent cache key must be content-derived.
+- **FL keyed by stable `cid`, not display name (MINOR)** — `_fl_cid_to_name_expl` reads live widget text; a
+  rename must be a cheap re-key, not a full spectra rebuild.
 
-**It is used two ways:** (a) the existing rebuild trigger (`built_from != expected` → rebuild) — now *more*
-correct, since it will also move on exclude/preprocess-change; (b) as the **cache key** for the persisted art
-+ the per-well embedding cache — safe by construction.
-
-## The one hazard to verify (why this is design-reviewed)
-
-Making `built_from` **move on more events** (exclude, preprocess-change) than it does today could change
-**rebuild behavior**. Two failure modes to check against the code before implementing:
-1. **Does any path rely on `built_from` staying CONSTANT across an exclusion / preprocess change** (e.g. a
-   "skip rebuild because built_from matches" that today intentionally avoids a rebuild)? If so, making the
-   signature complete would newly trigger a rebuild there — usually *correct* (the data changed) but must be
-   confirmed not to cause a loop or a redundant rebuild storm.
-2. **Is the signature computed cheaply enough** to run at every autobuild compare without adding latency
-   (it must hash band_results content — is that already available cheaply, e.g. the entry_hash, rather than
-   re-hashing the full matrix each compare)? Prefer composing existing cheap hashes over re-hashing arrays.
+## Symmetry + cost (the two implementation invariants)
+- **Setter and comparer MUST read the same source.** Today the setter reads `excluded_ids` from a worker
+  snapshot (`_mcells` @ `explore_window.py:1521,1673`) while a live comparer would read `st['mosaic_cells']` —
+  an asymmetry that would loop/storm. The ONE helper must be called with the SAME inputs on both sides
+  (mirror `cells_content_token`'s "setter and comparer both call this" contract).
+- **Compose from pre-stored cheap tokens.** Hash `band_content` + `labels` ONCE at the ingest event and store
+  them on the art/state; the per-compare signature recombines those + the cheap scalars (excluded tuple,
+  config hash, um_per_px, FL/geometry digests) — never re-hash the spectra/point matrix on each Explore entry.
 
 ## Scope
+- **In:** the pure signature helper (structured, mode-tagged, pre-stored-token composition) + routing both
+  `built_from` schemes through it symmetrically + tests: signature MOVES on each of {band-content, exclude,
+  preprocess incl. crop, bg, round-view, FL-values, geometry, labels, um_per_px} change; STABLE across
+  irrelevant changes (e.g. a pure FL rename); no cross-scheme collision; setter==comparer. No caching yet.
+- **Out (next steps, gated on this):** persist the built art keyed by this signature (`session_zarr`); the
+  reload hook in `well_swap._materialize_destination`; the per-`well_id` embedding-cache key.
 
-- **In:** the pure signature helper + routing both `built_from` schemes through it + tests (signature MOVES on
-  exclude/preprocess/bg/round-view/band-content change; STABLE across irrelevant changes; identical for the
-  two paths' shared inputs). No caching yet — this is the key it will use.
-- **Out (next steps):** persisting the built art keyed by this signature (via `session_zarr.write_dataset_zarr`);
-  the reload hook in `well_swap._materialize_destination`; the per-well embedding-cache file key. Those come
-  after the signature lands + is reviewed.
-
-## Open questions for the design review
-1. Is the input set complete (anything `_compute` consumes that's not listed — e.g. `um_per_px`/area scale,
-   the FL channel id mapping)?
-2. Unifying the two schemes: is degrade-gracefully (empty preprocess/bg terms for cells-only) sound, or should
-   they stay separate signatures with a shared helper?
-3. Cost: can the signature be composed from existing cheap tokens (entry_hash + a small config hash + the
-   sorted excluded tuple) without re-hashing the spectra matrix on every autobuild compare?
-4. Does completing `built_from` risk a rebuild loop or a behavior regression anywhere it's compared?
+## Verified-sound (don't re-litigate)
+Reusing the existing hash templates (`session_io:552-577`, `embedding_cache.data_fingerprint`) is right;
+`built_from` already round-trips through `RamanDataset` + `session_zarr` (persistence plumbing exists);
+gating the build/cache on an INPUT hash (not the output) is the correct posture; computing once at ingest is
+the right performance choice; and completing `built_from` does not by itself create a rebuild loop **provided
+the setter/comparer symmetry invariant above holds**.
