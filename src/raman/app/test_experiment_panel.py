@@ -128,3 +128,59 @@ def test_build_experiment_widget_returns_a_root_qwidget(_app):
         cluster_palette=PALETTE,
     )
     assert isinstance(w, QWidget)
+
+
+def test_wells_are_coloured_by_status(_app):
+    # Wells are painted by STATUS (from the purpose-built status palette), not the injected cluster
+    # palette: an acquired, a configured, and an empty well must all differ.
+    panel = _panel()
+    acquired_c = panel._plate.color_for("A1")   # A1 has a bundle -> acquired
+    configured_c = panel._plate.color_for("B2")  # B2 has metadata only -> configured
+    empty_c = panel._plate.color_for("C3")       # C3 present but bare -> empty
+    assert acquired_c != empty_c
+    assert configured_c != empty_c
+    assert acquired_c != configured_c
+    # A plate cell never added to the container reads as empty, matching C3's empty colour.
+    assert panel._plate.color_for("D6") == empty_c
+
+
+def test_status_legend_is_present(_app):
+    panel = _panel()
+    assert panel._legend is not None
+    entries = panel.legend_entries()
+    labels = [text for text, _rgba in entries]
+    assert labels == ["Empty", "Configured", "Acquired"]
+    # Each legend swatch colour matches the plate's status colour for that status.
+    by_label = {text: rgba for text, rgba in entries}
+    assert by_label["Acquired"] == tuple(panel._plate.color_for("A1"))
+    assert by_label["Configured"] == tuple(panel._plate.color_for("B2"))
+    assert by_label["Empty"] == tuple(panel._plate.color_for("C3"))
+
+
+def test_plate_background_is_transparent(_app):
+    # setBackground(None) leaves the GraphicsView background transparent so the plate blends into the tab.
+    panel = _panel()
+    assert panel._plate._background is None
+
+
+def test_open_button_is_primary_when_enabled_and_helper_text_when_not(_app):
+    panel = _panel()
+    panel._plate.select("A1")            # acquired -> enabled + primary accent styling
+    assert panel._open_btn.isEnabled() is True
+    assert panel._open_btn.styleSheet() != ""
+    panel._plate.select("C3")            # empty -> disabled + a "why" helper label
+    assert panel._open_btn.isEnabled() is False
+    assert "acquired" in panel._open_btn.text().lower()
+    assert panel._open_btn.styleSheet() == ""
+
+
+def test_bundle_row_shows_filename_not_full_path(_app):
+    exp = new_experiment(name="F", experiment_id="e")
+    exp.add_well(WellHandle("A1", bundle_path="/some/long/abs/path/session_A1.zip"))
+    exp.set_active("A1")
+    panel = _panel(exp=exp)
+    panel._plate.select("A1")
+    snap = panel.inspector_snapshot()
+    # The Bundle row shows just the filename; the full path lives in the tooltip, not the visible text.
+    assert snap.get("Bundle:") == "session_A1.zip"
+    assert "/some/long/abs/path" not in " ".join(snap.values())
