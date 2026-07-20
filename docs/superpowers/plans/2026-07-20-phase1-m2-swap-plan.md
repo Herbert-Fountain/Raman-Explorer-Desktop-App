@@ -20,6 +20,64 @@ inline compute). No new deps.
 
 ---
 
+## REVISED after design-review (2026-07-20) — READ THIS FIRST
+
+A 2-persona design-review (architect + correctness) verdict **reconsider**: the architecture is sound but the
+plan as written would ship **two production-only contamination bugs invisible to the sync tests**. Both are
+fixed below; the tasks are amended accordingly. **Herb's 3 decisions** are folded in.
+
+**BLOCKER-FIX A — the swap's load MUST produce a fully-built art BEFORE restore.** In production
+`_load_session_path` kicks an **async** `autobuild()` (`targeting_session.py:666`, not `sync=True`) that returns
+*before* the band-build completes; the band-build `_apply` later WIPES `_groups`/`_gated`/`_gate`
+(`explore_window.py:1616-1617`). So restoring right after `load()` returns → the trailing async build erases
+it. **Fix:** the driver adapter's `load` = `_load_session_path(path)` **then `autobuild(sync=True)`** — the
+sync build supersedes the pending async one (`explore_window.py:1487-1499`) and its inline `_apply` does the
+wipe *before* restore. **Post-condition of `driver.load`: "art for the destination well is fully built on
+return."** (This single fix also resolves BLOCKER-FIX B's stuck guard.)
+
+**BLOCKER-FIX B — quiesce must not bare-cancel the band-build.** `cancel_group("band-build")` suppresses the
+build's `_apply`, but `_apply` is the ONLY place `_build_busy['on']` is reset (`explore_window.py:1523`), so
+after a cancel it is stuck `True` → the destination `autobuild()` sees `on==True`+async, sets `pending` and
+**returns without building** (`:1481-1486`) → Explore keeps showing the OLD well. **Fix:** add
+`ExploreWindow.cancel_build()` that cancels the in-flight build task AND `self._build_busy['on']=False` +
+`self._ex_hide_busy()`; `quiesce_workers` calls THAT for the band-build (not a bare `cancel_group`).
+
+**TEST-STRATEGY FIX — do not rely on `RAMAN_SYNC_COMPUTE=1` alone.** Both blockers pass green under sync
+compute. Add async-simulating tests: (a) cancel an in-flight band-build via `cancel_build()`, trigger
+`autobuild()`, assert it ACTUALLY rebuilt (`built_from` changed); (b) drive a load whose band-build `_apply`
+fires AFTER restore and assert `_groups` survives. **Test the real adapter** (forced-sync rebuild, pumped save-
+wait, `cancel_build`), not only the pure orchestration against a stub.
+
+**Herb's decisions (2026-07-20):**
+- **Q1 = group + cancel** (with BLOCKER-FIX B's `cancel_build`, not a bare `cancel_group`, for the band-build).
+- **Q2 = restore exactly as left.** The review confirms restoring the `_gated` **membership set** (already
+  captured) is what re-gates cells — every downstream consumer reads `_gated`, not the polygon. So restore =
+  repopulate `_gated`/`_groups`/`_axis_state`/`_view_mode`/`_heat` + force `_gate['mode']='idle'` + call the
+  redraws (`_redraw_bf_fills` + `_recompute_scatter` + `_highlight_gated`) + redraw the polygon OUTLINE from
+  `verts` via the existing rebuild-from-verts path (`explore_window.py:1204-1211`). Correctness-cheap.
+- **Q3 = FULL non-blocking progress UI for the mid-save wait.** The wait MUST pump the event loop
+  (`QApplication.processEvents` / a `QEventLoop`) — a plain blocking wait DEADLOCKS because `_saving` clears in
+  a main-thread queued callback (`targeting_session.py:390`). On top of that required foundation: a non-modal
+  "Finishing save…" progress indicator + a **timeout that ABORTS the swap** (leave the active well unchanged,
+  never swap into a half-written well).
+
+**WORKER-QUIESCE ROBUSTNESS (minor).** The forced-sync destination rebuild (Fix A) guarantees the destination
+art is freshly built (overwriting any stale worker apply), and `quiesce_workers` cancels the known groups
+(band-build via `cancel_build`, embed, ask, group-stats, field-recon, shape_clusters). To stop the denylist
+drifting as new workers are added, **add a guard test** that enumerates all `group=` keys + un-grouped
+`run_task` call-sites that write savable `_state`/`_art`, asserting each is either quiesced or documented safe.
+(A per-swap epoch stamp on every provenance-writing `on_done` — drop-on-mismatch — is the fully fail-safe
+design; recorded as future hardening, not required now given the forced-sync rebuild.)
+
+**TASK 2 (state-bleed) — VERIFIED SAFE, keep as characterization.** The review confirmed `_restore_*` is
+wipe-then-restore (`targeting_session.py:493-508,520-525`), so a load does NOT bleed A's `band_results`/
+`stitch`/`fl` into B. Task 2's test will PASS (document, no fix expected) — but WIDEN its probe to `stitch`+`fl`,
+not just `band_results`.
+
+**Verdict path:** apply BLOCKER-FIX A + B + the async tests + Herb's Q1-Q3 → the plan is executable.
+
+---
+
 ## Key seams (from recon — anchors to `main`+branch)
 
 - **Swap-in entry:** `targeting_session.py::_load_session_path(path)` (`:1250-1256`) — sync, composes
