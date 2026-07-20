@@ -144,3 +144,95 @@ def test_switch_handlers_apply_orientation_synchronously_not_deferred():
     assert src.count("_reveal_oriented(central, _show_central_override") >= 3
     assert "singleShot(0, _ro_ex)" not in src
     assert "singleShot(0, _ro)" not in src
+
+
+# ---- _make_experiment_controller: module-level Experiment-tab controller factory (Phase-2 Task 1) --
+# Lifted to module scope (like _make_analysis_panel_controller) so wiring the Experiment mode into main()
+# costs it only a compact construction + a ModeSpec/styler/register line, not a full closure body. These
+# exercise the factory's contract with FAKE deps — no napari, no real session, no window objects.
+
+
+def _experiment_controller_deps():
+    """Fake keyword-only deps for ``_make_experiment_controller`` + a call recorder."""
+    import types as _t
+    calls = {"shown": [], "styled": [], "opened_tw": 0, "opened_ew": 0, "routed": []}
+    deps = dict(
+        cluster_palette=[(1, 2, 3, 255)],
+        show_central_override=lambda w: calls["shown"].append(w),
+        set_active_mode_style=lambda name: calls["styled"].append(name),
+        open_targeting_setup_window=lambda: calls.__setitem__("opened_tw", calls["opened_tw"] + 1),
+        open_explore_window=lambda: calls.__setitem__("opened_ew", calls["opened_ew"] + 1),
+        router=_t.SimpleNamespace(switch=lambda m: calls["routed"].append(m)),
+        targeting_window=_t.SimpleNamespace(),
+        explore_window=_t.SimpleNamespace(),
+    )
+    return deps, calls
+
+
+def _qapp():
+    from qtpy.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
+
+
+def test_make_experiment_controller_is_keyword_only():
+    import inspect
+    sig = inspect.signature(ne._make_experiment_controller)
+    assert sig.parameters, "factory takes injected deps"
+    assert all(p.kind == inspect.Parameter.KEYWORD_ONLY for p in sig.parameters.values()), (
+        "every dep is keyword-only (mirrors _make_analysis_panel_controller)")
+
+
+def test_make_experiment_controller_build_widget_returns_qwidget():
+    _qapp()
+    from qtpy.QtWidgets import QWidget
+    deps, _ = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    assert isinstance(ctrl.build_widget(), QWidget)
+
+
+def test_make_experiment_controller_switch_enters_experiment_mode():
+    _qapp()
+    from qtpy.QtWidgets import QWidget
+    deps, calls = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    ctrl.switch()
+    # Switch shows the panel centrally and marks the Experiment mode active in the menubar.
+    assert len(calls["shown"]) == 1 and isinstance(calls["shown"][0], QWidget)
+    assert calls["styled"] == ["Experiment"]
+
+
+def test_make_experiment_controller_open_routes_to_targeting_on_success(monkeypatch):
+    _qapp()
+    from raman.session import experiment as _exp
+    deps, calls = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: {"well_id": wid})
+    ctrl.on_open_well("A1")
+    # Both windows are ensured built BEFORE the swap; a successful swap routes to Targeting Setup.
+    assert calls["opened_tw"] == 1 and calls["opened_ew"] == 1
+    assert calls["routed"] == ["Targeting Setup"]
+
+
+def test_make_experiment_controller_open_guarded_abort_does_not_route(monkeypatch):
+    _qapp()
+    from raman.session import experiment as _exp
+    deps, calls = _experiment_controller_deps()
+    ctrl = ne._make_experiment_controller(**deps)
+    monkeypatch.setattr(_exp, "swap_active", lambda exp, wid, drv: None)   # guarded abort
+    ctrl.on_open_well("A1")
+    assert calls["routed"] == [], "a guarded-abort swap (None) leaves the active well / mode unchanged"
+
+
+def test_experiment_mode_is_wired_first_into_the_menubar():
+    """Static guard on the Phase-2 wiring (main() can't be exercised without booting): the Experiment
+    ModeSpec is FIRST — so the menubar reads File · Experiment · Targeting Setup · Explore · Results —
+    and it is registered as a central-swap mode + carries a styler tuple. Mirrors the source-grep style
+    of test_switch_handlers_apply_orientation_synchronously_not_deferred above."""
+    import os
+    src = open(os.path.join(os.path.dirname(ne.__file__), "napari_explorer.py"),
+               encoding="utf-8").read()
+    i_exp = src.index('ModeSpec("Experiment"')
+    i_tgt = src.index('ModeSpec("Targeting Setup"')
+    assert i_exp < i_tgt, "Experiment must be the FIRST ModeSpec (left of Targeting Setup)"
+    assert '_mode_router.register("Experiment", _experiment_controller.switch, kind="central")' in src
+    assert '("Experiment", _mode_handle.actions["Experiment"], "&Experiment")' in src
