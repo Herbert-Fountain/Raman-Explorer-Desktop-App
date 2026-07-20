@@ -6,11 +6,16 @@ name-keyed FL readouts, with ``area_label``/``built_from`` as metadata. The stra
 ``from_art``/``as_art`` — a LOSSLESS round-trip so the ~15 existing ``art`` consumers migrate one at a
 time. Pure numpy; no Qt.
 
-The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 13 keys —
+The verified ``art`` contract (design doc `2026-07-08-raman-dataset-design.md`): exactly 22 keys —
 9 skeleton keys present-with-``None`` (``ids, wn, spectra, xs, ys, area, built_from, point_spectra,
 gate_group``) + 3 post-build keys read with ``.get`` defaults (``area_label``→``"Cell Area"``,
 ``fl``→``{}``, ``fl_cid``→``{}``) + ``round_id`` (the cross-session re-acquisition obs column, ``None``
-for legacy single-round wells). ``as_art`` always emits all 13. Canonical set: module ``ALL_KEYS``.
+for legacy single-round wells) + the plate/experiment spine keys ``batch_id`` (per-cell batch obs column,
+derived from ``acq_date``) and the dataset-level identity scalars ``experiment_id``/``well_id`` (the
+composite ``(experiment, well, cell)`` key) + first-class RAW spectra ``spectra_raw`` (per-cell means,
+pre-preprocessing) and ``point_spectra_raw`` (per-point) + open metadata ``sample_meta`` (N per-cell
+columns) and the reserved per-point slots ``point_xy``/``point_region``/``point_fl`` (empty at v1).
+``as_art`` always emits all 22. Canonical set: module ``ALL_KEYS``.
 
 Phase 1 is behaviour-preserving: ``fl`` stays name-keyed (NOT re-keyed by cid — that fix, and the
 content-hash ``built_from`` and enforced row-alignment, are deferred behaviour-CHANGES) and
@@ -45,16 +50,30 @@ class RamanDataset(MutableMapping):
     area_label: str = "Cell Area"
     built_from: object = None     # str | None (verbatim — feeds staleness equality checks)
     round_id: object = None       # (N,) object — per-cell acquisition-round id | None (legacy)
+    batch_id: object = None       # (N,) object — per-cell batch id (derived from acq_date) | None
+    experiment_id: object = None  # str | None — stable experiment UUID (dataset-level identity)
+    well_id: object = None        # str | None — well id, e.g. "A1" (dataset-level identity)
+    X_raw: object = None              # (N, n_wn) RAW per-cell mean spectra (== art["spectra_raw"]) | None
+    point_spectra_raw: object = None  # {cid: {sub: raw ndarray}} | None
+    sample_meta: dict = field(default_factory=dict)   # {field_name: (N,) object array} — N metadata cols
+    point_xy: object = None            # {cid: {sub: (x, y)}} — measured positions (reserved; empty at v1)
+    point_region: object = None        # {cid: {sub: region}} — nucleus/cytoplasm etc. (reserved)
+    point_fl: object = None            # {cid: {sub: fl_value}} — per-point FL (reserved)
     _extra: dict = field(default_factory=dict)   # un-routed keys (defensive; normally empty)
 
-    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 13-key
-    # art contract (12 + round_id, the cross-session re-acquisition obs column); every other key falls
-    # through to `_extra`.
+    # art-key -> the dataclass attribute that owns it ("spectra" is stored as X). The verified 22-key
+    # art contract (12 + round_id + the plate/experiment spine batch_id/experiment_id/well_id + raw
+    # spectra_raw/point_spectra_raw + sample_meta + reserved point_xy/point_region/point_fl); every
+    # other key falls through to `_extra`.
     _KEY_TO_ATTR = {
         "ids": "ids", "wn": "wn", "spectra": "X", "xs": "xs", "ys": "ys", "area": "area",
         "area_label": "area_label", "built_from": "built_from",
         "point_spectra": "point_spectra", "gate_group": "gate_group",
         "fl": "fl", "fl_cid": "fl_cid", "round_id": "round_id",
+        "batch_id": "batch_id", "experiment_id": "experiment_id", "well_id": "well_id",
+        "spectra_raw": "X_raw", "point_spectra_raw": "point_spectra_raw",
+        "sample_meta": "sample_meta",
+        "point_xy": "point_xy", "point_region": "point_region", "point_fl": "point_fl",
     }
 
     # --- MutableMapping surface: makes an instance the live `art` (E17 Phase 4). Only the 4 ops the
@@ -107,12 +126,21 @@ class RamanDataset(MutableMapping):
             area_label=art.get("area_label", "Cell Area"),
             built_from=art.get("built_from"),
             round_id=art.get("round_id"),      # .get: legacy art lacks it → None (surfaced by as_art)
+            batch_id=art.get("batch_id"),
+            experiment_id=art.get("experiment_id"),
+            well_id=art.get("well_id"),
+            X_raw=art.get("spectra_raw"),
+            point_spectra_raw=art.get("point_spectra_raw"),
+            sample_meta=dict(art.get("sample_meta") or {}),
+            point_xy=art.get("point_xy"), point_region=art.get("point_region"),
+            point_fl=art.get("point_fl"),
         )
 
     def as_art(self) -> dict:
-        """Reconstruct the art dict — always all 13 keys (the 9 skeleton keys present-with-``None``-
-        or-value + the 3 post-build keys with their defaults + ``round_id``), a real dict so ``bool()``
-        / ``or {}`` behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
+        """Reconstruct the art dict — always all 22 keys (the 9 skeleton keys present-with-``None``-
+        or-value + the 3 post-build keys with their defaults + ``round_id`` + the plate/experiment spine
+        + raw spectra + ``sample_meta`` + reserved point slots), a real dict so ``bool()`` / ``or {}``
+        behave. Consumer-lossless: every reader uses ``art["skeleton_key"]`` or
         ``art.get("post_build_key", default)`` and no consumer compares/iterates the whole dict."""
         d = {key: getattr(self, attr) for key, attr in self._KEY_TO_ATTR.items()}
         d.update(self._extra)     # normally empty; defensive round-trip of any un-routed key
@@ -135,11 +163,14 @@ class RamanDataset(MutableMapping):
         n = self.n_obs
         # round_id (cross-session obs column) is length-checked WHEN PRESENT; None (legacy) is skipped.
         for name, v in (("xs", self.xs), ("ys", self.ys), ("area", self.area),
-                        ("round_id", self.round_id)):
+                        ("round_id", self.round_id), ("batch_id", self.batch_id)):
             if v is not None and len(v) != n:
                 problems.append(f"{name} length {len(v)} != n_obs {n}")
         if self.X is not None and getattr(self.X, "shape", (0,))[0] != n:
             problems.append(f"X rows {getattr(self.X, 'shape', ('?',))[0]} != n_obs {n}")
+        # first-class RAW per-cell means (A19) are row-aligned to obs exactly like X.
+        if self.X_raw is not None and getattr(self.X_raw, "shape", (0,))[0] != n:
+            problems.append(f"spectra_raw rows {getattr(self.X_raw, 'shape', ('?',))[0]} != n_obs {n}")
         # var-axis alignment: X's wavenumber columns must match the wn axis length. This is the exact
         # alignment the choke-point advertises (a truncated/extra wn column silently mislabels every
         # significant wavenumber); the row check above never caught it.
@@ -167,6 +198,11 @@ class RamanDataset(MutableMapping):
         for name, v in self.fl.items():
             if v is not None and len(v) != n:
                 problems.append(f"fl[{name!r}] length {len(v)} != n_obs {n}")
+        # open metadata columns: each sample_meta column is a per-cell obs array, so every column must
+        # be obs-aligned exactly like xs/round_id/fl — a misaligned column silently mislabels cells.
+        for col, v in (self.sample_meta or {}).items():
+            if v is not None and len(v) != n:
+                problems.append(f"sample_meta[{col!r}] length {len(v)} != n_obs {n}")
         if set(self.fl) != set(self.fl_cid):
             problems.append(f"fl keys {set(self.fl)} != fl_cid keys {set(self.fl_cid)}")
         # Point-level layers must reference only cells that exist in `ids` (obs). Guard the int() coercion:
@@ -195,5 +231,8 @@ class RamanDataset(MutableMapping):
 
 
 # The canonical art-key contract, derived from the routing table so the count can never drift out of
-# sync with the dataclass. 13 keys = the original 12 + `round_id` (cross-session re-acquisition).
+# sync with the dataclass. 22 keys = the original 12 + `round_id` (cross-session re-acquisition) +
+# the plate/experiment spine keys `batch_id`/`experiment_id`/`well_id` (composite-key identity) +
+# first-class RAW spectra `spectra_raw`/`point_spectra_raw` (A19) + open `sample_meta` columns +
+# reserved per-point `point_xy`/`point_region`/`point_fl` slots.
 ALL_KEYS = frozenset(RamanDataset._KEY_TO_ATTR)
