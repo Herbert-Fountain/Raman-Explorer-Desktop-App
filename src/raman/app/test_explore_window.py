@@ -217,6 +217,72 @@ def test_cancel_build_then_async_autobuild_actually_rebuilds(_app, monkeypatch):
         QTest.qWait(50)
 
 
+# --- M2 Task 3: capture / restore the transient Explore view + group state (C2) --------------------
+#
+# The active-well swap snapshots the current well's Explore state into its WellHandle before loading the
+# next well, and restores it on swap-back. capture_transient_state() must be a plain, deep-copied, Qt-free
+# dict (no live pyqtgraph handles) and restore_transient_state() must repopulate the attrs IN PLACE (the
+# Explore ops captured them by identity) so the exact groups / axes / heat / gate come back.
+
+def test_capture_transient_state_is_qtfree_and_pickles(_app):
+    ew, _, _ = _mk(_two_round_state())
+    ew.open()
+    ew._build_from_band_results(sync=True)
+    ew._groups.update({1: "live"})
+    ew._gated.update({2})
+    ew._gate["mode"] = "drawing"
+    ew._gate["verts"] = [[0.0, 0.0], [3.0, 0.0], [3.0, 3.0]]
+    import pyqtgraph as _pg
+    ew._gate["roi"] = _pg.PolyLineROI([[0, 0], [1, 0], [1, 1]], closed=True)   # a LIVE Qt item present
+    snap = ew.capture_transient_state()
+    # The snapshot must hold NO live Qt items — only geometry — so it pickles / deep-copies.
+    import pickle, copy
+    copy.deepcopy(snap)
+    pickle.loads(pickle.dumps(snap))
+    assert "roi" not in snap["gate"] and "line" not in snap["gate"] and "dots" not in snap["gate"]
+    assert snap["gate"]["verts"] == [[0.0, 0.0], [3.0, 0.0], [3.0, 3.0]]
+    assert snap["groups"] == {1: "live"} and snap["gated"] == [2]
+
+
+def test_capture_restore_transient_state_round_trip(_app):
+    ew, _, _ = _mk(_two_round_state())
+    ew.open()
+    ew._build_from_band_results(sync=True)                 # build well-A art
+
+    # State A: distinct, non-default values across every captured field.
+    ew._sel["cid"] = 1
+    ew._groups.update({1: "live", 2: "dead"})
+    ew._gated.update({2})
+    ew._axis_state["x"] = "cell_area"; ew._axis_state["y"] = "band_a"
+    ew._heat.update({"on": True, "name": "magma"})
+    ew._view_mode["mode"] = "raman"
+    ew._gate["verts"] = [[0.0, 0.0], [3.0, 0.0], [3.0, 3.0]]
+    ew._gate["mode"] = "idle"
+    snap = ew.capture_transient_state()
+
+    # Rebuild clears groups / gated / gate (explore_window ~1617); prove that first.
+    ew._build_from_band_results(sync=True)
+    assert ew._groups == {} and set(ew._gated) == set() and ew._gate["verts"] == []
+    # Rebuild does NOT clear axis/heat (a Raman refresh keeps the user's view), so mutate them to
+    # DISTINCT values (values B) to prove restore repopulates rather than leaving leftovers.
+    ew._axis_state["x"] = "band_a"; ew._axis_state["y"] = "band_b"
+    ew._heat.update({"on": False, "name": "viridis"})
+    ew._sel["cid"] = 99
+
+    ew.restore_transient_state(snap)
+
+    assert ew._groups == {1: "live", 2: "dead"}
+    assert set(ew._gated) == {2}
+    assert ew._axis_state == {"x": "cell_area", "y": "band_a"}
+    assert ew._heat["on"] is True and ew._heat["name"] == "magma"
+    assert ew._view_mode["mode"] == "raman"
+    assert ew._sel["cid"] == 1
+    assert ew._gate["mode"] == "idle"
+    assert ew._gate["verts"] == [[0.0, 0.0], [3.0, 0.0], [3.0, 3.0]]
+    # In-place repopulation: the Explore op that captured `_groups` by identity sees the restored groups.
+    assert ew._explore_ops["get_groups"]() == {1: "live", 2: "dead"}
+
+
 # --- P0 integrity choke-points (2026-07-10) -------------------------------------------------------
 #
 # `art` is where a Raman row and a fluorescence value are married. The FL gate thresholds on that
