@@ -292,7 +292,11 @@ class SessionMixin(_Base):
             _mcb = _io.StringIO()
             _wm = _csv_mc.writer(_mcb)
             _wm.writerow(["id", "x_px", "y_px", "area_px", "outline",
-                          "excluded", "excl_reason", "fl", "fl_raw", "provenance"])
+                          "excluded", "excl_reason", "fl", "fl_raw", "provenance",
+                          # reassembled from fragments across a tiling seam; the flag is
+                          # the ONLY thing distinguishing such a cell from one measured
+                          # whole in a single block, so it has to survive the round trip
+                          "truncated"])
             for _c in _mc:
                 _ol = _c.get("outline")
                 _ol_s = _json_mc.dumps(
@@ -308,7 +312,8 @@ class SessionMixin(_Base):
                               "true" if _c.get("excluded") else "false",
                               _c.get("excl_reason", ""),
                               _fl_s, _flr_s,
-                              _c.get("provenance", "auto")])
+                              _c.get("provenance", "auto"),
+                              "1" if _c.get("truncated") else ""])
             mosaic_cells_csv = _mcb.getvalue()
 
         # Results snapshot (small arrays; computed on the main thread).

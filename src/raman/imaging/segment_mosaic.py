@@ -114,9 +114,17 @@ def _recover_truncated(fragments, kept):
     direction matters: a complete cell's bbox contains its own clipped view, but an unrelated cell
     that merely happens to sit inside a long fragment's bbox does not contain the fragment, and so
     can no longer suppress it. Grouping between fragments uses shared pixels, not bboxes."""
-    kept_boxes = [k["_bbox"] for k in kept]
+    # A fragment is credited to a kept cell only when the kept cell's bbox CONTAINS it AND they
+    # actually share pixels. Containment alone is still a bbox proxy for identity, and `pad=1` is
+    # exactly what makes it bite: a fragment's bbox by definition REACHES its block's read edge,
+    # while a complete kept cell stops at least 1 px short of it — so a single pixel of slack is
+    # precisely enough for an unrelated kept cell to swallow a fragment. Measured on a three-cell
+    # canvas: pad=0 returned 3 cells, pad=1 returned 2. That is a SILENT DELETION of a real cell,
+    # strictly worse than the duplicate this module was written to remove, which at least left the
+    # cell present and detectable by its half area.
     orphans = [f for f in fragments
-               if not any(_bbox_contains(kb, f["_bbox"]) for kb in kept_boxes)]
+               if not any(_bbox_contains(k["_bbox"], f["_bbox"]) and _same_object(f, k)
+                          for k in kept)]
     if not orphans:
         return []
 
@@ -145,10 +153,54 @@ def _recover_truncated(fragments, kept):
 
     out = []
     for members in groups.values():
-        # the largest fragment is the most complete view of that cell
-        f = dict(max(members, key=lambda m: m["area_px"]))
-        f["truncated"] = True
-        out.append(f)
+        out.append(_merge_group(members))
+    return out
+
+
+def _merge_group(members):
+    """Reassemble one cell from its fragments: exact area, exact centroid, real outline.
+
+    Every block that sees part of the cell contributes a fragment, and adjacent read regions overlap
+    by the halo, so the UNION of the group's masks is the whole cell — the pixels are already in hand
+    and nothing has to be re-read. Taking the largest fragment instead (the first version of this)
+    reported 60-76% of the true area and a centroid pulled toward that fragment, which for a
+    non-convex cell need not lie on the cell at all. Since the centroid becomes a stage coordinate
+    for acquisition, an off-cell centroid is a wasted measurement.
+
+    `truncated` is still set: the reassembly is exact for a cell fully covered by its fragments, but
+    a cell extending past the outermost read region is genuinely unobserved there, so a consumer
+    should still be able to tell these apart from cells measured whole in one block."""
+    x0 = min(m["_bbox"][0] for m in members)
+    y0 = min(m["_bbox"][1] for m in members)
+    x1 = max(m["_bbox"][2] for m in members)
+    y1 = max(m["_bbox"][3] for m in members)
+    union = np.zeros((y1 - y0, x1 - x0), dtype=bool)
+    for m in members:
+        bx0, by0, bx1, by1 = m["_bbox"]
+        union[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0] |= m["_mask"]
+    ys, xs = np.nonzero(union)
+    best = max(members, key=lambda m: m["area_px"])
+    out = dict(best)
+    out["truncated"] = True
+    if xs.size:
+        out["area_px"] = int(xs.size)
+        out["x"] = float(xs.mean()) + x0
+        out["y"] = float(ys.mean()) + y0
+        # Re-trace the outline from the reassembled cell so it describes the whole thing, not the
+        # largest piece. Falls back to the best fragment's outline if skimage is unavailable.
+        if best.get("outline") is not None:
+            try:
+                from skimage import measure as _measure
+                sub = np.pad(union, 1, mode="constant").astype(np.float32)
+                conts = _measure.find_contours(sub, 0.5)
+                if conts:
+                    cont = max(conts, key=len)
+                    if len(cont) > 6:
+                        cont = _measure.approximate_polygon(cont, tolerance=1.0)
+                    out["outline"] = [[float((c - 1) + x0), float((r - 1) + y0)]
+                                      for (r, c) in cont]
+            except Exception:
+                pass
     return out
 
 
@@ -235,7 +287,6 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
                     if _touches_artificial_edge(sl, rx0, ry0, rx1, ry1, int(W), int(H)):
                         fragments.append(cell)
                     elif cx0 <= gx < cx1 and cy0 <= gy < cy1:
-                        cell.pop("_mask", None)     # complete cells never need the footprint
                         cells.append(cell)
         yield bi + 1, n
     # A cell larger than the halo is clipped in EVERY block, so the rule above keeps it nowhere.

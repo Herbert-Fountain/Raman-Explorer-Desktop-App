@@ -897,6 +897,10 @@ def _read_session_impl(path, *, read_bf_arrays, read_fl_arrays, exclusions_log_p
                     _prov = (r.get("provenance") or "").strip().lower()
                     cell["provenance"] = (_prov if _prov in
                                           ("auto", "manual") else "auto")
+                    # Absent in sessions written before seam reassembly existed; DictReader gives
+                    # None there, the same tolerance already relied on for fl_raw.
+                    if str(r.get("truncated") or "").strip().lower() in ("1", "true", "yes"):
+                        cell["truncated"] = True
                     return cell
                 bundle["cells"] = [_row_to_cell(i, r)
                                    for i, r in enumerate(_rows)]

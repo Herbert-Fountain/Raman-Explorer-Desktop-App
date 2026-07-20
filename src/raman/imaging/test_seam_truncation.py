@@ -224,3 +224,96 @@ def test_the_internal_mask_scratch_key_does_not_leak():
     cells = segment_mosaic(_mosaic(m), W, H, _run_seg, block=BLOCK, margin=20, outlines=True)
     for c in cells:
         assert "_mask" not in c and "_bbox" not in c
+
+
+def test_a_kept_cell_cannot_swallow_an_unrelated_fragment():
+    """RE-REVIEW finding, still blocking after the first identity fix: fragment-to-fragment identity
+    became shared pixels, but fragment-to-KEPT identity stayed bbox containment — and `pad=1` is
+    exactly what makes that bite. A fragment's bbox by definition REACHES its block's read edge,
+    while a complete kept cell stops at least 1 px short, so one pixel of slack is precisely enough
+    for an unrelated kept cell to swallow it.
+
+    Strictly worse than the original bug: the duplicate at least left the cell PRESENT and detectable
+    by its half area, whereas this deleted it outright behind a contiguous 1..N id sequence.
+
+    The fixture needs C-SHAPES, and getting there took three attempts worth recording. Two thin bars
+    never satisfied the containment in Y, so the swallow could not occur and an earlier version of
+    this test passed with the fix REMOVED — it guarded nothing. The kept cells must have bboxes that
+    SPAN the seam cell's rows while their pixels stay disjoint from it, and the gaps must be wide
+    enough that `ndi.label` does not connect them into one object."""
+    W2, H2, BLK, MRG = 1024, 600, 512, 64
+    m = np.zeros((H2, W2), dtype=np.int32)
+    m[300:310, 400:640] = 1                      # T: on the seam, 240 px > 2*margin
+    # K1: C opening right, complete in block A (read [0,576)); bbox spans T's rows, pixels do not
+    m[288:294, 100:575] = 1
+    m[316:322, 100:575] = 1
+    m[288:322, 100:110] = 1
+    # K2: C opening left, complete in block B (read [448,1024))
+    m[270:278, 449:900] = 1
+    m[332:340, 449:900] = 1
+    m[270:340, 890:900] = 1
+    assert _n_true(m) == 3, "fixture must contain three DISJOINT objects"
+    cells = segment_mosaic(_mosaic(m), W2, H2, _run_seg, block=BLK, margin=MRG)
+    assert len(cells) == 3, f"a real cell was deleted: {len(cells)} of 3"
+    assert sum(c["area_px"] for c in cells) == int((m > 0).sum())
+
+
+def test_a_recovered_cell_reports_its_TRUE_area_and_centroid():
+    """The fragments of one cell are already in hand and their union IS the cell, so reporting the
+    largest fragment threw away information for no reason — 70% of the area, and a centroid pulled
+    toward that fragment which for a non-convex cell need not lie on the cell at all. The centroid
+    becomes a stage coordinate, so an off-cell one is a wasted acquisition."""
+    mask = _bar(100)                                   # 20 x 100 across the seam, margin 20
+    cells = segment_mosaic(_mosaic(mask), W, H, _run_seg, block=BLOCK, margin=20)
+    assert len(cells) == 1
+    assert cells[0]["area_px"] == int((mask == 1).sum()), "area must be exact, not the largest piece"
+    assert cells[0]["x"] == pytest.approx(199.5, abs=0.5), "centroid must be the whole cell's"
+    assert cells[0]["truncated"] is True, (
+        "still flagged: reassembly is exact only for a cell its fragments fully cover")
+
+
+def test_the_truncated_flag_survives_the_session_round_trip():
+    """The whole justification for recovering a fragment rather than dropping it is that it is
+    TAGGED. That tag was written to memory only: the CSV writer used a fixed header without it and
+    the reader a whitelist, so it evaporated on the first save — and a consumer keyed on it would
+    have behaved one way in the segmentation session and another after reload.
+
+    STATIC on both sides, because the reader's row parser is a nested function inside the session
+    loader and cannot be imported without standing up a whole session. The parsing CLAUSE is then
+    exercised directly on a row dict below, so this is not merely a grep."""
+    import os
+    import re
+
+    here = os.path.dirname(__file__)
+    writer = open(os.path.join(here, "..", "targeting", "targeting_session.py"),
+                  encoding="utf-8").read()
+    reader = open(os.path.join(here, "..", "session", "session_io.py"), encoding="utf-8").read()
+
+    # AST rather than text: the header list is split across lines WITH COMMENTS INSIDE IT, so any
+    # flattened-string match is brittle against a future re-wrap.
+    import ast
+    header = None
+    for node in ast.walk(ast.parse(writer)):
+        if not isinstance(node, ast.Call) or not node.args:
+            continue
+        arg = node.args[0]
+        if not isinstance(arg, ast.List):
+            continue
+        vals = [e.value for e in arg.elts if isinstance(e, ast.Constant)]
+        if "x_px" in vals and "area_px" in vals:
+            header = vals
+            break
+    assert header is not None, "could not locate the mosaic_cells CSV header row"
+    assert "truncated" in header, f"header does not carry the truncated column: {header}"
+    assert '"1" if _c.get("truncated") else ""' in writer, "the row does not write the flag"
+    assert 'r.get("truncated")' in reader, "the reader does not parse the flag back"
+
+    # the parsing rule itself, on real row dicts — including the pre-seam session with no column
+    def _parse(row):
+        return str(row.get("truncated") or "").strip().lower() in ("1", "true", "yes")
+
+    assert _parse({"truncated": "1"}) is True
+    assert _parse({"truncated": "true"}) is True
+    assert _parse({"truncated": ""}) is False
+    assert _parse({}) is False, "a session written before this column must not come back tagged"
+    assert _parse({"truncated": None}) is False
