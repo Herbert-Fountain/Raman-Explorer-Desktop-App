@@ -19,7 +19,7 @@ import traceback
 
 # Central-widget modes to capture — the four user-facing full-window modes. (The old dock modes
 # Setup/Analysis and the bare napari canvas they exposed were removed; no live mode shows the canvas.)
-CENTRAL_MODES = ["Targeting Setup", "Explore", "Results", "Help"]
+CENTRAL_MODES = ["Experiment", "Targeting Setup", "Explore", "Results", "Help"]
 
 
 def _grab_and_tree(gp, widget, base_path, rec):
