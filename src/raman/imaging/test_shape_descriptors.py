@@ -599,3 +599,34 @@ def test_efd_reconstruction_error_falls_with_order():
         errs.append(float(np.mean(np.linalg.norm(
             (rec - rec.mean(0)) - (ring - ring.mean(0)), axis=1))))
     assert all(a > b for a, b in zip(errs[:-1], errs[1:])), errs
+
+
+def test_curvature_stencil_recovers_the_true_curvature_of_a_circle():
+    """The wrapped stencil must be a correct curvature, not merely a periodic proxy.
+
+    A circle of radius R has curvature exactly 1/R everywhere, which pins BOTH the h-scaling of the
+    two difference operators against each other (a centred first difference over 2h against an
+    unscaled second difference) and the uniformity. Second-order accuracy is asserted too: doubling
+    the sample count must cut the error about fourfold, which a first-order or mis-scaled stencil
+    would not do.
+
+    Worth having because the fix that introduced this stencil was motivated by PERIODICITY, and a
+    periodic-but-mis-scaled stencil would have passed every start-invariance test while reporting
+    curvatures off by a constant factor."""
+    def curvature(R, N):
+        t = np.linspace(0, 2 * np.pi, N, endpoint=False)
+        p = np.column_stack([R * np.cos(t), R * np.sin(t)])
+        d1 = (np.roll(p, -1, axis=0) - np.roll(p, 1, axis=0)) / 2.0
+        d2 = np.roll(p, -1, axis=0) - 2.0 * p + np.roll(p, 1, axis=0)
+        num = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+        den = (d1[:, 0] ** 2 + d1[:, 1] ** 2) ** 1.5
+        return num / den
+
+    for R in (10.0, 30.0):
+        k = curvature(R, 256)
+        assert k.std() < 1e-10, f"curvature is not uniform on a circle: sd={k.std():.2e}"
+        assert abs(float(k.mean()) - 1.0 / R) * R < 1e-3, (float(k.mean()), 1.0 / R)
+
+    e256 = abs(float(curvature(30.0, 256).mean()) - 1 / 30.0)
+    e512 = abs(float(curvature(30.0, 512).mean()) - 1 / 30.0)
+    assert e512 < e256 / 3.0, f"not second-order accurate: {e256:.2e} -> {e512:.2e}"
