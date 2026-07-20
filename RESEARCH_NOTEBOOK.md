@@ -13,6 +13,119 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — One cell across a tiling seam was counted twice, with two wrong areas
+
+**Motivation.** Found while checking a claim made in passing during the shape-clustering
+verification pass: that `touches_border` only catches the outer mosaic frame, so cells truncated at
+*internal* block seams slip through. Following that up turned out to expose a much more consequential
+defect one level down, in the segmentation itself, entirely independent of shape clustering.
+
+### The defect
+
+`segment_mosaic` cannot segment a gigapixel mosaic in one pass, so it runs Cellpose on overlapping
+blocks and de-duplicates cells that straddle seams by the standard **centroid-in-core** rule: each
+block owns a non-overlapping core plus a halo, and a detected cell is kept only if its centroid falls
+inside that block's core. Exactly one core can contain a given point, so each cell is kept once.
+
+That rule is correct **only when the centroid it is applied to is the cell's real one.** Cells are
+clipped by the read region, and clipping pulls the measured centroid away from the cut. For a cell
+longer than about twice the halo, the shift is enough to drag the fragment's centroid across into the
+*neighbouring* core — so both blocks keep it, and one cell enters the cell table as two, each with a
+partial area.
+
+Reproduced and bounded. A 20 × 100 px bar across a seam at margin = 20 returned as two cells of
+1400 px against a true area of 2000; the fragments *sum above* the truth, because the halo overlap is
+counted twice. Swept, the threshold is exactly **2 × margin**: correct at 40 px with margin 20,
+duplicated at 60; correct at 80 with margin 40, duplicated at 100.
+
+**Not hypothetical for this project.** The app sets `margin = max(128, round(diam))`, so the trigger
+is a cell longer than roughly 256 px straddling a seam. Round Huh7 are comfortably safe. Spindly
+pHDFs at typical brightfield magnification are not.
+
+Nothing downstream could detect it. Cell ids stay contiguous, the areas are individually plausible,
+and each fragment feeds per-cell area everywhere it is used — the Explore area × FL gating plot,
+`art["area"]`, results snapshots — and is *independently targeted for acquisition*, so the same
+physical cell could be measured twice under two different ids at two different stage coordinates.
+
+### The fix, and the two wrong versions of it before this one
+
+The centroid-in-core test is now applied only to cells **not cut by the tiling**: a label whose bbox
+reaches a read-region edge that is not a mosaic edge is a fragment, and its centroid is not evidence
+of anything. Cells clipped by the outer frame are genuinely truncated by the specimen rather than by
+us, and keep the old behaviour.
+
+A cell larger than the halo is clipped in *every* block that sees it, so rejecting fragments outright
+would lose it entirely — a silent error of its own. One representative per real cell is recovered and
+tagged `truncated`, so a consumer can tell that its area and outline describe part of a cell.
+
+The interesting part is how the grouping had to be done, because the first two attempts were wrong in
+ways that only a neighbour reveals:
+
+1. **Bounding-box intersection is not object identity.** Dropping a fragment because its bbox
+   overlapped any kept cell's bbox meant a small unrelated cell sitting inside a long fragment's bbox
+   deleted the fragment that best represented the real cell — after which the surviving end fragments
+   no longer overlapped *each other* and were all recovered. One cell returned as several: the very
+   double-count the change was written to eliminate, now conditional on the neighbourhood instead of
+   on cell length.
+2. **The same proxy silently deleted whole cells.** Two parallel diagonal cells never touch, but
+   their axis-aligned bboxes intersect heavily; the greedy suppression kept the larger and dropped
+   the other. A real cell absent from the cell table — never targeted, never acquired, missing from
+   every count — behind a contiguous 1..N id sequence that looks perfectly healthy.
+
+Both failure modes are worst for precisely the cell type that motivated the work. A spindly cell is
+diagonal, so its axis-aligned bbox is mostly empty space and intersects its neighbours' constantly; a
+round cell has a tight bbox and is largely unaffected. A bbox proxy is therefore not merely imprecise
+here, it is *biased against the population of interest*.
+
+Identity is now **shared pixels**: fragments of the same cell are seen from adjacent blocks whose read
+regions overlap by the halo, so within that strip both contain the same pixels, and different cells
+never do. A fragment is credited to a kept cell only when the kept cell's bbox *contains* it — a
+complete cell's bbox contains its own clipped view, while a cell that merely sits inside a fragment's
+bbox does not contain the fragment.
+
+3. And one more, found while fixing those: **identity is transitive and the relation is not
+   complete.** A cell long enough to span several blocks yields end fragments that share no pixels
+   with each other, only with the middle one, so a greedy pass against accepted representatives still
+   returned it as two. Grouping is now connected components over the shares-pixels relation.
+
+### Why the original tests missed all of this
+
+Every seam test placed the straddling cell **in isolation**, and the only multi-cell test contained
+no clipped cell at all. So no test ever put a fragment and an unrelated cell in the same
+neighbourhood — which is the realistic case, and the only configuration in which any of these three
+defects can appear. That is the generalisable lesson: a de-duplication rule cannot be tested on one
+object, because de-duplication is precisely about telling two objects apart.
+
+### What this means for existing data
+
+Wells segmented before this change may contain duplicate entries for long cells crossing block seams,
+each with a partial area. The duplicates are not distinguishable after the fact from the cell table
+alone; the signature is two cells with adjacent bounding boxes meeting at a multiple of the block
+size, whose areas sum to more than a plausible single cell. Any per-cell **area** from such a well
+should be treated with the same suspicion as the stale-mask entry above recommends, and if both
+duplicates were targeted, two acquisitions that appear to be different cells may be the same cell.
+
+### Verification
+
+21 seam tests. Mutation-proved twice over: reverting to the unconditional core rule turns 8 RED, and
+reverting either identity rule to bbox overlap turns 3 RED. The controls are the load-bearing part —
+small seam-adjacent cells must keep their *exact* area and no truncation tag (so "drop everything near
+a seam" fails), mosaic-edge cells must not be treated as fragments (so "tag everything clipped"
+fails), and a field of ordinary cells must preserve both count and total area exactly. Also covered:
+the four-block corner, a cell spanning four blocks, a dense field of interleaved diagonals, contiguous
+ids after recovery, and that neither internal scratch key reaches the cell table.
+
+### Known gaps, deliberately not closed here
+
+The `truncated` tag is written in memory but is **not persisted** — the mosaic-cells CSV writer uses a
+fixed header and the reader an allow-list, so the tag is dropped on save. Nothing consumes it yet
+either. Until both are wired, a recovered fragment reloads looking like an ordinary complete cell with
+a partial area, and `touches_border` will not exclude it from shape clustering because it is nowhere
+near the mosaic frame. Recovered fragments are also still exported for acquisition at the *fragment*
+centroid, which for a non-convex fragment need not lie on the cell. Both are follow-on work.
+
+---
+
 ## 2026-07-20 — Shape clustering, phase 1: outline descriptors, and a structure gate that actually rejects a continuum
 
 **Motivation.** Herb's cells show visibly distinct morphologies — round Huh7, spindly pHDFs, and
