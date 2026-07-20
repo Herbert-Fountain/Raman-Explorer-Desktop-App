@@ -115,53 +115,61 @@ fails), and a field of ordinary cells must preserve both count and total area ex
 the four-block corner, a cell spanning four blocks, a dense field of interleaved diagonals, contiguous
 ids after recovery, and that neither internal scratch key reaches the cell table.
 
-### A third wrong version, and what finally made it right
+### Three wrong fixes, and why the fourth one stops trying
 
-Two further review rounds followed, and both found the fix still defective — in the same way each
-time. Recording that pattern is the most useful thing in this entry.
+The first version of this fix was reviewed three times, and each round found it still broken. All
+three failures were the same mistake in different clothing: using a **geometric proxy for object
+identity** when deciding which fragments belong to the same cell.
 
-The second round found that **bounding-box geometry was still standing in for object identity** on
-the kept-cell side, with `pad=1` of slack. That tolerance is exactly what made it bite: a fragment's
-bbox by definition *reaches* its block's read edge, while a complete cell stops at least 1 px short,
-so one pixel of slack is precisely enough for an unrelated kept cell to swallow a fragment whose rows
-it happens to span. That was **worse than the original bug** — the duplicate at least left the cell
-present and detectable by its half area, whereas this deleted it outright behind a contiguous 1..N id
-sequence.
+* **bbox intersection** — an unrelated cell sitting inside a long fragment's bounding box suppressed
+  the fragment that best represented the real cell, after which the surviving end fragments no longer
+  overlapped each other and were all recovered. One cell returned as several. Separately, two
+  parallel diagonal cells, which never touch but whose axis-aligned boxes intersect heavily,
+  collapsed into one.
+* **bbox containment**, with a pixel of slack — worse than the bug it replaced. A fragment's box by
+  definition *reaches* its block's read edge while a complete cell stops at least a pixel short, so a
+  single pixel of tolerance was exactly enough for an unrelated kept cell to swallow a fragment. The
+  original defect at least left the cell present and detectable by its half area; this deleted it
+  outright behind a contiguous 1..N id sequence.
+* **intersection-over-union inside the bounding-box overlap window** — degenerate, and wrong in
+  *both* directions at once. The window shrinks in step with the overlap, so two cells that merely
+  touch score 1.000 and merge, while a thin diagonal process with 2 px of run disagreement scores
+  0.204 and splits. No threshold fixes both.
 
-The third round found the remaining assumption, which had never been stated aloud: that **the two
-Cellpose runs either side of a seam agree with each other.** `_same_object` unioned two fragments on
-a *single* shared pixel, justified by "different cells never share pixels". That holds within one
-Cellpose call, whose masks are disjoint by construction, but not across two calls on different crops
-— Cellpose is context-dependent, so the boundary between two abutting cells shifts a pixel or two
-between blocks. In a confluent field, the normal case, that would union two real cells into one. The
-same assumption was hiding inside `pad=1` on the kept side.
+Two things are worth recording beyond the individual errors. First, **each calibration was an
+artifact of a fixture production could not produce.** The IoU thresholds were measured on fragments
+whose bounding boxes were declared by hand; real ones come from `find_objects` and are tight around
+the mask, and re-measuring with tight boxes moved the "touching cells" figure from 0.037 to 1.000.
+The number was real; the setup was not. Second, **the whole test file drove every block from one
+shared ground-truth array**, so the two segmenter runs always agreed exactly — and cross-run
+disagreement is the entire difficulty. Thirty tests were green over two blocking defects.
 
-Identity is now an intersection-over-union computed inside the two bounding boxes' overlap window,
-with the threshold measured rather than chosen: the same cell seen from two blocks scores **1.000**,
-two touching cells with 1–3 px of run disagreement score **0.013–0.037**, and an unrelated cell
-inside a long bbox scores **0.000**. The threshold sits about thirty times above the false-positive
-regime. It holds on diagonal cells too — 1.000 for 45°, shallow and horizontal alike — because the
-metric is confined to the intersection window, where both fragments describe the same pixels rather
-than the mostly-empty bbox around them.
+The underlying problem is instance matching across two *independent* segmentation runs on different
+crops, which is a genuinely hard problem in tiled segmentation and not one to solve with a heuristic
+invented in passing. So this version does not attempt it.
 
-The methodological point, three times over: **a plausible geometric proxy for object identity is not
-object identity.** Each version failed on a different configuration and each failure needed a
-neighbour to reveal it. Grounding the test in something physical — do these two masks actually cover
-the same pixels — is what ended the sequence.
+### What the fix now does
 
-### What is now closed, and what is not
+The part that was always sound is kept: **the centroid-in-core rule is applied only to cells that are
+not cut by the tiling.** That alone removes the duplicate, which was the original defect, and it
+needs no cross-block identity — a cell complete in some block has a real centroid, and exactly one
+core contains it.
 
-The `truncated` tag persists (CSV writer and reader), and it has the consumer it was created for:
-`shape_feature_matrix` drops seam-truncated cells under the same `exclude_border` setting that
-excludes frame-clipped ones, with reason `seam_truncated`. Their area and centroid are exact after
-reassembly, but the *outline* is re-traced from a reassembly that is exact only for a cell its
-fragments fully cover, and every shape descriptor is a boundary measurement.
+A cell that *no* block saw whole — one larger than the halo — is now **reported rather than
+reconstructed**. It is absent from the cell table, and a warning names how many were lost and the
+halo size, which follows the cell-diameter setting and is therefore something the operator can act
+on. Losing a small number of oversized cells visibly is strictly better than silently duplicating,
+merging or deleting them, which is what all three clever versions actually did.
 
-Still open: reassembled cells are exported for acquisition like any other. That is now much less
-concerning than it was — the centroid is the whole cell's, not a fragment's — but a reassembled
-outline is still the sampling region for multi-point acquisition, so a cell that extends past the
-outermost read region would be sampled over the part that was seen. Worth revisiting if
-multi-point-per-cell acquisition on very large cells becomes routine.
+The honest cost: a cell longer than about twice the halo that straddles a seam is not measured. With
+`margin = max(128, diam)` that means cells over roughly 256 px. Round Huh7 are unaffected; a long
+spindly pHDF crossing a seam could be. Raising the diameter setting raises the halo with it.
+
+The proper fix, for whenever it is worth doing, is to remove the need for matching rather than to
+improve the matching: re-read a crop centred on the fragment, padded past the cell, and segment
+*that*. The cell is then complete within a single run, so no cross-block identity is required at all,
+and deduplicating those results is easy because two re-segments of one cell give the same centroid to
+within a pixel. That deserves its own design and review, not a fourth metric bolted onto this one.
 
 ---
 

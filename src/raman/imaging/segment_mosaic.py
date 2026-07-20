@@ -27,6 +27,10 @@ try:
 except Exception:  # pragma: no cover
     _ndi = None
 
+from raman.core.app_logging import get_logger as _get_logger
+
+_logger = _get_logger("segment")
+
 
 def iter_core_blocks(W: int, H: int, block: int, margin: int):
     """Yield (rx0, ry0, rx1, ry1, cx0, cy0, cx1, cy1):
@@ -70,164 +74,45 @@ def _bbox_contains(outer, inner, pad=1):
             and inner[2] <= outer[2] + pad and inner[3] <= outer[3] + pad)
 
 
-#: Minimum intersection-over-union, measured INSIDE the two bounding boxes' overlap window, for two
-#: fragments to be judged the same physical cell. CALIBRATED, not guessed:
-#:
-#:     same cell seen from two blocks              IoU 1.000
-#:     two TOUCHING cells, 1-3 px run disagreement  IoU 0.013 - 0.037
-#:     an unrelated cell inside a long bbox         IoU 0.000
-#:
-#: A single shared pixel is NOT sufficient. The premise "different cells never share pixels" holds
-#: within one Cellpose call, whose masks are disjoint by construction, but NOT across two calls on
-#: different crops: Cellpose is context-dependent, so where it puts the boundary between two abutting
-#: cells shifts by a pixel or two between blocks. In a confluent field that would union two real
-#: cells into one. 0.5 sits ~30x above the touching-cell regime while tolerating far more genuine
-#: disagreement than the two runs actually produce.
-MIN_OVERLAP_IOU = 0.5
+def _unrecoverable(fragments, kept):
+    """Fragments that belong to no kept cell, i.e. cells clipped by the tiling in EVERY block.
 
+    WHY THERE IS NO REASSEMBLY HERE ANY MORE. Putting a cell back together from its fragments
+    requires deciding which fragments are the same cell — instance matching across two INDEPENDENT
+    segmenter runs on different crops. That is a genuinely hard problem, and three successive
+    geometric shortcuts at it were each wrong in a different way under adversarial review:
 
-def _unpack(m):
-    """Bool mask from the packed form. Masks are stored bit-packed (8x smaller) because fragments
-    accumulate across the WHOLE run before they can be resolved, and a bool array costs bbox AREA —
-    which for a diagonal spindly cell is mostly empty space. Measured worst case fell from ~1.1 GB
-    per gigapixel to ~140 MB. Unpacking happens only for pairs that already passed the cheap bbox
-    test, which rejects the overwhelming majority."""
-    return np.unpackbits(m["packed"], count=m["shape"][0] * m["shape"][1]).astype(bool).reshape(
-        m["shape"])
+      * bbox intersection      -> an unrelated cell inside a long fragment's bbox split one cell
+                                  into several, and two diagonal cells merged into one;
+      * bbox containment       -> silently DELETED cells (worse than the duplicate it replaced,
+                                  which at least left the cell present and detectable);
+      * IoU in the bbox window -> degenerate. The window shrinks in step with the overlap, so two
+                                  just-touching cells score 1.000 and merge, while a thin diagonal
+                                  process with 2 px of run disagreement scores 0.204 and splits.
+                                  It fails in BOTH directions, so no threshold fixes it.
 
+    Each attempt looked measured rather than guessed, and each calibration turned out to be an
+    artifact of a fixture that production could not produce. So this no longer tries: a cell that
+    no block saw whole is REPORTED, not reconstructed. Losing a small number of oversized cells
+    with a visible count is strictly better than silently duplicating, merging or deleting them,
+    which is what every version that tried to be clever actually did.
 
-def _pack(mask):
-    return {"packed": np.packbits(mask), "shape": tuple(mask.shape)}
+    The proper fix is to remove the need for matching: re-read a crop centred on the fragment,
+    padded past the cell, and segment THAT — the cell is then complete in one run and needs no
+    cross-block identity at all. Deduplicating those results is easy, because two re-segments of
+    one cell give the same centroid to within a pixel. That is the follow-on; it needs its own
+    review, not a fourth metric bolted onto this one.
 
-
-def _same_object(a, b):
-    """Do these two fragments describe the same physical cell?
-
-    BBOX GEOMETRY IS NOT IDENTITY, and every version of this that used it as a proxy was wrong in a
-    way that only a neighbour reveals — an unrelated cell inside a long fragment's bbox split one
-    cell into several, and two diagonal cells with intersecting bboxes collapsed into one. Both are
-    worst for spindly cells, whose axis-aligned bboxes are mostly empty space.
-
-    So identity is pixel OVERLAP, and specifically a SUBSTANTIAL one (see MIN_OVERLAP_IOU): fragments
-    of the same cell are seen from adjacent blocks whose read regions overlap by the halo, so within
-    that strip they describe the same pixels, while two abutting cells overlap only along a boundary
-    sliver as wide as the two runs disagree."""
-    ba, bb = a["_bbox"], b["_bbox"]
-    if not _bbox_overlaps(ba, bb):
-        return False
-    x0, y0 = max(ba[0], bb[0]), max(ba[1], bb[1])
-    x1, y1 = min(ba[2], bb[2]), min(ba[3], bb[3])
-    if x1 <= x0 or y1 <= y0:
-        return False
-    sa = _unpack(a["_mask"])[y0 - ba[1]:y1 - ba[1], x0 - ba[0]:x1 - ba[0]]
-    sb = _unpack(b["_mask"])[y0 - bb[1]:y1 - bb[1], x0 - bb[0]:x1 - bb[0]]
-    if sa.shape != sb.shape or sa.size == 0:
-        return False
-    union = int(np.count_nonzero(sa | sb))
-    if union == 0:
-        return False
-    return (int(np.count_nonzero(sa & sb)) / union) >= MIN_OVERLAP_IOU
-
-
-def _recover_truncated(fragments, kept):
-    """Recover cells that were clipped in EVERY block, one representative per real cell.
-
-    The centroid-in-core rule only assigns a cell correctly when the centroid it is applied to is the
-    cell's real one. A cell bigger than the halo is clipped in every block that sees it, so no block
-    holds its true centroid and none keeps it. Rather than lose it silently, the largest fragment is
-    kept and TAGGED, so a consumer can tell its area and outline describe part of a cell.
-
-    A fragment is dropped as already-covered only when a properly-kept cell's bbox CONTAINS it. That
-    direction matters: a complete cell's bbox contains its own clipped view, but an unrelated cell
-    that merely happens to sit inside a long fragment's bbox does not contain the fragment, and so
-    can no longer suppress it. Grouping between fragments uses shared pixels, not bboxes."""
-    # A fragment is credited to a kept cell purely by PIXEL identity. The previous version also
-    # required the kept cell's bbox to CONTAIN the fragment, which is a bbox proxy wearing a
-    # different hat: `pad=1` assumed two independent Cellpose runs agree on the boundary to within a
-    # pixel, and at 2 px of disagreement the containment fails and the seam duplicate comes back.
-    # The overlap test already rejects the case containment was added for — an unrelated cell inside
-    # a long fragment's bbox scores IoU 0.000.
-    orphans = [f for f in fragments if not any(_same_object(f, k) for k in kept)]
-    if not orphans:
-        return []
-
-    # CONNECTED COMPONENTS over "shares pixels", not a greedy pass against accepted representatives.
-    # Identity is TRANSITIVE and the relation is not complete: a cell long enough to span three
-    # blocks yields end fragments that share no pixels with each other, only with the middle one. A
-    # greedy loop accepts the largest, rejects the middle for overlapping it, then accepts the far
-    # end as a separate cell — returning one cell as two. Measured: 3 cells for 2 real ones.
-    n = len(orphans)
-    parent = list(range(n))
-
-    def _find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for i in range(n):
-        for j in range(i + 1, n):
-            # bbox first: four integer comparisons reject the overwhelming majority far more
-            # cheaply than two path-compressing _find calls.
-            if (_bbox_overlaps(orphans[i]["_bbox"], orphans[j]["_bbox"])
-                    and _find(i) != _find(j)
-                    and _same_object(orphans[i], orphans[j])):
-                parent[_find(i)] = _find(j)
-
-    groups = {}
-    for i, f in enumerate(orphans):
-        groups.setdefault(_find(i), []).append(f)
-
+    Kept cells are matched by CONTAINMENT ONLY, and only to suppress double-reporting in the count:
+    nothing is deleted or merged on the strength of it, so a wrong answer here costs an inaccurate
+    log line, not data.
+    """
+    kept_boxes = [k["_bbox"] for k in kept]
     out = []
-    for members in groups.values():
-        out.append(_merge_group(members))
-    return out
-
-
-def _merge_group(members):
-    """Reassemble one cell from its fragments: exact area, exact centroid, real outline.
-
-    Every block that sees part of the cell contributes a fragment, and adjacent read regions overlap
-    by the halo, so the UNION of the group's masks is the whole cell — the pixels are already in hand
-    and nothing has to be re-read. Taking the largest fragment instead (the first version of this)
-    reported 60-76% of the true area and a centroid pulled toward that fragment, which for a
-    non-convex cell need not lie on the cell at all. Since the centroid becomes a stage coordinate
-    for acquisition, an off-cell centroid is a wasted measurement.
-
-    `truncated` is still set: the reassembly is exact for a cell fully covered by its fragments, but
-    a cell extending past the outermost read region is genuinely unobserved there, so a consumer
-    should still be able to tell these apart from cells measured whole in one block."""
-    x0 = min(m["_bbox"][0] for m in members)
-    y0 = min(m["_bbox"][1] for m in members)
-    x1 = max(m["_bbox"][2] for m in members)
-    y1 = max(m["_bbox"][3] for m in members)
-    union = np.zeros((y1 - y0, x1 - x0), dtype=bool)
-    for m in members:
-        bx0, by0, bx1, by1 = m["_bbox"]
-        union[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0] |= _unpack(m["_mask"])
-    ys, xs = np.nonzero(union)
-    best = max(members, key=lambda m: m["area_px"])
-    out = dict(best)
-    out["truncated"] = True
-    if xs.size:
-        out["area_px"] = int(xs.size)
-        out["x"] = float(xs.mean()) + x0
-        out["y"] = float(ys.mean()) + y0
-        # Re-trace the outline from the reassembled cell so it describes the whole thing, not the
-        # largest piece. Falls back to the best fragment's outline if skimage is unavailable.
-        if best.get("outline") is not None:
-            try:
-                from skimage import measure as _measure
-                sub = np.pad(union, 1, mode="constant").astype(np.float32)
-                conts = _measure.find_contours(sub, 0.5)
-                if conts:
-                    cont = max(conts, key=len)
-                    if len(cont) > 6:
-                        cont = _measure.approximate_polygon(cont, tolerance=1.0)
-                    out["outline"] = [[float((c - 1) + x0), float((r - 1) + y0)]
-                                      for (r, c) in cont]
-            except Exception:
-                pass
+    for f in fragments:
+        if any(_bbox_contains(kb, f["_bbox"]) for kb in kept_boxes):
+            continue
+        out.append(f)
     return out
 
 
@@ -294,10 +179,8 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
                     cell = {"x": gx, "y": gy, "area_px": int(areas[cid]),
                             "_bbox": (rx0 + sl[1].start, ry0 + sl[0].start,
                                       rx0 + sl[1].stop, ry0 + sl[0].stop)}
-                    # Kept ONLY for fragments (see below), and dropped before returning. This is the
-                    # footprint `_same_object` intersects; it is bounded by the cell's own bbox, and
-                    # fragments are a small minority of cells, so the memory is incidental.
-                    cell["_mask"] = _pack(lab[sl] == cid)
+                    # `_bbox` is scratch for the clip test and the unrecoverable-cell count; it is
+                    # dropped before returning so it never reaches the cell table.
                     if outlines:
                         poly = _cell_outline(lab, cid, sl, rx0, ry0)
                         if poly is not None:
@@ -316,10 +199,16 @@ def segment_mosaic_iter(read_block, W: int, H: int, run_seg,
                     elif cx0 <= gx < cx1 and cy0 <= gy < cy1:
                         cells.append(cell)
         yield bi + 1, n
-    # A cell larger than the halo is clipped in EVERY block, so the rule above keeps it nowhere.
-    # Recover one representative per such cell rather than dropping it silently, tagged so a
-    # consumer can tell its area describes a fragment.
-    cells.extend(_recover_truncated(fragments, cells))
+    # A cell larger than the halo is clipped in EVERY block that sees it, so no block holds its
+    # true centroid and none keeps it. It is REPORTED rather than reconstructed — see
+    # `_unrecoverable` for why reassembly was removed.
+    _lost = _unrecoverable(fragments, cells)
+    if _lost:
+        _logger.warning(
+            "%d cell(s) were cut by the segmentation tiling in every block and could not be "
+            "measured whole, so they are NOT in the cell table. They are larger than the %d px "
+            "halo; raising the cell-diameter setting raises the halo with it.",
+            len(_lost), int(margin))
     for c in cells:
         c.pop("_bbox", None)
         c.pop("_mask", None)

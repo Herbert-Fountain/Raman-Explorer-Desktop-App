@@ -527,7 +527,6 @@ DROP_REASONS = {
     "outline_untraceable": "Outline could not be traced (mask may be split or too thin)",
     "too_small": "Too small (area {area:.0f} px²; minimum {minimum:.0f})",
     "touches_border": "Touches the image edge (truncated cell)",
-    "seam_truncated": "Reassembled from pieces across a segmentation tile seam",
     "non_finite": "A shape measurement was not finite",
 }
 
@@ -610,18 +609,6 @@ def shape_feature_matrix(cells, *, include_size=False, order=None, n_resample=25
         if cid is None:
             continue
         cid = int(cid)
-        # A cell reassembled across a tiling seam. `segment_mosaic` recovers it from its fragments
-        # with an exact area and centroid, but its OUTLINE is re-traced from the reassembled mask and
-        # the reassembly is exact only for a cell its fragments fully cover — so the boundary is the
-        # one thing about it that may still be part-cell. Since every descriptor here is a boundary
-        # measurement, such a cell is excluded under the same setting that excludes frame-clipped
-        # ones, and for the same reason.
-        #
-        # This is the consumer the `truncated` flag was created for. `touches_border` below only sees
-        # the OUTER mosaic frame; a seam-truncated cell sits nowhere near it and passes that check.
-        if exclude_border and c.get("truncated"):
-            dropped[cid] = "seam_truncated"
-            continue
         if exclude_border and image_shape is not None and touches_border(c, image_shape):
             dropped[cid] = "touches_border"
             continue
@@ -927,11 +914,10 @@ def touches_border(cell, image_shape, margin=1.0):
     block's own core region and defeat the centroid-based dedup — turning one cell into two half-cells
     with wrong areas rather than one.
 
-    This function still cannot see the seams — the block grid is not recorded per cell. But the gap
-    is now closed from the other end: `segment_mosaic` detects seam-truncated cells itself, reassembles
-    them from their fragments, and tags them `truncated`, and `shape_feature_matrix` drops those under
-    the same `exclude_border` setting (reason ``seam_truncated``). So a seam-truncated cell no longer
-    reaches the descriptors, even though this particular check would not have caught it."""
+    This function still cannot see the seams — the block grid is not recorded per cell. The gap is
+    closed from the other end instead: `segment_mosaic` detects cells cut by its own tiling and, when
+    no block saw one whole, REPORTS it rather than emitting a partial cell. So a seam-truncated cell
+    does not reach the descriptors at all, even though this check would not have caught it."""
     raw = cell.get("outline") if hasattr(cell, "get") else None
     if raw is None or len(raw) == 0 or image_shape is None:
         return False

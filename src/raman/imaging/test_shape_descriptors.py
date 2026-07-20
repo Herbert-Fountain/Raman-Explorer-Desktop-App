@@ -632,36 +632,3 @@ def test_curvature_stencil_recovers_the_true_curvature_of_a_circle():
     assert e512 < e256 / 3.0, f"not second-order accurate: {e256:.2e} -> {e512:.2e}"
 
 
-def test_seam_truncated_cells_are_dropped_from_the_feature_set():
-    """The consumer the `truncated` flag was created for.
-
-    `segment_mosaic` reassembles a cell that straddles a tiling seam and tags it. Its area and
-    centroid are exact, but its OUTLINE is re-traced from the reassembly, which is exact only for a
-    cell its fragments fully cover — and every descriptor here is a boundary measurement. So it is
-    excluded under the same setting that excludes frame-clipped cells.
-
-    `touches_border` alone could never have caught these: a seam-truncated cell sits nowhere near the
-    outer mosaic frame, which is exactly why the flag exists."""
-    rings = _icc_rings(n=6)
-    cells = [{"id": 10 + i, "outline": (r + 300).tolist()} for i, r in enumerate(rings)]
-    cells[2]["truncated"] = True
-    cells[4]["truncated"] = True
-
-    _X, ids, _n, dropped, _m = sd.shape_feature_matrix(
-        cells, order=ORDER, n_resample=NRS, icc_gate=False,
-        exclude_border=True, image_shape=(4000, 4000))
-    assert dropped.get(12) == "seam_truncated" and dropped.get(14) == "seam_truncated", dropped
-    assert 12 not in ids and 14 not in ids
-    assert set(ids) == {10, 11, 13, 15}, "only the tagged cells may be dropped"
-
-    # CONTROL: with the exclusion off they are kept, so their absence above is attributable to the
-    # flag and not to something else about those two cells.
-    _X2, ids2, _n2, dropped2, _m2 = sd.shape_feature_matrix(
-        cells, order=ORDER, n_resample=NRS, icc_gate=False,
-        exclude_border=False, image_shape=(4000, 4000))
-    assert set(ids2) == {10, 11, 12, 13, 14, 15}
-    assert not dropped2
-
-
-def test_the_seam_drop_reason_is_human_readable():
-    assert "seam" in sd.drop_reason_text("seam_truncated").lower()
