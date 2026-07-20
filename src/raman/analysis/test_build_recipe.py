@@ -95,3 +95,101 @@ def test_cells_signature_moves(field, val):
 def test_no_cross_scheme_collision():
     # A band recipe and a cells recipe can never hash-collide (different prefix AND payload shape).
     assert _band().signature().split(":", 1)[1] != _cells().signature().split(":", 1)[1]
+
+
+from raman.analysis.build_recipe import from_parts, recipe_from_explore_state
+
+
+class _StubPre:
+    def __init__(self): self.wavenumbers_ = None
+    def fit_transform(self, X, wn):
+        self.wavenumbers_ = np.asarray(wn, dtype=float); return np.asarray(X, dtype=float)
+    def transform(self, X): return np.asarray(X, dtype=float)
+    def get_params(self): return {"crop_enabled": True, "baseline_lam": 1e5}
+
+
+def test_from_parts_builds_band_recipe():
+    r = from_parts(np.array([1, 2]), np.array([600.0, 610.0]),
+                   np.array([[1.0, 2.0], [3.0, 4.0]]),
+                   {("cell", 1): {0: np.array([1.0, 2.0])}}, {1: "live"},
+                   np.array([[0, 1], [2, 0]]), 0.5, _StubPre(),
+                   fl_by_id={1: {"0": 10.0}})
+    assert r.mode == "band"
+    assert r.preprocessor is not None
+    assert len(r.band_content_hash) == 64
+    assert r.signature().startswith("band:")
+
+
+def _st(**over):
+    """A minimal Explore state dict (targeting-bridge shape)."""
+    import types
+    res = types.SimpleNamespace(
+        cell_ids=np.array([1, 2]), wavenumbers=np.array([600.0, 610.0]),
+        spectra=np.array([[1.0, 2.0], [3.0, 4.0]]),
+        point_spectra={("cell", 1): {0: np.array([1.0, 2.0])}},
+        groups={1: "live", 2: "dead"}, cell_round={})
+    st = dict(
+        band_results=res, band_results_token="tok-1",
+        labels=np.array([[0, 1], [2, 0]]), um_per_px=0.5, subtract_background=False,
+        round_view=None, acquisition_sessions=[],
+        mosaic_cells=[{"id": 1, "fl": {"0": 10.0}, "area_px": 4.0, "x": 1.0, "y": 1.0},
+                      {"id": 2, "fl": {"0": 20.0}, "area_px": 3.0, "x": 4.0, "y": 4.0}])
+    st.update(over)
+    return st
+
+
+_CFG = {"preprocess": {"crop_enabled": True, "baseline_lam": 1e5}}
+
+
+def test_setter_equals_comparer():
+    st = _st()
+    a = recipe_from_explore_state(st, _CFG).signature()
+    b = recipe_from_explore_state(st, _CFG).signature()      # comparer re-derives from same state
+    assert a == b
+
+
+def test_exclude_moves_signature():
+    st = _st()
+    base = recipe_from_explore_state(st, _CFG).signature()
+    st["mosaic_cells"][0]["excluded"] = True
+    assert recipe_from_explore_state(st, _CFG).signature() != base
+
+
+def test_fl_value_recompute_moves_signature():
+    st = _st()
+    base = recipe_from_explore_state(st, _CFG).signature()
+    st["mosaic_cells"][0]["fl"]["0"] = 999.0
+    assert recipe_from_explore_state(st, _CFG).signature() != base
+
+
+def test_recalibration_moves_signature():
+    st = _st()
+    base = recipe_from_explore_state(st, _CFG).signature()
+    st["um_per_px"] = 0.6
+    assert recipe_from_explore_state(st, _CFG).signature() != base
+
+
+def test_band_hash_memoized_on_token():
+    # Same token → the expensive band hash is reused (memo hit), not re-derived.
+    st = _st()
+    recipe_from_explore_state(st, _CFG)
+    cached = st.get("_recipe_band_hash")
+    assert cached and cached[0] == "tok-1"
+    # A token bump forces a re-hash (content changed).
+    st["band_results_token"] = "tok-2"
+    recipe_from_explore_state(st, _CFG)
+    assert st["_recipe_band_hash"][0] == "tok-2"
+
+
+def test_cells_mode_when_no_band_results():
+    st = _st(band_results=None)
+    r = recipe_from_explore_state(st, _CFG)
+    assert r.mode == "cells" and r.signature().startswith("cells:")
+
+
+def test_cells_signature_ignores_display_only_state():
+    # A key that is NOT a build input (e.g. a display-name map) must not move the cells signature.
+    st = _st(band_results=None)
+    base = recipe_from_explore_state(st, _CFG).signature()
+    st["fl_channel_names"] = {"0": "Live/Dead renamed"}
+    assert recipe_from_explore_state(st, _CFG).signature() == base

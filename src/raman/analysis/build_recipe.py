@@ -142,3 +142,123 @@ class BuildRecipe:
             raise ValueError(f"BuildRecipe.signature: unknown mode {self.mode!r}")
         blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         return f"{self.mode}:{hashlib.sha256(blob.encode()).hexdigest()}"
+
+
+def _preprocess_config_of(preprocessor) -> tuple:
+    """Best-effort canonical, hashable snapshot of the preprocessor's parameters (drives crop +
+    baseline + despike + denoise/normalize). Real ``RamanPreprocessor`` exposes sklearn-style
+    ``get_params``; a duck-typed stub without it degrades to an empty config (its build output is
+    still correct — only the signature loses preprocess sensitivity, which stubs don't exercise)."""
+    gp = getattr(preprocessor, "get_params", None)
+    if not callable(gp):
+        return ()
+    try:
+        return tuple(sorted((str(k), v) for k, v in gp().items()))
+    except Exception:
+        return ()
+
+
+def _labels_fingerprint(labels) -> str:
+    import numpy as np
+    if labels is None:
+        return ""
+    return hashlib.sha256(np.ascontiguousarray(labels).tobytes()).hexdigest()
+
+
+def from_parts(cell_ids, wavenumbers, spectra, point_spectra, groups, labels, um_per_px,
+               preprocessor, *, background_on=False, excluded_ids=(), round_of_cell=None,
+               committed=False, fl_round=None, sessions=None, experiment_id=None, well_id=None,
+               fl_by_id=None, round_view=None):
+    """Assemble a band-mode BuildRecipe from the historical loose-arg build inputs. The one adapter
+    used by tests and by the app's ingest glue, so the signature is computed the same way everywhere.
+    ``background_on`` replaces the old precomputed ``background`` vector (the build derives the blank
+    from ``point_spectra`` when on)."""
+    import types
+    res = types.SimpleNamespace(spectra=spectra, wavenumbers=wavenumbers, cell_ids=cell_ids,
+                                groups=groups, point_spectra=point_spectra)
+    return BuildRecipe(
+        mode="band", cell_ids=cell_ids, wavenumbers=wavenumbers, spectra=spectra,
+        point_spectra=point_spectra, groups=groups, labels=labels, preprocessor=preprocessor,
+        background_on=bool(background_on),
+        round_of_cell=dict(round_of_cell or {}), committed=bool(committed),
+        fl_round=fl_round, sessions=sessions, experiment_id=experiment_id, well_id=well_id,
+        round_view=round_view, um_per_px=um_per_px,
+        excluded_ids=tuple(sorted(int(x) for x in (excluded_ids or ()))),
+        fl_by_id=dict(fl_by_id or {}),
+        band_content_hash=band_results_content_hash(res),
+        labels_fingerprint=_labels_fingerprint(labels),
+        preprocess_config=_preprocess_config_of(preprocessor),
+    )
+
+
+def _band_content_hash_cached(st) -> str:
+    """Reuse the band-content hash unless the generation counter moved (its contract: it bumps iff
+    band content changed). Both setter and comparer call this → identical value cheaply. The counter
+    is the memo-validity key ONLY; the stored/returned value is the content hash (persistent-key safe)."""
+    res = st.get("band_results")
+    if res is None:
+        return ""
+    tok = st.get("band_results_token")
+    cache = st.get("_recipe_band_hash")
+    if cache is not None and cache[0] == tok and tok is not None:
+        return cache[1]
+    h = band_results_content_hash(res)
+    st["_recipe_band_hash"] = (tok, h)
+    return h
+
+
+def _labels_fingerprint_cached(st) -> str:
+    """Hash the mask once per labels-object change (memoized on object identity). A mask edit /
+    re-segmentation always REPLACES st['labels'] with a fresh array → new id → re-hash. The tiny
+    id-recycling risk is backstopped: every edit path also triggers an explicit rebuild with the
+    fresh mask, and a cold cache (reload) always recomputes the content-derived value."""
+    labels = st.get("labels")
+    cache = st.get("_recipe_labels_fp")
+    if cache is not None and cache[0] == id(labels):
+        return cache[1]
+    fp = _labels_fingerprint(labels)
+    st["_recipe_labels_fp"] = (id(labels), fp)
+    return fp
+
+
+def recipe_from_explore_state(st, cfg):
+    """THE single place app state becomes a recipe. Auto-selects mode from ``st['band_results']``.
+    Qt-free (st/cfg are plain dicts); safe to call on the main thread from both the ingest setter and
+    the autobuild comparer. Memoizes the two expensive hashes on ``st`` (see the *_cached helpers)."""
+    st = st or {}
+    res = st.get("band_results")
+    mcells = st.get("mosaic_cells") or []
+    if res is not None:
+        excluded = tuple(sorted(int(c["id"]) for c in mcells
+                                if c.get("excluded") and c.get("id") is not None))
+        fl_by_id = {int(c["id"]): dict(c.get("fl") or {}) for c in mcells
+                    if c.get("id") is not None and c.get("fl")}
+        roc = dict(getattr(res, "cell_round", None) or {})
+        acq = st.get("acquisition_sessions") or []
+        if not roc and acq:
+            from raman.core.acquisition_session import (
+                round_of_cell as _roc_fn, sessions_from_jsonable as _sfj)
+            sess = _sfj(acq) if (acq and isinstance(acq[0], dict)) else acq
+            roc = _roc_fn(sess)
+        from raman.imaging.preprocess import preprocessor_from_config
+        pre = preprocessor_from_config(cfg or {})
+        return BuildRecipe(
+            mode="band",
+            cell_ids=res.cell_ids, wavenumbers=res.wavenumbers, spectra=res.spectra,
+            point_spectra=res.point_spectra, groups=res.groups,
+            labels=st.get("labels"), preprocessor=pre, um_per_px=st.get("um_per_px"),
+            background_on=bool(st.get("subtract_background")),
+            excluded_ids=excluded, fl_by_id=fl_by_id, round_of_cell=roc, committed=bool(acq),
+            fl_round=None, sessions=None, experiment_id=None, well_id=None,
+            round_view=st.get("round_view"),
+            band_content_hash=_band_content_hash_cached(st),
+            labels_fingerprint=_labels_fingerprint_cached(st),
+            preprocess_config=_preprocess_config_of(pre),
+        )
+    # cells mode: BF+FL dot plot, exclusion applied BEFORE the digest (as _build_cells does).
+    cells = [c for c in mcells if not c.get("excluded")]
+    geom = tuple((int(c["id"]), c.get("area_px"), c.get("x"), c.get("y"))
+                 for c in cells if c.get("id") is not None)
+    fl_by_id = {int(c["id"]): dict(c.get("fl") or {}) for c in cells
+                if c.get("id") is not None and c.get("fl")}
+    return BuildRecipe(mode="cells", cells=geom, fl_by_id=fl_by_id, um_per_px=st.get("um_per_px"))
