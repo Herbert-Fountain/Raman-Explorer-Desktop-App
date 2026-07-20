@@ -13,6 +13,49 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — Phase-1 M2: active-well swap orchestration (contamination-guarded)
+
+**Motivation.** The multi-well Experiment container needs to switch the *active* well by reusing the
+proven single-session load path in place (mutating the one shared `AppState`), **without** contaminating
+the destination well — no stale named groups, no in-flight worker applying well-A's result onto well-B,
+no race with an in-flight save. A two-persona design review found the naive version would ship two
+production-only contamination bugs invisible to the synchronous test harness; both are fixed here.
+
+**What was implemented.** A pure orchestration `swap_active(exp, well_id, driver)` (in
+`session/experiment.py`) over an injected `driver` protocol, so the exact call order and the two abort
+guards are unit-testable with no Qt. Each `WellHandle` gained a `handle_transient` field carrying that
+well's Explore view+group snapshot across a swap. The real adapter `WellSwapDriver` (new
+`app/well_swap.py`) binds the protocol to the live `TargetingWindow` + `ExploreWindow`. The swap:
+dirty-guard (confirm; decline aborts) → block on any in-flight save → quiesce in-flight compute workers →
+snapshot the outgoing well onto its handle → load the destination bundle → restore the destination's own
+snapshot → advance the active pointer. It returns a swap-out/swap-in millisecond split (swap-in — the
+reload — dominates). A manual `scripts/bench_swap.py` times a self-swap on a real session.
+
+**Methodological decisions.** These bear on *which cells and named groups a user sees per well*, so they
+are scientific-integrity relevant even though no computed quantity changes. (1) **The destination art is
+fully built before any state is restored.** In production the load kicks an *asynchronous* band-build
+whose apply-step wipes `_groups`/`_gated`/`_gate`; restoring right after the load returns would be erased
+by that trailing build. The adapter's `load` therefore runs the load *then* forces a **synchronous**
+rebuild, whose inline apply supersedes the pending async one and does the wipe before the restore. (2)
+**Worker quiesce cancels the band-build through a dedicated `cancel_build()`** that also clears the busy
+flag (a bare group-cancel would strand it and make the destination never rebuild), plus a group-cancel of
+the five grouped compute workers (embeddings, ask, group-stats, field-reconstruction, shape-clusters). A
+static guard test enumerates every worker call-site and asserts each is quiesced or documented-safe, so a
+newly added worker cannot silently contaminate a swap. (3) **The mid-save wait pumps the Qt event loop**
+(the save's `_saving` flag clears in a main-thread queued callback, so a blocking wait would deadlock) and
+**aborts the swap on timeout** — the app never swaps into a half-written well. (4) Excluding a cell and
+every other data-integrity choke-point is untouched; the swap reuses the verbatim load path.
+
+**Verification.** Headless: pure-orchestration call-order + both abort guards (fake driver); adapter unit
+tests; a pumped-vs-timeout save-wait proof; an **asynchronous** guard on a real offscreen `ExploreWindow`
+proving a restored named group survives the trailing async build (the case the sync harness cannot catch,
+warming numba on the main thread first); and an offscreen swap round-trip proving no A→B group bleed and
+that A's groups return on swap-back. Mutation-verified: dropping the dirty-guard reddens the decline test;
+dropping the forced-synchronous rebuild reddens both the restore-survives and load-order tests. Scoped
+suites (`test_experiment`, `test_well_swap`, `test_explore_window`) green.
+
+---
+
 ## 2026-07-20 — Phase-1 prep: the data-model spine now actually reaches the analysis art
 
 **Motivation.** A design review of the forthcoming multi-well "Experiment container" verified against the
