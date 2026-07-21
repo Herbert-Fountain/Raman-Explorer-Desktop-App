@@ -2,7 +2,7 @@
 
 Tools for **seeing and regression-testing the desktop app's GUI without a live display** — so panels and
 the napari canvas can be inspected and diffed from the terminal (incl. by an AI assistant, which can read
-the PNGs). Source: `src/gui_probe.py`, `src/gui_capture.py`, `src/test_gui_golden.py`.
+the PNGs). Source: `src/raman/app/gui_probe.py`, `src/raman/app/gui_capture.py`, `src/test_gui_golden.py`.
 
 ## Why the native platform (not `offscreen`)
 
@@ -56,7 +56,7 @@ Helpers: `find` / `find_all` (by kind / text / objectName / current value), `cli
 BF/scatter, `click_view(plot, data_x, data_y)` maps a data coordinate to a viewport pixel and dispatches
 a real click (so the plot's `sigMouseClicked` selection handler fires) — valid once the plot is shown +
 sized (i.e. during a native capture). The widget helpers have offscreen unit tests in
-`src/test_gui_probe.py`; `click_view` is validated via capture.
+`src/raman/app/test_gui_probe.py`; `click_view` is validated via capture.
 
 ## 2. Golden regression (`src/test_gui_golden.py`)
 

@@ -1,7 +1,7 @@
 # Session format migration: `.zip` → zarr
 
-Status: **Phase 1 implemented** — `src/session_zarr.py` round-trips the analysis `RamanDataset` to/from a
-single-file zarr v3 zip store, proven bit-for-bit by `src/test_session_zarr.py`. It is a standalone module
+Status: **Phase 1 implemented** — `src/raman/session/session_zarr.py` round-trips the analysis `RamanDataset` to/from a
+single-file zarr v3 zip store, proven bit-for-bit by `src/raman/session/test_session_zarr.py`. It is a standalone module
 and does **not** touch the live `.zip` save/load path yet. Remaining phases (out-of-core reads, chunk-level
 incremental save, wiring into `session_io`, and the state-partition prerequisite) are below. The zarr
 decision itself is settled (not HDF5) — see the project notes.

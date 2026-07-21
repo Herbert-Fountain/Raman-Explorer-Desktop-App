@@ -1,5 +1,7 @@
 # Refactor SESSION_LOG — cross-iteration memory
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 Append-only working log for the `targeting_window.open()` decomposition loop (newest at bottom of each
 day). Read the TAIL of this + the bottom of `docs/CODEBASE_HEALTH.md` Progress log to orient each iteration.
 Per increment: **Landed** (id + numbers), **Struggles/surprises**, **Risks/left open**.

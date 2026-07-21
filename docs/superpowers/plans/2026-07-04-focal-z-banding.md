@@ -1,5 +1,7 @@
 # Focal Z-Banding Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let the app calibrate a per-sample focus height map from landmark Z readings, split the gated cells into fixed-Z focal bands, export one WITec point-list per band, and merge the operator's per-band results back into one per-cell dataset.

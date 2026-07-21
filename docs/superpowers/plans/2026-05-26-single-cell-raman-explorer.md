@@ -1,5 +1,7 @@
 # Single-Cell Raman Explorer — Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`. `src/cell_explorer.py` was deleted outright (2026-07-09) and has no current equivalent.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a per-cell Raman analysis pipeline + interactive matplotlib explorer for the Huh7 single-cell scan, on top of the existing Stages 1–3 (ingest, registration, preprocess).

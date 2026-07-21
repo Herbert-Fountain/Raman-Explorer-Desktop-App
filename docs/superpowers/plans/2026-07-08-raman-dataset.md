@@ -1,5 +1,7 @@
 # RamanDataset (E17) — implementation plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > Spec: `docs/superpowers/specs/2026-07-08-raman-dataset-design.md` (read it — carries the verified
 > 12-key art map + the lossless `as_art()` contract). TDD; each step always-green. `- [ ]` steps.
 

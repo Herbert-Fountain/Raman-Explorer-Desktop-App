@@ -1,5 +1,7 @@
 # Targeted Single-Cell Raman Acquisition — Design Spec
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-05-27
 **Author:** Herb (with Claude)
 **Status:** In design — cut-out slide-prep approach adopted (2026-05-27)

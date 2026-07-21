@@ -172,7 +172,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
       `self` to promote to → captured locals become PARAMS, or the piece moves to a module). So B2's FIRST
       extraction validates a NEW pattern and MUST golden (like B1.1). Do the SAFEST self-contained pieces first:
   - [x] B2.1 — moved `_DropWidget` (the 19 L QWidget image-drop subclass) from napari_explorer.main() to new
-        `src/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
+        `src/raman/app/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
         (`on_drop` injected via `__init__`). AST-IDENTICAL modulo docstring-whitespace-dedent (indent-4→0). main()
         1143→1125; MAX_FN_LINES ratcheted 1143→1125 (main is still the worst). **GOLDEN RAN — validated the new
         class→module pattern AND caught a real regression the fast suite/AST-identity could NOT: the a11y-tree
@@ -189,7 +189,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
         golden DEFERRED (non-widget QObject, fast-suite-covered). The now-unused `_EmbQObject`/`_EmbSignal` import
         moved with the class. main() 1125→1122; MAX_FN_LINES 1125→1122.
   - [x] B2.3 — moved `_apply_selection_to_scatter` (17 L nested closure: re-renders an embedding scatter with a
-        cyan highlight on selected cells) to new `src/scatter_selection.py`; main() imports it back as
+        cyan highlight on selected cells) to new `src/raman/app/scatter_selection.py`; main() imports it back as
         `_apply_selection_to_scatter` (local name kept → the 2 by-reference injection sites are byte-unchanged).
         IDEAL nested-def candidate: captured ONLY `pg` (pyqtgraph), an importable module — so the body is
         byte-identical (module imports pyqtgraph), NO param-threading, and it is never called directly (only
@@ -256,7 +256,7 @@ hand-maintained counter that could silently drift (a forgotten reset used to tur
 - [x] D1 — Validate `configs/config.yaml` at load into a typed structure (clear "missing/unknown key" error),
       replacing raw `cfg['paths'][...]` subscripts. Add a test with a good + a malformed config. DONE (D1a
       validator + D1b entry-point migration). SPLIT:
-  - [x] D1a — the validator. New `src/app_config.py`: `load_config(path)` reads UTF-8 (fixing a latent Windows
+  - [x] D1a — the validator. New `src/raman/core/app_config.py`: `load_config(path)` reads UTF-8 (fixing a latent Windows
         cp1252 bug — the file has a µ) + `validate_config(cfg)` checks the required `paths` keys (raw_dir/
         interim_dir/processed_dir/reports_dir), rejects UNKNOWN path keys (catches typos like `procesed_dir`),
         and requires a non-empty `maps` list of {id, relpath} — each failure raises `ConfigError` NAMING the
@@ -661,7 +661,7 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
   returns the same dict for the real config, proven by D1a). Full suite 1042 passed / 11 skipped. Golden deferred
   (startup cfg identical; D1a already validated the real config). Non-substantive (mechanical import/call swap).
   **D1 COMPLETE (D1a + D1b). Next: D2 → D3, then the loop STOPS.**
-- `[INCREMENT] D1a` — new `src/app_config.py`: `load_config` (UTF-8 read — fixes a latent Windows cp1252
+- `[INCREMENT] D1a` — new `src/raman/core/app_config.py`: `load_config` (UTF-8 read — fixes a latent Windows cp1252
   decode bug, the file has a µ) + `validate_config` — validates the required `paths` keys (raw_dir/interim_dir/
   processed_dir/reports_dir), REJECTS unknown path keys (catches typos like `procesed_dir`), and requires a
   non-empty `maps` list of {id, relpath}. Each failure raises `ConfigError` NAMING the offending key, replacing
@@ -714,7 +714,7 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
   phase is now nearly exhausted — NEXT should be a developer-lens CRITIQUE of the B2 batch (B2.1–B2.4), then a
   pivot to Track C1 / D1-D3; the MainController redesign needs Herb.**
 - `[INCREMENT] B2.3` — moved `_apply_selection_to_scatter` (17 L nested closure — cyan-highlights selected cells
-  on the live embedding scatters) from napari_explorer.main() to new `src/scatter_selection.py`; imported back as
+  on the live embedding scatters) from napari_explorer.main() to new `src/raman/app/scatter_selection.py`; imported back as
   `_apply_selection_to_scatter` so the 2 by-reference injection sites (build_clustering_widget + ResultsWindow)
   are byte-unchanged. FIRST nested-def→module extraction: chosen because it captured ONLY `pg` (pyqtgraph, an
   importable module) with 0 main()-STATE captures and is never called directly — so the body is byte-identical
@@ -733,7 +733,7 @@ Format: one line per turn, tagged `[INCREMENT]` / `[GOLDEN]` / `[RETRO]` / `[CRI
   `_EmbedPrecomputeSignals` is absent from every `gui_golden/*` file (non-widget QObject, not in any a11y tree),
   so a golden would exercise nothing this touched (iters_since_golden=1).**
 - `[GOLDEN] B2.1` — FIRST Track B2 (main) extraction: moved the `_DropWidget` main-local QWidget subclass to a
-  new `src/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
+  new `src/raman/app/drop_widget.py`; main() imports `from drop_widget import _DropWidget`. Captured 0 main() locals
   (`on_drop` injected via `__init__`, base `QWidget` is module-global). Proof: AST-IDENTICAL to HEAD's class
   modulo the indent-4→0 docstring-whitespace dedent (class name now byte-identical too). main() 1143→1125;
   MAX_FN_LINES 1143→1125 (main still the worst → the pivot now ratchets the ceiling). Fast suite 1027 passed.

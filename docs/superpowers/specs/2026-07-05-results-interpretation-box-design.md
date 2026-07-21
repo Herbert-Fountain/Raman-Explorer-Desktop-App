@@ -1,5 +1,7 @@
 # Results: a "What this means" interpretation box — Design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-07-05
 **Status:** Design approved (Herb, 2026-07-05): facts + neutral guidance (no "confound"
 labelling); a collapsible box under the plots. Covers Ask (Compare + Correlate) and Group

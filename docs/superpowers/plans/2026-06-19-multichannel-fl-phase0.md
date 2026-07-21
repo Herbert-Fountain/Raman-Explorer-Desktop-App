@@ -1,5 +1,7 @@
 # Multichannel FL — Phase 0 (foundation) Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Load a single multichannel fluorescence tiff at the BF's field of view, validate it matches the BF dimensions (with a 90° rotation control), let the user tag each channel (name + mode), and compute a per-cell mean-intensity readout inside each cell outline.

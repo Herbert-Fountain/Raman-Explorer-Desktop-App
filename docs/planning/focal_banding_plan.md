@@ -29,7 +29,7 @@ confirmed runs fine when nothing is looping).
 
 1. **Focus a spread of CELLS** (not blanks — the blank substrate sits at a different
    Z than the cell focal plane; focus on cells). Log (X,Y,Z) via the Video Control.
-2. **Fit the focus surface** (`src/focus_surface.py`, TPS + LOOCV) from those points.
+2. **Fit the focus surface** (`src/raman/imaging/focus_surface.py`, TPS + LOOCV) from those points.
 3. **Bin all 2030 cells into Z-bands** of width = 2×tolerance. Each band = the cells
    (anywhere on the sample) whose predicted focus Z falls in that window.
 4. **Per band, once:** topography OFF → set objective (microscope) Z to the band's
@@ -75,7 +75,7 @@ possible it'd be ~3.) Decision: **Plan 2 — automated banding.**
 
 ## What already works (reliable, verified this session)
 
-- `src/witec_ui_driver.py` — `connect()`, **`get_software_z()`** (Video Control
+- `src/raman/targeting/witec_ui_driver.py` — `connect()`, **`get_software_z()`** (Video Control
   `Microscope Z → S:`) and **`get_sample_xy()`** (`Sample Position → X:/Y:`), both
   verified against on-screen values. `move_z`/`move_xy` intentionally **raise**
   (side-panel nodes are the wrong/piezo frame). Reads come from the Video Control WPF

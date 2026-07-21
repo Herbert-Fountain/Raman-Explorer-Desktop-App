@@ -1,5 +1,7 @@
 # Nuclear-vs-Cytoplasm Raman (Phase 2) — Design
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 **Date:** 2026-07-06
 **Status:** Design approved (Herb, 2026-07-06).
 **Builds on:** Phase 1 brightfield nucleus segmentation

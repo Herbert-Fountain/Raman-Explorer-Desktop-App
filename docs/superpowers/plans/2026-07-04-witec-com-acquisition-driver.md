@@ -1,5 +1,7 @@
 # WITec COM Acquisition Driver Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A standalone instrument-PC CLI that reads the exported point-list CSV, builds a robust whole-area focus surface by spectral-autofocusing a grid, then sets Z per target and acquires a single spectrum — bypassing the WITec point list's missing-Z limitation.

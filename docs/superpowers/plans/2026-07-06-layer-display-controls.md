@@ -1,5 +1,7 @@
 # Display-layer Controls (Sub-project A) Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A "Display layers" panel giving per-layer toggle + opacity/size + color/thickness control over the five Targeting-Setup highlight layers, plus a unified per-cell status fill and a nucleus contour, all saved to the session.

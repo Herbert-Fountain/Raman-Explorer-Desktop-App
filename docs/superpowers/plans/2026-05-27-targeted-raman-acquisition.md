@@ -1,5 +1,7 @@
 # Targeted Single-Cell Raman Acquisition Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a software pipeline that turns a brightfield mosaic of a grid-cut-out slide into a WITec-compatible CSV point list, so the Raman instrument can be driven to image only known cell positions instead of blanket-scanning glass.

@@ -1,5 +1,7 @@
 # Results-snapshot extraction (roadmap E4) — implementation plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > characterize-before-refactor; TDD the pure module first, then delegate the closure. `- [ ]` steps.
 
 **Goal:** Extract the Results per-cell snapshot logic from `napari_explorer.main()` into a tested

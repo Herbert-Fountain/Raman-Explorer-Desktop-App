@@ -6,7 +6,7 @@
 >
 > Created 2026-07-07. Grounded in a six-agent architectural audit + two adversarial perspective
 > re-maps (skeptical developer; big-data/analysis-systems) + confirmed industry standards
-> (sources in the appendix). Evidence lives in `src/napari_explorer.py` and the sibling modules.
+> (sources in the appendix). Evidence lives in `src/raman/app/napari_explorer.py` and the sibling modules.
 >
 > **⤷ See also `docs/CODEBASE_HEALTH.md`** (2026-07-09) — the post-refactor health audit + the
 > actionable P0–P3 checklist. Headline: the E-series seams are real, but the god-file was *relocated*
@@ -439,7 +439,7 @@ to the audit's extraction units.
   entangled with the nearest-centroid fallback.)*
 - [~] **E3 · `embedding_cache.py`.** *(2026-07-08 — plan
   `docs/superpowers/plans/2026-07-08-embedding-cache-extraction.md`; site-mapped by a subagent first.)*
-  Extracted the near-pure embedding logic to `src/embedding_cache.py`: `data_fingerprint` (cache key),
+  Extracted the near-pure embedding logic to `src/raman/analysis/embedding_cache.py`: `data_fingerprint` (cache key),
   `cache_key`, `embedding_params_str`, `embedding_fit` (umap/tsne, `random_state=42`), and
   `load_embedding`/`save_embedding` (path + shared `threading.Lock` passed in; RMW merge preserving
   other methods' entries; float32 downcast; None-path disables caching). The closure keeps
@@ -547,7 +547,7 @@ to the audit's extraction units.
 
 - [x] **E12 · Typed bridge interfaces.** *(2026-07-08 — plan
   `docs/superpowers/plans/2026-07-08-typed-bridges.md`; adversarially-verified bridge map.)* **Phase 1
-  DONE (additive, zero runtime risk):** new `src/bridges.py` — `ExploreDataSource(_explore_ops)` +
+  DONE (additive, zero runtime risk):** new `src/raman/app/bridges.py` — `ExploreDataSource(_explore_ops)` +
   `TargetingBridge(_targeting_shared)` typed facades that wrap the live dicts and centralize each op's
   correct fallback (`get_art()` → None matching the old lambda so migration is 1:1; commands no-op;
   `.state` by identity). **Phase 2 DONE:** all consumer reads migrated to the facades — every
@@ -568,12 +568,12 @@ to the audit's extraction units.
   skip) → adversarial review / byte-identity proof. main() keeps a thin delegator so call sites are
   unchanged. Result: `napari_explorer.py` ~16k → 5,677 lines; the four builders (10,338 lines) now live
   in `analysis_panel.py` / `results_window.py` / `explore_window.py` / `targeting_window.py`.)*
-  **Stage A DONE — `AnalysisPanel` (`src/analysis_panel.py`):** the analysis/Results tab dispatcher
+  **Stage A DONE — `AnalysisPanel` (`src/raman/analysis/analysis_panel.py`):** the analysis/Results tab dispatcher
   (`_make_analysis_panel`, 380 lines). The four per-tab builders (Ask/Clustering/Heatmap/Group-Stats)
   stay as closures in `main()` and are **injected as callables** (their deep capture surface never
   touches the class); `results_tab_state` shared by reference; `rehydrate()` stub for E16. 6-test
   offscreen smoke suite; adversarial review = faithful/behaviour-preserving; suite 492→498.
-  **Stage B DONE — `ResultsWindow` (`src/results_window.py`):** the Results-mode central-widget builder
+  **Stage B DONE — `ResultsWindow` (`src/raman/analysis/results_window.py`):** the Results-mode central-widget builder
   (`_open_results_window`, 293 lines → a controller class). Seven `main()`-captures injected explicitly
   (incl. the easy-to-miss `_apply_selection_to_scatter`, buried in `_refresh`, and `_results_embcache_path`
   — both callables); `_results_windows`/`_results_state` shared by reference and mutated in place; the
@@ -584,7 +584,7 @@ to the audit's extraction units.
   (`_populate_results_panel`/`_switch_to_results`) deliberately stay in `main()`. Verified: adversarial
   review + a normalized line-diff vs `git HEAD` (every original code line survives; the only "dropped"
   lines are the function-local imports hoisted to module level); suite 498→506. `rehydrate()` stub for E16.
-  **Stage C DONE — `ExploreWindow` (`src/explore_window.py`):** the Explore-mode central-widget builder
+  **Stage C DONE — `ExploreWindow` (`src/raman/app/explore_window.py`):** the Explore-mode central-widget builder
   (`_open_explore_window`, ~2000 lines). Too large to flatten safely, so a different (safer) transform:
   the body was moved **verbatim** — all 86 nested closures + the `_ExBuildSignals` QObject stay nested
   inside `open()` — and only the capture surface changed. `symtable` proved that surface is exactly 8
@@ -597,7 +597,7 @@ to the audit's extraction units.
   body vs `git HEAD` (identical, preamble aside) + `py_compile` + a 3-test offscreen smoke suite (real
   shell build, singleton reuse, in-place `_explore_ops` wiring); suite 506→509. `main()` keeps a thin
   `_open_explore_window` delegator so all three call sites are unchanged.
-  **Stage D DONE — `TargetingWindow` (`src/targeting_window.py`):** the Targeting Setup builder
+  **Stage D DONE — `TargetingWindow` (`src/raman/targeting/targeting_window.py`):** the Targeting Setup builder
   (`_open_targeting_setup_window`, ~7800 lines — the giant: 213 nested functions + 3 nested classes).
   Same size-safe verbatim-body + capture-preamble transform as Stage C. `symtable` gave the exact
   capture set — 12 free vars, all read-only — so the ~7800 lines are byte-for-byte identical to the
@@ -622,7 +622,7 @@ to the audit's extraction units.
   Results has a reuse-token cache), so a single template would silently reorder coupled ops — the router
   calls each mode's VERBATIM enter instead. Verified behaviour-preserving by the harness golden (drives
   `router.switch` for every mode; 11 pass) + 1 new unit test. Suite 577→578.
-  **FOUNDATION DONE — `CentralWidgetSwapper` (`src/central_swapper.py`):** the central-widget swap core
+  **FOUNDATION DONE — `CentralWidgetSwapper` (`src/raman/app/central_swapper.py`):** the central-widget swap core
   (`_stash`/`_show_central_override`/`_restore_napari_central` + `_central_swap` state + hidden
   `_swap_holder`) lifted verbatim into a class taking the `QMainWindow` as a constructor dependency — the
   *only* thing that blocked offscreen testing. This is the un-GUI-verifiable heart of the mode layer
@@ -632,7 +632,7 @@ to the audit's extraction units.
   injected; every one caught — the visible-before-place reorder initially slipped past a state assertion
   offscreen, so TC18 pins the call ORDER directly). Behaviour proven identical to the closures by a
   code-normalized diff vs `git HEAD`. main() now delegates to the class; suite 512→530.
-  **APPSHELL SLICE DONE — `ModeStyler` + `toggle_hidden_menus` + `ModeRouter` (`src/app_shell.py`):**
+  **APPSHELL SLICE DONE — `ModeStyler` + `toggle_hidden_menus` + `ModeRouter` (`src/raman/app/app_shell.py`):**
   built on the tested swapper. (a) `ModeStyler` — data-driven active-mode marker (name→action loop
   replacing the 6 hardcoded setText ternaries); proven behaviourally identical to the original for all 8
   active values × 6 labels. (b) `toggle_hidden_menus` — the File▸Show/Hide escape hatch, pure QAction
@@ -651,7 +651,7 @@ to the audit's extraction units.
   verification, on top of this now-centralized dispatch. *Depends:* E13.
 - [x] **E15 · `CanvasClickDispatcher`. DONE** *(2026-07-09.)* Extracted the Targeting BF click handler
   (`_on_plot_mouse_clicked`, now in `targeting_window.py`) into a pure, tested
-  `CanvasClickDispatcher` (`src/canvas_click.py`): the 8 mutually-exclusive click modes (cell-edit,
+  `CanvasClickDispatcher` (`src/raman/core/canvas_click.py`): the 8 mutually-exclusive click modes (cell-edit,
   nucleus-edit, region/include polygons, exclude, blank, band, default landmark) became per-mode handler
   closures registered in priority order; `dispatch(event)` routes to the first active one (or the
   default). Handler bodies are verbatim and the priority is identical, so behaviour is preserved; the
@@ -664,7 +664,7 @@ to the audit's extraction units.
 
 - [x] **E6 · `session_io.py`. DONE** *(2026-07-09.)* Extracted the two Qt-free halves — `_write_session_zip`
   (1 capture: `_np`) and `_read_session` (5 captures: `_np` + 4 helper closures injected as kwargs) — from
-  `targeting_window.py` into `src/session_io.py`, verbatim. `symtable` gave the exact capture surface; the
+  `targeting_window.py` into `src/raman/session/session_io.py`, verbatim. `symtable` gave the exact capture surface; the
   indent-12→4 dedent was **byte-verified** (re-indent == original), so the moved ~500 lines are
   byte-identical; thin delegators keep both call sites unchanged. `test_session_io.py` (4): module
   contract + a real read of a minimal session zip (manifest + labels decoded through the real path, the
@@ -738,7 +738,7 @@ to the audit's extraction units.
   `docs/superpowers/plans/2026-07-08-raman-dataset.md`.)* **Phase 1 DONE (additive, zero runtime
   risk):** de-risked by an exhaustive, adversarially-verified map of the `art` dict (workflow
   `e17-art-dict-map` — 12 keys exact: 9 skeleton-nullable + 3 post-build-default; created-once/
-  identity-published/mutated-in-place; 4-op mapping surface only). New `src/raman_dataset.py`:
+  identity-published/mutated-in-place; 4-op mapping surface only). New `src/raman/session/raman_dataset.py`:
   `RamanDataset` typed dataclass (X/wn/ids/xs/ys/area/point_spectra/gate_group/fl/fl_cid/area_label/
   built_from) with a **lossless `from_art`/`as_art`** strangler seam, typed accessors (`n_obs`/
   `n_var`), and a non-enforcing `validate()`; 7 tests incl. the full + skeleton round-trips. Nothing
@@ -980,7 +980,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   P5 golden), flagged as the honest remainder rather than done blind.
 
 - 2026-07-09 — **E14 AppShell slice — `ModeStyler` + `toggle_hidden_menus` + `ModeRouter`
-  (`src/app_shell.py`).** Built the mode layer on top of the tested `CentralWidgetSwapper`, in
+  (`src/raman/app/app_shell.py`).** Built the mode layer on top of the tested `CentralWidgetSwapper`, in
   risk-tiered order. First the two pure, offscreen-testable pieces the swap map flagged as cheap wins:
   `ModeStyler` (the active-mode menubar marker, now a data-driven name→action loop instead of 6
   hardcoded `setText` ternaries) and `toggle_hidden_menus` (the legacy-menu escape hatch). Both proven
@@ -1008,7 +1008,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   hazards — + synthesis) produced a characterization spec of every branch (first-override capture,
   override→override swap, the `cur is widget` fast-path, restore active/inactive, null-napari), 12
   invariants, and 16 hazards. (2) Lifted the four closures verbatim into `CentralWidgetSwapper`
-  (`src/central_swapper.py`), taking the `QMainWindow` as a constructor dep — the only change needed to
+  (`src/raman/app/central_swapper.py`), taking the `QMainWindow` as a constructor dep — the only change needed to
   make it offscreen-testable. (3) Wrote an 18-case offscreen characterization suite driven by the map.
   (4) **Mutation-tested the harness**: injected each top extraction-risk bug (capture-once dropped,
   `setParent(None)` ghost bug, visible-before-place reorder, restore-guard dropped) and confirmed the
@@ -1021,7 +1021,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   active-style, post-show hooks, reuse-token cache) is still to do.
 - 2026-07-09 — **E13 COMPLETE — Stage D (`TargetingWindow`) DONE (blind).** Extracted the last and
   largest builder, `_open_targeting_setup_window` (~7800 lines, 213 nested functions + 3 nested classes),
-  into `src/targeting_window.py` with the same verbatim-body + symtable-preamble transform as Stage C.
+  into `src/raman/targeting/targeting_window.py` with the same verbatim-body + symtable-preamble transform as Stage C.
   `symtable.get_frees()` gave exactly 12 captures, all read-only, so a byte-for-byte diff vs `git HEAD`
   confirms the ~7800 lines are unchanged apart from the 12-line preamble. The one wrinkle: 3 captures are
   Results-mode helpers `main()` defines *after* this function, so the controller is constructed lower in
@@ -1034,7 +1034,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   `results_window.py` (345), `explore_window.py` (2,066), `targeting_window.py` (7,845). Next up in the
   roadmap: E14 (`AppShell`/`ModeRouter`), which now has clean controller objects to hold.
 - 2026-07-09 — **E13 Stage C (`ExploreWindow`) DONE (blind).** Extracted `_open_explore_window`
-  (~2000 lines) into `src/explore_window.py`. At this size, flattening the inner functions into methods
+  (~2000 lines) into `src/raman/app/explore_window.py`. At this size, flattening the inner functions into methods
   (the Stage-A/B approach) would mean thousands of `self.`-prefix edits across **86 nested closures + a
   nested `_ExBuildSignals` QObject** — too error-prone. Used a safer transform instead: move the body
   **verbatim** (closures stay nested) and change only the capture surface. `symtable.get_frees()` gave
@@ -1051,7 +1051,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   `_open_explore_window` delegator keeps all three call sites unchanged. Last builder: the ~7800-line
   `_open_targeting_setup_window` (incremental cluster extraction).
 - 2026-07-09 — **E13 Stage B (`ResultsWindow`) DONE (blind).** Extracted `_open_results_window`
-  (293 lines) into a top-level `ResultsWindow` controller (`src/results_window.py`) via the Stage-A
+  (293 lines) into a top-level `ResultsWindow` controller (`src/raman/analysis/results_window.py`) via the Stage-A
   recipe. Seven `main()`-captures injected explicitly — including the two the dependency-map flagged as
   easy-to-miss: `_apply_selection_to_scatter` (buried inside the `_refresh` closure) and
   `_results_embcache_path`, both passed as callables per the recipe. `_results_windows`/`_results_state`
@@ -1071,7 +1071,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   recipe: dependency-map workflow → extract to a TOP-LEVEL class with explicit deps (missed capture =
   loud NameError) → offscreen headless smoke test (pure-Qt panels build without the napari GL canvas
   that skips the dock tests) → adversarial review → thin `main()` delegator (call sites unchanged).
-  Extracted `_make_analysis_panel` (380 lines) → `src/analysis_panel.py::AnalysisPanel`; the 4 per-tab
+  Extracted `_make_analysis_panel` (380 lines) → `src/raman/analysis/analysis_panel.py::AnalysisPanel`; the 4 per-tab
   builders stay closures injected as callables (deep captures untouched), `results_tab_state` shared
   by reference, `rehydrate()` E16 stub. 6 smoke tests; review = faithful/behaviour-preserving; suite
   492→498. Next: results/explore/targeting builders, same recipe (targeting cluster-by-cluster).
@@ -1095,7 +1095,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 - 2026-07-08 — **E12 typed bridge interfaces — Phase 1 (additive facades) DONE.** Grounded in an
   adversarially-verified map of both bridge dicts (`e12-bridge-map`: 7 `_explore_ops` ops registered
   atomically, `_targeting_shared` = identity-shared AppState + 5 optional callbacks; neither
-  reassigned; the get_art None-sinks already neutralized by E17 P4). New `src/bridges.py` —
+  reassigned; the get_art None-sinks already neutralized by E17 P4). New `src/raman/app/bridges.py` —
   `ExploreDataSource` + `TargetingBridge` facades wrapping the live dicts, centralizing each op's
   correct fallback (`get_art` → empty RamanDataset never None; commands no-op; `.state` by identity).
   Constructed at `napari_explorer.py` ~:5221, unused so far (additive → zero runtime risk). 5 tests;
@@ -1128,7 +1128,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   of the high-risk track (Herb authorized doing it without GUI verify). De-risked by an exhaustive,
   adversarially-verified `art`-dict map (workflow `e17-art-dict-map`: 12 keys exact, identity-
   published/in-place, 4-op surface, critique verdict "complete enough for a lossless as_art"). New
-  `src/raman_dataset.py` — `RamanDataset` typed dataclass + lossless `from_art`/`as_art` seam + typed
+  `src/raman/session/raman_dataset.py` — `RamanDataset` typed dataclass + lossless `from_art`/`as_art` seam + typed
   accessors + non-enforcing `validate()`; 7 tests (full + skeleton round-trips, verbatim built_from,
   no-array-copy, validate flags misalignment). Additive — unused by the app → zero runtime risk;
   suite 465→472 passed, 10 skipped. Behaviour-preserving (fl name-keyed, validate not enforced); the
@@ -1157,7 +1157,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
   verify).
 - 2026-07-08 — **E4 results_snapshot.py extraction — headless-DONE, awaiting launch-verify.** Second
   Phase-1 leaf this run. `_compute_results_snapshot`'s pure core (finite filter → PCA → KMeans(3) →
-  snap dict) + `_results_snapshot_csv` extracted verbatim to `src/results_snapshot.py`; the closure
+  snap dict) + `_results_snapshot_csv` extracted verbatim to `src/raman/analysis/results_snapshot.py`; the closure
   keeps the Qt/bridge preamble (open Explore, autobuild, gather art/band_means/groups) and delegates.
   Only the session-save path calls it. 7 tests; suite 453→460 passed, 10 skipped; commit per task.
   Launch-verify batches with the shim. *(Characterized an n=2 PCA-clamp edge quirk — preserved, not
@@ -1165,7 +1165,7 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
 - 2026-07-08 — **E3 embedding_cache.py extraction — headless-DONE, awaiting launch-verify.** First
   Phase-1 leaf after the E11 shim. Subagent-mapped the region (found the fns live in `main()`, not
   `_make_analysis_panel`; 3 are trivially pure, 2 need path+lock as params, the rest are Qt/thread).
-  New `src/embedding_cache.py` (fingerprint/cache_key/params/fit + disk load/save); closure delegates
+  New `src/raman/analysis/embedding_cache.py` (fingerprint/cache_key/params/fit + disk load/save); closure delegates
   via thin wrappers keeping `_embedding_cache_path` + the shared lock; 3 pure fns aliased so call
   sites are untouched. Behaviour-preserving (verbatim copy; same key format/fingerprint/merge/
   float32/seed). 7 tests; suite 446→453 passed, 10 skipped; one commit per task. Launch-verify batches

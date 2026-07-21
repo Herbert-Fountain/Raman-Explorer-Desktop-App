@@ -1,5 +1,7 @@
 # Handoff: migrate the flat `src/` into a real `raman/` package tree
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 Copy the block below into a fresh session. Self-contained.
 
 ---

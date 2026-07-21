@@ -1,5 +1,7 @@
 # Brightfield Nucleus Segmentation (Phase 1) — Implementation Plan
 
+> *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`.*
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Segment cell nuclei from the brightfield image with aiSEGcell, show them as a translucent overlay in the Targeting Setup view, and persist the nucleus mask in the session.
