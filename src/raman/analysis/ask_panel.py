@@ -107,6 +107,13 @@ class _AskPanel:
             diff_plot.setLabel("left", "Δ = nuclear − cytoplasm", **_label_css)
             status.setText("Press Run to compare nuclear vs cytoplasm "
                            "(needs a nucleus mask + per-point spectra).")
+        # The stack carries ONE shared x-axis caption, on its bottom VISIBLE panel — and which panel
+        # that is has just changed with the visibility flags above, so it is re-placed here rather
+        # than pinned at construction (correlation and equivalence both hide the bottom panels).
+        from raman.analysis.group_stats_panel import label_bottom_axis_of_stack as _label_stack
+        _stack_order = getattr(self, "_plot_stack_order", None)   # not yet set if a combo fires early
+        if _stack_order:
+            _label_stack(_stack_order, "Raman Shift (cm⁻¹)", _label_css)
         save_btn.setEnabled(False)
 
     def _apply_eqkind(self, *_a):
@@ -1161,6 +1168,15 @@ class _AskPanel:
             var_combo.setCurrentIndex(_vi)
         var_combo.blockSignals(False)
 
+    def _show_explainer(self, *_a):
+        """Open (or re-raise) the MODELESS "How This Test Works" window from the link beside the
+        correction dropdown. The one window is held on self and handed back to show_explainer, so
+        repeated clicks raise it instead of stacking copies; a window Qt has already destroyed is
+        detected there and rebuilt."""
+        from raman.analysis import stats_explainer as _sx
+        self._explainer_dlg = _sx.show_explainer(
+            owner=self, parent=self.root, existing=getattr(self, "_explainer_dlg", None))
+
     def _build(self):
         _ask_refresh = self._ask_refresh
         _ask_save = self._ask_save
@@ -1316,11 +1332,26 @@ class _AskPanel:
         for _cn, _cd in (("Max-stat FWER", "fwer"), ("Permutation-FDR", "fdr"),
                          ("Raw p", "raw")):
             corr_combo.addItem(_cn, _cd)
+        # "What does this test do?" — a link sitting immediately right of the correction dropdown,
+        # the control whose three entries are hardest to read cold. Opens the MODELESS explainer
+        # window (stats_explainer) so the operator can keep the plots in view while reading about
+        # them. A link rather than a button on purpose: it is a hint, and one more push-button here
+        # would read as another action next to Run.
+        from raman.analysis import stats_explainer as _sx_ask
+        explain_lbl = QLabel(f'<a href="#stats-explainer" style="color:#2f6fdb;">'
+                             f'{_sx_ask.EXPLAINER_LINK_TEXT}</a>')
+        self.explain_lbl = explain_lbl
+        explain_lbl.setToolTip(_sx_ask.EXPLAINER_LINK_TOOLTIP)
+        explain_lbl.setTextFormat(Qt.TextFormat.RichText)
+        explain_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
+                                            | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        explain_lbl.setCursor(Qt.CursorShape.PointingHandCursor)
+        explain_lbl.linkActivated.connect(self._show_explainer)
         run_btn = QPushButton("Run")
         self.run_btn = run_btn
         save_btn = QPushButton("Save → Session"); save_btn.setEnabled(False)
         self.save_btn = save_btn
-        for _wd in (nperm_spin, alpha_spin, corr_combo, run_btn, save_btn):
+        for _wd in (nperm_spin, alpha_spin, corr_combo, explain_lbl, run_btn, save_btn):
             sr.addWidget(_wd)
         sr.addStretch(1); lay.addWidget(srow)
 
@@ -1340,17 +1371,14 @@ class _AskPanel:
 
         mean_plot = pg.PlotWidget()
         self.mean_plot = mean_plot
-        mean_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
         mean_plot.setLabel("left", "Group mean ± std", **_label_css)
         mean_plot.addLegend()
         diff_plot = pg.PlotWidget()
         self.diff_plot = diff_plot
-        diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
         diff_plot.setLabel("left", "Δ preprocessed = B − A", **_label_css)
         diff_plot.setXLink(mean_plot)
         raw_diff_plot = pg.PlotWidget()
         self.raw_diff_plot = raw_diff_plot
-        raw_diff_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
         raw_diff_plot.setLabel("left", "Δ raw = B − A", **_label_css)
         raw_diff_plot.setXLink(mean_plot)
         # Compare-template only: EFFECT (Δ, native units, above) and INFERENCE (the studentized t,
@@ -1358,21 +1386,26 @@ class _AskPanel:
         # over Δ would compare a unitless statistic to native units. Hidden for the other templates,
         # whose statistics (Spearman ρ, the paired sign-flip mean) are unchanged and already carry
         # their own correctly-scaled threshold.
+        # The label SPELLS THE STATISTIC OUT ("= Δ / SE"): "t preprocessed" names the panel without
+        # saying what a t is, next to a Δ panel that carries both its units and its sign convention.
         t_plot = pg.PlotWidget()
         self.t_plot = t_plot
-        t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        t_plot.setLabel("left", "t preprocessed", **_label_css)
+        t_plot.setLabel("left", "t preprocessed = Δ / SE", **_label_css)
         t_plot.setXLink(mean_plot)
         raw_t_plot = pg.PlotWidget()
         self.raw_t_plot = raw_t_plot
-        raw_t_plot.setLabel("bottom", "Raman Shift (cm⁻¹)", **_label_css)
-        raw_t_plot.setLabel("left", "t raw", **_label_css)
+        raw_t_plot.setLabel("left", "t raw = Δ / SE", **_label_css)
         raw_t_plot.setXLink(mean_plot)
         # Same five X-linked plots as the Group Stats tab, same scroll-area + minimum-height
-        # treatment, from the SAME helper — so the two stacks cannot drift apart.
-        from raman.analysis.group_stats_panel import scrollable_plot_stack as _plot_stack
-        lay.addWidget(_plot_stack(
-            [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]), 1)
+        # treatment + the same single shared x-axis caption, from the SAME helpers — so the two
+        # stacks cannot drift apart. Unlike Group Stats this stack hides panels per template, so
+        # _on_template re-runs the caption placement after every visibility change.
+        from raman.analysis.group_stats_panel import (scrollable_plot_stack as _plot_stack,
+                                                      label_bottom_axis_of_stack as _label_stack)
+        _stack = [mean_plot, diff_plot, t_plot, raw_diff_plot, raw_t_plot]
+        self._plot_stack_order = _stack
+        lay.addWidget(_plot_stack(_stack), 1)
+        _label_stack(_stack, "Raman Shift (cm⁻¹)", _label_css)   # after they are parented
         from raman.analysis import diff_display as _dd_ask
         _diff_legend = QLabel(_dd_ask.legend_html())
         self._diff_legend = _diff_legend   # swapped per-template (_on_template): diff vs equivalence

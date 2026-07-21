@@ -180,6 +180,134 @@ def test_tall_window_expands_the_plots_beyond_the_minimum(_app):
         w.hide()
 
 
+# --- the stacked figure is not an exploration surface (2026-07-21 UI review) ---------------------
+# MEASURED before the fix: three wheel notches over the top panel left the scrollbar at 0 and instead
+# rescaled the shared x-axis from [0,1] to [-0.71,1.79] on ALL FIVE panels. On real data that crops
+# 370-3100 cm-1 to a plausible-looking sub-range with nothing on screen saying so.
+
+def _wheel(widget, notches=1):
+    """Drive `notches` real wheel notches (downward) at the centre of `widget`."""
+    from qtpy.QtCore import QPoint, QPointF
+    from qtpy.QtGui import QWheelEvent
+    for _ in range(abs(notches)):
+        c = widget.rect().center()
+        dy = -120 if notches > 0 else 120
+        ev = QWheelEvent(QPointF(c), QPointF(widget.mapToGlobal(c)), QPoint(0, dy), QPoint(0, dy),
+                         Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                         Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(widget.viewport(), ev)
+        QApplication.processEvents()
+
+
+def _x_spans(plots):
+    return [abs(p.getViewBox().viewRange()[0][1] - p.getViewBox().viewRange()[0][0]) for p in plots]
+
+
+def test_the_wheel_over_a_plot_scrolls_the_stack_and_never_rescales_the_axes(_app):
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        before = _x_spans(plots)
+        assert area.verticalScrollBar().maximum() > 0, "the stack must overflow for this to mean much"
+        _wheel(plots[0], notches=1)
+        assert area.verticalScrollBar().value() > 0, \
+            "a wheel notch over a plot must SCROLL the stack, not be swallowed by the plot"
+        after = _x_spans(plots)
+        for i, (b, a) in enumerate(zip(before, after)):
+            assert abs(a / b - 1.0) < 0.01, \
+                (f"plot {i}: the wheel rescaled the shared wavenumber axis ({b:.3f} -> {a:.3f}); "
+                 "an operator would be reading a silently cropped spectrum")
+    finally:
+        w.hide()
+
+
+def test_dragging_a_plot_cannot_pan_the_shared_wavenumber_axis(_app):
+    """The same hazard by the other gesture: a left-drag pans the ViewBox, and setXLink pushes the
+    translated range onto all five panels just as the wheel-zoom did."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    for p in area.widget().findChildren(pg.PlotWidget):
+        assert p.getViewBox().state["mouseEnabled"] == [False, False], \
+            "mouse pan/zoom must be off on a stacked figure panel"
+
+
+def test_scrolling_lands_on_whole_panels_so_no_half_panel_is_ever_shown(_app):
+    """A vertically clipped panel renders a PLAUSIBLE shorter left-axis label — "Δ" is the remnant of
+    "Δ preprocessed = B − A" — and preprocessed-vs-raw is the distinction this stack exists to
+    carry. Landing every increment on a panel boundary keeps the top panel whole."""
+    from raman.analysis.group_stats_panel import (plot_stack_min_height, snap_to_panel,
+                                                  _PLOT_STACK_SPACING_PX)
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    w.resize(900, 420); w.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    try:
+        plots = area.widget().findChildren(pg.PlotWidget)
+        pitch = plot_stack_min_height(plots) + _PLOT_STACK_SPACING_PX
+        sb = area.verticalScrollBar()
+        for expected in (pitch, 2 * pitch, 3 * pitch):
+            _wheel(plots[0], notches=1)
+            assert sb.value() == expected, "each notch advances the stack by exactly one panel"
+        # Scrolling past the end lands on the true maximum, so the last panel's final pixels are
+        # reachable even though `maximum` is not a multiple of the pitch.
+        _wheel(plots[0], notches=6)
+        assert sb.value() == sb.maximum()
+        assert sb.maximum() % pitch != 0, "this session's geometry exercises the clamped end"
+        # ...and coming back up re-aligns to a boundary rather than inheriting the clamp offset.
+        _wheel(plots[0], notches=-1)
+        assert sb.value() % pitch == 0
+    finally:
+        w.hide()
+    # The pure helper, away from any widget.
+    assert snap_to_panel(0, 100, 450) == 0
+    assert snap_to_panel(140, 100, 450) == 100
+    assert snap_to_panel(160, 100, 450) == 200
+    assert snap_to_panel(450, 100, 450) == 450
+    assert snap_to_panel(9999, 100, 450) == 450
+    assert snap_to_panel(-50, 100, 450) == 0
+
+
+# --- one shared x-axis caption + a self-describing t axis (2026-07-21 UI review) ------------------
+
+def _left_labels(area):
+    return [p.getAxis("left").labelText for p in area.widget().findChildren(pg.PlotWidget)]
+
+
+def _bottom_labels(area):
+    return [p.getAxis("bottom").labelText for p in area.widget().findChildren(pg.PlotWidget)]
+
+
+def test_the_shared_wavenumber_caption_is_printed_once_at_the_bottom_of_the_stack(_app):
+    """Five X-linked panels share ONE wavenumber axis, so five captions are five labels for one axis
+    — 20.8 px of measured chrome per panel, in the stack that needed a scroll area for want of
+    height. The tick NUMBERS stay on every panel; only the caption is deduplicated."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    bottoms = _bottom_labels(area)
+    assert bottoms[-1] == "Raman Shift (cm⁻¹)", "the bottom panel keeps the caption"
+    assert all(b == "" for b in bottoms[:-1]), \
+        f"only the bottom panel captions the shared x-axis; got {bottoms}"
+    for p in area.widget().findChildren(pg.PlotWidget)[:-1]:
+        assert p.getAxis("bottom").style["showValues"], "tick NUMBERS stay on every panel"
+
+
+def test_the_t_axes_say_what_a_t_is(_app):
+    """"t preprocessed" names the panel without saying what the quantity is, directly under a Δ panel
+    whose label carries both its units and its sign convention — so the two read as comparable when
+    one is in counts and the other is unitless. The label spells the statistic out instead."""
+    w, *_ = _make_panel(_APP_LABEL_CSS)
+    area = _plot_scroll_area(w)
+    lefts = _left_labels(area)
+    assert "t preprocessed = Δ / SE" in lefts
+    assert "t raw = Δ / SE" in lefts
+    assert "Δ preprocessed = B − A" in lefts and "Δ raw = B − A" in lefts
+
+
 def test_group_stats_run_numbers_are_scheduling_invariant(_app):
     # Synchronous mode (conftest default): the compute runs inline, so the callback has completed by
     # the time .click() returns. Proves the run_task wrapper changed no number.
@@ -214,3 +342,130 @@ def test_group_stats_run_off_thread_completes_and_matches(_app):
         _assert_saved_matches_direct(bridge, spec, ids, 300, alpha)
     finally:
         qt_worker.set_synchronous(prev)
+
+
+# --------------------------------------------------------------------------------------------------
+# The bench explainer — the WIDGET half. The wording itself is pinned Qt-free in
+# test_stats_explainer.py; what is checked here is that the affordance exists, sits where the
+# operator will find it, opens something that does NOT trap the workflow, and stays one window.
+# --------------------------------------------------------------------------------------------------
+from qtpy.QtWidgets import QDialog, QLabel, QComboBox          # noqa: E402  (grouped with the block)
+from qtpy.QtCore import Qt                                     # noqa: E402
+from raman.analysis import stats_explainer as _sx              # noqa: E402
+
+
+def _corr_combo(w):
+    for cb in w.findChildren(QComboBox):
+        if [cb.itemText(i) for i in range(cb.count())] == ["Max-stat FWER", "Permutation-FDR", "Raw p"]:
+            return cb
+    raise AssertionError("correction combo not found")
+
+
+def _explainer_link(w):
+    for lbl in w.findChildren(QLabel):
+        if _sx.EXPLAINER_LINK_TEXT in lbl.text():
+            return lbl
+    raise AssertionError(f"explainer link {_sx.EXPLAINER_LINK_TEXT!r} not found")
+
+
+def _open_dialogs(w):
+    return [d for d in w.findChildren(QDialog) if d.objectName() == "statsExplainerDialog"]
+
+
+def test_explainer_link_sits_immediately_beside_the_correction_dropdown(_app):
+    # "Next to the correction dropdown" is the design requirement, and it is the reason the link is
+    # discoverable at all — so it is pinned by LAYOUT POSITION, not merely by existing somewhere.
+    w, _bridge, _spec, _ids = _make_panel()
+    link = _explainer_link(w)
+    combo = _corr_combo(w)
+    row = combo.parentWidget()
+    assert link.parentWidget() is row, "the link must live in the correction's own row"
+    lay = row.layout()
+    assert lay.indexOf(link) == lay.indexOf(combo) + 1, \
+        "the link must be the widget immediately after the correction dropdown"
+    assert link.toolTip() == _sx.EXPLAINER_LINK_TOOLTIP
+
+
+def test_clicking_the_explainer_opens_a_modeless_window_and_never_stacks(_app):
+    w, _bridge, _spec, _ids = _make_panel()
+    link = _explainer_link(w)
+    assert _open_dialogs(w) == [], "nothing opens until the operator asks"
+    link.linkActivated.emit("#stats-explainer")
+    dlgs = _open_dialogs(w)
+    assert len(dlgs) == 1 and dlgs[0].isVisible()
+    dlg = dlgs[0]
+    # MODELESS: the operator reads it while looking at the plots it describes. A modal window would
+    # block the panel underneath, which is exactly what the brief forbids.
+    assert not dlg.isModal()
+    assert dlg.windowModality() == Qt.WindowModality.NonModal
+    assert dlg.windowTitle() == _sx.EXPLAINER_TITLE
+    # A second click re-raises the SAME window rather than opening another copy.
+    link.linkActivated.emit("#stats-explainer")
+    assert _open_dialogs(w) == [dlg]
+    # Closed and reopened, it comes back (and still does not stack).
+    dlg.close()
+    assert not dlg.isVisible()
+    link.linkActivated.emit("#stats-explainer")
+    assert _open_dialogs(w) == [dlg] and dlg.isVisible()
+
+
+def test_the_explainer_window_actually_carries_the_content(_app):
+    w, _bridge, _spec, _ids = _make_panel()
+    _explainer_link(w).linkActivated.emit("#stats-explainer")
+    dlg = _open_dialogs(w)[0]
+    shown = "\n".join(l.text() for l in dlg.findChildren(QLabel))
+    assert _sx.explainer_html() in shown, "the window renders the pure content, not a paraphrase"
+
+
+def test_every_correction_the_dropdown_offers_is_explained(_app):
+    """Drift guard in the direction the pure test cannot see: if someone adds or renames an entry in
+    the correction combo, the explainer must be updated with it."""
+    w, _bridge, _spec, _ids = _make_panel()
+    combo = _corr_combo(w)
+    leads = {lead for sec in _sx.explainer_sections() for lead, _ in sec.bullets}
+    for i in range(combo.count()):
+        assert combo.itemText(i) in leads, \
+            f"correction option {combo.itemText(i)!r} has no bullet in the explainer"
+
+
+def test_the_explainer_window_is_hidden_under_the_capture_harness(_app):
+    """WA_DontShowOnScreen does not inherit from a parent, so every transient top-level window must
+    be flagged individually or it flashes on the operator's real screen mid-capture (the bug
+    napari_explorer.hide_in_capture exists for). Routed through dialogs.style_dialog; this pins that
+    the routing is actually there."""
+    from unittest import mock
+    from raman.app import napari_explorer as _ne
+    with mock.patch.object(_ne, "_CAPTURE_READY", lambda payload: None):
+        dlg = _sx.build_explainer_dialog()
+    try:
+        assert dlg.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    finally:
+        dlg.deleteLater()
+    # ...and NOT flagged in a normal interactive run, or the operator would never see it.
+    assert _ne._CAPTURE_READY is None
+    plain = _sx.build_explainer_dialog()
+    try:
+        assert not plain.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    finally:
+        plain.deleteLater()
+
+
+def test_the_group_pickers_and_the_test_settings_are_on_separate_rows(_app):
+    """Clipping guard, kept STRUCTURAL on purpose.
+
+    Appending the explainer link to the single combined control row pushed its minimum width from
+    807 px to 956 px against the 798 px the operator's Results pane actually has, so Qt silently
+    shrank the correction dropdown to "Max-sta" and the spin boxes to "N=5" — the same defect class
+    as the clipped studentized-t axis labels fixed in 912183c. Measured by rendering the real app,
+    because the fast suite cannot see layout: a pixel budget asserted here would be meaningless, as
+    the headless offscreen platform reports 681/1033 px for the same two rows that the native
+    platform reports as 466/549. So what is pinned here is the FIX — 'what am I comparing' and 'how
+    is it tested' are two rows — since re-merging them is what re-creates the clipping."""
+    w, _bridge, _spec, _ids = _make_panel()
+    combo = _corr_combo(w)
+    pickers = _explainer_link(w)          # settings row: correction + link + N + alpha
+    assert pickers.parentWidget() is combo.parentWidget()
+    group_by = [l for l in w.findChildren(QLabel) if l.text() == "Group by:"]
+    assert group_by, "the 'Group by:' label must still exist"
+    assert group_by[0].parentWidget() is not combo.parentWidget(), \
+        "the group pickers must not share a row with the test settings"

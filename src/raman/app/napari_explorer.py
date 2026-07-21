@@ -316,11 +316,12 @@ def _gs_sig_mask(res, corr):
 def _draw_diff_on(plot, wn, delta, sig, fwer_threshold=None, Qt=None):
     """Draw one difference/correlation curve (`delta` vs `wn`). Every tested
     wavenumber gets a dot colored by DIRECTION × significance:
-      GREEN = significant increase (delta > 0), RED = significant decrease
-      (delta < 0), BLUE = not significant either way. `sig` is the significance
-      mask from the selected correction. Optional ±threshold guide lines. `plot`
-      is a pyqtgraph PlotWidget; `Qt` is qtpy.QtCore.Qt (passed so this stays
-      scope-independent)."""
+      TEAL = significant increase (delta > 0), VERMILLION = significant decrease
+      (delta < 0), BLUE = not significant either way — the colorblind-safe
+      Okabe-Ito trio, see diff_display for why not tab10 green/red. `sig` is the
+      significance mask from the selected correction. Optional ±threshold guide
+      lines. `plot` is a pyqtgraph PlotWidget; `Qt` is qtpy.QtCore.Qt (passed so
+      this stays scope-independent)."""
     import numpy as _np
     import pyqtgraph as _pg
     from raman.analysis.diff_display import (sig_point_classes as _spc,
