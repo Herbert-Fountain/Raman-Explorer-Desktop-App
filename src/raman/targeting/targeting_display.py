@@ -22,6 +22,43 @@ else:
     _Base = object
 
 
+def _bf_gray_f32(img):
+    """Collapse a brightfield read to ONE float32 (H, W) grayscale: the mean over
+    the last axis for a channels-last (H, W, C) image, a plain cast for anything
+    else. Bit-identical to the `img.mean(axis=-1, dtype=np.float32)` it replaced.
+
+    Chained accumulation, NOT `.mean(axis=-1)`: on a channels-last image the
+    channel axis is the FASTEST-VARYING one (stride == itemsize), and numpy's
+    reduction over it degrades into a C-element strided inner loop with no
+    vectorisation — 5.6 s on Herb's real 828 Mpx RGB mosaic vs 2.1 s here (2.6x;
+    3.4x at 144 Mpx). Same hazard, same fix, as fl_channels.collapse_single_stain.
+    NOTE the win is a property of the LAYOUT, not of the code: it disappears if
+    the brightfield ever arrives channel-FIRST.
+
+    Bit-identity is not luck. For C < 8, numpy's pairwise summation is a plain
+    left-to-right loop from 0.0, so its float32 sum IS ((a0+a1)+a2) — exactly the
+    chain below — and the final divide is the same float32 op. At C >= 8 numpy
+    switches to 8-way blocked partial sums, a DIFFERENT summation order, so those
+    (and the degenerate C == 0) keep the original reduction rather than risk a
+    last-bit change on the path that feeds every downstream figure.
+
+    Exactly one (H, W) float32 buffer is allocated: `+=` casts each uint8/uint16
+    channel through the ufunc's small internal buffer, never a full (H, W, C)
+    float32 intermediate — which on the 828 Mpx mosaic would be ~10 GB."""
+    import numpy as _np
+    arr = _np.asarray(img)
+    if arr.ndim != 3:
+        return arr.astype(_np.float32)
+    n = arr.shape[-1]
+    if n == 0 or n >= 8:
+        return arr.mean(axis=-1, dtype=_np.float32)
+    out = arr[..., 0].astype(_np.float32)      # the one buffer …
+    for i in range(1, n):
+        out += arr[..., i]                     # … accumulated into in place
+    out /= n
+    return out
+
+
 class DisplayMixin(_Base):
     def _update_dot_sizes(self, *_args):
         vb = self._plot.getViewBox()
@@ -618,13 +655,11 @@ class DisplayMixin(_Base):
         from skimage.io import imread as _imread
         path = str(path)
         img = _imread(path)
-        if img.ndim == 3:
-            # Accumulate the channel mean directly in float32 (not numpy's
-            # default float64) — on an ~800 Mpx RGB mosaic that halves a
-            # multi-GB transient with no meaningful precision loss.
-            img = img.mean(axis=-1, dtype=_np.float32)
-        else:
-            img = img.astype(_np.float32)
+        # Accumulate the channel mean directly in float32 (not numpy's default
+        # float64) — on an ~800 Mpx RGB mosaic that halves a multi-GB transient
+        # with no meaningful precision loss. See _bf_gray_f32 for why the
+        # accumulation is chained rather than a `.mean(axis=-1)` reduction.
+        img = _bf_gray_f32(img)
         ov, ds, H_full, W_full = self._make_overview(img)
         lo = float(_np.percentile(ov, 2.0))   # off the overview: fast + representative
         hi = float(_np.percentile(ov, 98.0))

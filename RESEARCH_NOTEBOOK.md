@@ -220,6 +220,115 @@ at commit `40a7883` and already predate the Shape Clusters, Field Reconstruction
 tabs — all four tree goldens differ before any change of mine — so blessing them inside this commit
 would silently absorb unrelated drift under a stats/UI review. They need their own bless run against
 a current main.
+## 2026-07-21 — Brightfield RGB→grayscale is 2.6–3.4x faster, and bit-identical (the reduced axis must not be the fastest-varying one)
+
+**Motivation.** Session load is the dominant half of a well swap, and profiling put a surprising
+share of it inside one line of the brightfield read (`targeting_display._read_bf_arrays`):
+
+```
+img = img.mean(axis=-1, dtype=np.float32)      # collapse (H, W, C) RGB to grayscale
+```
+
+This is the same hazard that was fixed in `fl_channels.collapse_single_stain` on 2026-07-19, and
+the general rule is worth stating plainly because it will keep coming up: **a NumPy reduction is
+slow when the axis being reduced is the fastest-varying one in memory.** For a channels-last image
+the channel axis has `stride == itemsize`, so `mean(axis=-1)` cannot vectorise — instead of
+streaming whole SIMD registers down a column it runs a 3-element strided inner loop, once per
+pixel. The predictor is specifically *the reduced axis being fastest-varying*, **not**
+non-contiguity: the arrays here are fully C-contiguous and still slow.
+
+**What was implemented.** The reduction was replaced by a chained accumulation into a single
+`(H, W)` float32 buffer, factored out as a module-level `_bf_gray_f32(img)` so it can be tested
+without a `TargetingWindow`:
+
+```
+out = arr[..., 0].astype(np.float32)          # the one buffer …
+for i in range(1, n):
+    out += arr[..., i]                        # … accumulated into in place
+out /= n
+```
+
+Each `+=` walks one full-size channel plane, whose elements are `C * itemsize` apart — a stride the
+vectoriser handles — so the work is done in wide loads instead of a per-pixel inner loop.
+
+**What shapes actually reach this line.** Checked against every session in `data/targeting/sessions`
+(the zip stores the *original* brightfield file, so this is the real distribution, not the saved
+grayscale):
+
+| brightfield | shape | dtype | branch |
+|---|---|---|---|
+| current wells, `HDF7_2D_26_Brightfield.tif` | `(13294, 14375)` | uint16 | 2-D cast |
+| `Training Stitched BF Sample A.tif` | `(8488, 8629, 3)` | uint8 | channel mean |
+| `Fully Stitched BF 10x10 coverslip.tif` | `(28707, 28860, 3)` | uint8, 4096² tiles | channel mean |
+| early hole-punch PNGs | `(1790, 2000, 3)` | uint8 | channel mean |
+
+So both branches are live, and the ~800 Mpx figure in the old code comment is real: the 10x10
+coverslip mosaic is 828 Mpx.
+
+**Methodological decisions.**
+
+*The channel count is not hardcoded.* Every brightfield on disk today is 3-channel, but a 4-channel
+RGBA tiff is an entirely ordinary stitcher output, and a hardcoded three-term chain would silently
+**drop the fourth channel** and still return a plausible-looking image. The loop runs over whatever
+`C` the file has; 2-D input keeps the old plain cast.
+
+*Bit-identity, and why it is not luck.* This array is the source of every downstream figure, so the
+bar was `np.array_equal`, not `allclose`. NumPy's float32 sum is a *pairwise* summation whose
+`n < 8` base case is a plain left-to-right loop seeded at `0.0` — i.e. for RGB it computes
+`((a0+a1)+a2)`, which is exactly the chain above — and the final divide is the same float32
+operation. At `n >= 8` NumPy switches to eight unrolled partial sums recombined as
+`((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))`, a genuinely different order. That boundary was measured,
+not assumed: over 200,000 rows of float32 values spanning ~13 orders of magnitude, the chain and
+`mean(axis=-1)` agreed on **every** row for C = 2…7 and disagreed on **34%** of rows at C = 8.
+`_bf_gray_f32` therefore **defers to the original reduction for C ≥ 8** (and for the degenerate
+C = 0) rather than risk a last-bit change. The fast path covers every real brightfield; correctness
+covers the rest.
+
+*One buffer, not one intermediate.* The float32 accumulator was always deliberate — but the property
+worth protecting is a memory one, not just a dtype one. The obvious "simplification"
+`img.astype(np.float32).mean(axis=-1)` materialises a full `(H, W, C)` float32 intermediate, which
+on the 828 Mpx mosaic is **~10 GB**. The chained form allocates exactly one `(H, W)` float32 array
+and casts each uint8/uint16 channel through the ufunc's small internal buffer. Measured with
+`tracemalloc` (which does track NumPy's data allocations): chained peaks at **1.00x** one output
+buffer, `astype`-first at **4.01x**.
+
+*This win is a property of the layout, not of the code.* If the brightfield ever arrives
+channel-**first**, the channel axis stops being fastest-varying, `mean(axis=0)` becomes the fast
+form, and this change becomes pointless (though still correct). That is recorded in the docstring so
+a future reader does not cargo-cult the chain into a case where it does nothing.
+
+**Verification.**
+
+*Speed*, warmed up, min-of-3 (a cold first call is several hundred ms of import/page-fault and
+misled this project once before):
+
+| input | before | after | speedup |
+|---|---|---|---|
+| real `Fully Stitched BF 10x10`, 828 Mpx uint8 RGB | 5554 ms | 2140 ms | **2.60x** |
+| real `Training Stitched BF Sample A`, 73 Mpx uint8 RGB | 506 ms | 151 ms | **3.34x** |
+| synthetic 144 Mpx uint8 RGB | 1049 ms | 305 ms | **3.44x** |
+| synthetic 48 Mpx uint8 RGBA | 384 ms | 149 ms | **2.58x** |
+| real current-well 191 Mpx uint16 2-D (unchanged path) | 157 ms | 150 ms | 1.0x |
+
+The largest real mosaic therefore loads **3.4 s faster**, every time. (The ratio is lower at 828 Mpx
+than at 144 Mpx because the 3.3 GB output makes that case memory-bandwidth- and page-fault-bound
+rather than vectorisation-bound.)
+
+*Bit-identity*, `np.array_equal` against `mean(axis=-1, dtype=np.float32)`, all exact: the real
+828 Mpx and 73 Mpx RGB mosaics and the real 191 Mpx uint16 2-D brightfield; uint8 / uint16 /
+float32 at C = 1, 2, 3, 4, 7, 8; sums that do not divide evenly by C; uint8 and uint16 extremes;
+NaN and ±inf placement in every channel position; non-contiguous strided crops; and both memory
+layouts (C-contiguous channels-last, and a channels-first array viewed as channels-last).
+
+*Tests.* Twelve new guards in `src/raman/targeting/test_targeting_display.py`, each
+mutation-verified individually — nine separate one-line reverts of the production change (raw
+`axis=-1` mean at the call site; the chain reverted to `.mean`; a hardcoded 3-channel chain; the
+`astype`-first full intermediate; a dropped `/n`; a dropped C ≥ 8 fallback; a divide leaking into
+the 2-D path; an aliasing `copy=False`; a dropped `asarray`) each produced a distinct RED, so none
+of the guards is decorative. `src/raman/targeting` + `src/test_codebase_metrics.py`: 521 passed.
+The app was booted on the real 1.6 GB session through `raman.app.gui_capture` (5/5 modes) and the
+rendered brightfield was inspected by eye — a wrong grayscale conversion would still "pass" as an
+image, so the PNG was opened and compared, not just counted.
 
 ---
 
