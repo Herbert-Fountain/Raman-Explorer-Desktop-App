@@ -923,6 +923,7 @@ class SessionMixin(_Base):
             # Reflect the frozen-labels lock on the Segment button whether committed or not (a fresh
             # legacy load must re-ENABLE it), so a prior committed session doesn't leave it disabled.
             self._refresh_segment_lock()
+            self._refresh_cell_edit_lock()   # the manual cell editor is frozen on the same condition
             self._refresh_round_ui()   # same reason: a load must re-state the round controls/status
             # P2-1: a round that exported coordinates but never committed (the app closed mid-round)
             # is offered for recovery here — the ONLY moment its operator-confirmed date is still
@@ -1010,6 +1011,7 @@ class SessionMixin(_Base):
         _ir.clear_record(self._state.get("session_path"))
         self._refresh_round_ui()
         self._refresh_segment_lock()
+        self._refresh_cell_edit_lock()   # the manual cell editor is frozen on the same condition
 
     def _restore_sensor_placement(self, bundle, manifest, names, path):
         """Restore the Optimal Sensor Placement experiment block (§5).

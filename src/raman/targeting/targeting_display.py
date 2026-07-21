@@ -699,6 +699,30 @@ class DisplayMixin(_Base):
         # restore begins with this apply — so clearing it here stops a prior well's selection from
         # carrying over and filtering the new well's data down to zero cells (its round ids won't match).
         self._state["round_view"] = None
+        # A new BF is a new well, so the previous one's NUCLEI are stale in exactly the way the
+        # session-load path already guards (B7). This is the bare-BF-load path: a session open runs
+        # _restore_labels / _restore_gates_and_overlays behind this apply and overwrites all three,
+        # but "Load Bright Field image" on its own has nothing running after it, so without this the
+        # previous well's nuclei stay resident. The {cell_id: status} map is the dangerous one —
+        # "Exclude cells with no nucleus" drops cells by it, and an exclusion removes that cell's
+        # Raman from every downstream statistic at the ingest choke-point. `None` (not `{}`) is the
+        # established empty value for all three: the field default, and what a re-segmentation
+        # clears them to. The overlay comes down through the SAME helper the session path uses, so
+        # the two can never disagree about what "no nuclei" looks like on the canvas.
+        self._state["nucleus_mask"] = None
+        self._state["nucleus_manual_mask"] = None
+        self._state["nucleus_cell_status"] = None
+        try:
+            self._clear_nucleus_overlay()
+        except Exception:
+            _logger.debug("clearing the stale nucleus overlay on a BF load failed", exc_info=True)
+        try:
+            # A cleared map knows of no no-nucleus cell, so the button must go back off rather than
+            # stay armed against the previous well's ids (mirrors _restore_gates_and_overlays, which
+            # guards it separately for the same reason: neither follow-through may skip the other).
+            self._btn_excl_nonuc.setEnabled(False)
+        except Exception:
+            _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
         self._cells_item.setVisible(True)
         self._blanks_item.setVisible(True)
         # A plain BF load clears any stitched-mosaic level-of-detail state;

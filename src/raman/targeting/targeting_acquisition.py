@@ -1301,6 +1301,7 @@ class AcquisitionMixin(_Base):
                   f"Place a NEW set of landmarks and enter their stage coordinates, then export.",
                   color="green")
         self._refresh_segment_lock()
+        self._refresh_cell_edit_lock()   # the manual cell editor is frozen on the same condition
         self._refresh_round_ui()
 
     def _on_new_acquisition_round(self):
@@ -1328,6 +1329,7 @@ class AcquisitionMixin(_Base):
                   f"Re-register the re-mounted slide, then target the un-measured cells.",
                   color="green")
         self._refresh_segment_lock()
+        self._refresh_cell_edit_lock()   # the manual cell editor is frozen on the same condition
         self._refresh_round_ui()
 
     def _export_block(self, prev):

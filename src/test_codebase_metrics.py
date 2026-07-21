@@ -200,7 +200,7 @@ MAX_FN_LINES = 796         # 793→796 (2026-07-20, Phase-2 Experiment tab wirin
                            # 3693→3598 (B2.36: converted the six OVERLAY leaves of
                            # _restore_gates_and_overlays — layer-panel resync, blank overlay, include/region
                            # polygons, scale bar; +6 promotions). Net: 7279→3598.
-MAX_SUBSCRIPTS = 424       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
+MAX_SUBSCRIPTS = 427       # `_state[` / `art[` across src non-test modules (437→422 on 2026-07-10: deleting
                            # the pilot area-scan `_build` branch dropped 15 `art[`/`_state[` subscripts;
                            # 422→420 on 2026-07-11: B2.85 deleted the dead `_load_fl_from_path` closure;
                            # 420→421 on 2026-07-11: the sticky-exclusion data-integrity FIX (task_68617e91) adds
@@ -227,7 +227,19 @@ MAX_SUBSCRIPTS = 424       # `_state[` / `art[` across src non-test modules (437
                            # writer (the Explore band-build) and was reset by NO load path, so a session
                            # reached without completing a band build subtracted the PREVIOUS session's blank
                            # from its raw spectra. `_apply_session` now clears it before any restore runs.
-                           # One deliberate write; same class as the two entries above — NOT refactor bloat)
+                           # One deliberate write; same class as the two entries above — NOT refactor bloat;
+                           # 424→427 on 2026-07-20: the 4th cross-session carryover FIX, on the BARE BF-LOAD
+                           # path. `_apply_bf_loaded` cleared no `nucleus_*` key, so "Load Bright Field image"
+                           # over a previous well kept that well's `nucleus_mask`, `nucleus_manual_mask` and
+                           # `nucleus_cell_status` resident (the session path is covered only because
+                           # `_restore_labels` runs behind it). The status map is the dangerous one — "Exclude
+                           # cells with no nucleus" drops cells by it and an exclusion removes that cell's Raman
+                           # from every downstream statistic. Three deliberate `= None` writes, one per key; a
+                           # loop over the key names would cost 1 instead of 3 but reads worse than — and
+                           # breaks the greppability of — the six explicit invalidations this method already
+                           # does (`measured_ids`, `scan_path`, `stitch`, `region_polys`, `include_polys`,
+                           # `round_view`). Same class of deliberate data-integrity raise as the entries above
+                           # — NOT refactor bloat)
 
 
 def _src_modules():

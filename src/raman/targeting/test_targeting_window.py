@@ -2017,12 +2017,22 @@ def test_ensure_band_fill_never_recolors_a_band_for_acquisition_state(_app):
     assert not _has_color(rgb, [235, 160, 30]), "no amber recolouring of an exported band anymore"
 
 
+def _unlocked_cell_edit(ns):
+    """Bind the REAL cell-edit lock predicate over an un-committed well.
+
+    A MagicMock stand-in answers `_cell_edit_locked()` with a truthy Mock, so every cell-edit
+    handler would refuse and the un-locked branch these tests cover would never run. The lock
+    itself (one-pass rule) is covered in test_cell_edit_lock.py."""
+    ns._cell_edit_locked = lambda: targeting_window.TargetingWindow._cell_edit_locked(ns)
+    return ns
+
+
 def test_on_delete_cell_removes_the_selected_cell(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
     cells = [{"id": 1}, {"id": 2}, {"id": 3}]
     ns._state = {"cell_edit_selected": 2, "mosaic_cells": cells}
-    targeting_window.TargetingWindow._on_delete_cell(ns)
+    targeting_window.TargetingWindow._on_delete_cell(_unlocked_cell_edit(ns))
     assert [c["id"] for c in ns._state["mosaic_cells"]] == [1, 3], "only the selected cell is removed"
     assert ns._state["cell_edit_selected"] is None, "the selection is cleared"
     assert ns._resync_after_cell_edit.called, "labels/analysis are resynced after the delete"
@@ -2033,7 +2043,7 @@ def test_on_delete_cell_requires_a_selection(_app):
     ns = MagicMock()
     cells = [{"id": 1}]
     ns._state = {"cell_edit_selected": None, "mosaic_cells": cells}   # nothing selected
-    targeting_window.TargetingWindow._on_delete_cell(ns)
+    targeting_window.TargetingWindow._on_delete_cell(_unlocked_cell_edit(ns))
     assert [c["id"] for c in cells] == [1], "no cell is deleted without a selection"
     assert not ns._resync_after_cell_edit.called
 
@@ -2381,7 +2391,7 @@ def test_toggle_cell_edit_on_sets_flag_and_clears_all_edit_siblings(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = {}
-    targeting_window.TargetingWindow._toggle_cell_edit(ns, True)
+    targeting_window.TargetingWindow._toggle_cell_edit(_unlocked_cell_edit(ns), True)
     assert ns._state["cell_edit_mode"] is True
     # Pin the FULL mutual-exclusion loop: all 4 seg-modes AND the wider-family nuc-edit sibling (dual-review NIT).
     ns._chk_exclude_mode.setChecked.assert_called_once_with(False)
@@ -2772,7 +2782,7 @@ def test_start_cell_draw_activates_draw_mode(_app):
     ns = MagicMock()
     ns._state = {"cell_edit_selected": None}
     ns._region_inprog = {"verts": [[9.0, 9.0]]}      # stale in-progress points
-    targeting_window.TargetingWindow._start_cell_draw(ns, "new")
+    targeting_window.TargetingWindow._start_cell_draw(_unlocked_cell_edit(ns), "new")
     assert ns._state["cell_edit_mode"] is True
     assert ns._state["cell_draw_active"] is True
     assert ns._state["cell_draw_purpose"] == "new"
@@ -2785,7 +2795,7 @@ def test_start_cell_draw_redraw_requires_a_selected_cell(_app):
     from unittest.mock import MagicMock
     ns = MagicMock()
     ns._state = {"cell_edit_selected": None}         # nothing selected
-    targeting_window.TargetingWindow._start_cell_draw(ns, "redraw")
+    targeting_window.TargetingWindow._start_cell_draw(_unlocked_cell_edit(ns), "redraw")
     assert "cell_draw_active" not in ns._state, "redraw without a selected cell does not enter draw mode"
     assert not ns._redraw_region_inprog.called
 

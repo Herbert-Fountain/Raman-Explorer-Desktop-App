@@ -757,6 +757,11 @@ class TargetingWindow(SegmentationMixin, AcquisitionMixin, RegistrationMixin, Ga
         _btn_draw_cell = QPushButton("Draw New")
         _btn_redraw_cell = QPushButton("Redraw Selected")
         _btn_delete_cell = QPushButton("Delete Selected")
+        # Stored so _refresh_cell_edit_lock can disable them on a COMMITTED well (one-pass rule),
+        # exactly as _btn_segment_mosaic is stored for _refresh_segment_lock.
+        self._btn_draw_cell = _btn_draw_cell
+        self._btn_redraw_cell = _btn_redraw_cell
+        self._btn_delete_cell = _btn_delete_cell
         _btn_draw_cell.clicked.connect(lambda: self._start_cell_draw("new"))
         _btn_redraw_cell.clicked.connect(lambda: self._start_cell_draw("redraw"))
         _btn_delete_cell.clicked.connect(self._on_delete_cell)
