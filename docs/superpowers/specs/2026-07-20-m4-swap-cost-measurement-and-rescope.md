@@ -3,7 +3,7 @@
 **Status:** Measurement + decision. Supersedes the M4 scope in
 `2026-07-20-canonical-staleness-signature-design.md` §Scope ("Out (next steps)") and the "12.6 s"
 figure quoted in the Phase-1 planning docs and `RESEARCH_NOTEBOOK.md`.
-**Date:** 2026-07-21. On `main` (Phase-0/1/2 + the staleness signature all merged, `eb40b80`).
+**Date:** 2026-07-20 (late evening). On `main` (Phase-0/1/2 + the staleness signature all merged, `eb40b80`).
 
 ## 1. The headline: the quoted baseline measured half the work
 

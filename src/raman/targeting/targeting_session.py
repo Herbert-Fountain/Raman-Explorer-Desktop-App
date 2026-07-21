@@ -671,8 +671,13 @@ class SessionMixin(_Base):
 
     def _restore_cells(self, bundle, manifest, names, path):
         # 10. Segmentation cells
+        # UNCONDITIONAL, for the same carryover reason as the label mask (see _restore_labels): a
+        # bundle with no cells — absent member OR a swallowed decode failure, which session_io
+        # reports identically — must WIPE the previously-open session's cell list, not inherit it.
+        # The empty default is a real (mutable) list, matching SegmentationState.mosaic_cells: the
+        # manual-cell-draw path appends to whatever this key hands back.
+        self._state["mosaic_cells"] = bundle.get("cells") or []
         if bundle.get("cells") is not None:
-            self._state["mosaic_cells"] = bundle["cells"]
             # Migrate name-keyed per-cell FL readouts from a pre-Phase-2 session to the stable
             # channel id (cid). New sessions are already cid-keyed -> a no-op (migrate is
             # idempotent). This keeps c["fl"] keys consistent with the id-keyed gates so a
@@ -692,24 +697,28 @@ class SessionMixin(_Base):
                 for _c in self._state["mosaic_cells"]:
                     if _c.get("fl"):
                         _c["fl"] = _flc_mig.migrate_fl_identity(_c["fl"], _fl_names_mig)
-            # UNCONDITIONAL: clear the in-memory preview cache the instant the
-            # cell list is replaced, independent of whether a display manifest
-            # exists — otherwise a session with no "display" block would reuse
-            # the previous session's points against these (id-reused) cells.
-            self._invalidate_sample_pts_cache()
-            # Same reasoning, one cache along: the shape-clustering results are keyed by the outline
-            # signature, so a stale entry can never be SERVED wrongly — but holding results for a
-            # session that is no longer open is a straight leak.
-            try:
-                from raman.analysis.shape_clusters_panel import clear_result_cache as _csc
-                _csc()
-            except Exception:
-                _logger.debug("shape-cluster cache clear skipped", exc_info=True)
-            try:
-                self._show_mosaic_cells()
-            except Exception:
-                _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
             self._log(f"  restored {len(bundle['cells'])} segmented cells")
+        # UNCONDITIONAL: clear the in-memory preview cache the instant the
+        # cell list is replaced, independent of whether a display manifest
+        # exists — otherwise a session with no "display" block would reuse
+        # the previous session's points against these (id-reused) cells.
+        # Clearing the list to [] IS such a replacement, so this follows the assign above rather
+        # than sitting inside the has-cells branch.
+        self._invalidate_sample_pts_cache()
+        # Same reasoning, one cache along: the shape-clustering results are keyed by the outline
+        # signature, so a stale entry can never be SERVED wrongly — but holding results for a
+        # session that is no longer open is a straight leak.
+        try:
+            from raman.analysis.shape_clusters_panel import clear_result_cache as _csc
+            _csc()
+        except Exception:
+            _logger.debug("shape-cluster cache clear skipped", exc_info=True)
+        # Also unconditional: the previous session's outlines are still on the canvas, and only a
+        # redraw (which no-ops every overlay item for an empty list) takes them off.
+        try:
+            self._show_mosaic_cells()
+        except Exception:
+            _logger.warning("drawing restored segmented cells during session load failed", exc_info=True)
 
     def _restore_gates_and_overlays(self, bundle, manifest, names, path):
         # 11/12/13. Gates / region polys / blanks
@@ -818,8 +827,16 @@ class SessionMixin(_Base):
 
     def _restore_labels(self, bundle, manifest, names, path):
         # 5. Labels
-        if bundle.get("labels") is not None:
-            self._state["labels"] = bundle["labels"]
+        # UNCONDITIONAL, like the nucleus masks below and the band_results / sensor_placement /
+        # analysis-result clears: absence of a mask must read as absence. ``_state`` is REUSED
+        # across every session open and session_io leaves ``bundle["labels"]`` None both when the
+        # member is ABSENT and when its decode raised and was swallowed, so an assign-only-if-present
+        # left the PREVIOUSLY-OPEN session's mask resident — and the analysis build then derives cell
+        # membership, centroids and areas from THAT segmentation while using this session's spectra.
+        # A silently wrong figure, with no error. Cleared instead: every consumer already treats a
+        # missing mask as missing (the Explore band build refuses to build, the cells build
+        # reconstructs one from the restored outlines).
+        self._state["labels"] = bundle.get("labels")
 
         # 5b. Nucleus mask (optional) — restore + redraw overlay. Restore the
         # hand-drawn (manual) mask first so the cyan overlay rebuilds with it.
@@ -1134,6 +1151,16 @@ class SessionMixin(_Base):
         # from its `created` save stamp. The computer clock cannot serve there — that data was measured
         # in the past — so this stamp is the only real signal available for the default.
         self._state["session_manifest"] = manifest
+
+        # Absence of a mean blank must read as absence — the co-primary RAW arm's subtrahend.
+        # ``background_spectrum`` is runtime-only (never serialized), has exactly ONE writer (the
+        # Explore band-build _apply) and is read by Ask / Group Stats / band assignments as the
+        # vector subtracted from the RAW spectra. Nothing reset it on load, so any route to analysis
+        # that does not complete a band build — a session with no band results, a cancelled build, an
+        # early-returning one — left the PREVIOUS session's blank resident and the panels subtracted
+        # it from THIS session's raw spectra. Cleared FIRST, before any _restore_* runs: a completed
+        # band build re-populates it exactly as it does today.
+        self._state["background_spectrum"] = None
 
         # Surface any load warnings / skipped fields session_io accumulated (a forward-incompatible
         # schema version, or an optional dataset that failed to decode) rather than failing silently,
