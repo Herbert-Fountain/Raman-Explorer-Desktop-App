@@ -1,7 +1,13 @@
 # ARCH_BACKLOG — the Ralph loop's state file
 
-Single source of truth for the architecture + hardening loop (see docs/RALPH_LOOP.md). The loop reads this
-first and updates it last. `[ ]` = todo, `[x]` = done, `🔒` = HUMAN-GATE (propose, don't auto-do).
+Single source of truth for the architecture + hardening loop. The loop reads this first and updates it
+last. `[ ]` = todo, `[x]` = done, `🔒` = HUMAN-GATE (propose, don't auto-do).
+
+> **Where the loop prompt lives.** `docs/RALPH_LOOP.md` is **not in the repo** — it was untracked in
+> `5c38cdb` and gitignored (`.gitignore:71`) because the loop/scratch tooling held an internal hostname
+> and LAN relay IP. It still exists **locally on Herb's machine**; a fresh clone will not have it. It is
+> *not* the same document as the repo-root `RALPH-LAUNCH.md`, which launches a different (re-acquisition
+> build) loop via the Stop hook. General autonomous-execution rules: `docs/superpowers/ralph-execution-protocol.md`.
 
 ## CONFIG (loop cadence knobs — tune these in a RETRO)
 ```

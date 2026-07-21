@@ -1,7 +1,7 @@
 # Headless GUI harness
 
-Tools for **seeing and regression-testing the desktop app's GUI without a live display** — so panels and
-the napari canvas can be inspected and diffed from the terminal (incl. by an AI assistant, which can read
+Tools for **seeing and regression-testing the desktop app's GUI without a live display** — so every
+mode's panel can be inspected and diffed from the terminal (incl. by an AI assistant, which can read
 the PNGs). Source: `src/raman/app/gui_probe.py`, `src/raman/app/gui_capture.py`, `src/test_gui_golden.py`.
 
 ## Why the native platform (not `offscreen`)
@@ -14,18 +14,20 @@ CI, so the golden suite skips unless explicitly enabled.
 
 ## 1. Capture a contact sheet (see the app)
 
-Boots the real, fully-wired app with a real session and screenshots every mode + the napari canvas in one
-run:
+Boots the real, fully-wired app with a real session and screenshots every full-window mode in one run
+(needs `src/` on `PYTHONPATH`, like the other CLIs — `gui_capture.py` has no `sys.path` bootstrap of its
+own, so running the file by path fails with `ModuleNotFoundError: raman`):
 
 ```
-python src/raman/app/gui_capture.py \
+python -m raman.app.gui_capture \
   --session data/targeting/sessions/Save_Session_21_Date_7_7_26.zip \
   --out out/gui
 ```
 
-Produces `out/gui/{targeting_setup,explore,results,help,napari_canvas}.png`, `*.tree.txt` (widget
-hierarchy + input values), and `report.md` (summary consumable in one pass). It drives the **real**
-`ModeRouter`, so it also exercises the live mode-switch code.
+Produces `out/gui/{experiment,targeting_setup,explore,results,help}.png` (one per entry in
+`gui_capture.CENTRAL_MODES`), `*.tree.txt` (widget hierarchy + input values), and `report.md` (summary
+consumable in one pass). It drives the **real** `ModeRouter`, so it also exercises the live mode-switch
+code. No mode shows the bare napari canvas any more, so nothing captures it.
 
 How it works: patches `napari.run` to a no-op, sets `napari_explorer._CAPTURE_READY` (a pre-run seam in
 `main()` that hands the tool the live objects and returns instead of showing the window), loads the
@@ -39,7 +41,7 @@ shown), e.g. to change a band and watch the scatter axis relabel:
 
 ```python
 from qtpy.QtWidgets import QAbstractSpinBox, QCheckBox, QAbstractButton
-import gui_probe as gp
+from raman.app import gui_probe as gp
 
 central = qtw.centralWidget()
 gp.save_grab(central, "before.png")
@@ -60,15 +62,17 @@ sized (i.e. during a native capture). The widget helpers have offscreen unit tes
 
 ## 2. Golden regression (`src/test_gui_golden.py`)
 
-Durable image + text goldens in `src/gui_golden/`. Renders are **pixel-deterministic** on a given
-machine (verified: byte-identical across runs, incl. the GL canvas), so a tight tolerance holds.
+Durable image + text goldens in `src/gui_golden/`. The static tour is blessed for the four modes in
+`IMAGE_TARGETS`/`TEXT_TARGETS` (Targeting Setup / Explore / Results / Help); Experiment is captured by
+the tour but has no golden yet. Renders are **pixel-deterministic** on a given machine (verified:
+byte-identical across runs), so a tight tolerance holds.
 
 - **Run:** `RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`
 - **Regenerate (after an intentional UI change):** `RAMAN_GUI_BLESS=1 RAMAN_GUI_GOLDEN=1 pytest src/test_gui_golden.py`
 - **Different session:** `RAMAN_GUI_SESSION=/path/to/bundle.zip`
 
 **Interaction goldens.** Beyond the static tour, the suite pins *reactive* behavior via named scenarios
-(`gui_capture.py --scenario <name>`, registered in `_SCENARIOS`). `band_a_1700` drives Explore's Band A
+(`python -m raman.app.gui_capture --scenario <name>`, registered in `_SCENARIOS`). `band_a_1700` drives Explore's Band A
 center 1440→1700 and captures the result; its image + text goldens (`gui_golden/explore_band_a_1700.*`)
 lock in that the two-band scatter x-axis relabels to "1700 ± 50 cm⁻¹" and the spinbox reads 1700. Add a
 scenario by writing a `(objs, out_dir, settle_ms, cap)` function in `gui_capture._SCENARIOS` and a pair
@@ -76,8 +80,8 @@ of tests in `test_gui_golden.py`.
 
 Skipped unless `RAMAN_GUI_GOLDEN=1`, so `pytest src` stays fast and headless-safe everywhere. Text
 goldens (`*.tree.txt`, tiny, git-friendly) are the primary structural signal; image goldens (downscaled
-to 1000px, incl. the canvas) are the visual backstop. On drift, the actual render + an amplified diff
-heatmap are written to `%TEMP%/raman_gui_golden_diffs` and the path is printed.
+to 1000px) are the visual backstop. On drift, the actual render + an amplified diff heatmap are written
+to `%TEMP%/raman_gui_golden_diffs` and the path is printed.
 
 The capture runs in a **clean subprocess** (with `QT_QPA_PLATFORM` removed) so it gets the native
 platform regardless of the parent pytest process's offscreen default.
