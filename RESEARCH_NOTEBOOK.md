@@ -13,6 +13,86 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-21 — The spectral crop now REFUSES an unordered wavenumber axis (an invariant, not an assumption)
+
+**Motivation.** Building figure F03 earlier today surfaced a gap between what the project *states*
+and what the code *guarantees*. Three places now assert publicly that the spectral axis is reduced
+by exactly one contiguous crop and nothing else — this notebook (entry 2026-07-18, wavenumber
+coverage), the figure briefs, and figure F03 itself, which prints *"one contiguous crop · no
+decimation, binning or resampling"* on a slide. That claim was true of the data but not enforced by
+the code.
+
+`RamanPreprocessor.fit()` selects the crop with a **value-range boolean mask**, not a slice:
+
+```
+mask = (wn >= lo) & (wn <= hi)
+self.kept_indices_ = np.where(mask)[0]
+```
+
+and never checked that `wn` is ordered. On a scrambled axis that same expression returns a
+scattered subset. Demonstrated before the fix:
+
+```
+RamanPreprocessor(crop_range=(370, 3100)).fit(X, wn=[100, 500, 4000, 600, 3000, 200])
+-> kept_indices_ == [1, 3, 4]        # index 2 dropped from the MIDDLE of the kept span
+```
+
+That is exactly the "decimation" the pipeline promises never happens, arrived at silently. No real
+WITec acquisition produces such an axis, so nothing was ever wrong in practice — but the property
+was an assumption about the input rather than something the code would refuse to violate.
+
+**What was implemented.** A single guard in `fit()`, placed after the shape checks and before any
+state is assigned, so a rejected fit leaves the object untouched. It rejects any axis that is not
+monotonically non-decreasing, naming the first offending index and both values:
+
+```
+wavenumbers must be monotonically non-decreasing: index 3 (600) is below index 2 (4000).
+The spectral crop is a value-range mask, so an unordered axis would silently keep a scattered,
+non-contiguous set of channels instead of one window.
+```
+
+**Methodological decisions.**
+
+*Why monotonicity rather than a contiguity assertion on `kept_indices_`.* Both were on the table.
+Monotonicity is the stronger and more diagnostic of the two, and it is **provably sufficient** for
+the published claim: for non-decreasing `wn`, `{i : wn[i] >= lo}` is a suffix and
+`{i : wn[i] <= hi}` is a prefix, so their intersection is necessarily an interval — contiguity
+follows, it does not need its own runtime check. It also catches two failures a contiguity check
+would *miss*: a **descending** axis (which crops perfectly contiguously while breaking every
+downstream step that assumes ascending — Savitzky–Golay, baseline fitting, the plotted x-axis), and
+a **NaN**, which compares False against both bounds and punches a hole in the kept run. Because the
+contiguity property is derived rather than assumed, adding a second redundant assertion would have
+been code without a failing test behind it, so it was not added; the proof is recorded in the
+comment at the guard instead.
+
+*Non-decreasing, not strictly increasing.* Duplicated wavenumbers are still monotone and still crop
+to an interval, so rejecting them would over-constrain without serving the claim. Verified against
+the shipped WITec fixture: the real axis is strictly increasing anyway, 1024 points from −330.539 to
+3806.308 cm⁻¹ with non-uniform steps of 3.146–5.209 cm⁻¹ (non-uniform because the CCD is linear in
+wavelength, not wavenumber).
+
+*Error type.* Plain `ValueError`, matching the three sibling input checks already in `fit()`. This
+is preprocessor input validation, not a dataset-alignment invariant, so it does not belong to the
+`DataModelError` family enforced at the `analysis_ingest` choke-point — and `DataModelError`
+subclasses `ValueError` in any case, so callers catching the broader type are unaffected. Keeping
+it local also avoids a new `imaging → session` import.
+
+**Verification.** Test-first, and the guard was mutation-checked rather than assumed: the four new
+tests in `src/raman/imaging/test_preprocess.py` were written before the fix and **watched fail**
+against the unguarded code with `DID NOT RAISE ValueError` — a scrambled axis, a descending axis, a
+NaN-bearing axis, and the requirement that the message names the offending index. A fifth test is
+the **control**, run before the fix and passing then as now: valid axes must still be accepted and
+must still crop contiguously — an ordinary uniform axis, a 400-point axis with realistic
+non-uniform 3.1–5.3 cm⁻¹ steps, and a non-decreasing axis containing a duplicate. Without that
+control a guard that simply rejected everything would have looked equally "green".
+
+End-to-end, the real WITec fixture pushed through the shipped `configs/config.yaml` preprocessor
+still yields `(37, 1024) → (37, 668)`, `kept_indices_` contiguous, axis 373.967–3096.804 cm⁻¹, all
+outputs finite — the same 668 channels and the same window figure F03 prints, so the guard changes
+no scientific output. Fast suite green.
+
+---
+
 ## 2026-07-21 — Group comparison: the permutation test is now STUDENTIZED (a methods change)
 
 **This entry describes a change to a published statistic. Any figure or number produced by the

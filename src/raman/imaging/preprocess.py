@@ -199,6 +199,24 @@ class RamanPreprocessor:
             raise ValueError(f"X must be 2-D (pixels x wn), got shape {X.shape}")
         if X.shape[1] != wn.size:
             raise ValueError(f"X has {X.shape[1]} features but wavenumbers has {wn.size}")
+        # The crop below is a VALUE-range mask, not a slice, so it keeps ONE CONTIGUOUS run only
+        # when this axis is ordered: for non-decreasing ``wn``, {i: wn[i] >= lo} is a suffix and
+        # {i: wn[i] <= hi} is a prefix, so their intersection is necessarily an interval. On a
+        # scrambled axis the very same expression silently returns a SCATTERED subset — precisely
+        # the decimation this pipeline promises never happens (RESEARCH_NOTEBOOK.md, entry
+        # 2026-07-18) — and a NaN, comparing False against both bounds, punches a hole in the run.
+        # A descending axis would crop contiguously yet break every downstream step that assumes
+        # ascending (Savitzky-Golay, baseline fitting, the plotted x-axis). Refuse and explain
+        # rather than compute something quietly wrong. Duplicates are fine: still an interval.
+        bad = np.flatnonzero(~(np.diff(wn) >= 0.0)) if wn.size > 1 else np.empty(0, dtype=int)
+        if bad.size:
+            i = int(bad[0]) + 1
+            what = (f"is not finite ({wn[i]})" if not np.isfinite(wn[i])
+                    else f"({wn[i]:g}) is below index {i - 1} ({wn[i - 1]:g})")
+            raise ValueError(
+                f"wavenumbers must be monotonically non-decreasing: index {i} {what}. The spectral "
+                "crop is a value-range mask, so an unordered axis would silently keep a scattered, "
+                "non-contiguous set of channels instead of one window.")
         self.input_wavenumbers_ = wn.copy()
         self.n_features_in_ = int(wn.size)
         if self.crop_enabled:

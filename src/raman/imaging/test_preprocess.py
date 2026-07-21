@@ -134,6 +134,66 @@ def test_fit_validates_shapes():
                           ).fit(np.ones((2, 10)), _wn(10))  # crop keeps nothing
 
 
+# --- fit: the wavenumber axis must be ordered --------------------------------
+# The crop is a VALUE-range boolean mask, not a slice, so "one contiguous crop" is only true when
+# the axis is monotonic. The project states that contiguity publicly (RESEARCH_NOTEBOOK.md entry
+# 2026-07-18, the figure briefs, and figure F03), so it has to be enforced rather than assumed.
+
+def test_fit_rejects_scrambled_wavenumber_axis():
+    """An out-of-order axis silently yielded a SCATTERED column subset — the exact 'decimation'
+    the project promises never happens. It must refuse instead."""
+    wn = np.array([100.0, 500.0, 4000.0, 600.0, 3000.0, 200.0])
+    pre = RamanPreprocessor(crop_range=(370.0, 3100.0), baseline_enabled=False)
+    with pytest.raises(ValueError, match="monoton"):
+        pre.fit(np.ones((2, wn.size)), wn)
+
+
+def test_fit_scrambled_axis_error_names_the_offending_index():
+    """The message must locate the fault: a bare 'axis is not monotonic' on a 1024-point axis is
+    not actionable."""
+    wn = np.array([100.0, 500.0, 4000.0, 600.0, 3000.0, 200.0])
+    pre = RamanPreprocessor(crop_range=(370.0, 3100.0), baseline_enabled=False)
+    with pytest.raises(ValueError) as exc:
+        pre.fit(np.ones((2, wn.size)), wn)
+    # first descent is 4000.0 (index 2) -> 600.0 (index 3)
+    assert "3" in str(exc.value) and "4000" in str(exc.value) and "600" in str(exc.value)
+
+
+def test_fit_rejects_descending_wavenumber_axis():
+    """A DESCENDING axis crops to a contiguous run, so a contiguity-only check would pass it —
+    yet every downstream step (Savitzky-Golay, baseline, the plotted x-axis) assumes ascending."""
+    wn = np.array([3000.0, 2000.0, 1000.0, 500.0])
+    pre = RamanPreprocessor(crop_range=(370.0, 3100.0), baseline_enabled=False)
+    with pytest.raises(ValueError, match="monoton"):
+        pre.fit(np.ones((2, wn.size)), wn)
+
+
+def test_fit_rejects_nan_in_wavenumber_axis():
+    """A NaN compares False against both bounds, punching a HOLE in the kept run."""
+    wn = np.array([400.0, 800.0, np.nan, 1600.0, 2000.0])
+    pre = RamanPreprocessor(crop_range=(370.0, 3100.0), baseline_enabled=False)
+    with pytest.raises(ValueError, match="monoton"):
+        pre.fit(np.ones((2, wn.size)), wn)
+
+
+def test_fit_accepts_real_shaped_axes_and_crop_stays_contiguous():
+    """The control (run it before believing the guard): the guard must not over-reject.
+
+    Covers what real WITec data looks like — strictly increasing with NON-uniform steps (the CCD is
+    linear in wavelength, so the measured axis steps 3.15-5.21 cm⁻¹) — plus a repeated value, which
+    is still monotonic and still crops to an interval, so it must be allowed.
+    """
+    rng = np.random.default_rng(0)
+    for wn in (_wn(30),
+               np.cumsum(rng.uniform(3.1, 5.3, 400)) + 300.0,   # ascending, non-uniform
+               np.array([400.0, 800.0, 800.0, 1600.0, 2000.0])):  # non-decreasing with a duplicate
+        pre = RamanPreprocessor(crop_range=(370.0, 3100.0), baseline_enabled=False)
+        pre.fit(np.ones((2, wn.size)), wn)
+        kept = pre.kept_indices_
+        assert kept.size > 0
+        assert np.all(np.diff(kept) == 1), f"crop was not contiguous for axis {wn[:5]}…"
+
+
 # --- transform ---------------------------------------------------------------
 def test_transform_crops_preserves_pixels_and_l2_normalizes():
     wn = _wn(30)
