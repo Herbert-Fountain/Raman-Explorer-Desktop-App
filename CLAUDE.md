@@ -16,6 +16,10 @@ Write readable prose, not terse commit lines — these notes are reused in the
 methods sections of papers. **Commit the notebook entry together with the code it
 describes.** Skip the notebook only for trivial, non-scientific tweaks.
 
+Its table of contents is **generated, not hand-kept** — after adding an entry run
+`python tools/notebook_toc.py` (it rewrites only the `<!-- TOC:BEGIN -->`…`<!-- TOC:END -->`
+block; `src/test_research_notebook_toc.py` fails if it is stale).
+
 ## Orientation
 
 - Application source is the `raman/` package under `src/`
