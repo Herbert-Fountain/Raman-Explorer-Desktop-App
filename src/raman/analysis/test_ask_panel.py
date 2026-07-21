@@ -355,3 +355,70 @@ def test_ask_equivalence_raw_delta_margin_kind(_app):
     # switching back to Cohen's d restores the standardized config
     _select_template(w, "cohens_d")
     assert _find_margin(w).decimals() == 2 and abs(_find_margin(w).value() - 0.20) < 1e-9
+
+
+# --------------------------------------------------------------------------------------------------
+# The bench explainer, Ask-tab side. Same affordance, same window, reached from the same place
+# relative to the correction dropdown — the two tabs must not drift apart, because the operator
+# learns one and expects the other. Wording is pinned Qt-free in test_stats_explainer.py.
+# --------------------------------------------------------------------------------------------------
+from qtpy.QtWidgets import QDialog, QLabel                     # noqa: E402  (grouped with the block)
+from qtpy.QtCore import Qt                                     # noqa: E402
+from raman.analysis import stats_explainer as _sx              # noqa: E402
+
+
+def _corr_combo(w):
+    for cb in w.findChildren(QComboBox):
+        if [cb.itemText(i) for i in range(cb.count())] == ["Max-stat FWER", "Permutation-FDR", "Raw p"]:
+            return cb
+    raise AssertionError("correction combo not found")
+
+
+def _explainer_link(w):
+    for lbl in w.findChildren(QLabel):
+        if _sx.EXPLAINER_LINK_TEXT in lbl.text():
+            return lbl
+    raise AssertionError(f"explainer link {_sx.EXPLAINER_LINK_TEXT!r} not found")
+
+
+def _open_dialogs(w):
+    return [d for d in w.findChildren(QDialog) if d.objectName() == "statsExplainerDialog"]
+
+
+def test_ask_explainer_link_sits_immediately_beside_the_correction_dropdown(_app):
+    w, _bridge, _spec, _ids = _make_ask()
+    link = _explainer_link(w)
+    combo = _corr_combo(w)
+    row = combo.parentWidget()
+    assert link.parentWidget() is row, "the link must live in the correction's own row"
+    lay = row.layout()
+    assert lay.indexOf(link) == lay.indexOf(combo) + 1, \
+        "the link must be the widget immediately after the correction dropdown"
+    assert link.toolTip() == _sx.EXPLAINER_LINK_TOOLTIP
+
+
+def test_ask_explainer_opens_modeless_and_never_stacks(_app):
+    w, _bridge, _spec, _ids = _make_ask()
+    link = _explainer_link(w)
+    assert _open_dialogs(w) == []
+    link.linkActivated.emit("#stats-explainer")
+    dlgs = _open_dialogs(w)
+    assert len(dlgs) == 1 and dlgs[0].isVisible()
+    dlg = dlgs[0]
+    assert not dlg.isModal()
+    assert dlg.windowModality() == Qt.WindowModality.NonModal
+    assert dlg.windowTitle() == _sx.EXPLAINER_TITLE
+    link.linkActivated.emit("#stats-explainer")
+    assert _open_dialogs(w) == [dlg], "a second click re-raises the one window"
+
+
+def test_ask_explainer_survives_the_run_it_explains(_app):
+    """The window must not be torn down or blocked by a Run — the operator opens it BECAUSE he is
+    about to read a result, and a modal would have made this test impossible to write."""
+    w, _bridge, _spec, _ids = _make_ask()
+    _explainer_link(w).linkActivated.emit("#stats-explainer")
+    dlg = _open_dialogs(w)[0]
+    run_btn, save_btn, _alpha = _drive(w)
+    run_btn.click()
+    assert save_btn.isEnabled(), "Run still completes with the explainer open"
+    assert dlg.isVisible(), "the explainer stays readable across a Run"
