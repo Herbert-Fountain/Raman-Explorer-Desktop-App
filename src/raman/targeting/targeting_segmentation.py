@@ -206,6 +206,59 @@ class SegmentationMixin(_Base):
             btn.setToolTip("Locked — this well has committed acquisition rounds; its cell masks are "
                            "frozen. Start a new acquisition round instead of re-segmenting.")
 
+    def _refresh_cell_edit_lock(self):
+        """Reflect the SAME cross-session HARD-LOCK on the MANUAL CELL EDITOR (one-pass rule): a well
+        gets exactly ONE segmentation pass, so once it has committed acquisition rounds its cell
+        outlines are frozen too. Reshaping, adding or deleting an outline by hand re-keys the
+        spectra↔cell binding the way re-segmenting does — and `_resync_after_cell_edit` rebuilds the
+        whole labels raster from outlines, which can drop a MEASURED cell out of the mask entirely.
+        Locked on the same condition as `_refresh_segment_lock`, so the two can never disagree.
+
+        Scoped to POST-acquisition on purpose: under the one-pass rule, fixing a bad outline before
+        the first round is committed is the operator's only chance to get the well right, so the
+        editor stays fully available until then. NUCLEUS editing is deliberately NOT locked — a
+        nucleus is an annotation inside an already-fixed cell, so it can never orphan a spectrum.
+
+        The three handlers refuse regardless, but disabling the controls makes the lock visible.
+        No-op for any control that isn't built yet (early construction / stubs)."""
+        _locked = bool(self._state.get("acquisition_sessions"))
+        for _n in ("_chk_cell_edit", "_btn_draw_cell", "_btn_redraw_cell", "_btn_delete_cell"):
+            _w = getattr(self, _n, None)
+            if _w is None:
+                continue
+            _w.setEnabled(not _locked)
+            if _locked:
+                _w.setToolTip("Locked — this well has committed acquisition rounds; its cell "
+                              "outlines are frozen. Fix cell outlines BEFORE acquiring; nucleus "
+                              "editing stays available on a measured well.")
+        _chk = getattr(self, "_chk_cell_edit", None)
+        if not _locked or _chk is None:
+            return
+        # Disabling the checkbox does not DISARM the mode, and `cell_edit_mode` is runtime-only
+        # state on a `_state` that is REUSED across every session open — so a well left in edit
+        # mode arrives here still armed, and the canvas click dispatcher routes on that flag alone
+        # (see the "cell_edit" registration). Take the mode down, which also cancels any half-drawn
+        # outline. Both the checkbox and the direct call, so the guarantee does not depend on the
+        # toggled signal being connected; `_toggle_cell_edit(False)` is idempotent.
+        _chk.setChecked(False)
+        self._toggle_cell_edit(False)
+
+    def _cell_edit_locked(self):
+        """True when manual CELL editing is hard-locked (and log why) — the shared refusal behind
+        `_toggle_cell_edit` / `_start_cell_draw` / `_on_delete_cell`.
+
+        The cell-editor twin of the inline refusal in `_on_segment_mosaic`, factored out only
+        because three handlers need it. Defense in depth: `_refresh_cell_edit_lock` already greys
+        the controls out, but a disabled widget stops a mouse click and nothing else — every one of
+        these is reachable programmatically."""
+        if not self._state.get("acquisition_sessions"):
+            return False
+        self._log("Manual cell editing is locked — this well has committed acquisition rounds, so "
+                  "its cell outlines are frozen. Reshaping, adding or deleting a cell now would "
+                  "re-key the measured spectra to the wrong cells. Fix cell outlines BEFORE "
+                  "acquiring; nucleus editing is still available.", color="red")
+        return True
+
     def _on_segment_mosaic(self):
         # Cross-session HARD-LOCK (P1-1): a well with committed acquisition rounds has FROZEN cell
         # masks/IDs (Task 1.7's frozen-labels invariant). Re-segmenting renumbers every cell and would
@@ -1026,6 +1079,8 @@ class SegmentationMixin(_Base):
         self._log("Deleted the selected nucleus.")
 
     def _on_delete_cell(self):
+        if self._cell_edit_locked():          # frozen outlines on a committed well (one-pass rule)
+            return
         _sel = self._state.get("cell_edit_selected")
         _cells = self._state.get("mosaic_cells") or []
         _tgt = next((c for c in _cells if int(c.get("id", -1)) == _sel), None)
@@ -1073,6 +1128,8 @@ class SegmentationMixin(_Base):
         self._log("Click to add nucleus outline points; double-click to close.")
 
     def _start_cell_draw(self, purpose):
+        if self._cell_edit_locked():          # frozen outlines on a committed well (one-pass rule)
+            return
         if purpose == "redraw" and self._state.get("cell_edit_selected") is None:
             self._log("Select a cell first, then Redraw."); return
         self._state["cell_edit_mode"] = True
@@ -1112,6 +1169,14 @@ class SegmentationMixin(_Base):
             self._draw_nuc_selection()
 
     def _toggle_cell_edit(self, on):
+        # Refuse to ARM on a committed well (one-pass rule) — arming re-opens the canvas route to
+        # select→redraw/delete even with the buttons greyed out. One-way: DISARMING is never
+        # refused, because it is the cancel path `_refresh_cell_edit_lock` itself calls.
+        if on and self._cell_edit_locked():
+            _chk = getattr(self, "_chk_cell_edit", None)
+            if _chk is not None:
+                _chk.setChecked(False)
+            return
         self._state["cell_edit_mode"] = bool(on)
         if on:
             for _m in (self._chk_exclude_mode, self._chk_region_mode, self._chk_include_mode,

@@ -270,3 +270,89 @@ def test_apply_session_does_not_bleed_a_prior_wells_mask_cells_or_blank_into_the
     assert ns._state["nucleus_mask"] is None
     assert ns._state["nucleus_manual_mask"] is None
     assert ns._state["nucleus_cell_status"] is None
+
+
+# --- the BARE BRIGHT-FIELD load path (the 4th instance) ------------------------------------------
+#
+# `_apply_bf_loaded` is the main-thread half of EVERY brightfield load. The session path is already
+# covered — `_restore_bf` runs first and `_restore_labels` / `_restore_cells` overwrite behind it —
+# but "Load Bright Field image" on its own reaches the same method with nothing running after it,
+# and it cleared no `nucleus_*` key at all. So loading well B's plain BF over well A left A's
+# nucleus mask, A's hand-drawn nuclei and A's {cell_id: status} map resident, with A's magenta and
+# cyan outlines still drawn on B's image. The status map is the dangerous one: "Exclude cells with
+# no nucleus" drops cells by it, and an exclusion removes that cell's Raman from every downstream
+# statistic at the ingest choke-point.
+#
+# Cleared in the same idiom as the keys this method already invalidates for a new field of view
+# (`measured_ids`, `scan_path`, `stitch`, `region_polys`, `include_polys`, `round_view`), and the
+# canvas is taken down through the SAME `_clear_nucleus_overlay` helper the session path uses.
+
+def _bf_res():
+    return {"path": "/data/wellB_bf.tif", "img": np.zeros((6, 6), dtype=float),
+            "ov": np.zeros((6, 6), dtype=float), "ds": 1, "lo": 0.0, "hi": 1.0, "W": 6, "H": 6}
+
+
+def _bf_ns(**seed):
+    """A window stand-in with the widget surface `_apply_bf_loaded` touches, over a REAL AppState."""
+    ns = _ns(**seed)
+    ns._bc_vals = {}
+    ns._bc_target = MagicMock(return_value="not-bf")   # skip the slider-reset branch
+    ns._lod_detail_region = {}
+    ns._cell_fill_items = {}                           # empty -> the QPainterPath loop no-ops
+    ns._CORNER_LABELS = ["TL", "TR", "BL", "BR"]
+    return ns
+
+
+def test_apply_bf_loaded_clears_the_previous_wells_nucleus_mask(_app):
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_ns(nucleus_mask=_NUC_A)
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    assert ns._state["nucleus_mask"] is None, (
+        "the previously-loaded well's nucleus mask survived a bare BF load — the Ask tab's "
+        "Nuclear-vs-Cytoplasm paired test would label THIS well's points against the OTHER "
+        "well's nuclei")
+
+
+def test_apply_bf_loaded_clears_the_previous_wells_hand_drawn_nuclei(_app):
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_ns(nucleus_manual_mask=_MAN_A)
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    assert ns._state["nucleus_manual_mask"] is None
+
+
+def test_apply_bf_loaded_clears_the_previous_wells_nucleus_cell_status(_app):
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_ns(nucleus_cell_status=_STATUS_A)
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    assert ns._state["nucleus_cell_status"] is None, (
+        "the previously-loaded well's {cell_id: status} map survived a bare BF load — 'Exclude "
+        "cells with no nucleus' would drop THIS well's cells by the OTHER well's ids")
+
+
+def test_apply_bf_loaded_takes_the_previous_wells_nucleus_overlay_off_the_canvas(_app):
+    # State alone is not enough: the magenta + cyan outlines are QPainterPaths on the canvas, and
+    # only the clearing helper empties them. Reused rather than re-implemented, so the bare-BF path
+    # and the session path can never diverge in what "no nuclei" looks like.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_ns(nucleus_mask=_NUC_A)
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    ns._clear_nucleus_overlay.assert_called_once()
+
+
+def test_apply_bf_loaded_disarms_the_exclude_no_nucleus_button(_app):
+    # Well A had a cell with status "none", so the button was enabled. The new image knows of no
+    # such cell, so it must go back off rather than stay armed against A's ids — the same
+    # follow-through _restore_gates_and_overlays does when it clears the map.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_ns(nucleus_cell_status=_STATUS_A)
+    DisplayMixin._apply_bf_loaded(ns, _bf_res())
+    ns._btn_excl_nonuc.setEnabled.assert_called_once_with(False)
+
+
+def test_apply_bf_loaded_still_loads_the_image_it_was_given(_app):
+    # The control: the clearing must not have cost the method its actual job.
+    from raman.targeting.targeting_display import DisplayMixin
+    ns = _bf_ns(nucleus_mask=_NUC_A)
+    _res = _bf_res()
+    DisplayMixin._apply_bf_loaded(ns, _res)
+    assert ns._state["bf_img"] is _res["img"] and ns._state["bf_path"] == "/data/wellB_bf.tif"

@@ -250,6 +250,8 @@ class _TargetingSurface(Protocol):
     def _fl_cid_to_name(self, *args: Any, **kwargs: Any) -> Any: ...   # guarded by hasattr in AcquisitionMixin
     def _refresh_nucleus_points(self, *args: Any, **kwargs: Any) -> Any: ...
     def _refresh_segment_lock(self, *args: Any, **kwargs: Any) -> Any: ...   # SegmentationMixin; called by Acquisition + Session
+    def _refresh_cell_edit_lock(self, *args: Any, **kwargs: Any) -> Any: ...  # SegmentationMixin; paired with the segment lock
+    def _toggle_cell_edit(self, *args: Any, **kwargs: Any) -> Any: ...        # SegmentationMixin; the cell-edit lock disarms through it
     def _refresh_round_ui(self, *args: Any, **kwargs: Any) -> Any: ...       # AcquisitionMixin; called by Session + the window core
     def _reconcile_interrupted_round(self, *args: Any, **kwargs: Any) -> Any: ...   # AcquisitionMixin; called by Session on load
     def _on_append_acquisition(self, *args: Any, **kwargs: Any) -> Any: ...        # AcquisitionMixin; the Append Acquisition button

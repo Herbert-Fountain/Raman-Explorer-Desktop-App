@@ -13,6 +13,119 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — One segmentation pass per well: locking the manual cell editor once a well has been measured
+
+**Motivation.** The operator fixed a rule for how a well is worked: **a well gets exactly one
+cell-segmentation pass.** Once segmentation has run and Raman has been acquired against those cells,
+the cell set is frozen for the life of the well. The reason is that every acquired spectrum is keyed
+to a label id, so a second segmentation renumbers the cells and orphans the measurement — and, worse,
+lays a second segmentation over the first, so two sessions of the same well no longer agree about
+which physical cell is cell 7. Bulk re-segmentation was already locked on this rule
+(`_refresh_segment_lock` disables the button, and `_on_segment_mosaic` refuses outright even if it is
+reached some other way).
+
+The manual cell editor was the hole in that rule. "Edit cells" + Draw New / Redraw Selected / Delete
+Selected stayed live on a committed well, and each of them ends in `_resync_after_cell_edit`, which
+rebuilds the **entire** labels raster from the cell outlines via `fl_channels.outlines_to_labels`.
+That rebuild skips any cell without an `outline`, so on a measured well it could drop a measured cell
+out of the mask altogether — which then trips the frozen-labels invariant in `analysis_ingest`
+(a committed well whose measured ids do not all appear in the mask raises `DataModelError`) and makes
+the whole well unanalysable. Short of that, a hand-redrawn outline silently re-cuts the pixel
+footprint that every per-cell FL readout, area and centroid is computed over, *after* the Raman that
+those numbers get paired with was already acquired.
+
+**What was implemented.** A second lock, `_refresh_cell_edit_lock`, built as a deliberate twin of
+`_refresh_segment_lock`: same condition (`acquisition_sessions` non-empty — a well with committed
+rounds), same shape (disable the controls, explain why in a tooltip), same no-op-if-not-built-yet
+guard. It disables the edit checkbox and all three cell buttons, and — because disabling a checkbox
+does not *disarm* the mode it represents — it also takes `cell_edit_mode` down and cancels any
+half-drawn outline. That last part matters more than it looks: the canvas click dispatcher routes a
+click to the cell editor on the `cell_edit_mode` flag alone, and that flag lives on an `AppState` that
+is reused across every session open, so a well left in edit mode would otherwise arrive at a committed
+well still armed, with every button greyed out and the canvas still editing cells.
+
+Defense in depth, exactly as `_on_segment_mosaic` already does it: `_toggle_cell_edit`,
+`_start_cell_draw` and `_on_delete_cell` each refuse independently through a shared
+`_cell_edit_locked()` predicate that logs the reason in red. A disabled widget stops a mouse click and
+nothing else; every one of these handlers is reachable programmatically.
+
+The lock is refreshed at all four points where the committed state can change — session load
+(`_restore_acquisition_sessions`), Append Acquisition, New Acquisition Round, and the draft-round fold
+— i.e. wherever `_refresh_segment_lock` is already called. A lock evaluated only at construction is a
+bug, and two locks that can disagree about the same well are a worse one, so the pairing is pinned by
+a static test over the whole package rather than by a hand-maintained list of call sites.
+
+**Methodological decisions.**
+
+*The lock is scoped to POST-acquisition, and only post-acquisition.* Before the first round is
+committed the editor stays **fully** available. This is the operator's explicit choice and it follows
+from the one-pass rule rather than contradicting it: if a well only ever gets one segmentation, then
+fixing a bad outline before acquiring is the only chance to get that well right. Locking earlier
+would trade a real, recoverable problem (a mis-segmented cell) for an unrecoverable one (a well that
+can never be corrected). A legacy/uncommitted well therefore re-*enables* the controls on load, so a
+previously-open committed well cannot leave them greyed out.
+
+*Nucleus editing is deliberately NOT locked.* This was called out explicitly by the operator and is
+the requirement most likely to be broken by accident, so it has its own tests. The asymmetry is real
+and not a convenience: a nucleus is an annotation drawn *inside* an already-fixed cell. Drawing,
+redrawing or deleting one changes `nucleus_mask` / `nucleus_cell_status` — a within-cell label — and
+never renumbers a cell, reshapes a cell outline, or changes which pixels belong to which cell. It
+therefore cannot orphan a spectrum. The one place the two touch is `_resync_after_nuc_edit`, which
+calls `_ensure_blank_labels`; that helper *does* rasterize outlines, but its guard is `labels is None`,
+so it only ever fills an empty key and can never rebuild over — and therefore never drop a measured
+cell out of — a raster that already exists. That guard is now pinned by test, because relaxing it into
+a "repair" path would re-open the hazard through the one editor we chose to keep.
+
+*No raster-patching code was written.* The reachability question was settled by enumeration rather
+than by defensively patching cells into a copy of the raster: `_resync_after_cell_edit` has exactly
+two callers, `_commit_cell_draw` and `_on_delete_cell`, both inside the now-locked cell-edit paths,
+and `_commit_cell_draw` is only reachable through a draw that `_start_cell_draw` refuses to start and
+a canvas route that the disarmed `cell_edit_mode` closes. Writing the patch would have added an
+untested second rasterization path to guard against a case that can no longer occur. The caller set is
+pinned by test so that a third caller — a future button, an import path, a nucleus path — fails loudly
+instead of quietly re-opening it.
+
+**A fourth cross-session carryover, on the bare brightfield path.** Related, and fixed in the same
+change. The three carryovers closed earlier (segmentation mask + cells, mean blank, nucleus mask +
+per-cell status) were all on the *session* load path. `_apply_bf_loaded` — the main-thread half of
+**every** brightfield load — cleared no `nucleus_*` key at all. On a session open that is invisible,
+because `_restore_labels` and `_restore_gates_and_overlays` run behind it and overwrite all three; but
+"Load Bright Field image" on its own reaches the same method with nothing running after it, so loading
+well B's plain BF over well A left A's nucleus mask, A's hand-drawn nuclei and A's `{cell_id: status}`
+map resident, with A's magenta and cyan outlines still drawn on B's image. The consequences are the
+ones recorded in the entry below: the Nuclear-vs-Cytoplasm paired test labelling B's points against
+A's nuclei, and "Exclude cells with no nucleus" dropping B's cells by A's ids. All three keys are now
+cleared to `None` (their established empty value) in the same idiom as the six invalidations this
+method already does, and the canvas is taken down through the *same* `_clear_nucleus_overlay` helper
+the session path uses, so the two paths cannot diverge in what "no nuclei" looks like.
+
+Two judgement calls inside that fix. First, the exclude-no-nucleus button is disarmed alongside the
+map, mirroring what the session path does — a cleared map knows of no no-nucleus cell, so leaving the
+button armed against the previous well's ids is exactly the failure mode being closed. Second,
+`labels` and `mosaic_cells` are **not** cleared on this path, and that is deliberate: they also carry
+over, but a carried-over cell set is loud (the outlines stay drawn and the "N cells segmented" label
+stays populated), and the method's existing per-cell FL-invalidation loop shows the surviving cell
+list is expected behaviour for reloading a corrected brightfield of the *same* well. Clearing them
+would be a behaviour change beyond this fix. The asymmetry is safe in the direction chosen: dropping
+stale nucleus annotation while keeping the cells leaves the state internally consistent (cells with no
+nucleus data), whereas the reverse would not.
+
+**Verification.** Test-first throughout, then each production statement was mutation-verified
+*separately* — reverted on its own, with the specific test confirmed to go red for the right reason
+(20 mutations, 20 reds: the four `setEnabled` / tooltip / disarm / not-built-yet behaviours of the
+lock, the shared refusal predicate, the three handler refusals, each of the four call-site hooks
+unhooked one at a time, the five bare-BF nucleus clears, and both reachability pins — a third
+`_resync_after_cell_edit` caller added to the nucleus path, and `_ensure_blank_labels` relaxed into a
+repair path). All state assertions run against the real `AppState` rather than a dict stand-in, since
+the routed keys behave differently, and the lock is additionally exercised against real `QCheckBox` /
+`QPushButton` widgets — every session bundle on disk is an un-committed well, so the offscreen GUI
+capture can only ever exercise the *enabled* branch. That capture was run after the
+widget-construction change (`gui_capture --scenario coverage`, plus the full static tour) and all five
+modes render. `MAX_SUBSCRIPTS` was ratcheted 424→427 on purpose for the three `nucleus_*` clears,
+documented in place.
+
+---
+
 ## 2026-07-20 — The nucleus mask was the third cross-session carryover, and it reaches a published test
 
 **Motivation.** Two carryovers on the session load path were closed earlier today (the segmentation
