@@ -13,7 +13,88 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
-## 2026-07-21 — Group comparison: the permutation test is now STUDENTIZED (a methods change)
+## 2026-07-21 — Guarding the memory-layout assumption behind the 7.4x FL max-projection (infrastructure only)
+
+**No scientific content. No fluorescence number changes.** Every value this entry touches is
+bit-identical before and after, and that identity is now pinned by tests. This is a durability
+entry: it records *why* a performance rewrite works, so it cannot silently stop working.
+
+**Motivation — a 7.4x speedup that nobody could explain would eventually be undone.** The
+single-stain FL max projection (`collapse_single_stain`, which flattens a multi-plane/RGB
+fluorescence tiff to one intensity channel by a per-pixel maximum) was recently rewritten from
+`arr.max(axis=0)` to a chained pairwise `np.maximum` and went from 1842.7 ms to 247.4 ms on the
+operator's ~1 GB tiff. The rewrite was already documented as layout-dependent, but nothing in the
+test suite actually *checked* the layout it depends on. That is a latent trap: the speedup is a
+property of the input's memory arrangement, not of the arithmetic, so an unrelated tidy-up
+elsewhere could erase it while every test stayed green.
+
+**What was implemented.** Three regression guards in `src/raman/imaging/test_fl_channels.py` plus
+documentation at the two sites that create and consume the layout, and one consistency fix.
+
+1. A **layout guard** on `as_channel_stack`, driven through the real path — a genuine interleaved
+   RGB tiff (`photometric="rgb"`, `planarconfig="contig"`, i.e. YXS, the layout the microscope
+   exports) written with tifffile, read back through `load_fl_stack`, then normalised. It asserts
+   the result is a *view* that shares memory with the input (a contiguous copy of the real tiff
+   would be a 1 GB transient) and that its plane axis is the **fastest-varying** one
+   (`strides[0] == itemsize`).
+2. A **contrast guard** pinning that a channels-*first* source keeps the plane axis slowest-varying
+   and C-contiguous. This is what makes the dependence legible from the tests alone: if a future
+   microscope exported channels-first, that test states plainly that the projection's speedup no
+   longer applies — nothing would break, it would simply stop mattering.
+3. An **end-to-end number pin**: `load -> as_channel_stack -> collapse_single_stain` must equal a
+   straightforward `arr.max(axis=0)` on the same pixels, for a channels-last *and* a channels-first
+   source tiff, so no future rewrite of either function can move a fluorescence value.
+
+**Methodological decision — the documented cause was imprecise, and the correction matters.** The
+existing note attributed the slowdown to the array being a non-contiguous `moveaxis` view. Direct
+measurement on an 8000x8000x3 uint16 array shows contiguity is not the predictor:
+
+| layout | reduced axis | strides | `.max()` |
+|---|---|---|---|
+| contiguous channels-FIRST | 0 | (128000000, 16000, 2) | 60 ms |
+| `moveaxis` view | 0 | (2, 48000, 6) | 772 ms |
+| contiguous channels-LAST | 2 | (48000, 6, 2) | 697 ms |
+
+The channels-last array is perfectly C-contiguous and still ~12x slow. The real rule is that a
+reduction is slow **exactly when the reduced axis is the fastest-varying one** (`stride ==
+itemsize`), because numpy's inner loop is then only 3 elements long and cannot vectorise. The
+guards therefore assert the *stride*, not the contiguity flag, and the comments were corrected to
+state this rule. Recording the accurate cause is the whole point of the exercise.
+
+**One consistency fix, bit-identical.** Auditing for the same pattern found it a second time inside
+`estimate_flatfield`, which collapsed a 3-D input with `img.max(axis=2)` — the channel axis is the
+fastest-varying one on a channels-last image, the identical hazard, measured at 697 ms vs 73 ms.
+It is now the same chained `np.maximum`. Two points of scientific honesty: (a) the collapse is a
+per-pixel *selection*, so the result is bit-identical — there is no accumulation order to change,
+and the flat-field model fitted from an RGB image is now asserted equal to the model fitted from the
+pre-collapsed plane; (b) this branch is **not reachable from the application today** — the app
+always passes a 2-D plane (`stack[idx]`, already collapsed) — so no existing measurement or figure
+is affected. It was changed because it is the same trap in the same file, and it previously had *no
+test coverage at all*.
+
+**Verification.** 350 tests pass in `src/raman/imaging` plus `src/test_codebase_metrics.py`; the
+bare-print gate passes. Each production change was mutation-verified **separately**, and two of
+those mutations exposed real gaps rather than merely confirming the work:
+
+- `as_channel_stack` returning `np.ascontiguousarray(...)` → the layout guard fails on
+  `np.shares_memory(stack, raw)`. **All 63 pre-existing tests stayed green**, which is the concrete
+  demonstration that this hazard was previously unguarded.
+- Forcing a Fortran layout → the contrast guard fails on `strides[0] == 40*50*itemsize`.
+- Dropping the final plane from the `collapse_single_stain` chain → the end-to-end pin fails with a
+  value mismatch on the channels-last case.
+- Dropping the final plane from the `estimate_flatfield` chain → **initially caught nothing.** The
+  first version of that test used planes ordered so plane 0 always won the maximum, so a lost plane
+  was invisible. The fixture was rebuilt so each plane is the unique winner in its own columns (and
+  the test now asserts up front that deleting *any* plane changes the result); the mutation then
+  fails as it should. This is the "equal values hide wrong bindings" failure mode caught in the act.
+- Removing the `n < 2` fallback added to `estimate_flatfield` → `IndexError: index 1 is out of
+  bounds for axis 2 with size 1`. That guard also had no test until one was written for it.
+
+**Checked and cleared.** Two other candidate sites were measured and are *not* hazards, so they were
+left alone: the per-plane peak scan in `targeting_display.py` reduces each full plane to a scalar
+and is fastest as written (139 ms; the "improvements" were 4x slower), and `stitch_montage._downsample`
+block-means a fresh contiguous per-tile copy. One real instance does remain outside my scope and is
+reported separately: the brightfield mosaic's RGB→gray step in `targeting_display.py`.
 
 **This entry describes a change to a published statistic. Any figure or number produced by the
 "Group Stats" tab or the Ask tab's "Compare two groups" template before today was computed with the
