@@ -69,7 +69,18 @@ GUI_PATH = (
 # can only move one way. The number overstates the debt; it never understates it.
 DUAL_USE_CEILING = {
     "cells.py": 18,
-    "preprocess.py": 9,
+    # 9 -> 10 (2026-07-21): the arPLS non-convergence QC line added in b366029 reports how many spectra
+    # hit max_iter WITHOUT meeting tol — previously a SILENT failure. It is the 10th line of the one
+    # contiguous CLI report block in `_process_one` (lines ~401-473), every sibling of which is a print,
+    # and `_process_one` is reachable ONLY via `main()` <- the `__main__` block. Deliberately NOT a log,
+    # for the reason this module's own docstring gives: `_process_one` may run inside a multiprocessing
+    # worker where the parent's logging configuration does not propagate, so a log can vanish exactly
+    # where this diagnostic matters — and at this project's default level a converted `_logger.debug`
+    # would disappear from the CLI report outright. Raising a ratchet is a real weakening, so it is
+    # recorded here rather than done quietly: the whole `_process_one` report block remains a conversion
+    # candidate, to be moved to logs together (not one line at a time) once the worker-logging question
+    # is settled.
+    "preprocess.py": 10,
     "register_landmarks.py": 14,
     "segment_mosaic.py": 8,
     "stitch_montage.py": 9,
