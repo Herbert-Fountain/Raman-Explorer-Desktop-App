@@ -46,6 +46,7 @@ def test_signature_is_mode_tagged_string():
     ("fl_round", "r1"),                                    # forward FL scope
     ("experiment_id", "E1"),                               # forward identity
     ("well_id", "W1"),
+    ("spike_policy", "wh-point-exclusion-v0"),             # cosmic-ray policy changed
 ])
 def test_signature_moves_on_each_input(field, val):
     assert _band().signature() != _band(**{field: val}).signature()
@@ -217,3 +218,24 @@ def test_labels_reshape_moves_signature():
     st["labels"] = np.array([[1, 1], [2, 0]])   # cell 1 reshaped to 2 px; a genuinely different mask
     sig2 = recipe_from_explore_state(st, _CFG).signature()
     assert sig2 != sig1
+
+
+def test_spike_policy_defaults_to_the_policy_the_ingest_implements():
+    """The exclusion policy is a code-version fact, not a config value, so it must ride in the
+    signature by DEFAULT — otherwise an art cached before the policy existed keeps its old
+    fingerprint, compares equal, and the two policies silently mix in one analysis."""
+    from raman.analysis.analysis_ingest import SPIKE_POLICY_ID
+    from raman.analysis.build_recipe import from_parts
+    assert _band().spike_policy == SPIKE_POLICY_ID
+    r = from_parts(np.array([1]), np.array([600.0]), np.array([[1.0]]), {}, {}, None, None, None)
+    assert r.spike_policy == SPIKE_POLICY_ID
+
+
+def test_spike_threshold_moves_the_signature_through_the_preprocess_config():
+    # The THRESHOLD needs no field of its own: it is already part of the preprocessor's params.
+    from raman.imaging.preprocess import RamanPreprocessor
+    from raman.analysis.build_recipe import _preprocess_config_of
+    a = _band(preprocess_config=_preprocess_config_of(RamanPreprocessor(despike_threshold=7.0)))
+    b = _band(preprocess_config=_preprocess_config_of(RamanPreprocessor(despike_threshold=5.0)))
+    assert a.signature() != b.signature()
+

@@ -654,3 +654,240 @@ def test_non_2d_labels_mask_is_refused_not_silently_miscentroided():
     with pytest.raises(ValueError, match="2-D mask"):
         _build(ids, wn, spectra, ps, groups, np.zeros((3, 4, 5), dtype=int),
                um_per_px=None, preprocessor=_StubPre())
+
+
+# --- point-level cosmic-ray exclusion (co-primary RAW arm) ------------------------------
+# METHODS: the preprocessed arm REPAIRS a Whitaker-Hayes-flagged spectrum; the raw arm cannot
+# (despiking it would make it not-raw), so the affected POINT is excluded and the cell's mean is
+# re-formed from its surviving points. A cell is lost only if ALL its points are flagged. The
+# SAME exclusion list drives both arms — see test_coprimary for the cross-arm proof.
+
+def _spike_pre(crop=(600.0, 1800.0), threshold=7.0, despike=True):
+    """Real preprocessor, crop + despike only: with baseline/denoise/normalize off the
+    preprocessed output is just the cropped (repaired) mean, so assertions read directly."""
+    from raman.imaging.preprocess import RamanPreprocessor
+    return RamanPreprocessor(despike_enabled=despike, despike_threshold=threshold,
+                             crop_enabled=True, crop_range=crop, baseline_enabled=False,
+                             denoise_enabled=False, normalize_enabled=False)
+
+
+def _labels3():
+    lab = np.zeros((2, 6), dtype=int)
+    lab[0:2, 0:2] = 1; lab[0:2, 2:4] = 2; lab[0:2, 4:6] = 3
+    return lab
+
+
+def _spiky(spike_at=20, spike_amp=5000.0, n_wn=40):
+    """3 cells on a 500..2000 axis. Cell 1: 3 points at DISTINCT levels 100/900/300, the 900 one
+    spiked -> survivor mean ~200, all-points mean ~433 (distinct, so a wrong survivor set shows).
+    Cell 2: its ONLY point is spiked -> lost entirely. Cell 3: clean, must be untouched.
+    Per-cell means are formed exactly as merge_band_results forms them (insertion order)."""
+    rng = np.random.default_rng(11)
+    wn = np.linspace(500.0, 2000.0, n_wn)
+
+    def _pt(level):
+        return level + rng.normal(0.0, 1.0, n_wn)
+
+    ps = {("cell", 1): {0: _pt(100.0), 1: _pt(900.0), 2: _pt(300.0)},
+          ("cell", 2): {0: _pt(40.0)},
+          ("cell", 3): {0: _pt(70.0), 1: _pt(80.0)}}
+    ps[("cell", 1)][1][spike_at] += spike_amp
+    ps[("cell", 2)][0][spike_at] += spike_amp
+    spectra = np.array([np.mean(np.stack(list(ps[("cell", c)].values())), axis=0)
+                        for c in (1, 2, 3)], dtype=float)
+    return np.array([1, 2, 3]), wn, spectra, ps, {}
+
+
+def test_spiked_point_is_excluded_and_the_cell_mean_reaveraged_from_survivors():
+    ids, wn, spectra, ps, groups = _spiky()
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    row = art["ids"].tolist().index(1)
+    subs = ps[("cell", 1)]
+    survivors = np.stack([subs[0], subs[2]])                 # insertion order, spiked p1 gone
+    np.testing.assert_array_equal(art["spectra_raw"][row],
+                                  np.mean(survivors, axis=0).astype(np.float32))
+    # and it is NOT the merged all-points mean: read a spike-free wavenumber, where the DISTINCT
+    # probe levels put the survivor mean at ~200 and the all-points mean at ~433.
+    assert abs(float(art["spectra_raw"][row][0]) - 200.0) < 5.0
+    assert abs(float(spectra[0][0]) - 433.0) < 5.0
+
+
+def test_cell_whose_every_point_is_spiked_is_lost_entirely():
+    ids, wn, spectra, ps, groups = _spiky()
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    assert art["ids"].tolist() == [1, 3]                 # cell 2 had one point, and it was spiked
+    assert 2 not in art["point_spectra"] and 2 not in art["point_spectra_raw"]
+    assert art["spectra"].shape[0] == 2 and art["spectra_raw"].shape[0] == 2
+    assert art["xs"].size == 2 and art["round_id"].size == 2
+
+
+def test_spike_exclusion_audit_counts_and_per_cell_surviving_points():
+    ids, wn, spectra, ps, groups = _spiky()
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    assert art["n_spike_points_excluded"] == 2       # cell 1 p1 + cell 2 p0
+    assert art["n_spike_cells_lost"] == 1            # cell 2
+    assert art["n_spike_cells_reaveraged"] == 1      # cell 1
+    assert art["spike_excluded_points"] == {1: (1,), 2: (0,)}
+    assert art["spike_surviving_points"] == {1: 2, 2: 0, 3: 2}
+
+
+def test_excluded_point_is_dropped_from_both_per_point_layers():
+    # An excluded point must leave the analysis entirely, exactly as an excluded CELL does —
+    # otherwise a per-point consumer would train/test on the cosmic spike the mean rejected.
+    ids, wn, spectra, ps, groups = _spiky()
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    assert sorted(art["point_spectra"][1]) == [0, 2]
+    assert sorted(art["point_spectra_raw"][1]) == [0, 2]
+    assert sorted(art["point_spectra"][3]) == [0, 1]     # clean cell keeps every point
+
+
+def test_spike_detection_runs_on_the_cropped_analysis_window_only():
+    # The criterion is defined on the axis the preprocessed arm tests (the Rayleigh edge would
+    # dominate the modified-z statistic otherwise). A spike OUTSIDE the crop is not excluded.
+    ids, wn, spectra, ps, groups = _spiky(spike_at=1)     # wn[1] ~ 538 cm-1, below the 600 crop
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    assert art["ids"].tolist() == [1, 2, 3]
+    assert art["n_spike_points_excluded"] == 0
+    np.testing.assert_array_equal(art["spectra_raw"], spectra.astype(np.float32))
+
+
+def test_spike_exclusion_is_a_strict_noop_on_clean_data():
+    ids, wn, spectra, ps, groups = _spiky(spike_amp=0.0)
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    np.testing.assert_array_equal(art["spectra_raw"], spectra.astype(np.float32))
+    assert art["n_spike_points_excluded"] == 0 and art["n_spike_cells_lost"] == 0
+    assert art["n_spike_cells_reaveraged"] == 0 and art["spike_excluded_points"] == {}
+
+
+def test_spike_exclusion_follows_the_despike_enable_flag():
+    # ONE rule, TWO policies: turning the detector off must turn BOTH off, or the arms would be
+    # computed on different cells (repair disabled but exclusion still deleting points).
+    ids, wn, spectra, ps, groups = _spiky()
+    art = _build(ids, wn, spectra, ps, groups, _labels3(),
+                 preprocessor=_spike_pre(despike=False))
+    assert art["ids"].tolist() == [1, 2, 3]
+    assert art["n_spike_points_excluded"] == 0
+    np.testing.assert_array_equal(art["spectra_raw"], spectra.astype(np.float32))
+
+
+def test_reaveraged_mean_that_still_trips_the_detector_is_counted_not_re_excluded():
+    """Averaging shrinks the MAD, so a re-formed mean can flag even when none of its surviving
+    points did. DECISION: accept and REPORT it — a second pass would be an unregistered iterative
+    rule whose cell loss scales with points-per-cell, the very bias point-level exclusion avoids."""
+    rng = np.random.default_rng(5)
+    wn = np.linspace(500.0, 2000.0, 40)
+    p0 = 100.0 + rng.normal(0.0, 1.0, 40)
+    p1 = 100.0 + rng.normal(0.0, 1.0, 40)
+    p2 = 100.0 + rng.normal(0.0, 1.0, 40)
+    p0[20] += 10.0
+    p1[20] += 10.0                        # sub-threshold in each surviving point ...
+    p2[20] += 5000.0                      # ... and one unmistakable spike. Averaging the two
+    # survivors halves their noise, so the same +10 clears the threshold in their MEAN.
+    ps = {("cell", 1): {0: p0, 1: p1, 2: p2}}
+    spectra = np.mean(np.stack([p0, p1, p2]), axis=0)[None, :]
+    art = _build(np.array([1]), wn, spectra, ps, {}, _labels3(),
+                 preprocessor=_spike_pre(threshold=7.0))
+    assert art["ids"].tolist() == [1]                        # NOT re-excluded
+    assert art["n_spike_points_excluded"] == 1
+    assert art["n_spike_reaveraged_still_flagged"] == 1       # but reported
+
+
+def test_spike_exclusion_reproduces_dropping_the_point_at_acquisition_on_real_data():
+    """The strongest no-op evidence, on the real WITec band-09 export (10 cells, 1024 wn): the
+    art built from the full point set must be BIT-IDENTICAL to the art built from a point set
+    in which the cosmic-affected point was never acquired — for every cell, the 9 clean ones
+    included (a recompute in the wrong summation order would show up here at ~1e-13)."""
+    import os
+    plr = pytest.importorskip("raman.session.pointlist_results")
+    here = os.path.dirname(os.path.abspath(__file__))
+    band = os.path.join(here, "..", "..", "..", "data", "targeting", "fixtures",
+                        "band_09_result.csv")
+    if not os.path.exists(band):
+        pytest.skip("band-09 fixture not present")
+    merged = plr.merge_band_results([band], laser_nm=532.0)
+    ids = np.asarray(merged.cell_ids)
+    lab = np.zeros((1, int(ids.max()) + 1), dtype=int)
+    for c in ids:
+        lab[0, int(c)] = int(c)
+    art = _build(ids, merged.wavenumbers, merged.spectra, merged.point_spectra, {}, lab,
+                 preprocessor=_spike_pre(crop=(370.0, 3100.0)))
+    # cell 780's sub-point 2 is the one real cosmic hit in this export (measured)
+    assert art["spike_excluded_points"] == {780: (2,)}
+    ps2 = {k: dict(v) for k, v in merged.point_spectra.items()}
+    del ps2[("cell", 780)][2]
+    spectra2 = np.array([np.mean(np.stack(list(ps2[("cell", int(c))].values())), axis=0)
+                         for c in ids], dtype=float)
+    art2 = _build(ids, merged.wavenumbers, spectra2, ps2, {}, lab,
+                  preprocessor=_spike_pre(crop=(370.0, 3100.0)))
+    assert art2["n_spike_points_excluded"] == 0             # the control: nothing left to exclude
+    np.testing.assert_array_equal(art["spectra_raw"], art2["spectra_raw"])
+    np.testing.assert_array_equal(art["spectra"], art2["spectra"])
+
+
+def test_survivor_mean_is_summed_in_the_merge_order_not_sorted_order():
+    """merge_band_results sums each cell's points in INSERTION order (``list(subs.values())``),
+    which for 7 of the 10 real band-09 cells is not sorted order. Re-averaging in sorted order
+    would make a re-formed mean differ from every untouched mean by a summation-order artifact on
+    top of the membership change; matching the merge order keeps the exclusion the ONLY difference
+    (and makes 'recompute with nothing excluded reproduces the merged mean' exact, not approximate).
+    Probed with 4 survivors whose two orders genuinely differ in float64 (~3e-14 at 10 of 40 wn)."""
+    rng = np.random.default_rng(0)
+    keys = [3, 0, 4, 1, 2]                     # inserted out of order, as the real export is
+    subs = {k: 100.0 * (k + 1) + rng.normal(0.0, 1.0, 40) for k in keys}
+    subs[4][20] += 5000.0                      # the cosmic hit
+    means, excluded, surviving = ai.spike_excluded_means(
+        {("cell", 1): subs}, [1], None, np.arange(40), 7.0)
+    assert excluded == {1: (4,)} and surviving == {1: 4}
+    merge_order = [subs[k] for k in subs if k != 4]
+    np.testing.assert_array_equal(means[1], np.mean(np.stack(merge_order), axis=0))
+    assert not np.array_equal(np.mean(np.stack(merge_order), axis=0),
+                              np.mean(np.stack([subs[k] for k in sorted(subs) if k != 4]), axis=0)),         "probe is not order-discriminating"
+
+
+def test_nothing_flagged_recomputes_no_mean_at_all():
+    # The strict no-op is structural, not numerical: a clean cell's merged mean is never even
+    # recomputed, so it cannot drift by a summation-order epsilon.
+    rng = np.random.default_rng(2)
+    subs = {0: 100.0 + rng.normal(0.0, 1.0, 40), 1: 300.0 + rng.normal(0.0, 1.0, 40)}
+    means, excluded, surviving = ai.spike_excluded_means(
+        {("cell", 1): subs}, [1], None, np.arange(40), 7.0)
+    assert means == {} and excluded == {} and surviving == {1: 2}
+
+
+def test_spike_detector_runs_on_the_background_subtracted_points():
+    # The preprocessed arm's despiker sees the blank-subtracted spectra, so the exclusion
+    # detector must see exactly the same thing. Every point here carries the SAME narrow
+    # instrument artifact the blank measured: un-subtracted it reads as a cosmic hit in every
+    # point (all 3 cells lost); subtracted, nothing is flagged.
+    rng = np.random.default_rng(4)
+    n_wn = 40
+    wn = np.linspace(500.0, 2000.0, n_wn)
+    artifact = np.zeros(n_wn)
+    artifact[20] = 5000.0
+    ps = {("cell", 1): {0: 100.0 + rng.normal(0.0, 1.0, n_wn) + artifact,
+                        1: 300.0 + rng.normal(0.0, 1.0, n_wn) + artifact},
+          ("cell", 2): {0: 70.0 + rng.normal(0.0, 1.0, n_wn) + artifact},
+          ("cell", 3): {0: 90.0 + rng.normal(0.0, 1.0, n_wn) + artifact},
+          ("blank", 0): {0: artifact.copy()}}
+    spectra = np.array([np.mean(np.stack(list(ps[("cell", c)].values())), axis=0)
+                        for c in (1, 2, 3)], dtype=float)
+    art = _build(np.array([1, 2, 3]), wn, spectra, ps, {}, _labels3(),
+                 preprocessor=_spike_pre(), background_on=True)
+    assert art["ids"].tolist() == [1, 2, 3]
+    assert art["spike_excluded_points"] == {}
+    # control: the SAME data with the blank not subtracted loses every cell to the artifact
+    art_nobg = _build(np.array([1, 2, 3]), wn, spectra, ps, {}, _labels3(),
+                      preprocessor=_spike_pre(), background_on=False)
+    assert art_nobg["ids"].tolist() == [] and art_nobg["n_spike_cells_lost"] == 3
+
+
+def test_reaveraging_never_mutates_the_recipe_spectra():
+    # The re-averaged row is written INTO the per-cell mean matrix. That matrix must be a copy of
+    # recipe.spectra (boolean-mask indexing gives one) — writing through to the caller's
+    # band_results would corrupt the merged means for every later build and every save.
+    ids, wn, spectra, ps, groups = _spiky()
+    before = spectra.copy()
+    art = _build(ids, wn, spectra, ps, groups, _labels3(), preprocessor=_spike_pre())
+    assert art["n_spike_points_excluded"] == 2          # the write really happened ...
+    np.testing.assert_array_equal(spectra, before)      # ... and did not escape
+

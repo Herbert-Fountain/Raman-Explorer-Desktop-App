@@ -18,9 +18,11 @@ runs on it. A wrong-length ``background`` propagates ``subtract_background``'s
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
+
+from raman.imaging.preprocess import DESPIKE_THRESHOLD_DEFAULT
 
 
 @dataclass
@@ -31,14 +33,19 @@ class RawCoprimary:
     (Group-Stats' sensitivity analysis crops its own variants, so it needs these).
     ``X`` / ``wn`` — cropped to the preprocessed wavenumber window, or ``None`` when
     that window is empty/degenerate (the canonical no-uncropped-fallback behavior).
+    ``excluded_points`` — ``{cell_id: (sub, ...)}`` cosmic-affected sub-points left OUT of the
+    per-cell means, i.e. the exact exclusion list the preprocessed arm was built with.
     """
     full_X: np.ndarray
     full_wn: np.ndarray
     X: "np.ndarray | None"
     wn: "np.ndarray | None"
+    excluded_points: dict = field(default_factory=dict)
 
 
-def raw_coprimary_matrix(br, cell_ids, wn_window, background=None):
+def raw_coprimary_matrix(br, cell_ids, wn_window, background=None, *,
+                         spike_exclusion=True,
+                         spike_threshold=DESPIKE_THRESHOLD_DEFAULT):
     """Build the co-primary RAW arm for ``cell_ids`` from band results ``br``.
 
     Returns a :class:`RawCoprimary`, or ``None`` if ``br`` is ``None`` or any id
@@ -47,6 +54,22 @@ def raw_coprimary_matrix(br, cell_ids, wn_window, background=None):
     (searchsorted, max-inclusive), so raw and preprocessed cover identical
     wavenumbers. ``background`` (a ``(n_wn,)`` vector or None) is subtracted from
     the full raw BEFORE the crop, matching the preprocessed path.
+
+    POINT-LEVEL COSMIC-RAY EXCLUSION (2026-07-21). A cell whose merged mean carries a cosmic
+    spike cannot be despiked in this arm — that would make it not raw — so the affected POINT
+    is dropped and the mean re-formed from the survivors. This must be the SAME exclusion the
+    ingest choke-point applied to the preprocessed arm, or the two arms would sit on different
+    data at the same n and an arm-vs-arm disagreement could not be told apart from a different
+    sample; re-joining ``br.spectra`` alone would do exactly that. Both arms therefore call ONE
+    implementation, ``analysis_ingest.spike_excluded_means``, over the SAME window (``wn_window``
+    resolves to the same crop the preprocessor uses) and the same background. Only the rows of
+    cells that actually lost a point are replaced, so clean data is untouched bit-for-bit.
+
+    A ``br`` with no per-point spectra (a legacy/rehydrated result), an empty window, or
+    ``spike_exclusion=False`` degrades to the merged means — the pre-2026-07-21 behaviour.
+    ``spike_threshold`` defaults to the shared module constant because this arm has no
+    preprocessor to read the configured value from; a config that moves it must pass it here
+    (guarded by ``test_shipped_config_despike_params_match_the_raw_arm_defaults``).
     """
     if br is None:
         return None
@@ -54,15 +77,26 @@ def raw_coprimary_matrix(br, cell_ids, wn_window, background=None):
     rows = [id2row.get(int(c)) for c in cell_ids]
     if any(r is None for r in rows):
         return None                                  # id-join miss -> never mispair
-    full_X = np.asarray(br.spectra, dtype=float)[rows]
+    full_X = np.asarray(br.spectra, dtype=float)[rows]   # fancy index: a copy, safe to rewrite
     full_wn = np.asarray(br.wavenumbers, dtype=float)
-    if background is not None:
-        from raman.imaging import background as _bgx
-        full_X = _bgx.subtract_background(full_X, background)
     wn_a = np.asarray(wn_window, dtype=float)
-    X = wn = None
+    lo = hi = None
     if full_wn.size and wn_a.size:
         lo = int(np.searchsorted(full_wn, wn_a.min()))
         hi = int(np.searchsorted(full_wn, wn_a.max(), side="right"))
+    excluded: dict = {}
+    if spike_exclusion and lo is not None:
+        from raman.analysis.analysis_ingest import spike_excluded_means
+        means, excluded, _surviving = spike_excluded_means(
+            getattr(br, "point_spectra", None), cell_ids, background,
+            np.arange(lo, hi), spike_threshold)
+        for k, c in enumerate(int(v) for v in cell_ids):
+            if c in means:                           # re-formed from the surviving points
+                full_X[k] = means[c]
+    if background is not None:
+        from raman.imaging import background as _bgx
+        full_X = _bgx.subtract_background(full_X, background)
+    X = wn = None
+    if lo is not None:
         X, wn = full_X[:, lo:hi], full_wn[lo:hi]
-    return RawCoprimary(full_X, full_wn, X, wn)
+    return RawCoprimary(full_X, full_wn, X, wn, excluded_points=excluded)
