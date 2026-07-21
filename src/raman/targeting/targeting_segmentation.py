@@ -587,6 +587,28 @@ class SegmentationMixin(_Base):
             _logger.debug(f"[nucleus] manual contour skipped: {_mce}")
         self._nucleus_manual_item.setPath(_mpath)
 
+    def _clear_nucleus_overlay(self):
+        """Take every nucleus overlay down — the no-mask counterpart of
+        _show_nucleus_overlay, which cannot serve that case because it contours
+        the mask it is handed.
+
+        Needed on the session LOAD path: _state is reused across every open, so
+        without this a well with no nucleus mask would still show the previously
+        loaded well's nuclei. Both paths are emptied rather than hidden, matching
+        how the BF load drops the stale vector cell fills — an empty path cannot
+        be re-shown wrongly by a later visibility toggle, whereas a hidden one
+        still holds the old geometry. The two runtime overlays app_state
+        documents as "rebuilt from nucleus_mask + interaction" go with it: the
+        in-cell display mask, and the edit-mode selection whose white highlight
+        only _draw_nuc_selection takes down."""
+        from qtpy.QtGui import QPainterPath as _QPP_c
+        self._state["nucleus_mask_disp"] = None
+        self._state["nucleus_sel_mask"] = None
+        self._nucleus_outline_item.setPath(_QPP_c())
+        self._nucleus_manual_item.setPath(_QPP_c())
+        self._nucleus_overlay_item.setVisible(False)   # legacy ImageItem fill unused
+        self._draw_nuc_selection()
+
     def _on_segment_nuclei(self):
         from raman.imaging import nucleus_seg as _nuc
         from raman.core import qt_worker as _qw

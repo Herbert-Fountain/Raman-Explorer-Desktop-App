@@ -781,14 +781,23 @@ class SessionMixin(_Base):
                 self._apply_layer_display()
             except Exception as _lae:
                 _logger.debug(f"[session] layer_display apply skipped: {_lae}")
-        if bundle.get("nucleus_cell_status") is not None:
-            self._state["nucleus_cell_status"] = dict(bundle["nucleus_cell_status"])
-            try:
-                self._btn_excl_nonuc.setEnabled(
-                    any(v == "none"
-                        for v in self._state["nucleus_cell_status"].values()))
-            except Exception:
-                _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
+        # UNCONDITIONAL, like the nucleus mask it is derived from (see _restore_labels). This
+        # {cell_id: "auto"|"relaxed"|"none"} map is what "Exclude cells with no nucleus" drops cells
+        # by, and an exclusion removes that cell's Raman from every downstream viewer and statistic
+        # at the ingest choke-point, with an audit row recording it as a legitimate no-nucleus
+        # exclusion. The previously-open session's map is keyed on ITS cell ids, so inheriting it
+        # drops the WRONG cells of this session — plausibly and auditably, with no error. `None` (not
+        # `{}`) is this key's established empty value: the field default, what a re-segmentation
+        # clears it to, and what every reader takes as `or {}`.
+        _nstat = bundle.get("nucleus_cell_status")
+        self._state["nucleus_cell_status"] = dict(_nstat) if _nstat is not None else None
+        try:
+            # Also unconditional: a cleared map knows of no no-nucleus cell, so the button must go
+            # back off rather than stay armed against the previous session's ids.
+            self._btn_excl_nonuc.setEnabled(
+                any(v == "none" for v in (_nstat or {}).values()))
+        except Exception:
+            _logger.debug("toggling the exclude-cells-without-nucleus button failed", exc_info=True)
         if bundle.get("tsne_animation") is not None:
             from raman.core import tsne_animation as _tanim
             self._state["tsne_animation"] = _tanim.sanitize(bundle["tsne_animation"])
@@ -841,13 +850,28 @@ class SessionMixin(_Base):
         # 5b. Nucleus mask (optional) — restore + redraw overlay. Restore the
         # hand-drawn (manual) mask first so the cyan overlay rebuilds with it.
         self._state["nucleus_manual_mask"] = bundle.get("nucleus_manual_mask")
-        if bundle.get("nucleus_mask") is not None:
-            self._state["nucleus_mask"] = bundle["nucleus_mask"]
-            try:
-                self._show_nucleus_overlay(self._state["nucleus_mask"])
-                self._apply_layer_display()
-            except Exception as _nre:
-                _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
+        # UNCONDITIONAL, for the same carryover reason as `labels` above — and this one lands
+        # further downstream. The nucleus mask is what the Ask tab's Nuclear-vs-Cytoplasm paired
+        # test labels every measured point against (`nucleus_points.label_points`), so a mask left
+        # over from the PREVIOUSLY-OPEN session assigns THIS session's points to the previous
+        # session's nuclei and the paired per-wavenumber test answers from the wrong anatomy, with
+        # no error. Cleared instead: `None` is the value both Ask templates already refuse on
+        # ("Segment nuclei first…"), so the session with no mask gets no answer rather than a wrong
+        # one, and it is the value app_state gives the field by default.
+        _nmask = bundle.get("nucleus_mask")
+        self._state["nucleus_mask"] = _nmask
+        try:
+            if _nmask is not None:
+                self._show_nucleus_overlay(_nmask)
+            else:
+                # _show_nucleus_overlay contours the mask it is HANDED, so it cannot serve the
+                # no-mask case; the clearing counterpart takes the previous session's magenta
+                # outline, the cyan hand-drawn outline (whose only redraw is inside that call) and
+                # the runtime nucleus overlays off the canvas together.
+                self._clear_nucleus_overlay()
+            self._apply_layer_display()
+        except Exception as _nre:
+            _logger.debug(f"[session] nucleus overlay redraw skipped: {_nre}")
 
     def _restore_landmarks(self, bundle, manifest, names, path):
         # 2. Landmarks (pixel↔stage). Prefer the new field; fall back to the

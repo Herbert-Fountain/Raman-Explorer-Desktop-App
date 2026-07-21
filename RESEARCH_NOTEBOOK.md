@@ -13,6 +13,86 @@ application: **what** changed, **why**, the **methodological decisions** behind 
 
 ---
 
+## 2026-07-20 — The nucleus mask was the third cross-session carryover, and it reaches a published test
+
+**Motivation.** Two carryovers on the session load path were closed earlier today (the segmentation
+mask + cell list, and the mean blank spectrum; entry below). The same defect had a third instance,
+and it is the one that lands closest to a result we would put in a paper. `_restore_labels` assigned
+`nucleus_mask` only when the incoming bundle carried one, and `_restore_gates_and_overlays` did the
+same for `nucleus_cell_status`. Since one `AppState` is reused for the whole run and no other step on
+the load path resets either key — `_apply_bf_loaded` clears `measured_ids`, `scan_path`, `stitch`,
+the polygon gates and `round_view`, but not these — **opening well B after well A left well A's
+nuclei resident.**
+
+That is not a display bug. The nucleus mask is the object the Ask tab's **Nuclear vs Cytoplasm**
+template labels every measured point against (`nucleus_points.label_points`, called from
+`ask_panel._ask_run_nuc_cyt` and its TOST equivalence twin). Points measured on well B's cells would
+have been called *nuclear* or *cytoplasmic* according to where well A's nuclei happened to fall, and
+the per-wavenumber paired permutation test would then have run on that mislabelled split and reported
+significant wavenumbers from it — silently, with no error and a plausible-looking cell count.
+`nucleus_cell_status` is worse in a quieter way: it is the `{cell_id: "auto"|"relaxed"|"none"}` map
+that "Exclude cells with no nucleus" drops cells by, and an exclusion removes that cell's Raman from
+**every** downstream viewer and statistic at the `analysis_ingest` choke-point, with an audit row
+recording the removal as legitimate. Inherited from another well it is keyed on that well's ids, so
+it would drop the wrong cells of this one — permanently, plausibly and auditably.
+
+**What was implemented.** Both restores now assign unconditionally, matching the idiom the sibling
+restorers already document. The nucleus mask could not be fixed by the assignment alone, which is why
+it was split out from the earlier pair: `_show_nucleus_overlay` *contours the mask it is handed*, so
+it cannot serve the no-mask case, and simply making the assignment unconditional would have left well
+A's magenta outline — and the cyan hand-drawn outline, whose only redraw sits inside that same call —
+painted over well B. So `SegmentationMixin` gained the clearing counterpart
+`_clear_nucleus_overlay()` (`src/raman/targeting/targeting_segmentation.py`), which empties both
+painter paths, hides the legacy image item, and drops the two runtime overlays `app_state` documents
+as "rebuilt from `nucleus_mask` + interaction": the in-cell display mask `nucleus_mask_disp` and the
+edit-mode selection `nucleus_sel_mask`, whose white highlight only `_draw_nuc_selection` takes down.
+`_restore_labels` calls it on the no-mask branch and then runs `_apply_layer_display()` as before.
+
+**Methodological decisions.**
+- *`None` is the cleared value for both keys, and it was chosen because the consumers already handle
+  it correctly rather than because it is convenient.* Both Ask nuclear-vs-cytoplasm templates test
+  `mask is None` first and **refuse** — "Segment nuclei first (Targeting Setup → Segment nuclei), then
+  Run." — before touching the spectra, so a well with no mask gets no answer instead of a wrong one.
+  For the status map, `None` is the field default in `SegmentationState`, is what a re-segmentation
+  already clears it to (`_apply_segmentation_result`, for the same id-restaling reason), and every
+  reader dereferences it as `or {}`. An empty dict `{}` would have worked mechanically but would have
+  introduced a second empty representation for one key.
+- *Empty the overlay paths rather than hide them.* A hidden path still holds the previous well's
+  geometry and can be re-shown by any later visibility toggle; an emptied one cannot. This follows
+  what the BF load already does to the stale vector cell fills.
+- *The exclude-cells-without-nucleus button is re-stated unconditionally too.* A cleared map knows of
+  no no-nucleus cell, so the button must go back to disabled rather than stay armed against the
+  previous well's ids.
+- *A note on the premise.* It was expected that `_show_nucleus_overlay(None)` would raise, because it
+  does `np.asarray(mask, dtype=bool)`. On the installed NumPy 2.4.4 it does **not**: that call yields
+  the 0-d array `array(False)`, the shape comparison against the cell footprint then silently fails,
+  a 0-d array is stored as the display mask, and the `find_contours` `IndexError` is swallowed into a
+  debug log. So the naive one-line fix would not have crashed — it would have quietly written a
+  garbage display mask and left the manual overlay stale. The explicit clearing path is used
+  precisely so the no-mask case is expressed rather than stumbled through.
+- No serialized data changed, and no session on disk is affected. As with the earlier two, this only
+  governs what is left over in memory between opens: within a single run, a nuclear-vs-cytoplasm
+  result or a no-nucleus exclusion performed on the **second or later** well opened is suspect; the
+  first well opened in a run was always correct.
+
+**Verification.** `src/raman/targeting/test_session_carryover.py` grew from 8 to 17 tests, driven
+against the **real** `AppState` (every `nucleus_*` key is routed to `SegmentationState`, so a
+plain-dict stand-in would not behave the same) and probed with **distinct** values for the previous
+and incoming well — different masks, different hand-drawn mask, different status maps — so a wrong
+binding cannot masquerade as a right one. Coverage: the absent member, the swallowed-decode-failure
+shape, the control that an incoming mask still replaces the resident one and still *redraws* rather
+than clearing, the clearing counterpart run for real against real `QGraphicsPathItem`s pre-loaded
+with a recognisable "previous session" outline, the button re-state, an end-to-end
+`_apply_session` well-A→well-B check with all three carryover-bearing restore leaves bound for real,
+and a pin that the Ask nuclear-vs-cytoplasm template refuses (rather than crashes or answers) on the
+cleared mask. Each of the nine production statements was mutation-verified **separately** — reverting
+only that statement turns exactly its own test red, with the seeded well-A value or the un-cleared
+canvas geometry in the assertion. Suites: targeting + app + codebase metrics 642 passed, analysis 608
+passed. `MAX_SUBSCRIPTS` did **not** need ratcheting: the helper's two new `_state[` writes are offset
+by two redundant re-reads of routed state that the fix replaced with locals, leaving the count at 424.
+
+---
+
 ## 2026-07-20 — What "Open well" actually costs: the caching baseline was measuring half the work
 
 **Motivation.** With the Experiment tab and the canonical staleness signature merged to `main`, the next
