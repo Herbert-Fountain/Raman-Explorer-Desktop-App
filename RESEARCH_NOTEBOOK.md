@@ -80,6 +80,57 @@ function's dominant idiom is genexprs), so a future forgotten-input read inside 
 fixed to recurse into child scopes (genexpr + lambda mutations now both go RED). (3) *minor* — a migrated
 static test matched any `.signature()` call in `_maybe_autobuild`, satisfied by the band branch alone;
 tightened to require both comparers.
+## 2026-07-20 — Phase-2: the Experiment tab wired into the app (mode + container swap)
+
+**Motivation.** Phase-1 built the multi-well `Experiment` container, the active-well swap orchestration
+(`session/experiment.swap_active`), and its live adapter (`app/well_swap.WellSwapDriver`); Phase-2 Task 2
+built the tab UI (`app/experiment_panel.py` — a clickable 24-well plate, a cascade metadata inspector,
+and an acquired-count status line). Nothing yet connected that UI to the running app. This change wires a
+new central-swap **Experiment** mode into `napari_explorer.main()` so the plate is reachable from the
+menubar and clicking a well drives the real active-sample swap.
+
+**What was implemented.**
+- A module-level factory `_make_experiment_controller(...)` (beside `_make_analysis_panel_controller`)
+  holding the mode's `switch()` / `build_widget()` / `on_open_well()` closures. Keeping the closure
+  bodies out of `main()` is deliberate: `main()` sits at the CI function-length ceiling.
+- `main()` wiring (net-minimal): the **Experiment** `ModeSpec` is inserted **first**, so the menubar now
+  reads **File · Experiment · Targeting Setup · Explore · Results**; a matching `ModeStyler` tuple bolds
+  it when active; and `router.register("Experiment", …, kind="central")` makes it a full-window
+  central-swap mode like the others.
+- `on_open_well(well_id)` ensures both windows are built, then calls
+  `swap_active(exp, well_id, driver)`; on a guarded abort (`None` — a dirty-decline or a save-timeout) it
+  leaves the active well and mode untouched, otherwise it routes to Targeting Setup so the operator lands
+  on the freshly-materialized well.
+
+**Methodological decisions.** *(No effect on the quantitative/spectral data — this is app-shell wiring;
+the swap itself reuses the proven, contamination-guarded single-session load path from the Phase-1 M2
+entry below, which is where the data-integrity reasoning lives.)*
+- **1-well bootstrap, derived lazily.** Per the Phase-2 plan (milestone: plate + inspector + status +
+  active-well switch), the container is bootstrapped as a **1-well** experiment (well `A1`) via
+  `import_legacy_session(<current session bundle>)`. Because no session is loaded at construction time, I
+  derive it **lazily** through a holder keyed on `session_io._current_session_path` rather than capturing
+  a bundle once at startup — so a later *Open Session* is reflected, and before any load the plate shows
+  an empty 24-well grid (nothing acquired → *Open* disabled). This is a real deviation from the plan's
+  literal "construct at :1283" and the more robust reading of its intent. Multi-well plate authoring
+  waits for the on-disk plate index (M3).
+- **CI length gate ratcheted +3 (793→796), deliberately.** The net-minimal call-site cost of the wiring
+  (one ModeSpec + one styler tuple + a compact factory construction + one register) grew `main()` from
+  788 to 796 lines. The available offsetting extractions were judged higher-risk than an honest ratchet:
+  the session-menu closures late-bind `_mode_router` (an ordering entanglement), and `_results_token` /
+  `_compute_results_snapshot` sit on the correctness-sensitive Results-window-reuse path. Per the plan's
+  own guidance ("ratcheting a self-imposed gate for a real feature is acceptable when a clean extraction
+  isn't available — don't contort the code to avoid it"), I raised `MAX_FN_LINES` to 796 with an
+  explanatory comment. `main()` remains the global longest function; the next is
+  `targeting_window.open()` at 742.
+
+**Verification.** Strict TDD for the factory: five headless unit tests (fake deps, offscreen Qt) written
+red first, then green — keyword-only signature, `build_widget()` returns a `QWidget`, `switch()` enters
+Experiment mode, and `on_open_well()` routes to Targeting Setup on a successful swap but stays put on a
+guarded abort. A static guard test pins the wiring that `main()` can't exercise without booting: the
+Experiment `ModeSpec` precedes Targeting Setup and the register/styler entries are present. Scoped suite
+green: `test_mode_wiring`, `test_codebase_metrics`, `test_no_dangling_globals`, `test_self_attrs_exist`,
+`test_napari_explorer_helpers` (43), plus `test_experiment_panel` + `test_well_swap` (22) unaffected. The
+offscreen `gui_capture` boot-check (this is a construction change) is run by the coordinator.
 
 ---
 
