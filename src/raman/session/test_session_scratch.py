@@ -284,6 +284,28 @@ def test_current_session_key_ignores_path_spelling(monkeypatch):
     assert session_io.current_session_key() == one
 
 
+_EMBCACHE_KEY = "umap__p__v2-0123456789abcdef0123456789abcdef"
+
+
+def _embcache_bytes(marker):
+    """A REAL embedding-cache npz carrying `marker`, for use as a session zip's bundled cache.
+
+    These used to be arbitrary placeholder bytes (`b"FAKE-NPZ"`). The restore no longer copies the
+    member verbatim — it MERGES it into the live cache (see `embedding_cache.merge_cache_bytes`), so an
+    unparseable payload is now correctly reported as a skipped sub-dataset instead of being written to
+    disk. The key carries a current-scheme fingerprint tag so the merge keeps it.
+    """
+    import io as _io
+    buf = _io.BytesIO()
+    np.savez(buf, **{_EMBCACHE_KEY: np.full((3, 2), marker, dtype=np.float32)})
+    return buf.getvalue()
+
+
+def _embcache_marker(path):
+    """The marker value stored in the cache file at `path`."""
+    return float(np.load(path, allow_pickle=False)[_EMBCACHE_KEY][0, 0])
+
+
 def test_read_session_records_the_session_before_placing_the_cache(scratch, tmp_path, monkeypatch):
     """`read_session` must set the current session BEFORE it calls the injected `results_embcache_path`,
     or the restored cache lands under the *previous* session's key — the very bug being fixed."""
@@ -294,7 +316,7 @@ def test_read_session_records_the_session_before_placing_the_cache(scratch, tmp_
     _session_zip(zp)
     import io as _io, zipfile as _zf
     with _zf.ZipFile(zp, "a") as z:                       # give it an embedding cache to restore
-        z.writestr("results_embeddings.npz", b"FAKE-NPZ")
+        z.writestr("results_embeddings.npz", _embcache_bytes(1.0))
 
     def _embcache_path():
         seen_keys.append(session_io.current_session_key())
@@ -308,7 +330,7 @@ def test_read_session_records_the_session_before_placing_the_cache(scratch, tmp_
     monkeypatch.setattr(session_io, "_current_session_path", str(zp))
     assert seen_keys[0] == session_io.current_session_key(), \
         "the cache was placed under the PREVIOUS session's key"
-    assert (tmp_path / f"cache_{seen_keys[0]}.npz").read_bytes() == b"FAKE-NPZ"
+    assert _embcache_marker(tmp_path / f"cache_{seen_keys[0]}.npz") == 1.0
 
 
 def test_a_session_without_a_cache_cannot_inherit_the_previous_ones(scratch, tmp_path):
@@ -322,7 +344,7 @@ def test_a_session_without_a_cache_cannot_inherit_the_previous_ones(scratch, tmp
     _session_zip(a_zip)
     _session_zip(b_zip)
     with _zf.ZipFile(a_zip, "a") as z:
-        z.writestr("results_embeddings.npz", b"A-EMBEDDINGS")
+        z.writestr("results_embeddings.npz", _embcache_bytes(7.0))
 
     def _cache_path():
         return tmp_path / f"cache_{session_io.current_session_key()}.npz"
@@ -330,7 +352,7 @@ def test_a_session_without_a_cache_cannot_inherit_the_previous_ones(scratch, tmp
     ha = _helpers(tmp_path, []); ha["results_embcache_path"] = _cache_path
     session_io.read_session(str(a_zip), **ha)
     a_cache = _cache_path()                      # resolved while A is the current session
-    assert a_cache.exists() and a_cache.read_bytes() == b"A-EMBEDDINGS"
+    assert a_cache.exists() and _embcache_marker(a_cache) == 7.0
 
     hb = _helpers(tmp_path, []); hb["results_embcache_path"] = _cache_path
     session_io.read_session(str(b_zip), **hb)

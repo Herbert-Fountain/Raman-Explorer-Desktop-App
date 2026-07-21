@@ -12,7 +12,6 @@ so a stale task from an earlier band-load can never clobber a newer run's state.
 """
 from __future__ import annotations
 
-import threading
 import types
 
 import numpy as np
@@ -37,7 +36,9 @@ class EmbeddingPrecompute:
     def __init__(self, cache_path_fn, results_cache_path_getter):
         self._cache_path_fn = cache_path_fn
         self._results_cache_path_getter = results_cache_path_getter
-        self._lock = threading.Lock()                 # single writer for the shared npz
+        # Single writer for the shared npz — the CACHE's process-wide lock, not a private one, so the
+        # session-restore merge (which owns no lock of its own) serializes against this precompute.
+        self._lock = _ec.shared_lock()
         self.state = {"token": None, "in_flight": False, "status": {}}
         self.refresh = {"cb": None}
         # Re-exported so both the on-demand builders and this precompute share ONE
@@ -107,8 +108,18 @@ class EmbeddingPrecompute:
             # BLOCKING main-thread re-fit. The stale task still reports each method
             # (harmless — the fingerprint mismatch makes it a no-op for consumers).
             for m in todo:
+                # Cooperative cancellation. The active-well swap quiesces this run with
+                # cancel_group("embed-precompute"), but cancel() only SETS a flag — a worker
+                # that never reads it keeps fitting and then saves, and the cache path is
+                # resolved AT WRITE TIME, so well-A's coordinates land in well-B's file.
+                # Checked before each fit AND again before the write, because the fit itself
+                # is the 5-30 s window the swap almost always lands inside.
+                if task.cancelled:
+                    break
                 try:
                     coords = self.embedding_fit(m, spec)
+                    if task.cancelled:
+                        break
                     self.save_embedding(
                         m, self.embedding_params_str(m, spec.shape[0]), spec, coords,
                         _shim)
@@ -120,6 +131,10 @@ class EmbeddingPrecompute:
                 # Notify: method m landed. Delivered to dispatch on the MAIN thread
                 # (or inline in sync mode). report() is exception-safe.
                 task.report(m)
+            # Reached on completion AND on the cancelled `break`: a cancelled run must still
+            # release `in_flight` (under the same token guard), else embed_needs_compute would
+            # suppress the next precompute of this same data forever and the Clustering sub-tab
+            # would sit on "Computing… in the background" with no worker behind it.
             if self.state.get("token") == token:
                 self.state["in_flight"] = False
 

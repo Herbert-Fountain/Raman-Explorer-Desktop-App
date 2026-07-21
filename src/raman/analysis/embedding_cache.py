@@ -17,7 +17,8 @@ coordinates are recomputable; silently wrong ones are not detectable.
 from __future__ import annotations
 
 import hashlib
-from contextlib import nullcontext
+import io
+import threading
 
 import numpy as np
 
@@ -32,6 +33,18 @@ _logger = _get_logger("cache")
 # written under an older scheme can never be mistaken for current ones — and `save_embedding` evicts
 # them on the next write instead of letting them linger unmatchable forever.
 _FINGERPRINT_SCHEME = "v2"
+
+# ONE process-wide single-writer lock for the shared npz. The disk helpers still ACCEPT a `lock` (their
+# call sites pass the precompute's, unchanged), but a writer that owns no lock — the session-restore
+# merge, which runs on the load worker thread — needs the SAME lock the background precompute holds, or
+# a restore can interleave with a precompute write and tear the file. `EmbeddingPrecompute` adopts this
+# one for exactly that reason.
+_CACHE_LOCK = threading.Lock()
+
+
+def shared_lock():
+    """The process-wide single-writer lock for the on-disk embedding cache."""
+    return _CACHE_LOCK
 
 
 def data_fingerprint(spec) -> str:
@@ -100,13 +113,14 @@ def embedding_fit(method, spec):
 
 
 def load_embedding(path, method, params, spec, *, lock=None):
-    """Return cached coords for (method, params, fingerprint(spec)) or None. Reads under ``lock``
-    (if given) so a read never catches a half-written npz — a partial read would else miss and force
-    a blocking main-thread recompute. ``path`` None/missing -> None."""
+    """Return cached coords for (method, params, fingerprint(spec)) or None. Reads under ``lock`` —
+    the process-wide ``_CACHE_LOCK`` unless a caller passes its own — so a read never catches a
+    half-written npz; a partial read would else miss and force a blocking main-thread recompute.
+    ``path`` None/missing -> None."""
     if path is None or not path.exists():
         return None
     try:
-        with (lock if lock is not None else nullcontext()):
+        with (lock if lock is not None else _CACHE_LOCK):
             npz = np.load(path, allow_pickle=False)
             key = cache_key(method, params, spec)
             if key in npz.files:
@@ -119,13 +133,21 @@ def load_embedding(path, method, params, spec, *, lock=None):
 def save_embedding(path, method, params, spec, coords, *, lock=None):
     """Persist coords to the shared npz cache (keyed by method+params+fingerprint). Existing entries
     are preserved so multiple methods coexist. Downcasts to float32. ``path`` None -> no-op (caching
-    disabled, e.g. a session-scoped targeted scan). Guarded by ``lock`` because the background
-    precompute writes from a worker thread while the on-demand builds may write from the main
-    thread."""
+    disabled, e.g. a session-scoped targeted scan). Guarded by ``lock`` — defaulting to the
+    process-wide ``_CACHE_LOCK`` — because the background precompute writes from a worker thread while
+    the on-demand builds may write from the main thread, and the session-restore merge may be merging.
+
+    The default used to be ``nullcontext()``, i.e. no lock at all unless the caller supplied one. Every
+    production call site does supply ``shared_lock()``, so nothing was actually racing; but a lock whose
+    correctness rests on all callers remembering it is one refactor away from being wrong, and the
+    failure mode is a torn npz rather than an exception. Defaulting to the real lock (as
+    `merge_cache_bytes` already did) makes the safe thing automatic. Safe against deadlock because
+    ``_CACHE_LOCK`` is only ever acquired by these three functions and never held across a call to
+    another of them."""
     if path is None:
         return
     key = cache_key(method, params, spec)
-    with (lock if lock is not None else nullcontext()):
+    with (lock if lock is not None else _CACHE_LOCK):
         existing = {}
         if path.exists():
             try:
@@ -141,3 +163,45 @@ def save_embedding(path, method, params, spec, coords, *, lock=None):
             np.savez(path, **existing)
         except Exception as e:
             _logger.debug(f"[cache] failed to save embedding: {e}")
+
+
+def merge_cache_bytes(path, blob, *, lock=None):
+    """Merge a bundled cache npz into the cache file at ``path`` instead of overwriting it.
+
+    ``blob`` is the raw ``results_embeddings.npz`` member carried inside a session zip. A session load
+    used to write those bytes straight over the destination, which is a LIVE working file: every
+    embedding computed since that session was last saved was discarded, so revisiting the well refit a
+    UMAP/t-SNE this cache exists to skip (5-30 s each).
+
+    On a key collision the ON-DISK entry wins: it is at least as new as the bundled copy, and the key is
+    a content hash of (method, params, spectra), so both were computed from the same inputs anyway.
+    Entries from a superseded fingerprint scheme are dropped from BOTH sides — they can never be hit
+    again (see `_is_current_scheme`), exactly as `save_embedding` does. Adding nothing leaves the file
+    completely untouched.
+
+    ``path`` is a ``Path`` (same contract as `save_embedding`); None -> no-op. Returns the number of
+    bundled entries added. A malformed ``blob`` or a failed write RAISES — the caller (session_io)
+    records it as a skipped sub-dataset, which beats seeding the cache with unreadable bytes.
+    """
+    if path is None:
+        return 0
+    with (lock if lock is not None else _CACHE_LOCK):
+        _bnpz = np.load(io.BytesIO(blob), allow_pickle=False)
+        bundled = {k: np.array(_bnpz[k]) for k in _bnpz.files if _is_current_scheme(k)}
+        existing = {}
+        if path.exists():
+            try:
+                npz = np.load(path, allow_pickle=False)
+                existing = {k: np.array(npz[k]) for k in npz.files if _is_current_scheme(k)}
+            except Exception:
+                # An unreadable destination is treated as absent (as `save_embedding` does) — the
+                # bundle is all we can salvage, and cached coordinates are recomputable.
+                _logger.debug("[cache] unreadable cache file, restoring the bundled copy over it")
+        added = [k for k in bundled if k not in existing]
+        if path.exists() and not added:
+            return 0                       # nothing new -> don't rewrite the file at all
+        merged = dict(bundled)
+        merged.update(existing)            # on-disk wins on a collision
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(path, **merged)
+        return len(added)

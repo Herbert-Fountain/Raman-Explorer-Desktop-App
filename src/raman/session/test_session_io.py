@@ -311,6 +311,39 @@ def test_read_session_without_labels_is_fine(tmp_path):
     assert bundle["manifest"]["bright_field"]["stored_as"] == "bf.png"
 
 
+def test_read_session_merges_the_bundled_embedding_cache_instead_of_clobbering(tmp_path):
+    """B4 regression: the Results embedding cache is a LIVE working file. Loading a session used to
+    write the zip's copy over it byte-for-byte, so every UMAP/t-SNE computed since that session was
+    last saved was silently discarded and had to be refit (5-30 s each) on the next visit.
+
+    The load must MERGE. Distinct coordinate values per entry so a wrong binding can't hide."""
+    from raman.analysis import embedding_cache as ec
+
+    spec = np.arange(160, dtype=np.float32).reshape(40, 4)
+    other = spec + 1.0
+    k_live = ec.cache_key("umap", "p", other)     # computed after the last save -> only on disk
+    k_bundle = ec.cache_key("tsne", "q", spec)    # only in the session zip
+
+    cache = tmp_path / "emb.npz"
+    np.savez(cache, **{k_live: np.full((40, 2), 11.0, dtype=np.float32)})
+
+    buf = io.BytesIO()
+    np.savez(buf, **{k_bundle: np.full((40, 2), 22.0, dtype=np.float32)})
+    zp = tmp_path / "s.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "schema_version": 3, "bright_field": {"stored_as": "bf.png", "shape": [2, 3]}}))
+        z.writestr("bf.png", b"FAKE-BF-BYTES")
+        z.writestr("results_embeddings.npz", buf.getvalue())
+
+    bundle = session_io.read_session(str(zp), **_read_helpers(tmp_path))
+
+    got = np.load(cache, allow_pickle=False)
+    assert got[k_live][0, 0] == 11.0, "the load destroyed an embedding computed since the last save"
+    assert got[k_bundle][0, 0] == 22.0, "the bundled embedding was not restored"
+    assert bundle["skipped"] == []
+
+
 def test_load_without_exclusions_log_clears_prior_session_carryover(tmp_path):
     """Regression: the exclusions audit log is a single PER-PROCESS working file, so
     loading session A (with exclusions) then session B (without one) must CLEAR A's
