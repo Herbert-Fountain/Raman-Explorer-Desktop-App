@@ -1,5 +1,17 @@
 # Ralph-loop setup — how to run, monitor, and stop the cell-explorer feedback loop
 
+> # ⛔ SUPERSEDED — DO NOT RUN (2026-07-21)
+>
+> The loop this document operates (`feedback_loop.md`) targets the old matplotlib UI in
+> `src/cell_explorer.py`, **deleted 2026-07-09** (commit `e2b4973`); its verifier step launches a file
+> that no longer exists. `docs/loop_status.jsonl` was never created and no box in
+> `docs/planning/feedback_punchlist.md` was ever ticked, so this loop appears never to have completed an
+> iteration. See the banner at the top of `feedback_loop.md` for what replaced it
+> (`.claude/hooks/ralph_stop_hook.py` + `RALPH-LAUNCH.md`, `docs/superpowers/ralph-execution-protocol.md`,
+> and the offscreen GUI harness in `docs/GUI_HARNESS.md`).
+>
+> Kept for reference — **retire/delete is the operator's call.**
+
 > *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`. `src/cell_explorer.py` was deleted outright (2026-07-09) and has no current equivalent.*
 
 ## What this is

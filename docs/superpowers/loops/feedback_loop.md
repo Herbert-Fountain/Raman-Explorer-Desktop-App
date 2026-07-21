@@ -1,5 +1,25 @@
 # Ralph-loop: work the cell-explorer feedback punchlist autonomously
 
+> # ⛔ SUPERSEDED — DO NOT RUN (2026-07-21)
+>
+> **This loop targets an application that no longer exists.** It drives
+> `docs/planning/feedback_punchlist.md`, a checklist of fixes to the old parallel **matplotlib** UI in
+> `src/cell_explorer.py` — deleted outright on **2026-07-09** (commit `e2b4973`) together with the legacy
+> Setup/Analysis modes. The verifier prompt in step 6 launches `python src/cell_explorer.py --config
+> configs/config.yaml`, which is **unrunnable**, not merely mis-pathed. Nothing in the repo drives this
+> loop: `docs/loop_status.jsonl` does not exist, the punchlist has never had a box ticked (0 of 54), and
+> the only reference to this file is the sibling `README.md`.
+>
+> **What replaced it.** Autonomous execution now runs on the Stop-hook Ralph loop
+> (`.claude/hooks/ralph_stop_hook.py`, machine-local/gitignored; armed via a state file — see
+> `RALPH-LAUNCH.md` at the repo root) under the rules in `docs/superpowers/ralph-execution-protocol.md`,
+> working a plan from `docs/superpowers/plans/`. The app entry point is
+> `python -m raman.app.napari_explorer`, and GUI verification is the offscreen harness
+> (`python -m raman.app.gui_capture`, see `docs/GUI_HARNESS.md`) rather than computer-use screenshots of
+> a live window.
+>
+> Kept as a record of the loop pattern — **retire/delete is the operator's call**, not an agent's.
+
 > *Note: file paths below predate the `src/raman/` package migration (2026-07-13) — `src/<module>.py` is now `src/raman/<pkg>/<module>.py`. `src/cell_explorer.py` was deleted outright (2026-07-09) and has no current equivalent.*
 
 This is a self-pacing prompt for `/loop`. Each invocation does ONE iteration:

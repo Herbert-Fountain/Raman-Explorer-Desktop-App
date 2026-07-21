@@ -20,15 +20,17 @@ pasted into a chat session.
 | **2. AWS golden box** | A Linux box runs the cross-OS golden scenarios *in parallel* | ~$20–40/mo part-time | this doc |
 | 3. (optional, later) | Re-bless the appearance goldens for Linux to move *everything* to cloud | more | not recommended yet |
 
-**Why not everything to the cloud.** The 31 golden scenarios are two kinds:
+**Why not everything to the cloud.** The golden tests — whatever `src/test_gui_golden.py` collects
+(**30 test items as of 2026-07-21**; it was 31 before `run_pipeline` was retired) — are two kinds:
 
 - **JSON-fingerprint scenarios** (`test_scenario_*_fingerprint`: compute_bands, export_gated,
-  run_pipeline, export_bands, save_session, zoom_lod, compute_readouts, …). They hash **numeric/array
+  export_bands, save_session, zoom_lod, compute_readouts, …). They hash **numeric/array
   content** with volatile paths+timestamps stripped, so they are **OS-independent** — and they're the
   ones that guard acquisition + analysis correctness. **These go to the cloud.**
 
-  **Cross-OS caveat (measured 2026-07-11, first Linux run): 9 of the 11 match byte-for-byte;** two carry a
-  field that is *not* OS-stable and are **excluded from the cloud `-k` (they stay Windows-pinned for now):**
+  **Cross-OS caveat (measured 2026-07-11, first Linux run): 9 of the 11 fingerprint scenarios then
+  present match byte-for-byte;** two carry a field that is *not* OS-stable and are **excluded from the
+  cloud `-k` (they stay Windows-pinned for now):**
   - `save_session` — pins per-cell **cell-area** as a float64 array hashed by *raw bytes*; area ∝ `um_per_px²`
     and `um_per_px` comes from a least-squares landmark fit, so ~1e-15 cross-machine BLAS drift flips the sha.
     *Fix later:* round-hash float **array** fingerprints (the scalar path already rounds to 12 dp) → then it's
@@ -36,6 +38,11 @@ pasted into a chat session.
   - `zoom_lod` — pins `view_range` (napari canvas geometry): the rendered LOD image sha and the x-range match
     exactly cross-OS, but the y-extent depends on the widget *height*, which differs Windows-vs-Linux. This is
     genuine layout, not science — it belongs with the appearance goldens, so it stays Windows-only.
+
+  *Changed since that measurement:* the `run_pipeline` scenario was **retired 2026-07-14** with the
+  single-export unification (`f549960`, "Run pipeline" → one "Export WITec coordinates" button), so the
+  file carries **10** fingerprint scenarios today — 8 of them in the cloud set. The 2026-07-11 numbers
+  above stand as run.
 - **Appearance goldens** (`test_image_golden`, `test_text_golden`): PNG pixels + widget-geometry trees,
   compared at tight tolerance. They're pinned to **Windows font rendering** and would fail on Linux
   fonts. **These stay on the Windows machine** (they check UI looks, not science).

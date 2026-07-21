@@ -863,8 +863,11 @@ Resolve these as you reach the relevant phase. Defaults chosen to minimize risk 
    is built* — but gate on whether the RAW+PREPROCESSED co-primary methodology needs both resident.
 8. **cellpose GPU + tiled interactive path** — *Default: wire onto `segment_mosaic_iter` + GPU*;
    reconcile downstream readers that assume a full `labels` mask.
-9. **Legacy explorer + `cell_explorer.py`** — *Default: confirm-dead-then-delete* (feature-flag one
-   release if uncertain).
+9. **Legacy explorer + `cell_explorer.py`** — ✓ **DECIDED + DONE 2026-07-09: confirm-dead-then-delete,
+   executed** (commit `e2b4973`). Confirmed dead first (imported by no live module, no test, no
+   conftest — only 3 dev smoke scripts that nothing imported), then deleted outright with those scripts;
+   no feature flag was needed. See §5 above for the full record. *Default: confirm-dead-then-delete*
+   (feature-flag one release if uncertain).
 10. **Sequencing** — ✓ **DECIDED 2026-07-07: interleave** (Herb).
     *Default: interleave* — leaf extractions + safety net first (independent of
     `_state`), then type `_state` (E11) as the gate for the class work.
